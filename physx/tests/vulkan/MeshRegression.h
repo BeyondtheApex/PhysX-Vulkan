@@ -2,9 +2,10 @@
 #pragma once
 
 static bool checkSpherePatches(const vk::SphereManifold* actual,const vk::SphereManifold* expected,unsigned n,
-                               unsigned frame=0)
+                               const vk::SphereReport* reports,unsigned frame=0)
 {
-    unsigned patches=0,points=0,full=0;
+    const auto* generated=reinterpret_cast<const vk::SphereReport*>(actual+n);
+    unsigned patches=0,points=0,full=0,iterated=0,touches=0,changes=0,materialsSeen=0;
     float largest=0;
     auto compare=[&](vk::TgsVector a,vk::TgsVector b) {
         const float d=std::max({std::abs(a.x-b.x),std::abs(a.y-b.y),std::abs(a.z-b.z),std::abs(a.w-b.w)});
@@ -17,6 +18,12 @@ static bool checkSpherePatches(const vk::SphereManifold* actual,const vk::Sphere
     for(unsigned i=0;i<n;i++) {
         const auto& a=actual[i];
         const auto& b=expected[i];
+        if(a.state!=b.state || a.patchChanged!=b.patchChanged || a.touchChanged!=b.touchChanged ||
+           a.contacts!=b.contacts || a.contacts>24) {
+            std::fprintf(stderr,"Mesh %u state CUDA %08x %u/%u/%u Vulkan %08x %u/%u/%u\n",
+                i,b.state,b.touchChanged,b.patchChanged,b.contacts,a.state,a.touchChanged,a.patchChanged,a.contacts);
+            return false;
+        }
         if(a.patches>4 || a.patches!=b.patches || std::memcmp(a.counts,b.counts,sizeof(a.counts))) {
             std::fprintf(stderr,"Mesh %u patches: CUDA %u (%u %u %u %u) Vulkan %u (%u %u %u %u)\n",
                 i,b.patches,b.counts[0],b.counts[1],b.counts[2],b.counts[3],a.patches,
@@ -29,7 +36,55 @@ static bool checkSpherePatches(const vk::SphereManifold* actual,const vk::Sphere
             std::fprintf(stderr,"Mesh %u relative transform mismatch\n",i);
             return false;
         }
+        const auto& r=generated[i];
+        const auto& e=reports[i];
+        touches+=a.touchChanged;
+        changes+=a.patchChanged;
+        if(std::memcmp(r.forcesAndFaces,e.forcesAndFaces,a.contacts*8)) {
+            std::fprintf(stderr,"Mesh %u face indices or initial forces differ\n",i);
+            return false;
+        }
+        if(a.patches) {
+            PxContactStreamIterator it(reinterpret_cast<const PxU8*>(r.patches),
+                reinterpret_cast<const PxU8*>(r.points),r.forcesAndFaces+a.contacts,a.patches,a.contacts);
+            unsigned j=0,patch=0;
+            while(it.hasNextPatch()) {
+                it.nextPatch();
+                const unsigned start=j,m0=it.getMaterialIndex0(),m1=it.getMaterialIndex1();
+                if(m0>=regression::mesh::materialCount || m1>=regression::mesh::materialCount) return false;
+                materialsSeen|=1u<<(m0*regression::mesh::materialCount+m1);
+                while(it.hasNextContact()) {
+                    if(j>=a.contacts) return false;
+                    it.nextContact();
+                    const auto x=regression::mesh::pack(it.getContactPoint(),it.getSeparation());
+                    const auto y=e.points[j];
+                    if(!compare(x,y) || it.getFaceIndex1()!=e.forcesAndFaces[a.contacts+j]) {
+                        std::fprintf(stderr,"Mesh %u SDK point %u CUDA %.9g %.9g %.9g %.9g Vulkan %.9g %.9g %.9g %.9g\n",
+                            i,j,y.x,y.y,y.z,y.w,x.x,x.y,x.z,x.w);
+                        return false;
+                    }
+                    ++j;
+                }
+                if(j-start!=a.counts[patch++]) return false;
+            }
+            if(j!=a.contacts || patch!=a.patches) return false;
+            iterated+=j;
+        }
         for(unsigned j=0;j<a.patches;j++) {
+            PxContactPatch actualPatch,cudaPatch;
+            std::memcpy(&actualPatch,r.patches+4*j,sizeof(actualPatch));
+            std::memcpy(&cudaPatch,e.patches+4*j,sizeof(cudaPatch));
+            if(std::memcmp(&actualPatch.mMassModification,&cudaPatch.mMassModification,sizeof(actualPatch.mMassModification)) ||
+               actualPatch.nbContacts!=cudaPatch.nbContacts || actualPatch.startContactIndex!=cudaPatch.startContactIndex ||
+               actualPatch.materialFlags!=cudaPatch.materialFlags || actualPatch.internalFlags!=cudaPatch.internalFlags ||
+               actualPatch.materialIndex0!=cudaPatch.materialIndex0 || actualPatch.materialIndex1!=cudaPatch.materialIndex1 ||
+               !compare(regression::mesh::pack(actualPatch.normal,actualPatch.restitution),regression::mesh::pack(cudaPatch.normal,cudaPatch.restitution)) ||
+               !compare({actualPatch.staticFriction,actualPatch.dynamicFriction,actualPatch.damping,0},{cudaPatch.staticFriction,cudaPatch.dynamicFriction,cudaPatch.damping,0})) {
+                std::fprintf(stderr,"Mesh %u SDK patch %u CUDA materials %u/%u flags %u/%u Vulkan %u/%u flags %u/%u\n",
+                    i,j,cudaPatch.materialIndex0,cudaPatch.materialIndex1,cudaPatch.materialFlags,cudaPatch.internalFlags,
+                    actualPatch.materialIndex0,actualPatch.materialIndex1,actualPatch.materialFlags,actualPatch.internalFlags);
+                return false;
+            }
             if(!a.counts[j] || a.counts[j]>6) return false;
             points+=a.counts[j];
             for(unsigned l=0;l<a.counts[j];l++) {
@@ -45,11 +100,13 @@ static bool checkSpherePatches(const vk::SphereManifold* actual,const vk::Sphere
             }
         }
     }
-    if(frame) std::printf("Mesh history %u: %u patches, %u points, max abs %.9g\n",frame,patches,points,largest);
+    if(points!=iterated) return false;
+    if(frame) std::printf("Mesh history %u: %u patches, %u points, %u touch and %u patch changes, max abs %.9g\n",
+                          frame,patches,points,touches,changes,largest);
     else if(n==regression::mesh::queryCount(true)) {
         std::printf("Mesh manifolds: %u patches, %u points, %u four-patch pairs, max abs %.9g\n",
                     patches,points,full,largest);
-        if(!full || points<=patches) return false;
+        if(!full || points<=patches || !touches || !changes || materialsSeen!=0x1ffffffu) return false;
     }
     return true;
 }
@@ -66,10 +123,12 @@ static bool replaySphereHistory(vk::MeshMidphase& pass,DeviceBuffers& io,const v
     std::vector<vk::MeshQuery> data(n);
     std::vector<int> lengths(n);
     std::vector<vk::SphereManifold> oracle(n),expected(n);
+    std::vector<vk::SphereReport> reports(n),ordered(n);
     unsigned cached=0,rebuilt=0;
     for(unsigned f=1;f<=test::historyFrames;f++) {
         if(!ref.read(reinterpret_cast<char*>(lengths.data()),n*sizeof(lengths[0])) ||
-           !ref.read(reinterpret_cast<char*>(oracle.data()),n*sizeof(oracle[0]))) return false;
+           !ref.read(reinterpret_cast<char*>(oracle.data()),n*sizeof(oracle[0])) ||
+           !ref.read(reinterpret_cast<char*>(reports.data()),n*sizeof(reports[0]))) return false;
         // Translation equality then nextafter, quaternion equality then
         // nextafter, sign reversal, and projection loss despite valid pose.
         if((f==2 && lengths[24]!=-1) || (f==3 && lengths[24]<=0) ||
@@ -81,6 +140,7 @@ static bool replaySphereHistory(vk::MeshMidphase& pass,DeviceBuffers& io,const v
             data[slot]=test::movingSphere(i,f);
             data[slot].meshBase=bases[test::meshIndex(i)];
             expected[slot]=oracle[i];
+            ordered[slot]=reports[i];
             if(lengths[i]<-1 || lengths[i]>int(capacity)) return false;
             if(lengths[i]==-1) cached++;
             else { rebuilt++; required+=unsigned(lengths[i]); }
@@ -96,7 +156,7 @@ static bool replaySphereHistory(vk::MeshMidphase& pass,DeviceBuffers& io,const v
                 if(lengths[i]!=-1) return false;
                 reused[i]=data[test::dispatchSlot(i,f)];
             }
-            vk::MeshStream only={d[0],d[1],d[2],d[8],first.records,subset,0,true,1.f,prior};
+            vk::MeshStream only={d[0],d[1],d[2],d[8],first.records,subset,0,true,1.f,prior,d+4,test::materialCount};
             if(!pass.begin() || !io.upload(cmd,1,reused.data(),n*sizeof(data[0])) ||
                !io.upload(cmd,8,nullptr,size_t(only.candidateBytes())) || !pass.record(cmd,only)) return false;
             barrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT,
@@ -109,12 +169,12 @@ static bool replaySphereHistory(vk::MeshMidphase& pass,DeviceBuffers& io,const v
             const auto& st=*static_cast<const vk::MeshStatus*>(h[2].mapped);
             const auto* ranges=reinterpret_cast<const vk::MeshRange*>(&st+1);
             if(st.error || st.requiredLo || st.requiredHi || st.groupsX || st.groupsY ||
-               !checkSpherePatches(static_cast<const vk::SphereManifold*>(h[8].mapped),oracle.data(),subset))
+               !checkSpherePatches(static_cast<const vk::SphereManifold*>(h[8].mapped),oracle.data(),subset,reports.data()))
                 return false;
             for(unsigned i=0;i<subset;i++) if(ranges[i].reusedSlot!=i+1) return false;
         }
         const unsigned out=5+(f%2);
-        vk::MeshStream s={d[0],d[1],d[7],d[out],first.records,n,capacity,true,1.f,prior};
+        vk::MeshStream s={d[0],d[1],d[7],d[out],first.records,n,capacity,true,1.f,prior,d+4,test::materialCount};
         const size_t size=size_t(s.candidateBytes());
         std::vector<unsigned char> before(size,0xcd);
         if(f>2) std::memcpy(before.data(),h[out].mapped,size);
@@ -131,7 +191,7 @@ static bool replaySphereHistory(vk::MeshMidphase& pass,DeviceBuffers& io,const v
                 bad.previous.offset+=4;
                 if(pass.record(cmd,bad)) return false;
                 bad.previous.offset=prior.offset;
-                bad.previous.pairs++;
+                bad.previous.pairs+=n;
                 if(pass.record(cmd,bad)) return false;
             }
             if(!pass.record(cmd,s)) return false;
@@ -167,7 +227,7 @@ static bool replaySphereHistory(vk::MeshMidphase& pass,DeviceBuffers& io,const v
                 }
                 offset+=r.count;
             }
-            return offset==required && st.requiredLo==required && checkSpherePatches(output,expected.data(),n,f);
+            return offset==required && st.requiredLo==required && checkSpherePatches(output,expected.data(),n,ordered.data(),f);
         };
         if(f==1) {
             const auto slot=data[0].cacheSlot;
@@ -227,16 +287,20 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
     if(spheres && !ref.read(reinterpret_cast<char*>(reference.data()),total*sizeof(reference[0]))) return false;
     std::vector<vk::SphereManifold> patches(spheres ? queries : 0);
     if(spheres && !ref.read(reinterpret_cast<char*>(patches.data()),patches.size()*sizeof(patches[0]))) return false;
+    std::vector<vk::SphereReport> reports(spheres ? queries : 0);
+    if(spheres && !ref.read(reinterpret_cast<char*>(reports.data()),reports.size()*sizeof(reports[0]))) return false;
     DeviceBuffers io(ctx);
     auto* d=io.device;
     auto* h=io.host;
     const auto cmd=pass.cmd;
     vk::MeshStream s={d[0],d[1],d[2],d[3],records,queries,total,spheres};
+    if(spheres) { s.materials=d+4; s.materialCount=test::materialCount; }
     std::vector<unsigned char> initial(size_t(s.candidateBytes())+sizeof(expected[0]),0xcd);
     auto submit=[&](unsigned error,bool first,bool resetQueries) {
         const unsigned required=unsigned(std::lower_bound(expected.begin(),expected.end(),s.pairs,
             [](const vk::MeshCandidate& hit,unsigned count) { return hit.manager<count; })-expected.begin());
         if(!pass.begin()) return false;
+        if(first && spheres && !io.upload(cmd,4,test::materials,sizeof(test::materials))) return false;
         if(first && (!io.upload(cmd,0,geometry.data(),records*16) ||
                      !io.upload(cmd,2,nullptr,size_t(s.scratchBytes()),spheres) ||
                      !io.upload(cmd,3,initial.data(),initial.size()))) return false;
@@ -254,8 +318,10 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
                 bad.capacity=total;
                 bad.toleranceLength=0;
                 if(pass.record(cmd,bad)) return false;
-                if(!io.upload(cmd,4,nullptr,size_t(s.scratchBytes()))) return false;
-                vk::MeshStream noIndirect={d[0],d[1],d[4],d[3],records,queries,total,true};
+                bad.toleranceLength=1.f;
+                ++bad.materialCount;
+                if(pass.record(cmd,bad)) return false;
+                vk::MeshStream noIndirect={d[0],d[1],h[2],d[3],records,queries,total,true};
                 if(pass.record(cmd,noIndirect)) return false;
             }
         }
@@ -306,7 +372,7 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
             return false;
         if(spheres) {
             if(std::memcmp(results+k,initial.data(),(total-k)*sizeof(*results)) ||
-               !checkSpherePatches(reinterpret_cast<const vk::SphereManifold*>(results+total),patches.data(),s.pairs))
+               !checkSpherePatches(reinterpret_cast<const vk::SphereManifold*>(results+total),patches.data(),s.pairs,reports.data()))
                 return false;
             constexpr float limit=8*std::numeric_limits<float>::epsilon();
             unsigned contacts=0,deferred=0,edges=0,errors=0,kept=0;
@@ -361,6 +427,9 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
         data.back()=last;
         data.back().shapePos.w=0;
         if(!submit(1,false,true)) return false;
+        data.back()=last;
+        data.back().meshMaterial=test::materialCount;
+        if(!submit(16,false,true)) return false;
     }
     data.back()=last;
     data.back().meshBase=records-1;

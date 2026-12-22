@@ -38,6 +38,8 @@ struct MeshStream
     bool spheres=false;
     float toleranceLength=1.f;
     MeshHistory previous={};
+    const Buffer* materials=nullptr; // PrimitiveMaterial[] enables per-query SDK output
+    PxU32 materialCount=0;
     MeshHistory history() const
     {
         if(!spheres || !pairs) return {};
@@ -47,14 +49,15 @@ struct MeshStream
     VkDeviceSize candidateBytes() const
     {
         return VkDeviceSize(capacity)*(sizeof(MeshCandidate)+(spheres ? sizeof(SphereTriangle) : 0)) +
-               (spheres ? VkDeviceSize(pairs)*sizeof(SphereManifold) : 0);
+               (spheres ? VkDeviceSize(pairs)*sizeof(SphereManifold) : 0) +
+               (materials ? VkDeviceSize(pairs)*sizeof(SphereReport) : 0);
     }
 };
 class MeshMidphase final : public ComputePass
 {
-    ComputePass sphere,post,merge,refresh;
+    ComputePass sphere,post,merge,refresh,reports;
 public:
-    explicit MeshMidphase(Context& context) : ComputePass(context),sphere(context),post(context),merge(context),refresh(context) {}
+    explicit MeshMidphase(Context& context) : ComputePass(context),sphere(context),post(context),merge(context),refresh(context),reports(context) {}
     bool init();
     // A failed count/validation pass never publishes a partial candidate list.
     bool record(VkCommandBuffer target,const MeshStream& stream);

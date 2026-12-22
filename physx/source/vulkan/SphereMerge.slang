@@ -67,6 +67,18 @@ uint reduceSphere(uint mask,uint lane,float depth)
     return vote((mask&(1u<<lane))!=0 && rank<3,lane);
 }
 
+void publishState(uint dst,Query q,uint patches,uint4 counts)
+{
+    uint old=q.initialState;
+    if(q.cacheSlot!=0) old=geometry[priorSlot(q)+52].x;
+    uint prev=(old>>8)&255,flags=(old>>16)&255;
+    bool hit=patches!=0;
+    uint next=(flags&~3u)|(hit ? 2u : 1u);
+    uint changed=uint(((flags&2)!=0)!=hit || (flags&3)==0);
+    candidates[dst+52]=uint4((prev<<24)|(next<<16)|(patches<<8),changed,uint(prev!=patches),
+                            counts.x+counts.y+counts.z+counts.w);
+}
+
 [numthreads(32,1,1)]
 void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
@@ -74,7 +86,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     if(job>=p.pairs || scratch[0].x!=0) return;
     uint4 range=scratch[2+job];
     uint base=p.level+range.z;
-    uint dst=p.capacity*4+job*52;
+    uint dst=p.capacity*4+job*53;
     Query q=queries[job];
     float3 center=relativeCenter(q);
     if(range.w!=0) {
@@ -93,6 +105,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
             candidates[dst+1]=geometry[src+1];
             candidates[dst+50]=counts;
             candidates[dst+51]=geometry[src+51];
+            publishState(dst,q,geometry[src+51].x,counts);
         }
         return;
     }
@@ -181,5 +194,6 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
         }
         candidates[dst+50]=counts;
         candidates[dst+51]=uint4(patches,q.manager,q.base,asuint(q.shapePos.w));
+        publishState(dst,q,patches,counts);
     }
 }

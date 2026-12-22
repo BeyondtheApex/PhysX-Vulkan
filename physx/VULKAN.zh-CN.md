@@ -10,7 +10,7 @@
 & ./engine/physx/tests/vulkan/Run-Windows.ps1
 ```
 
-单独运行 Vulkan 粗筛和场景测试时可加 `-VulkanOnly`。重放 TGS 需要同时加 `-TgsReference D:\path\tgs.ref`，参考文件来自相同源码和测试版本的 `out/cuda/tgs.ref`。格式标记为 `PhysX-4f5f4773/TGS/24`，旧文件需重新生成。写入完成并成功关闭文件后才在同一目录替换参考文件，避免读到部分结果。`-SkipBuild` 仅在已确认库是最新构建时使用。CUDA 参考机的目标架构可通过 `-CudaArch` 指定，本机为 86。脚本要求验证层，启用同步校验。验证层报错、任何 Vulkan 重复对、逐帧集合不同、TGS 数值检查不通过或构建丢失着色器依赖均应导致失败。
+单独运行 Vulkan 粗筛和场景测试时可加 `-VulkanOnly`。重放 TGS 需要同时加 `-TgsReference D:\path\tgs.ref`，参考文件来自相同源码和测试版本的 `out/cuda/tgs.ref`。格式标记为 `PhysX-4f5f4773/TGS/25`，旧文件需重新生成。写入完成并成功关闭文件后才在同一目录替换参考文件，避免读到部分结果。`-SkipBuild` 仅在已确认库是最新构建时使用。CUDA 参考机的目标架构可通过 `-CudaArch` 指定，本机为 86。脚本要求验证层，启用同步校验。验证层报错、任何 Vulkan 重复对、逐帧集合不同、TGS 数值检查不通过或构建丢失着色器依赖均应导致失败。
 
 SDK 自身从 `engine/physx` 顶层 CMake 开启 `PX_GENERATE_VULKAN_PROJECTS=ON` 并关闭 `PX_GENERATE_GPU_PROJECTS` 即可选择 Vulkan。构建时将 SPIR-V 嵌入库，运行时使用 Vulkan 加载器。当前 Vulkan 构建仍保留上游的 `DISABLE_CUDA_PHYSX`，许多 CUDA 专有场景接口仍待改造。原 CUDA 配置保留，尚未验证两种后端同库共存。测试脚本的双构建方式是当前验证基准。
 
@@ -160,7 +160,15 @@ CUDA 先按碰撞对排序再二分查找。Vulkan 按碰撞对建哈希表，�
 
 原始 CUDA 缓存和 Vulkan 缓存各自在 GPU 上连续传递九帧。Vulkan 每帧重排查询次序。共 9,585 次决策，4,197 次复用和 5,388 次重建逐项匹配，缓存数值最大绝对误差为 1.79×10⁻⁷。覆盖平移和旋转阈值及相邻浮点数、四元数变号、投影失效、移除重建、只用缓存且候选容量为零的批次、错误槽位和每帧容量少一的重试。
 
-此路径尚未接入公开场景。仍需实现逐面材质解析、最终接触输出与求解器回写，以及其他几何体与三角网格的逐三角形接触。二次遍历、哈希冲突与大接触片归并的性能还需实测。
+### 网格接触输出
+
+[球体网格接触输出](source/vulkan/SphereFinish.slang) 使用与其他刚体窄相共享的[材质合并函数](source/vulkan/Material.slangh)。提供 `MeshStream::materials` 后，先校验材质索引、系数、合并模式与输入次序标记，错误位 16 会阻止整批写出。每个查询的 `SphereReport` 预留四个 `PxContactPatch`、二十四个 `PxContact` 及力和面索引区域。力在求解前清零，有效面索引紧接有效力数组。只有对应 `SphereManifold` 计数以内的字段有效。当前状态字、触碰变化和接触片数变化随管理器历史迁移。新建或重置时使用 `initialState`。
+
+参考端运行 [convexTrimeshFinishContacts](source/gpunarrowphase/src/CUDA/convexMeshOutput.cu)。交换输入次序时，接触片法线取反，球面点仍由未翻转法线求得，材质索引保持球体在前、网格在后。基线帧及九个历史帧共 10,918 个接触片、11,653 个接触点。用 SDK 的 `PxContactStreamIterator` 读取 Vulkan 输出，对照 CUDA 的点顺序、世界坐标、分离距离、法线、摩擦、恢复系数、阻尼、材质标志、面索引及状态变化。覆盖五种材质的 25 种有序组合。连续十帧的浮点最大绝对误差为 4.77×10⁻⁷。
+
+另在独立 PowerShell 进程移除 CUDA 环境变量及工具链路径，确认无法解析 `nvcc`，以 `-VulkanOnly -TgsReference` 复用现有 Vulkan 构建目录并重放保存的对照数据。四个 PhysX 动态库和两个测试程序的 `dumpbin /dependents` 结果均未列出 CUDA、PhysXGpu 或 NVRTC。此项验证使用安装了 NVIDIA 驱动与 CUDA 工具包的 RTX 3070 Laptop 机器，仍需在未安装 CUDA 的其他厂商设备上从空目录构建和运行。
+
+这里验证的是形状级材质和关闭 `eENABLE_AVERAGE_POINT` 的路径。固定版本 CUDA 内核按形状材质合并，另行写出烹制面编号。开启平均点时，该函数会增加分配计数，尚需核实后续写入和消费规则。逐面材质解析、平均点、跨管理器的流压紧、求解器回写和公开场景接入仍待完成。还需覆盖其他几何体与三角网格的接触，并实测二次遍历、哈希冲突及大接触片归并的性能。
 
 ## 窄相变化和接触报告
 

@@ -26,6 +26,11 @@ extern "C" __global__ void convexTrimeshCorrelate(const ConvexMeshPair*,PxReal**
     const ConvexTriContacts**,PxgPersistentContactMultiManifold*,PxsContactManagerOutput*,PxU32*,PxU32,PxReal,
     ConvexTriContact*,PxU32*);
 
+extern "C" __global__ void convexTrimeshFinishContacts(const ConvexMeshPair*,const PxsCachedTransform*,
+    const PxgShape*,const PxgContactManagerInput*,PxsContactManagerOutput*,const PxgPersistentContactMultiManifold*,
+    PxU32,const PxsMaterialData*,PxU8*,PxU8*,PxU8*,bool,PxgPatchAndContactCounters*,PxU32*,PxU32*,
+    PxU8*,PxU8*,PxU8*,PxU32,PxU32,PxU32);
+
 namespace regression { namespace mesh {
 struct ReferenceError : PxErrorCallback
 {
@@ -64,8 +69,73 @@ static PxU8* meshUpload(const Gu::TriangleMesh& mesh)
     std::memcpy(map+nt+nv+1,mesh.mTrianglesReferences,3*nt*4);
     return reinterpret_cast<PxU8*>(upload(raw.data(),raw.size()));
 }
+static bool finishMesh(const ConvexMeshPair* meta,const PxsCachedTransform* transform,const PxgShape* geom,
+    const PxgContactManagerInput* pairs,PxsContactManagerOutput* out,const PxgPersistentContactMultiManifold* pcm,
+    std::vector<vk::SphereManifold>& patches,std::vector<vk::SphereReport>& reports)
+{
+    static_assert(sizeof(PxContactPatch)==64 && sizeof(PxContact)==16,"SDK mesh report format");
+    const unsigned n=unsigned(patches.size());
+    std::vector<PxsMaterialData> mats(materialCount);
+    for(unsigned i=0;i<materialCount;i++) {
+        const auto& src=materials[i];
+        auto& m=mats[i];
+        m.dynamicFriction=src.dynamicFriction;
+        m.staticFriction=src.staticFriction;
+        m.restitution=src.restitution;
+        m.damping=src.damping;
+        m.flags=PxMaterialFlags(PxU16(src.flags));
+        m.fricCombineMode=PxU8(src.frictionMode);
+        m.restCombineMode=PxU8(src.restitutionMode);
+        m.dampingCombineMode=PxU8(src.dampingMode);
+    }
+    std::vector<PxsContactManagerOutput> outputs(n);
+    std::vector<PxU8> streams(n*256),points(n*384),forces(n*192);
+    std::vector<unsigned> changes(2*n);
+    PxgPatchAndContactCounters totals={};
+    auto* count=upload(&totals);
+    auto* table=upload(mats.data(),mats.size());
+    auto* stream=upload(streams.data(),streams.size());
+    auto* point=upload(points.data(),points.size());
+    auto* force=upload(forces.data(),forces.size());
+    auto* flags=upload(changes.data(),changes.size());
+    convexTrimeshFinishContacts<<<(n+1)/2,64>>>(meta,transform,geom,pairs,out,pcm,n,table,point,stream,force,false,
+        count,flags,flags+n,stream,point,force,n*256,n*384,n*192);
+    CUDA_CALL(cudaGetLastError());
+    CUDA_CALL(cudaMemcpy(&totals,count,sizeof(totals),cudaMemcpyDeviceToHost));
+    if(totals.overflowError || totals.patchesBytes>streams.size() || totals.contactsBytes>points.size() ||
+       totals.forceAndIndiceBytes>forces.size()) return false;
+    CUDA_CALL(cudaMemcpy(outputs.data(),out,n*sizeof(outputs[0]),cudaMemcpyDeviceToHost));
+    CUDA_CALL(cudaMemcpy(changes.data(),flags,n*8,cudaMemcpyDeviceToHost));
+    CUDA_CALL(cudaMemcpy(streams.data(),stream,totals.patchesBytes,cudaMemcpyDeviceToHost));
+    CUDA_CALL(cudaMemcpy(points.data(),point,totals.contactsBytes,cudaMemcpyDeviceToHost));
+    CUDA_CALL(cudaMemcpy(forces.data(),force,totals.forceAndIndiceBytes,cudaMemcpyDeviceToHost));
+    unsigned pc=0,nc=0;
+    for(unsigned i=0;i<n;i++) {
+        const auto& o=outputs[i];
+        auto& dst=patches[i];
+        std::memcpy(&dst.state,&o.allflagsStart,4);
+        dst.touchChanged=changes[i];
+        dst.patchChanged=changes[n+i];
+        dst.contacts=o.nbContacts;
+        if(o.nbPatches!=dst.patches || dst.contacts>24) return false;
+        if(!dst.contacts) continue;
+        pc+=dst.patches;
+        nc+=dst.contacts;
+        const size_t a=uintptr_t(o.contactPatches)-uintptr_t(stream);
+        const size_t b=uintptr_t(o.contactPoints)-uintptr_t(point);
+        const size_t c=uintptr_t(o.contactForces)-uintptr_t(force);
+        if(a>=totals.patchesBytes || a+64*dst.patches>totals.patchesBytes ||
+           b>=totals.contactsBytes || b+16*dst.contacts>totals.contactsBytes ||
+           c>=totals.forceAndIndiceBytes || c+8*dst.contacts>totals.forceAndIndiceBytes) return false;
+        std::memcpy(reports[i].patches,streams.data()+a,64*dst.patches);
+        std::memcpy(reports[i].points,points.data()+b,16*dst.contacts);
+        std::memcpy(reports[i].forcesAndFaces,forces.data()+c,8*dst.contacts);
+    }
+    for(void* ptr:std::initializer_list<void*>{count,table,stream,point,force,flags}) CUDA_CALL(cudaFree(ptr));
+    return pc*64==totals.patchesBytes && nc*16==totals.contactsBytes && nc*8==totals.forceAndIndiceBytes;
+}
 static bool writeMeshFrame(FILE* file,bool spheres,unsigned frame,Gu::TriangleMesh** meshes,
-    PxU8** gpu,PxU8* hull,PxgPersistentContactMultiManifold* pcm)
+    PxU8** gpu,PxU8* hull,PxgPersistentContactMultiManifold* pcm,PxsContactManagerOutput* out)
 {
     const unsigned n=queryCount(spheres);
     std::vector<PxgContactManagerInput> inputs(n);
@@ -79,6 +149,13 @@ static bool writeMeshFrame(FILE* file,bool spheres,unsigned frame,Gu::TriangleMe
         const unsigned a=2*i,b=a+1;
         inputs[i]=i%2 ? PxgContactManagerInput{b,a,b,a} : PxgContactManagerInput{a,b,a,b};
         const auto q=spheres ? movingSphere(i,frame) : query(i,false);
+        shapes[a].materialIndex=q.sphereMaterial;
+        shapes[b].materialIndex=q.meshMaterial;
+        if(!q.cacheSlot && spheres) {
+            PxsContactManagerOutput initial={};
+            std::memcpy(&initial.allflagsStart,&q.initialState,4);
+            CUDA_CALL(cudaMemcpy(out+i,&initial,sizeof(initial),cudaMemcpyHostToDevice));
+        }
         if(frame && !q.cacheSlot) {
             manifolds[i].clear();
             CUDA_CALL(cudaMemcpy(pcm+i,&manifolds[i],sizeof(manifolds[i]),cudaMemcpyHostToDevice));
@@ -122,6 +199,7 @@ static bool writeMeshFrame(FILE* file,bool spheres,unsigned frame,Gu::TriangleMe
     CUDA_CALL(cudaMemcpy(info.data(),meta,n*sizeof(info[0]),cudaMemcpyDeviceToHost));
     std::vector<vk::SphereTriangle> results;
     std::vector<vk::SphereManifold> patches(spheres ? n : 0);
+    std::vector<vk::SphereReport> reports(spheres ? n : 0);
     if(spheres) {
         const unsigned total=counts[0];
         void** pointers=nullptr;
@@ -229,6 +307,7 @@ static bool writeMeshFrame(FILE* file,bool spheres,unsigned frame,Gu::TriangleMe
         CUDA_CALL(cudaFree(temp));
         CUDA_CALL(cudaFree(pointers));
         CUDA_CALL(cudaFree(more));
+        if(!finishMesh(meta,transform,geom,pairs,out,pcm,patches,reports)) return false;
     }
     for(void* ptr:std::initializer_list<void*>{pairs,transform,boxes,distance,geom,meta,counters,stack})
         CUDA_CALL(cudaFree(ptr));
@@ -242,7 +321,8 @@ static bool writeMeshFrame(FILE* file,bool spheres,unsigned frame,Gu::TriangleMe
         }
         std::printf("CUDA mesh history %u: %u reused, %u candidates\n",frame,reused,counts[0]);
         return std::fwrite(lengths.data(),sizeof(int),n,file)==n &&
-               std::fwrite(patches.data(),sizeof(patches[0]),n,file)==n;
+               std::fwrite(patches.data(),sizeof(patches[0]),n,file)==n &&
+               std::fwrite(reports.data(),sizeof(reports[0]),n,file)==n;
     }
     std::sort(hits.begin(),hits.end(),[](const uint4& a,const uint4& b) {
         return a.x==b.x ? a.z<b.z : a.x<b.x;
@@ -268,7 +348,8 @@ static bool writeMeshFrame(FILE* file,bool spheres,unsigned frame,Gu::TriangleMe
     return std::fwrite(counts,sizeof(unsigned),1,file)==1 &&
            std::fwrite(reference.data(),sizeof(reference[0]),reference.size(),file)==reference.size() &&
            (!spheres || std::fwrite(results.data(),sizeof(results[0]),results.size(),file)==results.size()) &&
-           (!spheres || std::fwrite(patches.data(),sizeof(patches[0]),n,file)==n);
+           (!spheres || std::fwrite(patches.data(),sizeof(patches[0]),n,file)==n) &&
+           (!spheres || std::fwrite(reports.data(),sizeof(reports[0]),n,file)==n);
 }
 static bool writeMesh(FILE* file,bool spheres)
 {
@@ -291,8 +372,11 @@ static bool writeMesh(FILE* file,bool spheres)
     std::vector<PxgPersistentContactMultiManifold> manifolds(n);
     for(auto& m:manifolds) m.clear();
     auto* pcm=upload(manifolds.data(),n);
+    std::vector<PxsContactManagerOutput> outputs(n);
+    auto* out=upload(outputs.data(),n);
     for(unsigned f=0;f<=(spheres ? historyFrames : 0u);f++)
-        if(!writeMeshFrame(file,spheres,f,meshes,gpu,hull,pcm)) return false;
+        if(!writeMeshFrame(file,spheres,f,meshes,gpu,hull,pcm,out)) return false;
+    CUDA_CALL(cudaFree(out));
     CUDA_CALL(cudaFree(pcm));
     CUDA_CALL(cudaFree(hull));
     for(unsigned i=0;i<(spheres ? 4u : 3u);i++) { CUDA_CALL(cudaFree(gpu[i])); meshes[i]->release(); }

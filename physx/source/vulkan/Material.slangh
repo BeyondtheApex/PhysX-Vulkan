@@ -1,0 +1,29 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+float combine(float a,float b,uint mode)
+{
+    if(mode==0) return (a+b)*0.5;
+    if(mode==1) return min(a,b);
+    if(mode==2) return a*b;
+    return max(a,b);
+}
+float4 combineMaterials(float4 x,float4 y,uint4 f,uint4 g,out uint flags)
+{
+    uint3 mode=max(f.yzw,g.yzw);
+    flags=f.x|g.x;
+    float dyn=0,sta=0;
+    if((flags&1)!=0) flags|=2;
+    else {
+        dyn=max(combine(x.x,y.x,mode.x),0.0);
+        sta=max(combine(x.y,y.y,mode.x),dyn);
+    }
+    bool cx=x.z<0,cy=y.z<0;
+    bool ax=(f.x&16)!=0,ay=(g.x&16)!=0;
+    if(cx && cy && ax!=ay) return float4(sta,dyn,ax ? x.zw : y.zw);
+    float r=combine(x.z,y.z,cx!=cy ? 1 : mode.y);
+    float d=combine(x.w,y.w,cx!=cy ? 3 : mode.z);
+    if(cx && cy && mode.y==2) r=-r;
+    return float4(sta,dyn,r,d);
+}

@@ -9,6 +9,7 @@ struct Params {
 };
 struct Query {
     float4 lo,hi,shapePos,shapeQ,localCenter,meshPos,meshQ,scale,scaleQ;
+    uint sphereMaterial,meshMaterial,flip,initialState;
     uint base,manager,meshShape,cacheSlot;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
@@ -42,7 +43,7 @@ float4 relativeRotation(Query q)
 }
 float3 relativeCenter(Query q) { return rotate(inv(q.meshQ),q.shapePos.xyz-q.meshPos.xyz); }
 // Refresh and merge bind the read-only previous manifold buffer at binding 0.
-uint priorSlot(Query q) { return p.parent+52*(q.cacheSlot-1); }
+uint priorSlot(Query q) { return p.parent+53*(q.cacheSlot-1); }
 float3 vertexSpace(Query q,float3 v)
 {
     return rotate(inv(q.scaleQ),rotate(q.scaleQ,v)/q.scale.xyz);

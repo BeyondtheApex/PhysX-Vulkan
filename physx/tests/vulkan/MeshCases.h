@@ -3,11 +3,20 @@
 #include "cooking/PxCooking.h"
 #include "geometry/PxMeshScale.h"
 #include "../../source/vulkan/MeshData.h"
+#include "../../source/vulkan/PrimitiveData.h"
 #include <cmath>
 #include <vector>
 
 namespace regression { namespace mesh {
 using namespace physx;
+constexpr vk::PrimitiveMaterial materials[]={
+    {0.5f,0.625f,0.2f,0,0,0,0,0},
+    {0.75f,0.25f,0.8f,0,0,1,3,1},
+    {0.1f,0.4f,0.15f,0,1,2,2,2},
+    {0.35f,0.6f,-32.f,2.f,16,3,1,3},
+    {0.45f,0.8f,-64.f,5.f,0,2,2,0}
+};
+constexpr unsigned materialCount=sizeof(materials)/sizeof(materials[0]);
 constexpr unsigned gridQueries=1057;
 constexpr unsigned layers[]={6,7,31,32,33,64,65,129};
 constexpr float spacing=1.f/1048576;
@@ -18,7 +27,7 @@ inline PxTriangleMesh* cook(unsigned index,bool gpu=true)
     const unsigned side=sizes[index],pitch=side+1;
     std::vector<PxVec3> vertices;
     std::vector<PxU32> faces;
-    std::vector<PxMaterialTableIndex> materials;
+    std::vector<PxMaterialTableIndex> slots;
     if(index==3) {
         // All projected points coincide in sphere space. Depths differ
         // by less than the cluster bias, including across batch boundaries.
@@ -28,7 +37,7 @@ inline PxTriangleMesh* cook(unsigned index,bool gpu=true)
             vertices.emplace_back(0.f,y,1.f);
             vertices.emplace_back(1.f,y,-1.f);
             faces.insert(faces.end(),{3*i,3*i+1,3*i+2});
-            materials.push_back(PxMaterialTableIndex(i%7));
+            slots.push_back(PxMaterialTableIndex(i%7));
         }
     } else for(unsigned z=0;z<=side;z++)
         for(unsigned x=0;x<=side;x++)
@@ -38,8 +47,8 @@ inline PxTriangleMesh* cook(unsigned index,bool gpu=true)
             if(x==side || z==side) continue;
             const unsigned a=x+pitch*z,b=a+pitch;
             faces.insert(faces.end(),{a,b,a+1,a+1,b,b+1});
-            materials.push_back(PxMaterialTableIndex((x+2*z)%7));
-            materials.push_back(PxMaterialTableIndex((5*x+z+3)%7));
+            slots.push_back(PxMaterialTableIndex((x+2*z)%7));
+            slots.push_back(PxMaterialTableIndex((5*x+z+3)%7));
         }
     PxTriangleMeshDesc desc;
     desc.points.count=PxU32(vertices.size());
@@ -49,8 +58,8 @@ inline PxTriangleMesh* cook(unsigned index,bool gpu=true)
     desc.triangles.stride=3*sizeof(PxU32);
     desc.triangles.data=faces.data();
     if(index!=1) {
-        desc.materialIndices.data=materials.data();
-        desc.materialIndices.stride=sizeof(materials[0]);
+        desc.materialIndices.data=slots.data();
+        desc.materialIndices.stride=sizeof(slots[0]);
     }
     PxCookingParams params{PxTolerancesScale()};
     params.buildGPUData=gpu;
@@ -106,6 +115,10 @@ inline vk::MeshQuery query(unsigned i,bool spheres)
         q.scale=pack(PxVec3(1));
         q.meshRotation=q.shapeRotation=q.scaleRotation=pack(PxQuat(PxIdentity));
     }
+    q.sphereMaterial=i%materialCount;
+    q.meshMaterial=(i/materialCount)%materialCount;
+    q.flip=i%2;
+    q.initialState=((i%3)<<16)|((i%5)<<8)|((i%2)<<20);
     q.manager=i;
     q.meshShape=2*i+1;
     return q;

@@ -98,33 +98,11 @@ uint validate(Shape s)
     if(!all(isfinite(asfloat(data[m]))) || any(data[m+1].yzw>3) || data[m+1].x>255) return 8;
     return 0;
 }
-float combine(float a,float b,uint mode)
-{
-    if(mode==0) return (a+b)*0.5;
-    if(mode==1) return min(a,b);
-    if(mode==2) return a*b;
-    return max(a,b);
-}
+#include "Material.slangh"
 float4 material(uint i,uint j,out uint flags)
 {
     uint a=materialBase(i),b=materialBase(j);
-    float4 x=asfloat(data[a]),y=asfloat(data[b]);
-    uint4 f=data[a+1],g=data[b+1];
-    uint3 mode=max(f.yzw,g.yzw);
-    flags=f.x|g.x;
-    float dyn=0,sta=0;
-    if((flags&1)!=0) flags|=2;
-    else {
-        dyn=max(combine(x.x,y.x,mode.x),0.0);
-        sta=max(combine(x.y,y.y,mode.x),dyn);
-    }
-    bool cx=x.z<0,cy=y.z<0;
-    bool ax=(f.x&16)!=0,ay=(g.x&16)!=0;
-    if(cx && cy && ax!=ay) return float4(sta,dyn,ax ? x.zw : y.zw);
-    float r=combine(x.z,y.z,cx!=cy ? 1 : mode.y);
-    float d=combine(x.w,y.w,cx!=cy ? 3 : mode.z);
-    if(cx && cy && mode.y==2) r=-r;
-    return float4(sta,dyn,r,d);
+    return combineMaterials(asfloat(data[a]),asfloat(data[b]),data[a+1],data[b+1],flags);
 }
 float inner(float3 a,float3 b) { return mad(a.z,b.z,mad(a.x,b.x,a.y*b.y)); }
 float sq(float3 v) { return inner(v,v); }
