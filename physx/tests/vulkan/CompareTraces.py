@@ -1,5 +1,6 @@
 """Compare full per-frame broadphase outputs with the SDK scene's event semantics."""
 import argparse
+import math
 from pathlib import Path
 
 
@@ -41,9 +42,35 @@ def compare(reference: Path, candidate: Path):
           f"{repeats} repeated CUDA records, 0 repeated Vulkan records")
 
 
+def compare_scenes(reference: Path, candidate: Path):
+    # Event timing and multiplicity are exact. The remaining columns are
+    # unrounded FP32 output printed with nine significant digits.
+    names = ("height", "velocity", "wake", "height B", "velocity B", "impulse", "friction")
+    expected = reference.read_text(encoding="ascii").splitlines()
+    actual = candidate.read_text(encoding="ascii").splitlines()
+    if len(expected) != 320 or len(actual) != 320:
+        raise ValueError("Incomplete scene trace")
+    maxima = [0.0] * len(names)
+    for index, (a, b) in enumerate(zip(expected, actual)):
+        left, right = a.split(), b.split()
+        if len(left) != 15 or len(right) != 15 or left[:8] != right[:8] or (
+            int(left[0]), int(left[1])
+        ) != divmod(index, 160):
+            raise ValueError(f"Scene record {index} differs: {a} / {b}")
+        for i, name in enumerate(names):
+            diff = abs(float(left[8+i]) - float(right[8+i]))
+            if not math.isfinite(diff) or diff > 2e-6:
+                raise ValueError(f"Scene record {index} {name} differs: {a} / {b}")
+            maxima[i] = max(maxima[i], diff)
+    print(f"{len(actual)} public GPU dynamics frames match, max abs {max(maxima):.9g}")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("cuda", type=Path)
     parser.add_argument("vulkan", type=Path)
+    parser.add_argument("--scenes", nargs=2, type=Path)
     args = parser.parse_args()
     compare(args.cuda, args.vulkan)
+    if args.scenes:
+        compare_scenes(*args.scenes)

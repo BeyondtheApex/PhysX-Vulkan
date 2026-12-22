@@ -21,9 +21,10 @@ struct Errors : PxErrorCallback
 {
     std::atomic<int> failures{0};
     const char* expectedError=nullptr;
+    PxErrorCode::Enum expectedCode=PxErrorCode::eINVALID_OPERATION;
     void reportError(PxErrorCode::Enum code, const char* message, const char* file, int line) override
     {
-        if(expectedError && code==PxErrorCode::eINVALID_OPERATION && std::strstr(message,expectedError))
+        if(expectedError && code==expectedCode && std::strstr(message,expectedError))
         {
             expectedError=nullptr;
             return;
@@ -184,13 +185,210 @@ using DeviceContext=PxCudaContextManager;
 using DeviceContext=PxVulkanContext;
 #endif
 
-// Deliberately exercise the SDK's independent GPU broadphase setting. Dynamics
-// are left at the stock CPU setting on BOTH sides of this specific comparison.
-static bool testScene(PxPhysics& physics, DeviceContext& context, bool packIDs)
+static PxFilterFlags notifyContacts(PxFilterObjectAttributes,PxFilterData,PxFilterObjectAttributes,PxFilterData,
+                                    PxPairFlags& flags,const void*,PxU32)
+{
+    flags=PxPairFlag::eCONTACT_DEFAULT|PxPairFlag::eNOTIFY_TOUCH_FOUND|PxPairFlag::eNOTIFY_TOUCH_LOST|
+          PxPairFlag::eNOTIFY_TOUCH_PERSISTS|PxPairFlag::eNOTIFY_CONTACT_POINTS;
+    return PxFilterFlag::eDEFAULT;
+}
+
+struct ContactLog final : PxSimulationEventCallback
+{
+    unsigned found=0,persist=0,lost=0,points=0,anchors=0;
+    float impulse=0,friction=0;
+    bool valid=true;
+    void onConstraintBreak(PxConstraintInfo*,PxU32) override {}
+    void onWake(PxActor**,PxU32) override {}
+    void onSleep(PxActor**,PxU32) override {}
+    void onAdvance(const PxRigidBody*const*,const PxTransform*,PxU32) override {}
+    void onTrigger(PxTriggerPair*,PxU32) override {}
+    void onContact(const PxContactPairHeader&,const PxContactPair* pairs,PxU32 count) override
+    {
+        for(PxU32 i=0;i<count;++i)
+        {
+            const auto& pair=pairs[i];
+            if(pair.events&PxPairFlag::eNOTIFY_TOUCH_FOUND) ++found;
+            if(pair.events&PxPairFlag::eNOTIFY_TOUCH_PERSISTS) ++persist;
+            if(pair.events&PxPairFlag::eNOTIFY_TOUCH_LOST) { ++lost; continue; }
+            PxContactPairPoint contacts[2];
+            PxContactPairFrictionAnchor patch[2];
+            const auto n=pair.extractContacts(contacts,2);
+            const auto m=pair.extractFrictionAnchors(patch,2);
+            valid &= n==1 && n==pair.contactCount;
+            points+=n;
+            anchors+=m;
+            for(unsigned j=0;j<n;++j)
+            {
+                const auto& c=contacts[j];
+                valid &= c.position.isFinite() && c.normal.isNormalized() && c.impulse.isFinite() && PxIsFinite(c.separation);
+                impulse+=c.impulse.magnitude();
+            }
+            for(unsigned j=0;j<m;++j)
+            {
+                valid &= patch[j].position.isFinite() && patch[j].impulse.isFinite();
+                friction+=patch[j].impulse.magnitude();
+            }
+        }
+    }
+};
+
+static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* trace,bool dynamicPair)
+{
+    Dispatcher dispatcher;
+    ContactLog log,totals;
+    PxSceneDesc desc(physics.getTolerancesScale());
+    desc.cpuDispatcher=&dispatcher;
+    desc.gravity=PxVec3(0,dynamicPair ? 0.f : -9.81f,0);
+    desc.filterShader=notifyContacts;
+    desc.simulationEventCallback=&log;
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.solverType=PxSolverType::eTGS;
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+#ifdef TEST_CUDA
+    desc.cudaContextManager=&context;
+    auto* scene=physics.createScene(desc);
+#else
+    auto* scene=dynamicPair ? PxCreateVulkanScene(physics,desc,context) : physics.createScene(desc);
+#endif
+    if(!scene) return false;
+    auto* material=physics.createMaterial(0.5f,0.5f,dynamicPair ? 1.f : 0.f);
+    auto* a=physics.createRigidDynamic(PxTransform(PxVec3(0,2,0)));
+    auto* b=dynamicPair ? physics.createRigidDynamic(PxTransform(PxVec3(0,0,0))) : nullptr;
+    auto* ground=dynamicPair ? nullptr : physics.createRigidStatic(PxTransform(PxVec3(0,-0.5f,0)));
+    auto* sphere=physics.createShape(PxSphereGeometry(0.5f),*material);
+    a->attachShape(*sphere);
+    a->setSolverIterationCounts(8,3);
+    a->setLinearVelocity(PxVec3(0,dynamicPair ? -2.f : 0.f,0));
+    scene->addActor(*a);
+    if(b)
+    {
+        b->attachShape(*sphere);
+        b->setLinearVelocity(PxVec3(0,2,0));
+        scene->addActor(*b);
+    }
+    else
+    {
+        auto* box=physics.createShape(PxBoxGeometry(10,0.5f,10),*material);
+        ground->attachShape(*box);
+        box->release();
+        scene->addActor(*ground);
+    }
+    sphere->release();
+    bool ok=true;
+    for(unsigned frame=0;frame<160 && ok;++frame)
+    {
+        if(!b && frame==80)
+        {
+            ok &= a->isSleeping();
+            a->setLinearVelocity(PxVec3(0,2,0));
+        }
+        log=ContactLog();
+        PxU32 error=0;
+        ok &= scene->simulate(1.f/60.f) && scene->fetchResults(true,&error) && !error && log.valid;
+        std::fprintf(trace,"%d %u %u %u %u %u %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n",int(dynamicPair),frame,
+            unsigned(a->isSleeping()),log.found,log.persist,log.lost,log.points,log.anchors,
+            a->getGlobalPose().p.y,a->getLinearVelocity().y,a->getWakeCounter(),b ? b->getGlobalPose().p.y : 0.f,
+            b ? b->getLinearVelocity().y : 0.f,log.impulse,log.friction);
+        totals.found+=log.found;
+        totals.persist+=log.persist;
+        totals.lost+=log.lost;
+        totals.points+=log.points;
+        totals.anchors+=log.anchors;
+        totals.impulse+=log.impulse;
+    }
+    ok &= totals.found==(b ? 1u : 2u) && totals.lost==1 && totals.points && totals.impulse>0.f;
+    if(b) ok &= a->getLinearVelocity().y>0 && b->getLinearVelocity().y<0;
+    else ok &= a->isSleeping() && totals.persist>0 && totals.anchors>0;
+    std::printf("Scene TGS %s found/persist/lost %u/%u/%u, points %u, anchors %u, impulse %.9g: %s\n",
+        b ? "dynamic" : "wake",totals.found,totals.persist,totals.lost,totals.points,totals.anchors,
+        totals.impulse,ok ? "PASS" : "FAIL");
+    a->release();
+    if(b) b->release();
+    if(ground) ground->release();
+    material->release();
+    scene->release();
+    return ok;
+}
+
+// Force manager growth across a scan workgroup, swap removal of live
+// contacts, edge reuse and an empty bucket. Check all surviving bodies.
+static bool testManagerChurn(PxPhysics& physics,DeviceContext& context)
+{
+    Dispatcher dispatcher;
+    ContactLog log;
+    PxSceneDesc desc(physics.getTolerancesScale());
+    desc.cpuDispatcher=&dispatcher;
+    desc.gravity=PxVec3(0,-9.81f,0);
+    desc.filterShader=notifyContacts;
+    desc.simulationEventCallback=&log;
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.solverType=PxSolverType::eTGS;
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+#ifdef TEST_CUDA
+    desc.cudaContextManager=&context;
+    auto* scene=physics.createScene(desc);
+#else
+    auto* scene=PxCreateVulkanScene(physics,desc,context);
+#endif
+    if(!scene) return false;
+    auto* material=physics.createMaterial(0.5f,0.5f,0.f);
+    auto* ground=physics.createRigidStatic(PxTransform(PxVec3(0,-0.5f,0)));
+    auto* slab=physics.createShape(PxBoxGeometry(30,0.5f,30),*material);
+    ground->attachShape(*slab);
+    slab->release();
+    scene->addActor(*ground);
+    auto* sphere=physics.createShape(PxSphereGeometry(0.5f),*material);
+    PxRigidDynamic* bodies[137]={};
+    bool ok=true;
+    for(unsigned step=0;step<12 && ok;++step)
+    {
+        unsigned existing=0,added=0;
+        for(unsigned i=0;i<137;++i)
+        {
+            const bool wanted=step<2 ? i<3 : step<5 ? true : step<7 ? i%3==1 :
+                              step<9 ? true : step==9 ? false : i<17;
+            if(!wanted && bodies[i]) { bodies[i]->release(); bodies[i]=nullptr; }
+            else if(wanted && !bodies[i])
+            {
+                const PxVec3 p(2.f*float(i%12)-11.f,0.5f,2.f*float(i/12)-11.f);
+                auto* b=physics.createRigidDynamic(PxTransform(p));
+                ok &= b->attachShape(*sphere) && scene->addActor(*b);
+                bodies[i]=b;
+                ++added;
+            }
+            else if(wanted) ++existing;
+        }
+        log=ContactLog();
+        PxU32 error=0;
+        ok &= scene->simulate(1.f/60.f) && scene->fetchResults(true,&error) && !error;
+        ok &= log.valid && log.found==added && log.persist==existing && log.points==existing+added;
+        for(auto* body:bodies) if(body)
+            ok &= PxAbs(body->getGlobalPose().p.y-0.5f)<1e-5f && body->getLinearVelocity().magnitude()<1e-5f;
+        if(!ok)
+            std::printf("Manager churn step %u expected %u/%u found %u/%u with %u points, error %u\n",
+                step,added,existing,log.found,log.persist,log.points,error);
+    }
+    for(auto* body:bodies) if(body) body->release();
+    sphere->release();
+    ground->release();
+    material->release();
+    scene->release();
+    std::printf("Scene manager churn across 137 slots: %s\n",ok ? "PASS" : "FAIL");
+    return ok;
+}
+
+// Exercise both independent GPU broadphase and the full rigid TGS path.
+static bool testScene(PxPhysics& physics, DeviceContext& context, bool packIDs,bool dynamics=false)
 {
     Dispatcher dispatcher;
     PxSceneDesc desc(physics.getTolerancesScale());
     desc.gravity=PxVec3(0,-9.81f,0);
+    if(dynamics)
+    {
+        desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+        desc.solverType=PxSolverType::eTGS;
+    }
     desc.cpuDispatcher=&dispatcher;
     desc.filterShader=filter;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
@@ -212,7 +410,8 @@ static bool testScene(PxPhysics& physics, DeviceContext& context, bool packIDs)
     scene->addActor(*ground);
     auto* shape=physics.createShape(PxSphereGeometry(0.5f),*material);
     PxRigidDynamic* bodies[2]={};
-    bool ok=true;
+    bool ok=!dynamics || ((scene->getFlags()&PxSceneFlag::eENABLE_GPU_DYNAMICS) &&
+                           scene->getSolverType()==PxSolverType::eTGS);
     for(unsigned i=0;i<2;++i)
     {
         auto* body=physics.createRigidDynamic(PxTransform(PxVec3(0,3,0)));
@@ -224,15 +423,19 @@ static bool testScene(PxPhysics& physics, DeviceContext& context, bool packIDs)
     shape->release();
     for(unsigned frame=0;frame<150 && ok;++frame)
     {
-        scene->simulate(1.0f/60.0f);
-        ok &= scene->fetchResults(true);
+        PxU32 error=0;
+        const bool submitted=dynamics && packIDs ?
+            scene->collide(1.0f/60.0f) && scene->fetchCollision(true) && scene->advance() :
+            scene->simulate(1.0f/60.0f);
+        ok &= submitted && scene->fetchResults(true,&error) && !error;
         const PxVec3 a=bodies[0]->getGlobalPose().p, b=bodies[1]->getGlobalPose().p;
         if(!a.isFinite() || !b.isFinite() || (a-b).magnitude()>0.0001f || a.y < 0.35f) ok=false;
     }
     const float height=bodies[0]->getGlobalPose().p.y;
     ok &= height>0.48f && height<0.52f;
-    std::printf("PxScene GPU broadphase, packed=%d, height=%.8f: %s\n",
-                int(packIDs),double(height),ok ? "PASS" : "FAIL");
+    if(dynamics) ok &= bodies[0]->isSleeping() && bodies[1]->isSleeping();
+    std::printf("PxScene GPU broadphase, TGS=%d, packed=%d, height=%.8f, sleeping=%d: %s\n",
+                int(dynamics),int(packIDs),double(height),int(bodies[0]->isSleeping()),ok ? "PASS" : "FAIL");
     for(auto* body:bodies) body->release();
     ground->release();
     material->release();
@@ -279,6 +482,40 @@ static bool testNoFallback(PxPhysics& physics,Errors& errors)
     return !scene && !errors.expectedError;
 }
 
+static bool testRejectedPair(PxPhysics& physics,DeviceContext& context,Errors& errors)
+{
+    Dispatcher dispatcher;
+    PxSceneDesc desc(physics.getTolerancesScale());
+    desc.cpuDispatcher=&dispatcher;
+    desc.filterShader=filter;
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.solverType=PxSolverType::eTGS;
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+    auto* scene=PxCreateVulkanScene(physics,desc,context);
+    if(!scene) return false;
+    auto* material=physics.createMaterial(0.5f,0.5f,0.f);
+    auto* shape=physics.createShape(PxBoxGeometry(0.5f,0.5f,0.5f),*material);
+    auto* a=physics.createRigidDynamic(PxTransform(PxVec3(0,0,0)));
+    auto* b=physics.createRigidDynamic(PxTransform(PxVec3(0,0.8f,0)));
+    a->attachShape(*shape);
+    b->attachShape(*shape);
+    shape->release();
+    scene->addActor(*a);
+    scene->addActor(*b);
+    PxU32 state=0;
+    errors.expectedCode=PxErrorCode::eINTERNAL_ERROR;
+    errors.expectedError="primitive generation (status 2)";
+    bool ok=scene->simulate(1.f/60.f) && scene->fetchResults(true,&state);
+    ok &= !errors.expectedError && state==PxU32(PxErrorCode::eINTERNAL_ERROR);
+    errors.expectedCode=PxErrorCode::eINVALID_OPERATION;
+    errors.expectedError=nullptr;
+    a->release();
+    b->release();
+    material->release();
+    scene->release();
+    return ok;
+}
+
 static bool testSceneOverflow(PxPhysics& physics,Errors& errors)
 {
     Dispatcher dispatcher;
@@ -313,7 +550,7 @@ static bool testSceneOverflow(PxPhysics& physics,Errors& errors)
 
 int main(int argc,char** argv)
 {
-    if(argc!=2) return 2;
+    if(argc!=3) return 2;
 #ifdef _MSC_VER
     FILE* trace=nullptr;
     if(fopen_s(&trace,argv[1],"wb")!=0) return 3;
@@ -357,9 +594,23 @@ int main(int argc,char** argv)
     manager->release();
     ok &= testScene(*physics,*context,false);
     ok &= testScene(*physics,*context,true);
+    ok &= testScene(*physics,*context,false,true);
+    ok &= testScene(*physics,*context,true,true);
+#ifdef _MSC_VER
+    FILE* dynamics=nullptr;
+    if(fopen_s(&dynamics,argv[2],"wb")!=0) return 3;
+#else
+    FILE* dynamics=std::fopen(argv[2],"wb");
+#endif
+    if(!dynamics) return 3;
+    ok &= testDynamicsTrace(*physics,*context,dynamics,false);
+    ok &= testDynamicsTrace(*physics,*context,dynamics,true);
+    ok &= std::fclose(dynamics)==0;
+    ok &= testManagerChurn(*physics,*context);
 #ifndef TEST_CUDA
     if(!testRollback(*context,errors)) { std::puts("rollback failed"); ok=false; }
     if(!testNoFallback(*physics,errors)) { std::puts("CPU substitution guard failed"); ok=false; }
+    if(!testRejectedPair(*physics,*context,errors)) { std::puts("unimplemented geometry guard failed"); ok=false; }
     if(!testSceneOverflow(*physics,errors)) { std::puts("scene overflow guard failed"); ok=false; }
     // A live broadphase holds a strong context reference.
     context->release();

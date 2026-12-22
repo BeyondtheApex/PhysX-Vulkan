@@ -4,6 +4,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "ScScene.h"
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "vulkan/SceneDynamics.h"
+#endif
 #include "BpBroadPhase.h"
 #include "ScConstraintCore.h"
 #include "ScArticulationJointCore.h"
@@ -843,7 +846,8 @@ Sc::Scene::Scene(const PxSceneDesc& desc, PxU64 contextID, Bp::BroadPhase* exter
 
 	const bool useEnhancedDeterminism = mPublicFlags & PxSceneFlag::eENABLE_ENHANCED_DETERMINISM;
 
-	mSimpleIslandManager = PX_NEW(IG::SimpleIslandManager)(useEnhancedDeterminism, useGpuBroadphase || useGpuDynamics, contextID);
+	const bool useVulkanDynamics = externalBP && (desc.flags & PxSceneFlag::eENABLE_GPU_DYNAMICS);
+	mSimpleIslandManager = PX_NEW(IG::SimpleIslandManager)(useEnhancedDeterminism, useGpuBroadphase || useGpuDynamics || useVulkanDynamics, contextID);
 	PX_ASSERT(mSimpleIslandManager);
 
 	PxvNphaseImplementationFallback* cpuNphaseImplementation = createNphaseImplementationContext(*mLLContext, &mSimpleIslandManager->getAccurateIslandSim(), *allocator, useGpuDynamics);
@@ -852,6 +856,12 @@ Sc::Scene::Scene(const PxSceneDesc& desc, PxU64 contextID, Bp::BroadPhase* exter
 	{
 		// PT: we must pass mPublicFlags to the contexts in case it has been tweaked by the above code
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		if(useVulkanDynamics)
+			mDynamicsContext = vk::createSceneDynamics(*mLLContext, *cpuNphaseImplementation, *mSimpleIslandManager,
+				*allocator, *externalBP, desc, contextID);
+		else
+#endif
 		if (desc.solverType == PxSolverType::ePGS)
 		{
 			mDynamicsContext = createDynamicsContext(&mLLContext->getNpMemBlockPool(), mLLContext->getTaskPool(), mLLContext->getSimStats(),

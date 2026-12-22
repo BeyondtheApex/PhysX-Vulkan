@@ -65,6 +65,8 @@ public:
     }
     bool init();
     bool hasFailed() const { return failed; }
+    Context& context() { return ctx; }
+    void fail() { failed=true; }
     PxBroadPhaseType::Enum getType() const override { return PxBroadPhaseType::eGPU; }
     void release() override { PX_DELETE_THIS; }
     void preBroadPhase(const Bp::BroadPhaseUpdateData&) override {}
@@ -298,6 +300,9 @@ bool hasBroadPhaseError(const Bp::BroadPhase& bp)
 {
     return static_cast<const GpuBroadPhase&>(bp).hasFailed();
 }
+
+Context& sceneDevice(Bp::BroadPhase& bp) { return static_cast<GpuBroadPhase&>(bp).context(); }
+void failScene(Bp::BroadPhase& bp) { static_cast<GpuBroadPhase&>(bp).fail(); }
 
 static Bp::BroadPhase* makeBroadPhase(PxVulkanContext& context, PxU32 limit, const PxGpuBroadPhaseDesc& config, bool fromScene)
 {

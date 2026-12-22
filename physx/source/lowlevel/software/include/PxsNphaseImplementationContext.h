@@ -50,6 +50,15 @@ private:
 	PX_NOCOPY(PxsContactManagers)
 };
 
+// Optional backend for a single batched dispatch after both manager lists
+// have been joined. The registry keeps ownership of IDs and output storage.
+struct PxsBatchNphase
+{
+	virtual void runNphase(PxsContactManagers& managers) = 0;
+protected:
+	~PxsBatchNphase() {}
+};
+
 class PxsNphaseImplementationContext : public PxvNphaseImplementationFallback
 {
 	PX_NOCOPY(PxsNphaseImplementationContext)
@@ -150,6 +159,7 @@ public:
 			PxArray<PxsContactManager*>		mGPU_CmFoundLost;
 
 			const bool						mGPU;
+			PxsBatchNphase*					mBatch = NULL;
 private:
 			void							unregisterContactManagerInternal(PxU32 npIndex, PxsContactManagers& managers, PxsContactManagerOutput* cmOutputs);
 

@@ -43,3 +43,6 @@ target_sources(PhysX PRIVATE "${_vk_src}/Context.cpp" "${_vk_src}/ComputePass.cp
 target_include_directories(PhysX PRIVATE "${_vk_gen}" "${PHYSX_ROOT_DIR}/source")
 target_compile_definitions(PhysX PUBLIC PX_SUPPORT_VULKAN_PHYSX=1)
 target_link_libraries(PhysX PRIVATE Vulkan::Vulkan)
+target_sources(PhysX PRIVATE "${_vk_src}/SceneDynamics.cpp")
+target_compile_definitions(SimulationController PRIVATE PX_SUPPORT_VULKAN_PHYSX=1)
+target_include_directories(SimulationController PRIVATE "${PHYSX_ROOT_DIR}/source")

@@ -65,7 +65,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     }
     cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG $define "/I$sdk/include" "$PSScriptRoot/BroadPhaseRegression.cpp" "/Fo$build/bp.obj" "/Fe$bin/bp.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib
     if ($LASTEXITCODE) { throw "$Backend test compile failed" }
-    & "$bin/bp.exe" "$build/bp.trace" 2>&1 | Tee-Object -FilePath "$build/bp.log"
+    & "$bin/bp.exe" "$build/bp.trace" "$build/scene.trace" 2>&1 | Tee-Object -FilePath "$build/bp.log"
     if ($LASTEXITCODE -or (Select-String -Path "$build/bp.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
         throw "See $build/bp.log"
     }
@@ -162,8 +162,8 @@ if (!$VulkanOnly) {
 }
 Invoke-BroadPhaseTest vk engine
 if (!$VulkanOnly) {
-    python "$PSScriptRoot/CompareTraces.py" "$Workspace/out/cuda/bp.trace" "$Workspace/out/vk/bp.trace"
-    if ($LASTEXITCODE) { throw 'Broadphase traces differ' }
+    python "$PSScriptRoot/CompareTraces.py" "$Workspace/out/cuda/bp.trace" "$Workspace/out/vk/bp.trace" --scenes "$Workspace/out/cuda/scene.trace" "$Workspace/out/vk/scene.trace"
+    if ($LASTEXITCODE) { throw 'Broadphase or scene traces differ' }
     New-TgsReference
     $TgsReference = "$Workspace/out/cuda/tgs.ref"
 }

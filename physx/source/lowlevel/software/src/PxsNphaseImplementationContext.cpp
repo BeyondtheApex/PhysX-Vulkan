@@ -595,14 +595,16 @@ void PxsNphaseImplementationContext::updateContactManager(PxReal dt, bool /*hasC
 	//KS - temporarily put this here. TODO - move somewhere better
 	mContext.mMaxPatches = 0;
 	
-	processContactManager(dt, mNarrowPhasePairs.mOutputContactManagers.begin(), continuation);
+	if(!mBatch)
+		processContactManager(dt, mNarrowPhasePairs.mOutputContactManagers.begin(), continuation);
 }
 
 void PxsNphaseImplementationContext::secondPassUpdateContactManager(PxReal dt, PxBaseTask* continuation)
 {
 	PX_PROFILE_ZONE("Sim.queueNarrowPhase", mContext.mContextID);
 
-	processContactManagerSecondPass(dt, continuation);		
+	if(!mBatch)
+		processContactManagerSecondPass(dt, continuation);
 }
 
 void PxsNphaseImplementationContext::destroy()
@@ -630,7 +632,10 @@ void PxsNphaseImplementationContext::registerContactManager(PxsContactManager* c
 	const PxGeometryType::Enum geomType1 = workUnit.getGeomType1();
 
 	Gu::Cache cache;
-	mContext.createCache(cache, geomType0, geomType1);
+	if(mBatch)
+		cache.reset();
+	else
+		mContext.createCache(cache, geomType0, geomType1);
 
 	PxsContactManagerOutput& output = *mNewNarrowPhasePairs.mOutputContactManagers.insert();
 	PxMemZero(&output, sizeof(output));
@@ -730,6 +735,8 @@ void PxsNphaseImplementationContext::refreshContactManager(PxsContactManager* cm
 	else if (output.statusFlag & PxsContactManagerStatusFlag::eHAS_NO_TOUCH)
 		touching = -1;
 	registerContactManager(cm, interaction, touching, output.nbPatches);
+	if(mBatch)
+		PxMemCopy(mNewNarrowPhasePairs.mOutputContactManagers.back().pad, output.pad, sizeof(output.pad));
 }
 
 void PxsNphaseImplementationContext::unregisterContactManagerFallback(PxsContactManager* cm, PxsContactManagerOutput* /*cmOutputs*/)
@@ -842,6 +849,8 @@ void PxsNphaseImplementationContext::appendContactManagers()
 	mNewNarrowPhasePairs.clear();
 
 	appendNewLostPairs();
+	if(mBatch)
+		mBatch->runNphase(mNarrowPhasePairs);
 }
 
 void PxsNphaseImplementationContext::appendContactManagersFallback(PxsContactManagerOutput* cmOutputs)
