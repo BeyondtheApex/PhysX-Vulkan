@@ -201,5 +201,5 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
     std::printf("Scene manager changes: %u active edges added, %u removed, 6 invalid batches rejected\n",
                 scene.added,scene.removed);
     return scene.added && scene.removed && reported==single+2*dual && single && dual &&
-           single+dual<total && types==4095 && patches && touches && stats.valid;
+           single+dual<total && types==4095 && patches && touches && stats.valid && testManagers(pass,ref);
 }

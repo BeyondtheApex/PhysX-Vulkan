@@ -9,6 +9,13 @@ struct alignas(16) PrimitivePair
 {
     uint32_t shape0,shape1,transform0,transform1;
 };
+// Append to the input in destination slot order, padded to 16 bytes.
+// An old slot is consumed at most once. New entries use a packed seed.
+struct PrimitiveRemap
+{
+    uint32_t previous,seed; // UINT32_MAX selects seed
+};
+static_assert(sizeof(PrimitiveRemap)==8,"manager remap layout");
 struct alignas(16) PrimitiveShape
 {
     // Sphere r. Plane unused. Capsule half-height,r. Box half extents.

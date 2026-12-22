@@ -187,5 +187,23 @@ static bool writePrimitives(FILE* file)
         }
     }
     std::printf("Upstream sphereNphase_Kernel: %u pairs\n",total);
+    // Use identity-keyed state on the reference side. No Vulkan slot map.
+    using namespace regression::primitive;
+    std::vector<unsigned> history(capacity,8u<<16);
+    for(unsigned step=0;step<5;++step)
+    {
+        if(step==1) history[1]=history[130]=8u<<16;
+        if(step==3)
+        {
+            history.assign(capacity,8u<<16);
+            continue;
+        }
+        const auto ids=managerOrder(step);
+        auto c=managerCase(step,ids);
+        for(unsigned i=0;i<ids.size();++i) c.results[i].state=history[ids[i]];
+        cudaPrimitives(c,file);
+        for(unsigned i=0;i<ids.size();++i) history[ids[i]]=c.results[i].state;
+        if(std::fwrite(c.results.data(),sizeof(c.results[0]),ids.size(),file)!=ids.size()) return false;
+    }
     return true;
 }

@@ -5,7 +5,7 @@
 // Vulkan implementation of PhysX's sphere bucket, including plane/capsule
 // and capsule/capsule. A manager owns its patch and both point slots, so
 // changes of touch state never depend on a global allocation order.
-struct Params { uint pairs,shapes,materials,transforms,rowSize,stage,bodyCapacity; };
+struct Params { uint pairs,shapes,materials,transforms,rowSize,stage,bodyCapacity,remapOffset,previousPairs; };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> data;
 [[vk::binding(1,0)]] StructuredBuffer<float4> poses;
@@ -229,6 +229,22 @@ void main(uint3 tid:SV_DispatchThreadID)
     if(p.stage==0) {
         uint lo=min(a.type,b.type),hi=max(a.type,b.type);
         uint error=validate(a)|validate(b);
+        // Gather before any slot is overwritten, including cycles and
+        // refreshed managers that move from the old table to the new tail.
+        if(p.remapOffset!=0) {
+            uint4 v=data[p.remapOffset+id/2];
+            uint2 entry=(id&1)==0 ? v.xy : v.zw;
+            if(entry.x==0xffffffffu) {
+                if((entry.y&0xff0000ffu)!=0 || ((entry.y>>16)&3)==3) error|=16;
+                status[1+id]=entry.y;
+            } else if(entry.x>=p.previousPairs || entry.y!=0) error|=16;
+            else {
+                uint mask=1u<<(entry.x%32),oldMask;
+                InterlockedOr(status[1+p.pairs+entry.x/32],mask,oldMask);
+                if((oldMask&mask)!=0) error|=16;
+                status[1+id]=output[6*entry.x+5].x;
+            }
+        }
         if(!((lo==0 && hi<=3) || (lo>=1 && hi==2))) error|=2;
         if(error!=0) InterlockedOr(status[0],error);
         return;
@@ -241,7 +257,10 @@ void main(uint3 tid:SV_DispatchThreadID)
     else if(x.type==1) planeCapsule(h,x,y,margin);
     else capsules(h,x,y,margin);
     uint base=6*id;
-    uint old=output[base+5].x,prev=(old>>8)&255,flags=(old>>16)&255;
+    uint old;
+    if(p.remapOffset!=0) old=status[1+id];
+    else old=output[base+5].x;
+    uint prev=(old>>8)&255,flags=(old>>16)&255;
     bool hit=h.count!=0;
     uint next=(flags&~3u)|(hit ? 2u : 1u);
     uint changed=uint(((flags&2)!=0)!=hit || (flags&3)==0);

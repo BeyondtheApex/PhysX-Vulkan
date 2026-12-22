@@ -7,7 +7,7 @@ namespace {
 struct PrimitiveParams
 {
     PxU32 pairs,shapes,materials,transforms;
-    PxU32 rowSize,stage,bodyCapacity;
+    PxU32 rowSize,stage,bodyCapacity,remapOffset,previousPairs;
 };
 }
 bool PrimitiveNphase::init()
@@ -20,7 +20,7 @@ bool PrimitiveNphase::init()
 bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
 {
     const Buffer* buffers[]={&s.input,&s.poses,&s.contacts,&s.status,s.changes,s.reports};
-    if(!target || !s.status.handle || s.status.size<4 ||
+    if(!target || !s.status.handle || s.status.size<s.statusBytes() || (!s.remap && s.previousPairs) ||
        (s.changes && (!s.changes->handle || s.changes->size<ContactChanges::bytes(s.pairs))) ||
        (s.reports && (!s.changes || s.reports->size<ContactChanges::reportBytes(s.pairs)))) return false;
     for(PxU32 i=0;i<4+PxU32(s.changes!=NULL)+PxU32(s.reports!=NULL);++i)
@@ -34,16 +34,17 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
                       (s.bodyCapacity ? PxU64(s.transforms)*sizeof(PrimitiveInstance) : 0);
     const PxU64 poseBytes=s.bodyCapacity ? PxU64(s.bodyCapacity)*sizeof(TgsBodySim) :
                                          PxU64(s.transforms)*sizeof(PrimitiveTransform);
-    if(s.pairs && (!s.shapes || !s.materials || !s.transforms || s.input.size<bytes ||
+    const PxU64 remapBytes=s.remap ? ((PxU64(s.pairs)*sizeof(PrimitiveRemap)+15)&~PxU64(15)) : 0;
+    if(s.pairs && (!s.shapes || !s.materials || !s.transforms || s.input.size<bytes+remapBytes ||
        s.poses.size<poseBytes ||
-       s.contacts.size<PxU64(s.pairs)*sizeof(PrimitiveContact))) return false;
+       s.contacts.size<PxU64(PxMax(s.pairs,s.previousPairs))*sizeof(PrimitiveContact))) return false;
     VkMemoryBarrier dep={};
     dep.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     const auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,copy=VK_PIPELINE_STAGE_TRANSFER_BIT;
     dep.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_SHADER_WRITE_BIT;
     dep.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
     vkCmdPipelineBarrier(target,compute|copy,copy,0,1,&dep,0,NULL,0,NULL);
-    vkCmdFillBuffer(target,s.status.handle,0,4,0);
+    vkCmdFillBuffer(target,s.status.handle,0,s.statusBytes(),0);
     if(!s.pairs && s.changes) vkCmdFillBuffer(target,s.changes->handle,0,sizeof(ContactChangeHeader),0);
     dep.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(target,compute|copy,compute,0,1,&dep,0,NULL,0,NULL);
@@ -52,7 +53,8 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
     bind(target);
     const PxU32 groups=(s.pairs+127)/128,rows=(groups+65534)/65535;
     const PxU32 width=(groups+rows-1)/rows;
-    PrimitiveParams params={s.pairs,s.shapes,s.materials,s.transforms,width*128,0,s.bodyCapacity};
+    PrimitiveParams params={s.pairs,s.shapes,s.materials,s.transforms,width*128,0,s.bodyCapacity,
+                            s.remap ? PxU32(bytes/16) : 0,s.previousPairs};
     dep.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
     for(;params.stage<2;++params.stage)
     {

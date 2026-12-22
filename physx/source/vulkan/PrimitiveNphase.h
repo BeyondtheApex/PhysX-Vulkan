@@ -9,7 +9,7 @@ struct PrimitiveStream
     const Buffer& input; // PrimitivePair[], PrimitiveShape[], PrimitiveMaterial[]
     const Buffer& poses; // PrimitiveTransform[]
     const Buffer& contacts; // persistent PrimitiveContact[]
-    const Buffer& status; // uint32, invalid references 1, types 2, shape/pose 4, material 8
+    const Buffer& status; // invalid references 1, types 2, shape/pose 4, material 8, remap 16
     PxU32 pairs,shapes,materials,transforms;
     // Nonzero for device-resident rigid bodies. Append PrimitiveInstance[]
     // to input and bind a TgsBodySim[] scene as poses in that mode.
@@ -18,6 +18,14 @@ struct PrimitiveStream
     // Reports require changes. See ContactChanges for buffer sizing.
     const Buffer* changes=NULL;
     const Buffer* reports=NULL;
+    // Optional in-place migration. Append PrimitiveRemap[pairs] to input.
+    // Keep old contact storage intact up to previousPairs until execution.
+    bool remap=false;
+    PxU32 previousPairs=0;
+    VkDeviceSize statusBytes() const
+    {
+        return 4+(remap && pairs ? 4*(VkDeviceSize(pairs)+(VkDeviceSize(previousPairs)+31)/32) : 0);
+    }
 };
 class PrimitiveNphase final : public ComputePass
 {

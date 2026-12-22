@@ -142,7 +142,7 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($changes -match 'OpControlBarrier') -or ($changes -match 'OpAtomicIAdd')) {
         throw 'Contact compaction lost workgroup barriers or stable indexing'
     }
-    $kernels = 'Context','ComputePass','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','PrimitiveNphase','ContactChanges','ContactEvents' | ForEach-Object { "$objects/$_.cpp.obj" }
+    $kernels = 'Context','ComputePass','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','PrimitiveNphase','PrimitiveManagers','ContactChanges','ContactEvents' | ForEach-Object { "$objects/$_.cpp.obj" }
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsContactManager.cpp.obj"
     $internal = 'lowlevel/software/include','lowlevel/common/include/pipeline','lowlevel/api/include','common/src','geomutils/src' | ForEach-Object { "/I$sdk/source/$_" }
     cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" @internal "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/TgsRegression.cpp" "/Fo$build/tgs.obj" "/Fe$bin/tgs.exe" /link @kernels "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"

@@ -10,7 +10,7 @@
 & ./engine/physx/tests/vulkan/Run-Windows.ps1
 ```
 
-仅测试 Vulkan 粗筛时可加 `-VulkanOnly`。重放 TGS 需要同时加 `-TgsReference D:\path\tgs.ref`，参考文件来自相同源码和测试版本的 `out/cuda/tgs.ref`。格式标记为 `PhysX-4f5f4773/TGS/12`，旧文件需重新生成。`-SkipBuild` 仅在已确认库是最新构建时使用。CUDA 参考机的目标架构可通过 `-CudaArch` 指定，本机为 86。脚本要求验证层，启用同步校验。验证层报错、任何 Vulkan 重复对、逐帧集合不同、TGS 数值检查不通过或构建丢失着色器依赖均应导致失败。
+仅测试 Vulkan 粗筛时可加 `-VulkanOnly`。重放 TGS 需要同时加 `-TgsReference D:\path\tgs.ref`，参考文件来自相同源码和测试版本的 `out/cuda/tgs.ref`。格式标记为 `PhysX-4f5f4773/TGS/13`，旧文件需重新生成。`-SkipBuild` 仅在已确认库是最新构建时使用。CUDA 参考机的目标架构可通过 `-CudaArch` 指定，本机为 86。脚本要求验证层，启用同步校验。验证层报错、任何 Vulkan 重复对、逐帧集合不同、TGS 数值检查不通过或构建丢失着色器依赖均应导致失败。
 
 SDK 自身从 `engine/physx` 顶层 CMake 开启 `PX_GENERATE_VULKAN_PROJECTS=ON` 并关闭 `PX_GENERATE_GPU_PROJECTS` 即可选择 Vulkan。构建时将 SPIR-V 嵌入库，运行时使用 Vulkan 加载器。当前 Vulkan 构建仍保留上游的 `DISABLE_CUDA_PHYSX`，许多 CUDA 专有场景接口仍待改造。原 CUDA 配置保留，尚未验证两种后端同库共存。测试脚本的双构建方式是当前验证基准。
 
@@ -103,6 +103,14 @@ CUDA 对照中，活跃掩码、摩擦失效标志、只读数据和未使用槽
 [ContactEvents](source/vulkan/ContactEvents.cpp) 在提交完成后接收实际变化段和本次提交固定的管理器表。先检查所有分组，再按 `getIndex()` 写入触碰位图并输出接触片变化。SDK 报告可选，当前仅适用于未经修改的基本形状接触。GPU 生成 `PxContactPatch`、`PxContact` 和每个管理器的反向索引。TGS 按此索引直接写回冲量。主机绑定指针前检查容量、状态和索引一致性，调用方须保持映射和存储有效直至消费者结束。
 
 CUDA 对照通过上游 `cudaGJKEPA.cu.obj` 的两阶段变化收集内核产生。测试覆盖 127、128、129 和 16,384、16,385 的扫描边界，171,084 项变化逐字节匹配，SDK 迭代器读取 107,202 个接触点。使用真实 `PxsContactManager`、稀疏索引和禁用响应的对象验证触碰位图，测试维护的响应边集合增加 46,082 次、移除 26,250 次。另验证 6 组错误批次、报告末项损坏以及冲量容量少一项。移动平台和胶囊场景验证 SDK 报告冲量。以上为模块联测，未接通场景管理器生命周期、岛唤醒和用户回调。
+
+## 管理器删除、刷新和复用
+
+[PrimitiveManagers](source/vulkan/PrimitiveManagers.cpp) 使用 SDK 的 `mNpIndex`、分组号和新建标记，管理一个基本形状分组内的非拥有指针。首次注册前将 `mNpIndex` 置为无效值。已驻留表按上游 `removeLostPairsInternal` 的顺序用尾部幸存项填补空槽。待添加表删除时用尾项替换，刷新时将原状态来源带到新位置。调用方在 `prepare` 到完成之间冻结对象和分区边，按 `slots()` 顺序提交形状对并附上补齐至 16 字节的 `PrimitiveRemap` 表。已存在的接触存储扩容时须在设备上保留旧槽。没有换位或新增时可直接走原来的常驻槽路径。
+
+[窄相着色器](source/vulkan/PrimitiveNphase.slang) 在校验阶段从旧槽收集状态字，使用位图检测重复来源。新对象使用独立初始状态，所有组校验通过才覆盖原接触。状态区大小由 `PrimitiveStream::statusBytes()` 给出，映射错误置位 16。提交完成后以窄相状态调用 `finish`。成功才发布新编号，并通过 SDK 的 `processPartitionEdges` 更新关联的每个接触片引用。此步骤解决已有分区的引用维护，岛生成、分区创建及销毁仍需接入。
+
+[管理器回归](tests/vulkan/PrimitiveManagerRegression.h) 用独立按对象身份维护的 CUDA 窄相状态验证 518 次检测，包含跨工作组移位、刷新、同槽复用、清空和重建。三组非法映射保持整块接触存储及分区索引不变，随后使用原设备数据重试。另以 `IG::GPUExternalData` 检查链上多个分区引用、禁用响应、索引区不足和环形错误链。分区引用测试使用构造的边，尚未从完整场景产生。
 
 ## 仍需持续解决
 

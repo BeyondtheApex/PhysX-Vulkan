@@ -3,9 +3,11 @@
 #include "TgsBodies.h"
 #include "PrimitiveCases.h"
 #include "PrimitiveNphase.h"
+#include "PrimitiveManagers.h"
 #include "PxContact.h"
 #include "ContactEvents.h"
 #include "PxsContactManager.h"
+#include "PxsPartitionEdge.h"
 #include <limits>
 #include "extensions/PxDefaultAllocator.h"
 #include "foundation/PxPhysicsVersion.h"
@@ -280,6 +282,7 @@ struct ContactStats
 
 #include "TgsFrameRegression.h"
 #include "ContactEventRegression.h"
+#include "PrimitiveManagerRegression.h"
 #include "PrimitiveRegression.h"
 
 bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bool velocity,

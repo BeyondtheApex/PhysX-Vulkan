@@ -137,5 +137,34 @@ struct Case
 };
 constexpr unsigned sizes[]={1,127,128,129,1543,16384,16385};
 constexpr unsigned steps=4;
+
+// Explicit expected identities, independent of the Vulkan manager table.
+// Old slots 127 and 128 fill holes 1 and 4. The pending tail is changed
+// by a swap removal and a refresh. Step 3 empties the whole bucket.
+constexpr unsigned capacity=133;
+inline std::vector<unsigned> managerOrder(unsigned step)
+{
+    std::vector<unsigned> ids;
+    const unsigned keep=step==0 ? 132 : step==3 ? 0 : step==4 ? 129 : 126;
+    for(unsigned i=0;i<keep;++i) ids.push_back(i);
+    if(step==1 || step==2)
+    {
+        ids[1]=127;
+        ids[4]=128;
+        ids.push_back(4);
+        if(step==1) ids.insert(ids.end(),{1,130,129});
+    }
+    return ids;
+}
+inline Case managerCase(unsigned step,const std::vector<unsigned>& ids)
+{
+    Case c(capacity);
+    c.setPoses(step%4);
+    const auto all=c.pairs;
+    c.pairs.resize(ids.size());
+    c.results.resize(ids.size());
+    for(unsigned i=0;i<ids.size();++i) c.pairs[i]=all[ids[i]];
+    return c;
+}
 }
 }
