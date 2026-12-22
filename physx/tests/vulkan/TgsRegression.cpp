@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "TgsPrepCases.h"
+#include "TgsStaticCases.h"
 #include "TgsBodies.h"
 #include <limits>
 #include "extensions/PxDefaultAllocator.h"
@@ -166,6 +166,7 @@ struct ContactStats
 {
     unsigned differing=0, compared=0, slipping=0, sticking=0, loaded=0;
     unsigned packedRows=0,reservedRows=0;
+    unsigned staticLanes=0,staticJobs=0;
     float maxAbs=0;
     bool valid=true;
 
@@ -208,7 +209,7 @@ struct ContactStats
                 c.velocities[idx].w=v[idx].w;
             }
         };
-        for(const auto& patch:c.patches) if(patch.bodyA!=0xffffffffu)
+        for(const auto& patch:c.patches) if(patch.bodyA!=0xffffffffu && patch.slab!=0xffffffffu)
         {
             check(patch.outA,32);
             check(patch.outB,32);
@@ -310,9 +311,19 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
                 m.firstRow=0xffffffffu;
                 compact.push_back(m);
             }
-            if(!plan.build(counts.data(),uint32_t(counts.size()),width) ||
-               plan.count()!=compact.size() || plan.slabs()!=p.slabs || plan.batches()*192!=p.averageBase ||
-               !std::equal(contacts->ends.begin(),contacts->ends.end(),plan.ends())) return false;
+            if(!width) plan.staticOnly();
+            else if(!plan.build(counts.data(),uint32_t(counts.size()),width) ||
+                    !std::equal(contacts->ends.begin(),contacts->ends.end(),plan.ends())) return false;
+            if(plan.count()!=compact.size() || plan.slabs()!=p.slabs || plan.batches()*192!=p.averageBase) return false;
+            stream.staticWidth=raw->staticWidth;
+            for(size_t i=p.averageBase/192*32;i<raw->manifolds.size();++i)
+            {
+                auto m=raw->manifolds[i];
+                m.outB=0xdeadbeefu;
+                m.firstRow=0xffffffffu;
+                compact.push_back(m);
+                ++stream.staticCount;
+            }
             switch(routeFault)
             {
             case 1: compact[0].partition=uint32_t(counts.size()); break;
@@ -364,6 +375,12 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
         stream.ends=route ? plan.ends() : contacts->ends.data();
     }
     const auto statusCapacity=pass.statusBytes(layout,input,source);
+    if(stream.staticCount && !expectedStatus)
+    {
+        stats->staticLanes+=stream.staticCount;
+        const uint32_t jobs=stream.staticJobs(layout);
+        stats->staticJobs+=jobs ? jobs : stream.staticCount;
+    }
     if(routeFault==8) stream.rows=1;
     constexpr auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,copy=VK_PIPELINE_STAGE_TRANSFER_BIT;
     auto uploadPrep=[&]()
@@ -407,6 +424,7 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
         vkCmdCopyBuffer(cmd,d[2].handle,h[10].handle,1,&mask);
         barrier(cmd,copy,0,compute,0);
         pass.solveContacts();
+        pass.reduce();
         barrier(cmd,compute|copy,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,copy,VK_ACCESS_TRANSFER_READ_BIT);
         VkBufferCopy samples[4];
         for(unsigned j=0;j<4;++j)
@@ -426,11 +444,7 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
             barrier(cmd,copy,0,compute,0);
             if(!velocity) pass.reduce();
         }
-        if(contacts)
-        {
-            solve(step);
-            pass.reduce();
-        }
+        if(contacts) solve(step);
         pass.propagate(false);
         elapsed+=c.accelerationStep.w;
     }
@@ -438,7 +452,7 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
     for(unsigned i=0;i<velocities;++i)
     {
         if(contacts) solve(positions+i);
-        pass.reduce();
+        else pass.reduce();
         pass.propagate(true);
     }
     pass.writeContactReports();
@@ -724,7 +738,65 @@ bool runBodies(vk::TgsBodies& pass,std::istream& ref)
                 generated.differing,generated.compared,one,two,reused,rebuilt);
     std::printf("GPU routing: %u shuffled compact inputs, exact references, max abs %.9g\n",cases,double(routed.maxAbs));
     std::printf("GPU row allocation: %u actual rows within %u reserved slots\n",routed.packedRows,routed.reservedRows);
-    return generated.valid && routed.valid && routed.compared==generated.compared && routed.differing==generated.differing &&
+    ContactStats statics;
+    for(unsigned fault=0;fault<8;++fault)
+    {
+        regression::StaticCase bad(17,fault%2!=0,3,9,true);
+        auto& m=bad.manifolds[bad.p.averageBase/192*32];
+        switch(fault)
+        {
+        case 0: m.entry=1; break;
+        case 1: m.entry=0xffffffffu; break;
+        case 2: m.bodyA=bad.p.start-1; break;
+        case 3: m.bodyB=bad.p.start; break;
+        case 4: bad.frames[1].linearMass.w=1; break;
+        case 5: bad.frames[2].inertia1.y=0.5f; break;
+        case 6: bad.frames[1].kinematic=0; break;
+        case 7: bad.frames[0].kinematic=1; break;
+        }
+        if(!testBodies(pass,ref,bad,true,maxRotation,8192,&bad,&statics,&bad,nullptr,true)) return false;
+    }
+    std::printf("Static routing: 8 faults detected, solver state and reports preserved\n");
+    DeviceBuffers staticHistory(pass.ctx);
+    unsigned staticReused=0,staticRebuilt=0,movingLoaded=0;
+    unsigned platformReused=0,platformSeparated=0;
+    cases=0; maxRotation=0;
+    if(!regression::visitStatic([&](regression::StaticCase& c) {
+        if(!testBodies(pass,ref,c,true,maxRotation,0,&c,&statics,&c,&staticHistory.device[7],true) || !statics.valid)
+        {
+            std::fprintf(stderr,"Static case %u bodies %u dyn batches %u width %u\n",cases,c.p.bodies,c.p.averageBase/192,c.staticWidth);
+            return false;
+        }
+        for(size_t i=c.p.averageBase/192*32;i<c.patches.size();++i)
+        {
+            const auto& h=c.patches[i];
+            if(h.bodyB && c.report[c.manifolds[i].writeback]>0.f) ++movingLoaded;
+            if(c.historyStep>1)
+            {
+                const auto& f=c.cache[c.previousCount+i];
+                if(f.count && f.id0==255) ++staticReused;
+                else if(f.count && c.cache[i].count) ++staticRebuilt;
+                if(h.bodyB==1 && f.count)
+                {
+                    if(c.historyStep==4)
+                    {
+                        if(f.id0==255) return false;
+                        ++platformSeparated;
+                    }
+                    else if(f.id0==255) ++platformReused;
+                }
+            }
+        }
+        ++cases;
+        return true;
+    },false)) return false;
+    std::printf("Static and kinematic contacts: %u cases, %u rows, %u/%u differences, max abs %.9g, quaternion %.9g\n",
+                cases,statics.packedRows,statics.differing,statics.compared,double(statics.maxAbs),double(maxRotation));
+    std::printf("Static work: %u slots for %u patches, %u loaded kinematic patches, history %u reused, %u rebuilt\n",
+                statics.staticJobs,statics.staticLanes,movingLoaded,staticReused,staticRebuilt);
+    std::printf("Moving platform: %u retained anchors, %u rejected after separation\n",platformReused,platformSeparated);
+    return platformReused && platformSeparated && staticReused && staticRebuilt && movingLoaded && statics.staticJobs<statics.staticLanes &&
+           statics.valid && statics.loaded && generated.valid && routed.valid && routed.compared==generated.compared && routed.differing==generated.differing &&
            one && two && reused && rebuilt && lastPoint && ref.peek()==std::char_traits<char>::eof();
 }
 }

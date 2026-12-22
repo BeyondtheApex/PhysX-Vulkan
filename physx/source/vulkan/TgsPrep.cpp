@@ -15,8 +15,8 @@ bool TgsPrep::prepare(const PrepStream& s, const ContactStream& stream, const Av
                       const Buffer& status, PxU32 claimBase, PxU32 routeBase, float step, float invDt)
 {
     const PxU64 total = PxU64(p.start)+p.bodies;
-    const PxU64 patches = p.averageBase/192*32;
-    const PxU32 entries = s.plan ? s.plan->count() : PxU32(patches);
+    const PxU64 patches = stream.patches(p);
+    const PxU32 entries = s.plan ? s.plan->count()+stream.staticCount : PxU32(patches);
     const PxU64 bytes = total*sizeof(TgsPrepBody)+PxU64(entries)*sizeof(TgsManifold)+
         PxU64(s.points)*sizeof(TgsPoint)+((PxU64(s.indices)+3)/4)*16;
     const PxU64 prevEnd = s.previousCount ? PxU64(s.previousBase)+s.previousCount : 0;

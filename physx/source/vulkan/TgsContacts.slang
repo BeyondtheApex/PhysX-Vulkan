@@ -6,6 +6,8 @@ struct Params {
     uint batchCount, rows, first, end;
     uint stage, rowSize;
     float elapsed, minPen;
+    uint staticCount, staticWidth, staticBase, patches;
+    uint jobs;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<float4> velocities;
@@ -52,14 +54,20 @@ void claim(uint dst, uint key)
 }
 void validate(uint4 ids, uint4 routing, uint frictionCount)
 {
-    if (ids.x < p.start || ids.x >= p.total || ids.y < p.start || ids.y >= p.total ||
-        ids.x == ids.y || ids.z >= p.slabs || routing.z > p.rows ||
+    if(p.stage==4 && (ids.x<p.start || ids.x>=p.total || ids.y>=p.start || ids.z!=0xffffffffu)) {
+        InterlockedOr(status[0],8192u);
+        return;
+    }
+    if ((p.stage!=4 && (ids.x < p.start || ids.x >= p.total || ids.y < p.start || ids.y >= p.total ||
+        ids.x == ids.y || ids.z >= p.slabs)) || routing.z > p.rows ||
         routing.w > p.rows-routing.z || frictionCount > p.rows-routing.z-routing.w) {
         InterlockedOr(status[0],4u);
         return;
     }
-    claim(routing.x,slot(ids.x,ids.z));
-    claim(routing.y,slot(ids.y,ids.z));
+    if(p.stage!=4) {
+        claim(routing.x,slot(ids.x,ids.z));
+        claim(routing.y,slot(ids.y,ids.z));
+    }
     uint base = 1+p.batchCount*64+(p.total-p.start)*p.slabs;
     for (uint i=routing.z;i<routing.z+routing.w+frictionCount;++i) {
         uint old;
@@ -156,43 +164,16 @@ float frictionLength(float squared)
     return mad(residual,0.5/estimate,estimate);
 }
 
-[numthreads(128,1,1)]
-void main(uint3 tid : SV_DispatchThreadID)
+void solvePatch(uint h,inout State a,inout State b,float2 refs,bool marking)
 {
-    uint i = p.first*32+tid.x+tid.y*p.rowSize;
-    if (i >= p.end*32) return;
-    uint h = i*8;
-    uint4 ids = stream[h];
-    uint src = (i/32)*192+i%32;
-    if (p.stage == 1) {
-        uint expectedA = ids.x==0xffffffffu ? 0u : slot(ids.x,ids.z)+1;
-        uint expectedB = ids.x==0xffffffffu ? 0u : slot(ids.y,ids.z)+1;
-        if (status[owner(src)]!=expectedA || status[owner(src+96)]!=expectedB)
-            InterlockedOr(status[0],32u);
-        return;
-    }
-    if (ids.x == 0xffffffffu) return;
-    uint4 routing = stream[h+1];
-    uint frictionCount = stream[h+2].x;
-    if (p.stage == 0) {
-        validate(ids,routing,frictionCount);
-        return;
-    }
-    if (status[0]!=0) return;
-    bool marking = p.stage==2;
-    uint averageBase = p.batchCount*192;
-    uint outputBase = averageBase+96*(((p.total-p.start)*p.slabs+31)/32);
-    uint stride = marking ? p.total : 32;
-    State a = readState(marking ? outputBase+ids.x : src,stride);
-    State b = readState(marking ? outputBase+ids.y : src+96,stride);
+    uint4 ids=stream[h],routing=stream[h+1];
+    uint frictionCount=stream[h+2].x;
     float4 axis = asfloat(stream[h+4]);
     float4 bias = asfloat(stream[h+7]);
     float relative = inner(a.linear-b.linear,axis.xyz);
     float motion = inner(axis.xyz,a.dp-b.dp);
-    float2 refs = float2(1,1);
-    if (!marking) refs = float2(countSlabs(ids.x),countSlabs(ids.y));
     float4 mass = asfloat(stream[h+3])*refs.xyxy;
-    uint row = p.batchCount*256+4*routing.z;
+    uint row = p.patches*8+4*routing.z;
     float sum = 0, deltaSum = 0;
     for (uint n=0;n<routing.w;++n,row+=4) {
         Row r = loadRow(row);
@@ -256,6 +237,109 @@ void main(uint3 tid : SV_DispatchThreadID)
         }
         stream[h+2].y = broken;
     }
+}
+
+// Each lane at an ordinal divisible by staticWidth owns a contiguous chunk.
+// Contacts within that chunk are solved in SDK order from one snapshot of A.
+// The B velocity is zero: kinematic motion is already in the prepared targets.
+uint firstStatic(uint body)
+{
+    if(body==0) return 0;
+    return status[p.staticBase+body-1];
+}
+uint scratch(uint job) { return p.staticBase+(p.total-p.start)+p.jobs+job*8; }
+void solveStatic(uint job,uint outputBase)
+{
+    uint i=job;
+    if(p.jobs!=0) {
+        uint entry=status[p.staticBase+(p.total-p.start)+job];
+        if(entry==0) return;
+        i=entry-1;
+    }
+    uint lane=p.batchCount*32+i;
+    uint body=stream[lane*8].x-p.start;
+    uint first=firstStatic(body);
+    if((i-first)%p.staticWidth!=0) return;
+    uint count=min(p.staticWidth,status[p.staticBase+body]-i);
+    State a=readState(outputBase+p.start+body,p.total);
+    State b=(State)0;
+    for(uint j=0;j<count;++j)
+        solvePatch((lane+j)*8,a,b,float2(1,1),false);
+    uint dst=scratch(job);
+    uint4 v0=asuint(float4(a.linear,a.angular.x));
+    uint4 v1=asuint(float4(a.angular.yz,a.dp.xy));
+    for(uint k=0;k<4;++k) {
+        status[dst+k]=v0[k];
+        status[dst+4+k]=v1[k];
+    }
+}
+
+void mergeStatic(uint body,uint outputBase)
+{
+    uint first=firstStatic(body),count=status[p.staticBase+body]-first;
+    if(count==0) return;
+    // CUDA adds absolute velocities in ascending slab order. This includes
+    // the two displacement components packed into the second vector.
+    precise float4 v0=0,v1=0;
+    float scale=0;
+    for(uint i=0;i<count;i+=min(p.staticWidth,count-i)) {
+        uint job=p.jobs!=0 ? body+first/p.staticWidth+i/p.staticWidth : first+i;
+        uint src=scratch(job);
+        for(uint k=0;k<4;++k) {
+            v0[k]+=asfloat(status[src+k]);
+            v1[k]+=asfloat(status[src+4+k]);
+        }
+        scale+=1.0;
+    }
+    scale=1.0/scale;
+    velocities[outputBase+p.start+body]=v0*scale;
+    velocities[outputBase+p.start+body+p.total]=v1*scale;
+}
+
+[numthreads(128,1,1)]
+void main(uint3 tid : SV_DispatchThreadID)
+{
+    uint outputBase=p.batchCount*192+96*(((p.total-p.start)*p.slabs+31)/32);
+    uint i=tid.x+tid.y*p.rowSize;
+    if(p.stage>=4) {
+        if(i>=p.end) return;
+        if(p.stage==4) {
+            uint base=(p.batchCount*32+i)*8;
+            validate(stream[base],stream[base+1],stream[base+2].x);
+        } else if(status[0]==0) {
+            if(p.stage==5) solveStatic(i,outputBase);
+            else mergeStatic(i,outputBase);
+        }
+        return;
+    }
+    i+=p.first*32;
+    if (i >= p.end*32) return;
+    uint h = i*8;
+    uint4 ids = stream[h];
+    uint src = (i/32)*192+i%32;
+    if (p.stage == 1) {
+        uint expectedA = ids.x==0xffffffffu ? 0u : slot(ids.x,ids.z)+1;
+        uint expectedB = ids.x==0xffffffffu ? 0u : slot(ids.y,ids.z)+1;
+        if (status[owner(src)]!=expectedA || status[owner(src+96)]!=expectedB)
+            InterlockedOr(status[0],32u);
+        return;
+    }
+    if (ids.x == 0xffffffffu) return;
+    uint4 routing = stream[h+1];
+    uint frictionCount = stream[h+2].x;
+    if (p.stage == 0) {
+        validate(ids,routing,frictionCount);
+        return;
+    }
+    if (status[0]!=0) return;
+    bool marking = p.stage==2;
+    uint stride = marking ? p.total : 32;
+    State a = readState(marking ? outputBase+ids.x : src,stride);
+    State b = readState(marking ? outputBase+ids.y : src+96,stride);
+    float2 refs=float2(1,1);
+    if(!marking) refs=float2(countSlabs(ids.x),countSlabs(ids.y));
+    solvePatch(h,a,b,refs,marking);
+    if(marking) return;
     writeState(routing.x,a);
     writeState(routing.y,b);
 }

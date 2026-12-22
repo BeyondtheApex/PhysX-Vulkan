@@ -15,11 +15,12 @@ class TgsPartitionPlan
     PxU32 entries = 0, width = 0;
 public:
     bool build(const PxU32* counts, PxU32 partitions, PxU32 maxPartitions);
+    void staticOnly() { entries=0; width=1; spans.clear(); cumulative.clear(); }
     PxU32 count() const { return entries; }
     PxU32 maxPartitions() const { return width; }
     PxU32 partitions() const { return cumulative.size(); }
     const PxU32* ends() const { return cumulative.begin(); }
-    PxU32 slabs() const { return width ? (spans.size()+width-1)/width : 0; }
+    PxU32 slabs() const { return width ? PxMax(1u,(spans.size()+width-1)/width) : 0; }
     PxU32 batches() const { return cumulative.empty() ? 0 : cumulative.back(); }
     VkDeviceSize tableBytes() const { return spans.size()*sizeof(Span); }
 };
@@ -32,9 +33,10 @@ class TgsRouting final : public ComputePass
         PxU32 total, start, slabs, averageBase;
         PxU32 width, partitions, stage, tableBase;
         PxU32 routeBase, first, end, rowSize;
-        PxU32 stride, capacity;
+        PxU32 stride, capacity, staticCount, staticBase;
+        PxU32 staticWidth, jobs;
     } params = {};
-    enum Stage { Scatter, Link, CloseRing, Scan, Propagate, Finalize };
+    enum Stage { Scatter, Link, CloseRing, Scan, Propagate, Finalize, CountScan, CountPropagate, ScatterStatic };
     explicit TgsRouting(Context& context) : ComputePass(context) {}
     bool init();
     bool prepare(VkCommandBuffer target, const TgsPartitionPlan& plan, const AverageParams& p,
@@ -42,6 +44,7 @@ class TgsRouting final : public ComputePass
                  const Buffer& status, PxU32 routeBase);
     void record(VkCommandBuffer target, const TgsPartitionPlan& plan);
     void allocateRows(VkCommandBuffer target);
+    void scan(VkCommandBuffer target, PxU32 count, Stage up, Stage down);
     void dispatch(VkCommandBuffer target, Stage stage, PxU32 first, PxU32 end);
 };
 } }

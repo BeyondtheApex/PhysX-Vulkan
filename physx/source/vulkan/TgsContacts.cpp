@@ -4,7 +4,7 @@
 namespace physx { namespace vk {
 bool TgsContacts::init()
 {
-    static_assert(sizeof(Params)==48, "TGS contact constants");
+    static_assert(sizeof(Params)==68, "TGS contact constants");
     static const PxU32 code[] = {
 #include "TgsContacts.inl"
     };
@@ -15,15 +15,18 @@ bool TgsContacts::prepare(const AverageParams& p, const ContactStream& stream, c
                           const Buffer& active, const Buffer& status)
 {
     const PxU32 count = p.averageBase/192;
-    const PxU64 bytes = PxU64(count)*32*sizeof(TgsContactPatch)+PxU64(stream.rows)*sizeof(TgsContactRow);
+    const PxU64 bytes = stream.patches(p)*sizeof(TgsContactPatch)+PxU64(stream.rows)*sizeof(TgsContactRow);
     const PxU64 output = p.averageBase+96*((PxU64(p.bodies)*p.slabs+31)/32);
-    if(!p.bodies || !count || p.averageBase%192 || p.outputBase!=output || !stream.partitions || !stream.ends ||
-       stream.ends[stream.partitions-1]!=count || bytes>stream.data.size)
+    if(!p.bodies || p.averageBase%192 || p.outputBase!=output || bytes>stream.data.size ||
+       (stream.staticCount && !stream.staticWidth) ||
+       (count ? (!stream.partitions || !stream.ends || stream.ends[stream.partitions-1]!=count)
+              : (!stream.staticCount || stream.partitions || p.slabs!=1)))
         return false;
     for(PxU32 i=1;i<stream.partitions;++i)
         if(stream.ends[i]<stream.ends[i-1]) return false;
     const PxU32 total = p.start+p.bodies;
-    params = {p.start,total,total+p.articulations,p.slabs,count,stream.rows,0,0,0,0,0,0};
+    params = {p.start,total,total+p.articulations,p.slabs,count,stream.rows,0,0,0,0,0,0,
+              stream.staticCount,stream.staticWidth,PxU32(stream.staticBase(p)),PxU32(stream.patches(p)),stream.staticJobs(p)};
     partitions = stream.partitions;
     ends = stream.ends;
     const Buffer* bindings[] = {&velocities,&active,&stream.data,&status};
@@ -34,7 +37,7 @@ bool TgsContacts::prepare(const AverageParams& p, const ContactStream& stream, c
 void TgsContacts::dispatch(VkCommandBuffer target, Stage stage, PxU32 first, PxU32 end)
 {
     if(first==end) return;
-    const PxU32 groups = (end-first+3)/4;
+    const PxU32 groups = stage>=ClaimStatic ? (end-first+127)/128 : (end-first+3)/4;
     const PxU32 rows = (groups+65534)/65535;
     const PxU32 width = (groups+rows-1)/rows;
     params.stage = stage;
@@ -57,6 +60,7 @@ void TgsContacts::validate(VkCommandBuffer target)
     for(PxU32 i=0;i<partitions;++i)
         dispatch(target,Claim,i ? ends[i-1] : 0,ends[i]);
     dispatch(target,Check,0,params.batchCount);
+    dispatch(target,ClaimStatic,0,params.staticCount);
 }
 
 void TgsContacts::mark(VkCommandBuffer target, float elapsed, float minPen)
@@ -70,5 +74,12 @@ void TgsContacts::solve(VkCommandBuffer target)
 {
     for(PxU32 i=0;i<partitions;++i)
         dispatch(target,Solve,i ? ends[i-1] : 0,ends[i]);
+}
+
+void TgsContacts::solveStatic(VkCommandBuffer target)
+{
+    if(!params.staticCount) return;
+    dispatch(target,SolveStatic,0,params.jobs ? params.jobs : params.staticCount);
+    dispatch(target,MergeStatic,0,params.total-params.start);
 }
 } }

@@ -6,7 +6,8 @@ struct Params {
     uint total, start, slabs, averageBase;
     uint width, partitions, stage, tableBase;
     uint routeBase, first, end, rowSize;
-    uint stride, capacity;
+    uint stride, capacity, staticCount, staticBase;
+    uint staticWidth, jobs;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> source;
@@ -14,11 +15,54 @@ struct Params {
 [[vk::binding(2,0)]] RWStructuredBuffer<uint> status;
 [[vk::binding(3,0)]] RWStructuredBuffer<uint4> stream;
 
+// A static contact is owned by one dynamic body. Histogram the bodies,
+// scan their counts and scatter by ordinal, never by atomic arrival order.
+void staticContact(uint i,uint4 ids,uint ordinal)
+{
+    if(p.staticCount==0 || ids.x<p.start || ids.x>=p.total || ids.y>=p.start) {
+        InterlockedOr(status[0],8192u);
+        return;
+    }
+    uint b=ids.y*8;
+    if(source[ids.x*8+7].z!=0 || asfloat(source[b+2].w)!=0.0 || source[b+7].z!=uint(ids.y!=0) ||
+       any(asfloat(source[b+4].xyz)!=0.0) || any(asfloat(source[b+5].xyz)!=0.0) ||
+       any(asfloat(source[b+6].xyz)!=0.0)) {
+        InterlockedOr(status[0],8192u);
+        return;
+    }
+    uint key=ids.x-p.start;
+    if(p.stage==0) {
+        InterlockedAdd(status[p.staticBase+key],1u);
+        return;
+    }
+    uint first=0;
+    if(key!=0) first=status[p.staticBase+key-1];
+    uint end=status[p.staticBase+key];
+    if(end>p.staticCount || ordinal>=end-first) {
+        InterlockedOr(status[0],8192u);
+        return;
+    }
+    uint lane=p.averageBase/192*32+first+ordinal;
+    uint old;
+    InterlockedCompareExchange(status[p.routeBase+lane*3],0u,i+1,old);
+    if(old!=0) InterlockedOr(status[0],8192u);
+    else if(p.jobs!=0 && ordinal%p.staticWidth==0) {
+        uint job=key+first/p.staticWidth+ordinal/p.staticWidth;
+        if(job>=p.jobs) InterlockedOr(status[0],8192u);
+        else status[p.staticBase+(p.total-p.start)+job]=first+ordinal+1;
+    }
+}
+
 void scatter(uint i)
 {
     uint m=p.total*8+i*7;
     uint4 ids=source[m];
     uint entry=source[m+1].x;
+    if(ids.z==0xffffffffu) {
+        staticContact(i,ids,entry);
+        return;
+    }
+    if(p.stage!=0) return;
     if(ids.z>=p.partitions || ids.x<p.start || ids.y<p.start ||
        ids.x>=p.total || ids.y>=p.total || ids.x==ids.y) {
         InterlockedOr(status[0],1024u);
@@ -69,14 +113,26 @@ void closeRing(uint address)
 // Saturate malformed, unrepresentable requests. Even a saturated sum exceeds
 // any legal row capacity (VkPhysicalDeviceLimits::maxStorageBufferRange/64).
 uint addRows(uint a,uint b) { return a>0xffffffffu-b ? 0xffffffffu : a+b; }
-uint rowHeader(uint i) { return ((i+1)*p.stride-1)*8; }
+uint scanItem(uint i) { return (i+1)*p.stride-1; }
+uint readSum(uint i)
+{
+    uint index=scanItem(i);
+    if(p.stage>=6) return status[p.staticBase+index];
+    return stream[index*8+1].z;
+}
+void writeSum(uint i,uint value)
+{
+    uint index=scanItem(i);
+    if(p.stage>=6) status[p.staticBase+index]=value;
+    else stream[index*8+1].z=value;
+}
 groupshared uint sums[128];
 void scanRows(uint i,uint local)
 {
     uint count=0;
     if(i<p.end) {
-        uint h=rowHeader(i);
-        count=p.stride==1 ? stream[h+1].w+stream[h+2].x : stream[h+1].z;
+        if(p.stage==3 && p.stride==1) count=stream[i*8+1].w+stream[i*8+2].x;
+        else count=readSum(i);
     }
     sums[local]=count;
     GroupMemoryBarrierWithGroupSync();
@@ -87,24 +143,23 @@ void scanRows(uint i,uint local)
         sums[local]=count;
         GroupMemoryBarrierWithGroupSync();
     }
-    if(i<p.end) stream[rowHeader(i)+1].z=count;
+    if(i<p.end) writeSum(i,count);
 }
 
 [numthreads(128,1,1)]
 void main(uint3 tid : SV_DispatchThreadID,uint local : SV_GroupIndex)
 {
     uint i=p.first+tid.x+tid.y*p.rowSize;
-    if(p.stage==3) {
+    if(p.stage==3 || p.stage==6) {
         scanRows(i,local);
         return;
     }
     if(i>=p.end) return;
-    if(p.stage==4) {
+    if(p.stage==4 || p.stage==7) {
         // Group tails were scanned at the next level. Never modify them
         // while the remaining invocations read the preceding total.
         if(i>=128 && local!=127) {
-            uint h=rowHeader(i);
-            stream[h+1].z=addRows(stream[h+1].z,stream[rowHeader(i-local-1)+1].z);
+            writeSum(i,addRows(readSum(i),readSum(i-local-1)));
         }
         return;
     }
@@ -124,7 +179,7 @@ void main(uint3 tid : SV_DispatchThreadID,uint local : SV_GroupIndex)
         closeRing(route+2);
         return;
     }
-    if(p.stage==0) {
+    if(p.stage==0 || p.stage==8) {
         scatter(i);
         return;
     }

@@ -17,6 +17,8 @@ struct PrepCase : ContactCase
     std::vector<float> report;
     uint32_t previousCount;
     unsigned historyStep=0;
+    uint32_t staticWidth=0;
+    std::vector<uint32_t> staticCounts;
     float bounce=-1,offset=0.015625f,correlation=0.03125f,bias=0.75f;
 
     PrepCase(uint32_t pairs,uint32_t slabs,uint32_t parts,bool realtime,bool reuse)

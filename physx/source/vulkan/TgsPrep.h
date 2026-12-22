@@ -15,9 +15,11 @@ struct PrepStream
     // reportCount records matching PxgFrictionPatchGPU (13 words each).
     PxU32 forceCount, reportCount;
     float dt, invStep, bounceThreshold, frictionOffset, correlationDistance, bias;
-    // With a plan, supply count() unordered, unpadded manifolds with
+    // With a plan, supply count()+staticCount unordered, unpadded manifolds with
     // partition and entry instead of slab and outA. outB and firstRow are
-    // ignored. The GPU packs actual rows within ContactStream::rows.
+    // ignored. For static or kinematic B, use partition=UINT32_MAX and
+    // entry=the zero-based contact ordinal for A, in SDK solve order.
+    // The GPU packs actual rows within ContactStream::rows.
     // The references buffer is then GPU scratch/output, never an input.
     const TgsPartitionPlan* plan = NULL;
 };

@@ -10,6 +10,30 @@ struct ContactStream
     PxU32 rows;
     PxU32 partitions;
     const PxU32* ends; // cumulative batch counts, immutable while recording
+    // Compact contacts against infinite-mass actors follow dynamic batches.
+    // Width is PxSceneDesc::gpuMaxNumStaticPartitions, independent of the
+    // dynamic partition limit. Each body owns a contiguous run on the GPU.
+    PxU32 staticCount = 0, staticWidth = 0;
+    PxU64 patches(const AverageParams& p) const { return PxU64(p.averageBase/192)*32+staticCount; }
+    PxU64 staticBase(const AverageParams& p) const
+    {
+        return 1+p.averageBase/3+PxU64(p.bodies)*p.slabs+(PxU64(rows)+31)/32;
+    }
+    PxU64 staticWords(const AverageParams& p) const
+    {
+        const PxU32 jobs=staticJobs(p);
+        return staticCount ? PxU64(p.bodies)+(jobs ? PxU64(jobs)*9 : PxU64(staticCount)*8) : 0;
+    }
+    // A run starting at 'first' maps slab j to body+first/width+j.
+    // Advancing by the run length increases first/width by at least
+    // floor(length/width). Advancing the body covers the partial slab.
+    // Use the direct layout when this upper bound would cost more space.
+    PxU32 staticJobs(const AverageParams& p) const
+    {
+        if(!staticCount || !staticWidth) return 0;
+        const PxU64 jobs=PxU64(p.bodies)+(staticCount-1)/staticWidth;
+        return jobs*9<PxU64(staticCount)*8 ? PxU32(jobs) : 0;
+    }
 };
 
 class TgsContacts final : public ComputePass
@@ -23,10 +47,12 @@ class TgsContacts final : public ComputePass
         PxU32 batchCount, rows, first, end;
         PxU32 stage, rowSize;
         float elapsed, minPen;
+        PxU32 staticCount, staticWidth, staticBase, patches;
+        PxU32 jobs;
     } params = {};
     PxU32 partitions = 0;
     const PxU32* ends = NULL;
-    enum Stage { Claim, Check, Mark, Solve };
+    enum Stage { Claim, Check, Mark, Solve, ClaimStatic, SolveStatic, MergeStatic };
     void dispatch(VkCommandBuffer target, Stage stage, PxU32 first, PxU32 end);
     explicit TgsContacts(Context& context) : ComputePass(context) {}
     bool init();
@@ -35,5 +61,6 @@ class TgsContacts final : public ComputePass
     void validate(VkCommandBuffer target);
     void mark(VkCommandBuffer target, float elapsed, float minPen);
     void solve(VkCommandBuffer target);
+    void solveStatic(VkCommandBuffer target);
 };
 } }

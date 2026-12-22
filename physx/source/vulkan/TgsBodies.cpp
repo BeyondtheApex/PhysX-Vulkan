@@ -56,7 +56,8 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
         return false;
     }
     if(!average.prepare(velocities,refs,active,p,&status)) return false;
-    if(stream && !contacts.prepare(p,*stream,velocities,active,status))
+    if(stream && ((stream->staticCount && (!raw || !raw->plan)) ||
+                  !contacts.prepare(p,*stream,velocities,active,status)))
     {
         PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Invalid TGS contact stream");
         return false;
@@ -126,6 +127,7 @@ void TgsBodies::reduce()
 {
     average.record(cmd);
     dependency(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT);
+    if(hasContacts) contacts.solveStatic(cmd);
 }
 
 void TgsBodies::propagate(bool velocityIteration)

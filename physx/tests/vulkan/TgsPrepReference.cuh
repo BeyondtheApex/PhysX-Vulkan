@@ -90,7 +90,8 @@ struct CudaPrep
         desc.blockContactPoints=upload(points.data(),points.size());
         desc.blockCurrentAnchorPatches=upload(fresh.data(),count);
         desc.body2WorldPool=upload(poses.data(),poses.size());
-        desc.numContactBatches=count;
+        desc.numContactBatches=core.numBatches;
+        desc.numStaticContactBatches=count-core.numBatches;
         desc.totalCurrentEdges=desc.totalPreviousEdges=count*32;
         desc.bounceThresholdF32=c.bounce;
         desc.frictionOffsetThreshold=c.offset;

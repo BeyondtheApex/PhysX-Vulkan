@@ -31,7 +31,7 @@ bool TgsPartitionPlan::build(const PxU32* counts, PxU32 n, PxU32 limit)
 
 bool TgsRouting::init()
 {
-    static_assert(sizeof(Params)==56, "TGS routing constants");
+    static_assert(sizeof(Params)==72, "TGS routing constants");
     static const PxU32 code[] = {
 #include "TgsRouting.inl"
     };
@@ -42,13 +42,14 @@ bool TgsRouting::prepare(VkCommandBuffer target, const TgsPartitionPlan& plan, c
                          const ContactStream& stream, const Buffer& source, const Buffer& refs,
                          const Buffer& status, PxU32 routeBase)
 {
-    if(!plan.count() || plan.slabs()!=p.slabs || plan.partitions()!=stream.partitions ||
+    if(!plan.width || plan.slabs()!=p.slabs || plan.partitions()!=stream.partitions ||
        plan.batches()!=p.averageBase/192) return false;
     for(PxU32 i=0;i<stream.partitions;++i)
         if(plan.ends()[i]!=stream.ends[i]) return false;
-    const PxU32 tableBase = routeBase+plan.batches()*32*3;
+    const PxU32 tableBase = routeBase+PxU32(stream.patches(p))*3;
     params = {p.bodies+p.start,p.start,p.slabs,p.averageBase,plan.width,plan.spans.size(),
-              Scatter,tableBase,routeBase,0,0,0,1,stream.rows};
+              Scatter,tableBase,routeBase,0,0,0,1,stream.rows,stream.staticCount,PxU32(stream.staticBase(p)),
+              stream.staticWidth,stream.staticJobs(p)};
     const Buffer* buffers[] = {&source,&refs,&status,&stream.data};
     updateBindings(buffers,4);
     vkCmdFillBuffer(target,refs.handle,0,VkDeviceSize(p.bodies)*p.slabs*4,0xffffffffu);
@@ -83,7 +84,12 @@ void TgsRouting::dispatch(VkCommandBuffer target, Stage stage, PxU32 first, PxU3
 void TgsRouting::record(VkCommandBuffer target, const TgsPartitionPlan& plan)
 {
     bind(target);
-    dispatch(target,Scatter,0,plan.count());
+    dispatch(target,Scatter,0,plan.count()+params.staticCount);
+    if(params.staticCount)
+    {
+        scan(target,params.total-params.start,CountScan,CountPropagate);
+        dispatch(target,ScatterStatic,0,plan.count()+params.staticCount);
+    }
     // One reverse walk over the combined partitions. The head for a body
     // in a slab doubles as the final scatter table for TgsBodies.
     for(PxU32 i=plan.partitions();i>0;--i)
@@ -95,21 +101,26 @@ void TgsRouting::record(VkCommandBuffer target, const TgsPartitionPlan& plan)
 void TgsRouting::allocateRows(VkCommandBuffer target)
 {
     bind(target);
+    const PxU32 count = params.averageBase/192*32+params.staticCount;
+    scan(target,count,Scan,Propagate);
+    dispatch(target,Finalize,0,count);
+}
+
+void TgsRouting::scan(VkCommandBuffer target, PxU32 count, Stage up, Stage down)
+{
     // Store each complete group's total in its last lane. The next level
     // scans only those lanes. No auxiliary allocation or device-wide spin.
-    const PxU32 count = params.averageBase/192*32;
     params.stride = 1;
-    dispatch(target,Scan,0,count);
+    dispatch(target,up,0,count);
     while(count/params.stride>128)
     {
         params.stride *= 128;
-        dispatch(target,Scan,0,count/params.stride);
+        dispatch(target,up,0,count/params.stride);
     }
     while(params.stride>1)
     {
         params.stride /= 128;
-        dispatch(target,Propagate,0,count/params.stride);
+        dispatch(target,down,0,count/params.stride);
     }
-    dispatch(target,Finalize,0,count);
 }
 } }

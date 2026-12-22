@@ -107,7 +107,7 @@ function Invoke-TgsRegression([string]$Reference) {
     }
     $routing = spirv-dis "$build/vulkan/TgsRouting.spv"
     if ($LASTEXITCODE -or !($routing -match 'OpAtomicCompareExchange') -or !($routing -match 'OpAtomicExchange') -or
-        !($routing -match 'OpControlBarrier')) {
+        !($routing -match 'OpControlBarrier') -or !($routing -match 'OpAtomicIAdd')) {
         throw 'TGS routing shader lost lane ownership checks or scan barriers'
     }
     $kernels = 'Context','ComputePass','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting' | ForEach-Object { "$objects/$_.cpp.obj" }

@@ -156,7 +156,7 @@ void prepareHeader(uint m,uint h,uint c,uint route)
     uint4 ids=source[m],routing=source[m+1],span=source[m+2];
     if(ids.x==0xffffffffu) return;
     if(p.width!=0) {
-        ids.z/=p.width;
+        if(ids.z!=0xffffffffu) ids.z/=p.width;
         routing.xy=uint2(status[route+1],status[route+2]);
     }
     uint count=routing.w;
