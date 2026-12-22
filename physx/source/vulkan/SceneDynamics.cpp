@@ -2,6 +2,7 @@
 #include "SceneDynamics.h"
 #include "BroadPhase.h"
 #include "PrimitiveNphase.h"
+#include "ConvexHull.h"
 #include "RigidPartition.h"
 #include "TgsBodies.h"
 #include "PxsContext.h"
@@ -44,6 +45,7 @@ bool packShape(PrimitiveShape& s,const PxsShapeCore& core)
     switch(g.getType())
     {
     case PxGeometryType::ePLANE: break;
+    case PxGeometryType::eCONVEXMESH: break; // instance scale and offsets assigned by ConvexHulls
     case PxGeometryType::eSPHERE: s.x=static_cast<const PxSphereGeometry&>(g).radius; break;
     case PxGeometryType::eCAPSULE:
     {
@@ -70,6 +72,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     PxsContext& ll;
     Bp::BroadPhase& bp;
     PrimitiveNphase np;
+    ConvexHulls hulls;
     TgsBodies solver;
     RigidPartition partition;
     TgsPartitionPlan plan;
@@ -165,9 +168,37 @@ bool SceneDynamics::collide()
                       PxU64(materials)*sizeof(PrimitiveMaterial)+((PxU64(n)+1)/2)*16;
     PrimitiveStream stream={buffers[Input],buffers[Poses],buffers[Contacts],buffers[NpStatus],
         n,n*2,materials,n*2,0,&buffers[Changes],&buffers[Reports],true,previousPairs};
-    if(!reserve(Input,bytes,true) || !reserve(Poses,PxU64(n)*2*sizeof(PrimitiveTransform),true) ||
+    static_assert(PxGeometryType::eCONVEXMESH==5,"convex shader type");
+    hulls.clear();
+    for(PxU32 i=0;i<n;++i)
+    {
+        const PxcNpWorkUnit& u=bucket.managers[i]->getWorkUnit();
+        const PxU32 a=u.getGeomType0(),b=u.getGeomType1();
+        if(a!=PxGeometryType::eCONVEXMESH && b!=PxGeometryType::eCONVEXMESH) continue;
+        if(PxMin(a,b)!=PxGeometryType::ePLANE)
+        {
+            fail("unsupported convex mesh pair",i);
+            return false;
+        }
+        const PxsShapeCore& core=*(a==PxGeometryType::eCONVEXMESH ? u.getShapeCore0() : u.getShapeCore1());
+        if(!hulls.collect(static_cast<const PxConvexMeshGeometry&>(core.mGeometry.getGeometry())))
+        {
+            fail("incompatible convex hull or allocation failure",i);
+            return false;
+        }
+        ++stream.hullPlanePairs;
+    }
+    const PxU64 records=PxU64(hulls.size())+stream.hullPlanePairs;
+    const PxU64 inputBytes=bytes+records*sizeof(HullRecord);
+    if(inputBytes>np.ctx.properties.limits.maxStorageBufferRange) return false;
+    stream.hullRecords=PxU32(records);
+    stream.planePairs=stream.hullPlanePairs;
+    if(!reserve(Input,inputBytes,true) || !reserve(Poses,PxU64(n)*2*sizeof(PrimitiveTransform),true) ||
        !reserve(Changes,ContactChanges::bytes(n),true)) return false;
-    pointLimit=2;
+    pointLimit=stream.planePairs ? 6 : 2;
+    HullRecord* geometry=reinterpret_cast<HullRecord*>(static_cast<PxU8*>(buffers[Input].mapped)+bytes);
+    hulls.copyTo(geometry);
+    PxU32 rotation=hulls.size();
     PrimitivePair* pairs=static_cast<PrimitivePair*>(buffers[Input].mapped);
     PrimitiveShape* shapes=reinterpret_cast<PrimitiveShape*>(pairs+n);
     PrimitiveMaterial* mats=reinterpret_cast<PrimitiveMaterial*>(shapes+2*n);
@@ -196,6 +227,9 @@ bool SceneDynamics::collide()
             const PxU32 idx=2*i+j,t=j ? u.mTransformCache1 : u.mTransformCache0;
             const PxsShapeCore& core=*(j ? u.getShapeCore1() : u.getShapeCore0());
             if(!packShape(shapes[idx],core) || core.mMaterialIndex>=materials) return false;
+            if(shapes[idx].type==PxGeometryType::eCONVEXMESH &&
+               !hulls.instance(shapes[idx],static_cast<const PxConvexMeshGeometry&>(core.mGeometry.getGeometry()),
+                               geometry,rotation++)) return false;
             const PxTransform& pose=ll.getTransformCache().getTransformCache(t).transform;
             transforms[idx]={pack(pose.q),pack(pose.p,ll.getContactDistances()[t])};
             const PxsMaterialCore& m=*ll.getMaterialManager()->getMaterial(core.mMaterialIndex);

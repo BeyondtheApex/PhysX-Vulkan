@@ -9,6 +9,9 @@ function(px_compile_compute name)
     set(includes "")
     if(name MATCHES "^Tgs(Pre|Post)$")
         list(APPEND includes "${_vk_src}/TgsFrame.slangh")
+    elseif(name STREQUAL "HullPlaneNphase")
+        list(APPEND includes "${_vk_src}/PrimitiveNphase.slang" "${_vk_src}/BoxPlaneContacts.slangh"
+            "${_vk_src}/HullPlaneContacts.slangh")
     elseif(name STREQUAL "BoxPlaneNphase")
         list(APPEND includes "${_vk_src}/PrimitiveNphase.slang" "${_vk_src}/BoxPlaneContacts.slangh")
     elseif(name STREQUAL "BoxNphase")
@@ -40,6 +43,7 @@ px_compile_compute(TgsPost -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_
 px_compile_compute(PrimitiveNphase -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(BoxNphase -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(BoxPlaneNphase -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
+px_compile_compute(HullPlaneNphase -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(TgsPrimitive)
 px_compile_compute(ContactChanges)
 target_sources(PhysX PRIVATE "${_vk_src}/Context.cpp" "${_vk_src}/ComputePass.cpp"

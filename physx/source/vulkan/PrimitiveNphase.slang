@@ -9,6 +9,7 @@ struct Params {
     uint pairs,shapes,materials,transforms,rowSize,stage,bodyCapacity,remapOffset,previousPairs,pointLimit;
     uint planePairs,oldPlanePairs,planeScratch;
     float lengthScale;
+    uint hullBase,hullRecords,hullPlanePairs,hullJobs;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> data;
@@ -19,6 +20,7 @@ struct Params {
 struct Shape {
     float3 size;
     uint type,material;
+    uint2 mesh;
     float4 q;
     float3 pos;
     float distance;
@@ -32,6 +34,7 @@ Shape loadShape(uint id,uint transformId)
     s.size=asfloat(data[base].xyz);
     s.type=data[base].w;
     s.material=data[base+1].x;
+    s.mesh=data[base+1].yz;
     float4 t;
     if(p.bodyCapacity==0) {
         s.q=poses[transformId*2];
@@ -52,9 +55,40 @@ Shape loadShape(uint id,uint transformId)
     return s;
 }
 uint materialBase(uint id) { return p.pairs+2*(p.shapes+id); }
+// Reject malformed hulls before any persistent contacts are replaced.
+bool validHull(Shape s)
+{
+    if(s.mesh.x>=p.hullRecords || s.mesh.y>=p.hullRecords || any(s.size<=0) || !all(isfinite(s.size))) return false;
+    float4 q=asfloat(data[p.hullBase+s.mesh.y]);
+    if(!all(isfinite(q)) || abs(dot(q,q)-1)>0.02) return false;
+    uint base=p.hullBase+s.mesh.x;
+    uint4 h=data[base];
+    if(any(h.xy<4) || any(h.xy>64) || h.z!=h.x+h.y-2 || h.w!=2*h.z) return false;
+    if(3+h.x+2*h.y+h.z+(h.w+3)/4>p.hullRecords-s.mesh.x) return false;
+    float4 ext=asfloat(data[base+1]);
+    if(!all(isfinite(ext)) || any(ext<=0) || !all(isfinite(asfloat(data[base+2])))) return false;
+    uint spans=base+3+h.x+h.y;
+    for(uint i=0;i<h.x;i++) if(!all(isfinite(asfloat(data[base+3+i])))) return false;
+    uint total=0;
+    for(uint i=0;i<h.y;i++) {
+        float4 plane=asfloat(data[base+3+h.x+i]);
+        if(!all(isfinite(plane)) || abs(dot(plane.xyz,plane.xyz)-1)>0.02) return false;
+        uint4 face=data[spans+i];
+        if(face.y<3 || face.y>32 || face.x>h.w || face.y>h.w-face.x || face.z>=h.x) return false;
+        total+=face.y;
+    }
+    if(total!=h.w) return false;
+    for(uint i=0;i<h.z;i++) {
+        uint4 edge=data[spans+h.y+i];
+        if(any(edge.xy>=h.y) || any(edge.zw>=h.x) || edge.x==edge.y || edge.z==edge.w) return false;
+    }
+    for(uint i=0;i<h.w;i++) if(data[spans+h.y+h.z+i/4][i%4]>=h.x) return false;
+    return true;
+}
 uint validate(Shape s)
 {
     if(s.material>=p.materials || s.material>65535) return 1;
+    if(s.type==5 && !validHull(s)) return 64;
     if(!all(isfinite(s.q)) || abs(dot(s.q,s.q)-1)>0.02 || !all(isfinite(s.pos)) ||
        !isfinite(s.distance) || s.distance<0 ||
        (s.type==0 && (!(s.size.x>0) || !isfinite(s.size.x))) ||
@@ -219,14 +253,23 @@ void capsules(inout Patch h,Shape a,Shape b,float margin)
 #ifdef BOX_NPHASE
 #include "BoxContacts.slangh"
 #endif
-#ifdef BOX_PLANE_NPHASE
+#if defined(BOX_PLANE_NPHASE) || defined(HULL_PLANE_NPHASE)
 #include "BoxPlaneContacts.slangh"
 #endif
 
+#ifdef HULL_PLANE_NPHASE
+[numthreads(64,1,1)]
+void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
+{
+    uint job=group.x+p.rowSize*group.y;
+    if(job>=p.hullPlanePairs || status[0]!=0 || job>=status[p.hullJobs]) return;
+    uint id=status[p.hullJobs+1+job];
+#else
 [numthreads(128,1,1)]
 void main(uint3 tid:SV_DispatchThreadID)
 {
     uint id=tid.x+p.rowSize*tid.y;
+#endif
     if(id>=p.pairs) return;
     uint4 pair=data[id];
     if(p.stage==0 && (any(pair.xy>=p.shapes) || any(pair.zw>=p.transforms))) {
@@ -258,7 +301,17 @@ void main(uint3 tid:SV_DispatchThreadID)
                 status[1+id]=output[6*entry.x+5].x;
             }
         }
-        if(lo==1 && hi==3 && p.planePairs!=0 && error==0) {
+        if(error!=0) { InterlockedOr(status[0],error); return; }
+        if(lo==1 && (hi==3 || hi==5) && p.planePairs!=0) {
+            if(hi==5) {
+                if(p.hullPlanePairs==0) error|=64;
+                else {
+                    uint jobIndex;
+                    InterlockedAdd(status[p.hullJobs],1,jobIndex);
+                    if(jobIndex>=p.hullPlanePairs) error|=64;
+                    else status[p.hullJobs+1+jobIndex]=id;
+                }
+            }
             uint slot;
             InterlockedAdd(status[p.planeScratch],1,slot);
             if(slot>=p.planePairs) error|=32;
@@ -284,12 +337,17 @@ void main(uint3 tid:SV_DispatchThreadID)
     Patch h=(Patch)0;
     bool flip=a.type>b.type;
     bool boxPair=a.type==3 && b.type==3;
-    bool planePair=min(a.type,b.type)==1 && max(a.type,b.type)==3;
+    bool meshPair=max(a.type,b.type)==5;
+    bool planePair=min(a.type,b.type)==1 && (max(a.type,b.type)==3 || meshPair);
     uint cache=0;
-#ifdef BOX_PLANE_NPHASE
-    if(!planePair) return;
+#ifdef HULL_PLANE_NPHASE
     cache=1+status[p.planeScratch+1+id];
-    planeContacts(h,flip ? b : a,flip ? a : b,id,cache-1);
+    planeContacts(h,flip ? b : a,flip ? a : b,id,cache-1,lane);
+    if(lane!=0) return;
+#elif defined(BOX_PLANE_NPHASE)
+    if(!planePair || meshPair) return;
+    cache=1+status[p.planeScratch+1+id];
+    planeContacts(h,flip ? b : a,flip ? a : b,id,cache-1,0);
 #elif defined(BOX_NPHASE)
     if(!boxPair) return;
     boxContacts(h,a,b,id);

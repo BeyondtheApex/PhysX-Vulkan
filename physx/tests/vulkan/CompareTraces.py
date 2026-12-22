@@ -49,10 +49,11 @@ def compare_scenes(reference: Path, candidate: Path):
              "x", "vx", "spin", "signed friction x", "rotation z", "rotation w")
     expected = reference.read_text(encoding="ascii").splitlines()
     actual = candidate.read_text(encoding="ascii").splitlines()
-    if len(expected) != 960 or len(actual) != 960:
+    frames = 7*160
+    if len(expected) <= frames or len(expected) != len(actual):
         raise ValueError("Incomplete scene trace")
     maxima = [0.0] * len(names)
-    for index, (a, b) in enumerate(zip(expected, actual)):
+    for index, (a, b) in enumerate(zip(expected[:frames], actual[:frames])):
         left, right = a.split(), b.split()
         if len(left) != 8+len(names) or len(right) != 8+len(names) or left[:8] != right[:8] or (
             int(left[0]), int(left[1])
@@ -63,7 +64,28 @@ def compare_scenes(reference: Path, candidate: Path):
             if not math.isfinite(diff) or diff > 2e-6:
                 raise ValueError(f"Scene record {index} {name} differs: {a} / {b}")
             maxima[i] = max(maxima[i], diff)
-    print(f"{len(actual)} public GPU dynamics frames match, max abs {max(maxima):.9g}")
+    print(f"{frames} public GPU dynamics frames match, max abs {max(maxima):.9g}")
+    actor = point = count = 0
+    worst = 0.0
+    for a, b in zip(expected[frames:], actual[frames:]):
+        left, right = a.split(), b.split()
+        if point == 0:
+            count = int(left[3])
+        if (len(left) != 14 or len(right) != 14 or left[:4] != right[:4]
+                or left[:4] != ["h", str(actor), str(point), str(count)] or not 1 <= count <= 4):
+            raise ValueError(f"Hull contact order differs: {a} / {b}")
+        for x, y in zip(left[4:], right[4:]):
+            diff = abs(float(x) - float(y))
+            if not math.isfinite(diff) or diff > 2e-6:
+                raise ValueError(f"Hull contact differs: {a} / {b}")
+            worst = max(worst, diff)
+        point += 1
+        if point == count:
+            actor += 1
+            point = 0
+    if actor != 18 or point:
+        raise ValueError("Incomplete hull contacts")
+    print(f"{len(actual)-frames} ordered convex contacts match, max abs {worst:.9g}")
 
 
 if __name__ == "__main__":

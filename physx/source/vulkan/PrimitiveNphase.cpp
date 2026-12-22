@@ -10,6 +10,7 @@ struct PrimitiveParams
     PxU32 rowSize,stage,bodyCapacity,remapOffset,previousPairs,pointLimit;
     PxU32 planePairs,oldPlanePairs,planeScratch;
     float lengthScale;
+    PxU32 hullBase,hullRecords,hullPlanePairs,hullJobs;
 };
 }
 bool PrimitiveNphase::init()
@@ -23,7 +24,11 @@ bool PrimitiveNphase::init()
     static const PxU32 planeCode[] = {
 #include "BoxPlaneNphase.inl"
     };
-    return planes.create(planeCode,sizeof(planeCode),sizeof(PrimitiveParams),4) &&
+    static const PxU32 hullPlaneCode[] = {
+#include "HullPlaneNphase.inl"
+    };
+    return hullPlanes.create(hullPlaneCode,sizeof(hullPlaneCode),sizeof(PrimitiveParams),4) &&
+           planes.create(planeCode,sizeof(planeCode),sizeof(PrimitiveParams),4) &&
            create(code,sizeof(code),sizeof(PrimitiveParams),4) && changes.init() &&
            boxes.create(boxCode,sizeof(boxCode),sizeof(PrimitiveParams),4);
 }
@@ -34,6 +39,7 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
     if(!target || !s.status.handle || s.status.size<s.statusBytes() || (!s.remap && s.previousPairs) ||
        (s.changes && (!s.changes->handle || s.changes->size<ContactChanges::bytes(s.pairs))) ||
        (s.pointLimit!=2 && s.pointLimit!=6) ||
+       s.hullPlanePairs>s.planePairs || (s.hullPlanePairs && !s.hullRecords) ||
        (s.planePairs && (s.pointLimit!=6 || s.planePairs>s.pairs || !(s.lengthScale>0) || !PxIsFinite(s.lengthScale))) ||
        (s.previousPlanePairs && (!s.planePairs || s.previousPlanePairs>oldPairs ||
             s.contacts.size<primitiveContactBytes(oldPairs,6,s.previousPlanePairs))) ||
@@ -50,7 +56,8 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
     const PxU64 poseBytes=s.bodyCapacity ? PxU64(s.bodyCapacity)*sizeof(TgsBodySim) :
                                          PxU64(s.transforms)*sizeof(PrimitiveTransform);
     const PxU64 remapBytes=s.remap ? ((PxU64(s.pairs)*sizeof(PrimitiveRemap)+15)&~PxU64(15)) : 0;
-    if(s.pairs && (!s.shapes || !s.materials || !s.transforms || s.input.size<bytes+remapBytes ||
+    const PxU64 hullBase=bytes+remapBytes;
+    if(s.pairs && (!s.shapes || !s.materials || !s.transforms || s.input.size<hullBase+PxU64(s.hullRecords)*16 ||
        s.poses.size<poseBytes ||
        s.contacts.size<s.contactBytes() ||
        s.contacts.size<PxU64(s.previousPairs)*sizeof(PrimitiveContact))) return false;
@@ -72,7 +79,8 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
     PrimitiveParams params={s.pairs,s.shapes,s.materials,s.transforms,width*128,0,s.bodyCapacity,
                             s.remap ? PxU32(bytes/16) : 0,s.previousPairs,s.pointLimit,
                             s.planePairs,s.previousPlanePairs,1+(s.remap ? s.pairs+(s.previousPairs+31)/32 : 0),
-                            s.lengthScale};
+                            s.lengthScale,PxU32(hullBase/16),s.hullRecords,s.hullPlanePairs,
+                            s.hullPlanePairs ? PxU32(s.statusBytes()/4)-s.hullPlanePairs-1 : 0};
     dep.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
     for(;params.stage<2;++params.stage)
     {
@@ -94,6 +102,18 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
         planes.bind(target);
         vkCmdPushConstants(target,planes.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
         vkCmdDispatch(target,width,rows,1);
+        vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
+    }
+    if(s.hullPlanePairs)
+    {
+        // The validation pass compacts just the mesh-plane jobs. Each
+        // workgroup owns one job, irrespective of the device subgroup size.
+        const PxU32 jobRows=(s.hullPlanePairs+65534)/65535;
+        params.rowSize=(s.hullPlanePairs+jobRows-1)/jobRows;
+        hullPlanes.updateBindings(buffers,4);
+        hullPlanes.bind(target);
+        vkCmdPushConstants(target,hullPlanes.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
+        vkCmdDispatch(target,params.rowSize,jobRows,1);
         vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
     }
     if(s.changes) changes.record(target,s);

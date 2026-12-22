@@ -34,7 +34,13 @@ uint planePolygon(float3 n,out bool adjacent)
     uint2 pair=edges[edge];
     return inner(normals[pair.x],n)>inner(normals[pair.y],n) ? pair.x : pair.y;
 }
-uint planeMask(float3 v[8],uint count)
+#ifdef HULL_PLANE_NPHASE
+#define PLANE_CAPACITY 32
+#include "HullPlaneContacts.slangh"
+#else
+#define PLANE_CAPACITY 8
+#endif
+uint planeMask(float3 v[PLANE_CAPACITY],uint count)
 {
     if(count<=4) return (1u<<count)-1;
     uint i0=0,i1=0;
@@ -79,7 +85,7 @@ float3 planeRotate(float4 q,float3 v)
     return mad(q.xyz,inner(q.xyz,d),mad(d,mad(q.w,q.w,-0.5),skew*q.w));
 }
 float rotationDot(float4 a,float4 b) { return mad(a.w,b.w,inner(a.xyz,b.xyz)); }
-void planeContacts(inout Patch h,Shape plane,Shape box,uint id,uint slot)
+void planeContacts(inout Patch h,Shape plane,Shape box,uint id,uint slot,uint lane)
 {
     uint src=p.planeScratch+1+p.pairs+48*slot,dst=10*p.pairs+12*slot;
     float4 invPlane=conjugate(plane.q);
@@ -90,15 +96,23 @@ void planeContacts(inout Patch h,Shape plane,Shape box,uint id,uint slot)
     float4 invRotation=conjugate(rotation);
     float3 n=planeRotate(invRotation,float3(1,0,0));
     n*=rsqrt(sq(n));
-    float margin=min(0.25*min(box.size.x,min(box.size.y,box.size.z)),0.05*p.lengthScale);
+#ifdef HULL_PLANE_NPHASE
+    float3 ext=asfloat(data[p.hullBase+box.mesh.x+1]).xyz;
+    float radius=sqrt(sq(ext));
+#else
+    float3 ext=float3(1);
+    float radius=sqrt(3.0);
+#endif
+    float3 scaled=box.size*ext;
+    float margin=min(0.25*min(scaled.x,min(scaled.y,scaled.z)),0.05*p.lengthScale);
     uint old=status[src+3];
     float3 diff=abs(offset-history(src,0).xyz);
     float threshold=margin*(old==1 ? 0.125 : (old==2 ? 0.25 : 0.375));
     float a=rotationDot(plane.q,history(src,1)),b=rotationDot(box.q,history(src,2));
     bool reuse=old>0 && old<=4 && all(diff<=threshold) && min(a,b)>=0.99996;
-    if(reuse) reuse=acos(min(1.0,min(a,b)))*sqrt(3.0)<=threshold;
+    if(reuse) reuse=acos(min(1.0,min(a,b)))*radius<=threshold;
 
-    float3 v[8];
+    float3 v[PLANE_CAPACITY];
     float sep[4];
     if(reuse) {
         for(uint j=0;j<old;j++) {
@@ -109,11 +123,35 @@ void planeContacts(inout Patch h,Shape plane,Shape box,uint id,uint slot)
             v[j]=rotate(rotation,local)+offset;
         }
     }
+#ifdef HULL_PLANE_NPHASE
+    if(lane==0) hullReuse=uint(reuse);
+    GroupMemoryBarrierWithGroupSync();
+    if(hullReuse==0) buildHullFace(box,-n,rotation,offset,lane);
+    if(lane!=0) return;
+#endif
     uint count=old,mask=0;
     // Preserve the last successful cache even if a new search misses.
     for(uint i=0;i<12;i++) output[dst+i]=asuint(history(src,i));
     if(reuse) mask=(1u<<count)-1;
     else {
+#ifdef HULL_PLANE_NPHASE
+        count=0;
+        for(uint i=0;i<hullCount;i++) {
+            float3 pt=hullPoints[i];
+            if(pt.x<plane.distance+box.distance) v[count++]=pt;
+        }
+        // Large polygons reduce before concatenation. Keep the original
+        // order and multiplicity even for an edge with two incident faces.
+        if(count>16) {
+            uint selected=planeMask(v,count),k=0;
+            for(uint i=0;i<count;i++) if((selected&(1u<<i))!=0) v[k++]=v[i];
+            count=k;
+        }
+        if(hullAdjacent!=0) {
+            for(uint i=0;i<count;i++) v[count+i]=v[i];
+            count*=2;
+        }
+#else
         bool adjacent;
         uint4 indices=polygons[planePolygon(-n,adjacent)];
         count=0;
@@ -123,6 +161,7 @@ void planeContacts(inout Patch h,Shape plane,Shape box,uint id,uint slot)
             float3 pt=rotate(rotation,corners[indices[i]]*box.size)+offset;
             if(pt.x<plane.distance+box.distance) v[count++]=pt;
         }
+#endif
         mask=planeMask(v,count);
         if(mask!=0) {
             output[dst]=uint4(asuint(offset),countbits(mask));

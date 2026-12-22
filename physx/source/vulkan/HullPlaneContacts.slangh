@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+// One workgroup per validated convex pair. The 32 in the tie key only
+// preserves the cooked feature priority of PhysX, independent of wave size.
+groupshared float3 hullNormals[64];
+groupshared float3 hullPoints[32];
+groupshared float2 hullScores[64];
+groupshared uint2 hullIndices[64];
+groupshared uint hullReuse;
+groupshared uint hullCount;
+groupshared uint hullAdjacent;
+
+bool prefer(float a,uint i,float b,uint j)
+{
+    return a>b || (a==b && ((i%32)*4+i/32)<((j%32)*4+j/32));
+}
+
+void buildHullFace(Shape shape,float3 axis,float4 rotation,float3 offset,uint lane)
+{
+    uint base=p.hullBase+shape.mesh.x;
+    uint4 h=data[base];
+    uint planes=base+3+h.x,edgesBase=planes+2*h.y;
+    float4 q=asfloat(data[p.hullBase+shape.mesh.y]);
+    float2 score=float2(-2,-2);
+    uint2 index=uint2(lane,0);
+    if(lane<h.y) {
+        float3 n=asfloat(data[planes+lane]).xyz;
+        n=rotate(conjugate(q),rotate(q,n)/shape.size);
+        n*=rsqrt(sq(n));
+        hullNormals[lane]=n;
+        score.x=inner(n,axis);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    for(uint i=lane;i<h.z;i+=64) {
+        uint2 f=data[edgesBase+i].xy;
+        float3 n=hullNormals[f.x]+hullNormals[f.y];
+        float d=inner(n*rsqrt(sq(n)),axis);
+        if(d>score.y) { score.y=d; index.y=i; }
+    }
+    hullScores[lane]=score;
+    hullIndices[lane]=index;
+    GroupMemoryBarrierWithGroupSync();
+    for(uint stride=32;stride>0;stride>>=1) {
+        if(lane<stride) {
+            float2 other=hullScores[lane+stride];
+            uint2 which=hullIndices[lane+stride];
+            if(prefer(other.x,which.x,score.x,index.x)) { score.x=other.x; index.x=which.x; }
+            if(prefer(other.y,which.y,score.y,index.y)) { score.y=other.y; index.y=which.y; }
+            hullScores[lane]=score;
+            hullIndices[lane]=index;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    uint face=hullIndices[0].x;
+    bool adjacent=hullScores[0].y+5e-4>hullScores[0].x;
+    if(adjacent) {
+        uint2 f=data[edgesBase+hullIndices[0].y].xy;
+        face=inner(hullNormals[f.x],axis)>inner(hullNormals[f.y],axis) ? f.x : f.y;
+    }
+    uint2 span=data[planes+h.y+face].xy;
+    if(lane==0) { hullCount=span.y; hullAdjacent=uint(adjacent); }
+    if(lane<span.y) {
+        uint i=span.x+lane;
+        uint vertex=data[edgesBase+h.z+i/4][i%4];
+        float3 v=asfloat(data[base+3+vertex]).xyz;
+        v=rotate(conjugate(q),rotate(q,v)*shape.size);
+        hullPoints[lane]=rotate(rotation,v)+offset;
+    }
+    GroupMemoryBarrierWithGroupSync();
+}

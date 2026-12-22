@@ -1,6 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+// The same unit cube used by the upstream layOutBoxHull, encoded as one
+// shared mesh. Its PCM history must match the optimized box path even
+// when hull and box jobs are interleaved and reordered every frame.
+static std::vector<vk::HullRecord> unitHull()
+{
+    const vk::TgsVector values[]={
+        {1,1,1,1},{0,0,0,0},
+        {-1,1,-1,0},{1,1,-1,0},{1,-1,-1,0},{-1,-1,-1,0},
+        {-1,-1,1,0},{-1,1,1,0},{1,-1,1,0},{1,1,1,0},
+        {0,0,-1,-1},{-1,0,0,-1},{0,-1,0,-1},{0,1,0,-1},{0,0,1,-1},{1,0,0,-1}};
+    const vk::HullRecord features[]={
+        {0,4,4,0},{4,4,1,0},{8,4,0,0},{12,4,2,0},{16,4,0,0},{20,4,0,0},
+        {0,3,0,1},{0,1,3,0},{1,3,5,0},{0,5,1,2},{3,5,7,1},{0,2,2,3},
+        {2,5,2,6},{1,2,3,4},{1,4,4,5},{2,4,6,4},{3,4,5,7},{4,5,6,7},
+        {0,1,2,3},{4,5,0,3},{4,3,2,6},{7,1,0,5},{7,5,4,6},{7,6,2,1},
+        {0,0,0,0x3f800000}};
+    std::vector<vk::HullRecord> records(17);
+    records[0]={8,6,12,24};
+    std::memcpy(records.data()+1,values,sizeof(values));
+    records.insert(records.end(),std::begin(features),std::end(features));
+    return records;
+}
+
 bool runPrimitives(vk::Context& ctx,std::istream& ref)
 {
     vk::PrimitiveNphase pass(ctx);
@@ -28,7 +51,23 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
            !checkBytes(empty.host[4].mapped,&header,sizeof(header),"empty event header")) return false;
     }
     auto submit=[&](DeviceBuffers& io,regression::primitive::Case& c,bool first,unsigned expectedStatus,
-                    unsigned limit=2u,bool planes=false) {
+                    unsigned limit=2u,bool planes=false,unsigned meshCase=0) {
+        auto geometry=meshCase ? unitHull() : std::vector<vk::HullRecord>();
+        if(meshCase)
+        {
+            for(unsigned i=0;i<c.pairs.size();i+=2) {
+                auto& s=c.shapes[2*i];
+                s.type=5;
+                s.reserved[1]=unsigned(geometry.size()-1);
+            }
+            if(meshCase==2) geometry[17].y=33; // too many vertices
+            if(meshCase==3) geometry[23].x=6;  // missing adjacent face
+            if(meshCase==4) geometry[40].w=8;  // invalid final vertex
+            if(meshCase==5) geometry.back().w=0;
+            if(meshCase==6) geometry[0].z=0xffffffffu;
+            if(meshCase==7) c.shapes[0].reserved[0]=0xffffffffu;
+            if(meshCase==8) c.shapes[0].z=0;
+        }
         auto bytes=c.pack();
         const auto n=uint32_t(c.pairs.size());
         auto* d=io.device;
@@ -48,6 +87,14 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
             const auto* src=reinterpret_cast<const char*>(mapping.data());
             bytes.insert(bytes.end(),src,src+mapping.size()*sizeof(mapping[0]));
         }
+        if(meshCase)
+        {
+            input.hullPlanePairs=(n+1)/2;
+            if(meshCase==9) --input.hullPlanePairs;
+            input.hullRecords=unsigned(geometry.size());
+            const auto* src=reinterpret_cast<const char*>(geometry.data());
+            bytes.insert(bytes.end(),src,src+geometry.size()*sizeof(geometry[0]));
+        }
         std::vector<unsigned char> initial(size_t(input.contactBytes()));
         std::memcpy(initial.data(),c.results.data(),prefix);
         if(!pass.begin() || !io.upload(cmd,0,bytes.data(),bytes.size()) ||
@@ -61,6 +108,7 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
             vk::PrimitiveStream shortStream={d[0],d[1],d[2],d[3],n+1,input.shapes,input.materials,input.transforms};
             shortStream.remap=input.remap;
             shortStream.previousPairs=input.previousPairs;
+            shortStream.hullRecords=input.hullRecords;
             if(pass.record(cmd,alias) || pass.record(cmd,shortStream)) return false;
             auto bad=input;
             bad.pointLimit=5;
@@ -224,27 +272,45 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
         total=single=dual=touches=patches=types=reported=0;
     }
     {
-        DeviceBuffers io(ctx);
         using namespace regression::primitive;
-        Case c(planeCount);
-        for(unsigned step=0;step<planeSteps;step++)
+        const auto planeStart=ref.tellg();
+        for(unsigned fault=2;fault<=9;++fault)
         {
-            if(step) std::reverse(c.results.begin(),c.results.end());
-            planeCases(c,step);
-            if(!step && !submit(io,c,true,32,6,true))
+            DeviceBuffers bad(ctx);
+            Case invalid(planeCount);
+            planeCases(invalid,0);
+            if(!submit(bad,invalid,true,64,6,true,fault))
             {
-                std::fprintf(stderr,"Plane PCM capacity guard failed\n");
-                return false;
-            }
-            if(!scene.init(c) || !submit(io,c,!step,0,6,true))
-            {
-                std::fprintf(stderr,"Plane PCM migration failed at step %u\n",step);
+                std::fprintf(stderr,"Invalid hull case %u did not preserve the batch\n",fault);
                 return false;
             }
         }
-        std::printf("Box-plane PCM: %u pairs, %u points, max abs %.9g\n",total,reported,double(stats.maxAbs));
-        stats=ContactStats();
-        total=single=dual=touches=patches=types=reported=0;
+        std::puts("Hull input validation: 8 faults rejected, prior contacts preserved");
+        for(unsigned mixed=0;mixed<2;++mixed)
+        {
+            DeviceBuffers io(ctx);
+            if(mixed) ref.seekg(planeStart);
+            Case c(planeCount);
+            for(unsigned step=0;step<planeSteps;step++)
+            {
+                if(step) std::reverse(c.results.begin(),c.results.end());
+                planeCases(c,step);
+                if(!mixed && !step && !submit(io,c,true,32,6,true))
+                {
+                    std::fprintf(stderr,"Plane PCM capacity guard failed\n");
+                    return false;
+                }
+                if(!scene.init(c) || !submit(io,c,!step,0,6,true,mixed))
+                {
+                    std::fprintf(stderr,"Plane PCM migration failed at step %u\n",step);
+                    return false;
+                }
+            }
+            std::printf("%s PCM: %u pairs, %u points, max abs %.9g\n",
+                        mixed ? "Mixed hull/box-plane" : "Box-plane",total,reported,double(stats.maxAbs));
+            stats=ContactStats();
+            total=single=dual=touches=patches=types=reported=0;
+        }
     }
     for(unsigned fault=0;fault<6;++fault)
     {

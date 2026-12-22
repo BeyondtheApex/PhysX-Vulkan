@@ -25,7 +25,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     if (!$SkipBuild) {
         $options = @('-G','Ninja','-DCMAKE_BUILD_TYPE=release','-DCMAKE_TRY_COMPILE_CONFIGURATION=Release',
             "-DPX_OUTPUT_LIB_DIR=$build/lib","-DPX_OUTPUT_BIN_DIR=$build/bin","-DPX_OUTPUT_DLL_DIR=$build/bin")
-        $targets = @('PhysX')
+        $targets = @('PhysX','PhysXCooking')
         if ($cuda) {
             $targets += 'PhysXGpu'
             $options += @('-DPX_GENERATE_GPU_PROJECTS=ON',"-DCMAKE_CUDA_ARCHITECTURES=$CudaArch")
@@ -50,6 +50,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]PrimitiveNphase.inl') -or
                 !($dependencies -match 'vulkan[/\\]BoxNphase.inl') -or
                 !($dependencies -match 'vulkan[/\\]BoxPlaneNphase.inl') -or
+                !($dependencies -match 'vulkan[/\\]HullPlaneNphase.inl') -or
                 !($dependencies -match 'vulkan[/\\]ContactChanges.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrimitive.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrep.inl')) {
@@ -65,7 +66,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
         $deps = dumpbin /dependents "$bin/PhysX_64.dll"
         if ($LASTEXITCODE -or ($deps -match '(nvcuda|cudart|PhysXGpu)')) { throw 'Unexpected CUDA dependency' }
     }
-    cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG $define "/I$sdk/include" "$PSScriptRoot/BroadPhaseRegression.cpp" "/Fo$build/bp.obj" "/Fe$bin/bp.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib
+    cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG $define "/I$sdk/include" "$PSScriptRoot/BroadPhaseRegression.cpp" "/Fo$build/bp.obj" "/Fe$bin/bp.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib
     if ($LASTEXITCODE) { throw "$Backend test compile failed" }
     & "$bin/bp.exe" "$build/bp.trace" "$build/scene.trace" 2>&1 | Tee-Object -FilePath "$build/bp.log"
     if ($LASTEXITCODE -or (Select-String -Path "$build/bp.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
@@ -141,6 +142,10 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($boxModule -match 'NoContraction') -or !($boxModule -match ' Fma ') -or
         ($boxModule -match 'OpGroupNonUniform')) {
         throw 'Box contact arithmetic or subgroup independence changed'
+    }
+    $hulls = spirv-dis "$build/vulkan/HullPlaneNphase.spv"
+    if ($LASTEXITCODE -or !($hulls -match 'OpControlBarrier') -or ($hulls -match 'OpGroupNonUniform')) {
+        throw 'Hull plane workgroup synchronization or subgroup independence changed'
     }
     $gather = spirv-dis "$build/vulkan/TgsPrimitive.spv"
     if ($LASTEXITCODE -or !($gather -match 'OpAtomicOr')) {

@@ -19,10 +19,14 @@ static_assert(sizeof(PrimitiveRemap)==8,"manager remap layout");
 struct alignas(16) PrimitiveShape
 {
     // Sphere r. Plane unused. Capsule half-height,r. Box half extents.
+    // Convex mesh scale, with hull and scale-rotation offsets in reserved[0..1].
     float x,y,z;
     uint32_t type; // PxGeometryType
     uint32_t material,reserved[3];
 };
+// Variable-length hull records and instance rotations follow the remap.
+struct alignas(16) HullRecord { uint32_t x,y,z,w; };
+static_assert(sizeof(HullRecord)==sizeof(TgsVector),"hull record layout");
 struct alignas(16) PrimitiveMaterial
 {
     float dynamicFriction,staticFriction,restitution,damping;

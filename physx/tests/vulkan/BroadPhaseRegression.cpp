@@ -193,7 +193,7 @@ static PxFilterFlags notifyContacts(PxFilterObjectAttributes,PxFilterData,PxFilt
     return PxFilterFlag::eDEFAULT;
 }
 
-struct ContactLog final : PxSimulationEventCallback
+struct ContactLog : PxSimulationEventCallback
 {
     unsigned found=0,persist=0,lost=0,points=0,anchors=0;
     unsigned expectedPoints=1;
@@ -239,11 +239,27 @@ struct ContactLog final : PxSimulationEventCallback
     }
 };
 
-enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest };
+static PxConvexMesh* cookHull(PxPhysics& physics,const PxVec3* vertices,PxU32 count)
+{
+    PxCookingParams params(physics.getTolerancesScale());
+    params.buildGPUData=true;
+    PxConvexMeshDesc desc;
+    desc.points.data=vertices;
+    desc.points.count=count;
+    desc.points.stride=sizeof(PxVec3);
+    desc.flags=PxConvexFlag::eCOMPUTE_CONVEX;
+    auto* mesh=PxCreateConvexMesh(params,desc,physics.getPhysicsInsertionCallback());
+    if(mesh && !mesh->isGpuCompatible()) { mesh->release(); return nullptr; }
+    return mesh;
+}
+
+#include "HullRegression.h"
+
+enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest, HullRest };
 static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* trace,TraceCase mode)
 {
     const bool dynamicPair=mode==Elastic || mode==BoxImpact,slide=mode==Slide;
-    const bool plane=mode==PlaneRest;
+    const bool plane=mode==PlaneRest || mode==HullRest;
     const bool boxes=mode==BoxDrop || mode==BoxImpact || plane;
     Dispatcher dispatcher;
     ContactLog log,totals;
@@ -263,14 +279,24 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
     auto* scene=mode==Wake ? physics.createScene(desc) : PxCreateVulkanScene(physics,desc,context);
 #endif
     if(!scene) return false;
+    PxConvexMesh* mesh=nullptr;
+    if(mode==HullRest)
+    {
+        PxVec3 vertices[8];
+        for(unsigned i=0;i<8;++i) vertices[i]=PxVec3(i&1 ? 0.5f : -0.5f,i&2 ? 0.5f : -0.5f,i&4 ? 0.5f : -0.5f);
+        mesh=cookHull(physics,vertices,8);
+        if(!mesh) { scene->release(); return false; }
+    }
     auto* material=physics.createMaterial(0.5f,0.5f,dynamicPair ? 1.f : 0.f);
     auto* a=physics.createRigidDynamic(PxTransform(PxVec3(0,slide || plane ? 0.5f : 2.f,0)));
     auto* b=dynamicPair ? physics.createRigidDynamic(PxTransform(PxVec3(0,0,0))) : nullptr;
     const PxTransform floorPose=plane ? PxTransform(PxVec3(0),PxQuat(0.5f,0.5f,0.5f,0.5f)) :
                                         PxTransform(PxVec3(0,-0.5f,0));
     auto* ground=dynamicPair ? nullptr : physics.createRigidStatic(floorPose);
-    auto* shape=boxes ? physics.createShape(PxBoxGeometry(0.5f,0.5f,0.5f),*material)
+    auto* shape=mesh ? physics.createShape(PxConvexMeshGeometry(mesh),*material)
+                     : boxes ? physics.createShape(PxBoxGeometry(0.5f,0.5f,0.5f),*material)
                       : physics.createShape(PxSphereGeometry(0.5f),*material);
+    if(mesh) mesh->release();
     a->attachShape(*shape);
     a->setSolverIterationCounts(8,3);
     a->setLinearVelocity(PxVec3(slide ? 1.5f : 0.f,dynamicPair ? -2.f : 0.f,0));
@@ -322,7 +348,7 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
     else if(b) ok &= a->getLinearVelocity().y>0 && b->getLinearVelocity().y<0;
     else ok &= a->isSleeping() && totals.persist>0 && totals.anchors>0;
     std::printf("Scene TGS %s found/persist/lost %u/%u/%u, points %u, anchors %u, impulse %.9g: %s\n",
-        plane ? "box plane" : boxes ? (b ? "box impact" : "box drop") : slide ? "slide" : b ? "dynamic" : "wake",
+        mode==HullRest ? "hull plane" : plane ? "box plane" : boxes ? (b ? "box impact" : "box drop") : slide ? "slide" : b ? "dynamic" : "wake",
         totals.found,totals.persist,totals.lost,totals.points,totals.anchors,
         totals.impulse,ok ? "PASS" : "FAIL");
     a->release();
@@ -665,6 +691,8 @@ int main(int argc,char** argv)
     ok &= testDynamicsTrace(*physics,*context,dynamics,BoxDrop);
     ok &= testDynamicsTrace(*physics,*context,dynamics,BoxImpact);
     ok &= testDynamicsTrace(*physics,*context,dynamics,PlaneRest);
+    ok &= testDynamicsTrace(*physics,*context,dynamics,HullRest);
+    ok &= testHullBatch(*physics,*context,dynamics);
     ok &= std::fclose(dynamics)==0;
     ok &= testManagerChurn(*physics,*context,false);
     ok &= testManagerChurn(*physics,*context,true);
