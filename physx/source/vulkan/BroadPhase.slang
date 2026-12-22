@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: Apache-2.0
+// Both versions are resident so testing a transition never needs a CPU pair cache.
+struct Box { uint4 lo; uint4 hi; }; // lo.w = filter group, hi.w = inactive/unchanged/changed
+struct History { Box previous; Box current; uint4 environments; };
+struct Delta { uint id; uint group; float distance; uint environment; float lx, ly, lz, hx, hy, hz; };
+struct Params { uint pass, capacity, shifts, pairLimit, width, src, count, stride, envBits; };
+[[vk::push_constant]] ConstantBuffer<Params> p;
+[[vk::binding(0,0)]] StructuredBuffer<Delta> updates;
+[[vk::binding(1,0)]] RWStructuredBuffer<History> state;
+// A complete binary tree. Internal nodes double as temporary merge buffers before refit.
+[[vk::binding(2,0)]] RWStructuredBuffer<uint4> tree;
+[[vk::binding(3,0)]] RWStructuredBuffer<uint> outputData;
+
+uint encode(float value, uint axis, uint environment, bool upper)
+{
+    uint bits = asuint(value);
+    uint shift = (p.shifts >> (axis*8)) & 31;
+    uint envShift = (p.envBits >> (axis*8)) & 31;
+    uint result = ((bits & 0x80000000u) != 0 ? ~bits : bits | 0x80000000u) >> shift;
+    if (envShift != 0) {
+        if (environment == 0xffffffffu) return upper ? 0xfe7fffffu : 0x01800000u;
+        result |= environment << (32-envShift);
+    }
+    return result;
+}
+
+Box decode(Delta d)
+{
+    Box b;
+    b.lo = uint4(encode(d.lx-d.distance,0,d.environment,false), encode(d.ly-d.distance,1,d.environment,false),
+                 encode(d.lz-d.distance,2,d.environment,false), d.group);
+    b.hi = uint4(encode(d.hx+d.distance,0,d.environment,true), encode(d.hy+d.distance,1,d.environment,true),
+                 encode(d.hz+d.distance,2,d.environment,true), d.group == 0xffffffffu ? 0u : 2u);
+    b.lo.xyz &= ~1u;
+    b.hi.xyz |= 1u;
+    return b;
+}
+
+Box envelope(uint id)
+{
+    History h = state[id];
+    Box b;
+    b.lo = uint4(h.current.lo.xyz, id);
+    b.hi = h.current.hi;
+    if (h.current.hi.w == 0) {
+        b.lo.xyz = 0xffffffffu;
+        b.hi.xyz = 0;
+    } else if (h.previous.hi.w != 0) {
+        b.lo.xyz = min(b.lo.xyz, h.previous.lo.xyz);
+        b.hi.xyz = max(b.hi.xyz, h.previous.hi.xyz);
+    }
+    return b;
+}
+
+bool touches(Box a, Box b)
+{
+    return all(a.lo.xyz <= b.hi.xyz) && all(b.lo.xyz <= a.hi.xyz);
+}
+
+bool collides(Box a, Box b, uint envA, uint envB)
+{
+    return a.hi.w != 0 && b.hi.w != 0 && a.lo.w != b.lo.w &&
+        (envA == envB || envA == 0xffffffffu || envB == 0xffffffffu) && touches(a,b);
+}
+
+// Rank an item against its sibling run. The ID makes keys unique even for coincident bounds.
+void mergeRuns(uint i)
+{
+    uint4 key = tree[p.src+i];
+    uint sibling = (i ^ p.width) & ~(p.width-1);
+    uint left = sibling, right = sibling + p.width;
+    while (left < right) {
+        uint mid = (left+right)/2;
+        uint4 other = tree[p.src+mid];
+        if (other.x < key.x || (other.x == key.x && other.y < key.y)) left = mid+1;
+        else right = mid;
+    }
+    uint base = i & ~(2*p.width-1);
+    tree[p.capacity-p.src + base + (i & (p.width-1)) + (left-sibling)] = key;
+}
+
+void report(bool created, uint a, uint b)
+{
+    uint which = created ? 0u : 1u;
+    uint rank;
+    InterlockedAdd(outputData[which], 1u, rank);
+    if (rank >= p.pairLimit) {
+        uint ignored;
+        InterlockedOr(outputData[2], 1u, ignored);
+        return;
+    }
+    uint pos = 4 + 2*(which*p.pairLimit + rank);
+    outputData[pos] = min(a,b);
+    outputData[pos+1] = max(a,b);
+}
+
+void query(uint id)
+{
+    History a = state[id];
+    if (a.current.hi.w == 0) return; // PhysX does not emit lost events for removed objects.
+    Box bounds = envelope(id);
+    uint node = 1;
+    while (node != 0) {
+        Box other;
+        other.lo = tree[node*2];
+        other.hi = tree[node*2+1];
+        if (touches(bounds,other)) {
+            if (node < p.capacity) {
+                node *= 2;
+                continue;
+            }
+            uint j = other.lo.w;
+            History b = state[j];
+            // Changed/changed pairs have exactly one writer. Unchanged pairs need no work.
+            if (b.current.hi.w == 1 || id < j) {
+                bool was = collides(a.previous,b.previous,a.environments.x,b.environments.x);
+                bool now = collides(a.current,b.current,a.environments.y,b.environments.y);
+                if (was != now) report(now,id,j);
+            }
+        }
+        // Advance to the first unvisited right sibling, or exit above the root.
+        while ((node & 1u) != 0) node >>= 1;
+        if (node != 0) node++;
+    }
+}
+
+[numthreads(128,1,1)]
+void main(uint id : SV_DispatchThreadID)
+{
+    for (uint i = id; i < p.count; i += p.stride) {
+        switch (p.pass) {
+        case 0: {
+            Delta d = updates[i];
+            state[d.id].current = decode(d);
+            state[d.id].environments.y = d.environment;
+            break;
+        }
+        case 1:
+            tree[i] = uint4(envelope(i).lo.x,i,0,0);
+            break;
+        case 2:
+            mergeRuns(i);
+            break;
+        case 3: {
+            Box b = envelope(tree[p.src+i].y);
+            tree[2*(p.capacity+i)] = b.lo;
+            tree[2*(p.capacity+i)+1] = b.hi;
+            break;
+        }
+        case 4: {
+            uint node = i + p.width;
+            tree[node*2] = min(tree[node*4],tree[node*4+2]);
+            tree[node*2+1] = max(tree[node*4+1],tree[node*4+3]);
+            break;
+        }
+        case 5:
+            query(updates[i].id);
+            break;
+        case 6: {
+            // Overflow rolls back every changed leaf. No partial frame becomes visible.
+            uint handle = updates[i].id;
+            Box next = state[handle].previous;
+            if (outputData[2] == 0) next = state[handle].current;
+            next.hi.w = min(next.hi.w,1u);
+            state[handle].previous = next;
+            state[handle].current = next;
+            uint env = outputData[2] == 0 ? state[handle].environments.y : state[handle].environments.x;
+            state[handle].environments = uint4(env,env,0,0);
+            break;
+        }
+        }
+    }
+}

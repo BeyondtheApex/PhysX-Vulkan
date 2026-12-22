@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "ComputePass.h"
+
+namespace physx { namespace vk {
+ComputePass::~ComputePass()
+{
+    if(pipeline) vkDestroyPipeline(device, pipeline, NULL);
+    if(pipelineLayout) vkDestroyPipelineLayout(device, pipelineLayout, NULL);
+    if(descriptors) vkDestroyDescriptorPool(device, descriptors, NULL);
+    if(layout) vkDestroyDescriptorSetLayout(device, layout, NULL);
+    if(pool) vkDestroyCommandPool(device, pool, NULL);
+    if(fence) vkDestroyFence(device, fence, NULL);
+    ctx.release();
+}
+
+bool ComputePass::create(const PxU32* shaderCode, size_t bytes, PxU32 paramsSize, PxU32 numBuffers)
+{
+    if(!numBuffers || numBuffers>4 || paramsSize>ctx.properties.limits.maxPushConstantsSize) return false;
+    VkCommandPoolCreateInfo cp = {};
+    cp.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    cp.queueFamilyIndex = ctx.family;
+    if(!check(vkCreateCommandPool(device,&cp,NULL,&pool), "create command pool")) return false;
+    VkCommandBufferAllocateInfo ca = {};
+    ca.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    ca.commandPool = pool;
+    ca.commandBufferCount = 1;
+    if(!check(vkAllocateCommandBuffers(device,&ca,&cmd), "allocate command buffer")) return false;
+    VkFenceCreateInfo fi = {};
+    fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    if(!check(vkCreateFence(device,&fi,NULL,&fence), "create completion fence")) return false;
+
+    VkDescriptorSetLayoutBinding bindings[4] = {};
+    for(PxU32 i=0; i<numBuffers; ++i)
+        bindings[i] = {i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL};
+    VkDescriptorSetLayoutCreateInfo li = {};
+    li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    li.bindingCount = numBuffers;
+    li.pBindings = bindings;
+    if(!check(vkCreateDescriptorSetLayout(device,&li,NULL,&layout), "create descriptor layout")) return false;
+    VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,numBuffers};
+    VkDescriptorPoolCreateInfo pi = {};
+    pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    pi.poolSizeCount = pi.maxSets = 1;
+    pi.pPoolSizes = &size;
+    if(!check(vkCreateDescriptorPool(device,&pi,NULL,&descriptors), "create descriptor pool")) return false;
+    VkDescriptorSetAllocateInfo ai = {};
+    ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    ai.descriptorPool = descriptors;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &layout;
+    if(!check(vkAllocateDescriptorSets(device,&ai,&set), "allocate descriptor set")) return false;
+    VkPushConstantRange push = {VK_SHADER_STAGE_COMPUTE_BIT,0,paramsSize};
+    VkPipelineLayoutCreateInfo pl = {};
+    pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pl.setLayoutCount = pl.pushConstantRangeCount = 1;
+    pl.pSetLayouts = &layout;
+    pl.pPushConstantRanges = &push;
+    if(!check(vkCreatePipelineLayout(device,&pl,NULL,&pipelineLayout), "create pipeline layout")) return false;
+    VkShaderModuleCreateInfo sm = {};
+    sm.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    sm.codeSize = bytes;
+    sm.pCode = shaderCode;
+    VkShaderModule module;
+    if(!check(vkCreateShaderModule(device,&sm,NULL,&module), "create compute shader")) return false;
+    VkComputePipelineCreateInfo ci = {};
+    ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    ci.layout = pipelineLayout;
+    ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    ci.stage.module = module;
+    ci.stage.pName = "main";
+    VkResult rc = vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&ci,NULL,&pipeline);
+    vkDestroyShaderModule(device,module,NULL);
+    return check(rc, "create compute pipeline");
+}
+
+bool ComputePass::begin()
+{
+    VkCommandBufferBeginInfo bi = {};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    return check(vkResetCommandPool(device,pool,0), "reset command pool") &&
+           check(vkBeginCommandBuffer(cmd,&bi), "start recording");
+}
+
+bool ComputePass::finish()
+{
+    return check(vkEndCommandBuffer(cmd), "end recording") &&
+           check(vkResetFences(device,1,&fence), "reset fence") && ctx.submit(cmd,fence) &&
+           check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX), "wait for compute");
+}
+
+
+void ComputePass::updateBindings(const Buffer* const* buffers, PxU32 numBuffers)
+{
+    PX_ASSERT(numBuffers <= 4);
+    VkDescriptorBufferInfo infos[4] = {};
+    VkWriteDescriptorSet writes[4] = {};
+    for(PxU32 i=0; i<numBuffers; ++i)
+    {
+        infos[i] = {buffers[i]->handle,0,buffers[i]->size};
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstSet = set;
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[i].pBufferInfo = &infos[i];
+    }
+    vkUpdateDescriptorSets(device,numBuffers,writes,0,NULL);
+}
+
+void ComputePass::bind()
+{
+    vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline);
+    vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,1,&set,0,NULL);
+}
+} }

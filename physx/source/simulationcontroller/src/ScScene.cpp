@@ -561,7 +561,7 @@ static Bp::AABBManagerBase* createAABBManagerGPU(PxsKernelWranglerManager* kerne
 }
 #endif
 
-Sc::Scene::Scene(const PxSceneDesc& desc, PxU64 contextID) :
+Sc::Scene::Scene(const PxSceneDesc& desc, PxU64 contextID, Bp::BroadPhase* externalBP) :
 	mContextId						(contextID),
 	mActiveBodies					("sceneActiveBodies"),
 	mActiveKinematicBodyCount		(0),
@@ -791,7 +791,13 @@ Sc::Scene::Scene(const PxSceneDesc& desc, PxU64 contextID) :
 	//already been passed all bounds in BroadPhase::update() so should use that instead.
 	// PT: above comment is obsolete: MBP now doesn't call getBPBounds anymore (except in commented out code)
 	// and it is instead the GPU broadphase which is not independent from the GPU AABB manager.......
-	if(!useGpuBroadphase)
+	if(externalBP)
+	{
+		// The injected broadphase owns its device resources and receives host-side
+		// shape updates. Keep the CUDA stream task graph disabled for this path.
+		broadPhase = externalBP;
+	}
+	else if(!useGpuBroadphase)
 	{
 		PxBroadPhaseType::Enum broadPhaseType = desc.broadPhaseType;
 

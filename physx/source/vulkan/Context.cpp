@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "Context.h"
+
+namespace physx { namespace vk {
+
+Context::~Context()
+{
+    // Each submitting owner waits on its own fence before dropping its reference.
+    if(device) vkDestroyDevice(device, NULL);
+    if(instance) vkDestroyInstance(instance, NULL);
+}
+
+bool Context::init(const PxVulkanContextDesc& desc)
+{
+    VkApplicationInfo app = {};
+    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app.pEngineName = "PhysX";
+    app.apiVersion = VK_API_VERSION_1_2;
+    VkInstanceCreateInfo ci = {};
+    ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    ci.pApplicationInfo = &app;
+    const char* layer = "VK_LAYER_KHRONOS_validation";
+    ci.enabledLayerCount = desc.enableValidation ? 1u : 0u;
+    ci.ppEnabledLayerNames = &layer;
+    if(!check(vkCreateInstance(&ci, NULL, &instance), "create instance")) return false;
+
+    PxU32 count = 0;
+    if(!check(vkEnumeratePhysicalDevices(instance, &count, NULL), "enumerate devices")) return false;
+    PxArray<VkPhysicalDevice> devices;
+    if(!devices.resize(count)) return false;
+    if(count && !check(vkEnumeratePhysicalDevices(instance, &count, devices.begin()), "read devices")) return false;
+    VkPhysicalDevice selected = VK_NULL_HANDLE;
+    for(PxU32 i=0; i<count; ++i)
+    {
+        if(desc.deviceIndex != 0xffffffffu && desc.deviceIndex != i) continue;
+        VkPhysicalDeviceProperties props;
+        vkGetPhysicalDeviceProperties(devices[i], &props);
+        if(props.apiVersion < VK_API_VERSION_1_2 || props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) continue;
+        if(selected && props.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) continue;
+        PxU32 n = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(devices[i], &n, NULL);
+        PxArray<VkQueueFamilyProperties> families;
+        if(!families.resize(n)) return false;
+        vkGetPhysicalDeviceQueueFamilyProperties(devices[i], &n, families.begin());
+        for(PxU32 j=0; j<n; ++j)
+        {
+            if(!(families[j].queueFlags & VK_QUEUE_COMPUTE_BIT)) continue;
+            selected = devices[i];
+            properties = props;
+            family = j;
+            break;
+        }
+        if(selected && properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) break;
+    }
+    if(!selected)
+    {
+        PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER, PX_FL,
+            "Requested hardware device with Vulkan 1.2 compute support was not found");
+        return false;
+    }
+    vkGetPhysicalDeviceMemoryProperties(selected, &memory);
+    float priority = 1.0f;
+    VkDeviceQueueCreateInfo qi = {};
+    qi.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+    qi.queueFamilyIndex = family;
+    qi.queueCount = 1;
+    qi.pQueuePriorities = &priority;
+    VkDeviceCreateInfo di = {};
+    di.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    di.queueCreateInfoCount = 1;
+    di.pQueueCreateInfos = &qi;
+    if(!check(vkCreateDevice(selected, &di, NULL, &device), "create compute device")) return false;
+    vkGetDeviceQueue(device, family, 0, &queue);
+    return true;
+}
+
+bool Context::submit(VkCommandBuffer cmd, VkFence done)
+{
+    VkSubmitInfo si = {};
+    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cmd;
+    VkResult result;
+    {
+        PxMutex::ScopedLock lock(queueLock);
+        result = vkQueueSubmit(queue, 1, &si, done);
+    }
+    return check(result, "submit compute commands");
+}
+
+bool Buffer::create(Context& ctx, VkDeviceSize bytes, bool host)
+{
+    if(!bytes || bytes > ctx.properties.limits.maxStorageBufferRange)
+    {
+        PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER, PX_FL,
+            "Storage buffer exceeds device range (%llu bytes requested, %u available)",
+            static_cast<unsigned long long>(bytes), ctx.properties.limits.maxStorageBufferRange);
+        return false;
+    }
+    VkBufferCreateInfo bi = {};
+    bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bi.size = bytes;
+    bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if(!check(vkCreateBuffer(ctx.device, &bi, NULL, &handle), "create storage buffer")) return false;
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(ctx.device, handle, &req);
+    const VkMemoryPropertyFlags required = host
+        ? VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
+        : VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    VkMemoryAllocateInfo ai = {};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    for(; ai.memoryTypeIndex < ctx.memory.memoryTypeCount; ++ai.memoryTypeIndex)
+    {
+        const PxU32 i = ai.memoryTypeIndex;
+        if((req.memoryTypeBits & (1u<<i)) && (ctx.memory.memoryTypes[i].propertyFlags & required) == required)
+            break;
+    }
+    if(ai.memoryTypeIndex == ctx.memory.memoryTypeCount)
+    {
+        PxGetFoundation().error(PxErrorCode::eINTERNAL_ERROR, PX_FL, "No compatible Vulkan memory type");
+        return false;
+    }
+    if(!check(vkAllocateMemory(ctx.device, &ai, NULL, &memory), "allocate storage") ||
+       !check(vkBindBufferMemory(ctx.device, handle, memory, 0), "bind storage")) return false;
+    size = bytes;
+    return !host || check(vkMapMemory(ctx.device, memory, 0, VK_WHOLE_SIZE, 0, &mapped), "map staging memory");
+}
+
+void Buffer::destroy(VkDevice device)
+{
+    if(mapped) vkUnmapMemory(device, memory);
+    if(handle) vkDestroyBuffer(device, handle, NULL);
+    if(memory) vkFreeMemory(device, memory, NULL);
+    *this = Buffer();
+}
+} }
+
+physx::PxVulkanContext* physx::PxCreateVulkanContext(PxFoundation& foundation, const PxVulkanContextDesc& desc)
+{
+    if(&foundation != PxIsFoundationValid()) return NULL;
+    vk::Context* ctx = PX_NEW(vk::Context)();
+    if(!ctx->init(desc))
+    {
+        ctx->release();
+        return NULL;
+    }
+    return ctx;
+}

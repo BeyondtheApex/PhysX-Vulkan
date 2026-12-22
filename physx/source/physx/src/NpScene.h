@@ -377,7 +377,7 @@ class NpScene : public NpSceneAccessor, public PxUserAllocated
 	//~PxSceneSQSystem
 
 	public:
-													NpScene(const PxSceneDesc& desc, NpPhysics&);
+													NpScene(const PxSceneDesc& desc, NpPhysics&, Bp::BroadPhase* externalBP);
 													~NpScene();
 
 	PX_FORCE_INLINE	NpSceneQueries&					getNpSQ()											{ return mNpSQ;							}
@@ -594,6 +594,7 @@ private:
 					bool							simulateOrCollide(PxReal elapsedTime, physx::PxBaseTask* completionTask, void* scratchBlock, PxU32 scratchBlockSize, bool controlSimulation, const char* invalidCallMsg, Sc::SimulationStage::Enum simStage);
 					bool 							checkSceneStateAndCudaErrors(bool isCollide = false);
 					bool							checkGpuErrorsPreSim(bool isCollide = false);
+					bool							checkVulkanFailure(PxU32* errorState);
 
 					bool							addRigidStatic(NpRigidStatic& , const Gu::BVH* bvh, const Sq::PruningStructure* ps = NULL);
 					void							removeRigidStatic(NpRigidStatic&, bool wakeOnLostTouch, bool removeFromAggregate);

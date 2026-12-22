@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: Apache-2.0
+# Run in PowerShell 7. Keep reference and candidate in separate process/DLL directories.
+[CmdletBinding()]
+param(
+    [string]$Workspace = (Resolve-Path (Join-Path $PSScriptRoot '../../../..')).Path,
+    [string]$Toolset = '14.44',
+    [string]$CudaArch = '86',
+    [string]$TgsReference,
+    [switch]$VulkanOnly,
+    [switch]$SkipBuild
+)
+$ErrorActionPreference = 'Stop'
+$locator = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+$vsPath = & $locator -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (!$vsPath) { throw 'Visual C++ tools unavailable' }
+Import-Module "$vsPath/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
+Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments "-arch=amd64 -host_arch=amd64 -vcvars_ver=$Toolset -no_logo"
+if ($env:VCToolsVersion -notlike "$Toolset*") { throw "Requested MSVC $Toolset not available" }
+$env:CL = '/utf-8'
+$env:VK_LAYER_VALIDATE_SYNC = '1'
+function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
+    $cuda = $Backend -eq 'cuda'
+    $build = "$Workspace/out/$Backend"
+    $sdk = "$Workspace/$Source/physx"
+    if (!$SkipBuild) {
+        $options = @('-G','Ninja','-DCMAKE_BUILD_TYPE=release','-DCMAKE_TRY_COMPILE_CONFIGURATION=Release',
+            "-DPX_OUTPUT_LIB_DIR=$build/lib","-DPX_OUTPUT_BIN_DIR=$build/bin","-DPX_OUTPUT_DLL_DIR=$build/bin")
+        $targets = @('PhysX')
+        if ($cuda) {
+            $targets += 'PhysXGpu'
+            $options += @('-DPX_GENERATE_GPU_PROJECTS=ON',"-DCMAKE_CUDA_ARCHITECTURES=$CudaArch")
+        } else {
+            $options += @('-DPX_GENERATE_GPU_PROJECTS=OFF','-DPX_GENERATE_VULKAN_PROJECTS=ON')
+            $options += "-DCMAKE_PROJECT_INCLUDE:FILEPATH=$PSScriptRoot/WindowsCompiler.cmake"
+        }
+        cmake -S $sdk -B $build @options
+        if ($LASTEXITCODE) { throw "$Backend configure failed" }
+        $jobs = if ($cuda) { 2 } else { 6 }
+        cmake --build $build --target @targets --parallel $jobs *> "$build/last-build.log"
+        if ($LASTEXITCODE) { throw "See $build/last-build.log" }
+        if (!$cuda) {
+            $dependencies = ninja -C $build -t deps
+            if ($LASTEXITCODE -or !($dependencies -match 'vulkan[/\\]BroadPhase.inl') -or
+                !($dependencies -match 'vulkan[/\\]TgsAverage.inl')) {
+                throw 'Ninja did not track embedded shader includes. Check MSVC /showIncludes encoding.'
+            }
+        }
+    }
+    $dlls = @(Get-ChildItem -Path "$build/lib/bin/*/release/PhysX_64.dll")
+    if ($dlls.Count -ne 1) { throw "Expected one Release PhysX_64.dll in $build/lib/bin" }
+    $bin = $dlls[0].DirectoryName
+    $define = if ($cuda) { '/DTEST_CUDA' } else { '/DDISABLE_CUDA_PHYSX' }
+    if (!$cuda) {
+        $deps = dumpbin /dependents "$bin/PhysX_64.dll"
+        if ($LASTEXITCODE -or ($deps -match '(nvcuda|cudart|PhysXGpu)')) { throw 'Unexpected CUDA dependency' }
+    }
+    cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG $define "/I$sdk/include" "$PSScriptRoot/BroadPhaseRegression.cpp" "/Fo$build/bp.obj" "/Fe$bin/bp.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib
+    if ($LASTEXITCODE) { throw "$Backend test compile failed" }
+    & "$bin/bp.exe" "$build/bp.trace" 2>&1 | Tee-Object -FilePath "$build/bp.log"
+    if ($LASTEXITCODE -or (Select-String -Path "$build/bp.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
+        throw "See $build/bp.log"
+    }
+}
+function New-TgsReference {
+    $build = "$Workspace/out/cuda"
+    $db = Get-Content "$build/compile_commands.json" -Raw | ConvertFrom-Json
+    $unit = $db | Where-Object { $_.file.EndsWith('solverMultiBlockTGS.cu') } | Select-Object -First 1
+    if (!$unit) { throw 'CUDA solver compile information missing' }
+    # Use the upstream descriptor types and build defines, and link its actual kernel.
+    $flags = [regex]::Matches($unit.command,'(?:-I|-D)(?:"[^"]+"|[^ ]+)') | ForEach-Object { $_.Value.Replace('"','') }
+    $solver = (Get-ChildItem $build -Recurse -Filter 'solverMultiBlockTGS.cu.obj').FullName
+    nvcc -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @flags -c "$PSScriptRoot/TgsReference.cu" -o "$build/tgs-driver.obj"
+    if ($LASTEXITCODE) { throw 'TGS reference driver compilation failed' }
+    link /nologo "$build/tgs-driver.obj" $solver "$env:CUDA_PATH/lib/x64/cudart.lib" "/out:$build/tgs-reference.exe"
+    if ($LASTEXITCODE) { throw 'TGS reference link failed' }
+    & "$build/tgs-reference.exe" "$build/tgs.ref"
+    if ($LASTEXITCODE) { throw 'TGS reference execution failed' }
+}
+function Invoke-TgsRegression([string]$Reference) {
+    $build = "$Workspace/out/vk"
+    $sdk = "$Workspace/engine/physx"
+    $bin = (Get-ChildItem "$build/lib/bin/*/release/PhysX_64.dll").DirectoryName
+    $objects = "$build/sdk_source_bin/CMakeFiles/PhysX.dir/__/__/vulkan"
+    $module = spirv-dis "$build/vulkan/TgsAverage.spv"
+    if ($LASTEXITCODE -or !($module -match 'NoContraction')) {
+        throw 'TGS shader lost NoContraction decorations'
+    }
+    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/TgsRegression.cpp" "/Fo$build/tgs.obj" "/Fe$bin/tgs.exe" /link "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/TgsAverage.cpp.obj" "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
+    if ($LASTEXITCODE) { throw 'Vulkan TGS test compilation failed' }
+    & "$bin/tgs.exe" $Reference 2>&1 | Tee-Object -FilePath "$build/tgs.log"
+    if ($LASTEXITCODE -or (Select-String -Path "$build/tgs.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
+        throw "See $build/tgs.log"
+    }
+}
+if (!$VulkanOnly) {
+    $head = git -C "$Workspace/upstream/PhysX" rev-parse HEAD
+    if ($head -ne '4f5f47733d72bc0966af6b1e469eb76acbae7d69') { throw 'Wrong PhysX reference revision' }
+    Invoke-BroadPhaseTest cuda upstream/PhysX
+}
+Invoke-BroadPhaseTest vk engine
+if (!$VulkanOnly) {
+    python "$PSScriptRoot/CompareTraces.py" "$Workspace/out/cuda/bp.trace" "$Workspace/out/vk/bp.trace"
+    if ($LASTEXITCODE) { throw 'Broadphase traces differ' }
+    New-TgsReference
+    $TgsReference = "$Workspace/out/cuda/tgs.ref"
+}
+if ($TgsReference) { Invoke-TgsRegression $TgsReference }

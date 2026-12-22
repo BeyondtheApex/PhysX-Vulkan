@@ -139,6 +139,7 @@ namespace Bp
 
 						PxMutex							mMapLock;
 	private:
+						PxArray<PxU32>					mEnvironmentIDs;
 						//void reserveShapeSpace(PxU32 nbShapes);
 
 						void							postBpStage2(PxBaseTask*, Cm::FlushPool&);

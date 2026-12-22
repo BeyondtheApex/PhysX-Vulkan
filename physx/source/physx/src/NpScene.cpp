@@ -4,6 +4,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "NpScene.h"
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "vulkan/BroadPhase.h"
+#endif
 #include "NpRigidStatic.h"
 #include "NpRigidDynamic.h"
 #include "NpArticulationReducedCoordinate.h"
@@ -111,7 +114,7 @@ static void SleepingStateChanged(PxRigidDynamic& actor, bool sleeping)
 }
 #endif
 
-NpScene::NpScene(const PxSceneDesc& desc, NpPhysics& physics) :
+NpScene::NpScene(const PxSceneDesc& desc, NpPhysics& physics, Bp::BroadPhase* externalBP) :
 	mNpSQ					(desc,
 #if PX_SUPPORT_PVD
 		&mScenePvdClient,
@@ -148,7 +151,7 @@ NpScene::NpScene(const PxSceneDesc& desc, NpPhysics& physics) :
 	mBetweenFetchResults		(false),
 	mBuildFrozenActors			(false),
 	mCorruptedState				(false),
-	mScene						(desc, getContextId()),
+	mScene						(desc, getContextId(), externalBP),
 #if PX_SUPPORT_GPU_PHYSX
 	mDirectGPUAPI				(NULL),
 	mGpuAccelerationsCopyPending(false),  // Start false - nothing to copy until first simulate
@@ -1954,6 +1957,10 @@ bool NpScene::addAggregate(PxAggregate& aggregate)
 {
 	PX_PROFILE_ZONE("API.addAggregate", getContextId());
 	NP_WRITE_CHECK(this);
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(getBroadPhaseType() == PxBroadPhaseType::eGPU && !mScene.isUsingGpuBp())
+		return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan aggregate expansion is not available. Refusing CPU substitution.");
+#endif
 
 	PX_CHECK_SCENE_API_WRITE_FORBIDDEN_AND_RETURN_VAL(this, "PxScene::addAggregate() not allowed while simulation is running. Call will be ignored.", false)
 
@@ -3055,6 +3062,9 @@ bool NpScene::fetchCollision(bool block)
 	if(!checkCollisionInternal(block))
 		return false;
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(checkVulkanFailure(NULL)) return true;
+#endif
 #if PX_SUPPORT_GPU_PHYSX
 	if (!checkSceneStateAndCudaErrors(true))
 		return true;
@@ -3069,6 +3079,26 @@ bool NpScene::fetchCollision(bool block)
 
 	return true;
 }
+
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+// Called after the simulation completion signal, before exposing callbacks.
+// The scene cannot replay a rejected frame, unlike the standalone API.
+bool NpScene::checkVulkanFailure(PxU32* errorState)
+{
+	const Bp::BroadPhase* bp = mScene.getAABBManager()->getBroadPhase();
+	if(mScene.isUsingGpuBp() || bp->getType()!=PxBroadPhaseType::eGPU || !vk::hasBroadPhaseError(*bp))
+		return false;
+	if(errorState) *errorState = PxU32(PxErrorCode::eINTERNAL_ERROR);
+	mCorruptedState = true;
+	if(mControllingSimulation) mTaskManager->stopSimulation();
+	setSimulationStage(Sc::SimulationStage::eCOMPLETE);
+	setAPIReadToAllowed();
+	setAPIWriteToAllowed();
+	mPhysicsDone.reset();
+	mCollisionDone.reset();
+	return true;
+}
+#endif
 
 bool NpScene::checkSceneStateAndCudaErrors(bool isCollide /*= false*/)
 {

@@ -10,7 +10,13 @@ cmake_minimum_required(VERSION 3.21)
 set(PHYSX_PRESET "" CACHE STRING "PhysX build preset (e.g., vc17win64, linux-gcc, vc17win64-cpu-only)")
 
 # GPU options must be set before project() to determine CUDA language requirement
-option(PX_GENERATE_GPU_PROJECTS "Generate GPU projects" ON)
+option(PX_GENERATE_VULKAN_PROJECTS "Build the PhysX Vulkan compute backend" OFF)
+if(PX_GENERATE_VULKAN_PROJECTS)
+  set(_px_cuda_default OFF)
+else()
+  set(_px_cuda_default ON)
+endif()
+option(PX_GENERATE_GPU_PROJECTS "Generate CUDA GPU projects" ${_px_cuda_default})
 
 # Apply preset switches (PX_GENERATE_GPU_PROJECTS, etc.) BEFORE project() so that
 # cpu-only presets can disable CUDA without requiring a separate command-line flag.
@@ -76,7 +82,7 @@ if(PX_GENERATE_GPU_PROJECTS)
   endif()
 else()
   project(PhysX VERSION ${_PX_VERSION} LANGUAGES C CXX)
-  message(STATUS "CUDA disabled - building CPU-only configuration")
+  message(STATUS "CUDA disabled - Vulkan backend: ${PX_GENERATE_VULKAN_PROJECTS}")
 endif()
 
 # Installation helper functions
@@ -335,6 +341,10 @@ if(PX_ENABLE_INSTALL)
   add_subdirectory(${PHYSX_ROOT_DIR}/source/compiler/cmake ${CMAKE_CURRENT_BINARY_DIR}/sdk_source_bin)
 else()
   add_subdirectory(${PHYSX_ROOT_DIR}/source/compiler/cmake ${CMAKE_CURRENT_BINARY_DIR}/sdk_source_bin EXCLUDE_FROM_ALL)
+endif()
+
+if(PX_GENERATE_VULKAN_PROJECTS)
+  include("${PHYSX_ROOT_DIR}/source/vulkan/Vulkan.cmake")
 endif()
 
 # Conditionally add GPU source if GPU projects are enabled

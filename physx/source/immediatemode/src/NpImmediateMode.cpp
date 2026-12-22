@@ -5,6 +5,9 @@
 
 #include "PxImmediateMode.h"
 #include "PxBroadPhase.h"
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "vulkan/BroadPhase.h"
+#endif
 #include "../../lowleveldynamics/src/DyBodyCoreIntegrator.h"
 #include "../../lowleveldynamics/src/DyContactPrep.h"
 #include "../../lowleveldynamics/src/DyCorrelationBuffer.h"
@@ -2118,6 +2121,26 @@ bool ImmGPUBP::init(const PxBroadPhaseDesc& desc)
 // PT: TODO: why don't we even have a PxBroadPhaseDesc in the main Px API by now? (PX-2933)
 // The BP parameters are scattered in PxSceneDesc/PxSceneLimits/etc
 // The various BP-related APIs are particularly messy.
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+PxBroadPhase* physx::PxCreateVulkanBroadPhase(const PxBroadPhaseDesc& desc, PxVulkanContext& context)
+{
+    if(desc.mType != PxBroadPhaseType::eGPU || desc.mContextManager || !desc.mFoundLostPairsCapacity ||
+       desc.mDiscardStaticVsKinematic || desc.mDiscardKinematicVsKinematic)
+    {
+        outputError<PxErrorCode::eINVALID_PARAMETER>(__LINE__, "Invalid Vulkan broadphase descriptor or conflicting CUDA context");
+        return NULL;
+    }
+    ImmCPUBP* wrapper = PX_NEW(ImmCPUBP)(desc);
+    wrapper->mBroadPhase = vk::createBroadPhase(desc, context);
+    if(!wrapper->mBroadPhase)
+    {
+        PX_DELETE(wrapper);
+        return NULL;
+    }
+    return wrapper;
+}
+#endif
+
 PxBroadPhase* physx::PxCreateBroadPhase(const PxBroadPhaseDesc& desc)
 {
 	ImmCPUBP* immBP;

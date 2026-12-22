@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "ComputePass.h"
+#include "BroadPhase.h"
+#include "BpBroadPhase.h"
+#include "PxSceneDesc.h"
+
+namespace physx { namespace vk {
+
+namespace {
+const PxU32 shaderCode[] = {
+#include "BroadPhase.inl"
+};
+struct Delta
+{
+    PxU32 id, group;
+    float distance;
+    PxU32 environment;
+    PxBounds3 bounds;
+};
+struct Params { PxU32 pass, capacity, shifts, pairLimit, width, src, count, stride, envBits; };
+static_assert(sizeof(Delta)==40 && sizeof(Params)==36 && sizeof(Bp::BroadPhasePair)==8, "SPIR-V layout mismatch");
+
+void sync(VkCommandBuffer cmd, VkPipelineStageFlags from, VkAccessFlags writes,
+          VkPipelineStageFlags to, VkAccessFlags reads)
+{
+    VkMemoryBarrier barrier = {};
+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    barrier.srcAccessMask = writes;
+    barrier.dstAccessMask = reads;
+    vkCmdPipelineBarrier(cmd, from, to, 0, 1, &barrier, 0, NULL, 0, NULL);
+}
+const VkPipelineStageFlags compute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+const VkAccessFlags accessRW = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+const VkPipelineStageFlags transfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
+
+class GpuBroadPhase final : public Bp::BroadPhase, private ComputePass
+{
+    Buffer input, history, tree, output;
+    PxArray<PxU32> groups; // API validation only. All overlap state lives on the device.
+    PxArray<PxU32> environments;
+    PxU32 capacity = 0, created = 0, deleted = 0;
+    const PxU32 limit;
+    const PxU32 shifts, envBits;
+    const bool sceneOwned;
+    bool failed = false;
+
+    bool grow(PxU32 requested);
+    bool execute(PxU32 changes, bool rebase = false);
+    Bp::BroadPhaseUpdateError::Enum validate(const Bp::BroadPhaseUpdateData& data) const;
+
+public:
+    GpuBroadPhase(Context& context, PxU32 maxPairs, const PxGpuBroadPhaseDesc& d, bool fromScene)
+        : ComputePass(context), limit(maxPairs),
+          shifts(d.gpuBroadPhaseNbBitsShiftX | (PxU32(d.gpuBroadPhaseNbBitsShiftY)<<8) | (PxU32(d.gpuBroadPhaseNbBitsShiftZ)<<16)),
+          envBits(d.gpuBroadPhaseNbBitsEnvIDX | (PxU32(d.gpuBroadPhaseNbBitsEnvIDY)<<8) | (PxU32(d.gpuBroadPhaseNbBitsEnvIDZ)<<16)),
+          sceneOwned(fromScene)
+    {
+    }
+    ~GpuBroadPhase() override
+    {
+        input.destroy(device);
+        history.destroy(device);
+        tree.destroy(device);
+        output.destroy(device);
+    }
+    bool init();
+    bool hasFailed() const { return failed; }
+    PxBroadPhaseType::Enum getType() const override { return PxBroadPhaseType::eGPU; }
+    void release() override { PX_DELETE_THIS; }
+    void preBroadPhase(const Bp::BroadPhaseUpdateData&) override {}
+    void update(PxcScratchAllocator*, const Bp::BroadPhaseUpdateData&, PxBaseTask*) override;
+    void fetchBroadPhaseResults() override {}
+    const Bp::BroadPhasePair* getCreatedPairs(PxU32& n) const override
+    {
+        n = created;
+        return reinterpret_cast<const Bp::BroadPhasePair*>(static_cast<const PxU32*>(output.mapped)+4);
+    }
+    const Bp::BroadPhasePair* getDeletedPairs(PxU32& n) const override
+    {
+        n = deleted;
+        return reinterpret_cast<const Bp::BroadPhasePair*>(static_cast<const PxU32*>(output.mapped)+4+2*limit);
+    }
+    void freeBuffers() override { created = deleted = 0; }
+    void shiftOrigin(const PxVec3&, const PxBounds3*, const PxReal*) override;
+#if PX_CHECKED
+    Bp::BroadPhaseUpdateError::Enum isValid(const Bp::BroadPhaseUpdateData& data) const override
+    {
+        return validate(data);
+    }
+#endif
+};
+
+bool GpuBroadPhase::init()
+{
+    if(!output.create(ctx, 16ull + 16ull*limit, true)) return false;
+    return ComputePass::create(shaderCode,sizeof(shaderCode),sizeof(Params),4);
+}
+
+bool GpuBroadPhase::grow(PxU32 requested)
+{
+    if(requested <= capacity) return true;
+    PxU32 n = 1;
+    while(n < requested && n < BP_INVALID_BP_HANDLE) n <<= 1;
+    if(n < requested || 80ull*n > ctx.properties.limits.maxStorageBufferRange)
+    {
+        PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,
+            "Broadphase capacity %u exceeds device storage range", requested);
+        return false;
+    }
+    Buffer next, scratch, upload;
+    bool ok = next.create(ctx,80ull*n,false) && scratch.create(ctx,64ull*n,false) &&
+              upload.create(ctx,sizeof(Delta)*VkDeviceSize(n),true) && begin();
+    if(ok)
+    {
+        if(capacity)
+        {
+            sync(cmd,compute,VK_ACCESS_SHADER_WRITE_BIT,transfer,VK_ACCESS_TRANSFER_READ_BIT);
+            VkBufferCopy copy = {0,0,history.size};
+            vkCmdCopyBuffer(cmd,history.handle,next.handle,1,&copy);
+        }
+        vkCmdFillBuffer(cmd,next.handle,history.size,next.size-history.size,0);
+        sync(cmd,transfer,VK_ACCESS_TRANSFER_WRITE_BIT,compute,accessRW);
+        ok = finish() && environments.resize(n,PX_INVALID_U32) && groups.resize(n,PX_INVALID_BP_FILTER_GROUP);
+    }
+    if(!ok)
+    {
+        next.destroy(device);
+        scratch.destroy(device);
+        upload.destroy(device);
+        return false;
+    }
+    history.destroy(device);
+    tree.destroy(device);
+    input.destroy(device);
+    history = next;
+    tree = scratch;
+    input = upload;
+    capacity = n;
+    const Buffer* buffers[] = {&input,&history,&tree,&output};
+    updateBindings(buffers,4);
+    return true;
+}
+
+bool GpuBroadPhase::execute(PxU32 changes, bool rebase)
+{
+    if(!begin()) return false;
+    PxMemZero(output.mapped,16);
+    bind();
+    Params p = {0,capacity,shifts,limit,0,0,0,0,envBits};
+    auto dispatch = [&](PxU32 pass, PxU32 count, PxU32 width)
+    {
+        sync(cmd,compute,VK_ACCESS_SHADER_WRITE_BIT,compute,accessRW);
+        PxU32 blocks = PxMin((count+127)/128, ctx.properties.limits.maxComputeWorkGroupCount[0]);
+        p.pass = pass;
+        p.count = count;
+        p.stride = blocks*128;
+        p.width = width;
+        vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        vkCmdDispatch(cmd,blocks,1,1);
+    };
+    dispatch(0,changes,0);
+    if(rebase)
+    {
+        dispatch(6,changes,0);
+        return finish();
+    }
+    dispatch(1,capacity,0);
+    for(PxU32 width=1; width<capacity; width*=2)
+    {
+        dispatch(2,capacity,width);
+        p.src = capacity-p.src;
+    }
+    dispatch(3,capacity,0);
+    for(PxU32 width=capacity/2; width; width/=2)
+        dispatch(4,width,width);
+    dispatch(5,changes,0);
+    dispatch(6,changes,0);
+    sync(cmd,compute,VK_ACCESS_SHADER_WRITE_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
+    return finish();
+}
+
+Bp::BroadPhaseUpdateError::Enum GpuBroadPhase::validate(const Bp::BroadPhaseUpdateData& d) const
+{
+    typedef Bp::BroadPhaseUpdateError E;
+    const PxU32* lists[] = {d.getCreatedHandles(),d.getUpdatedHandles(),d.getRemovedHandles()};
+    const PxU32 sizes[] = {d.getNumCreatedHandles(),d.getNumUpdatedHandles(),d.getNumRemovedHandles()};
+    if((sizes[0] || sizes[1]) && (!d.getAABBs() || !d.getGroups())) return E::eMISSING_DATA;
+    for(PxU32 k=0; k<3; ++k)
+    {
+        if(sizes[k] && !lists[k]) return E::eMISSING_DATA;
+        for(PxU32 i=0; i<sizes[k]; ++i)
+        {
+            PxU32 id = lists[k][i];
+            if(id >= d.getCapacity()) return E::eOUT_OF_BOUNDS;
+            if(i && lists[k][i-1] >= id) return E::eINVALID_ORDER;
+            bool present = id < groups.size() && groups[id] != PX_INVALID_BP_FILTER_GROUP;
+            if(!k && present) return E::eALREADY_ADDED;
+            if(k && !present) return E::eNOT_IN_DATABASE;
+            if(k==2) continue;
+            if(d.getGroups()[id] == Bp::FilterGroup::eINVALID ||
+               (k && PxU32(d.getGroups()[id]) != groups[id])) return E::eINVALID_GROUP;
+            if(!d.getAABBs()[id].isValid()) return E::eINVALID_BOUNDS;
+            if(d.getContactDistance() && !PxIsFinite(d.getContactDistance()[id])) return E::eNON_FINITE_BOUNDS;
+        }
+    }
+    PxU32 i=0, j=0;
+    while(i<sizes[1] && j<sizes[2])
+    {
+        if(lists[1][i]==lists[2][j]) return E::eUPDATED_AND_REMOVED;
+        if(lists[1][i]<lists[2][j]) ++i;
+        else ++j;
+    }
+    return E::eNO_ERROR;
+}
+
+void GpuBroadPhase::update(PxcScratchAllocator*, const Bp::BroadPhaseUpdateData& d, PxBaseTask*)
+{
+    created = deleted = 0;
+    if(failed)
+    {
+        PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"Vulkan broadphase requires recreation after device failure");
+        return;
+    }
+    const auto error = validate(d);
+    if(error != Bp::BroadPhaseUpdateError::eNO_ERROR)
+    {
+        failed = sceneOwned;
+        PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Invalid Vulkan broadphase update (%u)",PxU32(error));
+        return;
+    }
+    const PxU32 changes = d.getNumCreatedHandles()+d.getNumUpdatedHandles()+d.getNumRemovedHandles();
+    if(!changes) return;
+    if(!grow(d.getCapacity()))
+    {
+        failed = sceneOwned;
+        PxGetFoundation().error(PxErrorCode::eOUT_OF_MEMORY,PX_FL,"Unable to grow Vulkan broadphase storage");
+        return;
+    }
+    Delta* entries = static_cast<Delta*>(input.mapped);
+    for(PxU32 i=0; i<changes; ++i)
+    {
+        Delta& entry = entries[i];
+        if(i < d.getNumCreatedHandles()+d.getNumUpdatedHandles())
+        {
+            const PxU32 id = i<d.getNumCreatedHandles() ? d.getCreatedHandles()[i]
+                : d.getUpdatedHandles()[i-d.getNumCreatedHandles()];
+            entry = {id,PxU32(d.getGroups()[id]),d.getContactDistance() ? d.getContactDistance()[id] : 0.0f,
+                d.getEnvIDs() ? d.getEnvIDs()[id] : PX_INVALID_U32,d.getAABBs()[id]};
+        }
+        else
+        {
+            const PxU32 id = d.getRemovedHandles()[i-d.getNumCreatedHandles()-d.getNumUpdatedHandles()];
+            entry = {id,PX_INVALID_BP_FILTER_GROUP,0.0f,PX_INVALID_U32,PxBounds3(PxVec3(0.0f),PxVec3(0.0f))};
+        }
+    }
+    if(!execute(changes)) { failed = true; return; }
+    const PxU32* counters = static_cast<const PxU32*>(output.mapped);
+    if(counters[2])
+    {
+        failed = sceneOwned;
+        PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,
+            "Vulkan broadphase update rolled back: found/lost pair capacity %u exceeded (created %u, deleted %u)",
+            limit,counters[0],counters[1]);
+        return;
+    }
+    // Avoid reading write-combined staging memory from the CPU.
+    for(PxU32 i=0; i<d.getNumCreatedHandles(); ++i)
+    {
+        const PxU32 id = d.getCreatedHandles()[i];
+        groups[id] = PxU32(d.getGroups()[id]);
+        environments[id] = d.getEnvIDs() ? d.getEnvIDs()[id] : PX_INVALID_U32;
+    }
+    if(d.getEnvIDs())
+        for(PxU32 i=0; i<d.getNumUpdatedHandles(); ++i)
+        {
+            const PxU32 id = d.getUpdatedHandles()[i];
+            environments[id] = d.getEnvIDs()[id];
+        }
+    for(PxU32 i=0; i<d.getNumRemovedHandles(); ++i)
+        groups[d.getRemovedHandles()[i]] = PX_INVALID_BP_FILTER_GROUP;
+    created = counters[0];
+    deleted = counters[1];
+}
+
+void GpuBroadPhase::shiftOrigin(const PxVec3&, const PxBounds3* bounds, const PxReal* distances)
+{
+    if(!capacity || failed) return;
+    Delta* entries = static_cast<Delta*>(input.mapped);
+    PxU32 n = 0;
+    for(PxU32 id=0; id<capacity; ++id)
+        if(groups[id]!=PX_INVALID_BP_FILTER_GROUP)
+            entries[n++] = {id,groups[id],distances ? distances[id] : 0.0f,environments[id],bounds[id]};
+    if(n && !execute(n,true)) failed = true;
+}
+} // anonymous namespace
+
+bool hasBroadPhaseError(const Bp::BroadPhase& bp)
+{
+    return static_cast<const GpuBroadPhase&>(bp).hasFailed();
+}
+
+static Bp::BroadPhase* makeBroadPhase(PxVulkanContext& context, PxU32 limit, const PxGpuBroadPhaseDesc& config, bool fromScene)
+{
+    GpuBroadPhase* bp = PX_NEW(GpuBroadPhase)(static_cast<Context&>(context),limit,config,fromScene);
+    if(bp->init()) return bp;
+    bp->release();
+    return NULL;
+}
+
+Bp::BroadPhase* createBroadPhase(const PxBroadPhaseDesc& desc, PxVulkanContext& context)
+{
+    return makeBroadPhase(context,desc.mFoundLostPairsCapacity,PxGpuBroadPhaseDesc(),false);
+}
+
+Bp::BroadPhase* createSceneBroadPhase(const PxSceneDesc& desc, PxVulkanContext& context)
+{
+    return makeBroadPhase(context,desc.gpuDynamicsConfig.foundLostPairsCapacity,
+        desc.gpuBroadPhaseDesc ? *desc.gpuBroadPhaseDesc : PxGpuBroadPhaseDesc(),true);
+}
+} }

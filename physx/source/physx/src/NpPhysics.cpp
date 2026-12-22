@@ -4,6 +4,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "NpPhysics.h"
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "vulkan/BroadPhase.h"
+#include "BpBroadPhase.h"
+#endif
 
 // PX_SERIALIZATION
 #include "foundation/PxProfiler.h"
@@ -339,8 +343,38 @@ void NpPhysics::release()
 	NpPhysics::releaseInstance();
 }
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+PxScene* physx::PxCreateVulkanScene(PxPhysics& physics, const PxSceneDesc& desc, PxVulkanContext& context)
+{
+	return static_cast<NpPhysics&>(physics).createSceneInternal(desc, &context);
+}
+#endif
+
 PxScene* NpPhysics::createScene(const PxSceneDesc& desc)
 {
+	return createSceneInternal(desc, NULL);
+}
+
+PxScene* NpPhysics::createSceneInternal(const PxSceneDesc& desc, PxVulkanContext* vulkan)
+{
+	Bp::BroadPhase* externalBP = NULL;
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	const bool cudaScene = PX_SUPPORT_GPU_PHYSX && desc.cudaContextManager && !vulkan;
+	if(!cudaScene && ((desc.flags & PxSceneFlag::eENABLE_GPU_DYNAMICS) ||
+	   (desc.flags & PxSceneFlag::eENABLE_DIRECT_GPU_API) || desc.cudaContextManager))
+	{
+		mFoundation.error(PxErrorCode::eINVALID_OPERATION, PX_FL,
+			"Vulkan: GPU dynamics or CUDA interop unavailable in this build. Refusing CPU substitution.");
+		return NULL;
+	}
+	if(vulkan && desc.broadPhaseType != PxBroadPhaseType::eGPU)
+	{
+		mFoundation.error(PxErrorCode::eINVALID_PARAMETER, PX_FL, "Vulkan broadphase requires eGPU");
+		return NULL;
+	}
+#else
+	PX_UNUSED(vulkan);
+#endif
 	PxSceneDesc mutableDesc = desc;
 
 	if((mutableDesc.flags & PxSceneFlag::eENABLE_DIRECT_GPU_API) && !(mutableDesc.flags & PxSceneFlag::eDISABLE_SLEEPING))
@@ -358,9 +392,28 @@ PxScene* NpPhysics::createScene(const PxSceneDesc& desc)
 
 	PxMutex::ScopedLock lock(mSceneAndMaterialMutex);  // done here because scene constructor accesses profiling manager of the SDK
 
-	NpScene* npScene = PX_NEW (NpScene)(mutableDesc, *this);
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(!cudaScene && desc.broadPhaseType == PxBroadPhaseType::eGPU)
+	{
+		if(!desc.isValid() || !desc.cpuDispatcher || !desc.gpuDynamicsConfig.foundLostPairsCapacity ||
+		   (desc.gpuBroadPhaseDesc && !desc.gpuBroadPhaseDesc->isValid()))
+		{
+			mFoundation.error(PxErrorCode::eINVALID_PARAMETER, PX_FL, "Invalid Vulkan scene descriptor");
+			return NULL;
+		}
+		PxVulkanContext* ctx = vulkan ? vulkan : PxCreateVulkanContext(mFoundation);
+		if(!ctx) return NULL;
+		externalBP = vk::createSceneBroadPhase(desc, *ctx);
+		if(!vulkan) ctx->release();
+		if(!externalBP) return NULL;
+	}
+#endif
+	NpScene* npScene = PX_NEW (NpScene)(mutableDesc, *this, externalBP);
 	if(!npScene)
 	{
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		PX_RELEASE(externalBP);
+#endif
 		mFoundation.error(PxErrorCode::eINTERNAL_ERROR, PX_FL, "Unable to create scene.");
 		return NULL;
 	}

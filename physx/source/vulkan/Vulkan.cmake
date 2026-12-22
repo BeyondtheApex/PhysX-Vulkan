@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+find_package(Vulkan REQUIRED)
+find_program(PX_SLANGC NAMES slangc HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED)
+find_program(PX_SPIRV_VAL NAMES spirv-val HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED)
+set(_vk_src "${CMAKE_CURRENT_LIST_DIR}")
+set(_vk_gen "${CMAKE_CURRENT_BINARY_DIR}/vulkan")
+file(MAKE_DIRECTORY "${_vk_gen}")
+function(px_compile_compute name)
+    set(spv "${_vk_gen}/${name}.spv")
+    set(header "${_vk_gen}/${name}.inl")
+    add_custom_command(OUTPUT "${header}" BYPRODUCTS "${spv}"
+        COMMAND "${PX_SLANGC}" "${_vk_src}/${name}.slang" -entry main -stage compute
+            -target spirv -profile spirv_1_5 -fp-mode precise ${ARGN} -o "${spv}"
+        COMMAND "${PX_SPIRV_VAL}" --target-env vulkan1.2 "${spv}"
+        COMMAND "${CMAKE_COMMAND}" "-DINPUT=${spv}" "-DOUTPUT=${header}" -P "${_vk_src}/Embed.cmake"
+        DEPENDS "${_vk_src}/${name}.slang" "${_vk_src}/Embed.cmake" "${PX_SLANGC}" "${PX_SPIRV_VAL}"
+        VERBATIM)
+    add_custom_target(PhysXVulkan${name} DEPENDS "${header}")
+    add_dependencies(PhysX PhysXVulkan${name})
+endfunction()
+
+px_compile_compute(BroadPhase)
+# Slang 2026.1's direct emitter drops NoContraction for this shader. Preserve
+# the SDK's separate FP32 multiply and add through Slang's GLSL emission path.
+px_compile_compute(TgsAverage -emit-spirv-via-glsl -capability GLSL_330+GL_ARB_gpu_shader5)
+target_sources(PhysX PRIVATE "${_vk_src}/Context.cpp" "${_vk_src}/ComputePass.cpp"
+    "${_vk_src}/BroadPhase.cpp" "${_vk_src}/TgsAverage.cpp")
+target_include_directories(PhysX PRIVATE "${_vk_gen}" "${PHYSX_ROOT_DIR}/source")
+target_compile_definitions(PhysX PUBLIC PX_SUPPORT_VULKAN_PHYSX=1)
+target_link_libraries(PhysX PRIVATE Vulkan::Vulkan)

@@ -713,7 +713,12 @@ static void removeAggregateFromDirtyArray(Aggregate* aggregate, PxArray<Aggregat
 // PT: userData = Sc::ElementSim
 bool AABBManager::addBounds(BoundsIndex index, PxReal contactDistance, Bp::FilterGroup::Enum group, void* userData, AggregateHandle aggregateHandle, ElementType::Enum volumeType, PxU32 envID)
 {
-	if(envID!=PX_INVALID_U32)
+	if(mBroadPhase.getType()==PxBroadPhaseType::eGPU)
+	{
+		if(index >= mEnvironmentIDs.size() && !mEnvironmentIDs.resize(index+1, PX_INVALID_U32)) return false;
+		mEnvironmentIDs[index] = envID;
+	}
+	else if(envID!=PX_INVALID_U32)
 	{
 		envID = PX_INVALID_U32;
 		PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER, PX_FL, "AABBManager::addBounds - environment ID is not supported in CPU broadphases\n");
@@ -1171,7 +1176,7 @@ void AABBManager::updateBPSecondPass(PxcScratchAllocator* scratchAllocator, PxBa
 	const BroadPhaseUpdateData updateData(mAddedHandles.begin(), mAddedHandles.size(),
 		mUpdatedHandles.begin(), mUpdatedHandles.size(),
 		mRemovedHandles.begin(), mRemovedHandles.size(),
-		mBoundsArray.begin(), mGroups.begin(), mContactDistance.begin(), mBoundsArray.size(),
+		mBoundsArray.begin(), mGroups.begin(), mContactDistance.begin(), mEnvironmentIDs.begin(), mBoundsArray.size(),
 		mFilters,
 		// PT: TODO: this could also be removed now. The key to understanding the refactorings is that none of the two bools below are actualy used by the CPU versions.
 		mBoundsArray.hasChanged(),

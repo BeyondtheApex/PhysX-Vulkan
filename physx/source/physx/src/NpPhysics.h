@@ -56,7 +56,8 @@ namespace Vd
 		bool						indicesNeedTranslation;
 	};
 
-	class NpScene;	
+	class NpScene;
+	class PxVulkanContext;
 	struct PxvOffsetTable;
 
 #if PX_VC
@@ -145,6 +146,7 @@ public:
 
 	// Scenes
 	virtual		PxScene*	createScene(const PxSceneDesc&)	PX_OVERRIDE;
+				PxScene*	createSceneInternal(const PxSceneDesc&, PxVulkanContext*);
 	virtual		PxU32		getNbScenes()	const	PX_OVERRIDE;
 	virtual		PxU32		getScenes(PxScene** userBuffer, PxU32 bufferSize, PxU32 startIndex=0) const	PX_OVERRIDE;
 

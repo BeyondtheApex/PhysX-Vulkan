@@ -177,6 +177,9 @@ bool NpScene::fetchResults(bool block, PxU32* errorState)
 	if(!checkResultsInternal(block)) // this should wait on the mPhysicsDone event, which is set in the SceneCompletion task
 		return false;
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(checkVulkanFailure(errorState)) return true;
+#endif
 
 #if PX_SUPPORT_GPU_PHYSX
 	if (!checkSceneStateAndCudaErrors())
@@ -541,6 +544,14 @@ bool NpScene::fetchResultsStart(const PxContactPairHeader*& contactPairs, PxU32&
 	if (!checkResultsInternal(block))
 		return false;
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(checkVulkanFailure(NULL))
+	{
+		contactPairs = NULL;
+		nbContactPairs = 0;
+		return false;
+	}
+#endif
 #if PX_SUPPORT_GPU_PHYSX
 	if (!checkSceneStateAndCudaErrors())
 		return true;
