@@ -30,6 +30,20 @@ struct SphereTriangle
     TgsVector normalDepth; // local to sphere, distance to sphere center
     uint32_t index,searchKey,deferredFeature,filteredIndex;
 };
+struct SpherePoint
+{
+    TgsVector normalDepth;
+    float x,y,z; // point B in mesh shape space, point A is the sphere origin
+    uint32_t face;
+};
+struct SphereManifold
+{
+    TgsVector relativePos,relativeQ;
+    SpherePoint points[24]; // four patches, six slots each
+    uint32_t counts[4];
+    uint32_t patches,reserved[3];
+};
+static_assert(sizeof(SphereManifold)==52*16 && sizeof(SpherePoint)==32,"Sphere manifold layout");
 static_assert(sizeof(MeshQuery)==160 && sizeof(MeshCandidate)==32 && sizeof(MeshRange)==16 &&
               sizeof(MeshStatus)==32 && sizeof(MeshRecord)==16 && sizeof(SphereTriangle)==32,"Mesh midphase layout");
 } }

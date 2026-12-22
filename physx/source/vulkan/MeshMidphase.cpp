@@ -9,6 +9,7 @@ struct Params
 {
     PxU32 records,pairs,capacity,rowSize;
     PxU32 stage,entries,level,parent,spheres;
+    float clusterBias;
 };
 MeshRecord point(const PxVec3& v,PxU32 w)
 {
@@ -148,14 +149,19 @@ bool MeshMidphase::init()
     static const PxU32 postCode[]={
 #include "MeshPost.inl"
     };
+    static const PxU32 mergeCode[]={
+#include "SphereMerge.inl"
+    };
     return create(code,sizeof(code),sizeof(Params),4) &&
            sphere.create(sphereCode,sizeof(sphereCode),sizeof(Params),4) &&
-           post.create(postCode,sizeof(postCode),sizeof(Params),4);
+           post.create(postCode,sizeof(postCode),sizeof(Params),4) &&
+           merge.create(mergeCode,sizeof(mergeCode),sizeof(Params),4);
 }
 bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
 {
     const Buffer* buffers[]={&s.geometry,&s.queries,&s.scratch,&s.candidates};
     if(!target || !s.scratch.handle || s.scratch.size<s.scratchBytes()) return false;
+    if(s.spheres && (!PxIsFinite(s.toleranceLength) || s.toleranceLength<=0)) return false;
     if(s.pairs && (!s.records || s.geometry.size<VkDeviceSize(s.records)*16 ||
        s.queries.size<VkDeviceSize(s.pairs)*sizeof(MeshQuery) ||
        s.candidates.size<s.candidateBytes() || (s.spheres && !s.scratch.indirect))) return false;
@@ -183,7 +189,7 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
     {
         const PxU32 jobs=stage==0 || stage==3 ? n : groups(n);
         const PxU32 rows=(jobs+65534)/65535,width=(jobs+rows-1)/rows;
-        const Params params={s.records,s.pairs,s.capacity,width,stage,n,level,parent,PxU32(s.spheres)};
+        const Params params={s.records,s.pairs,s.capacity,width,stage,n,level,parent,PxU32(s.spheres),0.f};
         vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
         vkCmdDispatch(target,width,rows,1);
         vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
@@ -211,7 +217,7 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
         vkCmdPipelineBarrier(target,compute,VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,0,1,&dep,0,NULL,0,NULL);
         sphere.updateBindings(buffers,4);
         sphere.bind(target);
-        const Params params={s.records,s.pairs,s.capacity,65535,4,0,table,0,1};
+        const Params params={s.records,s.pairs,s.capacity,65535,4,0,table,0,1,0.f};
         vkCmdPushConstants(target,sphere.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
         vkCmdDispatchIndirect(target,s.scratch.handle,offsetof(MeshStatus,groupsX));
         dep.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
@@ -223,6 +229,13 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
         vkCmdPushConstants(target,post.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
         vkCmdDispatchIndirect(target,s.scratch.handle,offsetof(MeshStatus,groupsX));
         dep.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
+        merge.updateBindings(buffers,4);
+        merge.bind(target);
+        const PxU32 rows=(s.pairs+65534)/65535,width=(s.pairs+rows-1)/rows;
+        const Params patchParams={s.records,s.pairs,s.capacity,width,5,0,table,0,1,1e-5f*s.toleranceLength};
+        vkCmdPushConstants(target,merge.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(patchParams),&patchParams);
+        vkCmdDispatch(target,width,rows,1);
         vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
     }
     return true;

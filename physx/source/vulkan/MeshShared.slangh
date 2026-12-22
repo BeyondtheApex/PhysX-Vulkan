@@ -5,6 +5,7 @@
 struct Params {
     uint records,pairs,capacity,rowSize;
     uint stage,entries,level,parent,spheres;
+    float clusterBias;
 };
 struct Query {
     float4 lo,hi,shapePos,shapeQ,localCenter,meshPos,meshQ,scale,scaleQ;

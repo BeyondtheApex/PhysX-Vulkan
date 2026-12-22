@@ -10,7 +10,7 @@
 & ./engine/physx/tests/vulkan/Run-Windows.ps1
 ```
 
-单独运行 Vulkan 粗筛和场景测试时可加 `-VulkanOnly`。重放 TGS 需要同时加 `-TgsReference D:\path\tgs.ref`，参考文件来自相同源码和测试版本的 `out/cuda/tgs.ref`。格式标记为 `PhysX-4f5f4773/TGS/22`，旧文件需重新生成。写入完成并成功关闭文件后才在同一目录替换参考文件，避免读到部分结果。`-SkipBuild` 仅在已确认库是最新构建时使用。CUDA 参考机的目标架构可通过 `-CudaArch` 指定，本机为 86。脚本要求验证层，启用同步校验。验证层报错、任何 Vulkan 重复对、逐帧集合不同、TGS 数值检查不通过或构建丢失着色器依赖均应导致失败。
+单独运行 Vulkan 粗筛和场景测试时可加 `-VulkanOnly`。重放 TGS 需要同时加 `-TgsReference D:\path\tgs.ref`，参考文件来自相同源码和测试版本的 `out/cuda/tgs.ref`。格式标记为 `PhysX-4f5f4773/TGS/23`，旧文件需重新生成。写入完成并成功关闭文件后才在同一目录替换参考文件，避免读到部分结果。`-SkipBuild` 仅在已确认库是最新构建时使用。CUDA 参考机的目标架构可通过 `-CudaArch` 指定，本机为 86。脚本要求验证层，启用同步校验。验证层报错、任何 Vulkan 重复对、逐帧集合不同、TGS 数值检查不通过或构建丢失着色器依赖均应导致失败。
 
 SDK 自身从 `engine/physx` 顶层 CMake 开启 `PX_GENERATE_VULKAN_PROJECTS=ON` 并关闭 `PX_GENERATE_GPU_PROJECTS` 即可选择 Vulkan。构建时将 SPIR-V 嵌入库，运行时使用 Vulkan 加载器。当前 Vulkan 构建仍保留上游的 `DISABLE_CUDA_PHYSX`，许多 CUDA 专有场景接口仍待改造。原 CUDA 配置保留，尚未验证两种后端同库共存。测试脚本的双构建方式是当前验证基准。
 
@@ -148,9 +148,13 @@ GPU 先统计候选数量，再用分层前缀和计算区间，最后重走树�
 
 CUDA 先按碰撞对排序再二分查找。Vulkan 按碰撞对建哈希表，每个候选分配一个 16 字节的临时槽，使用 32 位原子交换串接冲突项，没有固定链长上限。后处理读取生成阶段的不可变查找键。一个棱接触即使被相邻面剔除，仍可在同一轮抑制共享顶点的接触。保留原始索引、延后处理的特征位和处理后的索引，便于独立核对每个阶段。
 
-对照端运行固定版本的 [sphereTrimeshNarrowphase](source/gpunarrowphase/src/CUDA/convexMesh.cu)、[sortTriangleIndices 与 convexTrimeshPostProcess](source/gpunarrowphase/src/CUDA/convexMeshPostProcess.cu)。在 RTX 3070 Laptop 上，1,057 个球体查询产生 13,446 个候选，9,469 个初步接触中 8,803 个需要邻接检查，检查后保留 7,187 个。逐候选的接触判定、索引、查找键、特征位和处理结果全部匹配，法线分量最大绝对误差为 0，距离最大绝对误差为 5.96×10⁻⁸。覆盖球心在面上、恰好达到膨胀半径、两侧相邻浮点数、无效半径、缺失间接缓冲用途、零容量、容量少一及重试。
+对照端运行固定版本的 [sphereTrimeshNarrowphase](source/gpunarrowphase/src/CUDA/convexMesh.cu)、[sortTriangleIndices 与 convexTrimeshPostProcess](source/gpunarrowphase/src/CUDA/convexMeshPostProcess.cu)。在 RTX 3070 Laptop 上，1,065 个球体查询产生 13,813 个候选，9,836 个初步接触中 8,803 个需要邻接检查，检查后保留 7,554 个。逐候选的接触判定、索引、查找键、特征位和处理结果全部匹配，法线分量最大绝对误差为 0，距离最大绝对误差为 5.96×10⁻⁸。覆盖球心在面上、恰好达到膨胀半径、两侧相邻浮点数、无效半径、缺失间接缓冲用途、零容量、容量少一及重试。
 
-此路径尚未接入公开场景。仍需实现其他几何体与三角网格的逐三角形接触、多接触片归并和跨帧缓存、逐面材质解析与求解器回写，还需测量二次遍历及哈希冲突的成本。保留数是归并前的中间结果。
+[球体接触片归并](source/vulkan/SphereMerge.slang) 使用每个查询一个工作组，复用查找表空间，稳定压紧仍有接触的三角形。按最小距离选择接触片的法线，沿用上游对同深度候选的选择规则和法线夹角阈值。按 [convexTrimeshCorrelate](source/gpunarrowphase/src/CUDA/convexMeshCorrelate.cu) 保留至多四个接触片，每片至多六点。球体局部的所有 A 点都重合，因此 [接触归约](source/gpucommon/src/CUDA/contactReduction.cuh) 的四个初始点只有一个非空簇。超过六点时按带偏置的距离选择簇内一点和两个补充点，继续接收后续候选。此简化只适用于球体。
+
+增加 129 层平行三角形，层间距为 2⁻²⁰，低于默认聚类偏置 10⁻⁵。分别选取 6、7、31、32、33、64、65、129 层，验证归约阈值、跨批补位和有序回写。整个球体批次输出 1,142 个接触片、1,218 个接触点，其中 10 对有四个接触片。计数、点顺序、面索引均与 CUDA 匹配，局部位置、法线、距离和缓存相对变换的最大绝对误差为 1.19×10⁻⁷。只有计数范围内的接触点有效。零接触的查询不读取相对变换。
+
+此路径尚未接入公开场景。仍需实现跨帧缓存刷新及失效、逐面材质解析、最终接触输出与求解器回写，以及其他几何体与三角网格的逐三角形接触。二次遍历、哈希冲突与大接触片归并的性能还需实测。
 
 ## 窄相变化和接触报告
 

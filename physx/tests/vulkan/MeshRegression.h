@@ -1,14 +1,65 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+static bool checkSpherePatches(const vk::SphereManifold* actual,const vk::SphereManifold* expected,unsigned n)
+{
+    unsigned patches=0,points=0,full=0;
+    float largest=0;
+    auto compare=[&](vk::TgsVector a,vk::TgsVector b) {
+        const float d=std::max({std::abs(a.x-b.x),std::abs(a.y-b.y),std::abs(a.z-b.z),std::abs(a.w-b.w)});
+        largest=std::max(largest,d);
+        return std::isfinite(a.x+a.y+a.z+a.w) && std::isfinite(b.x+b.y+b.z+b.w) &&
+               d<=8*std::numeric_limits<float>::epsilon();
+    };
+    for(unsigned i=0;i<n;i++) {
+        const auto& a=actual[i];
+        const auto& b=expected[i];
+        if(a.patches>4 || a.patches!=b.patches || std::memcmp(a.counts,b.counts,sizeof(a.counts))) {
+            std::fprintf(stderr,"Mesh %u patches: CUDA %u (%u %u %u %u) Vulkan %u (%u %u %u %u)\n",
+                i,b.patches,b.counts[0],b.counts[1],b.counts[2],b.counts[3],a.patches,
+                a.counts[0],a.counts[1],a.counts[2],a.counts[3]);
+            return false;
+        }
+        if(!a.patches) continue;
+        patches+=a.patches;
+        full+=a.patches==4;
+        if(!compare(a.relativePos,b.relativePos) || !compare(a.relativeQ,b.relativeQ)) {
+            std::fprintf(stderr,"Mesh %u relative transform mismatch\n",i);
+            return false;
+        }
+        for(unsigned j=0;j<a.patches;j++) {
+            if(!a.counts[j] || a.counts[j]>6) return false;
+            points+=a.counts[j];
+            for(unsigned l=0;l<a.counts[j];l++) {
+                const auto& x=a.points[j*6+l];
+                const auto& y=b.points[j*6+l];
+                if(x.face!=y.face || !compare(x.normalDepth,y.normalDepth) ||
+                   !compare({x.x,x.y,x.z,0},{y.x,y.y,y.z,0})) {
+                    std::fprintf(stderr,"Mesh %u patch %u point %u: CUDA face %u depth %.9g B(%.9g %.9g %.9g) "
+                        "Vulkan face %u depth %.9g B(%.9g %.9g %.9g), max %.9g\n",
+                        i,j,l,y.face,y.normalDepth.w,y.x,y.y,y.z,x.face,x.normalDepth.w,x.x,x.y,x.z,largest);
+                    return false;
+                }
+            }
+        }
+    }
+    if(n==regression::mesh::queryCount(true)) {
+        std::printf("Mesh manifolds: %u patches, %u points, %u four-patch pairs, max abs %.9g\n",
+                    patches,points,full,largest);
+        if(!full || points<=patches) return false;
+    }
+    return true;
+}
+
 bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
 {
     namespace test=regression::mesh;
+    const unsigned queries=test::queryCount(spheres);
     vk::MeshMidphase pass(ctx);
     if(!pass.init()) return false;
     vk::TriangleMeshes geometry;
-    unsigned bases[3]={};
-    for(unsigned i=0;i<3;i++) {
+    unsigned bases[4]={};
+    for(unsigned i=0;i<(spheres ? 4u : 3u);i++) {
         auto* mesh=test::cook(i);
         if(!mesh) return false;
         const bool ok=geometry.append(*mesh,bases[i]);
@@ -25,7 +76,7 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
     noGpu->release();
     if(accepted || geometry.size()!=records) return false;
     std::vector<vk::MeshQuery> data;
-    for(unsigned i=0;i<test::queries;i++) {
+    for(unsigned i=0;i<queries;i++) {
         auto q=test::query(i,spheres);
         q.meshBase=bases[test::meshIndex(i)];
         data.push_back(q);
@@ -36,11 +87,13 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
     if(!ref.read(reinterpret_cast<char*>(expected.data()),total*sizeof(expected[0]))) return false;
     std::vector<vk::SphereTriangle> reference(spheres ? total : 0);
     if(spheres && !ref.read(reinterpret_cast<char*>(reference.data()),total*sizeof(reference[0]))) return false;
+    std::vector<vk::SphereManifold> patches(spheres ? queries : 0);
+    if(spheres && !ref.read(reinterpret_cast<char*>(patches.data()),patches.size()*sizeof(patches[0]))) return false;
     DeviceBuffers io(ctx);
     auto* d=io.device;
     auto* h=io.host;
     const auto cmd=pass.cmd;
-    vk::MeshStream s={d[0],d[1],d[2],d[3],records,test::queries,total,spheres};
+    vk::MeshStream s={d[0],d[1],d[2],d[3],records,queries,total,spheres};
     std::vector<unsigned char> initial(size_t(s.candidateBytes())+sizeof(expected[0]),0xcd);
     auto submit=[&](unsigned error,bool first,bool resetQueries) {
         const unsigned required=unsigned(std::lower_bound(expected.begin(),expected.end(),s.pairs,
@@ -57,11 +110,14 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
             bad.records=records;
             bad.capacity=total+2;
             if(pass.record(cmd,bad)) return false;
-            vk::MeshStream alias={d[0],d[1],d[2],d[2],records,test::queries,0};
+            vk::MeshStream alias={d[0],d[1],d[2],d[2],records,queries,0};
             if(pass.record(cmd,alias)) return false;
             if(spheres) {
+                bad.capacity=total;
+                bad.toleranceLength=0;
+                if(pass.record(cmd,bad)) return false;
                 if(!io.upload(cmd,4,nullptr,size_t(s.scratchBytes()))) return false;
-                vk::MeshStream noIndirect={d[0],d[1],d[4],d[3],records,test::queries,total,true};
+                vk::MeshStream noIndirect={d[0],d[1],d[4],d[3],records,queries,total,true};
                 if(pass.record(cmd,noIndirect)) return false;
             }
         }
@@ -100,15 +156,20 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
                 }
                 k++;
             }
+            if(i>=test::gridQueries && k-start!=test::layers[i-test::gridQueries]) return false;
             if(start==k) empty++;
             if(ranges[i].count!=k-start || ranges[i].offset!=start || ranges[i].high || ranges[i].reserved)
                 return false;
         }
         if(k!=required || std::memcmp(hits+k,initial.data(),(total-k)*sizeof(*hits))) return false;
         const auto* results=reinterpret_cast<const vk::SphereTriangle*>(hits+total);
-        if(std::memcmp(results+unsigned(spheres)*k,initial.data(),
-                       (1+unsigned(spheres)*(total-k))*sizeof(*results))) return false;
+        const size_t used=size_t(s.candidateBytes());
+        if(std::memcmp(static_cast<const unsigned char*>(h[3].mapped)+used,initial.data(),initial.size()-used))
+            return false;
         if(spheres) {
+            if(std::memcmp(results+k,initial.data(),(total-k)*sizeof(*results)) ||
+               !checkSpherePatches(reinterpret_cast<const vk::SphereManifold*>(results+total),patches.data(),s.pairs))
+                return false;
             constexpr float limit=8*std::numeric_limits<float>::epsilon();
             unsigned contacts=0,deferred=0,edges=0,errors=0,kept=0;
             float maxNormal=0,maxDepth=0;
@@ -139,16 +200,16 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
                 deferred+=a.index>>31;
                 edges+=a.deferredFeature>>31;
             }
-            if(errors || s.pairs==test::queries)
+            if(errors || s.pairs==queries)
                 std::printf("Mesh spheres: %u contacts, %u deferred (%u edges), %u kept, %u mismatches, max |dN| %.9g |dD| %.9g\n",
                             contacts,deferred,edges,kept,errors,maxNormal,maxDepth);
-            if(s.pairs==test::queries && (!zeroDepth || !atLimit || !inside)) {
+            if(s.pairs==queries && (!zeroDepth || !atLimit || !inside)) {
                 std::fprintf(stderr,"Mesh boundary coverage: zero %d exact %d inside %d\n",zeroDepth,atLimit,inside);
                 return false;
             }
-            if(errors || (s.pairs==test::queries && (!edges || edges>=deferred || deferred>=contacts || !kept || kept>=contacts))) return false;
+            if(errors || (s.pairs==queries && (!edges || edges>=deferred || deferred>=contacts || !kept || kept>=contacts))) return false;
         }
-        if(s.pairs==test::queries) {
+        if(s.pairs==queries) {
             if(!empty) return false;
             std::printf("BV32 Vulkan: %u queries, %u empty, %u ordered triangles, exact face/material/remap\n",
                         s.pairs,empty,total);
@@ -176,7 +237,7 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
         s.pairs=size;
         if(!submit(0,false,false)) return false;
     }
-    s.pairs=test::queries;
+    s.pairs=queries;
     if(!submit(0,false,false)) return false;
     // Repeat in place and verify the exact same stream and ranks.
     return submit(0,false,false);

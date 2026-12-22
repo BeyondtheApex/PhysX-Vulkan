@@ -8,15 +8,29 @@
 
 namespace regression { namespace mesh {
 using namespace physx;
-constexpr unsigned queries=1057;
-constexpr unsigned sizes[]={3,38,71};
+constexpr unsigned gridQueries=1057;
+constexpr unsigned layers[]={6,7,31,32,33,64,65,129};
+constexpr float spacing=1.f/1048576;
+constexpr unsigned queryCount(bool spheres) { return gridQueries+(spheres ? sizeof(layers)/sizeof(*layers) : 0); }
+constexpr unsigned sizes[]={3,38,71,129};
 inline PxTriangleMesh* cook(unsigned index,bool gpu=true)
 {
     const unsigned side=sizes[index],pitch=side+1;
     std::vector<PxVec3> vertices;
     std::vector<PxU32> faces;
     std::vector<PxMaterialTableIndex> materials;
-    for(unsigned z=0;z<=side;z++)
+    if(index==3) {
+        // All projected points coincide in sphere space. Depths differ
+        // by less than the cluster bias, including across batch boundaries.
+        for(unsigned i=0;i<side;i++) {
+            const float y=-float(i+1)*spacing;
+            vertices.emplace_back(-1.f,y,-1.f);
+            vertices.emplace_back(0.f,y,1.f);
+            vertices.emplace_back(1.f,y,-1.f);
+            faces.insert(faces.end(),{3*i,3*i+1,3*i+2});
+            materials.push_back(PxMaterialTableIndex(i%7));
+        }
+    } else for(unsigned z=0;z<=side;z++)
         for(unsigned x=0;x<=side;x++)
         {
             const int noise=int((13*x+z*17+x*z)%23)-11;
@@ -46,7 +60,7 @@ inline PxTriangleMesh* cook(unsigned index,bool gpu=true)
 }
 inline vk::TgsVector pack(PxVec3 v,float w=0) { return {v.x,v.y,v.z,w}; }
 inline vk::TgsVector pack(PxQuat q) { return {q.x,q.y,q.z,q.w}; }
-inline unsigned meshIndex(unsigned i) { return i%3; }
+inline unsigned meshIndex(unsigned i) { return i<gridQueries ? i%3 : 3; }
 inline vk::MeshQuery query(unsigned i,bool spheres)
 {
     const unsigned index=meshIndex(i);
@@ -82,6 +96,15 @@ inline vk::MeshQuery query(unsigned i,bool spheres)
         q.minimum=pack(c-PxVec3(0.46875f),0.015625f);
         q.maximum=pack(c+PxVec3(0.46875f),0.015625f);
         q.shapePos=pack(c,0.46875f);
+    }
+    if(index==3) {
+        const float r=layers[i-gridQueries]*spacing;
+        q.minimum=pack(PxVec3(-r),spacing*0.25f);
+        q.maximum=pack(PxVec3(r),spacing*0.25f);
+        q.shapePos=pack(PxVec3(0),r);
+        q.meshPos=pack(PxVec3(0));
+        q.scale=pack(PxVec3(1));
+        q.meshRotation=q.shapeRotation=q.scaleRotation=pack(PxQuat(PxIdentity));
     }
     q.manager=i;
     q.meshShape=2*i+1;

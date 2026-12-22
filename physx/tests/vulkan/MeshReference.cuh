@@ -22,6 +22,10 @@ extern "C" __global__ void sortTriangleIndices(ConvexMeshPair*,PxU32**,PxU32);
 extern "C" __global__ void convexTrimeshPostProcess(ConvexMeshPair*,ConvexTriNormalAndIndex**,
     ConvexTriIntermediateData**,const PxU32**,PxU32**,PxU8*,PxU32*,PxgShape*);
 
+extern "C" __global__ void convexTrimeshCorrelate(const ConvexMeshPair*,PxReal**,ConvexTriNormalAndIndex**,
+    const ConvexTriContacts**,PxgPersistentContactMultiManifold*,PxsContactManagerOutput*,PxU32*,PxU32,PxReal,
+    ConvexTriContact*,PxU32*);
+
 namespace regression { namespace mesh {
 struct ReferenceError : PxErrorCallback
 {
@@ -66,9 +70,9 @@ static bool writeMesh(FILE* file,bool spheres)
     ReferenceError errors;
     auto* foundation=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,errors);
     if(!foundation) return false;
-    Gu::TriangleMesh* meshes[3];
-    PxU8* gpu[3];
-    for(unsigned i=0;i<3;i++) {
+    Gu::TriangleMesh* meshes[4];
+    PxU8* gpu[4];
+    for(unsigned i=0;i<(spheres ? 4u : 3u);i++) {
         meshes[i]=static_cast<Gu::TriangleMesh*>(cook(i));
         if(!meshes[i] || !meshes[i]->mGRB_BV32Tree || !meshes[i]->mGRB_faceRemap ||
            meshes[i]->has16BitIndices()!=(i!=2)) return false;
@@ -77,7 +81,7 @@ static bool writeMesh(FILE* file,bool spheres)
     std::vector<PxU8> box(computeBoxHullByteSize());
     layOutBoxHull(box.data());
     auto* hull=upload(box.data(),box.size());
-    const unsigned n=queries;
+    const unsigned n=queryCount(spheres);
     std::vector<PxgContactManagerInput> inputs(n);
     std::vector<PxsCachedTransform> poses(2*n);
     std::vector<PxBounds3> bounds(2*n);
@@ -129,6 +133,7 @@ static bool writeMesh(FILE* file,bool spheres)
     CUDA_CALL(cudaMemcpy(hits.data(),stack,hits.size()*16,cudaMemcpyDeviceToHost));
     CUDA_CALL(cudaMemcpy(info.data(),meta,n*sizeof(info[0]),cudaMemcpyDeviceToHost));
     std::vector<vk::SphereTriangle> results;
+    std::vector<vk::SphereManifold> patches(spheres ? n : 0);
     if(spheres) {
         const unsigned total=counts[0];
         void** pointers=nullptr;
@@ -200,6 +205,39 @@ static bool writeMesh(FILE* file,bool spheres)
         if(!kept || kept>=count) return false;
         std::printf("Upstream convexTrimeshPostProcess: %u kept\n",kept);
         std::printf("Upstream sphereTrimeshNarrowphase: %u contacts, %u deferred\n",count,totals[0]);
+        auto* contactPtr=static_cast<const ConvexTriContacts*>(output[1]);
+        auto** source=upload(&contactPtr);
+        convexTrimeshCorrelate<<<(n+1)/2,dim3(32,2)>>>(meta,reinterpret_cast<float**>(pointers+2),
+            reinterpret_cast<ConvexTriNormalAndIndex**>(pointers),source,pcm,nullptr,
+            reinterpret_cast<unsigned*>(stack),n,1e-5f,temp,more+1);
+        CUDA_CALL(cudaGetLastError());
+        CUDA_CALL(cudaMemcpy(manifolds.data(),pcm,n*sizeof(manifolds[0]),cudaMemcpyDeviceToHost));
+        CUDA_CALL(cudaFree(source));
+        unsigned np=0,nc=0,full=0;
+        for(unsigned i=0;i<n;i++) {
+            const auto& m=manifolds[i];
+            auto& dst=patches[i];
+            if(!m.mNbManifolds) continue;
+            if(m.mNbManifolds>4) return false;
+            dst.patches=m.mNbManifolds;
+            np+=dst.patches;
+            full+=dst.patches==4;
+            const auto p=m.mRelativeTransform.p;
+            const auto q=m.mRelativeTransform.q.q;
+            dst.relativePos={p.x,p.y,p.z,0};
+            dst.relativeQ={q.x,q.y,q.z,q.w};
+            for(unsigned j=0;j<dst.patches;j++) {
+                dst.counts[j]=m.mNbContacts[j];
+                if(!dst.counts[j] || dst.counts[j]>6) return false;
+                nc+=dst.counts[j];
+                for(unsigned l=0;l<dst.counts[j];l++) {
+                    const auto& c=m.mContacts[j][l];
+                    if(!c.pointA.isZero()) return false;
+                    dst.points[j*6+l]={pack(c.normal,c.penetration),c.pointB.x,c.pointB.y,c.pointB.z,c.triIndex};
+                }
+            }
+        }
+        std::printf("Upstream convexTrimeshCorrelate: %u patches, %u points, %u four-patch pairs\n",np,nc,full);
         CUDA_CALL(cudaFree(temp));
         CUDA_CALL(cudaFree(pointers));
         CUDA_CALL(cudaFree(more));
@@ -226,11 +264,12 @@ static bool writeMesh(FILE* file,bool spheres)
     if(!empty || reference.size()!=hits.size()) return false;
     for(void* ptr:std::initializer_list<void*>{pairs,transform,boxes,distance,geom,meta,pcm,counters,stack,hull})
         CUDA_CALL(cudaFree(ptr));
-    for(unsigned i=0;i<3;i++) { CUDA_CALL(cudaFree(gpu[i])); meshes[i]->release(); }
+    for(unsigned i=0;i<(spheres ? 4u : 3u);i++) { CUDA_CALL(cudaFree(gpu[i])); meshes[i]->release(); }
     foundation->release();
     std::printf("Upstream midphaseGeneratePairs: %u queries, %u empty, %u triangles\n",n,empty,counts[0]);
     return std::fwrite(counts,sizeof(unsigned),1,file)==1 &&
            std::fwrite(reference.data(),sizeof(reference[0]),reference.size(),file)==reference.size() &&
-           (!spheres || std::fwrite(results.data(),sizeof(results[0]),results.size(),file)==results.size());
+           (!spheres || std::fwrite(results.data(),sizeof(results[0]),results.size(),file)==results.size()) &&
+           (!spheres || std::fwrite(patches.data(),sizeof(patches[0]),n,file)==n);
 }
 } }

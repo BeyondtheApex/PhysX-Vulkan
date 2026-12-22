@@ -25,19 +25,21 @@ struct MeshStream
     Buffer& candidates;
     PxU32 records,pairs,capacity;
     // Sphere batches append capacity SphereTriangle entries after the
-    // candidates. The validated count drives the second pipeline directly.
+    // candidates, then one SphereManifold per query.
     bool spheres=false;
+    float toleranceLength=1.f;
     VkDeviceSize scratchBytes() const;
     VkDeviceSize candidateBytes() const
     {
-        return VkDeviceSize(capacity)*(sizeof(MeshCandidate)+(spheres ? sizeof(SphereTriangle) : 0));
+        return VkDeviceSize(capacity)*(sizeof(MeshCandidate)+(spheres ? sizeof(SphereTriangle) : 0)) +
+               (spheres ? VkDeviceSize(pairs)*sizeof(SphereManifold) : 0);
     }
 };
 class MeshMidphase final : public ComputePass
 {
-    ComputePass sphere,post;
+    ComputePass sphere,post,merge;
 public:
-    explicit MeshMidphase(Context& context) : ComputePass(context),sphere(context),post(context) {}
+    explicit MeshMidphase(Context& context) : ComputePass(context),sphere(context),post(context),merge(context) {}
     bool init();
     // A failed count/validation pass never publishes a partial candidate list.
     bool record(VkCommandBuffer target,const MeshStream& stream);
