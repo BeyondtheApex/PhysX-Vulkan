@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: Apache-2.0
+// Rigid-rigid TGS contact patches. Batch width is a data layout convention,
+// independent of the number of lanes executed together by the GPU.
+struct Params {
+    uint start, total, stride, slabs;
+    uint batchCount, rows, first, end;
+    uint stage, rowSize;
+    float elapsed, minPen;
+};
+[[vk::push_constant]] ConstantBuffer<Params> p;
+[[vk::binding(0,0)]] RWStructuredBuffer<float4> velocities;
+[[vk::binding(1,0)]] RWStructuredBuffer<uint> active;
+[[vk::binding(2,0)]] RWStructuredBuffer<uint4> stream;
+[[vk::binding(3,0)]] RWStructuredBuffer<uint> status;
+
+struct State {
+    float3 linear, angular, dp, da;
+};
+State readState(uint base, uint stride)
+{
+    float4 x = velocities[base], y = velocities[base+stride], z = velocities[base+2*stride];
+    State state;
+    state.linear = x.xyz;
+    state.angular = float3(x.w,y.xy);
+    state.dp = float3(y.zw,z.x);
+    state.da = z.yzw;
+    return state;
+}
+void writeState(uint base, State state)
+{
+    velocities[base] = float4(state.linear,state.angular.x);
+    velocities[base+32] = float4(state.angular.yz,state.dp.xy);
+    velocities[base+64] = float4(state.dp.z,state.da);
+}
+
+uint slot(uint id, uint slab) { return (id-p.start)*p.slabs+slab; }
+uint owner(uint dst) { return 1+(dst/96)*32+dst%32; }
+void claim(uint dst, uint key)
+{
+    uint finalDst = p.batchCount*192+(key/32)*96+key%32;
+    bool next = dst >= p.end*192 && dst < p.batchCount*192 && dst%96 < 32;
+    if (!next && dst != finalDst) {
+        InterlockedOr(status[0],4u);
+        return;
+    }
+    uint old;
+    InterlockedCompareExchange(status[owner(dst)],0u,key+1,old);
+    if (old != 0) InterlockedOr(status[0],8u);
+}
+void validate(uint4 ids, uint4 routing, uint frictionCount)
+{
+    if (ids.x < p.start || ids.x >= p.total || ids.y < p.start || ids.y >= p.total ||
+        ids.x == ids.y || ids.z >= p.slabs || routing.z > p.rows ||
+        routing.w > p.rows-routing.z || frictionCount > p.rows-routing.z-routing.w) {
+        InterlockedOr(status[0],4u);
+        return;
+    }
+    claim(routing.x,slot(ids.x,ids.z));
+    claim(routing.y,slot(ids.y,ids.z));
+    uint base = 1+p.batchCount*64+(p.total-p.start)*p.slabs;
+    for (uint i=routing.z;i<routing.z+routing.w+frictionCount;++i) {
+        uint old;
+        uint bit = 1u << (i%32);
+        InterlockedOr(status[base+i/32],bit,old);
+        if ((old & bit) != 0) InterlockedOr(status[0],16u);
+    }
+}
+float countSlabs(uint id)
+{
+    uint count = 0;
+    for (uint w=0;w<(p.slabs+31)/32;++w)
+        count += countbits(active[id+w*p.stride]);
+    return float(max(1u,count));
+}
+
+struct Row {
+    float4 ra, rb;
+    float4 response; // A, B, applied impulse, separation
+    float2 limitBias;
+};
+Row loadRow(uint idx)
+{
+    Row r;
+    r.ra = asfloat(stream[idx]);
+    r.rb = asfloat(stream[idx+1]);
+    r.response = asfloat(stream[idx+2]);
+    r.limitBias = asfloat(stream[idx+3].xy);
+    return r;
+}
+// Keep the same FP32 evaluation tree as the SDK's PxVec3 dot product.
+float inner(float3 a, float3 b)
+{
+    return mad(a.z,b.z,mad(a.x,b.x,a.y*b.y));
+}
+float response(Row r, float2 refs)
+{
+    return mad(r.response.x,refs.x,r.response.y*refs.y);
+}
+float normalImpulse(Row r, State a, State b, float relative, float motion,
+                    float2 refs, float4 bias, uint flags)
+{
+    float unit = response(r,refs);
+    float inv = unit>0.0 ? 1.0/unit : 0.0;
+    float multiplier = inv;
+    float coefficient = r.limitBias.y;
+    if (bias.y < 0.0) {
+        bool acceleration = (flags & 16u) != 0;
+        float scale = acceleration ? 1.0 : unit;
+        float x = 1.0/mad(r.ra.w,scale,1.0);
+        multiplier = x*r.ra.w*(acceleration ? inv : 1.0);
+        coefficient = bias.y*x*scale;
+    }
+    float speed = relative+(inner(a.angular,r.ra.xyz)-inner(b.angular,r.rb.xyz));
+    float sep = max(p.minPen,r.response.w+motion+inner(a.da,r.ra.xyz)-inner(b.da,r.rb.xyz));
+    float err = min(-bias.x,coefficient*mad(-r.rb.w,p.elapsed,sep));
+    precise float velocityTerm = (speed-r.rb.w)*multiplier;
+    float change = mad(inv,err,-velocityTerm);
+    return min(r.response.z+max(change,-r.response.z),r.limitBias.x);
+}
+float frictionImpulse(Row r, State a, State b, float3 tangent, float2 refs, float4 bias, bool twist)
+{
+    float unit = response(r,refs);
+    precise float scale = unit>0.0 ? bias.z*(1.0/unit) : 0.0;
+    float va = inner(a.angular,r.ra.xyz);
+    float vb = inner(b.angular,r.rb.xyz);
+    float target = r.rb.w;
+    if (!twist) {
+        va += inner(a.linear,tangent);
+        vb += inner(b.linear,tangent);
+        float error = mad(-target,p.elapsed,r.ra.w)+inner(r.ra.xyz,a.da)-inner(r.rb.xyz,b.da)+inner(a.dp-b.dp,tangent);
+        target = mad(-error,bias.w,target);
+    }
+    return mad(vb-va,scale,mad(target,scale,r.response.z));
+}
+void applyAngular(inout State a, inout State b, Row r, float delta, float4 mass)
+{
+    a.angular = mad(r.ra.xyz,float3(delta*mass.z),a.angular);
+    b.angular = mad(r.rb.xyz,float3(-delta*mass.w),b.angular);
+}
+void applyLinear(inout State a, inout State b, float3 axis, float delta, float4 mass)
+{
+    a.linear = mad(axis*mass.x,float3(delta),a.linear);
+    b.linear = mad(axis*mass.y,float3(-delta),b.linear);
+}
+
+// A Vulkan implementation may lower sqrt(x) to x*rsqrt(x). Recover the
+// rounding residual before projecting onto the friction cone.
+float frictionLength(float squared)
+{
+    precise float estimate = sqrt(squared);
+    if (estimate == 0.0 || !isfinite(estimate)) return estimate;
+    float residual = mad(-estimate,estimate,squared);
+    return mad(residual,0.5/estimate,estimate);
+}
+
+[numthreads(128,1,1)]
+void main(uint3 tid : SV_DispatchThreadID)
+{
+    uint i = p.first*32+tid.x+tid.y*p.rowSize;
+    if (i >= p.end*32) return;
+    uint h = i*8;
+    uint4 ids = stream[h];
+    uint src = (i/32)*192+i%32;
+    if (p.stage == 1) {
+        uint expectedA = ids.x==0xffffffffu ? 0u : slot(ids.x,ids.z)+1;
+        uint expectedB = ids.x==0xffffffffu ? 0u : slot(ids.y,ids.z)+1;
+        if (status[owner(src)]!=expectedA || status[owner(src+96)]!=expectedB)
+            InterlockedOr(status[0],32u);
+        return;
+    }
+    if (ids.x == 0xffffffffu) return;
+    uint4 routing = stream[h+1];
+    uint frictionCount = stream[h+2].x;
+    if (p.stage == 0) {
+        validate(ids,routing,frictionCount);
+        return;
+    }
+    if (status[0]!=0) return;
+    bool marking = p.stage==2;
+    uint averageBase = p.batchCount*192;
+    uint outputBase = averageBase+96*(((p.total-p.start)*p.slabs+31)/32);
+    uint stride = marking ? p.total : 32;
+    State a = readState(marking ? outputBase+ids.x : src,stride);
+    State b = readState(marking ? outputBase+ids.y : src+96,stride);
+    float4 axis = asfloat(stream[h+4]);
+    float4 bias = asfloat(stream[h+7]);
+    float relative = inner(a.linear-b.linear,axis.xyz);
+    float motion = inner(axis.xyz,a.dp-b.dp);
+    float2 refs = float2(1,1);
+    if (!marking) refs = float2(countSlabs(ids.x),countSlabs(ids.y));
+    float4 mass = asfloat(stream[h+3])*refs.xyxy;
+    uint row = p.batchCount*256+4*routing.z;
+    float sum = 0, deltaSum = 0;
+    for (uint n=0;n<routing.w;++n,row+=4) {
+        Row r = loadRow(row);
+        float impulse = normalImpulse(r,a,b,relative,motion,refs,bias,ids.w);
+        float delta = impulse-r.response.z;
+        if (marking) {
+            // Activation tests all points against the same unmodified state.
+            if (abs(delta)>1.0e-8) {
+                uint offset = (ids.z/32)*p.stride;
+                uint bit = 1u << (ids.z%32);
+                InterlockedOr(active[offset+ids.x],bit);
+                InterlockedOr(active[offset+ids.y],bit);
+                return;
+            }
+        } else {
+            deltaSum += delta;
+            relative = mad(mass.x+mass.y,delta,relative);
+            applyAngular(a,b,r,delta,mass);
+            stream[row+2].z = asuint(impulse);
+            sum += impulse;
+        }
+    }
+    if (marking) return;
+    if (routing.w != 0) applyLinear(a,b,axis.xyz,deltaSum,mass);
+    uint paired = frictionCount & ~1u;
+    if (routing.w != 0 && paired != 0) {
+        float4 t0 = asfloat(stream[h+5]);
+        float4 t1 = asfloat(stream[h+6]);
+        float staticLimit = axis.w*sum, dynamicLimit = t0.w*sum;
+        uint broken = 0;
+        for (uint j=0;j<paired;j+=2,row+=8) {
+            Row x = loadRow(row), y = loadRow(row+4);
+            // Both axes use the same incoming velocities before cone projection.
+            float ix = frictionImpulse(x,a,b,t0.xyz,refs,bias,false);
+            float iy = frictionImpulse(y,a,b,t1.xyz,refs,bias,false);
+            float magnitude = frictionLength(mad(ix,ix,iy*iy));
+            if (magnitude > staticLimit) {
+                precise float ratio = min(dynamicLimit,magnitude)*(1.0/magnitude);
+                ix *= ratio;
+                iy *= ratio;
+                broken = 1;
+            }
+            float dx = ix-x.response.z, dy = iy-y.response.z;
+            applyLinear(a,b,t0.xyz,dx,mass);
+            applyAngular(a,b,x,dx,mass);
+            applyLinear(a,b,t1.xyz,dy,mass);
+            applyAngular(a,b,y,dy,mass);
+            stream[row+2].z = asuint(ix);
+            stream[row+6].z = asuint(iy);
+        }
+        if (paired < frictionCount) {
+            Row twist = loadRow(row);
+            float f = frictionImpulse(twist,a,b,float3(0),refs,bias,true);
+            if (abs(f)>staticLimit*t1.w) {
+                float bound = dynamicLimit*t1.w;
+                f = clamp(f,-bound,bound);
+                broken = 1;
+            }
+            applyAngular(a,b,twist,f-twist.response.z,mass);
+            stream[row+2].z = asuint(f);
+        }
+        stream[h+2].y = broken;
+    }
+    writeState(routing.x,a);
+    writeState(routing.y,b);
+}

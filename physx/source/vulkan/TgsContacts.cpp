@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "TgsContacts.h"
+
+namespace physx { namespace vk {
+bool TgsContacts::init()
+{
+    static_assert(sizeof(Params)==48, "TGS contact constants");
+    static const PxU32 code[] = {
+#include "TgsContacts.inl"
+    };
+    return create(code,sizeof(code),sizeof(Params),4);
+}
+
+bool TgsContacts::prepare(const AverageParams& p, const ContactStream& stream, const Buffer& velocities,
+                          const Buffer& active, const Buffer& status)
+{
+    const PxU32 count = p.averageBase/192;
+    const PxU64 bytes = PxU64(count)*32*sizeof(TgsContactPatch)+PxU64(stream.rows)*sizeof(TgsContactRow);
+    const PxU64 output = p.averageBase+96*((PxU64(p.bodies)*p.slabs+31)/32);
+    if(!p.bodies || !count || p.averageBase%192 || p.outputBase!=output || !stream.partitions || !stream.ends ||
+       stream.ends[stream.partitions-1]!=count || bytes>stream.data.size)
+        return false;
+    for(PxU32 i=1;i<stream.partitions;++i)
+        if(stream.ends[i]<stream.ends[i-1]) return false;
+    const PxU32 total = p.start+p.bodies;
+    params = {p.start,total,total+p.articulations,p.slabs,count,stream.rows,0,0,0,0,0,0};
+    partitions = stream.partitions;
+    ends = stream.ends;
+    const Buffer* bindings[] = {&velocities,&active,&stream.data,&status};
+    updateBindings(bindings,4);
+    return true;
+}
+
+void TgsContacts::dispatch(VkCommandBuffer target, Stage stage, PxU32 first, PxU32 end)
+{
+    if(first==end) return;
+    const PxU32 groups = (end-first+3)/4;
+    const PxU32 rows = (groups+65534)/65535;
+    const PxU32 width = (groups+rows-1)/rows;
+    params.stage = stage;
+    params.first = first;
+    params.end = end;
+    params.rowSize = width*128;
+    bind(target);
+    vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
+    vkCmdDispatch(target,width,rows,1);
+    VkMemoryBarrier barrier = {};
+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         0,1,&barrier,0,NULL,0,NULL);
+}
+
+void TgsContacts::validate(VkCommandBuffer target)
+{
+    for(PxU32 i=0;i<partitions;++i)
+        dispatch(target,Claim,i ? ends[i-1] : 0,ends[i]);
+    dispatch(target,Check,0,params.batchCount);
+}
+
+void TgsContacts::mark(VkCommandBuffer target, float elapsed, float minPen)
+{
+    params.elapsed = elapsed;
+    params.minPen = minPen;
+    dispatch(target,Mark,0,params.batchCount);
+}
+
+void TgsContacts::solve(VkCommandBuffer target)
+{
+    for(PxU32 i=0;i<partitions;++i)
+        dispatch(target,Solve,i ? ends[i-1] : 0,ends[i]);
+}
+} }

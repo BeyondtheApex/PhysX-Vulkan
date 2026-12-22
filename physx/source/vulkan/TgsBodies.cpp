@@ -19,17 +19,19 @@ bool TgsBodies::init()
     static const PxU32 code[] = {
 #include "TgsBodies.inl"
     };
-    return create(code,sizeof(code),sizeof(Params),4) && average.init();
+    return create(code,sizeof(code),sizeof(Params),4) && average.init() && contacts.init();
 }
 
 bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, const Buffer& refs, const Buffer& active,
-                           const Buffer& bodies, const Buffer& status, TgsVector gravityStepDt, float invDt)
+                           const Buffer& bodies, const Buffer& status, TgsVector gravityStepDt, float invDt,
+                           const ContactStream* stream)
 {
+    hasContacts = false;
     const PxU64 total = PxU64(p.start)+p.bodies;
     // A conflicting status/velocity binding would let the preflight clear live
     // solver state. Reject aliases before recording any transfer or dispatch.
-    const Buffer* all[] = {&velocities,&refs,&active,&bodies,&status};
-    for(PxU32 i=0;i<5;++i)
+    const Buffer* all[] = {&velocities,&refs,&active,&bodies,&status,stream ? &stream->data : NULL};
+    for(PxU32 i=0;i<(stream ? 6u : 5u);++i)
     {
         if(!all[i]->handle || !all[i]->size || all[i]->size>ctx.properties.limits.maxStorageBufferRange)
         {
@@ -45,7 +47,7 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     }
     if(!p.start || !p.slabs || p.averageBase%96 || p.averageBase>p.outputBase ||
        p.outputBase+3*total>velocities.size/16 || total>bodies.size/sizeof(TgsBodyData) ||
-       statusBytes(p)>status.size || !PxIsFinite(gravityStepDt.x) || !PxIsFinite(gravityStepDt.y) ||
+       statusBytes(p,stream)>status.size || !PxIsFinite(gravityStepDt.x) || !PxIsFinite(gravityStepDt.y) ||
        !PxIsFinite(gravityStepDt.z) || !PxIsFinite(gravityStepDt.w) || !PxIsFinite(invDt) ||
        gravityStepDt.w<=0 || invDt<=0)
     {
@@ -53,12 +55,24 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
         return false;
     }
     if(!average.prepare(velocities,refs,active,p,&status)) return false;
+    if(stream && !contacts.prepare(p,*stream,velocities,active,status))
+    {
+        PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Invalid TGS contact stream");
+        return false;
+    }
     params = {PxU32(total),p.start,p.slabs,p.outputBase,p.averageBase,0,0,invDt,gravityStepDt};
     const Buffer* buffers[] = {&velocities,&refs,&bodies,&status};
     updateBindings(buffers,4);
-    vkCmdFillBuffer(cmd,status.handle,0,statusBytes(p),0);
+    vkCmdFillBuffer(cmd,status.handle,0,statusBytes(p,stream),0);
     dependency(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
-    dispatch(Validate);
+    if(stream)
+    {
+        hasContacts = true;
+        dispatch(ClaimInputs);
+        contacts.validate(cmd);
+        dispatch(CheckOutputs);
+    }
+    else dispatch(Validate);
     dispatch(Initialize);
     dispatch(Scatter);
     return true;
@@ -70,7 +84,7 @@ void TgsBodies::dispatch(Stage stage)
     // once per body, even when there are many more slabs than subgroup lanes.
     const PxU32 slots = (params.total-params.start)*params.slabs;
     PxU32 count = params.total;
-    if(stage==Validate || stage==Scatter) count = slots;
+    if(stage==Validate || stage==Scatter || stage==ClaimInputs || stage==CheckOutputs) count = slots;
     if(stage==Accelerate) count += slots;
     if(!count) return;
     const PxU32 groups = (count+127)/128;
@@ -94,5 +108,34 @@ void TgsBodies::propagate(bool velocityIteration)
 {
     if(!velocityIteration) dispatch(Integrate);
     dispatch(Scatter);
+}
+
+bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityIterations, bool substepForces)
+{
+    if(!hasContacts || !positionIterations)
+    {
+        PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Missing TGS contacts or position iterations");
+        return false;
+    }
+    float elapsed = 0;
+    for(PxU32 i=0;i<positionIterations;++i)
+    {
+        if(substepForces) accelerate();
+        markContacts(elapsed,-PX_MAX_F32);
+        solveContacts();
+        reduce();
+        propagate(false);
+        elapsed += params.gravityDt.w;
+    }
+    // Motion for CCD must be saved before the velocity-only iterations.
+    writeBack();
+    for(PxU32 i=0;i<velocityIterations;++i)
+    {
+        markContacts(elapsed,0.0f);
+        solveContacts();
+        reduce();
+        propagate(true);
+    }
+    return true;
 }
 } }

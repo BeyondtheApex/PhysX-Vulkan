@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "TgsCases.h"
+#include "TgsContactCases.h"
 #include "TgsBodies.h"
 #include <limits>
 #include "extensions/PxDefaultAllocator.h"
@@ -92,7 +92,7 @@ static bool run(vk::TgsAverage& kernel,std::istream& reference)
 struct DeviceBuffers
 {
     vk::Context& ctx;
-    vk::Buffer device[5],host[6];
+    vk::Buffer device[6],host[9];
     explicit DeviceBuffers(vk::Context& owner) : ctx(owner) {}
     ~DeviceBuffers()
     {
@@ -101,7 +101,8 @@ struct DeviceBuffers
     }
     bool upload(VkCommandBuffer cmd,unsigned i,const void* src,size_t size)
     {
-        if(!device[i].create(ctx,size,false) || !host[i].create(ctx,size,true)) return false;
+        if(!device[i].handle && (!device[i].create(ctx,size,false) || !host[i].create(ctx,size,true))) return false;
+        if(device[i].size!=size || host[i].size!=size) return false;
         if(src)
         {
             std::memcpy(host[i].mapped,src,size);
@@ -142,8 +143,96 @@ bool compare(std::istream& ref,const vk::Buffer& actual,const char* label)
     return true;
 }
 
+struct ContactStats
+{
+    unsigned differing=0, compared=0, slipping=0, sticking=0, loaded=0;
+    float maxAbs=0;
+    bool valid=true;
+
+    void sample(float actual,float expected,const char* field,size_t index)
+    {
+        ++compared;
+        const float error=std::abs(expected-actual);
+        if(error==0) return;
+        ++differing;
+        maxAbs=std::max(maxAbs,error);
+        // FP32 envelope for velocities and impulses after five contact solves.
+        // The reference uses approximations for division and sqrt. Control
+        // decisions, input data, row metadata and untouched lanes remain exact.
+        if(!std::isfinite(error) || error>8*std::numeric_limits<float>::epsilon())
+        {
+            if(valid) std::fprintf(stderr,"Contact %s %zu CUDA=%.9g Vulkan=%.9g\n",
+                                  field,index,double(expected),double(actual));
+            valid=false;
+        }
+    }
+    void vector(const vk::TgsVector& a,vk::TgsVector& b,const char* field,size_t i)
+    {
+        sample(a.x,b.x,field,i*4);
+        sample(a.y,b.y,field,i*4+1);
+        sample(a.z,b.z,field,i*4+2);
+        b.x=a.x; b.y=a.y; b.z=a.z;
+    }
+    bool readVelocities(std::istream& ref,const vk::Buffer& buffer,regression::ContactCase& c)
+    {
+        ref.read(reinterpret_cast<char*>(c.velocities.data()),buffer.size);
+        if(!ref) return false;
+        const auto* v=static_cast<const vk::TgsVector*>(buffer.mapped);
+        const auto check=[&](unsigned base,unsigned stride)
+        {
+            for(unsigned axis=0;axis<3;++axis)
+            {
+                const size_t idx=base+axis*stride;
+                vector(v[idx],c.velocities[idx],"velocity",idx);
+                sample(v[idx].w,c.velocities[idx].w,"velocity",idx*4+3);
+                c.velocities[idx].w=v[idx].w;
+            }
+        };
+        for(const auto& patch:c.patches) if(patch.bodyA!=0xffffffffu)
+        {
+            check(patch.outA,32);
+            check(patch.outB,32);
+        }
+        for(const auto r:c.refs) if(r!=0xffffffffu) check(r,32);
+        for(unsigned i=0;i<c.p.bodies;++i) check(c.p.outputBase+c.p.start+i,c.p.bodies+c.p.start);
+        return !std::memcmp(c.velocities.data(),buffer.mapped,buffer.size);
+    }
+    bool readContacts(std::istream& ref,const vk::Buffer& data,regression::ContactCase& c)
+    {
+        const size_t offset=c.patches.size()*sizeof(c.patches[0]);
+        ref.read(reinterpret_cast<char*>(c.patches.data()),offset);
+        ref.read(reinterpret_cast<char*>(c.rows.data()),data.size-offset);
+        if(!ref || std::memcmp(data.mapped,c.patches.data(),offset)) return false;
+        const auto* actual=reinterpret_cast<const vk::TgsContactRow*>(static_cast<const char*>(data.mapped)+offset);
+        for(const auto& patch:c.patches) if(patch.bodyA!=0xffffffffu)
+        {
+            bool supported=false;
+            for(unsigned i=0;i<patch.normalCount;++i)
+            {
+                const auto& r=c.rows[patch.firstRow+i];
+                const float force=actual[patch.firstRow+i].impulse;
+                if(r.impulse<0.f || r.impulse>r.maxImpulse || force<0.f || force>r.maxImpulse) return false;
+                supported|=r.impulse>0.f;
+            }
+            if(supported) ++loaded;
+            if(supported && patch.frictionCount>=2)
+            {
+                if(patch.broken) ++slipping;
+                else ++sticking;
+            }
+        }
+        for(size_t i=0;i<c.rows.size();++i)
+        {
+            sample(actual[i].impulse,c.rows[i].impulse,"impulse",i);
+            c.rows[i].impulse=actual[i].impulse;
+        }
+        return !std::memcmp(actual,c.rows.data(),data.size-offset);
+    }
+};
+
 bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bool velocity,
-                float& maxRotation,unsigned expectedStatus=0)
+                float& maxRotation,unsigned expectedStatus=0,regression::ContactCase* contacts=nullptr,
+                ContactStats* stats=nullptr)
 {
     const auto& p=c.p;
     const vk::AverageParams layout={p.bodies,p.start,p.articulations,p.slabs,p.averageBase,p.outputBase,p.lanes};
@@ -152,41 +241,120 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
     auto* d=buf.device;
     auto* h=buf.host;
     auto cmd=pass.cmd;
-    if(!pass.begin() || !buf.upload(cmd,0,c.velocities.data(),nv) || !buf.upload(cmd,1,c.refs.data(),nr) ||
-       !buf.upload(cmd,2,c.active.data(),nm) || !buf.upload(cmd,3,c.bodies.data(),nb) ||
-       !buf.upload(cmd,4,nullptr,pass.statusBytes(layout)) || !h[5].create(pass.ctx,nv,true) ||
-       !pass.initialize(layout,d[0],d[1],d[2],d[3],d[4],c.accelerationStep,c.invDt)) return false;
-    constexpr auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,copy=VK_PIPELINE_STAGE_TRANSFER_BIT;
-    for(unsigned step=0;step<regression::positionSteps;++step)
+    vk::ContactStream stream={d[5],0,0,nullptr};
+    const auto* input=contacts ? &stream : nullptr;
+    std::vector<char> packed;
+    if(contacts)
     {
-        pass.accelerate();
+        packed=contacts->pack();
+        if(!h[7].create(pass.ctx,contacts->marked.size()*4,true) ||
+           !h[8].create(pass.ctx,contacts->history.size()*4,true)) return false;
+        stream.rows=uint32_t(contacts->rows.size());
+        stream.partitions=uint32_t(contacts->ends.size());
+        stream.ends=contacts->ends.data();
+    }
+    constexpr auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,copy=VK_PIPELINE_STAGE_TRANSFER_BIT;
+    auto begin=[&]()
+    {
+        return pass.begin() && (!contacts || buf.upload(cmd,5,packed.data(),packed.size())) &&
+               buf.upload(cmd,0,c.velocities.data(),nv) && buf.upload(cmd,1,c.refs.data(),nr) &&
+               buf.upload(cmd,2,c.active.data(),nm) && buf.upload(cmd,3,c.bodies.data(),nb) &&
+               buf.upload(cmd,4,nullptr,pass.statusBytes(layout,input)) &&
+               pass.initialize(layout,d[0],d[1],d[2],d[3],d[4],c.accelerationStep,c.invDt,input);
+    };
+    auto finish=[&]()
+    {
+        barrier(cmd,compute|copy,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,copy,
+                VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT);
+        for(unsigned i=0;i<(contacts ? 6u : 5u);++i) buf.download(cmd,i,i);
+        barrier(cmd,copy,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
+        return pass.finish();
+    };
+    if(!h[6].create(pass.ctx,nv,true) || !begin()) return false;
+    const unsigned positions=contacts ? contacts->positions : regression::positionSteps;
+    const unsigned velocities=contacts ? contacts->velocitiesCount : unsigned(velocity);
+    float elapsed=0;
+    auto solve=[&](unsigned step)
+    {
+        pass.markContacts(elapsed,step>=positions ? 0.f : -PX_MAX_F32);
+        barrier(cmd,compute|copy,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,copy,VK_ACCESS_TRANSFER_READ_BIT);
+        const VkBufferCopy mask={0,step*nm,nm};
+        vkCmdCopyBuffer(cmd,d[2].handle,h[7].handle,1,&mask);
+        barrier(cmd,copy,0,compute,0);
+        pass.solveContacts();
+        barrier(cmd,compute|copy,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,copy,VK_ACCESS_TRANSFER_READ_BIT);
+        VkBufferCopy samples[4];
+        for(unsigned j=0;j<4;++j)
+            samples[j]={contacts->patches.size()*sizeof(vk::TgsContactPatch)+j*sizeof(vk::TgsContactRow)+
+                        offsetof(vk::TgsContactRow,impulse),(step*4+j)*4,4};
+        vkCmdCopyBuffer(cmd,d[5].handle,h[8].handle,4,samples);
+        barrier(cmd,copy,0,compute,0);
+    };
+    for(unsigned step=0;step<positions;++step)
+    {
+        if(!contacts || contacts->substepForces) pass.accelerate();
         if(step==0)
         {
             // A device-side snapshot only. No CPU access or waits between stages.
             barrier(cmd,compute|copy,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,copy,VK_ACCESS_TRANSFER_READ_BIT);
-            buf.download(cmd,0,5);
+            buf.download(cmd,0,6);
             barrier(cmd,copy,0,compute,0);
             if(!velocity) pass.reduce();
         }
+        if(contacts)
+        {
+            solve(step);
+            pass.reduce();
+        }
         pass.propagate(false);
+        elapsed+=c.accelerationStep.w;
     }
     pass.writeBack();
-    if(velocity)
+    for(unsigned i=0;i<velocities;++i)
     {
+        if(contacts) solve(positions+i);
         pass.reduce();
         pass.propagate(true);
     }
-    barrier(cmd,compute|copy,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,copy,
-            VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT);
-    for(unsigned i=0;i<5;++i) buf.download(cmd,i,i);
-    barrier(cmd,copy,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
-    if(!pass.finish()) return false;
+    if(!finish()) return false;
+    if(contacts && !expectedStatus)
+    {
+        // A debug transfer must never substitute for a missing compute dependency.
+        // Repeat on the same allocations with no intermediate copies or waits.
+        std::vector<char> snapshot[6];
+        for(unsigned i=0;i<6;++i)
+        {
+            const auto* src=static_cast<const char*>(h[i].mapped);
+            snapshot[i].assign(src,src+h[i].size);
+        }
+        if(!begin() || !pass.solveContactIsland(positions,velocities,contacts->substepForces) || !finish()) return false;
+        for(unsigned i=0;i<6;++i)
+            if(std::memcmp(h[i].mapped,snapshot[i].data(),h[i].size))
+            {
+                std::fprintf(stderr,"Uninstrumented TGS replay changed buffer %u\n",i);
+                return false;
+            }
+    }
     const auto status=*static_cast<const unsigned*>(h[4].mapped);
-    if(status!=expectedStatus || std::memcmp(c.refs.data(),h[1].mapped,nr)) return false;
+    if(status!=expectedStatus || std::memcmp(c.refs.data(),h[1].mapped,nr))
+    {
+        std::fprintf(stderr,"TGS status=%u expected=%u\n",status,expectedStatus);
+        return false;
+    }
     if(expectedStatus)
-        return !std::memcmp(c.bodies.data(),h[3].mapped,nb) && !std::memcmp(c.velocities.data(),h[5].mapped,nv) &&
+        return (!contacts || !std::memcmp(contacts->pack().data(),h[5].mapped,h[5].size)) &&
+               !std::memcmp(c.bodies.data(),h[3].mapped,nb) && !std::memcmp(c.velocities.data(),h[6].mapped,nv) &&
                !std::memcmp(c.velocities.data(),h[0].mapped,nv) && !std::memcmp(c.active.data(),h[2].mapped,nm);
-    if(!compare(ref,h[5],"substep") || !compare(ref,h[0],"velocity") || !compare(ref,h[2],"mask")) return false;
+    if(!compare(ref,h[6],"substep")) return false;
+    if(contacts)
+    {
+        if(!ref.read(reinterpret_cast<char*>(contacts->history.data()),h[8].size)) return false;
+        for(size_t i=0;i<contacts->history.size();++i)
+            stats->sample(static_cast<const float*>(h[8].mapped)[i],contacts->history[i],"impulse history",i);
+        if(!stats->readVelocities(ref,h[0],*contacts)) return false;
+    }
+    else if(!compare(ref,h[0],"velocity")) return false;
+    if(!compare(ref,h[2],"mask")) return false;
     ref.read(reinterpret_cast<char*>(c.bodies.data()),nb);
     if(!ref) return false;
     const auto* result=static_cast<const vk::TgsBodyData*>(h[3].mapped);
@@ -198,7 +366,7 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
         const float diff=std::max({std::abs(q.x-r.x),std::abs(q.y-r.y),std::abs(q.z-r.z),std::abs(q.w-r.w)});
         const float norm=q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w;
         // CUDA __sincosf and SPIR-V sin/cos have distinct implementations.
-        // Only orientation may vary, by at most eight float epsilons after four steps.
+        // Orientation may vary by at most eight float epsilons after integration.
         constexpr float limit=8*std::numeric_limits<float>::epsilon();
         if(!std::isfinite(norm) || !std::isfinite(r.x+r.y+r.z+r.w) || std::abs(norm-1)>limit || diff>limit)
         {
@@ -207,12 +375,19 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
         }
         maxRotation=std::max(maxRotation,diff);
         if(i) expected.rotation=q;
+        if(contacts && i>=c.p.start)
+        {
+            stats->vector(result[i].deltaScale,expected.deltaScale,"position",i);
+            stats->vector(result[i].motionLinear,expected.motionLinear,"linear",i);
+            stats->vector(result[i].motionAngular,expected.motionAngular,"angular",i);
+        }
         if(std::memcmp(&expected,&result[i],sizeof(expected)))
         {
             std::fprintf(stderr,"Non-rotation body mismatch %zu\n",i);
             return false;
         }
     }
+    if(contacts && (!compare(ref,h[7],"active slabs") || !stats->readContacts(ref,h[5],*contacts))) return false;
     return true;
 }
 
@@ -242,7 +417,43 @@ bool runBodies(vk::TgsBodies& pass,std::istream& ref)
     })) return false;
     std::printf("TGS body pipeline: %u cases, max quaternion component error %.9g, 4 invalid remaps detected\n",
                 cases,double(maxRotation));
-    return ref.peek()==std::char_traits<char>::eof();
+    cases=0;
+    maxRotation=0;
+    ContactStats stats;
+    for(unsigned fault=0;fault<6;++fault)
+    {
+        regression::ContactCase bad(33,2,2,true,true);
+        auto& a=bad.patches[0];
+        auto& b=bad.patches[1];
+        unsigned flag=32;
+        switch(fault)
+        {
+        case 0: a.firstRow=0xffffffffu; flag|=4; break; // row range overflows
+        case 1: a.outA=0; flag|=4; break;              // same partition feedback
+        case 2: b.outB=a.outB; flag|=8; break;         // two writers
+        case 3: bad.refs[0]=0xffffffffu; break;        // missing input
+        case 4: b.firstRow=a.firstRow; flag=16; break; // overlapping rows
+        case 5: std::swap(bad.refs[0],bad.refs[1]); break;
+        }
+        if(!testBodies(pass,ref,bad,true,maxRotation,flag,&bad,&stats)) return false;
+    }
+    std::printf("TGS contact validation: 6 faults detected, solver buffers preserved\n");
+    if(!regression::visitContacts([&](regression::ContactCase& c) {
+        if(!testBodies(pass,ref,c,true,maxRotation,0,&c,&stats))
+        {
+            std::fprintf(stderr,"TGS contact bodies=%u slabs=%u partitions=%zu invDt=%g\n",
+                         c.p.bodies,c.p.slabs,c.ends.size(),double(c.invDt));
+            return false;
+        }
+        ++cases;
+        return true;
+    })) return false;
+    std::printf("TGS contact solver: %u cases, max quaternion component error %.9g\n",cases,double(maxRotation));
+    std::printf("Contact state: %u/%u numeric differences, max abs %.9g\n",
+                stats.differing,stats.compared,double(stats.maxAbs));
+    std::printf("Loaded patches %u, slipping %u, sticking %u, bitwise uninstrumented replay\n",
+                stats.loaded,stats.slipping,stats.sticking);
+    return stats.valid && stats.slipping && stats.sticking && ref.peek()==std::char_traits<char>::eof();
 }
 }
 

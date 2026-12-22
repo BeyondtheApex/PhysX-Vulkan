@@ -92,7 +92,13 @@ void main(uint3 tid : SV_DispatchThreadID)
 {
     uint i = tid.x+tid.y*p.rowSize;
     uint slots = (p.total-p.start)*p.slabs;
-    if (p.op == 0) {
+    if (p.op == 7) {
+        if (i >= slots) return;
+        uint expected = refs[i] == 0xffffffffu ? 0u : i+1;
+        if (status[1+p.averageBase/3+i] != expected) InterlockedOr(status[0],32u);
+        return;
+    }
+    if (p.op == 0 || p.op == 6) {
         if (i >= slots) return;
         uint dst = refs[i];
         if (dst == 0xffffffffu) return;
@@ -102,8 +108,13 @@ void main(uint3 tid : SV_DispatchThreadID)
             InterlockedOr(status[0],1u);
             return;
         }
-        uint bit = 1u << (dst%32);
         uint old;
+        if (p.op == 6) {
+            InterlockedCompareExchange(status[1+(dst/96)*32+dst%32],0u,i+1,old);
+            if (old != 0) InterlockedOr(status[0],2u);
+            return;
+        }
+        uint bit = 1u << (dst%32);
         InterlockedOr(status[1+dst/96],bit,old);
         if ((old & bit) != 0) InterlockedOr(status[0],2u);
         return;

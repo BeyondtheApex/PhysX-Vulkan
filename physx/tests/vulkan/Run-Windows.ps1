@@ -42,7 +42,8 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
             $dependencies = ninja -C $build -t deps
             if ($LASTEXITCODE -or !($dependencies -match 'vulkan[/\\]BroadPhase.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsAverage.inl') -or
-                !($dependencies -match 'vulkan[/\\]TgsBodies.inl')) {
+                !($dependencies -match 'vulkan[/\\]TgsBodies.inl') -or
+                !($dependencies -match 'vulkan[/\\]TgsContacts.inl')) {
                 throw 'Ninja did not track embedded shader includes. Check MSVC /showIncludes encoding.'
             }
         }
@@ -91,7 +92,12 @@ function Invoke-TgsRegression([string]$Reference) {
         !($bodyModule -match 'ArrayStride 192$')) {
         throw 'TGS body shader lost FP32 arithmetic or storage layout requirements'
     }
-    $kernels = 'Context','ComputePass','TgsAverage','TgsBodies' | ForEach-Object { "$objects/$_.cpp.obj" }
+    $contacts = spirv-dis "$build/vulkan/TgsContacts.spv"
+    if ($LASTEXITCODE -or !($contacts -match 'NoContraction') -or !($contacts -match ' Fma ') -or
+        !($contacts -match 'OpAtomicCompareExchange') -or !($contacts -match 'OpAtomicOr')) {
+        throw 'TGS contact shader lost arithmetic or ownership checks'
+    }
+    $kernels = 'Context','ComputePass','TgsAverage','TgsBodies','TgsContacts' | ForEach-Object { "$objects/$_.cpp.obj" }
     cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/TgsRegression.cpp" "/Fo$build/tgs.obj" "/Fe$bin/tgs.exe" /link @kernels "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan TGS test compilation failed' }
     & "$bin/tgs.exe" $Reference 2>&1 | Tee-Object -FilePath "$build/tgs.log"

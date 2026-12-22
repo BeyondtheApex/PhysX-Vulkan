@@ -5,7 +5,9 @@
 #include "PxgIslandContext.h"
 #include "PxgSolverCoreDesc.h"
 #include "PxgBodySim.h"
-#include "TgsCases.h"
+#include "PxgSolverConstraintDesc.h"
+#include "PxgConstraintBlock.h"
+#include "TgsContactCases.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -17,6 +19,9 @@ extern "C" __global__ void initializeSolverVelocitiesTGS(const PxgSolverCoreDesc
 extern "C" __global__ void applyTGSSubstepGravity(const PxgSolverCoreDesc*,const Shared*,PxVec3);
 extern "C" __global__ void propagateAverageSolverBodyVelocityTGS(const PxgSolverCoreDesc*,const Shared*,bool,bool);
 extern "C" __global__ void writeBackBodiesTGS(const PxgSolverCoreDesc*,const Shared*,PxU32);
+namespace physx { struct PxgArticulationCoreDesc; }
+extern "C" __global__ void markActiveSlabTGS(const PxgSolverCoreDesc*,const Shared*,PxU32,PxU32,float,float,const PxgArticulationCoreDesc*);
+extern "C" __global__ void solveBlockUnified(PxgSolverCoreDesc*,const Shared*,PxU32,PxU32,bool,float,float,const PxgArticulationCoreDesc*);
 
 #define CUDA_CALL(call) do { auto e=(call); if(e!=cudaSuccess){ \
     std::fprintf(stderr,"%s: %s\n",#call,cudaGetErrorString(e)); std::exit(4); } } while(0)
@@ -89,7 +94,141 @@ static void readBodies(regression::BodyCase& c,const PxgSolverCoreDesc& core)
     CUDA_CALL(cudaFree(core.solverBodyTxIDataPool));
 }
 
-static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velocity=false,FILE* file=nullptr)
+// Transpose the common per-patch test input into the unmodified CUDA SoA types.
+// Only the linked SDK kernels compute active masks, impulses and velocities.
+struct UpstreamContacts
+{
+    std::vector<PxgBlockConstraintBatch> batches;
+    std::vector<PxgTGSBlockSolverContactHeader> headers;
+    std::vector<PxgTGSBlockSolverFrictionHeader> friction;
+    std::vector<PxgTGSBlockSolverContactPoint> normals;
+    std::vector<PxgTGSBlockSolverContactFriction> tangents;
+    void prepare(const regression::ContactCase& c,PxgSolverCoreDesc& core,Shared& shared)
+    {
+        const unsigned count=c.ends.back();
+        batches.resize(count);
+        headers.resize(count);
+        friction.resize(count);
+        for(unsigned i=0;i<count;++i)
+        {
+            auto& b=batches[i];
+            auto& h=headers[i];
+            auto& f=friction[i];
+            b.constraintType=PxgSolverConstraintDesc::eCONTACT;
+            b.mConstraintBatchIndex=i;
+            b.startConstraintIndex=unsigned(normals.size());
+            b.startFrictionIndex=unsigned(tangents.size());
+            for(unsigned j=0;j<32;++j)
+            {
+                const auto& in=c.patches[i*32+j];
+                if(in.bodyA==0xffffffffu) break;
+                b.mDescStride++;
+                b.bodyAIndex[j]=in.bodyA;
+                b.bodyBIndex[j]=in.bodyB;
+                b.remappedBodyAIndex[j]=in.outA;
+                b.remappedBodyBIndex[j]=in.outB;
+                b.slabId[j]=in.slab;
+                h.invMass0_1_angDom0_1[j]=vec(in.mass);
+                h.normal_staticFriction[j]=vec(in.normal);
+                h.numNormalConstr[j]=in.normalCount;
+                h.flags[j]=in.flags;
+                h.maxPenBias[j]=in.bias.x;
+                h.restitutionXdt[j]=in.bias.y;
+                h.biasCoefficient[j]=in.bias.z;
+                f.numFrictionConstr[j]=in.frictionCount;
+                f.frictionNormals[0][j]=vec(in.tangent0);
+                f.frictionNormals[1][j]=vec(in.tangent1);
+                f.dynamicFriction[j]=in.tangent0.w;
+                f.torsionalFrictionScale[j]=in.tangent1.w;
+                f.biasCoefficient[j]=in.bias.w;
+                f.broken[j]=in.broken;
+                if(normals.size()<b.startConstraintIndex+in.normalCount) normals.resize(b.startConstraintIndex+in.normalCount);
+                if(tangents.size()<b.startFrictionIndex+in.frictionCount) tangents.resize(b.startFrictionIndex+in.frictionCount);
+                for(unsigned k=0;k<in.normalCount;++k)
+                {
+                    const auto& r=c.rows[in.firstRow+k];
+                    auto& row=normals[b.startConstraintIndex+k];
+                    row.raXn_extraCoeff[j]=vec(r.ra);
+                    row.rbXn_targetVelW[j]=vec(r.rb);
+                    row.resp0[j]=r.responseA;
+                    row.resp1[j]=r.responseB;
+                    row.appliedForce[j]=r.impulse;
+                    row.separation[j]=r.separation;
+                    row.maxImpulse[j]=r.maxImpulse;
+                    row.biasCoefficient[j]=r.bias;
+                }
+                for(unsigned k=0;k<in.frictionCount;++k)
+                {
+                    const auto& r=c.rows[in.firstRow+in.normalCount+k];
+                    auto& row=tangents[b.startFrictionIndex+k];
+                    row.raXn_error[j]=vec(r.ra);
+                    row.rbXn_targetVelW[j]=vec(r.rb);
+                    row.resp0[j]=r.responseA;
+                    row.resp1[j]=r.responseB;
+                    row.appliedForce[j]=r.impulse;
+                }
+            }
+        }
+        auto& d=shared.iterativeData;
+        core.constraintsPerPartition=upload(c.ends.data(),c.ends.size());
+        d.blockConstraintBatch=upload(batches.data(),count);
+        d.blockContactHeaders=upload(headers.data(),count);
+        d.blockFrictionHeaders=upload(friction.data(),count);
+        d.blockContactPoints=upload(normals.data(),normals.size());
+        d.blockFrictions=upload(tangents.data(),tangents.size());
+    }
+
+    void solve(regression::ContactCase& c,PxgSolverCoreDesc* core,Shared* shared,unsigned step,const IterativeSolveDataTGS& data)
+    {
+        float elapsed=0.f;
+        for(unsigned i=0;i<step && i<c.positions;++i) elapsed+=c.accelerationStep.w;
+        const float minPen=step>=c.positions ? 0.f : -PX_MAX_F32;
+        const unsigned last=unsigned(c.ends.size()-1);
+        // Both upstream kernels use SOLVE_BLOCK_PARTITION (64) launch bounds.
+        markActiveSlabTGS<<<(c.ends.back()+1)/2,dim3(32,2)>>>(core,shared,0,last,minPen,elapsed,nullptr);
+        CUDA_CALL(cudaGetLastError());
+        CUDA_CALL(cudaMemcpy(c.marked.data()+step*c.active.size(),data.solverEncodedReferenceCount,c.active.size()*4,cudaMemcpyDeviceToHost));
+        for(unsigned i=0;i<=last;++i)
+        {
+            const unsigned n=c.ends[i]-(i ? c.ends[i-1] : 0);
+            solveBlockUnified<<<(n+1)/2,dim3(32,2)>>>(core,shared,0,i,true,elapsed,minPen,nullptr);
+            CUDA_CALL(cudaGetLastError());
+        }
+        CUDA_CALL(cudaMemcpy(&c.history[step*4],data.blockContactPoints[0].appliedForce,4,cudaMemcpyDeviceToHost));
+        for(unsigned i=0;i<3;++i)
+            CUDA_CALL(cudaMemcpy(&c.history[step*4+1+i],data.blockFrictions[i].appliedForce,4,cudaMemcpyDeviceToHost));
+    }
+
+    void read(regression::ContactCase& c,PxgSolverCoreDesc& core,Shared& shared)
+    {
+        auto& d=shared.iterativeData;
+        CUDA_CALL(cudaMemcpy(normals.data(),d.blockContactPoints,normals.size()*sizeof(normals[0]),cudaMemcpyDeviceToHost));
+        CUDA_CALL(cudaMemcpy(friction.data(),d.blockFrictionHeaders,friction.size()*sizeof(friction[0]),cudaMemcpyDeviceToHost));
+        CUDA_CALL(cudaMemcpy(tangents.data(),d.blockFrictions,tangents.size()*sizeof(tangents[0]),cudaMemcpyDeviceToHost));
+        for(unsigned i=0;i<batches.size();++i)
+        {
+            const auto& b=batches[i];
+            for(unsigned j=0;j<b.mDescStride;++j)
+            {
+                auto& out=c.patches[i*32+j];
+                out.broken=friction[i].broken[j];
+                for(unsigned k=0;k<out.normalCount;++k)
+                    c.rows[out.firstRow+k].impulse=normals[b.startConstraintIndex+k].appliedForce[j];
+                for(unsigned k=0;k<out.frictionCount;++k)
+                    c.rows[out.firstRow+out.normalCount+k].impulse=tangents[b.startFrictionIndex+k].appliedForce[j];
+            }
+        }
+        CUDA_CALL(cudaFree(core.constraintsPerPartition));
+        CUDA_CALL(cudaFree(d.blockConstraintBatch));
+        CUDA_CALL(cudaFree(d.blockContactHeaders));
+        CUDA_CALL(cudaFree(d.blockFrictionHeaders));
+        CUDA_CALL(cudaFree(d.blockContactPoints));
+        CUDA_CALL(cudaFree(d.blockFrictions));
+    }
+};
+
+static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velocity=false,FILE* file=nullptr,
+                regression::ContactCase* contacts=nullptr)
 {
     const auto& p=c.p;
     static_assert(sizeof(PxgSolverReferences)==4 && sizeof(regression::Vec)==sizeof(float4),"layout");
@@ -97,6 +236,7 @@ static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velo
     island.mBodyStartIndex=p.start;
     island.mBodyCount=p.bodies;
     island.mArticulationCount=p.articulations;
+    if(contacts) island.mNumPartitions=unsigned(contacts->ends.size());
     PxgSolverCoreDesc core={};
     core.numSlabs=p.slabs;
     core.numBatches=p.averageBase/192;
@@ -109,6 +249,8 @@ static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velo
     data.solverBodyVelPool=reinterpret_cast<float4*>(upload(c.velocities.data(),c.velocities.size()));
     data.solverEncodedReferenceCount=upload(c.active.data(),c.active.size());
     if(body) setupBodies(*body,core,shared);
+    UpstreamContacts solver;
+    if(contacts) solver.prepare(*contacts,core,shared);
     auto* deviceCore=upload(&core);
     auto* deviceShared=upload(&shared);
     const unsigned grid=((p.bodies+p.start)*p.lanes+127)/128;
@@ -116,9 +258,12 @@ static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velo
     if(body)
     {
         initializeSolverVelocitiesTGS<<<grid,dim3(32,4)>>>(deviceCore,deviceShared);
-        for(unsigned step=0;step<regression::positionSteps;++step)
+        const unsigned positions=contacts ? contacts->positions : regression::positionSteps;
+        const unsigned velocities=contacts ? contacts->velocitiesCount : unsigned(velocity);
+        for(unsigned step=0;step<positions;++step)
         {
-            applyTGSSubstepGravity<<<grid,dim3(32,4)>>>(deviceCore,deviceShared,xyz(body->accelerationStep));
+            if(!contacts || contacts->substepForces)
+                applyTGSSubstepGravity<<<grid,dim3(32,4)>>>(deviceCore,deviceShared,xyz(body->accelerationStep));
             if(step==0)
             {
                 CUDA_CALL(cudaMemcpy(c.velocities.data(),data.solverBodyVelPool,c.velocities.size()*16,cudaMemcpyDeviceToHost));
@@ -126,11 +271,17 @@ static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velo
                 if(!velocity)
                     computeAverageSolverBodyVelocityTGS<<<avgGrid,dim3(32,4)>>>(deviceCore,deviceShared);
             }
-            propagateAverageSolverBodyVelocityTGS<<<grid,dim3(32,4)>>>(deviceCore,deviceShared,false,step+1==regression::positionSteps);
+            if(contacts)
+            {
+                solver.solve(*contacts,deviceCore,deviceShared,step,data);
+                computeAverageSolverBodyVelocityTGS<<<avgGrid,dim3(32,4)>>>(deviceCore,deviceShared);
+            }
+            propagateAverageSolverBodyVelocityTGS<<<grid,dim3(32,4)>>>(deviceCore,deviceShared,false,step+1==positions);
         }
         writeBackBodiesTGS<<<(p.bodies+127)/128,128>>>(deviceCore,deviceShared,0);
-        if(velocity)
+        for(unsigned i=0;i<velocities;++i)
         {
+            if(contacts) solver.solve(*contacts,deviceCore,deviceShared,positions+i,data);
             computeAverageSolverBodyVelocityTGS<<<avgGrid,dim3(32,4)>>>(deviceCore,deviceShared);
             propagateAverageSolverBodyVelocityTGS<<<grid,dim3(32,4)>>>(deviceCore,deviceShared,true,false);
         }
@@ -139,6 +290,7 @@ static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velo
     CUDA_CALL(cudaGetLastError());
     CUDA_CALL(cudaDeviceSynchronize());
     if(body) readBodies(*body,core);
+    if(contacts) solver.read(*contacts,core,shared);
     CUDA_CALL(cudaMemcpy(c.velocities.data(),data.solverBodyVelPool,c.velocities.size()*16,cudaMemcpyDeviceToHost));
     CUDA_CALL(cudaMemcpy(c.active.data(),data.solverEncodedReferenceCount,c.active.size()*4,cudaMemcpyDeviceToHost));
     CUDA_CALL(cudaFree(deviceCore));
@@ -175,5 +327,18 @@ int main(int argc,char** argv)
                std::fwrite(c.bodies.data(),sizeof(c.bodies[0]),c.bodies.size(),file)==c.bodies.size();
     })) return 5;
     std::printf("Upstream TGS body pipeline: %u cases\n",cases);
+    cases=0;
+    if(!regression::visitContacts([&](regression::ContactCase& c) {
+        run(c,&c,true,file,&c);
+        ++cases;
+        const auto packed=c.pack();
+        return std::fwrite(c.history.data(),4,c.history.size(),file)==c.history.size() &&
+               std::fwrite(c.velocities.data(),16,c.velocities.size(),file)==c.velocities.size() &&
+               std::fwrite(c.active.data(),4,c.active.size(),file)==c.active.size() &&
+               std::fwrite(c.bodies.data(),sizeof(c.bodies[0]),c.bodies.size(),file)==c.bodies.size() &&
+               std::fwrite(c.marked.data(),4,c.marked.size(),file)==c.marked.size() &&
+               std::fwrite(packed.data(),1,packed.size(),file)==packed.size();
+    })) return 5;
+    std::printf("Upstream markActiveSlabTGS + solveBlockUnified: %u cases\n",cases);
     return std::fclose(file)!=0;
 }

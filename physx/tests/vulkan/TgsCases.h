@@ -5,7 +5,7 @@
 #include "../../source/vulkan/TgsBodyData.h"
 
 namespace regression {
-constexpr char referenceFormat[]="PhysX-4f5f4773/TGS/2";
+constexpr char referenceFormat[]="PhysX-4f5f4773/TGS/3";
 using Vec = physx::vk::TgsVector;
 struct Parameters
 {
@@ -53,7 +53,8 @@ struct BodyCase : Case
     float invDt=16.0f;
     // Separate input batches from precomputed constraint output in the averaging region.
     // Reverse the slot order to detect any assumption of a contiguous scatter.
-    BodyCase(uint32_t n,uint32_t slabs,bool realtime=false) : Case(n,slabs,(n*slabs+63)/64), bodies(n+p.start)
+    BodyCase(uint32_t n,uint32_t slabs,bool realtime=false,uint32_t batches=0)
+        : Case(n,slabs,batches ? batches : (n*slabs+63)/64), bodies(n+p.start)
     {
         if(realtime)
         {
