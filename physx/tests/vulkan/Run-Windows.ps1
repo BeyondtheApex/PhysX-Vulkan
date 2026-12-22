@@ -41,7 +41,8 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
         if (!$cuda) {
             $dependencies = ninja -C $build -t deps
             if ($LASTEXITCODE -or !($dependencies -match 'vulkan[/\\]BroadPhase.inl') -or
-                !($dependencies -match 'vulkan[/\\]TgsAverage.inl')) {
+                !($dependencies -match 'vulkan[/\\]TgsAverage.inl') -or
+                !($dependencies -match 'vulkan[/\\]TgsBodies.inl')) {
                 throw 'Ninja did not track embedded shader includes. Check MSVC /showIncludes encoding.'
             }
         }
@@ -85,7 +86,13 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($module -match 'NoContraction')) {
         throw 'TGS shader lost NoContraction decorations'
     }
-    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/TgsRegression.cpp" "/Fo$build/tgs.obj" "/Fe$bin/tgs.exe" /link "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/TgsAverage.cpp.obj" "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
+    $bodyModule = spirv-dis "$build/vulkan/TgsBodies.spv"
+    if ($LASTEXITCODE -or !($bodyModule -match 'NoContraction') -or !($bodyModule -match ' Fma ') -or
+        !($bodyModule -match 'ArrayStride 192$')) {
+        throw 'TGS body shader lost FP32 arithmetic or storage layout requirements'
+    }
+    $kernels = 'Context','ComputePass','TgsAverage','TgsBodies' | ForEach-Object { "$objects/$_.cpp.obj" }
+    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/TgsRegression.cpp" "/Fo$build/tgs.obj" "/Fe$bin/tgs.exe" /link @kernels "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan TGS test compilation failed' }
     & "$bin/tgs.exe" $Reference 2>&1 | Tee-Object -FilePath "$build/tgs.log"
     if ($LASTEXITCODE -or (Select-String -Path "$build/tgs.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {

@@ -3,19 +3,23 @@
 // (32 records per tile) independent of the hardware subgroup width.
 struct Params {
     uint bodies, start, articulations, slabs, averageBase, outputBase, lanes;
+    uint rowSize, checkStatus;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<float4> velocities;
 [[vk::binding(1,0)]] StructuredBuffer<uint> references;
 [[vk::binding(2,0)]] RWStructuredBuffer<uint> active;
+[[vk::binding(3,0)]] StructuredBuffer<uint> status;
 
 groupshared float4 a[128];
 groupshared float2 b[128];
 groupshared uint valid[128];
 
 [numthreads(128,1,1)]
-void main(uint index : SV_DispatchThreadID, uint local : SV_GroupIndex)
+void main(uint3 tid : SV_DispatchThreadID, uint local : SV_GroupIndex)
 {
+    if (p.checkStatus != 0 && status[0] != 0) return;
+    uint index = tid.x+tid.y*p.rowSize;
     uint body = index / p.lanes;
     uint lane = local % p.lanes;
     uint total = p.start + p.bodies;

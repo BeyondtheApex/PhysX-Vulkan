@@ -10,10 +10,17 @@ struct AverageParams
 
 class TgsAverage final : public ComputePass
 {
+    struct Push
+    {
+        AverageParams p;
+        PxU32 rowSize, checkStatus;
+    } constants = {};
 public:
     explicit TgsAverage(Context& context) : ComputePass(context) {}
     bool init();
-    // The bound buffers must stay alive until the command completes.
-    bool record(const Buffer& velocities, const Buffer& refs, const Buffer& active, const AverageParams& params);
+    // Prepare once per submission. Do not change bindings while commands are in flight.
+    bool prepare(const Buffer& velocities, const Buffer& refs, const Buffer& active, const AverageParams& p,
+                 const Buffer* status = NULL);
+    void record(VkCommandBuffer target);
 };
 } }

@@ -109,9 +109,9 @@ void ComputePass::updateBindings(const Buffer* const* buffers, PxU32 numBuffers)
     vkUpdateDescriptorSets(device,numBuffers,writes,0,NULL);
 }
 
-void ComputePass::bind()
+void ComputePass::bind(VkCommandBuffer target)
 {
-    vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline);
-    vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,1,&set,0,NULL);
+    vkCmdBindPipeline(target,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline);
+    vkCmdBindDescriptorSets(target,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,1,&set,0,NULL);
 }
 } }

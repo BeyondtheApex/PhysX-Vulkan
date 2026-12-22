@@ -23,8 +23,9 @@ px_compile_compute(BroadPhase)
 # Slang 2026.1's direct emitter drops NoContraction for this shader. Preserve
 # the SDK's separate FP32 multiply and add through Slang's GLSL emission path.
 px_compile_compute(TgsAverage -emit-spirv-via-glsl -capability GLSL_330+GL_ARB_gpu_shader5)
+px_compile_compute(TgsBodies -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 target_sources(PhysX PRIVATE "${_vk_src}/Context.cpp" "${_vk_src}/ComputePass.cpp"
-    "${_vk_src}/BroadPhase.cpp" "${_vk_src}/TgsAverage.cpp")
+    "${_vk_src}/BroadPhase.cpp" "${_vk_src}/TgsAverage.cpp" "${_vk_src}/TgsBodies.cpp")
 target_include_directories(PhysX PRIVATE "${_vk_gen}" "${PHYSX_ROOT_DIR}/source")
 target_compile_definitions(PhysX PUBLIC PX_SUPPORT_VULKAN_PHYSX=1)
 target_link_libraries(PhysX PRIVATE Vulkan::Vulkan)

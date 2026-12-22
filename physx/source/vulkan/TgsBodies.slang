@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: Apache-2.0
+struct Body {
+    float4 linearVelocity, angularVelocity, rotation, deltaScale;
+    float4 inertia0, inertia1, inertia2, externalLinear, externalAngular;
+    uint4 flags;
+    float4 motionLinear, motionAngular;
+};
+struct Params {
+    uint total, start, slabs, outputBase;
+    uint averageBase, op, rowSize;
+    float invDt;
+    float4 gravityDt;
+};
+[[vk::push_constant]] ConstantBuffer<Params> p;
+[[vk::binding(0,0)]] RWStructuredBuffer<float4> v;
+[[vk::binding(1,0)]] StructuredBuffer<uint> refs;
+[[vk::binding(2,0)]] RWStructuredBuffer<Body> bodies;
+[[vk::binding(3,0)]] RWStructuredBuffer<uint> status;
+
+float3 locked(float3 value, uint mask)
+{
+    return float3((mask&1)!=0 ? 0.0 : value.x, (mask&2)!=0 ? 0.0 : value.y, (mask&4)!=0 ? 0.0 : value.z);
+}
+
+float3 solverAcceleration(uint id, float3 accel)
+{
+    float3 x = bodies[id].inertia0.xyz;
+    float3 y = bodies[id].inertia1.xyz;
+    float3 z = bodies[id].inertia2.xyz;
+    float3 r = cross(y,z);
+    float det = dot(x,r);
+    if (det == 0.0) return accel; // PxMat33::getInverse returns identity.
+    float scale = 1.0 / det;
+    return float3(dot(r*scale,accel),dot(cross(z,x)*scale,accel),dot(cross(x,y)*scale,accel));
+}
+
+void accelerate(uint id, uint dst, uint stride)
+{
+    float3 lin = bodies[id].externalLinear.xyz;
+    float3 ang = bodies[id].externalAngular.xyz;
+    bool hasAng = any(ang != 0.0);
+    if (bodies[id].flags.y != 0 && !any(lin != 0.0) && !hasAng) return;
+    uint locks = bodies[id].flags.x;
+    float4 a = v[dst];
+    float dt = p.gravityDt.w;
+    // The SDK gates the complete pass on disableGravity and external forces.
+    // Gravity within the pass is weighted by the supplied acceleration scale.
+    float3 g = p.gravityDt.xyz * dt;
+    precise float3 next = a.xyz + (bodies[id].deltaScale.w*g + lin*dt);
+    a.xyz = locked(next,locks);
+    if (hasAng) {
+        float4 b = v[dst+stride];
+        float3 result = mad(solverAcceleration(id,ang),float3(dt),float3(a.w,b.xy));
+        float3 omega = locked(result,locks>>3);
+        a.w = omega.x;
+        v[dst+stride] = float4(omega.yz,b.zw);
+    }
+    v[dst] = a;
+}
+
+void integrate(uint id, uint dst)
+{
+    uint locks = bodies[id].flags.x;
+    float4 a = v[dst], b = v[dst+p.total], c = v[dst+2*p.total];
+    float3 ang = float3(a.w,b.xy);
+    float3 omega = ang;
+    if (id >= p.start)
+        omega = bodies[id].inertia0.xyz*ang.x + bodies[id].inertia1.xyz*ang.y + bodies[id].inertia2.xyz*ang.z;
+    omega = locked(omega,locks>>3);
+    float dt = p.gravityDt.w;
+    precise float3 delta = locked(a.xyz,locks)*dt;
+    b.zw += delta.xy;
+    c.x += delta.z;
+    // The solver accumulates untransformed angular velocity for motion writeback.
+    c.yzw = mad(ang,float3(dt),c.yzw);
+    v[dst+p.total] = b;
+    v[dst+2*p.total] = c;
+    bodies[id].deltaScale.xyz += delta;
+    float w2 = dot(omega,omega);
+    if (w2 != 0.0) {
+        float w = sqrt(w2);
+        float angle = w*0.5*dt;
+        float3 u = omega*(sin(angle)/w);
+        float4 q = bodies[id].rotation;
+        float4 product = float4(u*q.w+cross(u,q.xyz),-dot(u,q.xyz));
+        bodies[id].rotation = normalize(product+q*cos(angle));
+    }
+}
+
+[numthreads(128,1,1)]
+void main(uint3 tid : SV_DispatchThreadID)
+{
+    uint i = tid.x+tid.y*p.rowSize;
+    uint slots = (p.total-p.start)*p.slabs;
+    if (p.op == 0) {
+        if (i >= slots) return;
+        uint dst = refs[i];
+        if (dst == 0xffffffffu) return;
+        // The input batches are disjoint from averaging and accumulated output.
+        // Each batch tile has 32 owners and three vectors per owner.
+        if (dst >= p.averageBase || dst%96 >= 32) {
+            InterlockedOr(status[0],1u);
+            return;
+        }
+        uint bit = 1u << (dst%32);
+        uint old;
+        InterlockedOr(status[1+dst/96],bit,old);
+        if ((old & bit) != 0) InterlockedOr(status[0],2u);
+        return;
+    }
+    if (status[0] != 0) return;
+    if (p.op == 4 || (p.op == 2 && i >= p.total)) {
+        uint slot = p.op == 4 ? i : i-p.total;
+        if (slot >= slots) return;
+        uint dst = refs[slot];
+        if (dst == 0xffffffffu) return;
+        uint id = p.start+slot/p.slabs;
+        if (p.op == 2) accelerate(id,dst,32);
+        else {
+            uint src = p.outputBase+id;
+            v[dst] = v[src];
+            v[dst+32] = v[src+p.total];
+            v[dst+64] = v[src+2*p.total];
+        }
+        return;
+    }
+    if (i >= p.total) return;
+    uint outIdx = p.outputBase+i;
+    if (p.op == 1) {
+        float3 angular = bodies[i].angularVelocity.xyz;
+        v[outIdx] = float4(bodies[i].linearVelocity.xyz,angular.x);
+        v[outIdx+p.total] = float4(angular.yz,0.0,0.0);
+        v[outIdx+2*p.total] = 0.0;
+    }
+    if (p.op == 2 && i >= p.start) accelerate(i,outIdx,p.total);
+    if (p.op == 3 && i != 0) integrate(i,outIdx);
+    if (p.op == 5 && i >= p.start) {
+        float4 b = v[outIdx+p.total], c = v[outIdx+2*p.total];
+        bodies[i].motionLinear = float4(b.zw,c.x,0.0)*p.invDt;
+        bodies[i].motionAngular = float4(c.yzw,0.0)*p.invDt;
+    }
+}

@@ -25,7 +25,8 @@ public:
     bool create(const PxU32* code, size_t bytes, PxU32 paramsSize, PxU32 numBuffers);
     void updateBindings(const Buffer* const* buffers, PxU32 numBuffers);
     bool begin();
-    void bind();
+    void bind(VkCommandBuffer target);
+    void bind() { bind(cmd); }
     bool finish();
 };
 } }
