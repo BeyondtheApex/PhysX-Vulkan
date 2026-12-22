@@ -58,6 +58,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]SphereMerge.inl') -or
                 !($dependencies -match 'vulkan[/\\]SphereRefresh.inl') -or
                 !($dependencies -match 'vulkan[/\\]SphereFinish.inl') -or
+                !($dependencies -match 'vulkan[/\\]MeshImpulses.inl') -or
                 !($dependencies -match 'vulkan[/\\]ContactChanges.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrimitive.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrep.inl')) {
@@ -99,6 +100,8 @@ function New-TgsReference {
     $mergeMeshKernels = (Get-ChildItem $build -Recurse -Filter 'convexMeshCorrelate.cu.obj').FullName
     $postMeshKernels = (Get-ChildItem $build -Recurse -Filter 'convexMeshPostProcess.cu.obj').FullName
     $narrowKernels = (Get-ChildItem $build -Recurse -Filter 'convexMesh.cu.obj').FullName
+    $hfMid = (Get-ChildItem $build -Recurse -Filter 'convexHFMidphase.cu.obj').FullName
+    $hfNarrow = (Get-ChildItem $build -Recurse -Filter 'convexHeightfield.cu.obj').FullName
     $meshKernels = (Get-ChildItem $build -Recurse -Filter 'convexMeshMidphase.cu.obj').FullName
     $bin = (Get-ChildItem "$build/lib/bin/*/release/PhysXCommon_64.dll").DirectoryName
     $root = "$Workspace/upstream/PhysX/physx/source"
@@ -110,7 +113,7 @@ function New-TgsReference {
     $hull.Value | Set-Content "$build/ReferenceBoxHull.inl" -Encoding utf8NoBOM
     nvcc "-I$build" -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @flags "-I$Workspace/upstream/PhysX/physx/source/gpusolver/src/CUDA" -c "$PSScriptRoot/TgsReference.cu" -o "$build/tgs-driver.obj"
     if ($LASTEXITCODE) { throw 'TGS reference driver compilation failed' }
-    link /nologo "$build/tgs-driver.obj" $solver $prep $pre $initStatic $post $primitive $box $changeKernels $meshKernels $narrowKernels $postMeshKernels $mergeMeshKernels $finishMeshKernels "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib "/out:$bin/tgs-reference.exe"
+    link /nologo "$build/tgs-driver.obj" $solver $prep $pre $initStatic $post $primitive $box $changeKernels $meshKernels $narrowKernels $hfMid $hfNarrow $postMeshKernels $mergeMeshKernels $finishMeshKernels "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib "/out:$bin/tgs-reference.exe"
     if ($LASTEXITCODE) { throw 'TGS reference link failed' }
     # A concurrent replay must never see a truncated or partially written file.
     $pending = Join-Path $build ("tgs-" + [Guid]::NewGuid().ToString('N') + ".partial")
@@ -196,6 +199,10 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($merge -match 'LocalSize 32 1 1') -or !($merge -match 'OpControlBarrier') -or
         !($merge -match ' Fma ') -or ($merge -match 'OpGroupNonUniform')) {
         throw 'Sphere patch arithmetic, workgroup synchronization or subgroup independence changed'
+    }
+    $meshForces = spirv-dis "$build/vulkan/MeshImpulses.spv"
+    if ($LASTEXITCODE -or !($meshForces -match 'LocalSize 128 1 1') -or ($meshForces -match 'OpGroupNonUniform')) {
+        throw 'Mesh force writeback dispatch size or subgroup independence changed'
     }
     $meshPost = spirv-dis "$build/vulkan/MeshPost.spv"
     if ($LASTEXITCODE -or !($meshPost -match 'LocalSize 128 1 1') -or ($meshPost -match 'OpGroupNonUniform')) {

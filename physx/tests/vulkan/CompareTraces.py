@@ -42,6 +42,40 @@ def compare(reference: Path, candidate: Path):
           f"{repeats} repeated CUDA records, 0 repeated Vulkan records")
 
 
+def compare_fields(expected, actual):
+    total = 6*143
+    if len(expected) != total+30 or len(expected) != len(actual):
+        raise ValueError("Incomplete heightfield trace")
+    worst = points = patches = 0
+    for index, (a, b) in enumerate(zip(expected[:total], actual[:total])):
+        left, right = a.split(), b.split()
+        frame, actor = divmod(index, 143)
+        if left[:3] != ["g", str(frame), str(actor)] or left[:6] != right[:6] or len(left) != len(right):
+            raise ValueError(f"Heightfield event differs: {a} / {b}")
+        count = int(left[5])
+        if not 0 <= count <= 24 or len(left) != 12+12*count:
+            raise ValueError(f"Invalid heightfield contact count: {a}")
+        points += count
+        patches += int(left[4])
+        for col in range(6, len(left)):
+            if col >= 12 and col % 12 < 2:
+                if left[col] != right[col]:
+                    raise ValueError(f"Heightfield face order differs: {a} / {b}")
+                continue
+            diff = abs(float(left[col]) - float(right[col]))
+            if not math.isfinite(diff) or diff > 2e-6:
+                raise ValueError(f"Heightfield frame {frame} actor {actor} column {col} differs: {a} / {b}")
+            worst = max(worst, diff)
+    print(f"{points} heightfield contacts in {patches} patches match, max abs {worst:.9g}")
+    for index, (a, b) in enumerate(zip(expected[total:], actual[total:])):
+        left, right = a.split(), b.split()
+        frame, actor = divmod(index, 3)
+        if (len(left) != 8 or len(right) != 8 or left[:3] != ["e", str(frame), str(actor)]
+                or left[:7] != right[:7] or not abs(float(left[7])-float(right[7])) <= 2e-6):
+            raise ValueError(f"Heightfield update differs: {a} / {b}")
+    print("30 mixed heightfield edit and triangle mesh records match")
+
+
 def compare_scenes(reference: Path, candidate: Path):
     # Event timing and multiplicity are exact. The remaining columns are
     # unrounded FP32 output printed with nine significant digits.
@@ -69,7 +103,8 @@ def compare_scenes(reference: Path, candidate: Path):
     print(f"{frames} public GPU dynamics frames match, max abs {max(maxima):.9g}")
     actor = point = count = 0
     worst = 0.0
-    for a, b in zip(expected[frames:], actual[frames:]):
+    fields = next((i for i in range(frames, len(expected)) if expected[i].startswith("g ")), len(expected))
+    for a, b in zip(expected[frames:fields], actual[frames:fields]):
         left, right = a.split(), b.split()
         if point == 0:
             count = int(left[3])
@@ -87,7 +122,8 @@ def compare_scenes(reference: Path, candidate: Path):
             point = 0
     if actor != 66 or point:
         raise ValueError("Incomplete hull contacts")
-    print(f"{len(actual)-frames} ordered convex contacts match, max abs {worst:.9g}")
+    print(f"{fields-frames} ordered convex contacts match, max abs {worst:.9g}")
+    compare_fields(expected[fields:], actual[fields:])
 
 
 if __name__ == "__main__":

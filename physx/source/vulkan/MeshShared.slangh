@@ -42,7 +42,10 @@ float3 rotate(float4 q,float3 v)
 float4 relativeRotation(Query q)
 {
     float4 a=inv(q.meshQ),b=q.shapeQ;
-    return float4(a.w*b.xyz+b.w*a.xyz+cross3(a.xyz,b.xyz),a.w*b.w-inner(a.xyz,b.xyz));
+    // PxQuat::operator* accumulates each component in scalar order.
+    float3 sum=mad(a.w,b.xyz,b.w*a.xyz);
+    return float4(mad(-b.yzx,a.zxy,mad(a.yzx,b.zxy,sum)),
+                  mad(-a.z,b.z,mad(-a.y,b.y,mad(a.w,b.w,-a.x*b.x))));
 }
 float3 relativeCenter(Query q) { return rotate(inv(q.meshQ),q.shapePos.xyz-q.meshPos.xyz); }
 // Refresh and merge bind the read-only previous manifold buffer at binding 0.

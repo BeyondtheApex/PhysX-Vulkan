@@ -103,7 +103,7 @@ static bool checkSpherePatches(const vk::SphereManifold* actual,const vk::Sphere
     if(points!=iterated) return false;
     if(frame) std::printf("Mesh history %u: %u patches, %u points, %u touch and %u patch changes, max abs %.9g\n",
                           frame,patches,points,touches,changes,largest);
-    else if(n==regression::mesh::queryCount(true)) {
+    else if(n==regression::mesh::queryCount(true) || n==regression::mesh::fieldQueries) {
         std::printf("Mesh manifolds: %u patches, %u points, %u four-patch pairs, max abs %.9g\n",
                     patches,points,full,largest);
         if(!full || points<=patches || !touches || !changes || materialsSeen!=0x1ffffffu) return false;
@@ -252,15 +252,69 @@ static bool replaySphereHistory(vk::MeshMidphase& pass,DeviceBuffers& io,const v
     return cached && rebuilt;
 }
 
-bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
+static bool checkFieldResidency(PxHeightField& hf)
 {
     namespace test=regression::mesh;
-    const unsigned queries=test::queryCount(spheres);
+    auto* mesh=test::cook(0);
+    if(!mesh) return false;
+    const unsigned refs=hf.getReferenceCount(),other=mesh->getReferenceCount();
+    auto check=[&]() {
+        vk::SceneMeshes cache;
+        cache.begin();
+        if(!cache.collect(mesh) || !cache.collect(&hf) || !cache.collect(&hf) || !cache.prepare() ||
+           cache.uploadBytes()!=cache.size()*sizeof(vk::MeshRecord) ||
+           hf.getReferenceCount()!=refs+1 || mesh->getReferenceCount()!=other+1) return false;
+        const unsigned start=cache.base(&hf);
+        cache.begin();
+        if(!cache.collect(&hf) || !cache.collect(mesh) || !cache.prepare() || cache.uploadBytes() ||
+           cache.base(&hf)!=start || cache.previous(&hf)!=start) return false;
+        PxHeightFieldSample edit[4]={};
+        edit[0].height=-119;
+        edit[0].setTessFlag();
+        PxHeightFieldDesc grid;
+        grid.nbRows=grid.nbColumns=2;
+        grid.samples.data=edit;
+        grid.samples.stride=sizeof(edit[0]);
+        if(!hf.modifySamples(0,0,grid,true)) return false;
+        cache.begin();
+        const unsigned samples=test::fieldRows*test::fieldCols;
+        std::vector<PxHeightFieldSample> staged(samples);
+        if(!cache.collect(&hf) || !cache.collect(mesh) || !cache.prepare() ||
+           cache.previous(&hf)!=PX_MAX_U32 || cache.previous(mesh)!=cache.base(mesh) ||
+           cache.uploadBytes()!=samples*sizeof(edit[0]) || !cache.stage(staged.data()) ||
+           staged[0].height!=-119 || !staged[0].tessFlag()) return false;
+        // A subsequent relocation must pack the latest data, not a stale
+        // copy of the samples from the first allocation.
+        cache.begin();
+        if(!cache.collect(&hf) || !cache.prepare() || cache.base(&hf)!=0 || cache.previous(&hf)!=start ||
+           mesh->getReferenceCount()!=other) return false;
+        std::vector<vk::MeshRecord> moved(cache.size());
+        if(!cache.stage(moved.data()) || std::memcmp(moved.data()+1,staged.data(),samples*sizeof(edit[0]))) return false;
+        cache.begin();
+        return cache.prepare() && !cache.uploadBytes() && !cache.size() && hf.getReferenceCount()==refs;
+    };
+    const bool ok=check();
+    mesh->release();
+    if(ok) std::printf("Heightfield residency: shared references, edit-only upload, relocation and release verified\n");
+    return ok;
+}
+
+bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres,bool field=false)
+{
+    namespace test=regression::mesh;
+    const unsigned queries=field ? test::fieldQueries : test::queryCount(spheres);
     vk::MeshMidphase pass(ctx);
     if(!pass.init()) return false;
     vk::TriangleMeshes geometry;
     unsigned bases[4]={};
-    for(unsigned i=0;i<(spheres ? 4u : 3u);i++) {
+    if(field) {
+        auto* hf=test::cookField();
+        if(!hf) return false;
+        const bool ok=geometry.append(*hf,bases[0]) && checkFieldResidency(*hf);
+        hf->release();
+        if(!ok) return false;
+    }
+    else for(unsigned i=0;i<(spheres ? 4u : 3u);i++) {
         auto* mesh=test::cook(i);
         if(!mesh) return false;
         const bool ok=geometry.append(*mesh,bases[i]);
@@ -278,8 +332,8 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
     if(accepted || geometry.size()!=records) return false;
     std::vector<vk::MeshQuery> data;
     for(unsigned i=0;i<queries;i++) {
-        auto q=test::query(i,spheres);
-        q.meshBase=bases[test::meshIndex(i)];
+        auto q=field ? test::fieldQuery(i) : test::query(i,spheres);
+        q.meshBase=bases[field ? 0 : test::meshIndex(i)];
         data.push_back(q);
     }
     unsigned total=0;
@@ -363,7 +417,7 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
                 }
                 k++;
             }
-            if(i>=test::gridQueries && k-start!=test::layers[i-test::gridQueries]) return false;
+            if(!field && i>=test::gridQueries && k-start!=test::layers[i-test::gridQueries]) return false;
             if(start==k) empty++;
             if(ranges[i].count!=k-start || ranges[i].offset!=start || ranges[i].high || ranges[i].reusedSlot)
                 return false;
@@ -401,7 +455,7 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
                 if(hits[j].query==24 && !u.w && (a.index>>27)) zeroDepth=true;
                 if(hits[j].query==48) atLimit=true;
                 if(hits[j].query==72 && (a.index>>27)) inside=true;
-                if((hits[j].query==48 || hits[j].query==96) && (a.index>>27)) return false;
+                if(!field && (hits[j].query==48 || hits[j].query==96) && (a.index>>27)) return false;
                 kept+=unsigned((a.filteredIndex>>27)!=0);
                 contacts+=unsigned((a.index>>27)!=0);
                 deferred+=a.index>>31;
@@ -410,7 +464,7 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
             if(errors || s.pairs==queries)
                 std::printf("Mesh spheres: %u contacts, %u deferred (%u edges), %u kept, %u mismatches, max |dN| %.9g |dD| %.9g\n",
                             contacts,deferred,edges,kept,errors,maxNormal,maxDepth);
-            if(s.pairs==queries && (!zeroDepth || !atLimit || !inside)) {
+            if(!field && s.pairs==queries && (!zeroDepth || !atLimit || !inside)) {
                 std::fprintf(stderr,"Mesh boundary coverage: zero %d exact %d inside %d\n",zeroDepth,atLimit,inside);
                 return false;
             }
@@ -418,14 +472,25 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
         }
         if(s.pairs==queries) {
             if(!empty) return false;
-            std::printf("BV32 Vulkan: %u queries, %u empty, %u ordered triangles, exact face/material/remap\n",
-                        s.pairs,empty,total);
+            std::printf("%s Vulkan: %u queries, %u empty, %u ordered triangles, exact face/material/remap\n",
+                        field ? "Heightfield" : "BV32",s.pairs,empty,total);
         }
         return true;
     };
     const auto last=data.back();
     data.back().scale.y=0;
     if(!submit(1,true,true)) return false;
+    if(field) {
+        data.back()=last;
+        data.back().scale.x=-last.scale.x;
+        if(!submit(1,false,true)) return false;
+        data.back()=last;
+        // Header dimensions still describe the original samples. A
+        // truncated final block must fail before any candidate publication.
+        --s.records;
+        if(!submit(2,false,true)) return false;
+        ++s.records;
+    }
     if(spheres) {
         data.back()=last;
         data.back().shapePos.w=0;
@@ -450,5 +515,5 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
     s.pairs=queries;
     if(!submit(0,false,false)) return false;
     // Repeat in place and verify the exact same stream and ranks.
-    return submit(0,false,false) && (!spheres || replaySphereHistory(pass,io,s,ref,bases));
+    return submit(0,false,false) && (!spheres || field || replaySphereHistory(pass,io,s,ref,bases));
 }

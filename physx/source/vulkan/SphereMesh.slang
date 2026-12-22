@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 #include "MeshShared.slangh"
+#include "HeightField.slangh"
 
 float3 scaled(Query q,float3 v)
 {
@@ -52,28 +53,48 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     uint triangle=candidates[2*id].y;
     uint4 meta=candidates[2*id+1];
     Query q=queries[meta.w];
-    uint verts=q.base+geometry[q.base].w;
-    uint face=verts+geometry[q.base].y+3*triangle;
-    uint3 indices=geometry[face].xyz,adj=geometry[face+1].xyz;
-    if(q.scale.x*q.scale.y*q.scale.z<0) {
-        indices=indices.xzy;
-        adj=adj.zyx;
+    uint4 header=geometry[q.base];
+    bool field=header.x==fieldTag;
+    float3 a,b,c;
+    uint3 adj;
+    if(field) {
+        fieldTriangle(q,header.z,triangle,a,b,c);
+        adj=fieldNeighbors(q.base,header.yz,triangle);
+    } else {
+        uint verts=q.base+header.w;
+        uint face=verts+header.y+3*triangle;
+        uint3 indices=geometry[face].xyz;
+        adj=geometry[face+1].xyz;
+        if(q.scale.x*q.scale.y*q.scale.z<0) {
+            indices=indices.xzy;
+            adj=adj.zyx;
+        }
+        a=scaled(q,asfloat(geometry[verts+indices.x].xyz));
+        b=scaled(q,asfloat(geometry[verts+indices.y].xyz));
+        c=scaled(q,asfloat(geometry[verts+indices.z].xyz));
     }
-    float3 a=scaled(q,asfloat(geometry[verts+indices.x].xyz));
-    float3 b=scaled(q,asfloat(geometry[verts+indices.y].xyz));
-    float3 c=scaled(q,asfloat(geometry[verts+indices.z].xyz));
     float3 center=rotate(inv(q.meshQ),q.shapePos.xyz-q.meshPos.xyz);
     float3 n=cross3(b-a,c-a);
     n*=rsqrt(inner(n,n));
     float3 normal=0;
     float depth=3.402823466e+38;
-    uint index=meta.x,key=triangle,mask=0;
-    if(inner(center,n)>=inner(a,n)) {
+    uint index=meta.x&0x07ffffffu,key=triangle,mask=0;
+    if(field ? inner(center-a,n)>=0 : inner(center,n)>=inner(a,n)) {
         bool active;
         uint feature;
         float3 delta=center-closestPoint(center,a,b,c,adj,feature,active);
         float dist2=inner(delta,delta);
         float limit=q.shapePos.w+(q.lo.w+q.hi.w);
+        if(field && active && dist2<limit*limit && feature>=4) {
+            uint neighbor=feature==4 ? adj.x : feature==5 ? adj.z : adj.y;
+            if(neighbor!=noNeighbor) {
+                float3 v0,v1,v2;
+                fieldTriangle(q,header.z,neighbor,v0,v1,v2);
+                float3 side=cross3(v1-v0,v2-v0);
+                float3 opposite=feature==4 ? c : feature==5 ? b : a;
+                active=inner(side*rsqrt(inner(side,side)),opposite-v0)<0;
+            }
+        }
         if(active && dist2<limit*limit) {
             depth=sqrt(dist2);
             float3 local=feature==0 ? n : (dist2>0 ? delta*rsqrt(dist2) : float3(0));
@@ -81,7 +102,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
             if(inner(local,n)<=0.996) {
                 index|=0x80000000u;
                 mask=feature<<29;
-                if(feature>=4) key|=0xc0000000u;
+                if(feature>=4 && !field) key|=0xc0000000u;
             } else key|=0x80000000u;
             normal=rotate(inv(q.shapeQ),rotate(q.meshQ,-local));
         }

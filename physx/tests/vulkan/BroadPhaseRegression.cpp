@@ -307,6 +307,8 @@ static PxShape* triangleSurface(PxPhysics& physics,PxMaterial& material,unsigned
     return shape;
 }
 
+#include "HeightFieldRegression.h"
+
 enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest, HullRest, CapsuleRest, CapsuleImpact,
                  SphereOnHull, CapsuleOnHull, BoxOnHull, HullOnHull, SphereOnMesh, MeshCorner, MeshWake, MeshPocket };
 static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* trace,TraceCase mode)
@@ -733,7 +735,7 @@ static bool testRejectedPair(PxPhysics& physics,DeviceContext& context,Errors& e
     PxU32 state=0;
     errors.expectedCode=PxErrorCode::eINTERNAL_ERROR;
     errors.expectedError=mode==CpuHull ? "incompatible convex hull or allocation failure" :
-                         mode==CpuMesh ? "GPU mesh cooking data" : "unsupported triangle mesh average contacts";
+                         mode==CpuMesh ? "GPU mesh cooking data" : "unsupported surface average contacts";
     bool ok=scene->simulate(1.f/60.f) && scene->fetchResults(true,&state);
     ok &= !errors.expectedError && state==PxU32(PxErrorCode::eINTERNAL_ERROR);
     errors.expectedCode=PxErrorCode::eINVALID_OPERATION;
@@ -850,6 +852,8 @@ int main(int argc,char** argv)
     ok &= testDynamicsTrace(*physics,*context,dynamics,MeshWake);
     ok &= testDynamicsTrace(*physics,*context,dynamics,MeshPocket);
     ok &= testHullBatch(*physics,*context,dynamics);
+    ok &= testHeightField(*physics,*context,dynamics);
+    ok &= testFieldUpdates(*physics,*context,dynamics);
     ok &= std::fclose(dynamics)==0;
     ok &= testManagerChurn(*physics,*context,BoxChurn);
     ok &= testManagerChurn(*physics,*context,PlaneChurn);

@@ -68,6 +68,12 @@ bool packShape(PrimitiveShape& s,const PxsShapeCore& core)
     return true;
 }
 
+bool isSurface(PxU32 type) { return type==PxGeometryType::eTRIANGLEMESH || type==PxGeometryType::eHEIGHTFIELD; }
+PxRefCounted* surfaceData(const PxGeometry& g)
+{
+    if(g.getType()==PxGeometryType::eHEIGHTFIELD) return static_cast<const PxHeightFieldGeometry&>(g).heightField;
+    return static_cast<const PxTriangleMeshGeometry&>(g).triangleMesh;
+}
 void makeVisible(VkCommandBuffer cmd);
 
 class SceneDynamics final : public Dy::Context,public PxsBatchNphase
@@ -206,8 +212,7 @@ public:
 
 bool SceneDynamics::collideMeshes(PxU32 materials)
 {
-    bool changed=false;
-    if(!geometryCache.prepare(changed)) { fail("GPU mesh cooking data"); return false; }
+    if(!geometryCache.prepare()) { fail("GPU mesh cooking data"); return false; }
     const PxU32 n=meshes.size();
     if(!n)
     {
@@ -224,10 +229,11 @@ bool SceneDynamics::collideMeshes(PxU32 materials)
         meshReady=true;
     }
     const VkDeviceSize bytes=VkDeviceSize(geometryCache.size())*sizeof(MeshRecord);
+    bool changed=geometryCache.uploadBytes()!=0;
     if(changed)
     {
-        if(!reserve(MeshGeometry,bytes) || !reserve(MeshUpload,bytes,true)) return false;
-        PxMemCopy(buffers[MeshUpload].mapped,geometryCache.data(),size_t(bytes));
+        if(!reserve(MeshGeometry,bytes) || !reserve(MeshUpload,geometryCache.uploadBytes(),true) ||
+           !geometryCache.stage(buffers[MeshUpload].mapped)) return false;
     }
     if(!reserve(MeshQueries,PxU64(n)*sizeof(MeshQuery),true) ||
        !reserve(MeshMaterials,PxU64(materials)*sizeof(PrimitiveMaterial),true) ||
@@ -238,10 +244,11 @@ bool SceneDynamics::collideMeshes(PxU32 materials)
     {
         const auto& cm=*meshes.managers[i];
         const auto& u=cm.getWorkUnit();
-        const bool flip=u.getGeomType0()==PxGeometryType::eTRIANGLEMESH;
+        const bool flip=isSurface(u.getGeomType0());
         const auto& sphere=*(flip ? u.getShapeCore1() : u.getShapeCore0());
         const auto& surface=*(flip ? u.getShapeCore0() : u.getShapeCore1());
-        const auto& geo=static_cast<const PxTriangleMeshGeometry&>(surface.mGeometry.getGeometry());
+        const PxGeometry& geo=surface.mGeometry.getGeometry();
+        auto* data=surfaceData(geo);
         const float radius=static_cast<const PxSphereGeometry&>(sphere.mGeometry.getGeometry()).radius;
         const PxU32 a=flip ? u.mTransformCache1 : u.mTransformCache0;
         const PxU32 b=flip ? u.mTransformCache0 : u.mTransformCache1;
@@ -255,9 +262,19 @@ bool SceneDynamics::collideMeshes(PxU32 materials)
         q.shapeRotation=pack(shape.q);
         q.meshPos=pack(world.p);
         q.meshRotation=pack(world.q);
-        q.scale=pack(geo.scale.scale);
-        q.scaleRotation=pack(geo.scale.rotation);
-        q.meshBase=geometryCache.base(geo.triangleMesh);
+        if(geo.getType()==PxGeometryType::eHEIGHTFIELD)
+        {
+            const auto& hf=static_cast<const PxHeightFieldGeometry&>(geo);
+            q.scale={hf.rowScale,hf.heightScale,hf.columnScale,0};
+            q.scaleRotation.w=1;
+        }
+        else
+        {
+            const auto& scale=static_cast<const PxTriangleMeshGeometry&>(geo).scale;
+            q.scale=pack(scale.scale);
+            q.scaleRotation=pack(scale.rotation);
+        }
+        q.meshBase=geometryCache.base(data);
         q.manager=cm.getIndex();
         q.meshShape=b;
         q.flip=PxU32(flip);
@@ -279,7 +296,7 @@ bool SceneDynamics::collideMeshes(PxU32 materials)
             const PxU32 slot=ref&~meshTag;
             if(!slot || slot>oldQueries.size()) return false;
             const MeshQuery& old=oldQueries[slot-1];
-            if(old.manager==q.manager && old.meshBase==geometryCache.previous(geo.triangleMesh) && old.shapePos.w==radius &&
+            if(old.manager==q.manager && old.meshBase==geometryCache.previous(data) && old.shapePos.w==radius &&
                !std::memcmp(&old.scale,&q.scale,sizeof(TgsVector)) &&
                !std::memcmp(&old.scaleRotation,&q.scaleRotation,sizeof(TgsVector)))
             {
@@ -304,8 +321,7 @@ bool SceneDynamics::collideMeshes(PxU32 materials)
            !mesh.begin()) return false;
         if(changed)
         {
-            const VkBufferCopy upload={0,0,bytes};
-            vkCmdCopyBuffer(mesh.cmd,buffers[MeshUpload].handle,buffers[MeshGeometry].handle,1,&upload);
+            geometryCache.upload(mesh.cmd,buffers[MeshUpload].handle,buffers[MeshGeometry].handle);
             changed=false;
         }
         if(!mesh.record(mesh.cmd,stream)) return false;
@@ -377,8 +393,8 @@ bool SceneDynamics::collide()
             fail("unsupported contact flags",u.mFlags);
             return false;
         }
-        const bool flip=u.getGeomType0()==PxGeometryType::eTRIANGLEMESH;
-        if(!flip && u.getGeomType1()!=PxGeometryType::eTRIANGLEMESH)
+        const bool flip=isSurface(u.getGeomType0());
+        if(!flip && !isSurface(u.getGeomType1()))
         {
             firstSolver[i]=primitives.size();
             primitives.add(i,cm);
@@ -386,17 +402,16 @@ bool SceneDynamics::collide()
         }
         if((flip ? u.getGeomType1() : u.getGeomType0())!=PxGeometryType::eSPHERE)
         {
-            fail("unsupported triangle mesh pair",i);
+            fail("unsupported mesh or heightfield pair",i);
             return false;
         }
         if(ll.getCreateAveragePoint())
         {
-            fail("unsupported triangle mesh average contacts",i);
+            fail("unsupported surface average contacts",i);
             return false;
         }
         const auto& core=*(flip ? u.getShapeCore0() : u.getShapeCore1());
-        const auto& g=static_cast<const PxTriangleMeshGeometry&>(core.mGeometry.getGeometry());
-        if(!geometryCache.collect(g.triangleMesh)) return false;
+        if(!geometryCache.collect(surfaceData(core.mGeometry.getGeometry()))) return false;
         meshes.add(i,cm);
     }
     if(PxU64(primitives.size())+4*PxU64(meshes.size())>PX_MAX_U32/24) return false;

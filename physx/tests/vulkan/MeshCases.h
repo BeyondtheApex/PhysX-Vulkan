@@ -2,6 +2,8 @@
 #pragma once
 #include "cooking/PxCooking.h"
 #include "geometry/PxMeshScale.h"
+#include "geometry/PxHeightField.h"
+#include "geometry/PxHeightFieldDesc.h"
 #include "../../source/vulkan/MeshData.h"
 #include "../../source/vulkan/PrimitiveData.h"
 #include <cmath>
@@ -118,6 +120,67 @@ inline vk::MeshQuery query(unsigned i,bool spheres)
     q.sphereMaterial=i%materialCount;
     q.meshMaterial=(i/materialCount)%materialCount;
     q.flip=i%2;
+    q.initialState=((i%3)<<16)|((i%5)<<8)|((i%2)<<20);
+    q.manager=i;
+    q.meshShape=2*i+1;
+    return q;
+}
+constexpr unsigned fieldRows=73,fieldCols=65;
+constexpr unsigned fieldInterior=1065,fieldQueries=fieldInterior+8+128;
+inline PxHeightField* cookField()
+{
+    std::vector<PxHeightFieldSample> samples(fieldRows*fieldCols);
+    for(unsigned r=0;r<fieldRows;r++) for(unsigned c=0;c<fieldCols;c++) {
+        auto& s=samples[r*fieldCols+c];
+        s.height=PxI16(int((17*r+31*c+5*r*c)%41)-20);
+        s.materialIndex0=PxU8((r+7*c)%11 ? r%5 : 127);
+        s.materialIndex1=PxU8((r+3*c)%13 ? c%5 : 127);
+        if((r+c)%2) s.setTessFlag();
+    }
+    PxHeightFieldDesc desc;
+    desc.nbRows=fieldRows;
+    desc.nbColumns=fieldCols;
+    desc.samples.stride=sizeof(samples[0]);
+    desc.samples.data=samples.data();
+    return PxCreateHeightField(desc);
+}
+inline vk::MeshQuery fieldQuery(unsigned i)
+{
+    vk::MeshQuery q={};
+    const PxVec3 scale(i%3 ? 0.25f : 0.375f,1.f/64.f,i%5 ? 0.3125f : 0.4375f);
+    const PxVec3 origin(-4,5,-7);
+    const PxQuat rotation=i>=fieldInterior+8 ? PxQuat(0.6f,0,0,0.8f) :
+                          i&1 ? PxQuat(0.5f,0.5f,0.5f,0.5f) : PxQuat(PxIdentity);
+    const float radius=i<3 ? 2.25f : 0.125f+float(i%13)/16.f;
+    const float row=12+float((i*223)%1537)/32.f;
+    const float col=12+float((i*163)%1281)/32.f;
+    const float y=i%7==6 ? 3.f : float(int(i%11)-3)/16.f;
+    PxVec3 local(row*scale.x,y,col*scale.z);
+    float r=radius;
+    if(i>=fieldInterior && i<fieldInterior+8) {
+        // Probe all four grid boundaries and the exactly tangent exterior
+        // bounds. At maximum sample height the strict distance test cannot
+        // create a spurious contact with an out-of-grid neighbor.
+        const unsigned side=i-fieldInterior;
+        r=0.25f;
+        const float extra=side>=4 ? r+3.f/64.f : 0.f;
+        local.y=20.f/64.f+r+3.f/64.f;
+        if(side%4==0) local.x=-extra;
+        if(side%4==1) local.x=float(fieldRows-1)*scale.x+extra;
+        if(side%4==2) local.z=-extra;
+        if(side%4==3) local.z=float(fieldCols-1)*scale.z+extra;
+    }
+    const PxVec3 center=origin+rotation.rotate(local);
+    q.minimum=pack(center-PxVec3(r),1.f/64.f);
+    q.maximum=pack(center+PxVec3(r),1.f/32.f);
+    q.shapePos=pack(center,r);
+    q.shapeRotation=pack(PxQuat(PxIdentity));
+    q.meshPos=pack(origin);
+    q.meshRotation=pack(rotation);
+    q.scale=pack(scale);
+    q.scaleRotation=pack(PxQuat(PxIdentity));
+    q.sphereMaterial=i%materialCount;
+    q.meshMaterial=(i/materialCount)%materialCount;
     q.initialState=((i%3)<<16)|((i%5)<<8)|((i%2)<<20);
     q.manager=i;
     q.meshShape=2*i+1;

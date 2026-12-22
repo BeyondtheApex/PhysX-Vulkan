@@ -1,0 +1,48 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Native PxHeightFieldSample layout. Triangle IDs use the *sample* stride,
+// leaving two unused IDs at the right edge of every row.
+static const uint fieldTag=0x48460001u;
+static const uint noNeighbor=0xffffffffu;
+uint fieldWord(uint base,uint idx)
+{
+    return geometry[base+1+(idx>>2)][idx&3];
+}
+float fieldHeight(uint base,uint idx)
+{
+    return float(int(fieldWord(base,idx)<<16)>>16);
+}
+uint3 fieldIndices(uint base,uint cols,uint tri)
+{
+    uint cell=tri>>1,down=cell+cols;
+    bool sharedZero=(fieldWord(base,cell)&0x800000u)!=0;
+    if(sharedZero)
+        return (tri&1)==0 ? uint3(down,cell,down+1) : uint3(cell+1,down+1,cell);
+    return (tri&1)==0 ? uint3(cell,cell+1,down) : uint3(down+1,down,cell+1);
+}
+uint3 fieldNeighbors(uint base,uint2 size,uint tri)
+{
+    uint cell=tri>>1,cols=size.y;
+    uint row=cell/cols,col=cell%cols;
+    bool sharedZero=(fieldWord(base,cell)&0x800000u)!=0;
+    uint left=col==0 ? noNeighbor : 2*cell-1;
+    uint right=col==cols-2 ? noNeighbor : 2*cell+2;
+    uint up=row==0 ? noNeighbor : 2*(cell-cols)+uint(!sharedZero);
+    uint down=row==size.x-2 ? noNeighbor : 2*(cell+cols)+uint(sharedZero);
+    uint across=tri^1;
+    if(sharedZero) return (tri&1)==0 ? uint3(left,across,down) : uint3(right,across,up);
+    return (tri&1)==0 ? uint3(up,across,left) : uint3(down,across,right);
+}
+float3 fieldVertex(Query q,uint cols,uint v)
+{
+    return float3(float(v/cols),fieldHeight(q.base,v),float(v%cols))*q.scale.xyz;
+}
+void fieldTriangle(Query q,uint cols,uint tri,out float3 a,out float3 b,out float3 c)
+{
+    uint3 v=fieldIndices(q.base,cols,tri);
+    a=fieldVertex(q,cols,v.x);
+    b=fieldVertex(q,cols,v.y);
+    c=fieldVertex(q,cols,v.z);
+}

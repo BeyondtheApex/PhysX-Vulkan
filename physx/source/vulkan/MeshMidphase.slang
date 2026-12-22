@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 #include "MeshShared.slangh"
+#include "HeightField.slangh"
 
 // The node arity is fixed by the SDK. All 32 invocations synchronize
 // through workgroup memory, including on devices with narrower waves.
@@ -90,6 +91,63 @@ void fail(uint error,uint lane)
 {
     if(lane==0) InterlockedOr(scratch[0].x,error);
 }
+void traverseField(Query q,uint4 h,uint job,uint lane,bool emit)
+{
+    uint2 size=h.yz;
+    uint words=h.w;
+    if(any(q.scale.xyz<=0)) { fail(1,lane); return; }
+    if(any(size<2) || words>(1u<<29)) { fail(2,lane); return; }
+    if(words/size.x!=size.y || words%size.x!=0 || (words+3)/4>p.records-q.base-1) {
+        fail(2,lane);
+        return;
+    }
+    if(p.entries!=0) {
+        if(scratch[2+job].w!=0) return;
+    }
+    // Transform the world AABB, then inflate in heightfield local space.
+    float3 extent=(q.hi.xyz-q.lo.xyz)*0.5;
+    float4 rotation=inv(q.meshQ);
+    float3 center=rotate(rotation,(q.hi.xyz+q.lo.xyz)*0.5)+rotate(rotation,-q.meshPos.xyz);
+    float3 radius=abs(rotate(rotation,float3(extent.x,0,0)))+
+                  abs(rotate(rotation,float3(0,extent.y,0)))+
+                  abs(rotate(rotation,float3(0,0,extent.z)));
+    float margin=q.lo.w+q.hi.w;
+    float3 lo=((center-radius)-margin)*rcp(q.scale.xyz);
+    float3 hi=((center+radius)+margin)*rcp(q.scale.xyz);
+    if(!all(isfinite(lo)) || !all(isfinite(hi))) { fail(1,lane); return; }
+    if(any(lo.xz>float2(size-1)) || any(hi.xz<0)) return;
+    uint2 first=min(uint2(max(floor(lo.xz),float2(0))),size-2);
+    uint2 end=min(uint2(min(ceil(hi.xz),float2(size))),size-1);
+    if(any(end<=first)) return;
+    uint2 span=end-first;
+    uint total=2*span.x*span.y;
+    uint start=0,found=0;
+    if(emit) start=scratch[2+job].z;
+    for(uint block=0;block<total;block+=32) {
+        uint i=block+lane;
+        uint tri=0,material=127;
+        bool hit=false;
+        if(i<total) {
+            uint row=first.x+(i/2)/span.y,col=first.y+(i/2)%span.y;
+            uint cell=row*size.y+col;
+            tri=2*cell+(i&1);
+            material=(fieldWord(q.base,cell)>>(16+8*(i&1)))&127;
+            float4 heights=float4(fieldHeight(q.base,cell),fieldHeight(q.base,cell+1),
+                                  fieldHeight(q.base,cell+size.y),fieldHeight(q.base,cell+size.y+1));
+            hit=material!=127 && any(heights<=hi.y) && any(heights>=lo.y);
+        }
+        uint mask=vote(hit,lane);
+        if(emit && hit) {
+            uint rank=found+countbits(mask&((1u<<lane)-1));
+            uint outId=2*(start+rank);
+            if(p.spheres!=0) scratch[p.parent+start+rank]=0;
+            candidates[outId]=uint4(q.manager,tri,rank,q.meshShape);
+            candidates[outId+1]=uint4(tri,material,tri,job);
+        }
+        found+=countbits(mask);
+    }
+    if(!emit && lane==0) scratch[2+job]=uint4(found,0,0,0);
+}
 void traverse(uint job,uint lane)
 {
     bool emit=p.stage==3;
@@ -104,6 +162,7 @@ void traverse(uint job,uint lane)
         fail(1,lane); return;
     }
     uint4 h=geometry[q.base];
+    if(h.x==fieldTag) { traverseField(q,h,job,lane,emit); return; }
     uint left=p.records-q.base;
     if(any(h.xyz==0) || h.x>=h.w || h.w>=left || h.y>left-h.w || h.z>(left-h.w-h.y)/3) {
         fail(2,lane); return;

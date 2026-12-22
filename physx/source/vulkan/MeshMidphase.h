@@ -3,6 +3,7 @@
 #include "ContactChanges.h"
 #include "MeshData.h"
 #include "geometry/PxTriangleMesh.h"
+#include "geometry/PxHeightField.h"
 
 namespace physx { namespace vk {
 // Geometry can be uploaded once and shared by arbitrary mesh instances.
@@ -12,6 +13,7 @@ class TriangleMeshes
     PxArray<MeshRecord> records;
 public:
     bool append(const PxTriangleMesh& mesh,PxU32& base);
+    bool append(const PxHeightField& field,PxU32& base);
     const MeshRecord* data() const { return records.begin(); }
     PxU32 size() const { return records.size(); }
     void clear() { records.clear(); }

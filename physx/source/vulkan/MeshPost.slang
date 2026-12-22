@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 #include "MeshShared.slangh"
+#include "HeightField.slangh"
 
 // Search only the immutable keys from the contact generation pass. In
 // particular an edge can suppress a vertex even if a face suppresses that
@@ -21,6 +22,28 @@ bool hasContact(uint4 range,uint triangle,bool includeEdges)
 bool covered(Query q,uint4 range,uint triangle,uint feature)
 {
     uint4 h=geometry[q.base];
+    if(h.x==fieldTag) {
+        if(feature>=4) {
+            uint3 adj=fieldNeighbors(q.base,h.yz,triangle);
+            uint neighbor=feature==4 ? adj.x : feature==5 ? adj.z : adj.y;
+            if(neighbor==noNeighbor) return true;
+            return hasContact(range,neighbor,false);
+        }
+        // A grid vertex belongs to at most four cells. Only an incident
+        // face contact can suppress a deferred heightfield vertex.
+        uint v=fieldIndices(q.base,h.z,triangle)[feature-1];
+        uint2 coord=uint2(v/h.z,v%h.z);
+        uint2 first=max(coord,uint2(1))-1,last=min(coord,h.yz-2);
+        for(uint r=first.x;r<=last.x;r++) {
+            for(uint c=first.y;c<=last.y;c++) {
+                for(uint j=0;j<2;j++) {
+                    uint tri=2*(r*h.z+c)+j;
+                    if(any(fieldIndices(q.base,h.z,tri)==v) && hasContact(range,tri,false)) return true;
+                }
+            }
+        }
+        return false;
+    }
     uint verts=q.base+h.w,faces=verts+h.y;
     uint3 indices=geometry[faces+3*triangle].xyz;
     uint3 adj=geometry[faces+3*triangle+1].xyz;

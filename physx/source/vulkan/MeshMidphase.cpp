@@ -22,6 +22,26 @@ MeshRecord point(const PxVec3& v,PxU32 w)
 PxU32 groups(PxU32 n) { return n/32+PxU32(n%32!=0); }
 }
 
+bool TriangleMeshes::append(const PxHeightField& field,PxU32& base)
+{
+    // One native sample per word. Keep the tessellation bit and both
+    // materials, including holes. The device reconstructs only queried cells.
+    static_assert(sizeof(PxHeightFieldSample)==4 && offsetof(PxHeightFieldSample,height)==0 &&
+                  offsetof(PxHeightFieldSample,materialIndex0)==2 && offsetof(PxHeightFieldSample,materialIndex1)==3 &&
+                  PxHeightFieldMaterial::eHOLE==127,"heightfield sample format");
+    const PxU32 rows=field.getNbRows(),cols=field.getNbColumns();
+    const PxU64 count=PxU64(rows)*cols;
+    // Two triangles per cell, with the high two key bits used for classification.
+    if(rows<2 || cols<2 || count>(1u<<29) || field.getFormat()!=PxHeightFieldFormat::eS16_TM) return false;
+    const PxU32 n=PxU32(count),blocks=(n+3)/4,first=size();
+    if(first>PX_MAX_U32-1-blocks || !records.resize(first+1+blocks)) return false;
+    records[first]={0x48460001u,rows,cols,n};
+    records[first+blocks]={};
+    if(field.saveCells(records.begin()+first+1,n*4)!=n*4) return false;
+    base=first;
+    return true;
+}
+
 bool TriangleMeshes::append(const PxTriangleMesh& mesh,PxU32& base)
 {
     const Gu::TriangleMesh& m=static_cast<const Gu::TriangleMesh&>(mesh);

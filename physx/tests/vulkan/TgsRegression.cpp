@@ -4,6 +4,7 @@
 #include "PrimitiveCases.h"
 #include "PrimitiveNphase.h"
 #include "MeshMidphase.h"
+#include "SceneMeshes.h"
 #include "MeshCases.h"
 #include "PrimitiveManagers.h"
 #include "PxContact.h"
@@ -947,7 +948,8 @@ bool runBodies(vk::TgsBodies& pass,std::istream& ref)
     return platformReused && platformSeparated && staticReused && staticRebuilt && movingLoaded && statics.staticJobs<statics.staticLanes &&
            statics.valid && statics.loaded && generated.valid && routed.valid && routed.compared==generated.compared && routed.differing==generated.differing &&
            one && two && reused && rebuilt && lastPoint && testFrames(pass,ref) && runPrimitives(pass.ctx,ref) &&
-           runMeshes(pass.ctx,ref,false) && runMeshes(pass.ctx,ref,true) && ref.peek()==std::char_traits<char>::eof();
+           runMeshes(pass.ctx,ref,false) && runMeshes(pass.ctx,ref,true) &&
+           runMeshes(pass.ctx,ref,true,true) && ref.peek()==std::char_traits<char>::eof();
 }
 }
 
