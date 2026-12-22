@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "MeshShared.slangh"
 #include "HeightField.slangh"
+#include "CapsuleTriangle.slangh"
 
 float3 scaled(Query q,float3 v)
 {
@@ -79,7 +80,9 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     float3 normal=0;
     float depth=3.402823466e+38;
     uint index=meta.x&0x07ffffffu,key=triangle,mask=0;
-    if(field ? inner(center-a,n)>=0 : inner(center,n)>=inner(a,n)) {
+    if(q.meshPos.w>0) {
+        capsuleTriangle(q,id,triangle,header.z,field,adj,a,b,c,n,center,normal,depth,index,key,mask);
+    } else if(field ? inner(center-a,n)>=0 : inner(center,n)>=inner(a,n)) {
         bool active;
         uint feature;
         float3 delta=center-closestPoint(center,a,b,c,adj,feature,active);

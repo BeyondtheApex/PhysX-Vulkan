@@ -99,6 +99,20 @@ static bool testHeightField(PxPhysics& physics,DeviceContext& context,FILE* trac
         e.actor=b;
         log.entries.push_back(e);
     }
+    // A second row shares the surface and the dispatch with the spheres.
+    // Cross cell diagonals and exercise independent contact impulses.
+    auto* capsule=physics.createShape(PxCapsuleGeometry(0.375f,0.25f),*mat);
+    for(unsigned i=0;i<13 && ok;i++)
+    {
+        const PxVec3 center(0.5f*sx,0.375f-4.f*sy,(2.375f+3*i)*sz);
+        auto* b=physics.createRigidDynamic(PxTransform(pose.transform(center)));
+        b->setSolverIterationCounts(8,3);
+        ok &= b->attachShape(*capsule) && scene->addActor(*b);
+        FieldLog::Entry e={};
+        e.actor=b;
+        log.entries.push_back(e);
+    }
+    capsule->release();
     unsigned points=0,patches=0;
     for(unsigned f=0;f<6 && ok;f++)
     {
@@ -112,6 +126,7 @@ static bool testHeightField(PxPhysics& physics,DeviceContext& context,FILE* trac
             const bool hole=i/13==2;
             if(i<65) ok &= hole ? e.count==0 && !e.events && vel.z<0 :
                                e.count>0 && e.patches==1 && PxAbs(vel.z)<1e-5f;
+            if(i>=143) ok &= e.count>=2 && e.patches==1;
             ok &= pos.isFinite() && vel.isFinite();
             std::fprintf(trace,"g %u %u %u %u %u %.9g %.9g %.9g %.9g %.9g %.9g",f,i,e.events,e.patches,e.count,
                          pos.x,pos.y,pos.z,vel.x,vel.y,vel.z);
@@ -136,7 +151,7 @@ static bool testHeightField(PxPhysics& physics,DeviceContext& context,FILE* trac
     field->release();
     mat->release();
     scene->release();
-    std::printf("Heightfield: %u points, %u patches, 143 probes: %s\n",points,patches,ok ? "PASS" : "FAIL");
+    std::printf("Heightfield: %u points, %u patches, 143 spheres + 13 capsules: %s\n",points,patches,ok ? "PASS" : "FAIL");
     return ok;
 }
 

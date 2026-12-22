@@ -146,7 +146,7 @@ static bool finishMesh(const ConvexMeshPair* meta,const PxsCachedTransform* tran
 }
 static bool writeMeshFrame(FILE* file,bool spheres,unsigned frame,Gu::TriangleMesh** meshes,
     PxU8** gpu,PxU8* hull,PxgPersistentContactMultiManifold* pcm,PxsContactManagerOutput* out,
-    PxHeightField* field=nullptr)
+    PxHeightField* field=nullptr,bool capsules=false)
 {
     const unsigned n=field ? fieldQueries : queryCount(spheres);
     std::vector<PxgContactManagerInput> inputs(n);
@@ -158,7 +158,7 @@ static bool writeMeshFrame(FILE* file,bool spheres,unsigned frame,Gu::TriangleMe
     std::vector<PxgPersistentContactMultiManifold> manifolds(n);
     for(unsigned i=0;i<n;i++) {
         const unsigned a=2*i,b=a+1;
-        const auto q=field ? fieldQuery(i) : spheres ? movingSphere(i,frame) : query(i,false);
+        const auto q=capsules ? capsuleQuery(i,field!=nullptr) : field ? fieldQuery(i) : spheres ? movingSphere(i,frame) : query(i,false);
         inputs[i]=q.flip ? PxgContactManagerInput{b,a,b,a} : PxgContactManagerInput{a,b,a,b};
         shapes[a].materialIndex=q.sphereMaterial;
         shapes[b].materialIndex=q.meshMaterial;
@@ -180,9 +180,9 @@ static bool writeMeshFrame(FILE* file,bool spheres,unsigned frame,Gu::TriangleMe
         offsets[a]=q.minimum.w;
         offsets[b]=q.maximum.w;
         const PxVec3 e=spheres ? PxVec3(q.shapePos.w) : bounds[a].getExtents();
-        shapes[a].type=spheres || (i/24)%3==0 ? PxGeometryType::eSPHERE :
+        shapes[a].type=capsules ? PxGeometryType::eCAPSULE : spheres || (i/24)%3==0 ? PxGeometryType::eSPHERE :
                        (i/24)%3==1 ? PxGeometryType::eCAPSULE : PxGeometryType::eBOX;
-        shapes[a].scale=PxMeshScale(shapes[a].type==PxGeometryType::eCAPSULE ? PxVec3(0.75f,e.y,e.y) : e,PxQuat(PxIdentity));
+        shapes[a].scale=PxMeshScale(shapes[a].type==PxGeometryType::eCAPSULE ? PxVec3(capsules ? q.meshPos.w : 0.75f,e.y,e.y) : e,PxQuat(PxIdentity));
         shapes[a].hullOrMeshPtr=reinterpret_cast<size_t>(hull);
         shapes[b].type=field ? PxGeometryType::eHEIGHTFIELD : PxGeometryType::eTRIANGLEMESH;
         shapes[b].scale=PxMeshScale(xyz(q.scale),PxQuat(s.x,s.y,s.z,s.w));
@@ -214,6 +214,7 @@ static bool writeMeshFrame(FILE* file,bool spheres,unsigned frame,Gu::TriangleMe
     std::vector<vk::SphereTriangle> results;
     std::vector<vk::SphereManifold> patches(spheres ? n : 0);
     std::vector<vk::SphereReport> reports(spheres ? n : 0);
+    std::vector<vk::TgsVector> raw(capsules ? 2*counts[0] : 0),anchors(capsules ? 24*n : 0);
     if(spheres) {
         const unsigned total=counts[0];
         void** pointers=nullptr;
@@ -222,7 +223,7 @@ static bool writeMeshFrame(FILE* file,bool spheres,unsigned frame,Gu::TriangleMe
         unsigned totals[3]={};
         auto* more=upload(totals,3);
         CUDA_CALL(cudaMalloc(&pointers,sizeof(output)));
-        CUDA_CALL(cudaMalloc(&temp,total*sizeof(*temp)));
+        CUDA_CALL(cudaMalloc(&temp,(capsules ? 2 : 1)*total*sizeof(*temp)));
         if(field) sphereHeightfieldNarrowphase<<<(total+63)/64,64>>>(pairs,transform,distance,geom,meta,
             reinterpret_cast<ConvexTriNormalAndIndex**>(pointers),reinterpret_cast<ConvexTriContacts**>(pointers+1),
             reinterpret_cast<float**>(pointers+2),reinterpret_cast<SphereTriIntermediateData**>(pointers+3),
@@ -236,7 +237,9 @@ static bool writeMeshFrame(FILE* file,bool spheres,unsigned frame,Gu::TriangleMe
         CUDA_CALL(cudaGetLastError());
         CUDA_CALL(cudaMemcpy(totals,more,sizeof(totals),cudaMemcpyDeviceToHost));
         CUDA_CALL(cudaMemcpy(output,pointers,sizeof(output),cudaMemcpyDeviceToHost));
-        if((!frame && (!totals[0] || totals[0]>=totals[1] || totals[1]>=total)) ||
+        if(capsules) {
+            if(totals[0]>total || !totals[1] || totals[1]>2*total || totals[2]>bytes) return false;
+        } else if((!frame && (!totals[0] || totals[0]>=totals[1] || totals[1]>=total)) ||
            totals[0]>totals[1] || totals[1]>total || totals[2]>bytes) return false;
         std::vector<SphereTriNormalAndIndex> ni(total);
         std::vector<SphereTriContacts> ind(total);
@@ -279,11 +282,15 @@ static bool writeMeshFrame(FILE* file,bool spheres,unsigned frame,Gu::TriangleMe
             const unsigned k=info[i].startIndex+j,p=info[i].roundedStartIndex+j;
             if(k>=total || p>=ordered.size() || (ordered[p]&0x3fffffffu)!=interm[k].gpuTriIndex) return false;
             const unsigned index=unsigned(ni[k].index);
-            if(bool(index>>31)!=bool(features[k])) return false;
-            if(SphereTriNormalAndIndex::getNbContacts(index)) {
-                if(ind[k].index>=contacts.size()) return false;
-                const float4 pt=contacts[ind[k].index].contact_sepW;
-                if(pt.x || pt.y || pt.z || pt.w!=depth[k]) return false;
+            const unsigned points=SphereTriNormalAndIndex::getNbContacts(index);
+            // The CUDA warp only publishes the feature mask if at least one
+            // lane generated a point. A zero-count lane cannot enter postprocessing.
+            if(points>(capsules ? 2u : 1u) || ((!capsules || points) && bool(index>>31)!=bool(features[k]))) return false;
+            for(unsigned l=0;l<points;l++) {
+                if(ind[k].index+l>=contacts.size()) return false;
+                const float4 pt=contacts[ind[k].index+l].contact_sepW;
+                if(capsules) raw[2*results.size()+l]={pt.x,pt.y,pt.z,pt.w};
+                else if(pt.x || pt.y || pt.z || pt.w!=depth[k]) return false;
                 count++;
             }
             const unsigned finalIndex=unsigned(filtered[k].index);
@@ -291,9 +298,10 @@ static bool writeMeshFrame(FILE* file,bool spheres,unsigned frame,Gu::TriangleMe
             results.push_back({pack(ni[k].normal,depth[k]),index,ordered[p],features[k],finalIndex});
         }
         if(count!=contacts.size() || results.size()!=total) return false;
-        if(!frame && (!kept || kept>=count)) return false;
+        if(!frame && (!kept || (!capsules && kept>=count))) return false;
         if(!frame) std::printf("Upstream %s: %u kept\n",field ? "convexHeightfieldPostProcess" : "convexTrimeshPostProcess",kept);
-        if(!frame) std::printf("Upstream %s: %u contacts, %u deferred\n",field ? "sphereHeightfieldNarrowphase" : "sphereTrimeshNarrowphase",count,totals[0]);
+        if(!frame) std::printf("Upstream %s (%s): %u contacts, %u deferred\n",
+            field ? "sphereHeightfieldNarrowphase" : "sphereTrimeshNarrowphase",capsules ? "capsules" : "spheres",count,totals[0]);
         auto* contactPtr=static_cast<const ConvexTriContacts*>(output[1]);
         auto** source=upload(&contactPtr);
         convexTrimeshCorrelate<<<(n+1)/2,dim3(32,2)>>>(meta,reinterpret_cast<float**>(pointers+2),
@@ -312,7 +320,7 @@ static bool writeMeshFrame(FILE* file,bool spheres,unsigned frame,Gu::TriangleMe
             full+=dst.patches==4;
             const auto p=m.mRelativeTransform.p;
             const auto q=m.mRelativeTransform.q.q;
-            dst.relativePos={p.x,p.y,p.z,0};
+            dst.relativePos={p.x,p.y,p.z,capsules ? capsuleQuery(i,field!=nullptr).meshPos.w : 0.f};
             dst.relativeQ={q.x,q.y,q.z,q.w};
             for(unsigned j=0;j<dst.patches;j++) {
                 dst.counts[j]=m.mNbContacts[j];
@@ -320,7 +328,8 @@ static bool writeMeshFrame(FILE* file,bool spheres,unsigned frame,Gu::TriangleMe
                 nc+=dst.counts[j];
                 for(unsigned l=0;l<dst.counts[j];l++) {
                     const auto& c=m.mContacts[j][l];
-                    if(!c.pointA.isZero()) return false;
+                    if(capsules) anchors[24*i+j*6+l]=pack(c.pointA);
+                    else if(!c.pointA.isZero()) return false;
                     dst.points[j*6+l]={pack(c.normal,c.penetration),c.pointB.x,c.pointB.y,c.pointB.z,c.triIndex};
                 }
             }
@@ -379,7 +388,9 @@ static bool writeMeshFrame(FILE* file,bool spheres,unsigned frame,Gu::TriangleMe
            std::fwrite(reference.data(),sizeof(reference[0]),reference.size(),file)==reference.size() &&
            (!spheres || std::fwrite(results.data(),sizeof(results[0]),results.size(),file)==results.size()) &&
            (!spheres || std::fwrite(patches.data(),sizeof(patches[0]),n,file)==n) &&
-           (!spheres || std::fwrite(reports.data(),sizeof(reports[0]),n,file)==n);
+           (!spheres || std::fwrite(reports.data(),sizeof(reports[0]),n,file)==n) &&
+           (!capsules || (std::fwrite(raw.data(),sizeof(raw[0]),raw.size(),file)==raw.size() &&
+                          std::fwrite(anchors.data(),sizeof(anchors[0]),anchors.size(),file)==anchors.size()));
 }
 static bool writeMesh(FILE* file,bool spheres)
 {
@@ -416,6 +427,10 @@ static bool writeMesh(FILE* file,bool spheres)
         auto* deviceField=reinterpret_cast<PxU8*>(upload(packed.data(),packed.size()));
         CUDA_CALL(cudaMemcpy(pcm,manifolds.data(),n*sizeof(manifolds[0]),cudaMemcpyHostToDevice));
         if(!writeMeshFrame(file,true,0,nullptr,&deviceField,hull,pcm,out,field)) return false;
+        for(bool hf:{false,true}) {
+            CUDA_CALL(cudaMemcpy(pcm,manifolds.data(),n*sizeof(manifolds[0]),cudaMemcpyHostToDevice));
+            if(!writeMeshFrame(file,true,0,meshes,hf ? &deviceField : gpu,hull,pcm,out,hf ? field : nullptr,true)) return false;
+        }
         CUDA_CALL(cudaFree(deviceField));
         field->release();
     }

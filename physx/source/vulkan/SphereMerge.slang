@@ -67,6 +67,65 @@ uint reduceSphere(uint mask,uint lane,float depth)
     return vote((mask&(1u<<lane))!=0 && rank<3,lane);
 }
 
+groupshared float3 projected[32];
+groupshared uint labels[32];
+groupshared float scores[32];
+
+// Ties always go to the lowest live lane. Keep the choice deterministic
+// even when a workgroup spans several hardware subgroups.
+uint extreme(uint mask,float value,uint lane)
+{
+    scores[lane]=value;
+    GroupMemoryBarrierWithGroupSync();
+    uint best=firstbitlow(mask);
+    for(uint m=mask&(mask-1);m!=0;m&=m-1) {
+        uint i=firstbitlow(m);
+        if(scores[i]>scores[best]) best=i;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    return best;
+}
+uint reduceCapsule(uint mask,uint lane,float3 point,float depth,float3 n)
+{
+    float3 v=mad(-n,inner(n,point),point);
+    projected[lane]=v;
+    uint first=extreme(mask,depth,lane);
+    uint seeds=1u<<first;
+    float3 d=v-projected[first];
+    uint second=extreme(mask^seeds,sqrt(inner(d,d)),lane);
+    seeds|=1u<<second;
+    float area=inner(cross3(n,projected[second]-projected[first]),d);
+    seeds|=1u<<extreme(mask^seeds,area,lane);
+    seeds|=1u<<extreme(mask^seeds,-area,lane);
+    float best=3.402823466e+38;
+    uint label=0;
+    for(uint m=seeds;m!=0;m&=m-1) {
+        uint id=firstbitlow(m);
+        float3 delta=v-projected[id];
+        float distance=inner(delta,delta);
+        if(distance<best) { best=distance; label=id; }
+    }
+    float adjusted=depth-((seeds&(1u<<lane))!=0 ? p.clusterBias : 0);
+    labels[lane]=label;
+    depths[lane]=adjusted;
+    GroupMemoryBarrierWithGroupSync();
+    bool win=(mask&(1u<<lane))!=0;
+    for(uint m=mask;m!=0;m&=m-1) {
+        uint id=firstbitlow(m);
+        if(labels[id]==label && (depths[id]<adjusted || (depths[id]==adjusted && id<lane))) win=false;
+    }
+    uint keep=vote(win,lane);
+    // Two additional points, even if projected seeds shared a cluster.
+    keep|=1u<<extreme(mask^keep,-adjusted,lane);
+    keep|=1u<<extreme(mask^keep,-adjusted,lane);
+    return keep;
+}
+float3 toSurface(float4 q,float3 v)
+{
+    float3 d=v*2;
+    precise float3 diagonal=d*mad(q.w,q.w,-0.5);
+    return mad(q.xyz,inner(q.xyz,d),mad(cross3(q.xyz,d),q.w,diagonal));
+}
 void publishState(uint dst,Query q,uint patches,uint4 counts)
 {
     uint old=q.initialState;
@@ -86,8 +145,9 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     if(job>=p.pairs || scratch[0].x!=0) return;
     uint4 range=scratch[2+job];
     uint base=p.level+range.z;
-    uint dst=p.capacity*4+job*53;
+    uint dst=manifoldBase()+job*53;
     Query q=queries[job];
+    bool capsule=q.meshPos.w>0;
     float3 center=relativeCenter(q);
     if(range.w!=0) {
         uint src=priorSlot(q);
@@ -96,7 +156,13 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
             uint offset=2+2*lane;
             float3 normal=asfloat(geometry[src+offset].xyz);
             uint4 point=geometry[src+offset+1];
-            float depth=inner(center-asfloat(point.xyz),normal);
+            float3 anchor=center;
+            if(capsule) {
+                uint4 local=geometry[priorLocalBase(q)+lane];
+                candidates[localBase(job)+lane]=local;
+                anchor+=rotate(relativeRotation(q),asfloat(local.xyz));
+            }
+            float depth=inner(anchor-asfloat(point.xyz),normal);
             candidates[dst+offset]=asuint(float4(normal,depth));
             candidates[dst+offset+1]=point;
         }
@@ -146,6 +212,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
         float3 normal=contact(chosen).xyz;
         uint mask=0,source=0;
         float depth=0;
+        float3 pointA=0;
         for(uint i=0;i<count;i+=32) {
             uint entry=0;
             if(i+lane<count) entry=scratch[base+i+lane].w;
@@ -155,7 +222,35 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
             ids[lane]=entry;
             uint selected=vote(accept,lane);
             remaining-=countbits(selected);
-            while(selected!=0) {
+            if(capsule) {
+                bool pair=false;
+                if(accept) pair=((candidates[2*(p.capacity+entry-1)+1].w>>27)&15)==2;
+                uint twice=vote(pair,lane);
+                uint total=countbits(selected)+countbits(twice);
+                // Prefix ranks in a 32-triangle tile, allowing the second
+                // endpoint to cross a reduction boundary.
+                for(uint read=0;read<total;) {
+                    uint free=~mask,rank=read+countbits(free&lower);
+                    if((free&bit)!=0 && rank<total) {
+                        uint j=0;
+                        for(uint m=selected;m!=0;m&=m-1) {
+                            j=firstbitlow(m);
+                            uint width=1+((twice>>j)&1);
+                            if(rank<width) break;
+                            rank-=width;
+                        }
+                        source=ids[j]-1;
+                        float4 tmp=asfloat(candidates[4*p.capacity+2*source+rank]);
+                        pointA=tmp.xyz;
+                        depth=tmp.w;
+                    }
+                    uint used=min(total-read,countbits(free));
+                    read+=used;
+                    mask|=takeFirst(free,used);
+                    if(countbits(mask)>6) mask=reduceCapsule(mask,lane,pointA,depth,normal);
+                }
+            }
+            else while(selected!=0) {
                 uint available=~mask;
                 uint rank=countbits(available&lower);
                 if((available&bit)!=0 && rank<countbits(selected)) {
@@ -171,17 +266,22 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
         }
         uint slot=dst+2+12*patches+2*countbits(mask&lower);
         if((mask&bit)!=0) {
-            float3 direction=rotate(rotation,normal);
-            uint face=candidates[2*source+1].x;
+            float3 direction=toSurface(rotation,normal);
+            uint face=capsule ? candidates[2*source].y : candidates[2*source+1].x;
+            float3 anchor=center;
+            if(capsule) {
+                candidates[localBase(job)+patches*6+countbits(mask&lower)]=asuint(float4(pointA,0));
+                anchor+=toSurface(rotation,pointA);
+            }
             candidates[slot]=asuint(float4(-direction,depth));
-            candidates[slot+1]=uint4(asuint(mad(direction,depth,center)),face);
+            candidates[slot+1]=uint4(asuint(mad(direction,depth,anchor)),face);
         }
         counts[patches++]=countbits(mask);
         DeviceMemoryBarrierWithGroupSync();
     }
     if(lane==0) {
         if(patches!=0) {
-            candidates[dst]=asuint(float4(center,0));
+            candidates[dst]=asuint(float4(center,q.meshPos.w));
             candidates[dst+1]=asuint(rotation);
         } else if(q.cacheSlot!=0) {
             // The SDK leaves the anchor unchanged on an empty rebuild.
@@ -189,7 +289,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
             candidates[dst]=geometry[src];
             candidates[dst+1]=geometry[src+1];
         } else {
-            candidates[dst]=uint4(0x7f7fffffu,0x7f7fffffu,0x7f7fffffu,0);
+            candidates[dst]=uint4(0x7f7fffffu,0x7f7fffffu,0x7f7fffffu,asuint(q.meshPos.w));
             candidates[dst+1]=asuint(float4(0,0,0,1));
         }
         candidates[dst+50]=counts;

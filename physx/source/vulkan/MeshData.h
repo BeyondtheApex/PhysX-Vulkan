@@ -13,7 +13,7 @@ struct alignas(16) MeshQuery
     TgsVector shapePos,shapeRotation; // shapePos.w = sphere radius
     float localCenter[3]; // scaled COM
     uint32_t previousBasePlusOne; // zero if the geometry has not moved in storage
-    TgsVector meshPos,meshRotation,scale,scaleRotation;
+    TgsVector meshPos,meshRotation,scale,scaleRotation; // meshPos.w = capsule half height, scale.w = field flags
     uint32_t sphereMaterial,meshMaterial,flip,initialState;
     uint32_t meshBase,manager,meshShape,cacheSlot; // previous query index + 1, zero on creation or reset
 };
@@ -30,18 +30,18 @@ struct MeshCandidate
 };
 struct SphereTriangle
 {
-    TgsVector normalDepth; // local to sphere, distance to sphere center
+    TgsVector normalDepth; // primitive-local normal, minimum core distance
     uint32_t index,searchKey,deferredFeature,filteredIndex;
 };
 struct SpherePoint
 {
     TgsVector normalDepth;
-    float x,y,z; // point B in mesh shape space, point A is the sphere origin
+    float x,y,z; // point B in mesh shape space, capsule anchors are stored separately
     uint32_t face;
 };
 struct SphereManifold
 {
-    TgsVector relativePos,relativeQ;
+    TgsVector relativePos,relativeQ; // relativePos.w carries the half height for cache validation
     SpherePoint points[24]; // four patches, six slots each
     uint32_t counts[4];
     uint32_t patches,manager,meshBase;

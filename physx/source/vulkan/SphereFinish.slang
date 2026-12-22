@@ -23,8 +23,8 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
         return;
     }
     if(scratch[0].x!=0 || lane>=24) return;
-    uint src=4*p.capacity+53*job;
-    uint dst=4*p.capacity+53*p.pairs+52*job;
+    uint src=manifoldBase()+53*job;
+    uint dst=manifoldBase()+53*p.pairs+52*job;
     uint4 counts=candidates[src+50];
     uint patch=lane/6,local=lane%6;
     if(local>=counts[patch]) return;
@@ -46,7 +46,9 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     }
     uint pt=src+2+2*lane;
     float separation=asfloat(candidates[pt].w)-q.shapePos.w;
-    float3 world=mad(-n,q.shapePos.w,q.shapePos.xyz);
+    float3 anchor=q.shapePos.xyz;
+    if(q.meshPos.w>0) anchor+=rotate(q.shapeQ,asfloat(candidates[localBase(job)+lane].xyz));
+    float3 world=mad(-n,q.shapePos.w,anchor);
     candidates[dst+16+index]=asuint(float4(world,separation));
     uint faceSlot=candidates[src+52].w+index;
     candidates[dst+40+(index>>2)][index&3]=0;

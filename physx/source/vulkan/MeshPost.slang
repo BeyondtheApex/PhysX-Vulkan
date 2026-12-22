@@ -74,8 +74,8 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     if(id>=scratch[0].y) return;
     uint slot=2*(p.capacity+id)+1;
     uint feature=candidates[slot].z>>29;
-    if(feature==0) return;
+    if((candidates[slot].x&0x78000000u)==0 || (candidates[slot].x&0x80000000u)==0) return;
     uint query=candidates[2*id+1].w;
-    if(covered(queries[query],scratch[2+query],candidates[2*id].y,feature))
+    if(feature==0 || covered(queries[query],scratch[2+query],candidates[2*id].y,feature))
         candidates[slot].w=candidates[slot].x&0x00ffffffu; // convexTrimeshPostProcessCore
 }

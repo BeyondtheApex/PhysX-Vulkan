@@ -238,6 +238,7 @@ bool SceneDynamics::collideMeshes(PxU32 materials)
     if(!reserve(MeshQueries,PxU64(n)*sizeof(MeshQuery),true) ||
        !reserve(MeshMaterials,PxU64(materials)*sizeof(PrimitiveMaterial),true) ||
        !reserve(MeshChanges,ContactChanges::bytes(n),true)) return false;
+    bool capsules=false;
     auto* queries=static_cast<MeshQuery*>(buffers[MeshQueries].mapped);
     auto* mats=static_cast<PrimitiveMaterial*>(buffers[MeshMaterials].mapped);
     for(PxU32 i=0;i<n;i++)
@@ -245,27 +246,34 @@ bool SceneDynamics::collideMeshes(PxU32 materials)
         const auto& cm=*meshes.managers[i];
         const auto& u=cm.getWorkUnit();
         const bool flip=isSurface(u.getGeomType0());
-        const auto& sphere=*(flip ? u.getShapeCore1() : u.getShapeCore0());
+        const auto& primitive=*(flip ? u.getShapeCore1() : u.getShapeCore0());
         const auto& surface=*(flip ? u.getShapeCore0() : u.getShapeCore1());
         const PxGeometry& geo=surface.mGeometry.getGeometry();
         auto* data=surfaceData(geo);
-        const float radius=static_cast<const PxSphereGeometry&>(sphere.mGeometry.getGeometry()).radius;
+        const auto& shapeGeo=primitive.mGeometry.getGeometry();
+        const bool capsule=shapeGeo.getType()==PxGeometryType::eCAPSULE;
+        capsules|=capsule;
+        const float radius=capsule ? static_cast<const PxCapsuleGeometry&>(shapeGeo).radius :
+                                     static_cast<const PxSphereGeometry&>(shapeGeo).radius;
+        const float halfHeight=capsule ? static_cast<const PxCapsuleGeometry&>(shapeGeo).halfHeight : 0.f;
         const PxU32 a=flip ? u.mTransformCache1 : u.mTransformCache0;
         const PxU32 b=flip ? u.mTransformCache0 : u.mTransformCache1;
         const PxTransform& shape=ll.getTransformCache().getTransformCache(a).transform;
         const PxTransform& world=ll.getTransformCache().getTransformCache(b).transform;
         MeshQuery& q=queries[i];
         q={};
-        q.minimum=pack(shape.p-PxVec3(radius),ll.getContactDistances()[a]);
-        q.maximum=pack(shape.p+PxVec3(radius),ll.getContactDistances()[b]);
+        const PxVec3 ext=PxVec3(radius)+shape.q.getBasisVector0().abs()*halfHeight;
+        q.minimum=pack(shape.p-ext,ll.getContactDistances()[a]);
+        q.maximum=pack(shape.p+ext,ll.getContactDistances()[b]);
         q.shapePos=pack(shape.p,radius);
         q.shapeRotation=pack(shape.q);
-        q.meshPos=pack(world.p);
+        q.meshPos=pack(world.p,halfHeight);
         q.meshRotation=pack(world.q);
         if(geo.getType()==PxGeometryType::eHEIGHTFIELD)
         {
             const auto& hf=static_cast<const PxHeightFieldGeometry&>(geo);
-            q.scale={hf.rowScale,hf.heightScale,hf.columnScale,0};
+            q.scale={hf.rowScale,hf.heightScale,hf.columnScale,
+                     hf.heightField->getFlags().isSet(PxHeightFieldFlag::eNO_BOUNDARY_EDGES) ? 1.f : 0.f};
             q.scaleRotation.w=1;
         }
         else
@@ -278,7 +286,7 @@ bool SceneDynamics::collideMeshes(PxU32 materials)
         q.manager=cm.getIndex();
         q.meshShape=b;
         q.flip=PxU32(flip);
-        q.sphereMaterial=sphere.mMaterialIndex;
+        q.sphereMaterial=primitive.mMaterialIndex;
         q.meshMaterial=surface.mMaterialIndex;
         for(PxU32 j=0;j<2;j++)
         {
@@ -297,6 +305,7 @@ bool SceneDynamics::collideMeshes(PxU32 materials)
             if(!slot || slot>oldQueries.size()) return false;
             const MeshQuery& old=oldQueries[slot-1];
             if(old.manager==q.manager && old.meshBase==geometryCache.previous(data) && old.shapePos.w==radius &&
+               old.meshPos.w==halfHeight &&
                !std::memcmp(&old.scale,&q.scale,sizeof(TgsVector)) &&
                !std::memcmp(&old.scaleRotation,&q.scaleRotation,sizeof(TgsVector)))
             {
@@ -308,12 +317,12 @@ bool SceneDynamics::collideMeshes(PxU32 materials)
     // The capacity is a reservation, never a contact limit. A failed count
     // reports the exact demand without committing any output or history.
     const PxU64 limit=np.ctx.properties.limits.maxStorageBufferRange;
-    const PxU64 fixed=PxU64(n)*(sizeof(SphereManifold)+sizeof(SphereReport));
+    const PxU64 fixed=PxU64(n)*(MeshStream::perPair(capsules)+sizeof(SphereReport));
     if(fixed>limit) return false;
-    const PxU32 available=PxU32((limit-fixed)/(sizeof(SphereTriangle)+sizeof(MeshCandidate)));
+    const PxU32 available=PxU32((limit-fixed)/MeshStream::perCandidate(capsules));
     MeshStream stream={buffers[MeshGeometry],buffers[MeshQueries],buffers[MeshScratch],buffers[MeshOutput],
         geometryCache.size(),n,PxMin(available,PxMax(meshCapacity,8*n)),true,getLengthScale(),previousMesh,
-        &buffers[MeshMaterials],materials,&buffers[MeshChanges]};
+        &buffers[MeshMaterials],materials,&buffers[MeshChanges],capsules};
     if(!reserve(MeshReadback,sizeof(MeshStatus),true)) return false;
     for(;;)
     {
@@ -400,7 +409,8 @@ bool SceneDynamics::collide()
             primitives.add(i,cm);
             continue;
         }
-        if((flip ? u.getGeomType1() : u.getGeomType0())!=PxGeometryType::eSPHERE)
+        const auto primitiveType=flip ? u.getGeomType1() : u.getGeomType0();
+        if(primitiveType!=PxGeometryType::eSPHERE && primitiveType!=PxGeometryType::eCAPSULE)
         {
             fail("unsupported mesh or heightfield pair",i);
             return false;

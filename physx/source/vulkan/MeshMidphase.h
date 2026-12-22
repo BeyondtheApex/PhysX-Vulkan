@@ -26,6 +26,7 @@ struct MeshHistory
     const Buffer* buffer=nullptr;
     VkDeviceSize offset=0;
     PxU32 pairs=0;
+    bool capsules=false;
 };
 
 struct MeshStream
@@ -43,16 +44,29 @@ struct MeshStream
     const Buffer* materials=nullptr; // PrimitiveMaterial[] enables per-query SDK output
     PxU32 materialCount=0;
     const Buffer* changes=nullptr;
+    // Extension for mixed capsule/sphere streams. Candidate and reduced
+    // local points A precede the unchanged manifold and SDK report arrays.
+    bool capsules=false;
+    PxU32 mode() const { return capsules ? 2u : PxU32(spheres); }
+    static VkDeviceSize perCandidate(bool extended)
+    {
+        return sizeof(MeshCandidate)+sizeof(SphereTriangle)+(extended ? 2*sizeof(TgsVector) : 0);
+    }
+    static VkDeviceSize perPair(bool extended)
+    {
+        return sizeof(SphereManifold)+(extended ? 24*sizeof(TgsVector) : 0);
+    }
     MeshHistory history() const
     {
         if(!spheres || !pairs) return {};
-        return {&candidates,VkDeviceSize(capacity)*(sizeof(MeshCandidate)+sizeof(SphereTriangle)),pairs};
+        return {&candidates,VkDeviceSize(capacity)*perCandidate(capsules)+
+                (capsules ? VkDeviceSize(pairs)*24*sizeof(TgsVector) : 0),pairs,capsules};
     }
     VkDeviceSize scratchBytes() const;
     VkDeviceSize candidateBytes() const
     {
-        return VkDeviceSize(capacity)*(sizeof(MeshCandidate)+(spheres ? sizeof(SphereTriangle) : 0)) +
-               (spheres ? VkDeviceSize(pairs)*sizeof(SphereManifold) : 0) +
+        return VkDeviceSize(capacity)*(spheres ? perCandidate(capsules) : sizeof(MeshCandidate)) +
+               (spheres ? VkDeviceSize(pairs)*perPair(capsules) : 0) +
                (materials ? VkDeviceSize(pairs)*sizeof(SphereReport) : 0);
     }
 };

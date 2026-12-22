@@ -1,0 +1,201 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// One invocation owns a triangle and two independent output positions.
+// No append counter or wave-wide allocation is needed for contact pairs.
+float3 capUnit(float3 v)
+{
+    float d=inner(v,v);
+    return d>0 ? v*rsqrt(d) : float3(0);
+}
+struct TriangleFrame {
+    float3 origin,ab,ac,n;
+    float aa,abac,cc,inverse;
+};
+float2 bary(TriangleFrame t,float3 point)
+{
+    float3 v=point-t.origin;
+    float2 dots=float2(inner(v,t.ab),inner(v,t.ac));
+    precise float2 sub=t.abac*dots.yx;
+    // Keep the two rounded barycentric coordinates before testing their
+    // sum. Contracting one multiply into the sum changes edge ownership.
+    precise float2 uv=mad(float2(t.cc,t.aa),dots,-sub)*t.inverse;
+    return uv;
+}
+bool insideFace(float2 uv)
+{
+    precise float sum=uv.x+uv.y;
+    return all(uv>=-1e-6) && all(uv<=1.000001) && sum<=1.000001;
+}
+// The segment projection and the triangle Gram matrix accumulate x, y,
+// then z. The projection onto an edge plane uses the other order in
+// inner(). A one-ulp change can swap an endpoint for an edge intersection.
+float axisDot(float3 a,float3 b) { return inner(a.yxz,b.yxz); }
+// Return segment fraction, triangle barycentric coordinates and distance².
+float4 edgeWitness(float3 a,float3 dir,float3 v,float3 edge,uint side)
+{
+    float3 r=a-v;
+    float aa=inner(dir,dir),bb=axisDot(edge,edge),ab=axisDot(dir,edge);
+    float ar=axisDot(dir,r),br=axisDot(edge,r);
+    precise float sub=ab*ab,other=ar*bb;
+    float denom=mad(aa,bb,-sub);
+    float guess=denom<1e-6 ? 0.5 : saturate(mad(ab,br,-other)*rcp(denom));
+    float t=bb>1e-6 ? saturate(mad(ab,guess,br)*rcp(bb)) : 0;
+    float s=aa>1e-6 ? saturate(mad(ab,t,-ar)*rcp(aa)) : 0;
+    float3 d=mad(dir,s,a)-mad(edge,t,v);
+    float2 uv=side==0 ? float2(t,0) : side==1 ? float2(1-t,t) : float2(0,t);
+    return float4(s,uv,inner(d,d));
+}
+float4 closestAxis(TriangleFrame t,float3 b,float3 c,float3 x,float3 y)
+{
+    float3 d=y-x;
+    float dx=inner(x-t.origin,t.n),dy=inner(y-t.origin,t.n);
+    float proj=inner(t.n,d);
+    if(dx*dy<=0 && proj!=0) {
+        float s=-dx*rcp(proj);
+        float2 uv=bary(t,mad(d,s,x));
+        if(insideFace(uv)) return float4(s,uv,0);
+    }
+    float2 u=bary(t,mad(-t.n,dx,x)),v=bary(t,mad(-t.n,dy,y));
+    bool first=insideFace(u),second=insideFace(v);
+    float4 start=float4(0,u,dx*dx),end=float4(1,v,dy*dy);
+    if(first && second) return start.w<end.w ? start : end;
+    float4 ab=edgeWitness(x,d,t.origin,t.ab,0);
+    float4 bc=edgeWitness(x,d,b,c-b,1);
+    float4 ac=edgeWitness(x,d,t.origin,t.ac,2);
+    float4 best=ab.w<bc.w && ab.w<ac.w ? ab : bc.w<ac.w ? bc : ac;
+    if(first && start.w<best.w) return start;
+    if(second && end.w<best.w) return end;
+    return best;
+}
+uint capsuleFeature(float3 ab,float3 ac,float3 bc,float3 n)
+{
+    float3 x=capUnit(ab),y=capUnit(ac),z=capUnit(bc);
+    float3 tn=capUnit(cross3(x,y));
+    float u=inner(x,n),v=inner(y,n),w=inner(z,n);
+    const float eps=0.0174;
+    if(u< -eps && v< -eps) return 1;
+    if(u>eps && w< -eps) return 2;
+    if(v>eps && w>eps) return 3;
+    if(inner(capUnit(cross3(tn,x)),n)< -eps) return 4;
+    if(inner(capUnit(cross3(tn,y)),n)>eps) return 5;
+    if(inner(capUnit(cross3(tn,z)),n)< -eps) return 6;
+    return 0;
+}
+bool fieldUsesEdge(Query q,uint cols,uint3 adj,float3 a,float3 b,float3 c,float3 n,float2 uv)
+{
+    uint edges=0;
+    if(uv.x<1e-6) edges=uv.y<1e-6 ? 5 : uv.y>0.999999 ? 6 : 4;
+    else if(uv.x>0.999999) edges=uv.y<1e-6 ? 3 : 0;
+    else if(uv.y<1e-6) edges=1;
+    else if(uv.x+uv.y>=0.9999) edges=2;
+    for(uint i=0;i<3;i++) {
+        if((edges&(1u<<i))==0 || adj[i]==noNeighbor) continue;
+        float3 x,y,z;
+        fieldTriangle(q,cols,adj[i],x,y,z);
+        float3 other=cross3(y-x,z-x);
+        float3 opposite=i==0 ? c : i==1 ? a : b;
+        if(inner(other,opposite-x)<0) {
+            if(inner(capUnit(other),n)<0.997) return true;
+        } else if(q.scale.w==0) return true;
+    }
+    return false;
+}
+bool edgePoint(float3 a,float3 edge,float3 x,float3 y,float3 n,float limit2,out float4 hit)
+{
+    hit=0;
+    float3 cut=cross3(edge,n),dir=y-x;
+    float d=inner(cut,a),s=inner(cut,x),v=inner(cut,y);
+    float rate=inner(cut,dir);
+    if((s-d)*(v-d)>0 || rate==0) return false;
+    float3 point=mad(dir,(d-s)*rcp(rate),x),plane=cross3(n,dir);
+    float denom=inner(plane,edge);
+    if(denom==0) return false;
+    float3 ap=point-a;
+    float t=inner(plane,ap)*rcp(denom);
+    if(t>1 || t<0) return false;
+    float3 delta=mad(-edge,t,ap);
+    hit=float4(point,inner(delta,n));
+    return inner(delta,delta)<limit2;
+}
+
+void capsuleTriangle(Query q,uint id,uint triangle,uint cols,bool field,uint3 adj,
+                     float3 a,float3 b,float3 c,float3 n,float3 center,
+                     out float3 normal,out float depth,out uint index,out uint key,out uint mask)
+{
+    depth=3.402823466e+38;
+    normal=0;
+    index=triangle&0x07ffffffu;
+    mask=0;
+    key=triangle;
+    if(inner(center-a,n)<0) return;
+    float4 rot=q.shapeQ;
+    float xx=2*rot.x,ww=2*rot.w;
+    float3 axis=float3(mad(rot.x,xx,mad(rot.w,ww,-1)),mad(rot.y,xx,rot.z*ww),mad(rot.z,xx,-rot.y*ww));
+    // The pinned SDK uses the unrotated world-space offset in its
+    // heightfield kernel and the surface-space offset for BV32 meshes.
+    precise float3 x,y;
+    if(field) {
+        x=mad(axis,q.meshPos.w,center);
+        y=mad(-axis,q.meshPos.w,center);
+    } else {
+        float3 offsetAxis=rotate(inv(q.meshQ),axis*q.meshPos.w);
+        x=center+offsetAxis;
+        y=center-offsetAxis;
+    }
+    float limit=q.shapePos.w+(q.lo.w+q.hi.w);
+    TriangleFrame t;
+    t.origin=a; t.ab=b-a; t.ac=c-a; t.n=n;
+    t.aa=axisDot(t.ab,t.ab); t.abac=axisDot(t.ab,t.ac); t.cc=axisDot(t.ac,t.ac);
+    precise float sub=t.abac*t.abac;
+    float det=mad(t.aa,t.cc,-sub);
+    t.inverse=det>0 ? rcp(det) : 3.402823466e+38;
+    float4 best=closestAxis(t,b,c,x,y);
+    if(!(best.w<limit*limit)) return;
+    bool delayed=false;
+    float3 dir=n;
+    if(field) {
+        if(best.w==0 && fieldUsesEdge(q,cols,adj,a,b,c,n,best.yz)) {
+            float3 closest=mad(c,best.z,mad(a,1-(best.y+best.z),b*best.y));
+            dir=capUnit(mad(y-x,best.x,x)-closest);
+            delayed=true;
+        }
+    } else if(best.w>=1.1920928955078125e-7) {
+        precise float3 first=a*((1-best.y)-best.z);
+        float3 closest=mad(c,best.z,mad(b,best.y,first));
+        dir=capUnit(mad(y-x,best.x,x)-closest);
+        delayed=inner(dir,n)<=0.996;
+        if(delayed) mask=capsuleFeature(t.ab,t.ac,c-b,dir)<<29;
+    }
+
+    float4 hits[2];
+    uint count=0;
+    precise float denom=axisDot(n,dir);
+    if(denom>0) {
+        for(uint i=0;i<2;i++) {
+            float3 pt=i==0 ? x : y;
+            precise float sep=axisDot(n,pt-a)*rcp(denom);
+            if(sep<limit && insideFace(bary(t,mad(-dir,sep,pt)))) hits[count++]=float4(pt,sep);
+        }
+    }
+    for(uint i=0;i<3 && count<2;i++) {
+        float4 hit;
+        if(edgePoint(i==1 ? b : a,i==0 ? t.ab : i==1 ? c-b : t.ac,x,y,dir,limit*limit,hit))
+            hits[count++]=hit;
+    }
+    float4 r=compose(inv(rot),q.meshQ);
+    float3 offset=rotate(inv(rot),q.meshPos.xyz-q.shapePos.xyz);
+    for(uint i=0;i<count;i++) {
+        float4 hit=hits[i];
+        depth=min(depth,hit.w);
+        candidates[4*p.capacity+2*id+i]=asuint(float4(rotate(r,hit.xyz)+offset,hit.w));
+    }
+    normal=rotate(r,-dir);
+    index|=count<<27;
+    if(!field && delayed) index|=0x80000000u;
+    if(count!=0) {
+        if(!delayed) key|=0x80000000u;
+        else if(mask>=0x80000000u) key|=0xc0000000u;
+    }
+}

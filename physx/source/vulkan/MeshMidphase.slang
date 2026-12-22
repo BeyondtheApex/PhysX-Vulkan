@@ -158,7 +158,8 @@ void traverse(uint job,uint lane)
     }
     Query q=queries[job];
     if(!emit && p.entries==0 && lane==0) scratch[2+job]=0;
-    if(!valid(q) || (p.spheres!=0 && (!(q.shapePos.w>0) || !isfinite(q.shapePos.w)))) {
+    if(!valid(q) || (p.spheres!=0 && (!(q.shapePos.w>0) || !isfinite(q.shapePos.w) ||
+       !isfinite(q.meshPos.w) || q.meshPos.w<0 || (q.meshPos.w!=0 && p.spheres!=2)))) {
         fail(1,lane); return;
     }
     uint4 h=geometry[q.base];

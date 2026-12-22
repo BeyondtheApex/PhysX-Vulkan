@@ -39,14 +39,17 @@ float3 rotate(float4 q,float3 v)
     float3 d=v*2;
     return mad(q.xyz,inner(q.xyz,d),mad(d,mad(q.w,q.w,-0.5),cross3(q.xyz,d)*q.w));
 }
-float4 relativeRotation(Query q)
+float4 compose(float4 a,float4 b)
 {
-    float4 a=inv(q.meshQ),b=q.shapeQ;
     // PxQuat::operator* accumulates each component in scalar order.
     float3 sum=mad(a.w,b.xyz,b.w*a.xyz);
     return float4(mad(-b.yzx,a.zxy,mad(a.yzx,b.zxy,sum)),
                   mad(-a.z,b.z,mad(-a.y,b.y,mad(a.w,b.w,-a.x*b.x))));
 }
+float4 relativeRotation(Query q) { return compose(inv(q.meshQ),q.shapeQ); }
+uint manifoldBase() { return p.spheres==2 ? p.capacity*6+24*p.pairs : p.capacity*4; }
+uint localBase(uint job) { return 6*p.capacity+24*job; }
+uint priorLocalBase(Query q) { return p.parent-24*(p.entries+1-q.cacheSlot); }
 float3 relativeCenter(Query q) { return rotate(inv(q.meshQ),q.shapePos.xyz-q.meshPos.xyz); }
 // Refresh and merge bind the read-only previous manifold buffer at binding 0.
 uint priorSlot(Query q) { return p.parent+53*(q.cacheSlot-1); }

@@ -186,6 +186,22 @@ inline vk::MeshQuery fieldQuery(unsigned i)
     q.meshShape=2*i+1;
     return q;
 }
+inline vk::MeshQuery capsuleQuery(unsigned i,bool field)
+{
+    auto q=field ? fieldQuery(i) : query(i,true);
+    const float half=0.125f*(1+i%7);
+    // Parallel layers produce up to 258 contacts in a single patch.
+    const PxQuat rotation=!field && i>=gridQueries ? PxQuat(PxIdentity) : i%4==1 ? PxQuat(0.5f,0.5f,0.5f,0.5f) :
+                          i%4==2 ? PxQuat(0,0.6f,0,0.8f) : PxQuat(PxIdentity);
+    const PxVec3 center(q.shapePos.x,q.shapePos.y,q.shapePos.z);
+    if(!field && i<3) q.shapePos.w=2.25f;
+    const PxVec3 ext=rotation.getBasisVector0().abs()*half+PxVec3(q.shapePos.w);
+    q.minimum=pack(center-ext,q.minimum.w);
+    q.maximum=pack(center+ext,q.maximum.w);
+    q.meshPos.w=half;
+    q.shapeRotation=pack(rotation);
+    return q;
+}
 constexpr unsigned historyFrames=9;
 // CUDA keeps a stable manager array. Vulkan also permutes the dispatch
 // order between frames to exercise explicit source slots.

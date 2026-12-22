@@ -58,7 +58,7 @@ void ContactChanges::record(VkCommandBuffer target,const MeshStream& s)
     params.pairs=s.pairs;
     params.emitReports=0;
     // Index of the first manager state vector. Zero selects primitive data.
-    params.reserved=4*s.capacity+52;
+    params.reserved=PxU32(s.history().offset/16)+52;
     scan(target);
 }
 
