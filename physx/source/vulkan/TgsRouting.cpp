@@ -13,8 +13,8 @@ bool TgsPartitionPlan::build(const PxU32* counts, PxU32 n, PxU32 limit)
     PxU64 batchesNeeded = 0;
     for(PxU32 i=0;i<n;++i) batchesNeeded += (PxU64(counts[i])+31)/32;
     if(!batchesNeeded || batchesNeeded>0xffffffffu/192) return false;
+    if(!spans.resize(n) || !cumulative.reserve(PxMin(n,limit))) return false;
     width = limit;
-    spans.resize(n);
     PxU32 batchesSoFar = 0;
     for(PxU32 part=0;part<PxMin(n,limit);++part)
     {

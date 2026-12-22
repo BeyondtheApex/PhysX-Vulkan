@@ -8,6 +8,12 @@
 #include "ContactEvents.h"
 #include "PxsContactManager.h"
 #include "PxsPartitionEdge.h"
+#include "RigidPartition.h"
+#include "PxMaterial.h"
+#include "PxsSimpleIslandManager.h"
+#include "task/PxCpuDispatcher.h"
+#include "task/PxTaskManager.h"
+#include <memory>
 #include <limits>
 #include "extensions/PxDefaultAllocator.h"
 #include "foundation/PxPhysicsVersion.h"
@@ -280,6 +286,7 @@ struct ContactStats
     }
 };
 
+#include "IslandRegression.h"
 #include "TgsFrameRegression.h"
 #include "ContactEventRegression.h"
 #include "PrimitiveManagerRegression.h"
@@ -288,7 +295,8 @@ struct ContactStats
 bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bool velocity,
                 float& maxRotation,unsigned expectedStatus=0,regression::ContactCase* contacts=nullptr,
                 ContactStats* stats=nullptr,regression::PrepCase* raw=nullptr,vk::Buffer* persistent=nullptr,
-                bool route=false,unsigned routeFault=0,regression::FrameCase* frame=nullptr,FrameState* state=nullptr)
+                bool route=false,unsigned routeFault=0,regression::FrameCase* frame=nullptr,FrameState* state=nullptr,
+                bool fromIslands=false)
 {
     const auto& p=c.p;
     const vk::AverageParams layout={p.bodies,p.start,p.articulations,p.slabs,p.averageBase,p.outputBase,p.lanes};
@@ -307,7 +315,15 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
     const bool retained=raw && raw->historyStep>1;
     if(raw)
     {
-        if(route)
+        if(fromIslands)
+        {
+            std::vector<vk::TgsManifold> compact;
+            if(!route || !denseIslandRoutes(*raw,plan,compact)) return false;
+            std::reverse(compact.begin(),compact.end());
+            geometry=raw->packSource(&compact);
+            prep.plan=&plan;
+        }
+        else if(route)
         {
             std::vector<vk::TgsManifold> compact;
             const uint32_t width=uint32_t(contacts->ends.size());
@@ -608,11 +624,11 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
 
 bool testFrames(vk::TgsBodies& pass,std::istream& ref)
 {
-    FrameState state(pass.ctx);
-    if(!state.narrowphase.init()) return false;
+    FrameState state(pass.ctx),driven(pass.ctx);
+    if(!state.narrowphase.init() || !driven.narrowphase.init()) return false;
     auto& retained=state.retained;
-    ContactStats stats;
-    unsigned cases=0,events=0,reused=0,loaded=0,capsules=0;
+    ContactStats stats,islandStats;
+    unsigned cases=0,events=0,reused=0,loaded=0,capsules=0,floorLoaded=0;
     auto test=[&](regression::FrameCase& c,unsigned status) {
         float unused=0;
         auto* contacts=c.mode ? &c : nullptr;
@@ -661,6 +677,23 @@ bool testFrames(vk::TgsBodies& pass,std::istream& ref)
             if(!test(shortReport,65536)) return false;
             state.shortForces=false;
         }
+        if(c.historyStep)
+        {
+            if(c.step==1)
+            {
+                driven.retained.device[8].destroy(pass.ctx.device);
+                driven.platform.reset(new IslandPlatform);
+            }
+            const auto position=ref.tellg();
+            auto replay=c;
+            float unused=0;
+            if(!testBodies(pass,ref,replay,true,unused,0,&replay,&islandStats,&replay,
+                           &driven.retained.device[7],true,0,&replay,&driven) || !ref.seekg(position))
+            {
+                std::fprintf(stderr,"Island solver replay failed in mode %u frame %u\n",c.mode,c.step);
+                return false;
+            }
+        }
         if(!test(c,0)) return false;
         for(const auto& slot:c.slots) events|=slot.sleepFlags;
         if(c.historyStep) for(size_t i=0;i<c.previousCount;++i)
@@ -668,6 +701,7 @@ bool testFrames(vk::TgsBodies& pass,std::istream& ref)
             const auto& f=c.cache[c.previousCount+i];
             if(f.count==1 && f.id0==255) ++reused;
             if(c.mode==4) capsules+=f.count==2 && c.report[2*i]+c.report[2*i+1]>0;
+            else if(c.mode==5) floorLoaded+=c.report[i]>0;
             else if(c.report[1+i]>0) ++loaded;
         }
         ++cases;
@@ -675,9 +709,13 @@ bool testFrames(vk::TgsBodies& pass,std::istream& ref)
     },false)) return false;
     std::printf("TGS frame pre/post integration: %u frames, %u faults, events %x, %u/%u differences, max abs %.9g\n",
                 cases,faults,events,stats.differing,stats.compared,double(stats.maxAbs));
-    std::printf("Resident scene and cache: 120 steps, %u loaded contacts, %u retained anchors\n",loaded,reused);
+    std::printf("Resident scenes: 2 x 120 steps, %u platform loads, %u retained anchors across both scenes\n",loaded,reused);
+    std::printf("SDK island routes through Vulkan TGS: %u/%u differences, max abs %.9g\n",
+                islandStats.differing,islandStats.compared,double(islandStats.maxAbs));
+    if(!islandStats.valid || !islandStats.compared) return false;
     std::printf("Narrowphase to TGS: %u loaded two-point capsule patches, 5 faults rejected\n",capsules);
-    return (events&30)==30 && loaded==120*32 && reused==119*32 && capsules==32;
+    std::printf("Static floor: %u loaded contacts, active body and island counts checked\n",floorLoaded);
+    return (events&30)==30 && loaded==120*32 && floorLoaded==120*32 && reused==2*119*32 && capsules==32;
 }
 
 bool runBodies(vk::TgsBodies& pass,std::istream& ref)
@@ -786,12 +824,29 @@ bool runBodies(vk::TgsBodies& pass,std::istream& ref)
         if(!testBodies(pass,ref,bad,true,maxRotation,flag,&bad,&generated,&bad,nullptr,true,fault)) return false;
     }
     std::printf("TGS partition validation: 8 GPU faults detected, solver state and reports preserved\n");
-    DeviceBuffers routedCache(pass.ctx);
-    ContactStats routed;
+    DeviceBuffers routedCache(pass.ctx),islandCache(pass.ctx);
+    ContactStats routed,islandSolver;
+    unsigned denseGraphs=0;
     unsigned reused=0,rebuilt=0,one=0,two=0,lastPoint=0;
     cases=0; maxRotation=0;
     if(!regression::visitPrep([&](regression::PrepCase& c) {
         const auto start=ref.tellg();
+        const auto valid=std::count_if(c.manifolds.begin(),c.manifolds.end(),
+            [](const vk::TgsManifold& m){ return m.bodyA!=PX_MAX_U32; });
+        // Sparse masks have deliberately non-greedy lane assignments.
+        // Keep them in both original tests without forcing re-coloring.
+        if(size_t(valid)==c.ends.size()*c.p.slabs*(c.p.bodies/2))
+        {
+            auto replay=c;
+            float rotation=0;
+            if(!testBodies(pass,ref,replay,true,rotation,0,&replay,&islandSolver,&replay,&islandCache.device[7],
+                           true,0,nullptr,nullptr,true) || !ref.seekg(start))
+            {
+                std::fprintf(stderr,"Dynamic graph solver mismatch case %u\n",cases);
+                return false;
+            }
+            ++denseGraphs;
+        }
         auto shuffled=c;
         if(!testBodies(pass,ref,shuffled,true,maxRotation,0,&shuffled,&routed,&shuffled,&routedCache.device[7],true))
         {
@@ -825,6 +880,9 @@ bool runBodies(vk::TgsBodies& pass,std::istream& ref)
     std::printf("Generated: %u/%u numeric differences, %u single, %u double, history %u reused, %u rebuilt\n",
                 generated.differing,generated.compared,one,two,reused,rebuilt);
     std::printf("GPU routing: %u shuffled compact inputs, exact references, max abs %.9g\n",cases,double(routed.maxAbs));
+    std::printf("Dynamic island routes: %u graphs, %u/%u differences, max abs %.9g\n",
+                denseGraphs,islandSolver.differing,islandSolver.compared,double(islandSolver.maxAbs));
+    if(!islandSolver.valid || denseGraphs!=64) return false;
     std::printf("GPU row allocation: %u actual rows within %u reserved slots\n",routed.packedRows,routed.reservedRows);
     ContactStats statics;
     for(unsigned fault=0;fault<8;++fault)
@@ -913,7 +971,7 @@ int main(int argc,char** argv)
     {
         vk::TgsAverage kernel(*static_cast<vk::Context*>(context));
         vk::TgsBodies pipeline(*static_cast<vk::Context*>(context));
-        ok=run(kernel,reference) && runBodies(pipeline,reference);
+        ok=testSleepingContacts() && run(kernel,reference) && runBodies(pipeline,reference);
     }
     context->release();
     foundation->release();

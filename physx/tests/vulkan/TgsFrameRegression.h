@@ -1,11 +1,102 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+// Re-run the same CUDA trajectory with the active set and all manifold
+// routes originating in SDK island generation. Keep the unsplit path too.
+struct IslandPlatform
+{
+    std::vector<PxsContactManager> managers;
+    std::vector<PxsContactManager*> slots;
+    std::vector<PxsContactManagerOutput> outputs;
+    std::vector<vk::TgsBodySlot> active;
+    IG::SimpleIslandManager islands{true,true,0};
+    vk::RigidPartition partition{islands};
+    vk::ContactEvents events;
+    vk::TgsPartitionPlan plan;
+
+    bool update(const regression::FrameCase& c,const regression::primitive::Case& np,
+                const vk::Buffer& packet,std::vector<char>& geometry)
+    {
+        const auto n=c.previousCount;
+        if(c.step==1)
+        {
+            managers.reserve(n);
+            outputs.resize(n);
+            // Preserve the sparse stable node handles. Activate them in
+            // scene order, independently of their numerical indices.
+            std::vector<bool> kinematic(c.nodes.size());
+            for(unsigned i=1;i<c.p.start;++i) kinematic[c.slots[i].node]=true;
+            for(unsigned i=0;i<c.nodes.size();++i)
+            {
+                const auto node=islands.addNode(false,kinematic[i],IG::Node::eRIGID_BODY_TYPE,nullptr);
+                if(node.index()!=i) return false;
+            }
+            for(unsigned i=1;i<c.slots.size();++i) islands.activateNode(PxNodeIndex(c.slots[i].node));
+            const auto platform=c.mode==5 ? PxNodeIndex() : PxNodeIndex(c.slots[1].node);
+            for(unsigned i=0;i<n;++i)
+            {
+                managers.emplace_back(i*2+13);
+                slots.push_back(&managers.back());
+                auto& u=slots.back()->getWorkUnit();
+                u.mNpIndex=i<<7;
+                u.mStatusFlags=0;
+                u.mFlags=PxcNpWorkUnitFlag::eDYNAMIC_BODY0;
+                if(c.mode!=5) u.mFlags|=PxcNpWorkUnitFlag::eHAS_KINEMATIC_ACTOR;
+                u.mTorsionalPatchRadius=0.25f;
+                u.mMinTorsionalPatchRadius=0.125f;
+                islands.addContactManager(slots.back(),PxNodeIndex(np.instances[i].node),platform,nullptr,IG::Edge::eCONTACT_MANAGER);
+            }
+        }
+        islands.firstPassIslandGen();
+        const auto* header=static_cast<const vk::ContactChangeHeader*>(packet.mapped);
+        const vk::ContactBucket bucket={header,vk::ContactChanges::activeOffset(n),slots.data(),n,outputs.data()};
+        PxBitMap changed;
+        if(!events.publish(&bucket,1,changed)) return false;
+        for(auto* cm:slots) if(changed.boundedTest(cm->getIndex()))
+        {
+            const auto edge=cm->getWorkUnit().mEdgeIndex;
+            if(cm->getTouchIdx()>0) islands.setEdgeConnected(edge,IG::Edge::eCONTACT_MANAGER);
+            else islands.setEdgeDisconnected(edge);
+        }
+        islands.secondPassIslandGen();
+        const vk::PartitionBucket bindings={slots.data(),outputs.data(),n};
+        if(!partition.update(events,&bindings,1) || !partition.plan(plan,8) ||
+           plan.count() || partition.staticCount()!=n) return false;
+        const auto& graph=*islands.getAccurateIslandSim().mGpuData;
+        active=c.slots;
+        for(auto& slot:active) slot.node=slot.staticTouches=slot.interactions=PX_MAX_U32;
+        if(!partition.gather(active.data(),unsigned(active.size()),c.p.start,c.p.bodies)) return false;
+        for(unsigned i=0;i<active.size();++i)
+        {
+            if(active[i].node!=c.slots[i].node) return false;
+            if(c.mode==5 && (active[i].interactions!=c.slots[i].interactions ||
+               active[i].staticTouches!=c.slots[i].staticTouches)) return false;
+        }
+        std::vector<vk::TgsManifold> compact;
+        for(unsigned j=0;j<n;++j)
+        {
+            const unsigned id=n-1-j;
+            const auto* e=graph.getFirstPartitionEdge(slots[id]->getWorkUnit().mEdgeIndex);
+            vk::TgsManifold m={};
+            if(!e || e->mNextPatch || !partition.route(*e,partition.solverIndices(),partition.nodeCount(),c.p.start,c.p.bodies,m) ||
+               partition.interactions(e->mNode0.index())!=1 || m.manager!=id) return false;
+            m.firstRow=m.writeback=PX_MAX_U32;
+            m.patchIndex=id+3;
+            m.firstPrevious=id;
+            m.previousCount=c.step>1 ? 1 : 0;
+            compact.push_back(m);
+        }
+        geometry=c.packSource(&compact);
+        return true;
+    }
+};
+
 struct FrameState
 {
     DeviceBuffers retained;
     vk::PrimitiveNphase narrowphase;
     bool shortForces=false;
+    std::unique_ptr<IslandPlatform> platform;
     explicit FrameState(vk::Context& ctx) : retained(ctx),narrowphase(ctx) {}
 };
 
@@ -22,6 +113,17 @@ bool runFrame(vk::TgsBodies& pass,std::istream& ref,regression::FrameCase& c,Con
     auto& history=storage.device[7];
     auto cmd=pass.cmd;
     auto scene=c.scene();
+    const bool fromGraph=state.platform && c.mode==5;
+    if(fromGraph && c.step==1)
+    {
+        // Poison the source counts: a missed active-slot scatter must fail.
+        const uint32_t dirty[2]={0xfefefefeu,0xcdcdcdcdu};
+        for(unsigned i=c.p.start;i<c.slots.size();++i)
+        {
+            const auto offset=c.sims.size()*sizeof(c.sims[0])+c.slots[i].node*sizeof(c.nodes[0]);
+            std::memcpy(scene.data()+offset+4,dirty,sizeof(dirty));
+        }
+    }
     if(!input) geometry=c.packSource();
     if(!pass.begin()) return false;
     if(c.step>1)
@@ -50,8 +152,26 @@ bool runFrame(vk::TgsBodies& pass,std::istream& ref,regression::FrameCase& c,Con
             uint32_t(np.materials.size()),uint32_t(np.instances.size()),uint32_t(c.nodes.size()),&gpu[3],&gpu[4]};
         if(!state.narrowphase.record(cmd,primitives)) return false;
         source->primitives=&range;
+        if(state.platform)
+        {
+            // Only the event prefix is needed for the SDK's CPU tasks.
+            // Geometry, transforms and the friction cache stay on the GPU.
+            barrier(cmd,compute,VK_ACCESS_SHADER_WRITE_BIT,copy,VK_ACCESS_TRANSFER_READ_BIT);
+            const VkBufferCopy prefix={0,0,vk::ContactChanges::activeOffset(range.managers)};
+            vkCmdCopyBuffer(cmd,gpu[3].handle,storage.host[3].handle,1,&prefix);
+            barrier(cmd,copy,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
+            if(!pass.finish() || !state.platform->update(c,np,storage.host[3],geometry) || !pass.begin()) return false;
+            source->plan=&state.platform->plan;
+            barrier(cmd,compute|copy,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,compute|copy,
+                    VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT);
+            if(fromGraph)
+            {
+                const auto slotBytes=c.slots.size()*sizeof(c.slots[0]);
+                vkCmdUpdateBuffer(cmd,d[8].handle,scene.size()-slotBytes,slotBytes,state.platform->active.data());
+            }
+        }
     }
-    const vk::FrameStream frame={d[8],d[6],uint32_t(c.nodes.size()),1.f/c.invDt,c.substepForces,c.stabilize};
+    const vk::FrameStream frame={d[8],d[6],uint32_t(c.nodes.size()),1.f/c.invDt,c.substepForces,c.stabilize,fromGraph};
     if(!buf.upload(cmd,0,c.velocities.data(),c.velocities.size()*16) ||
        !buf.upload(cmd,1,input ? nullptr : c.refs.data(),c.refs.size()*4) ||
        !buf.upload(cmd,2,c.active.data(),c.active.size()*4) ||

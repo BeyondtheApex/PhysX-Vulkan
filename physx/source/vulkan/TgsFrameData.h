@@ -31,7 +31,7 @@ struct alignas(16) TgsBodySlot
     float reportThreshold;
     uint32_t reserved;
     float wakeCounter;
-    uint32_t sleepFlags, reserved1, reserved2;
+    uint32_t sleepFlags, interactions, staticTouches;
 };
 
 static_assert(sizeof(TgsBodySim)==224 && offsetof(TgsBodySim,locks)==184 &&

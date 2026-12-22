@@ -37,7 +37,7 @@ px_compile_compute(PrimitiveNphase -emit-spirv-via-glsl -capability GLSL_400+GL_
 px_compile_compute(TgsPrimitive)
 px_compile_compute(ContactChanges)
 target_sources(PhysX PRIVATE "${_vk_src}/Context.cpp" "${_vk_src}/ComputePass.cpp"
-    "${_vk_src}/PrimitiveNphase.cpp" "${_vk_src}/PrimitiveManagers.cpp" "${_vk_src}/ContactChanges.cpp" "${_vk_src}/ContactEvents.cpp"
+    "${_vk_src}/PrimitiveNphase.cpp" "${_vk_src}/PrimitiveManagers.cpp" "${_vk_src}/RigidPartition.cpp" "${_vk_src}/ContactChanges.cpp" "${_vk_src}/ContactEvents.cpp"
     "${_vk_src}/BroadPhase.cpp" "${_vk_src}/TgsAverage.cpp" "${_vk_src}/TgsBodies.cpp" "${_vk_src}/TgsContacts.cpp"
     "${_vk_src}/TgsPrep.cpp" "${_vk_src}/TgsRouting.cpp" "${_vk_src}/TgsFrame.cpp")
 target_include_directories(PhysX PRIVATE "${_vk_gen}" "${PHYSX_ROOT_DIR}/source")

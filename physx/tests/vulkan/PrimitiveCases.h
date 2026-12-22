@@ -26,7 +26,7 @@ struct Case
         materials={{0.375f,0.75f,0,0,0,0,0,0}};
         poses.resize(n+1);
         if(local) instances.resize(n+1);
-        const auto& f=c.frames[1];
+        const auto& f=c.frames[c.mode==5 ? 0 : 1];
         poses[n]={f.rotation,f.position};
         poses[n].positionDistance.w=0.015625f;
         if(local) instances[n]={poses[n],0xffffffffu,{}};

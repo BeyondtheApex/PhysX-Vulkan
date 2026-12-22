@@ -3,7 +3,7 @@ struct Params {
     uint total,start,capacity,outputBase;
     uint stage,rowSize,substepForces,stabilization;
     float4 gravityDt;
-    uint frameStatus;
+    uint frameStatus,islandCounts;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<uint4> scene;

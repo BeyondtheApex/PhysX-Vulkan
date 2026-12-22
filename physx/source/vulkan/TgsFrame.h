@@ -16,6 +16,9 @@ struct FrameStream
     PxU32 capacity;
     float dt;
     bool substepForces, stabilization;
+    // Use compact active slot counts from the current island pass.
+    // Otherwise keep the counts in the persistent sparse scene.
+    bool islandCounts=false;
 
     static VkDeviceSize bytes(PxU32 capacity,PxU32 total)
     {
@@ -32,7 +35,7 @@ class TgsFrame
         PxU32 total,start,capacity,outputBase;
         PxU32 stage,rowSize,substepForces,stabilization;
         TgsVector gravityDt;
-        PxU32 frameStatus;
+        PxU32 frameStatus,islandCounts;
     } params = {};
     explicit TgsFrame(Context& ctx) : pre(ctx),post(ctx) {}
     bool init();

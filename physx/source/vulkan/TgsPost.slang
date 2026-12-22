@@ -102,6 +102,9 @@ void main(uint3 tid:SV_DispatchThreadID)
     float3 spin=transform(x,y,z,locked(asfloat(bodies[b+11].xyz),locks>>3));
     float speed=length(spin);
     if(speed>1e7) spin=normalize(spin)*1e7;
+    // Commit only after frame validation and solve. The sparse history
+    // stays resident even if active slots have changed since last step.
+    if(p.islandCounts!=0) scene[node].yz=scene[slot+1].zw;
     bool frozen=sleepCheck(k,slot,node,motion,spin,linear,angular);
     if(!frozen) {
         float4 q=asfloat(scene[k+7]),d=asfloat(bodies[b+2]);

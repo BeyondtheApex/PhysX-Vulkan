@@ -127,7 +127,9 @@ template<typename Visitor> bool visitFrames(Visitor&& visit,bool reference)
     // A moving kinematic platform carries 32 bodies. An additional 32
     // bodies fall freely. Both the scene and anchor cache persist on Vulkan.
     std::vector<physx::vk::TgsFrictionCache> anchors;
-    for(unsigned mode:{4u,3u})
+    // Also run a fixed floor, so the SDK's island-wide static touches and
+    // per-body interaction counts can drive stabilization on the device.
+    for(unsigned mode:{4u,3u,5u})
     for(unsigned i=1;i<=(mode==4 ? 1u : 120u);++i)
     {
         FrameCase c(32,mode,true,true,false);
@@ -156,18 +158,20 @@ template<typename Visitor> bool visitFrames(Visitor&& visit,bool reference)
             s.angularClamp={0,0,0,-4};
             s.sleepAngularScale.w=1;
             c.nodes[c.slots[id].node].staticTouches=0;
+            if(mode==5) c.nodes[c.slots[id].node].interactions=0;
         }
         for(uint32_t j=0;j<c.previousCount;++j)
         {
             auto& m=c.manifolds[j];
-            m.bodyB=c.patches[j].bodyB=1;
+            m.bodyB=c.patches[j].bodyB=mode==5 ? 0 : 1;
             m.firstPrevious=j;
             m.previousCount=i>1 ? 1 : 0;
             c.indices.push_back(j);
             const auto node=c.slots[m.bodyA].node;
-            c.sims[node].linearMass.x=0.25f;
+            c.sims[node].linearMass.x=mode==5 ? 0.f : 0.25f;
             c.nodes[node].staticTouches=1;
             c.nodes[node].interactions=1;
+            if(mode==5) c.slots[m.bodyA].interactions=c.slots[m.bodyA].staticTouches=1;
             // The only contact inputs are routing, history and work-unit
             // metadata. Both backends must generate the points and patch.
             m.manager=j;

@@ -104,7 +104,7 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
         if(!bind(h[5].size)) return false;
         unsigned firstPoint=0,rank=0;
         if(!ref.read(reinterpret_cast<char*>(c.results.data()),h[2].size)) return false;
-        if(!scene.publish(header,c))
+        if(!scene.publish(header,c,outputs.data()))
         {
             std::fprintf(stderr,"Contact manager publication failed for %u pairs at %u\n",n,total);
             return false;

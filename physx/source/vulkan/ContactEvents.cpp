@@ -124,6 +124,7 @@ bool ContactEvents::publish(const ContactBucket* buckets,PxU32 size,PxBitMap& ch
         for(PxU32 j=h.touches;j<h.total;++j)
         {
             const ContactChange& e=entries[j];
+            if(b.patchCache) b.patchCache[e.slot].nbPatches=e.patches;
             patches.pushBack(b.managers[e.slot]);
             counts.pushBack(PxsContactManagerOutputCounts{e.patches,e.previous,e.status,0});
         }

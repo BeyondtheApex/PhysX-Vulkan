@@ -9,10 +9,12 @@ struct SceneContacts
     vk::ContactEvents events;
     std::vector<PxsContactManager> managers;
     std::vector<PxsContactManager*> slots;
+    std::unique_ptr<ContactIslands> graph;
     PxBitMap activeEdges;
     unsigned added=0,removed=0;
     bool init(const regression::primitive::Case& c)
     {
+        graph.reset(new ContactIslands);
         managers.clear();
         activeEdges.release();
         const auto n=uint32_t(c.pairs.size());
@@ -24,15 +26,16 @@ struct SceneContacts
             slots[i]=&managers.back();
             auto& unit=slots[i]->getWorkUnit();
             unit.mStatusFlags=PxU8(c.results[i].state>>16);
-            unit.mNpIndex=i;
-            unit.mEdgeIndex=2*i+3;
+            unit.mNpIndex=i<<7;
+            unit.mTorsionalPatchRadius=unit.mMinTorsionalPatchRadius=0;
             if(i%7==5) unit.mFlags|=PxcNpWorkUnitFlag::eDISABLE_RESPONSE;
+            graph->insert(*slots[i],i);
             if((c.results[i].state&0xff00u) && !(unit.mFlags&PxcNpWorkUnitFlag::eDISABLE_RESPONSE))
                 if(!activeEdges.growAndSet(unit.mEdgeIndex)) return false;
         }
         return true;
     }
-    bool publish(const vk::ContactChangeHeader& h,const regression::primitive::Case& c)
+    bool publish(const vk::ContactChangeHeader& h,const regression::primitive::Case& c,PxsContactManagerOutput* out)
     {
         const auto n=uint32_t(c.pairs.size());
         const vk::ContactBucket bucket={&h,sizeof(h)+h.total*sizeof(vk::ContactChange),slots.data(),n};
@@ -45,7 +48,7 @@ struct SceneContacts
             auto* manager=events.getLostFoundPatchManagers()[j];
             const auto& e=events.getLostFoundPatchOutputCounts()[j];
             const auto& u=manager->getWorkUnit();
-            const auto& expected=c.results[u.mNpIndex];
+            const auto& expected=c.results[u.mNpIndex>>7];
             if(!expected.patchChanged || e.nbPatches!=PxU8(expected.state>>8) ||
                e.prevPatches!=PxU8(expected.state>>24) || e.statusFlag!=PxU8(expected.state>>16)) return false;
             if(u.mFlags&PxcNpWorkUnitFlag::eDISABLE_RESPONSE) continue;
@@ -75,7 +78,8 @@ struct SceneContacts
                 else ++lost;
             }
         }
-        return found==events.newTouches() && lost==events.lostTouches();
+        return found==events.newTouches() && lost==events.lostTouches() &&
+               graph->step(events,slots,out,changed,activeEdges);
     }
 };
 
@@ -95,7 +99,9 @@ bool testContactEvents()
     for(unsigned fault=0;fault<7;++fault)
     {
         Packet copy=fresh;
-        vk::ContactBucket buckets[]={{&old.header,sizeof(old),slots,1},{&copy.header,sizeof(copy),slots+1,1}};
+        PxsContactManagerOutput shadow[2]={};
+        shadow[0].nbPatches=1;
+        vk::ContactBucket buckets[]={{&old.header,sizeof(old),slots,1,shadow},{&copy.header,sizeof(copy),slots+1,1,shadow+1}};
         if(fault==0) copy.header.total=3;
         if(fault==1) copy.list[1].slot=1;
         if(fault==2) copy.header.status=1;
@@ -108,10 +114,11 @@ bool testContactEvents()
         bool ok=events.publish(buckets,2,changed);
         if(fault<6)
         {
-            if(ok || events.getNbLostFoundPatchManagers() || changed.size() ||
+            if(ok || events.getNbLostFoundPatchManagers() || changed.size() || shadow[0].nbPatches!=1 || shadow[1].nbPatches ||
                a.getWorkUnit().mStatusFlags!=10 || b.getWorkUnit().mStatusFlags!=65) return false;
         }
-        else if(!ok || events.newTouches()!=1 || events.lostTouches()!=1 || !changed.boundedTest(75) ||
+        else if(!ok || shadow[0].nbPatches || shadow[1].nbPatches!=1 ||
+                events.newTouches()!=1 || events.lostTouches()!=1 || !changed.boundedTest(75) ||
                 !changed.boundedTest(9) || a.getTouchIdx()!=-1 || b.getTouchIdx()!=1 ||
                 events.getNbLostFoundPatchManagers()!=2 || events.getLostFoundPatchManagers()[0]!=&a ||
                 events.getLostFoundPatchManagers()[1]!=&b) return false;

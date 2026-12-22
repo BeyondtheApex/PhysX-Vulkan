@@ -17,6 +17,10 @@ struct ContactBucket
     PxU64 bytes;
     PxsContactManager* const* managers;
     PxU32 pairs;
+    // Optional persistent host shadow, seeded/reordered with the managers.
+    // Only nbPatches is maintained here for wake-ups. Full SDK report
+    // metadata and geometry still require bindReports after completion.
+    PxsContactManagerOutput* patchCache=NULL;
 };
 
 class ContactEvents

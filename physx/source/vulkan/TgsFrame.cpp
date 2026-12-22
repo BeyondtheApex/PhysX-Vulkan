@@ -4,7 +4,7 @@
 namespace physx { namespace vk {
 bool TgsFrame::init()
 {
-    static_assert(sizeof(Params)==52,"TGS frame constants");
+    static_assert(sizeof(Params)==56,"TGS frame constants");
     static const PxU32 preCode[] = {
 #include "TgsPre.inl"
     };
@@ -23,7 +23,8 @@ bool TgsFrame::prepare(const FrameStream& frame,const AverageParams& p,const Buf
        frame.frames.size<VkDeviceSize(total)*sizeof(TgsPrepBody) || !PxIsFinite(frame.dt) || frame.dt<=0)
         return false;
     gravity.w=frame.dt;
-    params={total,p.start,frame.capacity,p.outputBase,0,0,PxU32(frame.substepForces),PxU32(frame.stabilization),gravity,frameStatus};
+    params={total,p.start,frame.capacity,p.outputBase,0,0,PxU32(frame.substepForces),PxU32(frame.stabilization),
+            gravity,frameStatus,PxU32(frame.islandCounts)};
     const Buffer* input[]={&frame.scene,&bodies,&frame.frames,&status};
     const Buffer* output[]={&frame.scene,&bodies,&velocities,&status};
     pre.updateBindings(input,4);
