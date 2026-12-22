@@ -8,14 +8,63 @@
 #include "PxsContactManagerState.h"
 #include "PxsMaterialCore.h"
 #include "PxContact.h"
+#include "PxgNpKernelIndices.h"
+#include "../../source/vulkan/ContactChangeData.h"
 
 extern "C" __global__ void sphereNphase_Kernel(PxU32,PxReal,const PxgContactManagerInput*,PxsContactManagerOutput*,
     PxgShape*,const PxsCachedTransform*,const PxReal*,const PxsMaterialData*,PxU8*,PxU8*,PxgPatchAndContactCounters*,
     PxU32*,PxU32*,PxU8*,PxU8*,PxU8*,PxU32,PxU32,PxU32);
 
+extern "C" __global__ void prepareLostFoundPairs_Stage1(const PxU32*,PxU32*,PxU32*,PxU32);
+extern "C" __global__ void prepareLostFoundPairs_Stage2(const PxU32*,const PxU32*,const PxsContactManagerOutput*,
+    PxsContactManagerOutputCounts*,PxsContactManager**,uint2*,PxU32*,PxU32,PxsContactManager**);
+
+static void writeChanges(FILE* file,unsigned n,PxU32* flags,PxsContactManagerOutput* managers,
+                         const PxgPatchAndContactCounters& counters)
+{
+    constexpr unsigned grid=PxgNarrowPhaseGridDims::COMPACT_LOST_FOUND_PAIRS;
+    constexpr unsigned block=PxgNarrowPhaseBlockDims::COMPACT_LOST_FOUND_PAIRS;
+    std::vector<unsigned> scratch(2*n),blocks(grid+1);
+    std::vector<PxsContactManagerOutputCounts> counts(2*n);
+    std::vector<PxsContactManager*> map(n),slots(2*n);
+    // The CUDA kernel copies opaque host identities without dereferencing.
+    // Use the address of each unique, aligned host record as the token.
+    std::vector<PxsContactManagerOutput> records(n);
+    for(unsigned i=0;i<n;++i) map[i]=reinterpret_cast<PxsContactManager*>(&records[i]);
+    uint2 size={};
+    auto* prefix=upload(scratch.data(),2*n);
+    auto* accum=upload(blocks.data(),blocks.size());
+    auto* src=upload(map.data(),n);
+    auto* dst=upload(slots.data(),2*n);
+    auto* changes=upload(counts.data(),2*n);
+    auto* lengths=upload(&size);
+    prepareLostFoundPairs_Stage1<<<grid,dim3(32,block/32)>>>(flags,prefix,accum,n);
+    CUDA_CALL(cudaGetLastError());
+    prepareLostFoundPairs_Stage2<<<grid,dim3(32,block/32)>>>(flags,prefix,managers,changes,dst,lengths,accum,n,src);
+    CUDA_CALL(cudaGetLastError());
+    CUDA_CALL(cudaMemcpy(&size,lengths,sizeof(size),cudaMemcpyDeviceToHost));
+    if(size.x>n || size.y<size.x || size.y-size.x>n) std::exit(9);
+    CUDA_CALL(cudaMemcpy(counts.data(),changes,size.y*sizeof(counts[0]),cudaMemcpyDeviceToHost));
+    CUDA_CALL(cudaMemcpy(slots.data(),dst,size.y*sizeof(slots[0]),cudaMemcpyDeviceToHost));
+    const vk::ContactChangeHeader h={0,n,size.x,size.y,unsigned(counters.patchesBytes/sizeof(PxContactPatch)),
+        unsigned(counters.contactsBytes/sizeof(PxContact)),0,0};
+    if(std::fwrite(&h,sizeof(h),1,file)!=1) std::exit(5);
+    std::vector<vk::ContactChange> result(size.y);
+    for(unsigned i=0;i<size.y;++i)
+    {
+        const auto offset=uintptr_t(slots[i])-uintptr_t(records.data());
+        const auto index=offset/sizeof(records[0]);
+        if(index>=n || slots[i]!=map[index]) std::exit(9);
+        const auto& c=counts[i];
+        result[i]={unsigned(index),c.nbPatches,c.prevPatches,c.statusFlag,0};
+    }
+    if(size.y && std::fwrite(result.data(),sizeof(result[0]),size.y,file)!=size.y) std::exit(5);
+    for(void* ptr:std::initializer_list<void*>{prefix,accum,src,dst,changes,lengths}) CUDA_CALL(cudaFree(ptr));
+}
+
 // Convert addresses to manager-local records after the original kernel runs.
 // Allocation order may vary across CUDA launches.
-static void cudaPrimitives(regression::primitive::Case& c)
+static void cudaPrimitives(regression::primitive::Case& c,FILE* events=nullptr)
 {
     using namespace regression::primitive;
     const unsigned n=unsigned(c.pairs.size());
@@ -70,8 +119,9 @@ static void cudaPrimitives(regression::primitive::Case& c)
     auto* contacts=reinterpret_cast<PxU8*>(upload(points.data(),points.size()));
     auto* stream=reinterpret_cast<PxU8*>(upload(patches.data(),n));
     auto* force=reinterpret_cast<PxU8*>(upload(forces.data(),forces.size()));
-    auto* touch=upload(touches.data(),n);
-    auto* change=upload(changes.data(),n);
+    PxU32* touch=nullptr;
+    CUDA_CALL(cudaMalloc(&touch,2*n*sizeof(PxU32)));
+    auto* change=touch+n;
     PxgPatchAndContactCounters counters={};
     auto* count=upload(&counters);
     sphereNphase_Kernel<<<(n+127)/128,128>>>(n,1.f,inputs,out,geom,transforms,offsets,mats,contacts,stream,
@@ -79,6 +129,7 @@ static void cudaPrimitives(regression::primitive::Case& c)
     CUDA_CALL(cudaGetLastError());
     CUDA_CALL(cudaMemcpy(&counters,count,sizeof(counters),cudaMemcpyDeviceToHost));
     if(counters.overflowError) std::exit(8);
+    if(events) writeChanges(events,n,touch,out,counters);
     CUDA_CALL(cudaMemcpy(outputs.data(),out,n*sizeof(outputs[0]),cudaMemcpyDeviceToHost));
     CUDA_CALL(cudaMemcpy(touches.data(),touch,n*4,cudaMemcpyDeviceToHost));
     CUDA_CALL(cudaMemcpy(changes.data(),change,n*4,cudaMemcpyDeviceToHost));
@@ -117,7 +168,7 @@ static void cudaPrimitives(regression::primitive::Case& c)
     }
     if(counters.patchesBytes!=loaded*sizeof(PxContactPatch) || counters.contactsBytes!=total*sizeof(PxContact) ||
        counters.forceAndIndiceBytes!=total*sizeof(float)) std::exit(8);
-    for(void* ptr:std::initializer_list<void*>{inputs,out,geom,transforms,offsets,mats,contacts,stream,force,touch,change,count})
+    for(void* ptr:std::initializer_list<void*>{inputs,out,geom,transforms,offsets,mats,contacts,stream,force,touch,count})
         CUDA_CALL(cudaFree(ptr));
 }
 
@@ -130,7 +181,7 @@ static bool writePrimitives(FILE* file)
         for(unsigned step=0;step<regression::primitive::steps;++step)
         {
             c.setPoses(step);
-            cudaPrimitives(c);
+            cudaPrimitives(c,file);
             if(std::fwrite(c.results.data(),sizeof(c.results[0]),n,file)!=n) return false;
             total+=n;
         }

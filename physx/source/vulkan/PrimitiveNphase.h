@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "PrimitiveData.h"
-#include "ComputePass.h"
+#include "ContactChanges.h"
 
 namespace physx { namespace vk {
 struct PrimitiveStream
@@ -14,11 +14,16 @@ struct PrimitiveStream
     // Nonzero for device-resident rigid bodies. Append PrimitiveInstance[]
     // to input and bind a TgsBodySim[] scene as poses in that mode.
     PxU32 bodyCapacity=0;
+    // Optional compact events/active list and unmodified SDK contact stream.
+    // Reports require changes. See ContactChanges for buffer sizing.
+    const Buffer* changes=NULL;
+    const Buffer* reports=NULL;
 };
 class PrimitiveNphase final : public ComputePass
 {
+    ContactChanges changes;
 public:
-    explicit PrimitiveNphase(Context& context) : ComputePass(context) {}
+    explicit PrimitiveNphase(Context& context) : ComputePass(context),changes(context) {}
     bool init();
     // Operates on the caller's command buffer. One independent binding set
     // per in-flight stream. No host synchronization between the two passes.

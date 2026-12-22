@@ -173,7 +173,7 @@ template<typename Visitor> bool visitFrames(Visitor&& visit,bool reference)
             m.manager=j;
             m.count=0;
             m.firstPoint=2*j;
-            m.writeback=2*j;
+            m.writeback=0xffffffffu; // GPU resolves compact force offsets
             if(mode==4) m.firstRow=c.patches[j].firstRow=6*j;
             m.normalRestitution=m.material={};
         }

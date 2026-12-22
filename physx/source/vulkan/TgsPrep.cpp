@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "TgsPrep.h"
 #include "PrimitiveData.h"
+#include "ContactChanges.h"
 
 namespace physx { namespace vk {
 bool TgsPrep::init()
@@ -41,7 +42,10 @@ bool TgsPrep::prepare(const PrepStream& s, const ContactStream& stream, const Av
         if(!s.plan || !r.managers || !r.count || PxU64(r.first)+r.count>entries ||
            PxU64(r.firstPoint)+2*PxU64(r.count)>s.points || r.status.size<4 ||
            r.contacts.size<PxU64(r.managers)*sizeof(PrimitiveContact)) return false;
-        input={r.first,r.count,r.firstPoint,r.managers,PxU32(total),entries,claimBase-1,0,0};
+        if(r.compactForces && (r.status.size<ContactChanges::dataBytes(r.managers) || r.forceBase>s.forceCount))
+            return false;
+        input={r.first,r.count,r.firstPoint,r.managers,PxU32(total),entries,claimBase-1,0,0,
+               PxU32(r.compactForces),r.forceBase,s.forceCount};
         const Buffer* src[]={&r.contacts,&r.status,&s.source,&status};
         primitive.updateBindings(src,4);
     }

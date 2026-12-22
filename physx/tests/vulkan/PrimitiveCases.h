@@ -135,7 +135,7 @@ struct Case
         return bytes;
     }
 };
-constexpr unsigned sizes[]={1,127,128,129,1543};
+constexpr unsigned sizes[]={1,127,128,129,1543,16384,16385};
 constexpr unsigned steps=4;
 }
 }

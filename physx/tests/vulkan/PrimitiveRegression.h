@@ -4,22 +4,28 @@
 bool runPrimitives(vk::Context& ctx,std::istream& ref)
 {
     vk::PrimitiveNphase pass(ctx);
-    if(!pass.init()) return false;
+    if(!pass.init() || !testContactEvents()) return false;
+    SceneContacts scene;
     auto cmd=pass.cmd;
     ContactStats stats;
-    unsigned total=0,single=0,dual=0,touches=0,patches=0,types=0;
+    unsigned total=0,single=0,dual=0,touches=0,patches=0,types=0,reported=0;
     {
         DeviceBuffers empty(ctx);
         auto* d=empty.device;
         const uint32_t dirty=0xffffffffu;
-        vk::PrimitiveStream none={d[0],d[1],d[2],d[3],0,0,0,0};
-        if(!pass.begin() || !empty.upload(cmd,3,&dirty,4) || !pass.record(cmd,none)) return false;
+        vk::PrimitiveStream none={d[0],d[1],d[2],d[3],0,0,0,0,0,&d[4]};
+        vk::ContactChangeHeader header={dirty,dirty,dirty,dirty,dirty,dirty,dirty,dirty};
+        if(!pass.begin() || !empty.upload(cmd,3,&dirty,4) || !empty.upload(cmd,4,&header,sizeof(header)) ||
+           !pass.record(cmd,none)) return false;
         barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT);
         empty.download(cmd,3,3);
+        empty.download(cmd,4,4);
         barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
-        if(!pass.finish() || *static_cast<const uint32_t*>(empty.host[3].mapped)!=0) return false;
+        header={};
+        if(!pass.finish() || *static_cast<const uint32_t*>(empty.host[3].mapped)!=0 ||
+           !checkBytes(empty.host[4].mapped,&header,sizeof(header),"empty event header")) return false;
     }
     auto submit=[&](DeviceBuffers& io,regression::primitive::Case& c,bool first,unsigned expectedStatus) {
         const auto bytes=c.pack();
@@ -29,19 +35,32 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
         if(!pass.begin() || !io.upload(cmd,0,bytes.data(),bytes.size()) ||
            !io.upload(cmd,1,c.poses.data(),c.poses.size()*sizeof(c.poses[0])) ||
            !io.upload(cmd,2,first ? c.results.data() : nullptr,c.results.size()*sizeof(c.results[0])) ||
-           !io.upload(cmd,3,nullptr,4)) return false;
+           !io.upload(cmd,3,nullptr,4) || !io.upload(cmd,4,nullptr,vk::ContactChanges::bytes(n)) ||
+           !io.upload(cmd,5,nullptr,vk::ContactChanges::reportBytes(n))) return false;
         vk::PrimitiveStream input={d[0],d[1],d[2],d[3],n,uint32_t(c.shapes.size()),
-                                   uint32_t(c.materials.size()),uint32_t(c.poses.size())};
+                                   uint32_t(c.materials.size()),uint32_t(c.poses.size()),0,&d[4],&d[5]};
         if(first)
         {
             vk::PrimitiveStream alias={d[0],d[1],d[2],d[2],n,input.shapes,input.materials,input.transforms};
             vk::PrimitiveStream shortStream={d[0],d[1],d[2],d[3],n+1,input.shapes,input.materials,input.transforms};
             if(pass.record(cmd,alias) || pass.record(cmd,shortStream)) return false;
+            auto bad=input;
+            bad.changes=&d[2];
+            if(pass.record(cmd,bad)) return false;
+            vk::Buffer shortOutput=d[4];
+            shortOutput.size-=4;
+            bad.changes=&shortOutput;
+            if(pass.record(cmd,bad)) return false;
+            shortOutput=d[5];
+            shortOutput.size-=16;
+            bad.changes=&d[4];
+            bad.reports=&shortOutput;
+            if(pass.record(cmd,bad)) return false;
         }
         if(!pass.record(cmd,input)) return false;
         constexpr auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,copy=VK_PIPELINE_STAGE_TRANSFER_BIT;
         barrier(cmd,compute|copy,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,copy,VK_ACCESS_TRANSFER_READ_BIT);
-        for(unsigned i=0;i<4;++i) io.download(cmd,i,i);
+        for(unsigned i=0;i<6;++i) io.download(cmd,i,i);
         barrier(cmd,copy,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
         if(!pass.finish()) return false;
         const auto code=*static_cast<const uint32_t*>(h[3].mapped);
@@ -51,13 +70,54 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
             std::fprintf(stderr,"Primitive status %u expected %u\n",code,expectedStatus);
             return false;
         }
+        vk::ContactChangeHeader expected={expectedStatus,n,0,0,0,0,0,0};
+        if(!expectedStatus && !ref.read(reinterpret_cast<char*>(&expected),sizeof(expected))) return false;
+        const auto* packet=static_cast<const char*>(h[4].mapped);
+        if(!checkBytes(packet,&expected,sizeof(expected),"NP change header")) return false;
         if(expectedStatus) return checkBytes(h[2].mapped,c.results.data(),h[2].size,"NP rejected result");
+        if(expected.pairs!=n || expected.total>2*n || expected.active>n || expected.points>2*n) return false;
+        std::vector<vk::ContactChange> changes(expected.total);
+        const auto bytesChanged=sizeof(vk::ContactChange)*expected.total;
+        if(bytesChanged && (!ref.read(reinterpret_cast<char*>(changes.data()),bytesChanged) ||
+           !checkBytes(packet+sizeof(expected),changes.data(),bytesChanged,"NP lost/found events"))) return false;
+        const auto* active=reinterpret_cast<const vk::ActiveContact*>(packet+vk::ContactChanges::activeOffset(n));
+        const auto* reports=static_cast<const PxContactPatch*>(h[5].mapped);
+        const auto* points=reinterpret_cast<const PxContact*>(reports+n);
+        const auto& header=*reinterpret_cast<const vk::ContactChangeHeader*>(packet);
+        std::vector<PxsContactManagerOutput> outputs(n);
+        for(auto& out:outputs) { out.flags=0x5a5a; out.nbContacts=0xffff; }
+        auto bind=[&](size_t size) {
+            return vk::ContactEvents::bindReports(header,h[4].size,static_cast<PxU8*>(h[5].mapped),size,
+                                                  nullptr,0,outputs.data(),n);
+        };
+        if(bind(h[5].size-1)) return false;
+        // Reject corrupt records at the end without publishing a partial batch.
+        auto* locations=reinterpret_cast<vk::ContactLocation*>(static_cast<char*>(h[4].mapped)+
+                                                              vk::ContactChanges::locationOffset(n));
+        locations[n-1].state^=0x30000u;
+        if(bind(h[5].size)) return false;
+        locations[n-1].state^=0x30000u;
+        locations[n-1].firstPoint^=1;
+        if(bind(h[5].size)) return false;
+        locations[n-1].firstPoint^=1;
+        for(const auto& out:outputs) if(out.nbContacts!=0xffff) return false;
+        if(!bind(h[5].size)) return false;
+        unsigned firstPoint=0,rank=0;
         if(!ref.read(reinterpret_cast<char*>(c.results.data()),h[2].size)) return false;
+        if(!scene.publish(header,c))
+        {
+            std::fprintf(stderr,"Contact manager publication failed for %u pairs at %u\n",n,total);
+            return false;
+        }
         const auto* actual=static_cast<const vk::PrimitiveContact*>(h[2].mapped);
         for(unsigned i=0;i<n;++i)
         {
             auto& r=c.results[i];
             const auto& a=actual[i];
+            const auto& out=outputs[i];
+            if(out.flags!=0x5a5a || out.contactForces || out.nbContacts!=a.count ||
+               std::memcmp(&out.allflagsStart,&a.state,4) ||
+               (!a.count && (out.contactPoints || out.contactPatches))) return false;
             if(a.count!=r.count)
             {
                 std::fprintf(stderr,"Primitive %u count CUDA=%u Vulkan=%u\n",i,r.count,a.count);
@@ -65,6 +125,28 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
             }
             if(a.count)
             {
+                if(rank>=expected.active || active[rank].slot!=i || active[rank].firstPoint!=firstPoint ||
+                   firstPoint+a.count>expected.points) return false;
+                const auto& patch=reports[rank++];
+                PxContactStreamIterator it(out.contactPatches,out.contactPoints,nullptr,out.nbPatches,out.nbContacts);
+                if(!it.hasNextPatch()) return false;
+                it.nextPatch();
+                if(it.hasNextPatch() || it.getContactNormal()!=patch.normal) return false;
+                for(unsigned j=0;j<a.count;++j)
+                {
+                    if(!it.hasNextContact()) return false;
+                    it.nextContact();
+                    if(it.getContactPoint()!=points[firstPoint+j].contact || it.getSeparation()!=a.points[j].w) return false;
+                }
+                if(it.hasNextContact()) return false;
+                const auto& scale=patch.mMassModification;
+                if(patch.startContactIndex!=0 || patch.nbContacts!=a.count || patch.internalFlags!=0 ||
+                   patch.materialFlags!=a.flags || patch.materialIndex0!=a.material0 || patch.materialIndex1!=a.material1 ||
+                   patch.staticFriction!=a.staticFriction || patch.dynamicFriction!=a.dynamicFriction ||
+                   patch.damping!=a.damping || scale.linear0!=1 || scale.linear1!=1 || scale.angular0!=1 || scale.angular1!=1 ||
+                   !checkBytes(&patch.normal,&a.normalRestitution,16,"SDK contact patch") ||
+                   !checkBytes(points+firstPoint,a.points,a.count*16,"SDK contact points")) return false;
+                firstPoint+=a.count;
                 stats.vector(a.normalRestitution,r.normalRestitution,"normal",i);
                 for(unsigned j=0;j<a.count;++j)
                 {
@@ -85,7 +167,8 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
             touches+=a.touchChanged;
             patches+=a.patchChanged;
         }
-        return true;
+        reported+=firstPoint;
+        return rank==expected.active && firstPoint==expected.points;
     };
     for(unsigned fault=0;fault<6;++fault)
     {
@@ -104,6 +187,7 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
     {
         DeviceBuffers io(ctx);
         regression::primitive::Case c(n);
+        if(!scene.init(c)) return false;
         for(unsigned step=0;step<regression::primitive::steps;++step)
         {
             c.setPoses(step);
@@ -112,5 +196,10 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
     }
     std::printf("Primitive narrowphase: %u pairs, %u single, %u double, %u touch and %u patch changes, 6 faults, max abs %.9g\n",
                 total,single,dual,touches,patches,double(stats.maxAbs));
-    return single && dual && single+dual<total && types==4095 && patches && touches && stats.valid;
+    std::printf("NP compaction: %u ordered changes matched, %u SDK points, empty and undersized streams checked\n",
+                patches+touches,reported);
+    std::printf("Scene manager changes: %u active edges added, %u removed, 6 invalid batches rejected\n",
+                scene.added,scene.removed);
+    return scene.added && scene.removed && reported==single+2*dual && single && dual &&
+           single+dual<total && types==4095 && patches && touches && stats.valid;
 }

@@ -429,10 +429,13 @@ int main(int argc,char** argv)
             cudaPrimitives(np);
             previousManagers=np.results;
             if(std::fwrite(np.results.data(),sizeof(np.results[0]),np.results.size(),file)!=np.results.size()) return false;
+            unsigned force=c.mode==3 ? 1 : 0;
             for(auto& m:c.manifolds)
             {
                 const auto& h=np.results[m.manager];
                 if(h.count!=(c.mode==4 ? 2u : 1u) || h.flags) return false;
+                m.writeback=force;
+                force+=h.count;
                 m.count=c.patches[m.manager].normalCount=h.count;
                 m.normalRestitution=h.normalRestitution;
                 m.material={0,h.staticFriction,h.dynamicFriction,h.damping};

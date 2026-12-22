@@ -4,7 +4,7 @@
 struct Params {
     uint first,count,pointStart,pairs;
     uint bodies,entries,frameStatus,rowSize;
-    uint stage;
+    uint stage,compactForces,forceBase,forceCount;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> contacts;
@@ -35,6 +35,16 @@ void main(uint3 tid:SV_DispatchThreadID)
             return;
         }
         uint n=contacts[manager*6+4].w;
+        if(p.compactForces!=0) {
+            uint loc=8+6*p.pairs+4*manager;
+            uint patch=upstream[loc],start=upstream[loc+1];
+            if(upstream[1]!=p.pairs || upstream[4]>p.pairs || patch>=upstream[4] ||
+               upstream[loc+2]!=contacts[manager*6+5].x || upstream[loc+3]!=n ||
+               upstream[5]>p.forceCount-p.forceBase || start>upstream[5] || n>upstream[5]-start)
+                InterlockedOr(status[0],65536u);
+            else if(upstream[8+4*p.pairs+2*patch]!=manager || upstream[9+4*p.pairs+2*patch]!=start)
+                InterlockedOr(status[0],65536u);
+        }
         uint mask=1u<<(manager%32),old;
         InterlockedOr(status[p.frameStatus-1-manager/32],mask,old);
         // Only touching managers belong in the active partition plan.
@@ -56,6 +66,7 @@ void main(uint3 tid:SV_DispatchThreadID)
     source[m+2].x=start;
     source[m+3]=contacts[k+2];
     source[m+4].yzw=contacts[k+3].xyz;
+    if(p.compactForces!=0) source[m+6].z=p.forceBase+upstream[9+6*p.pairs+4*manager];
     for(uint j=0;j<meta.w;++j) {
         source[pt+2*j]=contacts[k+j];
         source[pt+2*j+1]=uint4(0,0,0,0x7f7fffffu);

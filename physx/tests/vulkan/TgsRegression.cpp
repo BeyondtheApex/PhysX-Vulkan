@@ -3,6 +3,9 @@
 #include "TgsBodies.h"
 #include "PrimitiveCases.h"
 #include "PrimitiveNphase.h"
+#include "PxContact.h"
+#include "ContactEvents.h"
+#include "PxsContactManager.h"
 #include <limits>
 #include "extensions/PxDefaultAllocator.h"
 #include "foundation/PxPhysicsVersion.h"
@@ -276,6 +279,7 @@ struct ContactStats
 };
 
 #include "TgsFrameRegression.h"
+#include "ContactEventRegression.h"
 #include "PrimitiveRegression.h"
 
 bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bool velocity,
@@ -649,6 +653,10 @@ bool testFrames(vk::TgsBodies& pass,std::istream& ref)
             auto malformed=c;
             malformed.frames[1].rotation={};
             if(!test(malformed,65536)) return false;
+            auto shortReport=c;
+            state.shortForces=true;
+            if(!test(shortReport,65536)) return false;
+            state.shortForces=false;
         }
         if(!test(c,0)) return false;
         for(const auto& slot:c.slots) events|=slot.sleepFlags;
@@ -657,7 +665,7 @@ bool testFrames(vk::TgsBodies& pass,std::istream& ref)
             const auto& f=c.cache[c.previousCount+i];
             if(f.count==1 && f.id0==255) ++reused;
             if(c.mode==4) capsules+=f.count==2 && c.report[2*i]+c.report[2*i+1]>0;
-            else if(c.report[2*i]>0) ++loaded;
+            else if(c.report[1+i]>0) ++loaded;
         }
         ++cases;
         return true;
@@ -665,7 +673,7 @@ bool testFrames(vk::TgsBodies& pass,std::istream& ref)
     std::printf("TGS frame pre/post integration: %u frames, %u faults, events %x, %u/%u differences, max abs %.9g\n",
                 cases,faults,events,stats.differing,stats.compared,double(stats.maxAbs));
     std::printf("Resident scene and cache: 120 steps, %u loaded contacts, %u retained anchors\n",loaded,reused);
-    std::printf("Narrowphase to TGS: %u loaded two-point capsule patches, 4 faults rejected\n",capsules);
+    std::printf("Narrowphase to TGS: %u loaded two-point capsule patches, 5 faults rejected\n",capsules);
     return (events&30)==30 && loaded==120*32 && reused==119*32 && capsules==32;
 }
 

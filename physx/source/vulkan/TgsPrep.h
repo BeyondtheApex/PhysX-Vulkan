@@ -12,6 +12,10 @@ struct PrimitiveRange
     const Buffer& contacts;
     const Buffer& status;
     PxU32 managers,first,count,firstPoint;
+    // Set this to use the full change packet as status. Force offsets are
+    // then taken from the device's compact point stream plus forceBase.
+    bool compactForces=false;
+    PxU32 forceBase=0;
 };
 struct PrepStream
 {
@@ -41,6 +45,7 @@ class TgsPrep final : public ComputePass
     struct PrimitiveParams
     {
         PxU32 first,count,pointStart,pairs,bodies,entries,frameStatus,rowSize,stage;
+        PxU32 compactForces,forceBase,forceCount;
     } input = {};
     struct Params
     {

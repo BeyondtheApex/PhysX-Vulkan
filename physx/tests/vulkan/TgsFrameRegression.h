@@ -5,6 +5,7 @@ struct FrameState
 {
     DeviceBuffers retained;
     vk::PrimitiveNphase narrowphase;
+    bool shortForces=false;
     explicit FrameState(vk::Context& ctx) : retained(ctx),narrowphase(ctx) {}
 };
 
@@ -33,17 +34,20 @@ bool runFrame(vk::TgsBodies& pass,std::istream& ref,regression::FrameCase& c,Con
     else if(!buf.upload(cmd,8,scene.data(),scene.size())) return false;
     if(c.historyStep>1) vkCmdFillBuffer(cmd,d[7].handle,cacheBytes,cache.size()-cacheBytes,0);
     auto* gpu=storage.device;
-    vk::PrimitiveRange range={gpu[1],gpu[2],c.previousCount,0,c.previousCount,0};
+    vk::PrimitiveRange range={gpu[1],gpu[3],c.previousCount,0,c.previousCount,0,true,c.mode==3 ? 1u : 0u};
     regression::primitive::Case np;
     if(c.historyStep)
     {
+        if(state.shortForces) range.forceBase=source->forceCount-c.previousCount+1;
         np.platform(c,true);
         const auto bytes=np.pack();
         if(!storage.upload(cmd,0,bytes.data(),bytes.size()) ||
            !storage.upload(cmd,1,c.step==1 ? np.results.data() : nullptr,np.results.size()*sizeof(np.results[0])) ||
-           !storage.upload(cmd,2,nullptr,4)) return false;
+           !storage.upload(cmd,2,nullptr,4) ||
+           !storage.upload(cmd,3,nullptr,vk::ContactChanges::bytes(range.managers)) ||
+           !storage.upload(cmd,4,nullptr,vk::ContactChanges::reportBytes(range.managers))) return false;
         vk::PrimitiveStream primitives={gpu[0],d[8],gpu[1],gpu[2],uint32_t(np.pairs.size()),uint32_t(np.shapes.size()),
-            uint32_t(np.materials.size()),uint32_t(np.instances.size()),uint32_t(c.nodes.size())};
+            uint32_t(np.materials.size()),uint32_t(np.instances.size()),uint32_t(c.nodes.size()),&gpu[3],&gpu[4]};
         if(!state.narrowphase.record(cmd,primitives)) return false;
         source->primitives=&range;
     }
@@ -61,7 +65,7 @@ bool runFrame(vk::TgsBodies& pass,std::istream& ref,regression::FrameCase& c,Con
     barrier(cmd,compute|copy,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,copy,VK_ACCESS_TRANSFER_READ_BIT);
     for(unsigned i:{3u,4u,6u,8u}) buf.download(cmd,i,i);
     if(input) buf.download(cmd,7,7);
-    if(c.historyStep) storage.download(cmd,1,1);
+    if(c.historyStep) for(unsigned i:{1u,3u,4u}) storage.download(cmd,i,i);
     barrier(cmd,copy,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
     if(!pass.finish()) return false;
     if(c.step) std::swap(d[8],persistent);
@@ -98,6 +102,7 @@ bool runFrame(vk::TgsBodies& pass,std::istream& ref,regression::FrameCase& c,Con
             const auto& patch=np.results[m.manager];
             m.firstPoint=i*2;
             m.count=patch.count;
+            m.writeback=range.forceBase+m.manager*patch.count;
             m.normalRestitution=patch.normalRestitution;
             m.material={0,patch.staticFriction,patch.dynamicFriction,patch.damping};
             std::memcpy(entry,&m,sizeof(m));
@@ -164,7 +169,28 @@ bool runFrame(vk::TgsBodies& pass,std::istream& ref,regression::FrameCase& c,Con
                !checkBytes(actual+source->currentBase,c.cache.data()+c.previousCount,bytes,"platform cache")) return false;
         }
         if(!read(c.report)) return false;
-        const auto* report=reinterpret_cast<const float*>(static_cast<const char*>(h[7].mapped)+cacheBytes);
+        auto* report=reinterpret_cast<float*>(static_cast<char*>(h[7].mapped)+cacheBytes);
+        if(c.historyStep)
+        {
+            const auto& header=*static_cast<const vk::ContactChangeHeader*>(storage.host[3].mapped);
+            std::vector<PxsContactManagerOutput> outputs(range.managers);
+            auto bind=[&](unsigned capacity) {
+                return vk::ContactEvents::bindReports(header,storage.host[3].size,static_cast<PxU8*>(storage.host[4].mapped),
+                    storage.host[4].size,report+range.forceBase,capacity,outputs.data(),range.managers);
+            };
+            for(auto& out:outputs) out.nbContacts=0xffff;
+            if(!header.points || bind(header.points-1)) return false;
+            for(auto& out:outputs) if(out.nbContacts!=0xffff) return false;
+            if(!bind(source->forceCount-range.forceBase)) return false;
+            unsigned force=range.forceBase;
+            for(const auto& out:outputs)
+            {
+                if(!out.contactForces || out.contactForces!=report+force || out.nbPatches!=1) return false;
+                for(unsigned j=0;j<out.nbContacts;++j)
+                    if(std::abs(out.contactForces[j]-c.report[force++])>8*std::numeric_limits<float>::epsilon()) return false;
+            }
+            if(force!=range.forceBase+header.points) return false;
+        }
         for(size_t i=0;i<c.report.size();++i)
             if(i>=source->forceCount && (i-source->forceCount)%13==12)
             {

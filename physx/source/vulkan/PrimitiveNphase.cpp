@@ -15,13 +15,15 @@ bool PrimitiveNphase::init()
     static const PxU32 code[] = {
 #include "PrimitiveNphase.inl"
     };
-    return create(code,sizeof(code),sizeof(PrimitiveParams),4);
+    return create(code,sizeof(code),sizeof(PrimitiveParams),4) && changes.init();
 }
 bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
 {
-    const Buffer* buffers[]={&s.input,&s.poses,&s.contacts,&s.status};
-    if(!target || !s.status.handle || s.status.size<4) return false;
-    for(PxU32 i=0;i<4;++i)
+    const Buffer* buffers[]={&s.input,&s.poses,&s.contacts,&s.status,s.changes,s.reports};
+    if(!target || !s.status.handle || s.status.size<4 ||
+       (s.changes && (!s.changes->handle || s.changes->size<ContactChanges::bytes(s.pairs))) ||
+       (s.reports && (!s.changes || s.reports->size<ContactChanges::reportBytes(s.pairs)))) return false;
+    for(PxU32 i=0;i<4+PxU32(s.changes!=NULL)+PxU32(s.reports!=NULL);++i)
     {
         if(s.pairs && (!buffers[i]->handle || buffers[i]->size>ctx.properties.limits.maxStorageBufferRange)) return false;
         for(PxU32 j=0;j<i;++j)
@@ -42,6 +44,7 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
     dep.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
     vkCmdPipelineBarrier(target,compute|copy,copy,0,1,&dep,0,NULL,0,NULL);
     vkCmdFillBuffer(target,s.status.handle,0,4,0);
+    if(!s.pairs && s.changes) vkCmdFillBuffer(target,s.changes->handle,0,sizeof(ContactChangeHeader),0);
     dep.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(target,compute|copy,compute,0,1,&dep,0,NULL,0,NULL);
     if(!s.pairs) return true;
@@ -57,6 +60,7 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
         vkCmdDispatch(target,width,rows,1);
         vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
     }
+    if(s.changes) changes.record(target,s);
     return true;
 }
 } }
