@@ -3,6 +3,9 @@
 #include "BroadPhase.h"
 #include "PrimitiveNphase.h"
 #include "ConvexHull.h"
+#include "SceneMeshes.h"
+#include "PxContact.h"
+#include <cstring>
 #include "RigidPartition.h"
 #include "TgsBodies.h"
 #include "PxsContext.h"
@@ -73,6 +76,38 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     Bp::BroadPhase& bp;
     PrimitiveNphase np;
     ConvexHulls hulls;
+    MeshMidphase mesh;
+    SceneMeshes geometryCache;
+    struct Group
+    {
+        PxArray<PxU32> slots;
+        PxArray<PxsContactManager*> managers;
+        PxU32 size() const { return slots.size(); }
+        bool reset(PxU32 count)
+        {
+            slots.clear();
+            managers.clear();
+            return slots.reserve(count) && managers.reserve(count);
+        }
+        void add(PxU32 slot,PxsContactManager* cm)
+        {
+            slots.pushBack(slot);
+            managers.pushBack(cm);
+        }
+    } primitives,meshes;
+    // Stable work-unit indices and transient solver patch slots are separate.
+    static constexpr PxU32 meshTag=0x80000000u;
+    struct Lanes { PxU32 id[4]; };
+    PxArray<PxU32> firstSolver;
+    PxArray<Lanes> history[2];
+    PxU32 historyIndex=0;
+    PxU32 solverSlots() const { return primitives.size()+4*meshes.size(); }
+    bool meshReady=false;
+    MeshHistory previousMesh;
+    PxU32 meshCapacity=0;
+    PxArray<MeshQuery> oldQueries;
+    struct ImpulseParams { PxU32 pairs,rowSize,firstState,firstForce,firstReport; };
+    ComputePass meshForces;
     TgsBodies solver;
     RigidPartition partition;
     TgsPartitionPlan plan;
@@ -83,12 +118,13 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     const bool substeps;
     bool ready=false;
     enum Index { Input,Poses,Contacts,Changes,Reports,NpStatus,Scene,Source,Velocities,Refs,
-                 Active,Bodies,Status,Rows,Cache,OldCache,Impulses,Count };
+                 Active,Bodies,Status,Rows,Cache,OldCache,Impulses,
+                 MeshGeometry,MeshUpload,MeshQueries,MeshMaterials,MeshScratch,MeshReadback,MeshOutput,OldMesh,MeshChanges,Count };
     Buffer buffers[Count];
     VkDeviceSize impulseBytes() const
     {
         static_assert(sizeof(PxFrictionPatch)==13*4,"GPU friction report");
-        return ((PxU64(bucket.count)*(pointLimit+13)+3)/4)*16;
+        return ((PxU64(solverSlots())*(pointLimit+13)+3)/4)*16;
     }
     PxU32 previousPairs=0,previousPatches=0,previousBase=0;
     bool reserve(Index id,VkDeviceSize bytes,bool host=false)
@@ -99,7 +135,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
         VkDeviceSize capacity=PxMax<VkDeviceSize>(bytes,256);
         if(capacity<np.ctx.properties.limits.maxStorageBufferRange/2)
             capacity+=capacity/2;
-        if(!tmp.create(np.ctx,capacity,host))
+        if(!tmp.create(np.ctx,capacity,host,id==MeshScratch))
         {
             tmp.destroy(np.device);
             return false;
@@ -116,13 +152,21 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
             "Vulkan scene failed at %s (status %u). Refusing CPU substitution.",phase,status);
     }
     bool collide();
+    bool collideMeshes(PxU32 materials);
+    bool bindMeshes();
+    static PxU32 seed(const PxsContactManager& cm,const PxsContactManagerOutput& out)
+    {
+        const PxI32 touch=(out.statusFlag&PxsContactManagerStatusFlag::eHAS_TOUCH) ? 1 :
+                          (out.statusFlag&PxsContactManagerStatusFlag::eHAS_NO_TOUCH) ? -1 : 0;
+        return ContactEvents::initialState(cm,touch,out.nbPatches);
+    }
     bool solve();
 public:
     SceneDynamics(PxsContext& low,IG::SimpleIslandManager& islands,Cm::VirtualAllocatorCallback& allocator,
                   Bp::BroadPhase& broad,const PxSceneDesc& desc,PxU64 id)
         : Dy::Context(islands,allocator,allocator,low.getSimStats(),desc.maxBiasCoefficient,
                       desc.getTolerancesScale().length,id,desc.flags),
-          ll(low),bp(broad),np(sceneDevice(bp)),solver(np.ctx),partition(islands),
+          ll(low),bp(broad),np(sceneDevice(bp)),mesh(np.ctx),meshForces(np.ctx),solver(np.ctx),partition(islands),
           maxPartitions(desc.gpuMaxNumPartitions),staticWidth(desc.gpuMaxNumStaticPartitions),
           substeps(desc.flags & PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS)
     {
@@ -160,10 +204,205 @@ public:
     }
 };
 
+bool SceneDynamics::collideMeshes(PxU32 materials)
+{
+    bool changed=false;
+    if(!geometryCache.prepare(changed)) { fail("GPU mesh cooking data"); return false; }
+    const PxU32 n=meshes.size();
+    if(!n)
+    {
+        previousMesh={};
+        oldQueries.clear();
+        return true;
+    }
+    if(!meshReady)
+    {
+        static const PxU32 code[]={
+#include "MeshImpulses.inl"
+        };
+        if(!mesh.init() || !meshForces.create(code,sizeof(code),sizeof(ImpulseParams),3)) return false;
+        meshReady=true;
+    }
+    const VkDeviceSize bytes=VkDeviceSize(geometryCache.size())*sizeof(MeshRecord);
+    if(changed)
+    {
+        if(!reserve(MeshGeometry,bytes) || !reserve(MeshUpload,bytes,true)) return false;
+        PxMemCopy(buffers[MeshUpload].mapped,geometryCache.data(),size_t(bytes));
+    }
+    if(!reserve(MeshQueries,PxU64(n)*sizeof(MeshQuery),true) ||
+       !reserve(MeshMaterials,PxU64(materials)*sizeof(PrimitiveMaterial),true) ||
+       !reserve(MeshChanges,ContactChanges::bytes(n),true)) return false;
+    auto* queries=static_cast<MeshQuery*>(buffers[MeshQueries].mapped);
+    auto* mats=static_cast<PrimitiveMaterial*>(buffers[MeshMaterials].mapped);
+    for(PxU32 i=0;i<n;i++)
+    {
+        const auto& cm=*meshes.managers[i];
+        const auto& u=cm.getWorkUnit();
+        const bool flip=u.getGeomType0()==PxGeometryType::eTRIANGLEMESH;
+        const auto& sphere=*(flip ? u.getShapeCore1() : u.getShapeCore0());
+        const auto& surface=*(flip ? u.getShapeCore0() : u.getShapeCore1());
+        const auto& geo=static_cast<const PxTriangleMeshGeometry&>(surface.mGeometry.getGeometry());
+        const float radius=static_cast<const PxSphereGeometry&>(sphere.mGeometry.getGeometry()).radius;
+        const PxU32 a=flip ? u.mTransformCache1 : u.mTransformCache0;
+        const PxU32 b=flip ? u.mTransformCache0 : u.mTransformCache1;
+        const PxTransform& shape=ll.getTransformCache().getTransformCache(a).transform;
+        const PxTransform& world=ll.getTransformCache().getTransformCache(b).transform;
+        MeshQuery& q=queries[i];
+        q={};
+        q.minimum=pack(shape.p-PxVec3(radius),ll.getContactDistances()[a]);
+        q.maximum=pack(shape.p+PxVec3(radius),ll.getContactDistances()[b]);
+        q.shapePos=pack(shape.p,radius);
+        q.shapeRotation=pack(shape.q);
+        q.meshPos=pack(world.p);
+        q.meshRotation=pack(world.q);
+        q.scale=pack(geo.scale.scale);
+        q.scaleRotation=pack(geo.scale.rotation);
+        q.meshBase=geometryCache.base(geo.triangleMesh);
+        q.manager=cm.getIndex();
+        q.meshShape=b;
+        q.flip=PxU32(flip);
+        q.sphereMaterial=sphere.mMaterialIndex;
+        q.meshMaterial=surface.mMaterialIndex;
+        for(PxU32 j=0;j<2;j++)
+        {
+            const PxU32 id=j ? q.meshMaterial : q.sphereMaterial;
+            if(id>=materials) return false;
+            const PxsMaterialCore& mat=*ll.getMaterialManager()->getMaterial(id);
+            mats[id]={mat.dynamicFriction,mat.staticFriction,mat.restitution,mat.damping,
+                      PxU32(mat.flags),mat.fricCombineMode,mat.restCombineMode,mat.dampingCombineMode};
+        }
+        const auto& out=bucket.outputs[meshes.slots[i]];
+        q.initialState=seed(cm,out);
+        const PxU32 ref=History::read(out).contact;
+        if(ref&meshTag)
+        {
+            const PxU32 slot=ref&~meshTag;
+            if(!slot || slot>oldQueries.size()) return false;
+            const MeshQuery& old=oldQueries[slot-1];
+            if(old.manager==q.manager && old.meshBase==geometryCache.previous(geo.triangleMesh) && old.shapePos.w==radius &&
+               !std::memcmp(&old.scale,&q.scale,sizeof(TgsVector)) &&
+               !std::memcmp(&old.scaleRotation,&q.scaleRotation,sizeof(TgsVector)))
+            {
+                q.cacheSlot=slot;
+                if(old.meshBase!=q.meshBase) q.previousBasePlusOne=old.meshBase+1;
+            }
+        }
+    }
+    // The capacity is a reservation, never a contact limit. A failed count
+    // reports the exact demand without committing any output or history.
+    const PxU64 limit=np.ctx.properties.limits.maxStorageBufferRange;
+    const PxU64 fixed=PxU64(n)*(sizeof(SphereManifold)+sizeof(SphereReport));
+    if(fixed>limit) return false;
+    const PxU32 available=PxU32((limit-fixed)/(sizeof(SphereTriangle)+sizeof(MeshCandidate)));
+    MeshStream stream={buffers[MeshGeometry],buffers[MeshQueries],buffers[MeshScratch],buffers[MeshOutput],
+        geometryCache.size(),n,PxMin(available,PxMax(meshCapacity,8*n)),true,getLengthScale(),previousMesh,
+        &buffers[MeshMaterials],materials,&buffers[MeshChanges]};
+    if(!reserve(MeshReadback,sizeof(MeshStatus),true)) return false;
+    for(;;)
+    {
+        if(!reserve(MeshScratch,stream.scratchBytes()) || !reserve(MeshOutput,stream.candidateBytes()) ||
+           !mesh.begin()) return false;
+        if(changed)
+        {
+            const VkBufferCopy upload={0,0,bytes};
+            vkCmdCopyBuffer(mesh.cmd,buffers[MeshUpload].handle,buffers[MeshGeometry].handle,1,&upload);
+            changed=false;
+        }
+        if(!mesh.record(mesh.cmd,stream)) return false;
+        makeVisible(mesh.cmd);
+        const VkBufferCopy readback={0,0,sizeof(MeshStatus)};
+        vkCmdCopyBuffer(mesh.cmd,stream.scratch.handle,buffers[MeshReadback].handle,1,&readback);
+        if(!mesh.finish()) return false;
+        const auto& status=*static_cast<const MeshStatus*>(buffers[MeshReadback].mapped);
+        if(!status.error) break;
+        if(status.error!=4 || status.requiredHi || status.requiredLo<=stream.capacity || status.requiredLo>available)
+        {
+            fail("mesh traversal or contact capacity",status.error);
+            return false;
+        }
+        stream.capacity=status.requiredLo;
+    }
+    if(!oldQueries.resize(n)) return false;
+    PxMemCopy(oldQueries.begin(),queries,n*sizeof(MeshQuery));
+    meshCapacity=stream.capacity;
+    previousMesh=stream.history();
+    PxSwap(buffers[MeshOutput],buffers[OldMesh]);
+    previousMesh.buffer=&buffers[OldMesh];
+    return true;
+}
+
+bool SceneDynamics::bindMeshes()
+{
+    const PxU32 n=meshes.size();
+    if(!n) return true;
+    const auto* data=static_cast<const PxU8*>(buffers[MeshChanges].mapped);
+    const auto& header=*reinterpret_cast<const ContactChangeHeader*>(data);
+    const auto* map=reinterpret_cast<const ContactLocation*>(data+ContactChanges::locationOffset(n));
+    auto* reports=reinterpret_cast<SphereReport*>(static_cast<PxU8*>(buffers[Reports].mapped)+
+        ContactChanges::reportBytes(primitives.size(),pointLimit));
+    if(header.status || header.pairs!=n || header.active>n) return false;
+    PxU32 active=0,points=0;
+    for(PxU32 i=0;i<n;i++)
+    {
+        const auto& loc=map[i];
+        const PxU32 patches=(loc.state>>8)&255;
+        if(patches>4 || patches>loc.count || loc.count>6*patches ||
+           ((loc.state>>16)&3)!=(loc.count ? 2u : 1u)) return false;
+        if(loc.count)
+        {
+            if(loc.patch!=active++ || loc.firstPoint!=points) return false;
+            points+=loc.count;
+        }
+        PxsContactManagerOutput& out=bucket.outputs[meshes.slots[i]];
+        PxMemCopy(&out.allflagsStart,&loc.state,sizeof(loc.state));
+        out.nbContacts=PxU16(loc.count);
+        out.contactPatches=loc.count ? reinterpret_cast<PxU8*>(reports[i].patches) : NULL;
+        out.contactPoints=loc.count ? reinterpret_cast<PxU8*>(reports[i].points) : NULL;
+        out.contactForces=loc.count ? reinterpret_cast<PxReal*>(reports[i].forcesAndFaces) : NULL;
+    }
+    return active==header.active && points==header.points;
+}
+
 bool SceneDynamics::collide()
 {
-    const PxU32 n=bucket.count;
-    const PxU32 materials=n ? ll.getMaterialManager()->getMaxSize() : 0;
+    if(!primitives.reset(bucket.count) || !meshes.reset(bucket.count) || !firstSolver.resize(bucket.count)) return false;
+    geometryCache.begin();
+    for(PxU32 i=0;i<bucket.count;i++)
+    {
+        PxsContactManager* cm=bucket.managers[i];
+        const PxcNpWorkUnit& u=cm->getWorkUnit();
+        if((u.mFlags&(PxcNpWorkUnitFlag::eMODIFIABLE_CONTACT|PxcNpWorkUnitFlag::eFORCE_THRESHOLD)) ||
+           !(u.mFlags&PxcNpWorkUnitFlag::eDETECT_DISCRETE_CONTACT))
+        {
+            fail("unsupported contact flags",u.mFlags);
+            return false;
+        }
+        const bool flip=u.getGeomType0()==PxGeometryType::eTRIANGLEMESH;
+        if(!flip && u.getGeomType1()!=PxGeometryType::eTRIANGLEMESH)
+        {
+            firstSolver[i]=primitives.size();
+            primitives.add(i,cm);
+            continue;
+        }
+        if((flip ? u.getGeomType1() : u.getGeomType0())!=PxGeometryType::eSPHERE)
+        {
+            fail("unsupported triangle mesh pair",i);
+            return false;
+        }
+        if(ll.getCreateAveragePoint())
+        {
+            fail("unsupported triangle mesh average contacts",i);
+            return false;
+        }
+        const auto& core=*(flip ? u.getShapeCore0() : u.getShapeCore1());
+        const auto& g=static_cast<const PxTriangleMeshGeometry&>(core.mGeometry.getGeometry());
+        if(!geometryCache.collect(g.triangleMesh)) return false;
+        meshes.add(i,cm);
+    }
+    if(PxU64(primitives.size())+4*PxU64(meshes.size())>PX_MAX_U32/24) return false;
+    const PxU32 n=primitives.size();
+    for(PxU32 i=0;i<meshes.size();i++) firstSolver[meshes.slots[i]]=n+4*i;
+    const PxU32 materials=bucket.count ? ll.getMaterialManager()->getMaxSize() : 0;
     const PxU64 bytes=PxU64(n)*(sizeof(PrimitivePair)+2*sizeof(PrimitiveShape))+
                       PxU64(materials)*sizeof(PrimitiveMaterial)+((PxU64(n)+1)/2)*16;
     PrimitiveStream stream={buffers[Input],buffers[Poses],buffers[Contacts],buffers[NpStatus],
@@ -173,7 +412,7 @@ bool SceneDynamics::collide()
     PxU64 instances=0;
     for(PxU32 i=0;i<n;++i)
     {
-        const PxcNpWorkUnit& u=bucket.managers[i]->getWorkUnit();
+        const PxcNpWorkUnit& u=primitives.managers[i]->getWorkUnit();
         const PxU32 a=u.getGeomType0(),b=u.getGeomType1();
         if(a!=PxGeometryType::eCONVEXMESH && b!=PxGeometryType::eCONVEXMESH) continue;
         const PxU32 other=a==PxGeometryType::eCONVEXMESH ? b : a;
@@ -204,7 +443,7 @@ bool SceneDynamics::collide()
     stream.pcmPairs=stream.hullPairs;
     if(!reserve(Input,inputBytes,true) || !reserve(Poses,PxU64(n)*2*sizeof(PrimitiveTransform),true) ||
        !reserve(Changes,ContactChanges::bytes(n),true)) return false;
-    pointLimit=stream.pcmPairs ? 6 : 2;
+    pointLimit=stream.pcmPairs || meshes.size() ? 6 : 2;
     HullRecord* geometry=reinterpret_cast<HullRecord*>(static_cast<PxU8*>(buffers[Input].mapped)+bytes);
     hulls.copyTo(geometry);
     PxU32 rotation=hulls.size();
@@ -215,14 +454,8 @@ bool SceneDynamics::collide()
     PrimitiveTransform* transforms=static_cast<PrimitiveTransform*>(buffers[Poses].mapped);
     for(PxU32 i=0;i<n;++i)
     {
-        const PxsContactManager& cm=*bucket.managers[i];
+        const PxsContactManager& cm=*primitives.managers[i];
         const PxcNpWorkUnit& u=cm.getWorkUnit();
-        if((u.mFlags&(PxcNpWorkUnitFlag::eMODIFIABLE_CONTACT|PxcNpWorkUnitFlag::eFORCE_THRESHOLD)) ||
-           !(u.mFlags&PxcNpWorkUnitFlag::eDETECT_DISCRETE_CONTACT))
-        {
-            fail("unsupported contact flags",u.mFlags);
-            return false;
-        }
         if(u.getGeomType0()==PxGeometryType::eBOX && u.getGeomType1()==PxGeometryType::eBOX) pointLimit=6;
         const PxU32 lo=PxMin(u.getGeomType0(),u.getGeomType1()),hi=PxMax(u.getGeomType0(),u.getGeomType1());
         if(hi==PxGeometryType::eBOX && (lo==PxGeometryType::ePLANE || lo==PxGeometryType::eCAPSULE))
@@ -245,17 +478,17 @@ bool SceneDynamics::collide()
             mats[core.mMaterialIndex]={m.dynamicFriction,m.staticFriction,m.restitution,m.damping,
                 PxU32(m.flags),m.fricCombineMode,m.restCombineMode,m.dampingCombineMode};
         }
-        const PxsContactManagerOutput& out=bucket.outputs[i];
+        const PxsContactManagerOutput& out=bucket.outputs[primitives.slots[i]];
         const History h=History::read(out);
-        const PxI32 touch=(out.statusFlag&PxsContactManagerStatusFlag::eHAS_TOUCH) ? 1 :
-                          (out.statusFlag&PxsContactManagerStatusFlag::eHAS_NO_TOUCH) ? -1 : 0;
-        remap[i]={h.contact-1,h.contact ? 0 : ContactEvents::initialState(cm,touch,out.nbPatches)};
+        const bool keep=h.contact && !(h.contact&meshTag);
+        remap[i]={keep ? h.contact-1 : PX_MAX_U32,keep ? 0 : seed(cm,out)};
     }
     stream.pointLimit=pointLimit;
     stream.previousPcmPairs=stream.pcmPairs ? previousPcmPairs : 0;
     stream.lengthScale=getLengthScale();
     if(!reserve(NpStatus,stream.statusBytes(),true)) return false;
-    if(!reserve(Reports,ContactChanges::reportBytes(n,pointLimit),true) || !reserve(Impulses,impulseBytes(),true)) return false;
+    if(!reserve(Reports,ContactChanges::reportBytes(n,pointLimit)+PxU64(meshes.size())*sizeof(SphereReport),true) || !reserve(Impulses,impulseBytes(),true)) return false;
+    if(!collideMeshes(materials)) return false;
     const PxU64 contactBytes=stream.contactBytes();
     Buffer old;
     if(buffers[Contacts].size<contactBytes)
@@ -268,34 +501,46 @@ bool SceneDynamics::collide()
         const VkBufferCopy copy={0,0,keep};
         vkCmdCopyBuffer(np.cmd,old.handle,buffers[Contacts].handle,1,&copy);
     }
-    ok=ok && np.record(np.cmd,stream) && np.finish();
+    ok=ok && np.record(np.cmd,stream);
+    if(ok && meshes.size())
+    {
+        makeVisible(np.cmd);
+        const VkBufferCopy copy={previousMesh.offset+PxU64(meshes.size())*sizeof(SphereManifold),
+            ContactChanges::reportBytes(n,pointLimit),PxU64(meshes.size())*sizeof(SphereReport)};
+        vkCmdCopyBuffer(np.cmd,buffers[OldMesh].handle,buffers[Reports].handle,1,&copy);
+    }
+    ok=ok && np.finish();
     old.destroy(np.device);
     if(!ok) return false;
     const PxU32 status=*static_cast<PxU32*>(buffers[NpStatus].mapped);
     if(status) { fail("primitive generation",status); return false; }
     const ContactChangeHeader& header=*static_cast<ContactChangeHeader*>(buffers[Changes].mapped);
-    const ContactBucket packet={&header,buffers[Changes].size,bucket.managers,n,NULL,pointLimit};
+    const ContactBucket packets[]={{&header,buffers[Changes].size,primitives.managers.begin(),n,NULL,pointLimit},
+        {static_cast<ContactChangeHeader*>(buffers[MeshChanges].mapped),buffers[MeshChanges].size,
+         meshes.managers.begin(),meshes.size(),NULL,24}};
     PxReal* forces=static_cast<PxReal*>(buffers[Impulses].mapped);
-    if(n) PxMemZero(forces,size_t(impulseBytes()));
-    if(!ContactEvents::bindReports(header,packet.bytes,static_cast<PxU8*>(buffers[Reports].mapped),
-           buffers[Reports].size,forces,pointLimit*n,bucket.outputs,n,pointLimit)) return false;
+    if(solverSlots()) PxMemZero(forces,size_t(impulseBytes()));
+    if(!ContactEvents::bindReports(header,packets[0].bytes,static_cast<PxU8*>(buffers[Reports].mapped),
+           buffers[Reports].size,forces,pointLimit*n,bucket.outputs,n,pointLimit,primitives.slots.begin()) || !bindMeshes()) return false;
     PxcNpThreadContext* thread=ll.getNpThreadContext();
     if(!thread) return false;
-    ok=events.publish(&packet,1,*thread);
-    thread->mMaxPatches=header.active ? 1u : 0u;
-    for(PxU32 i=0;i<n;++i)
+    ok=events.publish(packets,meshes.size() ? 2u : 1u,*thread);
+    thread->mMaxPatches=0;
+    for(PxU32 i=0;i<bucket.count;++i)
     {
         PxsContactManagerOutput& out=bucket.outputs[i];
-        out.frictionPatches=out.nbPatches ? reinterpret_cast<PxU8*>(forces+pointLimit*n+13*i) : NULL;
+        const PxU32 slot=firstSolver[i];
+        thread->mMaxPatches=PxMax(PxU32(thread->mMaxPatches),PxU32(out.nbPatches));
+        out.frictionPatches=out.nbPatches ? reinterpret_cast<PxU8*>(forces+pointLimit*solverSlots()+13*slot) : NULL;
         History h=History::read(out);
-        h.contact=i+1;
+        h.contact=slot<n ? slot+1 : meshTag|((slot-n)/4+1);
         if(!out.nbPatches) h.friction=0;
         h.write(out);
 #if PX_ENABLE_SIM_STATS
         const PxcNpWorkUnit& u=bucket.managers[i]->getWorkUnit();
         const PxU32 a=u.getGeomType0(),b=u.getGeomType1();
         ++thread->mDiscreteContactPairs[PxMin(a,b)][PxMax(a,b)];
-        thread->mNbDiscreteContactPairsWithContacts+=out.nbPatches;
+        thread->mNbDiscreteContactPairsWithContacts+=PxU32(out.nbPatches!=0);
 #endif
     }
     ll.putNpThreadContext(thread);
@@ -379,22 +624,29 @@ bool SceneDynamics::solve()
     }
     const PxU32 n=sim.getNbActiveNodes(IG::Node::eRIGID_BODY_TYPE),start=1+sim.getNbActiveKinematics();
     const PxU32 total=n+start,capacity=sim.getNbNodes(),entries=plan.count()+partition.staticCount();
+    const PxU32 solverCount=solverSlots();
     if(!n)
     {
         previousPatches=0;
-        for(PxU32 i=0;i<bucket.count;++i) History{i+1,0}.write(bucket.outputs[i]);
+        for(PxU32 i=0;i<bucket.count;++i)
+        {
+            auto& out=bucket.outputs[i];
+            History{History::read(out).contact,0}.write(out);
+        }
         return entries==0;
     }
     const PxU64 spans=PxU64(n)*plan.slabs();
     const PxU64 base=PxU64(plan.batches())*192,output=base+96*((spans+31)/32);
-    if(output>PX_MAX_U32 || entries>bucket.count || entries>PX_MAX_U32/(pointLimit+5)) return false;
+    if(output>PX_MAX_U32 || entries>solverCount || entries>PX_MAX_U32/(pointLimit+5)) return false;
     PxU32 lanes=1;
     while(lanes<plan.slabs() && lanes<32) lanes*=2;
     const AverageParams p={n,start,0,plan.slabs(),PxU32(base),PxU32(output),lanes};
     const ContactStream stream={buffers[Rows],(pointLimit+5)*entries,plan.partitions(),plan.ends(),partition.staticCount(),staticWidth};
     const PxU32 patches=PxU32(stream.patches(p));
+    const PxU32 historyWidth=meshes.size() ? 4u : 1u;
+    const PxU32 indexCount=entries*historyWidth;
     const PxU64 sourceBytes=PxU64(total)*sizeof(TgsPrepBody)+PxU64(entries)*(sizeof(TgsManifold)+pointLimit*sizeof(TgsPoint))+
-                            ((PxU64(entries)+3)/4)*16;
+                            ((PxU64(indexCount)+3)/4)*16;
     const PxU64 forceOffset=(PxU64(previousPatches)+patches)*sizeof(TgsFrictionCache);
     const PxU64 forceBytes=impulseBytes();
     if(!reserve(Scene,FrameStream::bytes(capacity,total),true) || !reserve(Source,sourceBytes,true) ||
@@ -441,35 +693,56 @@ bool SceneDynamics::solve()
     PxU32* indices=reinterpret_cast<PxU32*>(reinterpret_cast<TgsPoint*>(manifolds+entries)+pointLimit*entries);
     PxU32 used=0;
     const IG::GPUExternalData& graph=*sim.mGpuData;
+    const auto& previous=history[historyIndex];
+    auto& next=history[historyIndex^1];
+    if(!next.resize(bucket.count)) return false;
+    if(bucket.count) PxMemZero(next.begin(),size_t(bucket.count)*sizeof(Lanes));
     for(PxU32 i=0;i<bucket.count;++i)
     {
         const PxcNpWorkUnit& u=bucket.managers[i]->getWorkUnit();
-        if(!bucket.outputs[i].nbPatches || (u.mFlags&PxcNpWorkUnitFlag::eDISABLE_RESPONSE)) continue;
+        const auto& out=bucket.outputs[i];
+        if(!out.nbPatches || (u.mFlags&PxcNpWorkUnitFlag::eDISABLE_RESPONSE)) continue;
         if(u.mEdgeIndex>=graph.mFirstPartitionEdges.size()) return false;
         const PartitionEdge* edge=graph.getFirstPartitionEdge(u.mEdgeIndex);
         if(!edge) continue;
-        TgsManifold m={};
-        if(used>=entries || edge->mNextPatch ||
-           !partition.route(*edge,partition.solverIndices(),partition.nodeCount(),start,n,m) || m.manager!=i)
+        const History h=History::read(out);
+        if(h.friction>previous.size()) return false;
+        const PxU32 first=firstSolver[i];
+        const bool isMesh=first>=primitives.size();
+        if(out.nbPatches>(isMesh ? 4 : 1)) return false;
+        // RigidPartition prepends each new patch to the edge list.
+        for(PxU32 k=out.nbPatches;k;--k)
         {
-            fail("manifold routing",i);
-            return false;
+            TgsManifold m={};
+            if(!edge || used>=entries ||
+               !partition.route(*edge,partition.solverIndices(),partition.nodeCount(),start,n,m) || m.manager!=i)
+            {
+                fail("manifold routing",i);
+                return false;
+            }
+            m.firstRow=m.writeback=PX_MAX_U32;
+            m.patchIndex=m.manager=first+k-1;
+            if(isMesh) { m.count=out.nbPatches; m.firstPoint=out.nbContacts; }
+            m.firstPrevious=used*historyWidth;
+            if(h.friction)
+            {
+                const auto& old=previous[h.friction-1];
+                for(PxU32 j=0;j<historyWidth;j++)
+                    if(old.id[j]) indices[m.firstPrevious+m.previousCount++]=old.id[j]-1;
+            }
+            manifolds[used++]=m;
+            edge=edge->mNextPatch;
         }
-        const History h=History::read(bucket.outputs[i]);
-        m.firstRow=m.writeback=PX_MAX_U32;
-        m.patchIndex=i;
-        m.firstPrevious=used;
-        m.previousCount=PxU32(h.friction!=0);
-        indices[used]=h.friction-1;
-        manifolds[used++]=m;
+        if(edge) return false;
     }
     if(used!=entries) { fail("incomplete contact list",used); return false; }
     Dy::BiasCoefficientCollection bias;
     bias.set(true,true,pos);
     const float step=mDt/float(pos);
-    const PrimitiveRange range={buffers[Contacts],buffers[Changes],bucket.count,0,entries,0,true,0,pointLimit};
-    const PrepStream prep={buffers[Source],buffers[Cache],pointLimit*entries,entries,0,previousPatches,previousPatches,
-        pointLimit*bucket.count,bucket.count,mDt,1.f/step,getBounceThreshold(),getFrictionOffsetThreshold(),getCorrelationDistance(),
+    const PrimitiveRange range={buffers[meshes.size() ? Reports : Contacts],buffers[Changes],solverCount,
+        0,entries,0,true,0,pointLimit,meshes.size()};
+    const PrepStream prep={buffers[Source],buffers[Cache],pointLimit*entries,indexCount,0,previousPatches,previousPatches,
+        pointLimit*solverCount,solverCount,mDt,1.f/step,getBounceThreshold(),getFrictionOffsetThreshold(),getCorrelationDistance(),
         bias.rigidContact,&plan,&range};
     const ContactStream* cs=entries ? &stream : NULL;
     const PrepStream* raw=entries ? &prep : NULL;
@@ -494,15 +767,36 @@ bool SceneDynamics::solve()
     if(entries)
     {
         makeVisible(solver.cmd);
-        const VkBufferCopy copy={forceOffset,0,forceBytes};
-        vkCmdCopyBuffer(solver.cmd,buffers[Cache].handle,buffers[Impulses].handle,1,&copy);
+        if(!meshes.size())
+        {
+            const VkBufferCopy copy={forceOffset,0,forceBytes};
+            vkCmdCopyBuffer(solver.cmd,buffers[Cache].handle,buffers[Impulses].handle,1,&copy);
+        }
+        else
+        {
+            // Avoid one host copy region per manager. The SDK consumes
+            // mesh impulses directly in the force/face part of SphereReport.
+            const PxU64 prefix=PxU64(primitives.size())*pointLimit*4;
+            const PxU64 friction=PxU64(solverCount)*pointLimit*4;
+            const VkBufferCopy copies[]={{forceOffset+friction,friction,forceBytes-friction},{forceOffset,0,prefix}};
+            vkCmdCopyBuffer(solver.cmd,buffers[Cache].handle,buffers[Impulses].handle,prefix ? 2u : 1u,copies);
+            const PxU32 groups=(meshes.size()+127)/128,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
+            const ImpulseParams params={meshes.size(),width*128,PxU32(previousMesh.offset/16)+52,
+                PxU32((forceOffset+prefix)/4),PxU32((ContactChanges::reportBytes(primitives.size(),pointLimit)+
+                offsetof(SphereReport,forcesAndFaces))/4)};
+            const Buffer* src[]={&buffers[OldMesh],&buffers[Cache],&buffers[Reports]};
+            meshForces.updateBindings(src,3);
+            meshForces.bind(solver.cmd);
+            vkCmdPushConstants(solver.cmd,meshForces.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
+            vkCmdDispatch(solver.cmd,width,rows,1);
+        }
     }
     if(!solver.finish()) return false;
     const PxU32* status=static_cast<PxU32*>(buffers[Status].mapped);
     if(*status) { fail("TGS device validation",*status); return false; }
     // The device assigns padded lane IDs. Keep the cache itself on device,
     // and use the returned permutation for next frame's history references.
-    for(PxU32 i=0;i<bucket.count;++i) History{i+1,0}.write(bucket.outputs[i]);
+
     if(entries)
     {
         const PxU32* routes=status+TgsBodies::rowCountOffset(p,stream,prep)/4+1;
@@ -513,12 +807,23 @@ bool SceneDynamics::solve()
             if(!index) continue;
             if(index>entries) return false;
             const PxU32 manager=manifolds[index-1].manager;
-            History{manager+1,lane+1}.write(bucket.outputs[manager]);
+            if(manager>=solverCount) return false;
+            const PxU32 nprim=primitives.size();
+            const PxU32 owner=manager<nprim ? primitives.slots[manager] : meshes.slots[(manager-nprim)/4];
+            auto& id=next[owner].id[manager<nprim ? 0 : (manager-nprim)%4];
+            if(id) return false;
+            id=lane+1;
             ++routed;
         }
         if(routed!=entries) return false;
         PxSwap(buffers[OldCache],buffers[Cache]);
     }
+    for(PxU32 i=0;i<bucket.count;++i)
+    {
+        auto& out=bucket.outputs[i];
+        History{History::read(out).contact,next[i].id[0] ? i+1 : 0}.write(out);
+    }
+    historyIndex^=1;
     previousBase=previousPatches;
     previousPatches=patches;
     for(PxU32 i=start;i<total;++i) commitBody(bodyAt(sim,slots[i].node),sims[slots[i].node]);

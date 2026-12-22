@@ -5,9 +5,11 @@
 
 namespace physx { namespace vk {
 struct PrimitiveStream;
+struct MeshStream;
 class ContactChanges final : public ComputePass
 {
     friend class PrimitiveNphase;
+    friend class MeshMidphase;
     struct Params
     {
         PxU32 pairs,stage,count,rowSize;
@@ -16,6 +18,8 @@ class ContactChanges final : public ComputePass
     explicit ContactChanges(Context& context) : ComputePass(context) {}
     bool init();
     void record(VkCommandBuffer target,const PrimitiveStream& input);
+    void record(VkCommandBuffer target,const MeshStream& input);
+    void scan(VkCommandBuffer target);
     void dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count,PxU32 level,PxU32 parent);
 public:
     // Header, up to 2*pairs changes, pairs active entries, pairs locations,

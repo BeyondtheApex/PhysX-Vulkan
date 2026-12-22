@@ -22,7 +22,8 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     uint4 header=geometry[src+51],counts=geometry[src+50];
     float3 pos=asfloat(geometry[src].xyz);
     float4 rotation=asfloat(geometry[src+1]);
-    bool invalid=header.x>4 || header.y!=q.manager || header.z!=q.base ||
+    uint priorBase=q.previousBasePlusOne!=0 ? q.previousBasePlusOne-1 : q.base;
+    bool invalid=header.x>4 || header.y!=q.manager || header.z!=priorBase ||
                  header.w!=asuint(q.shapePos.w) || !all(isfinite(pos)) ||
                  !all(isfinite(rotation)) || abs(dot(rotation,rotation)-1)>0.02;
     for(uint i=0;i<4;i++)

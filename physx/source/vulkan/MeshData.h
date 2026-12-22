@@ -10,7 +10,9 @@ struct alignas(16) MeshRecord { uint32_t x,y,z,w; };
 struct alignas(16) MeshQuery
 {
     TgsVector minimum,maximum; // w = shape and mesh contact distances
-    TgsVector shapePos,shapeRotation,localCenter; // shapePos.w = sphere radius, localCenter = scaled COM
+    TgsVector shapePos,shapeRotation; // shapePos.w = sphere radius
+    float localCenter[3]; // scaled COM
+    uint32_t previousBasePlusOne; // zero if the geometry has not moved in storage
     TgsVector meshPos,meshRotation,scale,scaleRotation;
     uint32_t sphereMaterial,meshMaterial,flip,initialState;
     uint32_t meshBase,manager,meshShape,cacheSlot; // previous query index + 1, zero on creation or reset

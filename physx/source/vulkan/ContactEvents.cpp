@@ -21,7 +21,8 @@ PxU32 ContactEvents::initialState(const PxsContactManager& manager,PxI32 touchin
 }
 
 bool ContactEvents::bindReports(const ContactChangeHeader& header,PxU64 bytes,PxU8* reports,PxU64 reportBytes,
-                               PxReal* forces,PxU32 forceCount,PxsContactManagerOutput* outputs,PxU32 pairs,PxU32 pointLimit)
+                               PxReal* forces,PxU32 forceCount,PxsContactManagerOutput* outputs,PxU32 pairs,PxU32 pointLimit,
+                               const PxU32* outputSlots)
 {
     static_assert(offsetof(PxsContactManagerOutput,prevPatches)==offsetof(PxsContactManagerOutput,allflagsStart)+3,
                   "packed manager state");
@@ -57,7 +58,7 @@ bool ContactEvents::bindReports(const ContactChangeHeader& header,PxU64 bytes,Px
     for(PxU32 i=0;i<pairs;++i)
     {
         const ContactLocation& m=map[i];
-        PxsContactManagerOutput& out=outputs[i];
+        PxsContactManagerOutput& out=outputs[outputSlots ? outputSlots[i] : i];
         PxMemCopy(&out.allflagsStart,&m.state,sizeof(m.state));
         out.nbContacts=PxU16(m.count);
         out.contactPatches=m.count ? reports+m.patch*sizeof(PxContactPatch) : NULL;
@@ -81,7 +82,7 @@ bool ContactEvents::publish(const ContactBucket* buckets,PxU32 size,PxBitMap& ch
         if(!b.header || b.bytes<sizeof(ContactChangeHeader) || (b.pairs && !b.managers)) return false;
         const ContactChangeHeader& h=*b.header;
         if(h.status || h.pairs!=b.pairs || h.touches>b.pairs || h.total<h.touches || h.total-h.touches>b.pairs ||
-           h.active>b.pairs || h.points<h.active || (b.pointLimit!=2 && b.pointLimit!=6) ||
+           h.active>b.pairs || h.points<h.active || (b.pointLimit!=2 && b.pointLimit!=6 && b.pointLimit!=24) ||
            h.points>PxU64(b.pointLimit)*h.active ||
            sizeof(h)+PxU64(h.total)*sizeof(ContactChange)>b.bytes) return false;
         patchCount+=h.total-h.touches;

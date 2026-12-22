@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-#include "ComputePass.h"
+#include "ContactChanges.h"
 #include "MeshData.h"
 #include "geometry/PxTriangleMesh.h"
 
@@ -40,6 +40,7 @@ struct MeshStream
     MeshHistory previous={};
     const Buffer* materials=nullptr; // PrimitiveMaterial[] enables per-query SDK output
     PxU32 materialCount=0;
+    const Buffer* changes=nullptr;
     MeshHistory history() const
     {
         if(!spheres || !pairs) return {};
@@ -56,8 +57,9 @@ struct MeshStream
 class MeshMidphase final : public ComputePass
 {
     ComputePass sphere,post,merge,refresh,reports;
+    ContactChanges changes;
 public:
-    explicit MeshMidphase(Context& context) : ComputePass(context),sphere(context),post(context),merge(context),refresh(context),reports(context) {}
+    explicit MeshMidphase(Context& context) : ComputePass(context),sphere(context),post(context),merge(context),refresh(context),reports(context),changes(context) {}
     bool init();
     // A failed count/validation pass never publishes a partial candidate list.
     bool record(VkCommandBuffer target,const MeshStream& stream);

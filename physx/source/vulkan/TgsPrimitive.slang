@@ -4,13 +4,88 @@
 struct Params {
     uint first,count,pointStart,pairs;
     uint bodies,entries,frameStatus,rowSize;
-    uint stage,compactForces,forceBase,forceCount,pointLimit;
+    uint stage,compactForces,forceBase,forceCount,pointLimit,meshPairs;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> contacts;
 [[vk::binding(1,0)]] StructuredBuffer<uint> upstream;
 [[vk::binding(2,0)]] RWStructuredBuffer<uint4> source;
 [[vk::binding(3,0)]] RWStructuredBuffer<uint> status;
+// Read the SDK streams directly. A mesh has up to four patches sharing
+// one force array. Its patch starts are local to that manager.
+void gatherReports(uint m,uint manager,uint id)
+{
+    uint primitives=p.pairs-4*p.meshPairs;
+    uint patch,point,force,count;
+    if(manager<primitives) {
+        uint loc=8+6*primitives+4*manager;
+        uint active=upstream[loc],first=upstream[loc+1];
+        count=upstream[loc+3];
+        if(upstream[1]!=primitives || upstream[4]>primitives || active>=upstream[4] ||
+           upstream[5]>6*primitives || first>=upstream[5] || count>upstream[5]-first) {
+            InterlockedOr(status[0],65536u);
+            return;
+        }
+        if(upstream[8+4*primitives+2*active]!=manager || upstream[9+4*primitives+2*active]!=first ||
+           ((upstream[loc+2]>>8)&255)!=1) {
+            InterlockedOr(status[0],65536u);
+            return;
+        }
+        patch=4*active;
+        point=4*primitives+first;
+        force=first;
+    } else {
+        uint slot=(manager-primitives)/4,local=(manager-primitives)%4;
+        uint base=10*primitives+52*slot;
+        uint patches=source[m+1].w,points=source[m+2].x;
+        if(patches>4 || local>=patches || points>24) {
+            InterlockedOr(status[0],65536u);
+            return;
+        }
+        uint offset=0;
+        for(uint i=0;i<patches;i++) {
+            uint h=contacts[base+4*i+2].w;
+            uint n=(h>>16)&255;
+            if((h&65535)!=offset || n==0 || n>6 || (contacts[base+4*i+3].x&65535)!=1) {
+                InterlockedOr(status[0],65536u);
+                return;
+            }
+            offset+=n;
+        }
+        if(offset!=points) {
+            InterlockedOr(status[0],65536u);
+            return;
+        }
+        patch=base+4*local;
+        uint h=contacts[patch+2].w;
+        count=(h>>16)&255;
+        point=base+16+(h&65535);
+        force=6*primitives+24*slot+(h&65535);
+    }
+    uint4 material=contacts[patch+2];
+    if(p.stage==0) {
+        uint mask=1u<<(manager%32),old;
+        InterlockedOr(status[p.frameStatus-1-manager/32],mask,old);
+        if((old&mask)!=0 || count==0 || count>6 || (source[m].w&2)!=0 ||
+           ((material.w>>16)&255)!=count ||
+           (manager<primitives && ((material.w&65535)!=0 || (contacts[patch+3].x&65535)!=0)))
+            InterlockedOr(status[0],65536u);
+        return;
+    }
+    uint start=p.pointStart+6*id;
+    uint pt=p.bodies*8+p.entries*7+2*start;
+    uint flags=material.w>>24;
+    source[m].w=(source[m].w&5u)|((flags&1)!=0 ? 8u : 0u)|(flags&16u);
+    source[m+1].w=count;
+    source[m+2].x=start;
+    source[m+3]=contacts[patch+1];
+    source[m+4].yzw=material.yxz;
+    source[m+6].z=p.forceBase+force;
+    for(uint j=0;j<count;j++) {
+        source[pt+2*j]=contacts[point+j];
+        source[pt+2*j+1]=uint4(0,0,0,0x7f7fffffu);
+    }
+}
 [numthreads(128,1,1)]
 void main(uint3 tid:SV_DispatchThreadID)
 {
@@ -29,6 +104,19 @@ void main(uint3 tid:SV_DispatchThreadID)
     }
     id-=p.first;
     uint manager=source[m+6].w;
+    if(p.meshPairs!=0) {
+        if(p.stage==0) {
+            if(upstream[0]!=0 || manager>=p.pairs) {
+                InterlockedOr(status[0],65536u);
+                return;
+            }
+        } else {
+            if(id==0) status[p.frameStatus]=status[0];
+            if(status[0]!=0) return;
+        }
+        gatherReports(m,manager,id);
+        return;
+    }
     if(p.stage==0) {
         if(upstream[0]!=0 || manager>=p.pairs) {
             InterlockedOr(status[0],65536u);

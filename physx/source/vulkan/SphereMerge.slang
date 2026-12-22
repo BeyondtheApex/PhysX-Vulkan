@@ -104,7 +104,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
             candidates[dst]=geometry[src];
             candidates[dst+1]=geometry[src+1];
             candidates[dst+50]=counts;
-            candidates[dst+51]=geometry[src+51];
+            candidates[dst+51]=uint4(geometry[src+51].xy,q.base,geometry[src+51].w);
             publishState(dst,q,geometry[src+51].x,counts);
         }
         return;

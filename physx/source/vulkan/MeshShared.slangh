@@ -8,7 +8,10 @@ struct Params {
     float clusterBias;
 };
 struct Query {
-    float4 lo,hi,shapePos,shapeQ,localCenter,meshPos,meshQ,scale,scaleQ;
+    float4 lo,hi,shapePos,shapeQ;
+    float3 localCenter;
+    uint previousBasePlusOne;
+    float4 meshPos,meshQ,scale,scaleQ;
     uint sphereMaterial,meshMaterial,flip,initialState;
     uint base,manager,meshShape,cacheSlot;
 };

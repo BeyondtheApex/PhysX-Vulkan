@@ -236,6 +236,9 @@ static bool replaySphereHistory(vk::MeshMidphase& pass,DeviceBuffers& io,const v
             data[0].cacheSlot=slot%n+1;
             if(!submit(8,true)) return false;
             data[0].cacheSlot=slot;
+            data[0].previousBasePlusOne=data[0].meshBase+2;
+            if(!submit(8,true)) return false;
+            data[0].previousBasePlusOne=0;
         }
         if(required) {
             s.capacity=required-1;

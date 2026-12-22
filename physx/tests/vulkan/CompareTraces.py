@@ -46,16 +46,18 @@ def compare_scenes(reference: Path, candidate: Path):
     # Event timing and multiplicity are exact. The remaining columns are
     # unrounded FP32 output printed with nine significant digits.
     names = ("height", "velocity", "wake", "height B", "velocity B", "impulse", "friction",
-             "x", "vx", "spin", "signed friction x", "rotation z", "rotation w")
+             "x", "vx", "spin", "signed friction x", "rotation z", "rotation w",
+             "z", "vz", "spin x", "spin y", "rotation x", "rotation y",
+             "face 0 impulse", "face 1 impulse", "face 2 impulse", "face 3 impulse")
     expected = reference.read_text(encoding="ascii").splitlines()
     actual = candidate.read_text(encoding="ascii").splitlines()
-    frames = 13*160
+    frames = 17*160
     if len(expected) <= frames or len(expected) != len(actual):
         raise ValueError("Incomplete scene trace")
     maxima = [0.0] * len(names)
     for index, (a, b) in enumerate(zip(expected[:frames], actual[:frames])):
         left, right = a.split(), b.split()
-        if len(left) != 8+len(names) or len(right) != 8+len(names) or left[:8] != right[:8] or (
+        if len(left) != 9+len(names) or len(right) != 9+len(names) or left[:8] != right[:8] or left[-1] != right[-1] or (
             int(left[0]), int(left[1])
         ) != divmod(index, 160):
             raise ValueError(f"Scene record {index} differs: {a} / {b}")

@@ -164,7 +164,7 @@ bool MeshMidphase::init()
            post.create(postCode,sizeof(postCode),sizeof(Params),4) &&
            merge.create(mergeCode,sizeof(mergeCode),sizeof(Params),4) &&
            refresh.create(refreshCode,sizeof(refreshCode),sizeof(Params),4) &&
-           reports.create(reportCode,sizeof(reportCode),sizeof(Params),4);
+           changes.init() && reports.create(reportCode,sizeof(reportCode),sizeof(Params),4);
 }
 bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
 {
@@ -188,6 +188,14 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
         for(const auto* b:buffers) if(b->handle==s.materials->handle) return false;
     }
     else if(s.materialCount) return false;
+    if(s.changes)
+    {
+        if(!s.spheres || !s.changes->handle || s.changes->size<ContactChanges::bytes(s.pairs) ||
+           s.changes->size>ctx.properties.limits.maxStorageBufferRange ||
+           (history.buffer && s.changes->handle==history.buffer->handle) ||
+           (s.materials && s.changes->handle==s.materials->handle)) return false;
+        for(const auto* b:buffers) if(b->handle==s.changes->handle) return false;
+    }
     if(!target || !s.scratch.handle || s.scratch.size<s.scratchBytes()) return false;
     if(s.spheres && (!PxIsFinite(s.toleranceLength) || s.toleranceLength<=0)) return false;
     if(s.pairs && (!s.records || s.geometry.size<VkDeviceSize(s.records)*16 ||
@@ -207,6 +215,7 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
     dep.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
     vkCmdPipelineBarrier(target,compute|copy|VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,copy,0,1,&dep,0,NULL,0,NULL);
     vkCmdFillBuffer(target,s.scratch.handle,0,sizeof(MeshStatus),0);
+    if(!s.pairs && s.changes) vkCmdFillBuffer(target,s.changes->handle,0,sizeof(ContactChangeHeader),0);
     dep.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(target,compute|copy,compute,0,1,&dep,0,NULL,0,NULL);
     if(!s.pairs) return true;
@@ -292,6 +301,7 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
         vkCmdDispatch(target,pairWidth,pairRows,1);
         vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
         if(s.materials) report(8);
+        if(s.changes) changes.record(target,s);
     }
     return true;
 }

@@ -27,13 +27,21 @@ void storeChange(uint index,uint slot,uint flags)
     // nbPatches / prevPatches / statusFlag / unused.
     packet[9+index*2]=((flags>>8)&255)|((flags>>16)&0xff00)|(flags&0xff0000);
 }
+uint4 managerState(uint i)
+{
+    return contacts[p.reserved!=0 ? p.reserved+i*53 : i*6+5];
+}
+uint managerPoints(uint i,uint4 state)
+{
+    return p.reserved!=0 ? state.w : contacts[i*6+4].w;
+}
 void scatter(uint i,uint4 base,uint split)
 {
     uint k=i*6;
-    uint4 event=contacts[k+5];
+    uint4 event=managerState(i);
     if(event.y!=0) storeChange(base.x,i,event.x);
     if(event.z!=0) storeChange(split+base.y,i,event.x);
-    uint4 meta=contacts[k+4];
+    uint4 meta=uint4(0,0,0,managerPoints(i,event));
     uint2 location=meta.w==0 ? uint2(0xffffffffu) : base.zw;
     writeSum(8+6*p.pairs+4*i,uint4(location,event.x,meta.w));
     if(meta.w==0) return;
@@ -41,6 +49,7 @@ void scatter(uint i,uint4 base,uint split)
     packet[at]=i;
     packet[at+1]=base.w;
     if(p.emitReports==0) return;
+    meta=contacts[k+4];
     uint patch=4*base.z;
     uint4 material=contacts[k+3];
     reports[patch]=uint4(0x3f800000u);
@@ -68,8 +77,8 @@ void main(uint3 tid:SV_DispatchThreadID,uint lane:SV_GroupIndex)
     uint4 value=0;
     if(i<p.count) {
         if(p.level==0) {
-            uint4 flags=contacts[i*6+5];
-            uint n=contacts[i*6+4].w;
+            uint4 flags=managerState(i);
+            uint n=managerPoints(i,flags);
             value=uint4(flags.yz,uint(n!=0),n);
         } else value=readSum(p.level+i*4);
     }

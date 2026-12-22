@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "PrimitiveNphase.h"
+#include "MeshMidphase.h"
 #include "PxContact.h"
 #include <cstddef>
 
@@ -45,9 +46,27 @@ void ContactChanges::record(VkCommandBuffer target,const PrimitiveStream& s)
     bind(target);
     params.pairs=s.pairs;
     params.emitReports=PxU32(s.reports!=NULL);
+    params.reserved=0;
+    scan(target);
+}
+
+void ContactChanges::record(VkCommandBuffer target,const MeshStream& s)
+{
+    const Buffer* buffers[]={&s.candidates,&s.scratch,s.changes,s.changes};
+    updateBindings(buffers,4);
+    bind(target);
+    params.pairs=s.pairs;
+    params.emitReports=0;
+    // Index of the first manager state vector. Zero selects primitive data.
+    params.reserved=4*s.capacity+52;
+    scan(target);
+}
+
+void ContactChanges::scan(VkCommandBuffer target)
+{
     // A uint32 count has at most five base-128 digits. Offsets are words.
-    PxU32 counts[6]={s.pairs},offsets[6]={0},depth=0;
-    PxU32 next=PxU32(dataBytes(s.pairs)/4);
+    PxU32 counts[6]={params.pairs},offsets[6]={0},depth=0;
+    PxU32 next=PxU32(dataBytes(params.pairs)/4);
     while(counts[depth]>128)
     {
         dispatch(target,0,counts[depth],offsets[depth],next);

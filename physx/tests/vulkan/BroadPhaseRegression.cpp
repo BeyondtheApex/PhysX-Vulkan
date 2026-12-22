@@ -197,6 +197,10 @@ struct ContactLog : PxSimulationEventCallback
 {
     unsigned found=0,persist=0,lost=0,points=0,anchors=0;
     unsigned expectedPoints=1;
+    unsigned meshFaces=0,faceOrder=0;
+    float faceImpulse[4]={};
+    PxShape* meshSlab=nullptr;
+    PxShape* secondary=nullptr;
     PxShape* boxShape=nullptr;
     unsigned boxPatches=0,boxPoints=0;
     float impulse=0,friction=0,tangent=0;
@@ -215,12 +219,37 @@ struct ContactLog : PxSimulationEventCallback
             if(pair.events&PxPairFlag::eNOTIFY_TOUCH_PERSISTS) ++persist;
             if(pair.events&PxPairFlag::eNOTIFY_TOUCH_LOST) { ++lost; continue; }
             PxContactPairPoint contacts[6];
-            PxContactPairFrictionAnchor patch[2];
+            PxContactPairFrictionAnchor patch[8];
             const auto n=pair.extractContacts(contacts,6);
-            const auto m=pair.extractFrictionAnchors(patch,2);
+            const auto m=pair.extractFrictionAnchors(patch,8);
             const bool box=boxShape && (pair.shapes[0]==boxShape || pair.shapes[1]==boxShape);
             if(box) ++boxPatches;
             valid &= n==(box ? boxPoints : expectedPoints) && n==pair.contactCount;
+            if(meshFaces) {
+                unsigned mask=0;
+                for(unsigned j=0;j<n;j++) {
+                    const auto& hit=contacts[j];
+                    unsigned face=hit.internalFaceIndex0!=PX_MAX_U32 ? hit.internalFaceIndex0 : hit.internalFaceIndex1;
+                    if(face>=meshFaces) valid=false;
+                    else {
+                        mask|=1u<<face;
+                        const unsigned side=hit.internalFaceIndex0!=PX_MAX_U32 ? 0u : 1u;
+                        valid &= (side ? hit.internalFaceIndex0 : hit.internalFaceIndex1)==PX_MAX_U32 &&
+                                 pair.shapes[side]->getGeometry().getType()==PxGeometryType::eTRIANGLEMESH;
+                        faceOrder=faceOrder*10+face*2+side+1;
+                        faceImpulse[face]=hit.impulse.magnitude();
+                    }
+                }
+                valid &= mask==(1u<<meshFaces)-1 && pair.patchCount==meshFaces;
+            }
+            if(meshSlab && !box && n==1) {
+                const auto& hit=contacts[0];
+                valid &= pair.patchCount==1 && PxAbs(hit.impulse.magnitude()-9.81f/60.f)<2e-6f;
+                const bool first=pair.shapes[0]==meshSlab || pair.shapes[0]==secondary;
+                valid &= (first || pair.shapes[1]==meshSlab || pair.shapes[1]==secondary) &&
+                         (first ? hit.internalFaceIndex0 : hit.internalFaceIndex1)<13 &&
+                         (first ? hit.internalFaceIndex1 : hit.internalFaceIndex0)==PX_MAX_U32;
+            }
             points+=n;
             anchors+=m;
             for(unsigned j=0;j<n;++j)
@@ -255,20 +284,46 @@ static PxConvexMesh* cookHull(PxPhysics& physics,const PxVec3* vertices,PxU32 co
 
 #include "HullRegression.h"
 
+static PxShape* triangleSurface(PxPhysics& physics,PxMaterial& material,unsigned faces,bool gpu=true)
+{
+    const PxVec3 vertices[]={{-3,0.5f,-3},{0,0.5f,3},{3,0.5f,-3},
+                             {-0.5f,-3,-3},{-0.5f,4,-3},{-0.5f,0.5f,3},
+                             {0.5f,-3,-3},{0.5f,0.5f,3},{0.5f,4,-3},
+                             {-3,-3,0.5f},{-3,4,0.5f},{3,0.5f,0.5f}};
+    const PxU32 indices[]={0,1,2,3,4,5,6,7,8,9,10,11};
+    PxCookingParams params(physics.getTolerancesScale());
+    params.buildGPUData=gpu;
+    PxTriangleMeshDesc desc;
+    desc.points.data=vertices;
+    desc.points.count=3*faces;
+    desc.points.stride=sizeof(PxVec3);
+    desc.triangles.data=indices;
+    desc.triangles.count=faces;
+    desc.triangles.stride=3*sizeof(PxU32);
+    PxTriangleMesh* mesh=PxCreateTriangleMesh(params,desc,physics.getPhysicsInsertionCallback());
+    if(!mesh) return nullptr;
+    auto* shape=physics.createShape(PxTriangleMeshGeometry(mesh),material);
+    mesh->release();
+    return shape;
+}
+
 enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest, HullRest, CapsuleRest, CapsuleImpact,
-                 SphereOnHull, CapsuleOnHull, BoxOnHull, HullOnHull };
+                 SphereOnHull, CapsuleOnHull, BoxOnHull, HullOnHull, SphereOnMesh, MeshCorner, MeshWake, MeshPocket };
 static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* trace,TraceCase mode)
 {
     const bool dynamicPair=mode==Elastic || mode==BoxImpact || mode==CapsuleImpact,slide=mode==Slide;
     const bool capsule=mode==CapsuleRest || mode==CapsuleImpact || mode==CapsuleOnHull;
     const bool hullFloor=mode==SphereOnHull || mode==CapsuleOnHull || mode==BoxOnHull || mode==HullOnHull;
+    const unsigned faces=mode==MeshPocket ? 4 : mode==MeshCorner ? 2 : mode==SphereOnMesh || mode==MeshWake ? 1 : 0;
+    const bool triangle=faces!=0;
+    const bool wake=mode==Wake || mode==MeshWake;
     const bool plane=mode==PlaneRest || mode==HullRest;
     const bool boxes=mode==BoxDrop || mode==BoxImpact || plane || mode==BoxOnHull || mode==HullOnHull;
     Dispatcher dispatcher;
     ContactLog log,totals;
     PxSceneDesc desc(physics.getTolerancesScale());
     desc.cpuDispatcher=&dispatcher;
-    desc.gravity=PxVec3(0,dynamicPair ? 0.f : -9.81f,0);
+    desc.gravity=PxVec3(faces>1 ? -2.f : 0.f,dynamicPair ? 0.f : -9.81f,faces==4 ? 3.f : 0.f);
     desc.filterShader=notifyContacts;
     desc.simulationEventCallback=&log;
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
@@ -291,7 +346,7 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
         if(!mesh) { scene->release(); return false; }
     }
     auto* material=physics.createMaterial(0.5f,0.5f,dynamicPair ? 1.f : 0.f);
-    const bool resting=plane || mode==CapsuleRest || hullFloor;
+    const bool resting=(triangle && !wake) || plane || mode==CapsuleRest || hullFloor;
     auto* a=physics.createRigidDynamic(PxTransform(PxVec3(0,slide || resting ? 0.5f : 2.f,0)));
     auto* b=dynamicPair ? physics.createRigidDynamic(PxTransform(PxVec3(0,0,0))) : nullptr;
     const PxTransform floorPose=plane ? PxTransform(PxVec3(0),PxQuat(0.5f,0.5f,0.5f,0.5f)) :
@@ -320,9 +375,11 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
     }
     else
     {
-        auto* surface=hullFloor ? physics.createShape(PxConvexMeshGeometry(mesh,PxMeshScale(PxVec3(4,1,3),PxQuat(PxIdentity))),*material) :
+        auto* surface=triangle ? triangleSurface(physics,*material,faces) :
+                      hullFloor ? physics.createShape(PxConvexMeshGeometry(mesh,PxMeshScale(PxVec3(4,1,3),PxQuat(PxIdentity))),*material) :
                       plane ? physics.createShape(PxPlaneGeometry(),*material) :
                               physics.createShape(PxBoxGeometry(10,0.5f,10),*material);
+        if(!surface) return false;
         if(hullFloor) mesh->release();
         ground->attachShape(*surface);
         surface->release();
@@ -333,20 +390,25 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
     for(unsigned frame=0;frame<160 && ok;++frame)
     {
         if(slide && frame<8) a->addForce(PxVec3(1.5f,0,0));
-        if(mode==Wake && frame==80)
+        if(wake && frame==80)
         {
             ok &= a->isSleeping();
             a->setLinearVelocity(PxVec3(0,2,0));
         }
         log=ContactLog();
-        log.expectedPoints=capsule ? 2 : boxes ? 4 : 1;
+        log.expectedPoints=triangle ? faces : capsule ? 2 : boxes ? 4 : 1;
+        log.meshFaces=faces;
         PxU32 error=0;
         ok &= scene->simulate(1.f/60.f) && scene->fetchResults(true,&error) && !error && log.valid;
-        std::fprintf(trace,"%d %u %u %u %u %u %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n",int(mode),frame,
+        std::fprintf(trace,"%d %u %u %u %u %u %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g ",int(mode),frame,
             unsigned(a->isSleeping()),log.found,log.persist,log.lost,log.points,log.anchors,
             a->getGlobalPose().p.y,a->getLinearVelocity().y,a->getWakeCounter(),b ? b->getGlobalPose().p.y : 0.f,
             b ? b->getLinearVelocity().y : 0.f,log.impulse,log.friction,a->getGlobalPose().p.x,
             a->getLinearVelocity().x,a->getAngularVelocity().z,log.tangent,a->getGlobalPose().q.z,a->getGlobalPose().q.w);
+        std::fprintf(trace,"%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u\n",
+            a->getGlobalPose().p.z,a->getLinearVelocity().z,a->getAngularVelocity().x,a->getAngularVelocity().y,
+            a->getGlobalPose().q.x,a->getGlobalPose().q.y,
+            log.faceImpulse[0],log.faceImpulse[1],log.faceImpulse[2],log.faceImpulse[3],log.faceOrder);
         totals.found+=log.found;
         totals.persist+=log.persist;
         totals.lost+=log.lost;
@@ -355,12 +417,13 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
         totals.impulse+=log.impulse;
         totals.friction+=log.friction;
     }
-    ok &= totals.found==(mode==Wake ? 2u : 1u) && totals.lost==(slide || mode==BoxDrop || resting ? 0u : 1u) &&
+    ok &= totals.found==(wake ? 2u : 1u) && totals.lost==(slide || mode==BoxDrop || resting ? 0u : 1u) &&
           totals.points && totals.impulse>0.f;
     if(slide) ok &= totals.friction>1.f && a->getAngularVelocity().z<0 && a->getLinearVelocity().x>0;
     else if(b) ok &= a->getLinearVelocity().y>0 && b->getLinearVelocity().y<0;
     else ok &= a->isSleeping() && totals.persist>0 && totals.anchors>0;
     std::printf("Scene TGS %s found/persist/lost %u/%u/%u, points %u, anchors %u, impulse %.9g: %s\n",
+        mode==MeshPocket ? "mesh pocket" : mode==MeshWake ? "mesh wake" : mode==SphereOnMesh ? "sphere mesh" : mode==MeshCorner ? "mesh corner" :
         mode==BoxOnHull ? "box hull" : mode==HullOnHull ? "hull hull" :
         hullFloor ? (capsule ? "capsule hull" : "sphere hull") : capsule ? (b ? "capsule impact" : "capsule box") :
         mode==HullRest ? "hull plane" : plane ? "box plane" :
@@ -377,10 +440,39 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
 
 // Force manager growth across a scan workgroup, swap removal of live
 // contacts, edge reuse and an empty bucket. Check all surviving bodies.
-enum ChurnCase { BoxChurn, PlaneChurn, CapsuleChurn };
+// Only triangle zero touches the spheres. Twelve remote strips have
+// overlapping AABBs and force a retry of the initial 8-candidate reservation.
+static PxShape* cookWideSurface(PxPhysics& physics,PxMaterial& material)
+{
+    PxVec3 vertices[39]={{-48,0,-40},{0,0,48},{48,0,-40}};
+    PxU32 indices[39];
+    for(unsigned i=0;i<39;++i) indices[i]=i;
+    for(unsigned i=1;i<13;++i)
+    {
+        const float edge=52.f+float(i);
+        vertices[3*i]=PxVec3(-20,0,edge);
+        vertices[3*i+1]=PxVec3(-20,0,edge+0.5f);
+        vertices[3*i+2]=PxVec3(edge,0,-20);
+    }
+    PxCookingParams params(physics.getTolerancesScale());
+    params.buildGPUData=true;
+    PxTriangleMeshDesc desc;
+    desc.points.data=vertices;
+    desc.points.count=39;
+    desc.points.stride=sizeof(PxVec3);
+    desc.triangles.data=indices;
+    desc.triangles.count=13;
+    desc.triangles.stride=3*sizeof(PxU32);
+    auto* mesh=PxCreateTriangleMesh(params,desc,physics.getPhysicsInsertionCallback());
+    if(!mesh) return nullptr;
+    auto* shape=physics.createShape(PxTriangleMeshGeometry(mesh),material);
+    mesh->release();
+    return shape;
+}
+enum ChurnCase { BoxChurn, PlaneChurn, CapsuleChurn, MeshChurn };
 static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,ChurnCase mode)
 {
-    const bool plane=mode==PlaneChurn,capsule=mode==CapsuleChurn;
+    const bool plane=mode==PlaneChurn,capsule=mode==CapsuleChurn,mesh=mode==MeshChurn;
     Dispatcher dispatcher;
     ContactLog log;
     PxSceneDesc desc(physics.getTolerancesScale());
@@ -399,10 +491,11 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,ChurnCase
 #endif
     if(!scene) return false;
     auto* material=physics.createMaterial(0.5f,0.5f,0.f);
-    auto* ground=physics.createRigidStatic(plane ? PxTransform(PxVec3(0),PxQuat(0.5f,0.5f,0.5f,0.5f)) :
+    auto* ground=physics.createRigidStatic(mesh ? PxTransform(PxIdentity) : plane ? PxTransform(PxVec3(0),PxQuat(0.5f,0.5f,0.5f,0.5f)) :
                                                  PxTransform(PxVec3(0,-0.5f,0)));
-    auto* slab=plane ? physics.createShape(PxPlaneGeometry(),*material) :
+    auto* slab=mesh ? cookWideSurface(physics,*material) : plane ? physics.createShape(PxPlaneGeometry(),*material) :
                        physics.createShape(PxBoxGeometry(30,0.5f,30),*material);
+    if(!slab) { ground->release(); material->release(); scene->release(); return false; }
     ground->attachShape(*slab);
     slab->release();
     scene->addActor(*ground);
@@ -412,9 +505,9 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,ChurnCase
     // touching. Check six-point clipped faces and persistent plane or
     // capsule manifolds across growth of the contact allocation.
     PxRigidStatic* base=nullptr;
-    if(mode==BoxChurn)
+    if(mode==BoxChurn || mesh)
     {
-        base=physics.createRigidStatic(PxTransform(PxVec3(47.75f,-0.5f,0.3125f),PxQuat(0,0.6f,0,0.8f)));
+        base=physics.createRigidStatic(PxTransform(PxVec3(mesh ? 111.75f : 47.75f,-0.5f,0.3125f),PxQuat(0,0.6f,0,0.8f)));
         auto* support=physics.createShape(PxBoxGeometry(0.75f,0.5f,1),*material);
         base->attachShape(*support);
         support->release();
@@ -423,19 +516,34 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,ChurnCase
     auto* probe=capsule ? physics.createShape(PxCapsuleGeometry(0.5f,0.75f),*material)
                         : physics.createShape(PxBoxGeometry(1,0.5f,1),*material);
     PxRigidDynamic* extra=nullptr;
+    PxRigidDynamic* survivor=nullptr;
+    PxRigidStatic* other=nullptr;
+    PxShape* second=nullptr;
     bool ok=true;
     for(unsigned step=0;step<12 && ok;++step)
     {
         unsigned existing=0,added=0;
-        const bool extend=step==1 || step==2 || step==6 || step==8 || step==10;
+        const bool extend=step==1 || step==2 || step==6 || step==8 || step==10 || (mesh && step==9);
         if(!extend && extra) { extra->release(); extra=nullptr; }
         else if(extend && !extra)
         {
-            extra=physics.createRigidDynamic(PxTransform(PxVec3(capsule ? 18.f : 48.f,0.5f,0)));
+            extra=physics.createRigidDynamic(PxTransform(PxVec3(capsule ? 18.f : mesh ? 112.f : 48.f,0.5f,0)));
             ok &= extra->attachShape(*probe) && scene->addActor(*extra);
             ++added;
         }
         else if(extend) ++existing;
+        // This mesh becomes the sole resident when the first batch is
+        // removed. Its live manager must follow the relocated geometry.
+        if(mesh && step==3)
+        {
+            other=physics.createRigidStatic(PxTransform(PxVec3(-160,-0.5f,0)));
+            second=triangleSurface(physics,*material,1);
+            survivor=physics.createRigidDynamic(PxTransform(PxVec3(-160,0.5f,0)));
+            ok &= second && other->attachShape(*second) && scene->addActor(*other) &&
+                  survivor->attachShape(*sphere) && scene->addActor(*survivor);
+            ++added;
+        }
+        else if(survivor) ++existing;
         for(unsigned i=0;i<137;++i)
         {
             const bool wanted=step<2 ? i<3 : step<5 ? true : step<7 ? i%3==1 :
@@ -453,11 +561,14 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,ChurnCase
         }
         log=ContactLog();
         log.boxShape=probe;
+        log.meshSlab=mesh ? slab : nullptr;
+        log.secondary=second;
         log.boxPoints=capsule ? 2u : plane ? 4u : 6u;
         PxU32 error=0;
         ok &= scene->simulate(1.f/60.f) && scene->fetchResults(true,&error) && !error;
         ok &= log.valid && log.found==added && log.persist==existing && log.boxPatches==unsigned(extend) &&
               log.points==existing+added+(extend ? log.boxPoints-1 : 0u);
+        if(survivor) ok &= PxAbs(survivor->getGlobalPose().p.y-0.5f)<1e-5f && survivor->getLinearVelocity().magnitude()<1e-5f;
         if(extra) ok &= extra->getGlobalPose().isValid() && extra->getLinearVelocity().isFinite();
         for(auto* body:bodies) if(body)
             ok &= PxAbs(body->getGlobalPose().p.y-0.5f)<1e-5f && body->getLinearVelocity().magnitude()<1e-5f;
@@ -467,6 +578,9 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,ChurnCase
     }
     for(auto* body:bodies) if(body) body->release();
     if(extra) extra->release();
+    if(survivor) survivor->release();
+    if(other) other->release();
+    if(second) second->release();
     probe->release();
     if(base) base->release();
     sphere->release();
@@ -474,7 +588,7 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,ChurnCase
     material->release();
     scene->release();
     std::printf("Scene manager churn, 137 spheres and %s: %s\n",
-                capsule ? "capsule PCM" : plane ? "plane PCM" : "six-point box patches",ok ? "PASS" : "FAIL");
+                mesh ? "mesh and box PCM" : capsule ? "capsule PCM" : plane ? "plane PCM" : "six-point box patches",ok ? "PASS" : "FAIL");
     return ok;
 }
 
@@ -582,35 +696,44 @@ static bool testNoFallback(PxPhysics& physics,Errors& errors)
     return !scene && !errors.expectedError;
 }
 
-static bool testRejectedPair(PxPhysics& physics,DeviceContext& context,Errors& errors)
+enum RejectCase { CpuHull, CpuMesh, AverageMesh };
+static bool testRejectedPair(PxPhysics& physics,DeviceContext& context,Errors& errors,RejectCase mode)
 {
     Dispatcher dispatcher;
     PxSceneDesc desc(physics.getTolerancesScale());
     desc.cpuDispatcher=&dispatcher;
     desc.filterShader=filter;
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    if(mode==AverageMesh) desc.flags|=PxSceneFlag::eENABLE_AVERAGE_POINT;
     desc.solverType=PxSolverType::eTGS;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
     auto* scene=PxCreateVulkanScene(physics,desc,context);
     if(!scene) return false;
     auto* material=physics.createMaterial(0.5f,0.5f,0.f);
     const PxVec3 vertices[]={{0,0.5f,0},{-0.5f,-0.5f,-0.5f},{0.5f,-0.5f,-0.5f},{0,-0.5f,0.5f}};
-    auto* mesh=cookHull(physics,vertices,4,false);
-    if(!mesh) { material->release(); scene->release(); return false; }
-    auto* shape=physics.createShape(PxConvexMeshGeometry(mesh),*material);
-    mesh->release();
-    auto* a=physics.createRigidDynamic(PxTransform(PxVec3(0,0,0)));
+    PxShape* shape=nullptr;
+    if(mode==CpuHull)
+    {
+        auto* mesh=cookHull(physics,vertices,4,false);
+        if(mesh) { shape=physics.createShape(PxConvexMeshGeometry(mesh),*material); mesh->release(); }
+    }
+    else shape=triangleSurface(physics,*material,1,mode==AverageMesh);
+    if(!shape) { material->release(); scene->release(); return false; }
+    PxRigidActor* a=mode==CpuHull ? static_cast<PxRigidActor*>(physics.createRigidDynamic(PxTransform(PxIdentity))) :
+                                   static_cast<PxRigidActor*>(physics.createRigidStatic(PxTransform(PxIdentity)));
     auto* b=physics.createRigidDynamic(PxTransform(PxVec3(0,0.8f,0)));
     a->attachShape(*shape);
-    auto* box=physics.createShape(PxBoxGeometry(0.5f,0.5f,0.5f),*material);
-    b->attachShape(*box);
-    box->release();
+    auto* probe=mode==CpuHull ? physics.createShape(PxBoxGeometry(0.5f,0.5f,0.5f),*material) :
+                               physics.createShape(PxSphereGeometry(0.5f),*material);
+    b->attachShape(*probe);
+    probe->release();
     shape->release();
     scene->addActor(*a);
     scene->addActor(*b);
     PxU32 state=0;
     errors.expectedCode=PxErrorCode::eINTERNAL_ERROR;
-    errors.expectedError="incompatible convex hull or allocation failure";
+    errors.expectedError=mode==CpuHull ? "incompatible convex hull or allocation failure" :
+                         mode==CpuMesh ? "GPU mesh cooking data" : "unsupported triangle mesh average contacts";
     bool ok=scene->simulate(1.f/60.f) && scene->fetchResults(true,&state);
     ok &= !errors.expectedError && state==PxU32(PxErrorCode::eINTERNAL_ERROR);
     errors.expectedCode=PxErrorCode::eINVALID_OPERATION;
@@ -722,15 +845,21 @@ int main(int argc,char** argv)
     ok &= testDynamicsTrace(*physics,*context,dynamics,CapsuleOnHull);
     ok &= testDynamicsTrace(*physics,*context,dynamics,BoxOnHull);
     ok &= testDynamicsTrace(*physics,*context,dynamics,HullOnHull);
+    ok &= testDynamicsTrace(*physics,*context,dynamics,SphereOnMesh);
+    ok &= testDynamicsTrace(*physics,*context,dynamics,MeshCorner);
+    ok &= testDynamicsTrace(*physics,*context,dynamics,MeshWake);
+    ok &= testDynamicsTrace(*physics,*context,dynamics,MeshPocket);
     ok &= testHullBatch(*physics,*context,dynamics);
     ok &= std::fclose(dynamics)==0;
     ok &= testManagerChurn(*physics,*context,BoxChurn);
     ok &= testManagerChurn(*physics,*context,PlaneChurn);
     ok &= testManagerChurn(*physics,*context,CapsuleChurn);
+    ok &= testManagerChurn(*physics,*context,MeshChurn);
 #ifndef TEST_CUDA
     if(!testRollback(*context,errors)) { std::puts("rollback failed"); ok=false; }
     if(!testNoFallback(*physics,errors)) { std::puts("CPU substitution guard failed"); ok=false; }
-    if(!testRejectedPair(*physics,*context,errors)) { std::puts("unimplemented geometry guard failed"); ok=false; }
+    for(auto mode : {CpuHull,CpuMesh,AverageMesh})
+        if(!testRejectedPair(*physics,*context,errors,mode)) { std::puts("geometry guard failed"); ok=false; }
     if(!testSceneOverflow(*physics,errors)) { std::puts("scene overflow guard failed"); ok=false; }
     // A live broadphase holds a strong context reference.
     context->release();
