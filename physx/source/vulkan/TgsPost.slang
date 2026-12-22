@@ -108,8 +108,13 @@ void main(uint3 tid:SV_DispatchThreadID)
     bool frozen=sleepCheck(k,slot,node,motion,spin,linear,angular);
     if(!frozen) {
         float4 q=asfloat(scene[k+7]),d=asfloat(bodies[b+2]);
-        float4 next=float4(d.w*q.xyz+q.w*d.xyz+cross(d.xyz,q.xyz),d.w*q.w-inner(d.xyz,q.xyz));
-        scene[k+7]=asuint(normalize(next));
+        // Compose the delta in world space, retaining the multiply-add
+        // order of each component through normalization.
+        float3 sum=mad(d.w,q.xyz,q.w*d.xyz);
+        float4 next=float4(mad(-q.yzx,d.zxy,mad(d.yzx,q.zxy,sum)),
+                           mad(-d.z,q.z,mad(-d.y,q.y,mad(d.w,q.w,-d.x*q.x))));
+        float norm2=mad(next.w,next.w,inner(next.xyz,next.xyz));
+        scene[k+7]=asuint(next*rsqrt(norm2));
         scene[k+8].xyz=asuint(asfloat(scene[k+8].xyz)+asfloat(bodies[b+3].xyz));
     }
     scene[k+8].w=0;

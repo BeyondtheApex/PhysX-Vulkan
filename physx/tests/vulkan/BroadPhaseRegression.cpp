@@ -196,7 +196,7 @@ static PxFilterFlags notifyContacts(PxFilterObjectAttributes,PxFilterData,PxFilt
 struct ContactLog final : PxSimulationEventCallback
 {
     unsigned found=0,persist=0,lost=0,points=0,anchors=0;
-    float impulse=0,friction=0;
+    float impulse=0,friction=0,tangent=0;
     bool valid=true;
     void onConstraintBreak(PxConstraintInfo*,PxU32) override {}
     void onWake(PxActor**,PxU32) override {}
@@ -228,13 +228,16 @@ struct ContactLog final : PxSimulationEventCallback
             {
                 valid &= patch[j].position.isFinite() && patch[j].impulse.isFinite();
                 friction+=patch[j].impulse.magnitude();
+                tangent+=patch[j].impulse.x;
             }
         }
     }
 };
 
-static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* trace,bool dynamicPair)
+enum TraceCase { Wake, Elastic, Slide };
+static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* trace,TraceCase mode)
 {
+    const bool dynamicPair=mode==Elastic,slide=mode==Slide;
     Dispatcher dispatcher;
     ContactLog log,totals;
     PxSceneDesc desc(physics.getTolerancesScale());
@@ -243,23 +246,24 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
     desc.filterShader=notifyContacts;
     desc.simulationEventCallback=&log;
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    if(slide) desc.flags|=PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS;
     desc.solverType=PxSolverType::eTGS;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
 #ifdef TEST_CUDA
     desc.cudaContextManager=&context;
     auto* scene=physics.createScene(desc);
 #else
-    auto* scene=dynamicPair ? PxCreateVulkanScene(physics,desc,context) : physics.createScene(desc);
+    auto* scene=mode==Wake ? physics.createScene(desc) : PxCreateVulkanScene(physics,desc,context);
 #endif
     if(!scene) return false;
     auto* material=physics.createMaterial(0.5f,0.5f,dynamicPair ? 1.f : 0.f);
-    auto* a=physics.createRigidDynamic(PxTransform(PxVec3(0,2,0)));
+    auto* a=physics.createRigidDynamic(PxTransform(PxVec3(0,slide ? 0.5f : 2.f,0)));
     auto* b=dynamicPair ? physics.createRigidDynamic(PxTransform(PxVec3(0,0,0))) : nullptr;
     auto* ground=dynamicPair ? nullptr : physics.createRigidStatic(PxTransform(PxVec3(0,-0.5f,0)));
     auto* sphere=physics.createShape(PxSphereGeometry(0.5f),*material);
     a->attachShape(*sphere);
     a->setSolverIterationCounts(8,3);
-    a->setLinearVelocity(PxVec3(0,dynamicPair ? -2.f : 0.f,0));
+    a->setLinearVelocity(PxVec3(slide ? 1.5f : 0.f,dynamicPair ? -2.f : 0.f,0));
     scene->addActor(*a);
     if(b)
     {
@@ -278,7 +282,8 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
     bool ok=true;
     for(unsigned frame=0;frame<160 && ok;++frame)
     {
-        if(!b && frame==80)
+        if(slide && frame<8) a->addForce(PxVec3(1.5f,0,0));
+        if(mode==Wake && frame==80)
         {
             ok &= a->isSleeping();
             a->setLinearVelocity(PxVec3(0,2,0));
@@ -286,22 +291,25 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
         log=ContactLog();
         PxU32 error=0;
         ok &= scene->simulate(1.f/60.f) && scene->fetchResults(true,&error) && !error && log.valid;
-        std::fprintf(trace,"%d %u %u %u %u %u %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n",int(dynamicPair),frame,
+        std::fprintf(trace,"%d %u %u %u %u %u %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n",int(mode),frame,
             unsigned(a->isSleeping()),log.found,log.persist,log.lost,log.points,log.anchors,
             a->getGlobalPose().p.y,a->getLinearVelocity().y,a->getWakeCounter(),b ? b->getGlobalPose().p.y : 0.f,
-            b ? b->getLinearVelocity().y : 0.f,log.impulse,log.friction);
+            b ? b->getLinearVelocity().y : 0.f,log.impulse,log.friction,a->getGlobalPose().p.x,
+            a->getLinearVelocity().x,a->getAngularVelocity().z,log.tangent,a->getGlobalPose().q.z,a->getGlobalPose().q.w);
         totals.found+=log.found;
         totals.persist+=log.persist;
         totals.lost+=log.lost;
         totals.points+=log.points;
         totals.anchors+=log.anchors;
         totals.impulse+=log.impulse;
+        totals.friction+=log.friction;
     }
-    ok &= totals.found==(b ? 1u : 2u) && totals.lost==1 && totals.points && totals.impulse>0.f;
-    if(b) ok &= a->getLinearVelocity().y>0 && b->getLinearVelocity().y<0;
+    ok &= totals.found==(mode==Wake ? 2u : 1u) && totals.lost==(slide ? 0u : 1u) && totals.points && totals.impulse>0.f;
+    if(slide) ok &= totals.friction>1.f && a->getAngularVelocity().z<0 && a->getLinearVelocity().x>0;
+    else if(b) ok &= a->getLinearVelocity().y>0 && b->getLinearVelocity().y<0;
     else ok &= a->isSleeping() && totals.persist>0 && totals.anchors>0;
     std::printf("Scene TGS %s found/persist/lost %u/%u/%u, points %u, anchors %u, impulse %.9g: %s\n",
-        b ? "dynamic" : "wake",totals.found,totals.persist,totals.lost,totals.points,totals.anchors,
+        slide ? "slide" : b ? "dynamic" : "wake",totals.found,totals.persist,totals.lost,totals.points,totals.anchors,
         totals.impulse,ok ? "PASS" : "FAIL");
     a->release();
     if(b) b->release();
@@ -603,8 +611,9 @@ int main(int argc,char** argv)
     FILE* dynamics=std::fopen(argv[2],"wb");
 #endif
     if(!dynamics) return 3;
-    ok &= testDynamicsTrace(*physics,*context,dynamics,false);
-    ok &= testDynamicsTrace(*physics,*context,dynamics,true);
+    ok &= testDynamicsTrace(*physics,*context,dynamics,Wake);
+    ok &= testDynamicsTrace(*physics,*context,dynamics,Elastic);
+    ok &= testDynamicsTrace(*physics,*context,dynamics,Slide);
     ok &= std::fclose(dynamics)==0;
     ok &= testManagerChurn(*physics,*context);
 #ifndef TEST_CUDA

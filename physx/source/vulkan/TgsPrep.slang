@@ -46,7 +46,7 @@ float inner(float3 x,float3 y)
 float3 rotate(float4 q,float3 v)
 {
     v*=2.0;
-    return v*(q.w*q.w-0.5)+cross(q.xyz,v)*q.w+q.xyz*inner(q.xyz,v);
+    return mad(q.xyz,inner(q.xyz,v),mad(v,mad(q.w,q.w,-0.5),cross(q.xyz,v)*q.w));
 }
 float3 inverseRotate(float4 q,float3 v) { return rotate(float4(-q.xyz,q.w),v); }
 float3 inertia(Body b,float3 v)

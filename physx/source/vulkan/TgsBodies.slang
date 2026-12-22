@@ -66,7 +66,8 @@ void integrate(uint id, uint dst)
     float3 ang = float3(a.w,b.xy);
     float3 omega = ang;
     if (id >= p.start)
-        omega = bodies[id].inertia0.xyz*ang.x + bodies[id].inertia1.xyz*ang.y + bodies[id].inertia2.xyz*ang.z;
+        omega = mad(bodies[id].inertia2.xyz,ang.z,
+                    mad(bodies[id].inertia0.xyz,ang.x,bodies[id].inertia1.xyz*ang.y));
     omega = locked(omega,locks>>3);
     float dt = p.gravityDt.w;
     precise float3 delta = locked(a.xyz,locks)*dt;
@@ -79,12 +80,22 @@ void integrate(uint id, uint dst)
     bodies[id].deltaScale.xyz += delta;
     float w2 = dot(omega,omega);
     if (w2 != 0.0) {
-        float w = sqrt(w2);
+        // Preserve exact angular speed for rotation around a single axis.
+        // A rounded sqrt(x*x) can perturb the next contact's anchor error.
+        float3 absolute=abs(omega);
+        float greatest=max(absolute.x,max(absolute.y,absolute.z));
+        bool axial=uint(absolute.x!=0)+uint(absolute.y!=0)+uint(absolute.z!=0)==1;
+        float w=axial ? greatest : sqrt(w2);
         float angle = w*0.5*dt;
         float3 u = omega*(sin(angle)/w);
         float4 q = bodies[id].rotation;
-        float4 product = float4(u*q.w+cross(u,q.xyz),-dot(u,q.xyz));
-        bodies[id].rotation = normalize(product+q*cos(angle));
+        // Multiply (u,0) by q and add q*cos(angle) in the same component
+        // order as the frame composition. Normalize after every substep.
+        float4 product=float4(mad(-q.yzx,u.zxy,mad(u.yzx,q.zxy,u*q.w)),
+                              mad(-u.z,q.z,mad(-u.y,q.y,-u.x*q.x)));
+        float4 next=mad(q,cos(angle),product);
+        float norm2=mad(next.w,next.w,mad(next.z,next.z,mad(next.x,next.x,next.y*next.y)));
+        bodies[id].rotation=next*rsqrt(norm2);
     }
 }
 
