@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "TgsPrep.h"
+#include "PrimitiveData.h"
 
 namespace physx { namespace vk {
 bool TgsPrep::init()
@@ -8,7 +9,11 @@ bool TgsPrep::init()
     static const PxU32 code[] = {
 #include "TgsPrep.inl"
     };
-    return create(code,sizeof(code),sizeof(Params),4);
+    static const PxU32 gatherCode[] = {
+#include "TgsPrimitive.inl"
+    };
+    return create(code,sizeof(code),sizeof(Params),4) &&
+        primitive.create(gatherCode,sizeof(gatherCode),sizeof(PrimitiveParams),4);
 }
 
 bool TgsPrep::prepare(const PrepStream& s, const ContactStream& stream, const AverageParams& p,
@@ -30,12 +35,41 @@ bool TgsPrep::prepare(const PrepStream& s, const ContactStream& stream, const Av
        !PxIsFinite(s.bounceThreshold) || !PxIsFinite(s.frictionOffset) ||
        !PxIsFinite(s.correlationDistance) || !PxIsFinite(s.bias))
         return false;
+    if(s.primitives)
+    {
+        const PrimitiveRange& r=*s.primitives;
+        if(!s.plan || !r.managers || !r.count || PxU64(r.first)+r.count>entries ||
+           PxU64(r.firstPoint)+2*PxU64(r.count)>s.points || r.status.size<4 ||
+           r.contacts.size<PxU64(r.managers)*sizeof(PrimitiveContact)) return false;
+        input={r.first,r.count,r.firstPoint,r.managers,PxU32(total),entries,claimBase-1,0,0};
+        const Buffer* src[]={&r.contacts,&r.status,&s.source,&status};
+        primitive.updateBindings(src,4);
+    }
     params = {PxU32(total),PxU32(patches),s.points,s.indices,s.previousBase,s.previousCount,s.currentBase,0,
               step,s.invStep,s.dt,invDt,s.bounceThreshold,s.frictionOffset,s.correlationDistance,s.bias,0,
               s.forceCount,s.reportCount,PxU32(reportBase),claimBase,entries,routeBase,s.plan ? s.plan->maxPartitions() : 0};
     const Buffer* buffers[] = {&s.source,&s.cache,&stream.data,&status};
     updateBindings(buffers,4);
     return true;
+}
+
+void TgsPrep::gatherPrimitives(VkCommandBuffer target)
+{
+    const PxU32 groups=(input.entries+127)/128,rows=(groups+65534)/65535;
+    const PxU32 width=(groups+rows-1)/rows;
+    input.rowSize=width*128;
+    primitive.bind(target);
+    VkMemoryBarrier barrier={};
+    barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+    barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+    for(input.stage=0;input.stage<2;++input.stage)
+    {
+        vkCmdPushConstants(target,primitive.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(input),&input);
+        vkCmdDispatch(target,width,rows,1);
+        vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0,1,&barrier,0,NULL,0,NULL);
+    }
 }
 
 void TgsPrep::dispatch(VkCommandBuffer cmdBuffer, Stage stage)

@@ -1,0 +1,257 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Vulkan implementation of PhysX's sphere bucket, including plane/capsule
+// and capsule/capsule. A manager owns its patch and both point slots, so
+// changes of touch state never depend on a global allocation order.
+struct Params { uint pairs,shapes,materials,transforms,rowSize,stage,bodyCapacity; };
+[[vk::push_constant]] ConstantBuffer<Params> p;
+[[vk::binding(0,0)]] StructuredBuffer<uint4> data;
+[[vk::binding(1,0)]] StructuredBuffer<float4> poses;
+[[vk::binding(2,0)]] RWStructuredBuffer<uint4> output;
+[[vk::binding(3,0)]] RWStructuredBuffer<uint> status;
+
+struct Shape {
+    float3 size;
+    uint type,material;
+    float4 q;
+    float3 pos;
+    float distance;
+};
+float3 rotate(float4 q,float3 v);
+float4 multiply(float4 a,float4 b);
+Shape loadShape(uint id,uint transformId)
+{
+    Shape s;
+    uint base=p.pairs+2*id;
+    s.size=asfloat(data[base].xyz);
+    s.type=data[base].w;
+    s.material=data[base+1].x;
+    float4 t;
+    if(p.bodyCapacity==0) {
+        s.q=poses[transformId*2];
+        t=poses[transformId*2+1];
+    } else {
+        uint k=p.pairs+2*(p.shapes+p.materials)+transformId*3;
+        s.q=asfloat(data[k]);
+        t=asfloat(data[k+1]);
+        uint node=data[k+2].x;
+        if(node<p.bodyCapacity) {
+            float4 q=poses[node*14+7];
+            s.q=multiply(q,s.q);
+            t.xyz=rotate(q,t.xyz)+poses[node*14+8].xyz;
+        } else if(node!=0xffffffffu) s.q=0; // rejected by pose validation
+    }
+    s.pos=t.xyz;
+    s.distance=t.w;
+    return s;
+}
+uint materialBase(uint id) { return p.pairs+2*(p.shapes+id); }
+uint validate(Shape s)
+{
+    if(s.material>=p.materials || s.material>65535) return 1;
+    if(!all(isfinite(s.q)) || abs(dot(s.q,s.q)-1)>0.02 || !all(isfinite(s.pos)) ||
+       !isfinite(s.distance) || s.distance<0 ||
+       (s.type==0 && (!(s.size.x>0) || !isfinite(s.size.x))) ||
+       (s.type==2 && (s.size.x<0 || s.size.y<=0 || !all(isfinite(s.size.xy)))) ||
+       (s.type==3 && (any(s.size<=0) || !all(isfinite(s.size))))) return 4;
+    uint m=materialBase(s.material);
+    if(!all(isfinite(asfloat(data[m]))) || any(data[m+1].yzw>3) || data[m+1].x>255) return 8;
+    return 0;
+}
+float combine(float a,float b,uint mode)
+{
+    if(mode==0) return (a+b)*0.5;
+    if(mode==1) return min(a,b);
+    if(mode==2) return a*b;
+    return max(a,b);
+}
+float4 material(uint i,uint j,out uint flags)
+{
+    uint a=materialBase(i),b=materialBase(j);
+    float4 x=asfloat(data[a]),y=asfloat(data[b]);
+    uint4 f=data[a+1],g=data[b+1];
+    uint3 mode=max(f.yzw,g.yzw);
+    flags=f.x|g.x;
+    float dyn=0,sta=0;
+    if((flags&1)!=0) flags|=2;
+    else {
+        dyn=max(combine(x.x,y.x,mode.x),0.0);
+        sta=max(combine(x.y,y.y,mode.x),dyn);
+    }
+    bool cx=x.z<0,cy=y.z<0;
+    bool ax=(f.x&16)!=0,ay=(g.x&16)!=0;
+    if(cx && cy && ax!=ay) return float4(sta,dyn,ax ? x.zw : y.zw);
+    float r=combine(x.z,y.z,cx!=cy ? 1 : mode.y);
+    float d=combine(x.w,y.w,cx!=cy ? 3 : mode.z);
+    if(cx && cy && mode.y==2) r=-r;
+    return float4(sta,dyn,r,d);
+}
+float inner(float3 a,float3 b) { return mad(a.z,b.z,mad(a.x,b.x,a.y*b.y)); }
+float sq(float3 v) { return inner(v,v); }
+float3 axis(float4 q)
+{
+    float x=q.x*2,w=q.w*2;
+    return float3(mad(q.x,x,mad(q.w,w,-1.0)),mad(q.y,x,q.z*w),mad(q.z,x,-q.y*w));
+}
+float3 rotate(float4 q,float3 v)
+{
+    float3 d=v*2;
+    return mad(q.xyz,inner(q.xyz,d),mad(d,mad(q.w,q.w,-0.5),cross(q.xyz,d)*q.w));
+}
+float4 conjugate(float4 q) { return float4(-q.xyz,q.w); }
+float4 multiply(float4 a,float4 b)
+{
+    return float4(a.w*b.xyz+b.w*a.xyz+cross(a.xyz,b.xyz),a.w*b.w-inner(a.xyz,b.xyz));
+}
+struct Patch { float4 first,second; float3 normal; uint count; };
+void addPoint(inout Patch h,float3 n,float3 pos,float separation)
+{
+    float4 v=float4(pos,separation);
+    if(h.count==0) h.first=v;
+    else h.second=v;
+    h.normal=n;
+    ++h.count;
+}
+void sphere(inout Patch h,Shape a,Shape b,float margin)
+{
+    float r=a.size.x;
+    float3 delta=a.pos-b.pos;
+    if(b.type==0) {
+        float rr=r+b.size.x,m=rr+margin,d2=sq(delta);
+        if(m*m>d2) {
+            float d=sqrt(d2);
+            float3 n=d<=1e-4 ? float3(1,0,0) : delta*(1.0/d);
+            addPoint(h,n,mad(n,b.size.x,b.pos),d-rr);
+        }
+    } else if(b.type==1) {
+        float sep=rotate(conjugate(b.q),delta).x-r;
+        float3 n=axis(b.q);
+        if(sep<=margin) addPoint(h,n,mad(-n,r,a.pos),sep);
+    } else if(b.type==2) {
+        float3 arm=axis(b.q)*b.size.x;
+        float3 start=b.pos+arm,span=(b.pos-arm)-start,offset=a.pos-start;
+        float denom=sq(span);
+        float u=denom>0 ? saturate(inner(offset,span)/denom) : 0.0;
+        float d2=sq(mad(-span,u,offset)),rr=r+b.size.y,m=rr+margin;
+        if(m*m>d2) {
+            float3 v=a.pos-mad(span,u,start);
+            float d=sqrt(sq(v));
+            float3 n=d>1.192092896e-7 ? v*(1.0/d) : float3(1,0,0);
+            addPoint(h,n,mad(-n,r,a.pos),sqrt(d2)-rr);
+        }
+    } else {
+        float3 x=rotate(conjugate(b.q),delta);
+        float3 closest=clamp(x,-b.size,b.size),v=x-closest;
+        float d2=sq(v),m=r+margin;
+        if(m*m<=d2) return;
+        if(all(abs(x)<=b.size)) {
+            float3 slack=b.size-abs(x);
+            uint k=slack.x<=min(slack.y,slack.z) ? 0 : (slack.y<=slack.z ? 1 : 2);
+            float3 local=0;
+            local[k]=x[k]>=0 ? 1 : -1;
+            float3 n=rotate(b.q,local);
+            addPoint(h,n,mad(n,slack[k],a.pos),-slack[k]-r);
+        } else {
+            float inv=rsqrt(d2);
+            addPoint(h,rotate(b.q,v*inv),rotate(b.q,closest)+b.pos,1.0/inv-r);
+        }
+    }
+}
+void planeCapsule(inout Patch h,Shape a,Shape b,float margin)
+{
+    float4 inv=conjugate(a.q);
+    float3 center=rotate(inv,b.pos-a.pos);
+    float3 arm=axis(multiply(inv,b.q))*b.size.x;
+    float3 n=normalize(axis(a.q));
+    for(int i=0;i<2;++i) {
+        float3 v=i==0 ? center+arm : center-arm;
+        if(v.x<=b.size.y+margin) addPoint(h,-n,mad(-n,b.size.y,rotate(a.q,v)+a.pos),v.x-b.size.y);
+    }
+}
+void capsules(inout Patch h,Shape a,Shape b,float margin)
+{
+    float3 shift=(a.pos+b.pos)*0.5;
+    float3 x=a.pos-shift,y=b.pos-shift;
+    float3 ax=axis(a.q)*a.size.x,ay=axis(b.q)*b.size.x;
+    float3 s=x+ax,t=y+ay,ex=x-ax,ey=y-ay;
+    float3 u=ex-s,v=ey-t,w=s-t;
+    float uu=sq(u),vv=sq(v),uv=inner(u,v),uw=inner(u,w),vw=inner(v,w);
+    const float eps=1e-6;
+    float determinant=mad(uu,vv,-uv*uv);
+    float guess=determinant<eps ? 0.5 : saturate(mad(uv,vw,-uw*vv)/determinant);
+    float j=vv>eps ? saturate(mad(uv,guess,vw)*(1.0/vv)) : 0;
+    float i=uu>eps ? saturate(mad(uv,j,-uw)*(1.0/uu)) : 0;
+    float3 ca=mad(u,i,s),cb=mad(v,j,t),delta=ca-cb;
+    float d2=sq(delta),r=a.size.y+b.size.y,m=r+margin;
+    if(d2<eps) {
+        float3 n=normalize(rotate(conjugate(a.q),float3(0,1,0)));
+        addPoint(h,n,mad(-n,a.size.y,ca)+shift,-a.size.y);
+        return;
+    }
+    if(m*m<d2) return;
+    if(uu>=eps && vv>=eps && abs(inner(u*(1.0/sqrt(uu)),v*(1.0/sqrt(vv))))>0.9998) {
+        // Preserve CUDA's ordered endpoint projection and last candidate normal.
+        for(uint k=0;k<4 && h.count<2;++k) {
+            bool onA=k<2;
+            float3 point=k==0 ? t : (k==1 ? ey : (k==2 ? s : ex));
+            float3 origin=onA ? s : t,span=onA ? u : v;
+            float frac=inner(point-origin,span)/(onA ? uu : vv);
+            if(frac<0 || frac>1) continue;
+            float3 proj=mad(span,frac,origin);
+            float3 pa=onA ? proj : point,diff=onA ? proj-point : point-proj;
+            float len=sqrt(sq(diff));
+            float3 n=diff*(1.0/len);
+            addPoint(h,n,mad(-n,a.size.y,pa)+shift,len-r);
+        }
+    }
+    if(h.count==0) {
+        float3 n=normalize(delta);
+        addPoint(h,n,mad(-n,a.size.y,ca)+shift,sqrt(d2)-r);
+    }
+}
+
+[numthreads(128,1,1)]
+void main(uint3 tid:SV_DispatchThreadID)
+{
+    uint id=tid.x+p.rowSize*tid.y;
+    if(id>=p.pairs) return;
+    uint4 pair=data[id];
+    if(p.stage==0 && (any(pair.xy>=p.shapes) || any(pair.zw>=p.transforms))) {
+        InterlockedOr(status[0],1u);
+        return;
+    }
+    if(p.stage!=0) {
+        if(status[0]!=0) return;
+    }
+    Shape a=loadShape(pair.x,pair.z),b=loadShape(pair.y,pair.w);
+    if(p.stage==0) {
+        uint lo=min(a.type,b.type),hi=max(a.type,b.type);
+        uint error=validate(a)|validate(b);
+        if(!((lo==0 && hi<=3) || (lo>=1 && hi==2))) error|=2;
+        if(error!=0) InterlockedOr(status[0],error);
+        return;
+    }
+    Patch h=(Patch)0;
+    bool flip=a.type>b.type;
+    Shape x=flip ? b : a,y=flip ? a : b;
+    float margin=x.distance+y.distance;
+    if(x.type==0) sphere(h,x,y,margin);
+    else if(x.type==1) planeCapsule(h,x,y,margin);
+    else capsules(h,x,y,margin);
+    uint base=6*id;
+    uint old=output[base+5].x,prev=(old>>8)&255,flags=(old>>16)&255;
+    bool hit=h.count!=0;
+    uint next=(flags&~3u)|(hit ? 2u : 1u);
+    uint changed=uint(((flags&2)!=0)!=hit || (flags&3)==0);
+    output[base+5]=uint4((prev<<24)|(next<<16)|(uint(hit)<<8),changed,uint(prev!=uint(hit)),0);
+    output[base]=asuint(h.first);
+    output[base+1]=asuint(h.second);
+    float4 mat=0;
+    uint combined=0;
+    if(hit) mat=material(a.material,b.material,combined);
+    output[base+2]=asuint(float4(flip && hit ? -h.normal : h.normal,mat.z));
+    output[base+3]=asuint(float4(mat.xy,mat.w,0));
+    output[base+4]=uint4(hit ? a.material : 0,hit ? b.material : 0,combined,h.count);
+}

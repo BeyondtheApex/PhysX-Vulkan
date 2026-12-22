@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "TgsFrameCases.h"
 #include "TgsBodies.h"
+#include "PrimitiveCases.h"
+#include "PrimitiveNphase.h"
 #include <limits>
 #include "extensions/PxDefaultAllocator.h"
 #include "foundation/PxPhysicsVersion.h"
@@ -274,11 +276,12 @@ struct ContactStats
 };
 
 #include "TgsFrameRegression.h"
+#include "PrimitiveRegression.h"
 
 bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bool velocity,
                 float& maxRotation,unsigned expectedStatus=0,regression::ContactCase* contacts=nullptr,
                 ContactStats* stats=nullptr,regression::PrepCase* raw=nullptr,vk::Buffer* persistent=nullptr,
-                bool route=false,unsigned routeFault=0,regression::FrameCase* frame=nullptr,vk::Buffer* sceneState=nullptr)
+                bool route=false,unsigned routeFault=0,regression::FrameCase* frame=nullptr,FrameState* state=nullptr)
 {
     const auto& p=c.p;
     const vk::AverageParams layout={p.bodies,p.start,p.articulations,p.slabs,p.averageBase,p.outputBase,p.lanes};
@@ -290,7 +293,7 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
     vk::ContactStream stream={d[5],0,0,nullptr};
     vk::TgsPartitionPlan plan;
     vk::PrepStream prep={d[6],d[7],0,0,0,0,0,0,0,0,0,0,0,0,0};
-    const auto* source=raw ? &prep : nullptr;
+    auto* source=raw ? &prep : nullptr;
     const auto* input=contacts ? &stream : nullptr;
     std::vector<char> packed,geometry,cache;
     size_t cacheBytes=0;
@@ -384,7 +387,7 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
         stats->staticJobs+=jobs ? jobs : stream.staticCount;
     }
     if(routeFault==8) stream.rows=1;
-    if(frame) return runFrame(pass,ref,*frame,*stats,*sceneState,*persistent,buf,layout,input,source,
+    if(frame) return runFrame(pass,ref,*frame,*stats,*state,buf,layout,input,source,
                               geometry,packed,cache,cacheBytes,expectedStatus);
     constexpr auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,copy=VK_PIPELINE_STAGE_TRANSFER_BIT;
     auto uploadPrep=[&]()
@@ -598,14 +601,16 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
 
 bool testFrames(vk::TgsBodies& pass,std::istream& ref)
 {
-    DeviceBuffers retained(pass.ctx);
+    FrameState state(pass.ctx);
+    if(!state.narrowphase.init()) return false;
+    auto& retained=state.retained;
     ContactStats stats;
-    unsigned cases=0,events=0,reused=0,loaded=0;
+    unsigned cases=0,events=0,reused=0,loaded=0,capsules=0;
     auto test=[&](regression::FrameCase& c,unsigned status) {
         float unused=0;
         auto* contacts=c.mode ? &c : nullptr;
         if(c.step==1) retained.device[8].destroy(pass.ctx.device);
-        if(!testBodies(pass,ref,c,true,unused,status,contacts,&stats,contacts,&retained.device[7],c.mode!=0,0,&c,&retained.device[8]))
+        if(!testBodies(pass,ref,c,true,unused,status,contacts,&stats,contacts,&retained.device[7],c.mode!=0,0,&c,&state))
         {
             std::fprintf(stderr,"Frame %u mode %u step %u bodies %u forces %d stabilize %d invDt %g expected %u\n",
                          cases,c.mode,c.step,c.p.bodies,int(c.substepForces),int(c.stabilize),double(c.invDt),status);
@@ -630,13 +635,29 @@ bool testFrames(vk::TgsBodies& pass,std::istream& ref)
         if(!test(c,fault>=3 ? 32768 : 16384)) return false;
     }
     if(!regression::visitFrames([&](regression::FrameCase& c) {
+        if(c.mode==3 && c.step==1)
+        {
+            auto invalid=c;
+            invalid.manifolds[0].manager=c.previousCount;
+            if(!test(invalid,65536)) return false;
+            auto duplicate=c;
+            duplicate.manifolds[0].manager=duplicate.manifolds[1].manager;
+            if(!test(duplicate,65536)) return false;
+            auto separated=c;
+            separated.frames[1].position.y=-3;
+            if(!test(separated,65536)) return false;
+            auto malformed=c;
+            malformed.frames[1].rotation={};
+            if(!test(malformed,65536)) return false;
+        }
         if(!test(c,0)) return false;
         for(const auto& slot:c.slots) events|=slot.sleepFlags;
         if(c.historyStep) for(size_t i=0;i<c.previousCount;++i)
         {
             const auto& f=c.cache[c.previousCount+i];
             if(f.count==1 && f.id0==255) ++reused;
-            if(c.report[i]>0) ++loaded;
+            if(c.mode==4) capsules+=f.count==2 && c.report[2*i]+c.report[2*i+1]>0;
+            else if(c.report[2*i]>0) ++loaded;
         }
         ++cases;
         return true;
@@ -644,7 +665,8 @@ bool testFrames(vk::TgsBodies& pass,std::istream& ref)
     std::printf("TGS frame pre/post integration: %u frames, %u faults, events %x, %u/%u differences, max abs %.9g\n",
                 cases,faults,events,stats.differing,stats.compared,double(stats.maxAbs));
     std::printf("Resident scene and cache: 120 steps, %u loaded contacts, %u retained anchors\n",loaded,reused);
-    return (events&30)==30 && loaded==120*32 && reused==119*32;
+    std::printf("Narrowphase to TGS: %u loaded two-point capsule patches, 4 faults rejected\n",capsules);
+    return (events&30)==30 && loaded==120*32 && reused==119*32 && capsules==32;
 }
 
 bool runBodies(vk::TgsBodies& pass,std::istream& ref)
@@ -852,7 +874,8 @@ bool runBodies(vk::TgsBodies& pass,std::istream& ref)
     std::printf("Moving platform: %u retained anchors, %u rejected after separation\n",platformReused,platformSeparated);
     return platformReused && platformSeparated && staticReused && staticRebuilt && movingLoaded && statics.staticJobs<statics.staticLanes &&
            statics.valid && statics.loaded && generated.valid && routed.valid && routed.compared==generated.compared && routed.differing==generated.differing &&
-           one && two && reused && rebuilt && lastPoint && testFrames(pass,ref) && ref.peek()==std::char_traits<char>::eof();
+           one && two && reused && rebuilt && lastPoint && testFrames(pass,ref) && runPrimitives(pass.ctx,ref) &&
+           ref.peek()==std::char_traits<char>::eof();
 }
 }
 

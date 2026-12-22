@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include "../../source/vulkan/PrimitiveData.h"
+#include "TgsFrameCases.h"
+#include <vector>
+
+namespace regression {
+namespace primitive {
+using namespace physx::vk;
+struct Case
+{
+    std::vector<PrimitivePair> pairs;
+    std::vector<PrimitiveShape> shapes;
+    std::vector<PrimitiveTransform> poses;
+    std::vector<PrimitiveMaterial> materials;
+    std::vector<PrimitiveContact> results;
+    std::vector<PrimitiveInstance> instances;
+    Case()=default;
+    void platform(const FrameCase& c,bool local)
+    {
+        const auto n=c.previousCount;
+        pairs.resize(n);
+        results.resize(n);
+        shapes={{0.5f,0,0,0,0,{}},{2,0.5f,160,3,0,{}}};
+        if(c.mode==4) shapes={{0.25f,0.5f,0,2,0,{}},{0,0,0,1,0,{}}};
+        materials={{0.375f,0.75f,0,0,0,0,0,0}};
+        poses.resize(n+1);
+        if(local) instances.resize(n+1);
+        const auto& f=c.frames[1];
+        poses[n]={f.rotation,f.position};
+        poses[n].positionDistance.w=0.015625f;
+        if(local) instances[n]={poses[n],0xffffffffu,{}};
+        for(uint32_t i=0;i<n;++i)
+        {
+            const auto node=c.slots[c.manifolds[i].bodyA].node;
+            pairs[i]={0,1,i,n};
+            if(local)
+                instances[i]={{{0,0,0,1},{0,0,0,0.015625f}},node,{}};
+            else
+            {
+                poses[i]={c.sims[node].rotation,c.sims[node].position};
+                poses[i].positionDistance.w=0.015625f;
+            }
+        }
+    }
+    explicit Case(uint32_t n) : pairs(n),shapes(n*2),poses(n*2),materials(19),results(n)
+    {
+        for(uint32_t i=0;i<materials.size();++i)
+        {
+            auto& m=materials[i];
+            m={float(i%5)*0.125f,float(i%7)*0.125f,i%3 ? float(i%4)*0.25f : -float(i+1),
+               i%3 ? 0.f : float(i)*0.5f,(i%6==0 ? 16u : 0u)|
+               (i%7==1 ? 1u : 0u)|(i%5==2 ? 2u : 0u),i%4,i/3%4,i/4%4};
+        }
+        for(uint32_t i=0;i<n;++i)
+        {
+            const uint32_t kind=i%6,k=i/12;
+            const uint32_t t0=kind<4 ? 0 : kind-3,t1=kind<4 ? kind : 2;
+            const uint32_t a=2*i,b=a+1,x=2*(n-i-1),y=x+1;
+            pairs[i]=i%12<6 ? PrimitivePair{a,b,x,y} : PrimitivePair{b,a,y,x};
+            auto shape=[](uint32_t type,uint32_t m) {
+                PrimitiveShape s={};
+                s.type=type;
+                s.material=m;
+                s.x=type==0 ? 0.5f : 1.f;
+                s.y=type==2 ? 0.25f : 1.f;
+                s.z=1.f;
+                return s;
+            };
+            shapes[a]=shape(t0,(i*7+k)%19);
+            shapes[b]=shape(t1,(i*5+3+k)%19);
+            if(kind==5 && k%4==1) shapes[a].x=0.5f;
+            if(kind==5 && k%4==2) shapes[b].x=0.5f;
+            if(k%20==11 && t1==2) shapes[b].x=0;
+            // Unknown, previously separated and previously touching. Other
+            // flags must survive. Transform indices run in reverse order.
+            results[i].state=(0x20u+i%3)<<16;
+            if(i%3==2) results[i].state|=1u<<8;
+        }
+        setPoses(0);
+    }
+    void setPoses(uint32_t step)
+    {
+        for(uint32_t i=0;i<pairs.size();++i)
+        {
+            const uint32_t k=i/12,kind=i%6,id=uint32_t(poses.size())-2*i-2;
+            auto& a=poses[id];
+            auto& b=poses[id+1];
+            const float margin=k%5==0 ? 0.f : 0.03125f;
+            a={{0,0,0,1},{0,0,0,margin}};
+            b=a;
+            const float r=kind==0 ? 1.f : kind==1 ? 0.5f : kind==2 ? 0.75f :
+                          kind==3 ? 1.5f : kind==4 ? 0.25f : 0.5f;
+            float d=r+2*margin;
+            switch(k%10)
+            {
+            case 0: d=0; break;
+            case 1: d=0.00005f; break;
+            case 2: d=0.0002f; break;
+            case 3: d-=0.125f; break;
+            case 4: d+=0.125f; break;
+            case 5: break; // exact boundary
+            case 6: d=-0.25f; break;
+            default: d-=float(k%23+1)/32; break;
+            }
+            if(step==2) d=4;
+            if(step==3) d=0.125f;
+            if(kind==2 || kind==5) a.positionDistance.y=d;
+            else if(kind==4) b.positionDistance.x=d;
+            else a.positionDistance.x=d;
+            if(k%10>=7)
+            {
+                a.positionDistance.z=0.125f;
+                a.positionDistance.y+=0.1875f;
+                b.positionDistance.x+=0.0625f;
+                if(k%10==7) b.rotation={0.5f,0.5f,0.5f,0.5f};
+                if(k%10==8) b.rotation={0,0.6f,0,0.8f};
+                if(k%10==9) a.rotation={0,0,0.6f,0.8f};
+            }
+            if(kind==3 && k%10==6) a.positionDistance={0.f,-0.75f,0.f,margin};
+            if(kind==3 && k%10==7 && step!=2) a.positionDistance={1.125f,1.125f,1.125f,margin};
+            if(kind==5 && k%10==6) b.rotation={0,1,0,0};
+            if(kind==5 && k%10==3) b.positionDistance.x=0.625f;
+        }
+    }
+    std::vector<char> pack() const
+    {
+        std::vector<char> bytes;
+        auto append=[&](const auto& v) {
+            const auto* src=reinterpret_cast<const char*>(v.data());
+            bytes.insert(bytes.end(),src,src+v.size()*sizeof(v[0]));
+        };
+        append(pairs); append(shapes); append(materials);
+        if(!instances.empty()) append(instances);
+        return bytes;
+    }
+};
+constexpr unsigned sizes[]={1,127,128,129,1543};
+constexpr unsigned steps=4;
+}
+}

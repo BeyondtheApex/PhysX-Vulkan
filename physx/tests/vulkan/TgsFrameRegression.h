@@ -1,14 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+struct FrameState
+{
+    DeviceBuffers retained;
+    vk::PrimitiveNphase narrowphase;
+    explicit FrameState(vk::Context& ctx) : retained(ctx),narrowphase(ctx) {}
+};
+
 bool runFrame(vk::TgsBodies& pass,std::istream& ref,regression::FrameCase& c,ContactStats& stats,
-              vk::Buffer& persistent,vk::Buffer& history,DeviceBuffers& buf,const vk::AverageParams& layout,
-              const vk::ContactStream* input,const vk::PrepStream* source,std::vector<char>& geometry,
+              FrameState& state,DeviceBuffers& buf,const vk::AverageParams& layout,
+              const vk::ContactStream* input,vk::PrepStream* source,std::vector<char>& geometry,
               const std::vector<char>& packed,const std::vector<char>& cache,size_t cacheBytes,unsigned expectedStatus)
 {
     constexpr auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,copy=VK_PIPELINE_STAGE_TRANSFER_BIT;
     auto* d=buf.device;
     auto* h=buf.host;
+    auto& storage=state.retained;
+    auto& persistent=storage.device[8];
+    auto& history=storage.device[7];
     auto cmd=pass.cmd;
     auto scene=c.scene();
     if(!input) geometry=c.packSource();
@@ -22,6 +32,21 @@ bool runFrame(vk::TgsBodies& pass,std::istream& ref,regression::FrameCase& c,Con
     }
     else if(!buf.upload(cmd,8,scene.data(),scene.size())) return false;
     if(c.historyStep>1) vkCmdFillBuffer(cmd,d[7].handle,cacheBytes,cache.size()-cacheBytes,0);
+    auto* gpu=storage.device;
+    vk::PrimitiveRange range={gpu[1],gpu[2],c.previousCount,0,c.previousCount,0};
+    regression::primitive::Case np;
+    if(c.historyStep)
+    {
+        np.platform(c,true);
+        const auto bytes=np.pack();
+        if(!storage.upload(cmd,0,bytes.data(),bytes.size()) ||
+           !storage.upload(cmd,1,c.step==1 ? np.results.data() : nullptr,np.results.size()*sizeof(np.results[0])) ||
+           !storage.upload(cmd,2,nullptr,4)) return false;
+        vk::PrimitiveStream primitives={gpu[0],d[8],gpu[1],gpu[2],uint32_t(np.pairs.size()),uint32_t(np.shapes.size()),
+            uint32_t(np.materials.size()),uint32_t(np.instances.size()),uint32_t(c.nodes.size())};
+        if(!state.narrowphase.record(cmd,primitives)) return false;
+        source->primitives=&range;
+    }
     const vk::FrameStream frame={d[8],d[6],uint32_t(c.nodes.size()),1.f/c.invDt,c.substepForces,c.stabilize};
     if(!buf.upload(cmd,0,c.velocities.data(),c.velocities.size()*16) ||
        !buf.upload(cmd,1,input ? nullptr : c.refs.data(),c.refs.size()*4) ||
@@ -36,6 +61,7 @@ bool runFrame(vk::TgsBodies& pass,std::istream& ref,regression::FrameCase& c,Con
     barrier(cmd,compute|copy,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,copy,VK_ACCESS_TRANSFER_READ_BIT);
     for(unsigned i:{3u,4u,6u,8u}) buf.download(cmd,i,i);
     if(input) buf.download(cmd,7,7);
+    if(c.historyStep) storage.download(cmd,1,1);
     barrier(cmd,copy,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
     if(!pass.finish()) return false;
     if(c.step) std::swap(d[8],persistent);
@@ -44,8 +70,9 @@ bool runFrame(vk::TgsBodies& pass,std::istream& ref,regression::FrameCase& c,Con
     if(expectedStatus)
     {
         if(status!=expectedStatus) std::fprintf(stderr,"TGS validation status %u\n",status);
+        const size_t first=expectedStatus==65536 ? c.frames.size()*sizeof(c.frames[0]) : 0;
         return status==expectedStatus && checkBytes(h[8].mapped,scene.data(),c.sims.size()*sizeof(c.sims[0]),"saved bodies") &&
-               checkBytes(h[6].mapped,geometry.data(),geometry.size(),"saved geometry") &&
+               checkBytes(static_cast<const char*>(h[6].mapped)+first,geometry.data()+first,geometry.size()-first,"saved geometry") &&
                (!input || checkBytes(h[7].mapped,cache.data(),cache.size(),"saved cache"));
     }
     if(status)
@@ -56,6 +83,31 @@ bool runFrame(vk::TgsBodies& pass,std::istream& ref,regression::FrameCase& c,Con
     auto read=[&](auto& values) {
         return bool(ref.read(reinterpret_cast<char*>(values.data()),values.size()*sizeof(values[0])));
     };
+    if(c.historyStep)
+    {
+        if(!read(np.results)) return false;
+        if(!checkBytes(storage.host[1].mapped,np.results.data(),np.results.size()*sizeof(np.results[0]),"resident NP"))
+            return false;
+        const size_t base=c.frames.size()*sizeof(c.frames[0]);
+        const size_t points=base+c.manifolds.size()*sizeof(c.manifolds[0]);
+        for(uint32_t i=0;i<c.previousCount;++i)
+        {
+            vk::TgsManifold m;
+            auto* entry=geometry.data()+base+i*sizeof(m);
+            std::memcpy(&m,entry,sizeof(m));
+            const auto& patch=np.results[m.manager];
+            m.firstPoint=i*2;
+            m.count=patch.count;
+            m.normalRestitution=patch.normalRestitution;
+            m.material={0,patch.staticFriction,patch.dynamicFriction,patch.damping};
+            std::memcpy(entry,&m,sizeof(m));
+            for(unsigned j=0;j<patch.count;++j)
+            {
+                const vk::TgsPoint point={patch.points[j],{0,0,0,PX_MAX_F32}};
+                std::memcpy(geometry.data()+points+(i*2+j)*sizeof(point),&point,sizeof(point));
+            }
+        }
+    }
     if(!read(c.sims) || !read(c.nodes) || !read(c.slots) || !read(c.frames)) return false;
     const auto* sims=static_cast<const vk::TgsBodySim*>(h[8].mapped);
     const auto* nodes=reinterpret_cast<const vk::TgsNode*>(sims+c.sims.size());

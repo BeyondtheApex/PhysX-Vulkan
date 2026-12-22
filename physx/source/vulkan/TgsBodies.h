@@ -34,18 +34,23 @@ public:
     // manifold/point range, 128 bad cache, 256 bad report offset, 512 duplicate
     // report, 1024 invalid or duplicate entry, 2048 body conflict within a
     // partition, 4096 insufficient row capacity, 8192 invalid static contact,
-    // 16384 invalid or duplicate node, 32768 invalid rigid body input).
+    // 16384 invalid or duplicate node, 32768 invalid rigid body input,
+    // 65536 failed primitive generation or stale/incompatible manager).
     // FrameStream also treats the solver bodies, generated prep frames and
     // node-to-solver map as scratch. Scene body state commits in finishFrame.
     // Generated references, headers and current cache
     // are scratch until status is checked. Previous cache is always read-only.
+    static PxU64 primitiveWords(const PrepStream* raw)
+    {
+        return raw && raw->primitives ? (PxU64(raw->primitives->managers)+31)/32 : 0;
+    }
     static VkDeviceSize statusBytes(const AverageParams& p, const ContactStream* stream=NULL,const PrepStream* raw=NULL)
     {
         if(!stream) return (1+p.averageBase/96)*sizeof(PxU32);
         // One immutable frame validation result precedes the report claims.
         const PxU64 claims = raw ? 1+(PxU64(raw->forceCount)+raw->reportCount+31)/32 : 0;
         const PxU64 routingBytes = raw && raw->plan ? 4+stream->patches(p)*12+raw->plan->tableBytes() : 0;
-        return (stream->staticBase(p)+stream->staticWords(p)+claims)*sizeof(PxU32)+routingBytes;
+        return (stream->staticBase(p)+stream->staticWords(p)+primitiveWords(raw)+claims)*sizeof(PxU32)+routingBytes;
     }
     // Only for compact streams. Returns the byte offset of a uint32 GPU
     // result, the exact row requirement (UINT32_MAX if unrepresentable).

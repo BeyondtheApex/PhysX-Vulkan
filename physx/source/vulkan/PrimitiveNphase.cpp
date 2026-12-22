@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "PrimitiveNphase.h"
+#include "TgsFrameData.h"
+
+namespace physx { namespace vk {
+namespace {
+struct PrimitiveParams
+{
+    PxU32 pairs,shapes,materials,transforms;
+    PxU32 rowSize,stage,bodyCapacity;
+};
+}
+bool PrimitiveNphase::init()
+{
+    static const PxU32 code[] = {
+#include "PrimitiveNphase.inl"
+    };
+    return create(code,sizeof(code),sizeof(PrimitiveParams),4);
+}
+bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
+{
+    const Buffer* buffers[]={&s.input,&s.poses,&s.contacts,&s.status};
+    if(!target || !s.status.handle || s.status.size<4) return false;
+    for(PxU32 i=0;i<4;++i)
+    {
+        if(s.pairs && (!buffers[i]->handle || buffers[i]->size>ctx.properties.limits.maxStorageBufferRange)) return false;
+        for(PxU32 j=0;j<i;++j)
+            if(buffers[i]->handle && buffers[i]->handle==buffers[j]->handle) return false;
+    }
+    const PxU64 bytes=PxU64(s.pairs)*sizeof(PrimitivePair)+PxU64(s.shapes)*sizeof(PrimitiveShape)+
+                      PxU64(s.materials)*sizeof(PrimitiveMaterial)+
+                      (s.bodyCapacity ? PxU64(s.transforms)*sizeof(PrimitiveInstance) : 0);
+    const PxU64 poseBytes=s.bodyCapacity ? PxU64(s.bodyCapacity)*sizeof(TgsBodySim) :
+                                         PxU64(s.transforms)*sizeof(PrimitiveTransform);
+    if(s.pairs && (!s.shapes || !s.materials || !s.transforms || s.input.size<bytes ||
+       s.poses.size<poseBytes ||
+       s.contacts.size<PxU64(s.pairs)*sizeof(PrimitiveContact))) return false;
+    VkMemoryBarrier dep={};
+    dep.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    const auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,copy=VK_PIPELINE_STAGE_TRANSFER_BIT;
+    dep.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+    dep.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(target,compute|copy,copy,0,1,&dep,0,NULL,0,NULL);
+    vkCmdFillBuffer(target,s.status.handle,0,4,0);
+    dep.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(target,compute|copy,compute,0,1,&dep,0,NULL,0,NULL);
+    if(!s.pairs) return true;
+    updateBindings(buffers,4);
+    bind(target);
+    const PxU32 groups=(s.pairs+127)/128,rows=(groups+65534)/65535;
+    const PxU32 width=(groups+rows-1)/rows;
+    PrimitiveParams params={s.pairs,s.shapes,s.materials,s.transforms,width*128,0,s.bodyCapacity};
+    dep.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+    for(;params.stage<2;++params.stage)
+    {
+        vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
+        vkCmdDispatch(target,width,rows,1);
+        vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
+    }
+    return true;
+}
+} }

@@ -4,6 +4,15 @@
 #include "TgsPrepData.h"
 
 namespace physx { namespace vk {
+// A caller with a compact partition plan can reserve a contiguous range
+// for an unmodified primitive contact bucket. The manager ID is stored in
+// TgsManifold::manager. The two point slots per entry must be exclusive.
+struct PrimitiveRange
+{
+    const Buffer& contacts;
+    const Buffer& status;
+    PxU32 managers,first,count,firstPoint;
+};
 struct PrepStream
 {
     // Contiguous arrays of bodies, manifolds (32 per batch), points, then
@@ -22,11 +31,17 @@ struct PrepStream
     // The GPU packs actual rows within ContactStream::rows.
     // The references buffer is then GPU scratch/output, never an input.
     const TgsPartitionPlan* plan = NULL;
+    const PrimitiveRange* primitives = NULL;
 };
 
 class TgsPrep final : public ComputePass
 {
     friend class TgsBodies;
+    ComputePass primitive;
+    struct PrimitiveParams
+    {
+        PxU32 first,count,pointStart,pairs,bodies,entries,frameStatus,rowSize,stage;
+    } input = {};
     struct Params
     {
         PxU32 bodies, patches, points, indices;
@@ -38,10 +53,11 @@ class TgsPrep final : public ComputePass
         PxU32 entries, routeBase, width;
     } params = {};
     enum Stage { Headers, Rows, Reports };
-    explicit TgsPrep(Context& context) : ComputePass(context) {}
+    explicit TgsPrep(Context& context) : ComputePass(context),primitive(context) {}
     bool init();
     bool prepare(const PrepStream& prep, const ContactStream& stream, const AverageParams& p,
                  const Buffer& status, PxU32 claimBase, PxU32 routeBase, float step, float invDt);
     void dispatch(VkCommandBuffer cmdBuffer, Stage stage);
+    void gatherPrimitives(VkCommandBuffer target);
 };
 } }

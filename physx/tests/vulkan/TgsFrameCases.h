@@ -13,7 +13,7 @@ struct FrameCase : StaticCase
     bool stabilize;
     unsigned mode,step=0;
     FrameCase(uint32_t pairs,unsigned contactMode,bool forces,bool stabilization,bool realtime)
-        : StaticCase(pairs,contactMode==2,3,contactMode==3 ? 1 : 5,true),sims(2*bodies.size()+7),nodes(sims.size()),
+        : StaticCase(pairs,contactMode==2,3,contactMode>=3 ? 1 : 5,true),sims(2*bodies.size()+7),nodes(sims.size()),
           slots(bodies.size()),stabilize(stabilization),mode(contactMode)
     {
         substepForces=forces;
@@ -127,16 +127,26 @@ template<typename Visitor> bool visitFrames(Visitor&& visit,bool reference)
     // A moving kinematic platform carries 32 bodies. An additional 32
     // bodies fall freely. Both the scene and anchor cache persist on Vulkan.
     std::vector<physx::vk::TgsFrictionCache> anchors;
-    for(unsigned i=1;i<=120;++i)
+    for(unsigned mode:{4u,3u})
+    for(unsigned i=1;i<=(mode==4 ? 1u : 120u);++i)
     {
-        FrameCase c(32,3,true,true,false);
+        FrameCase c(32,mode,true,true,false);
         c.step=c.historyStep=i;
         c.previousCount=uint32_t(c.patches.size());
         if(c.previousCount!=32) return false;
         c.cache.resize(2*c.previousCount);
+        c.points.assign(2*c.previousCount,{});
+        c.report.resize(c.points.size()+(c.patches.size()+3)*13);
         c.accelerationStep.x=c.accelerationStep.z=0;
         c.frames[1].linearMass={0.25f,0,0,0};
         c.frames[1].position.x=float(i-1)/64;
+        if(mode==4)
+        {
+            // Capsule/plane supplies two normal rows and two friction anchors.
+            c.frames[1].position.y=0;
+            c.frames[1].rotation={0.5f,0.5f,0.5f,0.5f};
+            c.rows.resize(6*c.previousCount);
+        }
         for(uint32_t id=c.p.start;id<c.slots.size();++id)
         {
             auto& s=c.sims[c.slots[id].node];
@@ -158,7 +168,14 @@ template<typename Visitor> bool visitFrames(Visitor&& visit,bool reference)
             c.sims[node].linearMass.x=0.25f;
             c.nodes[node].staticTouches=1;
             c.nodes[node].interactions=1;
-            c.points[m.firstPoint].positionSeparation={c.frames[1].position.x,0,c.sims[node].position.z,0};
+            // The only contact inputs are routing, history and work-unit
+            // metadata. Both backends must generate the points and patch.
+            m.manager=j;
+            m.count=0;
+            m.firstPoint=2*j;
+            m.writeback=2*j;
+            if(mode==4) m.firstRow=c.patches[j].firstRow=6*j;
+            m.normalRestitution=m.material={};
         }
         if(reference && i>1)
         {

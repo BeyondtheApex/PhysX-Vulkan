@@ -257,6 +257,7 @@ struct UpstreamContacts
 
 #include "TgsPrepReference.cuh"
 #include "TgsFrameReference.cuh"
+#include "PrimitiveReference.cuh"
 #include "TgsRoutingReference.cuh"
 
 static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velocity=false,FILE* file=nullptr,
@@ -418,7 +419,27 @@ int main(int argc,char** argv)
     },true)) return 5;
     std::printf("Upstream solveStaticBlockTGS + propagateStaticSolverBodyVelocitiesTGS: %u cases\n",cases);
     cases=0;
+    std::vector<physx::vk::PrimitiveContact> previousManagers;
     if(!regression::visitFrames([&](regression::FrameCase& c) {
+        if(c.historyStep)
+        {
+            regression::primitive::Case np;
+            np.platform(c,false);
+            if(c.step>1) np.results=previousManagers;
+            cudaPrimitives(np);
+            previousManagers=np.results;
+            if(std::fwrite(np.results.data(),sizeof(np.results[0]),np.results.size(),file)!=np.results.size()) return false;
+            for(auto& m:c.manifolds)
+            {
+                const auto& h=np.results[m.manager];
+                if(h.count!=(c.mode==4 ? 2u : 1u) || h.flags) return false;
+                m.count=c.patches[m.manager].normalCount=h.count;
+                m.normalRestitution=h.normalRestitution;
+                m.material={0,h.staticFriction,h.dynamicFriction,h.damping};
+                for(unsigned j=0;j<h.count;++j)
+                    c.points[m.firstPoint+j]={h.points[j],{0,0,0,PX_MAX_F32}};
+            }
+        }
         run(c,&c,true,file,c.mode?&c:nullptr,c.mode?&c:nullptr,&c);
         const auto scene=c.scene();
         if(std::fwrite(scene.data(),1,scene.size(),file)!=scene.size() ||
@@ -430,5 +451,6 @@ int main(int argc,char** argv)
         return c.report.empty() || std::fwrite(c.report.data(),4,c.report.size(),file)==c.report.size();
     },true)) return 5;
     std::printf("Upstream TGS pre/post integration: %u frames\n",cases);
+    if(!writePrimitives(file)) return 5;
     return std::fclose(file)!=0;
 }

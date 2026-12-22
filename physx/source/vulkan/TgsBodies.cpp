@@ -30,7 +30,7 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     const PxU64 total = PxU64(p.start)+p.bodies;
     // A conflicting status/velocity binding would let the preflight clear live
     // solver state. Reject aliases before recording any transfer or dispatch.
-    const Buffer* all[10] = {&velocities,&refs,&active,&bodies,&status};
+    const Buffer* all[11] = {&velocities,&refs,&active,&bodies,&status};
     PxU32 count=5;
     if(stream) all[count++]=&stream->data;
     if(raw)
@@ -38,6 +38,11 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
         if(!stream) return false;
         all[count++]=&raw->source;
         all[count++]=&raw->cache;
+        if(raw->primitives)
+        {
+            all[count++]=&raw->primitives->contacts;
+            all[count++]=&raw->primitives->status;
+        }
     }
     if(input)
     {
@@ -70,7 +75,7 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
         return false;
     }
     if(!average.prepare(velocities,refs,active,p,&status)) return false;
-    const PxU32 frameStatus = raw ? PxU32(statusBytes(p,stream)/sizeof(PxU32)) : 0;
+    const PxU32 frameStatus = raw ? PxU32(statusBytes(p,stream)/sizeof(PxU32)+primitiveWords(raw)) : 0;
     if(input && !frame.prepare(*input,p,velocities,bodies,status,gravityStepDt,frameStatus))
     {
         PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Invalid TGS scene storage or frame duration");
@@ -105,6 +110,7 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     dependency(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
     hasFrame=input!=NULL;
     if(hasFrame) frame.gather(cmd);
+    if(raw && raw->primitives) prep.gatherPrimitives(cmd);
     if(plan) routing.record(cmd,*plan);
     if(stream)
     {

@@ -25,7 +25,7 @@ struct alignas(16) TgsManifold
     TgsVector material; // rest distance, static friction, dynamic friction, damping
     TgsVector scales;   // linear A, angular A, linear B, angular B
     float torsionRadius, minRadius;
-    uint32_t writeback, reserved;
+    uint32_t writeback, manager; // manager is read only for a PrimitiveRange
 };
 struct alignas(16) TgsPoint
 {
