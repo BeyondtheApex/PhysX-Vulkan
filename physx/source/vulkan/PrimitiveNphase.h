@@ -22,6 +22,8 @@ struct PrimitiveStream
     // Keep old contact storage intact up to previousPairs until execution.
     bool remap=false;
     PxU32 previousPairs=0;
+    // Six enables box pairs and reserves an additional float4[4] per pair.
+    PxU32 pointLimit=2;
     VkDeviceSize statusBytes() const
     {
         return 4+(remap && pairs ? 4*(VkDeviceSize(pairs)+(VkDeviceSize(previousPairs)+31)/32) : 0);
@@ -30,11 +32,12 @@ struct PrimitiveStream
 class PrimitiveNphase final : public ComputePass
 {
     ContactChanges changes;
+    ComputePass boxes;
 public:
-    explicit PrimitiveNphase(Context& context) : ComputePass(context),changes(context) {}
+    explicit PrimitiveNphase(Context& context) : ComputePass(context),changes(context),boxes(context) {}
     bool init();
     // Operates on the caller's command buffer. One independent binding set
-    // per in-flight stream. No host synchronization between the two passes.
+    // per in-flight stream. No host synchronization between passes.
     bool record(VkCommandBuffer target,const PrimitiveStream& s);
 };
 } }

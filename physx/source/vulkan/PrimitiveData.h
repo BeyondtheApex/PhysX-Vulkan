@@ -48,6 +48,12 @@ struct alignas(16) PrimitiveContact
     uint32_t material0,material1,flags,count;
     uint32_t state,touchChanged,patchChanged,pad;
 };
+// Extra point coordinates follow the complete base array. The state
+// offset stays fixed when a scene first adds boxes or removes the last one.
+inline uint64_t primitiveContactBytes(uint32_t pairs,uint32_t pointLimit)
+{
+    return uint64_t(pairs)*(sizeof(PrimitiveContact)+(pointLimit-2)*sizeof(TgsVector));
+}
 static_assert(sizeof(PrimitivePair)==16 && sizeof(PrimitiveShape)==32 && sizeof(PrimitiveMaterial)==32 &&
               sizeof(PrimitiveTransform)==32 && sizeof(PrimitiveInstance)==48 &&
               sizeof(PrimitiveContact)==96,"primitive contact layout");

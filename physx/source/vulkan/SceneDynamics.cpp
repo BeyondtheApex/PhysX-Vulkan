@@ -75,6 +75,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     TgsPartitionPlan plan;
     ContactEvents events;
     PartitionBucket bucket={};
+    PxU32 pointLimit=2;
     const PxU32 maxPartitions,staticWidth;
     const bool substeps;
     bool ready=false;
@@ -84,7 +85,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     VkDeviceSize impulseBytes() const
     {
         static_assert(sizeof(PxFrictionPatch)==13*4,"GPU friction report");
-        return ((PxU64(bucket.count)*15+3)/4)*16;
+        return ((PxU64(bucket.count)*(pointLimit+13)+3)/4)*16;
     }
     PxU32 previousPairs=0,previousPatches=0,previousBase=0;
     bool reserve(Index id,VkDeviceSize bytes,bool host=false)
@@ -165,8 +166,8 @@ bool SceneDynamics::collide()
     PrimitiveStream stream={buffers[Input],buffers[Poses],buffers[Contacts],buffers[NpStatus],
         n,n*2,materials,n*2,0,&buffers[Changes],&buffers[Reports],true,previousPairs};
     if(!reserve(Input,bytes,true) || !reserve(Poses,PxU64(n)*2*sizeof(PrimitiveTransform),true) ||
-       !reserve(NpStatus,stream.statusBytes(),true) || !reserve(Changes,ContactChanges::bytes(n),true) ||
-       !reserve(Reports,ContactChanges::reportBytes(n),true) || !reserve(Impulses,impulseBytes(),true)) return false;
+       !reserve(NpStatus,stream.statusBytes(),true) || !reserve(Changes,ContactChanges::bytes(n),true)) return false;
+    pointLimit=2;
     PrimitivePair* pairs=static_cast<PrimitivePair*>(buffers[Input].mapped);
     PrimitiveShape* shapes=reinterpret_cast<PrimitiveShape*>(pairs+n);
     PrimitiveMaterial* mats=reinterpret_cast<PrimitiveMaterial*>(shapes+2*n);
@@ -182,6 +183,7 @@ bool SceneDynamics::collide()
             fail("unsupported contact flags",u.mFlags);
             return false;
         }
+        if(u.getGeomType0()==PxGeometryType::eBOX && u.getGeomType1()==PxGeometryType::eBOX) pointLimit=6;
         pairs[i]={2*i,2*i+1,2*i,2*i+1};
         for(PxU32 j=0;j<2;++j)
         {
@@ -200,10 +202,13 @@ bool SceneDynamics::collide()
                           (out.statusFlag&PxsContactManagerStatusFlag::eHAS_NO_TOUCH) ? -1 : 0;
         remap[i]={h.contact-1,h.contact ? 0 : ContactEvents::initialState(cm,touch,out.nbPatches)};
     }
+    stream.pointLimit=pointLimit;
+    if(!reserve(Reports,ContactChanges::reportBytes(n,pointLimit),true) || !reserve(Impulses,impulseBytes(),true)) return false;
+    const PxU64 contactBytes=primitiveContactBytes(n,pointLimit);
     Buffer old;
-    if(buffers[Contacts].size<PxU64(n)*sizeof(PrimitiveContact))
+    if(buffers[Contacts].size<contactBytes)
         PxSwap(old,buffers[Contacts]);
-    bool ok=reserve(Contacts,PxU64(n)*sizeof(PrimitiveContact)) && np.begin();
+    bool ok=reserve(Contacts,contactBytes) && np.begin();
     if(ok && old.handle && previousPairs)
     {
         makeVisible(np.cmd);
@@ -216,11 +221,11 @@ bool SceneDynamics::collide()
     const PxU32 status=*static_cast<PxU32*>(buffers[NpStatus].mapped);
     if(status) { fail("primitive generation",status); return false; }
     const ContactChangeHeader& header=*static_cast<ContactChangeHeader*>(buffers[Changes].mapped);
-    const ContactBucket packet={&header,buffers[Changes].size,bucket.managers,n};
+    const ContactBucket packet={&header,buffers[Changes].size,bucket.managers,n,NULL,pointLimit};
     PxReal* forces=static_cast<PxReal*>(buffers[Impulses].mapped);
     if(n) PxMemZero(forces,size_t(impulseBytes()));
     if(!ContactEvents::bindReports(header,packet.bytes,static_cast<PxU8*>(buffers[Reports].mapped),
-           buffers[Reports].size,forces,2*n,bucket.outputs,n)) return false;
+           buffers[Reports].size,forces,pointLimit*n,bucket.outputs,n,pointLimit)) return false;
     PxcNpThreadContext* thread=ll.getNpThreadContext();
     if(!thread) return false;
     ok=events.publish(&packet,1,*thread);
@@ -228,7 +233,7 @@ bool SceneDynamics::collide()
     for(PxU32 i=0;i<n;++i)
     {
         PxsContactManagerOutput& out=bucket.outputs[i];
-        out.frictionPatches=out.nbPatches ? reinterpret_cast<PxU8*>(forces+2*n+13*i) : NULL;
+        out.frictionPatches=out.nbPatches ? reinterpret_cast<PxU8*>(forces+pointLimit*n+13*i) : NULL;
         History h=History::read(out);
         h.contact=i+1;
         if(!out.nbPatches) h.friction=0;
@@ -328,13 +333,13 @@ bool SceneDynamics::solve()
     }
     const PxU64 spans=PxU64(n)*plan.slabs();
     const PxU64 base=PxU64(plan.batches())*192,output=base+96*((spans+31)/32);
-    if(output>PX_MAX_U32 || entries>bucket.count || entries>PX_MAX_U32/7) return false;
+    if(output>PX_MAX_U32 || entries>bucket.count || entries>PX_MAX_U32/(pointLimit+5)) return false;
     PxU32 lanes=1;
     while(lanes<plan.slabs() && lanes<32) lanes*=2;
     const AverageParams p={n,start,0,plan.slabs(),PxU32(base),PxU32(output),lanes};
-    const ContactStream stream={buffers[Rows],7*entries,plan.partitions(),plan.ends(),partition.staticCount(),staticWidth};
+    const ContactStream stream={buffers[Rows],(pointLimit+5)*entries,plan.partitions(),plan.ends(),partition.staticCount(),staticWidth};
     const PxU32 patches=PxU32(stream.patches(p));
-    const PxU64 sourceBytes=PxU64(total)*sizeof(TgsPrepBody)+PxU64(entries)*(sizeof(TgsManifold)+2*sizeof(TgsPoint))+
+    const PxU64 sourceBytes=PxU64(total)*sizeof(TgsPrepBody)+PxU64(entries)*(sizeof(TgsManifold)+pointLimit*sizeof(TgsPoint))+
                             ((PxU64(entries)+3)/4)*16;
     const PxU64 forceOffset=(PxU64(previousPatches)+patches)*sizeof(TgsFrictionCache);
     const PxU64 forceBytes=impulseBytes();
@@ -379,7 +384,7 @@ bool SceneDynamics::solve()
     }
     if(!pos) return false;
     TgsManifold* manifolds=reinterpret_cast<TgsManifold*>(frames+total);
-    PxU32* indices=reinterpret_cast<PxU32*>(reinterpret_cast<TgsPoint*>(manifolds+entries)+2*entries);
+    PxU32* indices=reinterpret_cast<PxU32*>(reinterpret_cast<TgsPoint*>(manifolds+entries)+pointLimit*entries);
     PxU32 used=0;
     const IG::GPUExternalData& graph=*sim.mGpuData;
     for(PxU32 i=0;i<bucket.count;++i)
@@ -408,9 +413,9 @@ bool SceneDynamics::solve()
     Dy::BiasCoefficientCollection bias;
     bias.set(true,true,pos);
     const float step=mDt/float(pos);
-    const PrimitiveRange range={buffers[Contacts],buffers[Changes],bucket.count,0,entries,0,true,0};
-    const PrepStream prep={buffers[Source],buffers[Cache],2*entries,entries,0,previousPatches,previousPatches,
-        2*bucket.count,bucket.count,mDt,1.f/step,getBounceThreshold(),getFrictionOffsetThreshold(),getCorrelationDistance(),
+    const PrimitiveRange range={buffers[Contacts],buffers[Changes],bucket.count,0,entries,0,true,0,pointLimit};
+    const PrepStream prep={buffers[Source],buffers[Cache],pointLimit*entries,entries,0,previousPatches,previousPatches,
+        pointLimit*bucket.count,bucket.count,mDt,1.f/step,getBounceThreshold(),getFrictionOffsetThreshold(),getCorrelationDistance(),
         bias.rigidContact,&plan,&range};
     const ContactStream* cs=entries ? &stream : NULL;
     const PrepStream* raw=entries ? &prep : NULL;

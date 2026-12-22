@@ -47,7 +47,8 @@ void scatter(uint i,uint4 base,uint split)
     reports[patch+1]=contacts[k+2];
     reports[patch+2]=uint4(material.yxz,(meta.z<<24)|(meta.w<<16));
     reports[patch+3]=uint4(meta.x<<16,meta.y,0,0);
-    for(uint j=0;j<meta.w;++j) reports[4*p.pairs+base.w+j]=contacts[k+j];
+    for(uint j=0;j<meta.w;++j)
+        reports[4*p.pairs+base.w+j]=contacts[j<2 ? k+j : 6*p.pairs+4*i+j-2];
 }
 
 [numthreads(128,1,1)]

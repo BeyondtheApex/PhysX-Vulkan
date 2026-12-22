@@ -11,6 +11,10 @@
 #include "PxgNpKernelIndices.h"
 #include "../../source/vulkan/ContactChangeData.h"
 
+extern "C" __global__ void boxBoxNphase_Kernel(PxU32,const PxgContactManagerInput*,PxsContactManagerOutput*,
+    PxgShape*,const PxsCachedTransform*,const PxReal*,const PxsMaterialData*,PxU8*,PxU8*,PxgPatchAndContactCounters*,
+    PxU32*,PxU32*,PxU8*,PxU8*,PxU8*,PxU32,PxU32,PxU32,PxReal);
+
 extern "C" __global__ void sphereNphase_Kernel(PxU32,PxReal,const PxgContactManagerInput*,PxsContactManagerOutput*,
     PxgShape*,const PxsCachedTransform*,const PxReal*,const PxsMaterialData*,PxU8*,PxU8*,PxgPatchAndContactCounters*,
     PxU32*,PxU32*,PxU8*,PxU8*,PxU8*,PxU32,PxU32,PxU32);
@@ -64,18 +68,21 @@ static void writeChanges(FILE* file,unsigned n,PxU32* flags,PxsContactManagerOut
 
 // Convert addresses to manager-local records after the original kernel runs.
 // Allocation order may vary across CUDA launches.
-static void cudaPrimitives(regression::primitive::Case& c,FILE* events=nullptr)
+static void cudaPrimitives(regression::primitive::Case& c,FILE* events=nullptr,
+                           std::vector<vk::TgsVector>* extra=nullptr)
 {
     using namespace regression::primitive;
     const unsigned n=unsigned(c.pairs.size());
+    const unsigned limit=extra ? 6 : 2;
+    if(extra) extra->resize(4*n);
     std::vector<PxgContactManagerInput> pairs(n);
     std::vector<PxsContactManagerOutput> outputs(n);
     std::vector<PxgShape> shapes(c.shapes.size());
     std::vector<PxsCachedTransform> poses(c.poses.size());
-    std::vector<float> distances(poses.size()),forces(2*n);
+    std::vector<float> distances(poses.size()),forces(limit*n);
     std::vector<PxsMaterialData> materials(c.materials.size());
     std::vector<PxContactPatch> patches(n);
-    std::vector<PxContact> points(2*n);
+    std::vector<PxContact> points(limit*n);
     std::vector<PxU32> touches(n),changes(n);
     for(unsigned i=0;i<n;++i)
     {
@@ -124,7 +131,11 @@ static void cudaPrimitives(regression::primitive::Case& c,FILE* events=nullptr)
     auto* change=touch+n;
     PxgPatchAndContactCounters counters={};
     auto* count=upload(&counters);
-    sphereNphase_Kernel<<<(n+127)/128,128>>>(n,1.f,inputs,out,geom,transforms,offsets,mats,contacts,stream,
+    if(extra)
+        boxBoxNphase_Kernel<<<(n+15)/16,64>>>(n,inputs,out,geom,transforms,offsets,mats,contacts,stream,
+            count,touch,change,stream,contacts,force,n*sizeof(PxContactPatch),6*n*sizeof(PxContact),6*n*sizeof(float),1.f);
+    else
+        sphereNphase_Kernel<<<(n+127)/128,128>>>(n,1.f,inputs,out,geom,transforms,offsets,mats,contacts,stream,
         count,touch,change,stream,contacts,force,n*sizeof(PxContactPatch),2*n*sizeof(PxContact),2*n*sizeof(float));
     CUDA_CALL(cudaGetLastError());
     CUDA_CALL(cudaMemcpy(&counters,count,sizeof(counters),cudaMemcpyDeviceToHost));
@@ -148,7 +159,7 @@ static void cudaPrimitives(regression::primitive::Case& c,FILE* events=nullptr)
         if(!r.count) continue;
         const size_t index=(uintptr_t(o.contactPatches)-uintptr_t(stream))/sizeof(PxContactPatch);
         const size_t start=(uintptr_t(o.contactPoints)-uintptr_t(contacts))/sizeof(PxContact);
-        if(index>=n || start+r.count>points.size() || r.count>2 || o.nbPatches!=1) std::exit(8);
+        if(index>=n || start+r.count>points.size() || r.count>limit || o.nbPatches!=1) std::exit(8);
         const auto& h=patches[index];
         if(h.startContactIndex || h.internalFlags || h.nbContacts!=r.count) std::exit(8);
         r.normalRestitution={h.normal.x,h.normal.y,h.normal.z,h.restitution};
@@ -161,7 +172,8 @@ static void cudaPrimitives(regression::primitive::Case& c,FILE* events=nullptr)
         for(unsigned j=0;j<r.count;++j)
         {
             const auto& pt=points[start+j];
-            r.points[j]={pt.contact.x,pt.contact.y,pt.contact.z,pt.separation};
+            auto& target=j<2 ? r.points[j] : (*extra)[4*i+j-2];
+            target={pt.contact.x,pt.contact.y,pt.contact.z,pt.separation};
         }
         total+=r.count;
         ++loaded;
@@ -174,6 +186,13 @@ static void cudaPrimitives(regression::primitive::Case& c,FILE* events=nullptr)
 
 static bool writePrimitives(FILE* file)
 {
+    auto boxes=regression::primitive::boxCases();
+    std::vector<vk::TgsVector> extra;
+    cudaPrimitives(boxes,file,&extra);
+    const size_t length=boxes.results.size();
+    if(std::fwrite(boxes.results.data(),sizeof(boxes.results[0]),length,file)!=length ||
+       std::fwrite(extra.data(),sizeof(extra[0]),extra.size(),file)!=extra.size()) return false;
+    std::printf("Upstream boxBoxNphase_Kernel: %zu pairs\n",length);
     unsigned total=0;
     for(auto n:regression::primitive::sizes)
     {

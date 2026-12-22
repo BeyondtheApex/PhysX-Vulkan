@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// A contiguous subset of compact manifolds is assigned two point slots per
+// A contiguous subset of compact manifolds is assigned exclusive point slots per
 // entry. Manager IDs can be arbitrarily permuted without scattering writes.
 struct Params {
     uint first,count,pointStart,pairs;
     uint bodies,entries,frameStatus,rowSize;
-    uint stage,compactForces,forceBase,forceCount;
+    uint stage,compactForces,forceBase,forceCount,pointLimit;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> contacts;
@@ -22,7 +22,7 @@ void main(uint3 tid:SV_DispatchThreadID)
             // Other buckets may share this source, but may not reference
             // point slots about to be filled by the primitive producer.
             uint start=source[m+2].x,n=source[m+1].w;
-            if(n!=0 && start<p.pointStart+2*p.count &&
+            if(n!=0 && start<p.pointStart+p.pointLimit*p.count &&
                (start>=p.pointStart || n>p.pointStart-start)) InterlockedOr(status[0],65536u);
         }
         return;
@@ -48,14 +48,14 @@ void main(uint3 tid:SV_DispatchThreadID)
         uint mask=1u<<(manager%32),old;
         InterlockedOr(status[p.frameStatus-1-manager/32],mask,old);
         // Only touching managers belong in the active partition plan.
-        if((old&mask)!=0 || n==0 || n>2 || (source[m].w&2)!=0) InterlockedOr(status[0],65536u);
+        if((old&mask)!=0 || n==0 || n>p.pointLimit || (source[m].w&2)!=0) InterlockedOr(status[0],65536u);
         return;
     }
     if(id==0) status[p.frameStatus]=status[0];
     if(status[0]!=0) return;
     uint k=manager*6;
     uint4 meta=contacts[k+4];
-    uint start=p.pointStart+2*id;
+    uint start=p.pointStart+p.pointLimit*id;
     uint pt=p.bodies*8+p.entries*7+2*start;
     // Keep work-unit force-threshold and strong-friction flags, rest
     // distance, dominance scales, torsion, history and writeback offsets.
@@ -68,7 +68,7 @@ void main(uint3 tid:SV_DispatchThreadID)
     source[m+4].yzw=contacts[k+3].xyz;
     if(p.compactForces!=0) source[m+6].z=p.forceBase+upstream[9+6*p.pairs+4*manager];
     for(uint j=0;j<meta.w;++j) {
-        source[pt+2*j]=contacts[k+j];
+        source[pt+2*j]=contacts[j<2 ? k+j : 6*p.pairs+4*manager+j-2];
         source[pt+2*j+1]=uint4(0,0,0,0x7f7fffffu);
     }
 }

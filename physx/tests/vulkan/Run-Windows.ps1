@@ -48,6 +48,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]TgsPre.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPost.inl') -or
                 !($dependencies -match 'vulkan[/\\]PrimitiveNphase.inl') -or
+                !($dependencies -match 'vulkan[/\\]BoxNphase.inl') -or
                 !($dependencies -match 'vulkan[/\\]ContactChanges.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrimitive.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrep.inl')) {
@@ -82,11 +83,12 @@ function New-TgsReference {
     $pre = (Get-ChildItem $build -Recurse -Filter 'preIntegrationTGS.cu.obj').FullName
     $initStatic = (Get-ChildItem $build -Recurse -Filter 'preIntegration.cu.obj').FullName
     $post = (Get-ChildItem $build -Recurse -Filter 'integrationTGS.cu.obj').FullName
+    $box = (Get-ChildItem $build -Recurse -Filter 'cudaBox.cu.obj').FullName
     $primitive = (Get-ChildItem $build -Recurse -Filter 'cudaSphere.cu.obj').FullName
     $changeKernels = (Get-ChildItem $build -Recurse -Filter 'cudaGJKEPA.cu.obj').FullName
     nvcc -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @flags "-I$Workspace/upstream/PhysX/physx/source/gpusolver/src/CUDA" -c "$PSScriptRoot/TgsReference.cu" -o "$build/tgs-driver.obj"
     if ($LASTEXITCODE) { throw 'TGS reference driver compilation failed' }
-    link /nologo "$build/tgs-driver.obj" $solver $prep $pre $initStatic $post $primitive $changeKernels "$env:CUDA_PATH/lib/x64/cudart.lib" "/out:$build/tgs-reference.exe"
+    link /nologo "$build/tgs-driver.obj" $solver $prep $pre $initStatic $post $primitive $box $changeKernels "$env:CUDA_PATH/lib/x64/cudart.lib" "/out:$build/tgs-reference.exe"
     if ($LASTEXITCODE) { throw 'TGS reference link failed' }
     & "$build/tgs-reference.exe" "$build/tgs.ref"
     if ($LASTEXITCODE) { throw 'TGS reference execution failed' }
@@ -128,6 +130,11 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($primitive -match 'OpAtomicOr') -or !($primitive -match ' Fma ') -or
         !($primitive -match 'OpIsNan') -or !($primitive -match 'OpIsInf')) {
         throw 'Primitive narrowphase lost arithmetic or input validation'
+    }
+    $boxModule = spirv-dis "$build/vulkan/BoxNphase.spv"
+    if ($LASTEXITCODE -or !($boxModule -match 'NoContraction') -or !($boxModule -match ' Fma ') -or
+        ($boxModule -match 'OpGroupNonUniform')) {
+        throw 'Box contact arithmetic or subgroup independence changed'
     }
     $gather = spirv-dis "$build/vulkan/TgsPrimitive.spv"
     if ($LASTEXITCODE -or !($gather -match 'OpAtomicOr')) {

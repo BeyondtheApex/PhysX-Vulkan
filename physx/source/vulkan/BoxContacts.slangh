@@ -1,0 +1,197 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Oriented boxes. A single invocation owns the clipping polygon, independent
+// of subgroup size. Keep CUDA's corner and feature order for solver warm starts.
+struct BoxBasis { float3 x,y,z; };
+BoxBasis basis(float4 q)
+{
+    float3 u=q.xyz*2;
+    // Shared products with w are rounded once before the fused sums.
+    // One bit in the diagonal can change which nearly parallel face wins.
+    precise float3 v=u*q.w;
+    float3 diag=mad(-u,q.xyz,1.0);
+    BoxBasis b;
+    b.x=float3(mad(-u.z,q.z,diag.y),mad(u.x,q.y,v.z),mad(u.x,q.z,-v.y));
+    b.y=float3(mad(u.x,q.y,-v.z),mad(-u.z,q.z,diag.x),mad(u.y,q.z,v.x));
+    b.z=float3(mad(u.x,q.z,v.y),mad(u.y,q.z,-v.x),mad(-u.y,q.y,diag.x));
+    return b;
+}
+float3 columnOf(BoxBasis b,uint i) { return i==0 ? b.x : (i==1 ? b.y : b.z); }
+float3 inFrame(BoxBasis b,float3 v) { return float3(inner(b.x,v),inner(b.y,v),inner(b.z,v)); }
+float3 fromFrame(BoxBasis b,float3 v) { return mad(b.z,v.z,mad(b.x,v.x,b.y*v.y)); }
+BoxBasis relativeBasis(BoxBasis a,BoxBasis b)
+{
+    BoxBasis c={inFrame(a,b.x),inFrame(a,b.y),inFrame(a,b.z)};
+    return c;
+}
+float edgeRadius(float3 row,float3 extent,uint i)
+{
+    uint j=(i+1)%3,k=(i+2)%3;
+    return mad(row[k],extent[j],row[j]*extent[k]);
+}
+float3 edgeStart(Shape a,BoxBasis b,uint i,float3 n,out float3 dir)
+{
+    uint j=(i+1)%3,k=(i+2)%3;
+    float3 x=columnOf(b,i),y=columnOf(b,j),z=columnOf(b,k);
+    float3 offset=y*(inner(n,y)>=0 ? a.size[j] : -a.size[j])+z*(inner(n,z)>=0 ? a.size[k] : -a.size[k]);
+    dir=x*(2*a.size[i]);
+    return a.pos+offset-x*a.size[i];
+}
+void boxEdges(inout Patch h,Shape a,Shape b,BoxBasis A,BoxBasis B,uint i,uint j,float separation)
+{
+    float3 n=cross(columnOf(A,i),columnOf(B,j));
+    if(sq(n)<1e-12) return;
+    n=normalize(n);
+    if(inner(n,b.pos-a.pos)<0) n=-n;
+    float3 u,v;
+    float3 x=edgeStart(a,A,i,n,u),y=edgeStart(b,B,j,-n,v);
+    float aa=sq(u),bb=inner(u,v),cc=inner(u,x-y),ee=sq(v),ff=inner(v,x-y);
+    float det=aa*ee-bb*bb;
+    float s=det<1e-6 ? 0.5 : saturate((bb*ff-cc*ee)/det);
+    float t=ee>1e-6 ? saturate((bb*s+ff)/ee) : 0;
+    s=aa>1e-6 ? saturate((bb*t-cc)/aa) : 0;
+    addPoint(h,n,(mad(u,s,x)+mad(v,t,y))*0.5,separation);
+}
+float2 boxSigns(uint i) { return float2(i==0 || i==3 ? -1 : 1,i<2 ? -1 : 1); }
+bool insidePolygon(float3 q[4],float2 r)
+{
+    float2 lo=min(min(q[0].xy,q[1].xy),min(q[2].xy,q[3].xy));
+    float2 hi=max(max(q[0].xy,q[1].xy),max(q[2].xy,q[3].xy));
+    if(any(r<lo) || any(r>hi)) return false;
+    uint hits=0;
+    for(uint i=0;i<4;i++) {
+        float2 u=q[(i+3)&3].xy,v=q[i].xy;
+        if(all(u==r)) return true;
+        if((u.y>r.y)!=(v.y>r.y)) {
+            float2 d=v-u;
+            float test=mad(r.y-u.y,d.x,(u.x+1e-6)*d.y);
+            if(d.y>0 ? test>=r.x*d.y : test<=r.x*d.y) {
+                if(hits!=0) return false;
+                hits++;
+            }
+        }
+    }
+    return hits==1;
+}
+bool boxInterval(float3 pos,float3 dir,float2 ext,float margin,out float enter,out float leave)
+{
+    float3 lo=float3(-ext,-margin-1e-7),hi=float3(ext,3.402823466e+38);
+    enter=0; leave=1;
+    for(uint i=0;i<3;i++) {
+        if(abs(dir[i])<1e-6) {
+            if(pos[i]<lo[i] || pos[i]>hi[i]) return false;
+        } else {
+            float inv=1.0/dir[i];
+            float t0=(lo[i]-pos[i])*inv,t1=(hi[i]-pos[i])*inv;
+            enter=max(enter,min(t0,t1));
+            leave=min(leave,max(t0,t1));
+        }
+    }
+    return enter<=leave;
+}
+void boxContacts(inout Patch h,Shape a,Shape b,uint id)
+{
+    BoxBasis A=basis(a.q),B=basis(b.q),R=relativeBasis(A,B);
+    float3 t=inFrame(A,b.pos-a.pos);
+    float margin=a.distance+b.distance,best=3.402823466e+38,edge=best,projection=0;
+    uint face=0,ei=0,ej=0;
+    bool refB=false;
+    for(uint j=0;j<3;j++) {
+        float3 row=float3(R.x[j],R.y[j],R.z[j]),col=columnOf(R,j);
+        precise float da=a.size[j]+inner(abs(row)+1e-6,b.size)-abs(t[j])+margin;
+        float s=inner(t,col);
+        precise float db=b.size[j]+inner(abs(col)+1e-6,a.size)-abs(s)+margin;
+        if(min(da,db)<0) return;
+        if(da<best) { best=da; face=j; refB=false; projection=t[j]; }
+        if(db<best) { best=db; face=j; refB=true; projection=s; }
+        float3 projected=abs(cross(col,t));
+        for(uint i=0;i<3;i++) {
+            float3 ri=float3(R.x[i],R.y[i],R.z[i]);
+            float d=edgeRadius(abs(col)+1e-6,a.size,i)+edgeRadius(abs(ri)+1e-6,b.size,j)+margin-projected[i];
+            if(d<0) return;
+            if(d<edge) { edge=d; ei=i; ej=j; }
+        }
+    }
+    Shape refShape=refB ? b : a,inc=refB ? a : b;
+    BoxBasis refAxes=refB ? B : A,frame;
+    float signN=projection>0 ? -1 : 1;
+    float3 normal=columnOf(refAxes,face)*signN;
+    float signZ=refB ? -signN : signN;
+    frame.z=refB ? -normal : normal;
+    frame.x=face==0 ? -signZ*refAxes.z : refAxes.x;
+    frame.y=face==1 ? -signZ*refAxes.z : (face==2 ? signZ*refAxes.y : refAxes.y);
+    float2 ext=(face==0 ? refShape.size.zy : (face==1 ? refShape.size.xz : refShape.size.xy))*1.00001;
+    float3 origin=mad(-frame.z,refShape.size[face],refShape.pos);
+    BoxBasis C=relativeBasis(frame,refB ? A : B);
+    float3 offset=inFrame(frame,inc.pos-origin);
+    float3 d=inFrame(C,inFrame(frame,refB ? normal : -normal));
+    float3 ad=abs(d);
+    uint k=ad.x>=max(ad.y,ad.z) ? 0 : (ad.y>=ad.z ? 1 : 2);
+    float side=d[k]>0 ? -1 : 1;
+    float3 incNormal=columnOf(C,k)*side;
+    float3 q[4],r[4];
+    bool inside[4],corner[4];
+    bool allInside=true,allCorners=true;
+    for(uint i=0;i<4;i++) {
+        float2 uv=boxSigns(i);
+        float3 vertex=k==0 ? float3(side,uv) : (k==1 ? float3(uv.x,side,uv.y) : float3(uv,side));
+        q[i]=fromFrame(C,vertex*inc.size)+offset;
+        inside[i]=margin>-q[i].z && all(abs(q[i].xy)<=ext);
+        allInside=allInside && inside[i];
+    }
+    for(uint i=0;i<4;i++) {
+        r[i]=float3(boxSigns(i)*float2(ext.x,-ext.y),0);
+        r[i].z=inner(incNormal,q[0]-r[i])/incNormal.z;
+        corner[i]=!allInside && margin>-r[i].z && insidePolygon(q,r[i].xy);
+        allCorners=allCorners && corner[i];
+    }
+    // Each incident edge contributes at most two endpoints and one corner.
+    float3 pts[12];
+    uint count=0;
+    for(uint i=0;i<4;i++) {
+        uint j=(i+1)&3;
+        if(inside[i]) pts[count++]=q[i];
+        if(corner[i]) pts[count++]=r[i];
+        if(allCorners || (inside[i] && inside[j]) || margin<=-max(q[i].z,q[j].z)) continue;
+        float3 dir=q[j]-q[i];
+        float enter,leave;
+        if(boxInterval(q[i],dir,ext,margin,enter,leave)) {
+            if(!inside[i]) pts[count++]=mad(dir,enter,q[i]);
+            if(!inside[j]) pts[count++]=mad(dir,leave,q[i]);
+        }
+    }
+    if(count==0) {
+        boxEdges(h,a,b,A,B,ei,ej,margin-edge);
+        return;
+    }
+    uint4 keep=0;
+    if(count>6) {
+        for(uint i=1;i<count;i++) if(pts[i].z>pts[keep.x].z) keep.x=i;
+        float3 deepest=pts[keep.x],anchor=deepest-incNormal*inner(deepest,incNormal);
+        float far=-1;
+        for(uint i=0;i<count;i++) {
+            float dist=sq(pts[i]-anchor);
+            if(dist>far) { far=dist; keep.y=i; }
+        }
+        float3 line=cross(incNormal,pts[keep.y]-deepest);
+        float low=3.402823466e+38,high=-low;
+        for(uint i=0;i<count;i++) {
+            float u=inner(line,pts[i]-deepest);
+            if(u<low) { low=u; keep.z=i; }
+            if(u>high) { high=u; keep.w=i; }
+        }
+    }
+    h.count=count>6 ? 4 : count;
+    h.normal=normal;
+    for(uint j=0;j<h.count;j++) {
+        uint idx=j;
+        if(count>6) idx=keep[j];
+        float3 v=pts[idx];
+        float4 pt=float4(fromFrame(frame,v)+origin,-v.z);
+        if(j==0) h.first=pt;
+        else if(j==1) h.second=pt;
+        else output[6*p.pairs+4*id+j-2]=asuint(pt);
+    }
+}

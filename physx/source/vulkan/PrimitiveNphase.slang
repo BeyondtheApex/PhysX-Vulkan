@@ -5,7 +5,7 @@
 // Vulkan implementation of PhysX's sphere bucket, including plane/capsule
 // and capsule/capsule. A manager owns its patch and both point slots, so
 // changes of touch state never depend on a global allocation order.
-struct Params { uint pairs,shapes,materials,transforms,rowSize,stage,bodyCapacity,remapOffset,previousPairs; };
+struct Params { uint pairs,shapes,materials,transforms,rowSize,stage,bodyCapacity,remapOffset,previousPairs,pointLimit; };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> data;
 [[vk::binding(1,0)]] StructuredBuffer<float4> poses;
@@ -212,6 +212,10 @@ void capsules(inout Patch h,Shape a,Shape b,float margin)
     }
 }
 
+#ifdef BOX_NPHASE
+#include "BoxContacts.slangh"
+#endif
+
 [numthreads(128,1,1)]
 void main(uint3 tid:SV_DispatchThreadID)
 {
@@ -245,17 +249,24 @@ void main(uint3 tid:SV_DispatchThreadID)
                 status[1+id]=output[6*entry.x+5].x;
             }
         }
-        if(!((lo==0 && hi<=3) || (lo>=1 && hi==2))) error|=2;
+        if(!((lo==0 && hi<=3) || (lo>=1 && hi==2) || (lo==3 && hi==3 && p.pointLimit==6))) error|=2;
         if(error!=0) InterlockedOr(status[0],error);
         return;
     }
     Patch h=(Patch)0;
     bool flip=a.type>b.type;
+    bool boxPair=a.type==3 && b.type==3;
+#ifdef BOX_NPHASE
+    if(!boxPair) return;
+    boxContacts(h,a,b,id);
+#else
+    if(boxPair) return;
     Shape x=flip ? b : a,y=flip ? a : b;
     float margin=x.distance+y.distance;
     if(x.type==0) sphere(h,x,y,margin);
     else if(x.type==1) planeCapsule(h,x,y,margin);
     else capsules(h,x,y,margin);
+#endif
     uint base=6*id;
     uint old;
     if(p.remapOffset!=0) old=status[1+id];

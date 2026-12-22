@@ -222,7 +222,10 @@ void prepareHeader(uint m,uint h,uint c,uint route,bool invalidFrame)
         float sq=inner(t0,t0);
         precise float length0=sqrt(sq);
         if(length0>0.0) {
-            float root=mad(mad(-length0,length0,sq),0.5/length0,length0);
+            // Keep the rounded sqrt separate from its reciprocal. The
+            // normal-float floor prevents folding to rsqrt and is below
+            // every nonzero FP32 square root.
+            float root=max(length0,1.17549435e-38);
             precise float inv=1.0/root;
             t0*=inv;
         }

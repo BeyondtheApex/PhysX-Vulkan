@@ -21,14 +21,14 @@ PxU32 ContactEvents::initialState(const PxsContactManager& manager,PxI32 touchin
 }
 
 bool ContactEvents::bindReports(const ContactChangeHeader& header,PxU64 bytes,PxU8* reports,PxU64 reportBytes,
-                               PxReal* forces,PxU32 forceCount,PxsContactManagerOutput* outputs,PxU32 pairs)
+                               PxReal* forces,PxU32 forceCount,PxsContactManagerOutput* outputs,PxU32 pairs,PxU32 pointLimit)
 {
     static_assert(offsetof(PxsContactManagerOutput,prevPatches)==offsetof(PxsContactManagerOutput,allflagsStart)+3,
                   "packed manager state");
     if(bytes<ContactChanges::dataBytes(pairs) || header.status || header.pairs!=pairs ||
-       header.active>pairs || header.points<header.active || header.points>PxU64(header.active)*2 ||
+       header.active>pairs || header.points<header.active || (pointLimit!=2 && pointLimit!=6) || header.points>PxU64(header.active)*pointLimit ||
        (pairs && (!reports || !outputs || (size_t(reports)&15))) ||
-       reportBytes<ContactChanges::reportBytes(pairs) || (forces && forceCount<header.points)) return false;
+       reportBytes<ContactChanges::reportBytes(pairs,pointLimit) || (forces && forceCount<header.points)) return false;
     const PxU8* base=reinterpret_cast<const PxU8*>(&header);
     const ActiveContact* active=reinterpret_cast<const ActiveContact*>(base+ContactChanges::activeOffset(pairs));
     const ContactLocation* map=reinterpret_cast<const ContactLocation*>(base+ContactChanges::locationOffset(pairs));
@@ -46,7 +46,7 @@ bool ContactEvents::bindReports(const ContactChangeHeader& header,PxU64 bytes,Px
             if(m.patch!=PX_MAX_U32 || m.firstPoint!=PX_MAX_U32) return false;
             continue;
         }
-        if(m.count>2 || m.patch!=patch || patch>=header.active || m.firstPoint!=point ||
+        if(m.count>pointLimit || m.patch!=patch || patch>=header.active || m.firstPoint!=point ||
            active[patch].slot!=i || active[patch].firstPoint!=point ||
            m.count>header.points-point || patches[patch].nbContacts!=m.count ||
            patches[patch].startContactIndex || patches[patch].internalFlags) return false;
@@ -81,7 +81,8 @@ bool ContactEvents::publish(const ContactBucket* buckets,PxU32 size,PxBitMap& ch
         if(!b.header || b.bytes<sizeof(ContactChangeHeader) || (b.pairs && !b.managers)) return false;
         const ContactChangeHeader& h=*b.header;
         if(h.status || h.pairs!=b.pairs || h.touches>b.pairs || h.total<h.touches || h.total-h.touches>b.pairs ||
-           h.active>b.pairs || h.points<h.active || h.points>2*PxU64(h.active) ||
+           h.active>b.pairs || h.points<h.active || (b.pointLimit!=2 && b.pointLimit!=6) ||
+           h.points>PxU64(b.pointLimit)*h.active ||
            sizeof(h)+PxU64(h.total)*sizeof(ContactChange)>b.bytes) return false;
         patchCount+=h.total-h.touches;
         touchCount+=h.touches;

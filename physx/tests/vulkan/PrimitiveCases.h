@@ -138,6 +138,27 @@ struct Case
 constexpr unsigned sizes[]={1,127,128,129,1543,16384,16385};
 constexpr unsigned steps=4;
 
+// Clipped faces of differing aspect ratios, skew edges, exact ties,
+// overlapping and separated boxes. Vary both orientations and pair order.
+inline Case boxCases()
+{
+    const uint32_t n=4099;
+    Case c(n);
+    const TgsVector rotations[]={{0,0,0,1},{0,0.6f,0,0.8f},{0,0,0.28f,0.96f},
+        {0.5f,-0.5f,0.5f,0.5f},{0.36f,0.48f,0,0.8f},{0.48f,0,-0.64f,0.6f}};
+    for(uint32_t i=0;i<n;++i)
+    {
+        const uint32_t j=i*2,k=j+1;
+        c.shapes[j]={1,0.5f,i%3 ? 1.f : 0.25f,3,c.shapes[j].material,{}};
+        c.shapes[k]={i%5 ? 0.75f : 1.f,0.5f,1,3,c.shapes[k].material,{}};
+        c.poses[j]={rotations[i/6%6],{0,0,0,0.015625f}};
+        c.poses[k]={rotations[i%6],{float(int(i*31%47)-23)/16,
+            i%11 ? float(i%27+8)/16 : 1.f,float(int(i*17%53)-26)/16,0.015625f}};
+        if(i<6) c.poses[k].positionDistance={0,1,0,0.015625f};
+    }
+    return c;
+}
+
 // Explicit expected identities, independent of the Vulkan manager table.
 // Old slots 127 and 128 fill holes 1 and 4. The pending tail is changed
 // by a swap removal and a refresh. Step 3 empties the whole bucket.

@@ -40,12 +40,12 @@ bool TgsPrep::prepare(const PrepStream& s, const ContactStream& stream, const Av
     {
         const PrimitiveRange& r=*s.primitives;
         if(!s.plan || !r.managers || !r.count || PxU64(r.first)+r.count>entries ||
-           PxU64(r.firstPoint)+2*PxU64(r.count)>s.points || r.status.size<4 ||
-           r.contacts.size<PxU64(r.managers)*sizeof(PrimitiveContact)) return false;
+           (r.pointLimit!=2 && r.pointLimit!=6) || PxU64(r.firstPoint)+r.pointLimit*PxU64(r.count)>s.points || r.status.size<4 ||
+           r.contacts.size<primitiveContactBytes(r.managers,r.pointLimit)) return false;
         if(r.compactForces && (r.status.size<ContactChanges::dataBytes(r.managers) || r.forceBase>s.forceCount))
             return false;
         input={r.first,r.count,r.firstPoint,r.managers,PxU32(total),entries,claimBase-1,0,0,
-               PxU32(r.compactForces),r.forceBase,s.forceCount};
+               PxU32(r.compactForces),r.forceBase,s.forceCount,r.pointLimit};
         const Buffer* src[]={&r.contacts,&r.status,&s.source,&status};
         primitive.updateBindings(src,4);
     }

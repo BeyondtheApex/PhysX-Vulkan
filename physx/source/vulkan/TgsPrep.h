@@ -6,7 +6,7 @@
 namespace physx { namespace vk {
 // A caller with a compact partition plan can reserve a contiguous range
 // for an unmodified primitive contact bucket. The manager ID is stored in
-// TgsManifold::manager. The two point slots per entry must be exclusive.
+// TgsManifold::manager. The point slots per entry must be exclusive.
 struct PrimitiveRange
 {
     const Buffer& contacts;
@@ -15,7 +15,7 @@ struct PrimitiveRange
     // Set this to use the full change packet as status. Force offsets are
     // then taken from the device's compact point stream plus forceBase.
     bool compactForces=false;
-    PxU32 forceBase=0;
+    PxU32 forceBase=0,pointLimit=2;
 };
 struct PrepStream
 {
@@ -45,7 +45,7 @@ class TgsPrep final : public ComputePass
     struct PrimitiveParams
     {
         PxU32 first,count,pointStart,pairs,bodies,entries,frameStatus,rowSize,stage;
-        PxU32 compactForces,forceBase,forceCount;
+        PxU32 compactForces,forceBase,forceCount,pointLimit;
     } input = {};
     struct Params
     {

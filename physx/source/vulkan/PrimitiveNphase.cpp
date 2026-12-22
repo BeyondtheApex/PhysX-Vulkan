@@ -7,7 +7,7 @@ namespace {
 struct PrimitiveParams
 {
     PxU32 pairs,shapes,materials,transforms;
-    PxU32 rowSize,stage,bodyCapacity,remapOffset,previousPairs;
+    PxU32 rowSize,stage,bodyCapacity,remapOffset,previousPairs,pointLimit;
 };
 }
 bool PrimitiveNphase::init()
@@ -15,14 +15,19 @@ bool PrimitiveNphase::init()
     static const PxU32 code[] = {
 #include "PrimitiveNphase.inl"
     };
-    return create(code,sizeof(code),sizeof(PrimitiveParams),4) && changes.init();
+    static const PxU32 boxCode[] = {
+#include "BoxNphase.inl"
+    };
+    return create(code,sizeof(code),sizeof(PrimitiveParams),4) && changes.init() &&
+           boxes.create(boxCode,sizeof(boxCode),sizeof(PrimitiveParams),4);
 }
 bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
 {
     const Buffer* buffers[]={&s.input,&s.poses,&s.contacts,&s.status,s.changes,s.reports};
     if(!target || !s.status.handle || s.status.size<s.statusBytes() || (!s.remap && s.previousPairs) ||
        (s.changes && (!s.changes->handle || s.changes->size<ContactChanges::bytes(s.pairs))) ||
-       (s.reports && (!s.changes || s.reports->size<ContactChanges::reportBytes(s.pairs)))) return false;
+       (s.pointLimit!=2 && s.pointLimit!=6) ||
+       (s.reports && (!s.changes || s.reports->size<ContactChanges::reportBytes(s.pairs,s.pointLimit)))) return false;
     for(PxU32 i=0;i<4+PxU32(s.changes!=NULL)+PxU32(s.reports!=NULL);++i)
     {
         if(s.pairs && (!buffers[i]->handle || buffers[i]->size>ctx.properties.limits.maxStorageBufferRange)) return false;
@@ -37,7 +42,8 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
     const PxU64 remapBytes=s.remap ? ((PxU64(s.pairs)*sizeof(PrimitiveRemap)+15)&~PxU64(15)) : 0;
     if(s.pairs && (!s.shapes || !s.materials || !s.transforms || s.input.size<bytes+remapBytes ||
        s.poses.size<poseBytes ||
-       s.contacts.size<PxU64(PxMax(s.pairs,s.previousPairs))*sizeof(PrimitiveContact))) return false;
+       s.contacts.size<primitiveContactBytes(s.pairs,s.pointLimit) ||
+       s.contacts.size<PxU64(s.previousPairs)*sizeof(PrimitiveContact))) return false;
     VkMemoryBarrier dep={};
     dep.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     const auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,copy=VK_PIPELINE_STAGE_TRANSFER_BIT;
@@ -54,11 +60,19 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
     const PxU32 groups=(s.pairs+127)/128,rows=(groups+65534)/65535;
     const PxU32 width=(groups+rows-1)/rows;
     PrimitiveParams params={s.pairs,s.shapes,s.materials,s.transforms,width*128,0,s.bodyCapacity,
-                            s.remap ? PxU32(bytes/16) : 0,s.previousPairs};
+                            s.remap ? PxU32(bytes/16) : 0,s.previousPairs,s.pointLimit};
     dep.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
     for(;params.stage<2;++params.stage)
     {
         vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
+        vkCmdDispatch(target,width,rows,1);
+        vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
+    }
+    if(s.pointLimit==6)
+    {
+        boxes.updateBindings(buffers,4);
+        boxes.bind(target);
+        vkCmdPushConstants(target,boxes.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
         vkCmdDispatch(target,width,rows,1);
         vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
     }

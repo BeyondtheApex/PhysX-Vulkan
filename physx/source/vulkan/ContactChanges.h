@@ -42,7 +42,7 @@ public:
         }
         return result;
     }
-    // Optional unmodified PxContactPatch[pairs] and PxContact[pairs*2].
-    static VkDeviceSize reportBytes(PxU32 pairs) { return VkDeviceSize(pairs)*96; }
+    // Optional unmodified PxContactPatch[pairs] and PxContact[pairs*pointLimit].
+    static VkDeviceSize reportBytes(PxU32 pairs,PxU32 pointLimit=2) { return VkDeviceSize(pairs)*(64+16*pointLimit); }
 };
 } }

@@ -35,10 +35,10 @@ struct SceneContacts
         }
         return true;
     }
-    bool publish(const vk::ContactChangeHeader& h,const regression::primitive::Case& c,PxsContactManagerOutput* out)
+    bool publish(const vk::ContactChangeHeader& h,const regression::primitive::Case& c,PxsContactManagerOutput* out,unsigned limit)
     {
         const auto n=uint32_t(c.pairs.size());
-        const vk::ContactBucket bucket={&h,sizeof(h)+h.total*sizeof(vk::ContactChange),slots.data(),n};
+        const vk::ContactBucket bucket={&h,sizeof(h)+h.total*sizeof(vk::ContactChange),slots.data(),n,nullptr,limit};
         PxBitMap changed;
         if(!changed.growAndSet(1) || !events.publish(&bucket,1,changed) || !changed.boundedTest(1)) return false;
         if(events.getNbLostFoundPatchManagers()!=h.total-h.touches) return false;
