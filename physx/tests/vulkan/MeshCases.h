@@ -110,4 +110,46 @@ inline vk::MeshQuery query(unsigned i,bool spheres)
     q.meshShape=2*i+1;
     return q;
 }
+constexpr unsigned historyFrames=9;
+// CUDA keeps a stable manager array. Vulkan also permutes the dispatch
+// order between frames to exercise explicit source slots.
+inline unsigned dispatchSlot(unsigned i,unsigned frame)
+{
+    return (i+frame*197)%queryCount(true);
+}
+inline vk::MeshQuery movingSphere(unsigned i,unsigned frame)
+{
+    auto q=query(i,true);
+    if(!frame) return q;
+    q.cacheSlot=dispatchSlot(i,frame-1)+1;
+    const float radius=q.shapePos.w;
+    PxVec3 shift(0.f);
+    if(frame>=2 && frame<=4)
+        shift=PxVec3((frame-1)*0.008f,0.006f,-0.004f)*radius;
+    if(frame==5 || frame==6) {
+        // Dot is signed in invalidateManifold. In particular, negating
+        // the quaternion also requests a rebuild.
+        if(i%3==0) {
+            const float w=frame==5 ? 0.9998f : std::nextafter(0.9998f,0.f);
+            q.shapeRotation=pack(PxQuat(std::sqrt(1-w*w),0,0,w));
+        } else if(i%3==1) q.shapeRotation=pack(PxQuat(0,0,0,-1));
+    }
+    if(frame==7 && i%4==0) shift=PxVec3(0,3*radius,0);
+    if(frame>=8) shift=PxVec3((frame==8 ? -0.019f : 0.019f)*radius);
+    if(i<2 && frame<=6) shift=PxVec3(0);
+    // Recreate manager 24 after separation. A recycled ID must not use the
+    // old anchor even if it happens to be near the new sphere.
+    if(i==24 && frame==8) q.cacheSlot=0;
+    if(i==24) {
+        // Identity transforms at the origin isolate the translation limit.
+        const float threshold=radius*0.02f;
+        if(frame==2) shift=PxVec3(threshold,0,0);
+        if(frame==3) shift=PxVec3(std::nextafter(threshold,1.f),0,0);
+    }
+    const PxVec3 c=PxVec3(q.shapePos.x,q.shapePos.y,q.shapePos.z)+shift;
+    q.shapePos=pack(c,radius);
+    q.minimum=pack(c-PxVec3(radius),q.minimum.w);
+    q.maximum=pack(c+PxVec3(radius),q.maximum.w);
+    return q;
+}
 } }

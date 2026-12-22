@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-static bool checkSpherePatches(const vk::SphereManifold* actual,const vk::SphereManifold* expected,unsigned n)
+static bool checkSpherePatches(const vk::SphereManifold* actual,const vk::SphereManifold* expected,unsigned n,
+                               unsigned frame=0)
 {
     unsigned patches=0,points=0,full=0;
     float largest=0;
     auto compare=[&](vk::TgsVector a,vk::TgsVector b) {
         const float d=std::max({std::abs(a.x-b.x),std::abs(a.y-b.y),std::abs(a.z-b.z),std::abs(a.w-b.w)});
         largest=std::max(largest,d);
-        return std::isfinite(a.x+a.y+a.z+a.w) && std::isfinite(b.x+b.y+b.z+b.w) &&
-               d<=8*std::numeric_limits<float>::epsilon();
+        auto finite=[](vk::TgsVector v) {
+            return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z) && std::isfinite(v.w);
+        };
+        return finite(a) && finite(b) && d<=8*std::numeric_limits<float>::epsilon();
     };
     for(unsigned i=0;i<n;i++) {
         const auto& a=actual[i];
@@ -20,7 +23,6 @@ static bool checkSpherePatches(const vk::SphereManifold* actual,const vk::Sphere
                 a.counts[0],a.counts[1],a.counts[2],a.counts[3]);
             return false;
         }
-        if(!a.patches) continue;
         patches+=a.patches;
         full+=a.patches==4;
         if(!compare(a.relativePos,b.relativePos) || !compare(a.relativeQ,b.relativeQ)) {
@@ -43,12 +45,148 @@ static bool checkSpherePatches(const vk::SphereManifold* actual,const vk::Sphere
             }
         }
     }
-    if(n==regression::mesh::queryCount(true)) {
+    if(frame) std::printf("Mesh history %u: %u patches, %u points, max abs %.9g\n",frame,patches,points,largest);
+    else if(n==regression::mesh::queryCount(true)) {
         std::printf("Mesh manifolds: %u patches, %u points, %u four-patch pairs, max abs %.9g\n",
                     patches,points,full,largest);
         if(!full || points<=patches) return false;
     }
     return true;
+}
+
+static bool replaySphereHistory(vk::MeshMidphase& pass,DeviceBuffers& io,const vk::MeshStream& first,
+                                std::istream& ref,const unsigned* bases)
+{
+    namespace test=regression::mesh;
+    auto* d=io.device;
+    auto* h=io.host;
+    const auto cmd=pass.cmd;
+    const unsigned n=first.pairs,capacity=first.capacity*2;
+    vk::MeshHistory prior=first.history();
+    std::vector<vk::MeshQuery> data(n);
+    std::vector<int> lengths(n);
+    std::vector<vk::SphereManifold> oracle(n),expected(n);
+    unsigned cached=0,rebuilt=0;
+    for(unsigned f=1;f<=test::historyFrames;f++) {
+        if(!ref.read(reinterpret_cast<char*>(lengths.data()),n*sizeof(lengths[0])) ||
+           !ref.read(reinterpret_cast<char*>(oracle.data()),n*sizeof(oracle[0]))) return false;
+        // Translation equality then nextafter, quaternion equality then
+        // nextafter, sign reversal, and projection loss despite valid pose.
+        if((f==2 && lengths[24]!=-1) || (f==3 && lengths[24]<=0) ||
+           (f==5 && (lengths[0]!=-1 || lengths[1]<=0)) || (f==6 && lengths[0]<=0) ||
+           (f==8 && (lengths[1]!=-1 || lengths[24]!=0)) || (f==9 && lengths[1]<=0)) return false;
+        unsigned required=0;
+        for(unsigned i=0;i<n;i++) {
+            const unsigned slot=test::dispatchSlot(i,f);
+            data[slot]=test::movingSphere(i,f);
+            data[slot].meshBase=bases[test::meshIndex(i)];
+            expected[slot]=oracle[i];
+            if(lengths[i]<-1 || lengths[i]>int(capacity)) return false;
+            if(lengths[i]==-1) cached++;
+            else { rebuilt++; required+=unsigned(lengths[i]); }
+        }
+        if(required>capacity) return false;
+        if(f==1) {
+            // A cache-only dispatch needs no triangle workspace. Keep the
+            // previous output resident and verify that zero indirect work
+            // still refreshes all the contact depths.
+            constexpr unsigned subset=3;
+            std::vector<vk::MeshQuery> reused(n);
+            for(unsigned i=0;i<subset;i++) {
+                if(lengths[i]!=-1) return false;
+                reused[i]=data[test::dispatchSlot(i,f)];
+            }
+            vk::MeshStream only={d[0],d[1],d[2],d[8],first.records,subset,0,true,1.f,prior};
+            if(!pass.begin() || !io.upload(cmd,1,reused.data(),n*sizeof(data[0])) ||
+               !io.upload(cmd,8,nullptr,size_t(only.candidateBytes())) || !pass.record(cmd,only)) return false;
+            barrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+            io.download(cmd,2,2);
+            io.download(cmd,8,8);
+            barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
+            if(!pass.finish()) return false;
+            const auto& st=*static_cast<const vk::MeshStatus*>(h[2].mapped);
+            const auto* ranges=reinterpret_cast<const vk::MeshRange*>(&st+1);
+            if(st.error || st.requiredLo || st.requiredHi || st.groupsX || st.groupsY ||
+               !checkSpherePatches(static_cast<const vk::SphereManifold*>(h[8].mapped),oracle.data(),subset))
+                return false;
+            for(unsigned i=0;i<subset;i++) if(ranges[i].reusedSlot!=i+1) return false;
+        }
+        const unsigned out=5+(f%2);
+        vk::MeshStream s={d[0],d[1],d[7],d[out],first.records,n,capacity,true,1.f,prior};
+        const size_t size=size_t(s.candidateBytes());
+        std::vector<unsigned char> before(size,0xcd);
+        if(f>2) std::memcpy(before.data(),h[out].mapped,size);
+        auto submit=[&](unsigned error,bool upload) {
+            if(!pass.begin()) return false;
+            if(!d[7].handle && !io.upload(cmd,7,nullptr,size_t(s.scratchBytes()),true)) return false;
+            if(!d[out].handle && !io.upload(cmd,out,before.data(),size)) return false;
+            if(upload && !io.upload(cmd,1,data.data(),data.size()*sizeof(data[0]))) return false;
+            if(f==1) {
+                auto bad=s;
+                bad.previous.buffer=&s.candidates;
+                if(pass.record(cmd,bad)) return false;
+                bad.previous=prior;
+                bad.previous.offset+=4;
+                if(pass.record(cmd,bad)) return false;
+                bad.previous.offset=prior.offset;
+                bad.previous.pairs++;
+                if(pass.record(cmd,bad)) return false;
+            }
+            if(!pass.record(cmd,s)) return false;
+            barrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_ACCESS_TRANSFER_READ_BIT);
+            io.download(cmd,7,7);
+            io.download(cmd,out,out);
+            barrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
+            if(!pass.finish()) return false;
+            const auto& st=*static_cast<const vk::MeshStatus*>(h[7].mapped);
+            if(st.error!=error || st.requiredHi || (error==4 && st.requiredLo!=required)) {
+                std::fprintf(stderr,"Mesh history %u: error %u expected %u, total %u expected %u\n",
+                             f,st.error,error,st.requiredLo,required);
+                return false;
+            }
+            if(error) return checkBytes(h[out].mapped,before.data(),size,"Rejected mesh history");
+            const auto* ranges=reinterpret_cast<const vk::MeshRange*>(&st+1);
+            const auto* output=reinterpret_cast<const vk::SphereManifold*>(
+                static_cast<const unsigned char*>(h[out].mapped)+s.history().offset);
+            unsigned offset=0;
+            for(unsigned slot=0;slot<n;slot++) {
+                const auto& q=data[slot];
+                const auto r=ranges[slot];
+                const int count=lengths[q.manager];
+                if(r.count!=unsigned(std::max(count,0)) || r.offset!=offset || r.high ||
+                   r.reusedSlot!=(count==-1 ? q.cacheSlot : 0) || output[slot].manager!=q.manager ||
+                   output[slot].meshBase!=q.meshBase || output[slot].radius!=q.shapePos.w) {
+                    std::fprintf(stderr,"Mesh history %u manager %u: CUDA %d, Vulkan %u reused slot %u\n",
+                                 f,q.manager,count,r.count,r.reusedSlot);
+                    return false;
+                }
+                offset+=r.count;
+            }
+            return offset==required && st.requiredLo==required && checkSpherePatches(output,expected.data(),n,f);
+        };
+        if(f==1) {
+            const auto slot=data[0].cacheSlot;
+            data[0].cacheSlot=n+1;
+            if(!submit(1,true)) return false;
+            data[0].cacheSlot=slot%n+1;
+            if(!submit(8,true)) return false;
+            data[0].cacheSlot=slot;
+        }
+        if(required) {
+            s.capacity=required-1;
+            if(!submit(4,true)) return false;
+            s.capacity=capacity;
+        }
+        if(!submit(0,!required)) return false;
+        prior=s.history();
+    }
+    std::printf("Mesh history: %u cached, %u rebuilt, permuted slots and retry verified\n",cached,rebuilt);
+    return cached && rebuilt;
 }
 
 bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
@@ -158,7 +296,7 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
             }
             if(i>=test::gridQueries && k-start!=test::layers[i-test::gridQueries]) return false;
             if(start==k) empty++;
-            if(ranges[i].count!=k-start || ranges[i].offset!=start || ranges[i].high || ranges[i].reserved)
+            if(ranges[i].count!=k-start || ranges[i].offset!=start || ranges[i].high || ranges[i].reusedSlot)
                 return false;
         }
         if(k!=required || std::memcmp(hits+k,initial.data(),(total-k)*sizeof(*hits))) return false;
@@ -240,5 +378,5 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres)
     s.pairs=queries;
     if(!submit(0,false,false)) return false;
     // Repeat in place and verify the exact same stream and ranks.
-    return submit(0,false,false);
+    return submit(0,false,false) && (!spheres || replaySphereHistory(pass,io,s,ref,bases));
 }

@@ -17,6 +17,15 @@ public:
     void clear() { records.clear(); }
 };
 
+// Keep the previous successful output immutable until this batch succeeds.
+// A new manager or changed geometry/scale must explicitly start at cacheSlot=0.
+struct MeshHistory
+{
+    const Buffer* buffer=nullptr;
+    VkDeviceSize offset=0;
+    PxU32 pairs=0;
+};
+
 struct MeshStream
 {
     const Buffer& geometry;
@@ -28,6 +37,12 @@ struct MeshStream
     // candidates, then one SphereManifold per query.
     bool spheres=false;
     float toleranceLength=1.f;
+    MeshHistory previous={};
+    MeshHistory history() const
+    {
+        if(!spheres || !pairs) return {};
+        return {&candidates,VkDeviceSize(capacity)*(sizeof(MeshCandidate)+sizeof(SphereTriangle)),pairs};
+    }
     VkDeviceSize scratchBytes() const;
     VkDeviceSize candidateBytes() const
     {
@@ -37,9 +52,9 @@ struct MeshStream
 };
 class MeshMidphase final : public ComputePass
 {
-    ComputePass sphere,post,merge;
+    ComputePass sphere,post,merge,refresh;
 public:
-    explicit MeshMidphase(Context& context) : ComputePass(context),sphere(context),post(context),merge(context) {}
+    explicit MeshMidphase(Context& context) : ComputePass(context),sphere(context),post(context),merge(context),refresh(context) {}
     bool init();
     // A failed count/validation pass never publishes a partial candidate list.
     bool record(VkCommandBuffer target,const MeshStream& stream);

@@ -48,7 +48,7 @@ float3 world(Query q,float3 v)
 bool unit(float4 q) { return all(isfinite(q)) && abs(dot(q,q)-1)<0.02; }
 bool valid(Query q)
 {
-    return q.base<p.records && q.reserved==0 && all(isfinite(q.lo)) && all(isfinite(q.hi)) &&
+    return q.base<p.records && (q.cacheSlot==0 || p.entries>=q.cacheSlot) && all(isfinite(q.lo)) && all(isfinite(q.hi)) &&
            all(q.lo.xyz<=q.hi.xyz) && min(q.lo.w,q.hi.w)>=0 &&
            unit(q.shapeQ) && unit(q.meshQ) && unit(q.scaleQ) &&
            all(isfinite(q.scale.xyz)) && all(q.scale.xyz!=0) &&
@@ -99,7 +99,7 @@ void traverse(uint job,uint lane)
         if(scratch[0].x!=0) return;
     }
     Query q=queries[job];
-    if(!emit && lane==0) scratch[2+job]=0;
+    if(!emit && p.entries==0 && lane==0) scratch[2+job]=0;
     if(!valid(q) || (p.spheres!=0 && (!(q.shapePos.w>0) || !isfinite(q.shapePos.w)))) {
         fail(1,lane); return;
     }
@@ -109,6 +109,9 @@ void traverse(uint job,uint lane)
         fail(2,lane); return;
     }
     if(p.spheres!=0 && (3*h.z+3)/4>left-h.w-h.y-3*h.z) { fail(2,lane); return; }
+    if(p.entries!=0) {
+        if(scratch[2+job].w!=0) return;
+    }
     uint start=0;
     if(emit) start=scratch[2+job].z;
     float margin=q.lo.w+q.hi.w;

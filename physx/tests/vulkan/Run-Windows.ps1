@@ -56,6 +56,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]SphereMesh.inl') -or
                 !($dependencies -match 'vulkan[/\\]MeshPost.inl') -or
                 !($dependencies -match 'vulkan[/\\]SphereMerge.inl') -or
+                !($dependencies -match 'vulkan[/\\]SphereRefresh.inl') -or
                 !($dependencies -match 'vulkan[/\\]ContactChanges.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrimitive.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrep.inl')) {
@@ -178,6 +179,11 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($sphere -match 'NoContraction') -or !($sphere -match ' Fma ') -or
         !($sphere -match 'OpAtomicExchange') -or !($sphere -match 'LocalSize 128 1 1') -or ($sphere -match 'OpGroupNonUniform')) {
         throw 'Sphere triangle arithmetic, dispatch size or subgroup independence changed'
+    }
+    $refresh = spirv-dis "$build/vulkan/SphereRefresh.spv"
+    if ($LASTEXITCODE -or !($refresh -match 'LocalSize 32 1 1') -or !($refresh -match 'OpControlBarrier') -or
+        !($refresh -match ' Fma ') -or ($refresh -match 'OpGroupNonUniform')) {
+        throw 'Sphere history arithmetic, workgroup synchronization or subgroup independence changed'
     }
     $merge = spirv-dis "$build/vulkan/SphereMerge.spv"
     if ($LASTEXITCODE -or !($merge -match 'LocalSize 32 1 1') -or !($merge -match 'OpControlBarrier') -or

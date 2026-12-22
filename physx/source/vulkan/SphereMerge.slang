@@ -75,6 +75,27 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     uint4 range=scratch[2+job];
     uint base=p.level+range.z;
     uint dst=p.capacity*4+job*52;
+    Query q=queries[job];
+    float3 center=relativeCenter(q);
+    if(range.w!=0) {
+        uint src=priorSlot(q);
+        uint4 counts=geometry[src+50];
+        if(lane<24 && lane%6<counts[min(lane/6,3u)]) {
+            uint offset=2+2*lane;
+            float3 normal=asfloat(geometry[src+offset].xyz);
+            uint4 point=geometry[src+offset+1];
+            float depth=inner(center-asfloat(point.xyz),normal);
+            candidates[dst+offset]=asuint(float4(normal,depth));
+            candidates[dst+offset+1]=point;
+        }
+        if(lane==0) {
+            candidates[dst]=geometry[src];
+            candidates[dst+1]=geometry[src+1];
+            candidates[dst+50]=counts;
+            candidates[dst+51]=geometry[src+51];
+        }
+        return;
+    }
     uint bit=1u<<lane,lower=bit-1;
     uint count=0;
     for(uint i=0;i<range.x;i+=32) {
@@ -87,10 +108,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     }
     DeviceMemoryBarrierWithGroupSync();
 
-    Query q=queries[job];
-    float4 a=inv(q.meshQ),b=q.shapeQ;
-    float4 rotation=float4(a.w*b.xyz+b.w*a.xyz+cross3(a.xyz,b.xyz),a.w*b.w-inner(a.xyz,b.xyz));
-    float3 center=rotate(a,q.shapePos.xyz-q.meshPos.xyz);
+    float4 rotation=relativeRotation(q);
     uint4 counts=0;
     uint patches=0,remaining=count;
     while(patches<4 && remaining!=0) {
@@ -152,8 +170,16 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
         if(patches!=0) {
             candidates[dst]=asuint(float4(center,0));
             candidates[dst+1]=asuint(rotation);
+        } else if(q.cacheSlot!=0) {
+            // The SDK leaves the anchor unchanged on an empty rebuild.
+            uint src=priorSlot(q);
+            candidates[dst]=geometry[src];
+            candidates[dst+1]=geometry[src+1];
+        } else {
+            candidates[dst]=uint4(0x7f7fffffu,0x7f7fffffu,0x7f7fffffu,0);
+            candidates[dst+1]=asuint(float4(0,0,0,1));
         }
         candidates[dst+50]=counts;
-        candidates[dst+51]=uint4(patches,0,0,0);
+        candidates[dst+51]=uint4(patches,q.manager,q.base,asuint(q.shapePos.w));
     }
 }

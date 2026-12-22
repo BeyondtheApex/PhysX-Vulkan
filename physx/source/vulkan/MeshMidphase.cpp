@@ -152,14 +152,28 @@ bool MeshMidphase::init()
     static const PxU32 mergeCode[]={
 #include "SphereMerge.inl"
     };
+    static const PxU32 refreshCode[]={
+#include "SphereRefresh.inl"
+    };
     return create(code,sizeof(code),sizeof(Params),4) &&
            sphere.create(sphereCode,sizeof(sphereCode),sizeof(Params),4) &&
            post.create(postCode,sizeof(postCode),sizeof(Params),4) &&
-           merge.create(mergeCode,sizeof(mergeCode),sizeof(Params),4);
+           merge.create(mergeCode,sizeof(mergeCode),sizeof(Params),4) &&
+           refresh.create(refreshCode,sizeof(refreshCode),sizeof(Params),4);
 }
 bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
 {
     const Buffer* buffers[]={&s.geometry,&s.queries,&s.scratch,&s.candidates};
+    const auto& history=s.previous;
+    if(history.buffer)
+    {
+        const auto& prior=*history.buffer;
+        if(!s.spheres || !history.pairs || !prior.handle || history.offset%16 ||
+           prior.size>ctx.properties.limits.maxStorageBufferRange || history.offset>prior.size ||
+           history.pairs>(prior.size-history.offset)/sizeof(SphereManifold)) return false;
+        for(const auto* b:buffers) if(b->handle==prior.handle) return false;
+    }
+    else if(history.pairs || history.offset) return false;
     if(!target || !s.scratch.handle || s.scratch.size<s.scratchBytes()) return false;
     if(s.spheres && (!PxIsFinite(s.toleranceLength) || s.toleranceLength<=0)) return false;
     if(s.pairs && (!s.records || s.geometry.size<VkDeviceSize(s.records)*16 ||
@@ -182,14 +196,27 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
     dep.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(target,compute|copy,compute,0,1,&dep,0,NULL,0,NULL);
     if(!s.pairs) return true;
+    const PxU32 historyBase=PxU32(history.offset/16);
+    const Buffer* cacheBuffers[]={history.buffer ? history.buffer : &s.geometry,&s.queries,&s.scratch,&s.candidates};
+    const PxU32 pairRows=(s.pairs+65534)/65535,pairWidth=(s.pairs+pairRows-1)/pairRows;
+    dep.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+    if(history.buffer)
+    {
+        refresh.updateBindings(cacheBuffers,4);
+        refresh.bind(target);
+        const Params params={s.records,s.pairs,s.capacity,pairWidth,6,history.pairs,0,historyBase,1,0.f};
+        vkCmdPushConstants(target,refresh.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
+        vkCmdDispatch(target,pairWidth,pairRows,1);
+        vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
+    }
     updateBindings(buffers,4);
     bind(target);
-    dep.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
     auto dispatch=[&](PxU32 stage,PxU32 n,PxU32 level,PxU32 parent)
     {
         const PxU32 jobs=stage==0 || stage==3 ? n : groups(n);
         const PxU32 rows=(jobs+65534)/65535,width=(jobs+rows-1)/rows;
-        const Params params={s.records,s.pairs,s.capacity,width,stage,n,level,parent,PxU32(s.spheres),0.f};
+        const PxU32 entries=stage==0 || stage==3 ? history.pairs : n;
+        const Params params={s.records,s.pairs,s.capacity,width,stage,entries,level,parent,PxU32(s.spheres),0.f};
         vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
         vkCmdDispatch(target,width,rows,1);
         vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
@@ -230,12 +257,11 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
         vkCmdDispatchIndirect(target,s.scratch.handle,offsetof(MeshStatus,groupsX));
         dep.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
         vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
-        merge.updateBindings(buffers,4);
+        merge.updateBindings(cacheBuffers,4);
         merge.bind(target);
-        const PxU32 rows=(s.pairs+65534)/65535,width=(s.pairs+rows-1)/rows;
-        const Params patchParams={s.records,s.pairs,s.capacity,width,5,0,table,0,1,1e-5f*s.toleranceLength};
+        const Params patchParams={s.records,s.pairs,s.capacity,pairWidth,5,history.pairs,table,historyBase,1,1e-5f*s.toleranceLength};
         vkCmdPushConstants(target,merge.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(patchParams),&patchParams);
-        vkCmdDispatch(target,width,rows,1);
+        vkCmdDispatch(target,pairWidth,pairRows,1);
         vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
     }
     return true;
