@@ -9,7 +9,7 @@ struct Params {
     uint pairs,shapes,materials,transforms,rowSize,stage,bodyCapacity,remapOffset,previousPairs,pointLimit;
     uint pcmPairs,oldPcmPairs,pcmScratch;
     float lengthScale;
-    uint hullBase,hullRecords,hullPlanePairs,hullJobs;
+    uint hullBase,hullRecords,hullPairs,hullJobs;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> data;
@@ -253,19 +253,17 @@ void capsules(inout Patch h,Shape a,Shape b,float margin)
 #ifdef BOX_NPHASE
 #include "BoxContacts.slangh"
 #endif
-#if defined(BOX_PCM_NPHASE) || defined(HULL_PLANE_NPHASE)
+#if defined(BOX_PCM_NPHASE) || defined(HULL_PCM_NPHASE)
 #include "BoxPlaneContacts.slangh"
-#endif
-#ifdef BOX_PCM_NPHASE
-#include "CapsuleBoxContacts.slangh"
+#include "RoundedContacts.slangh"
 #endif
 
-#ifdef HULL_PLANE_NPHASE
+#ifdef HULL_PCM_NPHASE
 [numthreads(64,1,1)]
 void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
     uint job=group.x+p.rowSize*group.y;
-    if(job>=p.hullPlanePairs || status[0]!=0 || job>=status[p.hullJobs]) return;
+    if(job>=p.hullPairs || status[0]!=0 || job>=status[p.hullJobs]) return;
     uint id=status[p.hullJobs+1+job];
 #else
 [numthreads(128,1,1)]
@@ -305,13 +303,13 @@ void main(uint3 tid:SV_DispatchThreadID)
             }
         }
         if(error!=0) { InterlockedOr(status[0],error); return; }
-        if(((lo==1 && (hi==3 || hi==5)) || (lo==2 && hi==3)) && p.pcmPairs!=0) {
+        if(((hi==3 && (lo==1 || lo==2)) || (hi==5 && lo<=2)) && p.pcmPairs!=0) {
             if(hi==5) {
-                if(p.hullPlanePairs==0) error|=64;
+                if(p.hullPairs==0) error|=64;
                 else {
                     uint jobIndex;
                     InterlockedAdd(status[p.hullJobs],1,jobIndex);
-                    if(jobIndex>=p.hullPlanePairs) error|=64;
+                    if(jobIndex>=p.hullPairs) error|=64;
                     else status[p.hullJobs+1+jobIndex]=id;
                 }
             }
@@ -344,20 +342,21 @@ void main(uint3 tid:SV_DispatchThreadID)
     bool planePair=min(a.type,b.type)==1 && (max(a.type,b.type)==3 || meshPair);
     bool capsuleBox=min(a.type,b.type)==2 && max(a.type,b.type)==3;
     uint cache=0;
-#ifdef HULL_PLANE_NPHASE
+#ifdef HULL_PCM_NPHASE
     cache=1+status[p.pcmScratch+1+id];
-    planeContacts(h,flip ? b : a,flip ? a : b,id,cache-1,lane);
+    if(planePair) planeContacts(h,flip ? b : a,flip ? a : b,id,cache-1,lane);
+    else roundedContacts(h,flip ? b : a,flip ? a : b,id,cache-1,lane);
     if(lane!=0) return;
 #elif defined(BOX_PCM_NPHASE)
     if((!planePair || meshPair) && !capsuleBox) return;
     cache=1+status[p.pcmScratch+1+id];
-    if(capsuleBox) capsuleBoxContacts(h,flip ? b : a,flip ? a : b,id,cache-1);
+    if(capsuleBox) roundedContacts(h,flip ? b : a,flip ? a : b,id,cache-1,0);
     else planeContacts(h,flip ? b : a,flip ? a : b,id,cache-1,0);
 #elif defined(BOX_NPHASE)
     if(!boxPair) return;
     boxContacts(h,a,b,id);
 #else
-    if(boxPair || planePair || capsuleBox) return;
+    if(boxPair || planePair || capsuleBox || meshPair) return;
     Shape x=flip ? b : a,y=flip ? a : b;
     float margin=x.distance+y.distance;
     if(x.type==0) sphere(h,x,y,margin);

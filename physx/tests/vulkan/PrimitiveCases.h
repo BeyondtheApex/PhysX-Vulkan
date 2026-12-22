@@ -200,6 +200,28 @@ inline void capsuleBoxCases(Case& c,unsigned step)
     }
 }
 
+// Encode the same hull through eCONVEXMESH instead of the box shortcut.
+// Both GPU implementations receive the original shape and transform order.
+inline void roundedHullCases(Case& c,unsigned step,bool sphere)
+{
+    capsuleBoxCases(c,step);
+    for(uint32_t i=0;i<c.pairs.size();++i)
+    {
+        auto& hull=c.shapes[2*i+1];
+        hull.type=5;
+        if(!sphere) continue;
+        auto& s=c.shapes[2*i];
+        s.type=0;
+        s.x=s.y;
+        auto& pt=c.poses[2*i].positionDistance;
+        const unsigned j=i%(capsuleBoxCount/2),kind=j%12;
+        // Move the end-on and corner samples to the sphere surface.
+        const bool rotated=i>=capsuleBoxCount/2;
+        if(kind==1 || kind==8) (rotated ? pt.z : pt.y)-=kind==1 ? 0.5f : 0.48f;
+        if(kind==6 || kind==7) (rotated ? pt.y : pt.x)-=0.5f;
+    }
+}
+
 // Clipped faces of differing aspect ratios, skew edges, exact ties,
 // overlapping and separated boxes. Vary both orientations and pair order.
 inline Case boxCases()

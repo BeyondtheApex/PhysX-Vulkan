@@ -29,14 +29,14 @@ struct PrimitiveStream
     // before any overlapping history is overwritten or reordered.
     PxU32 pcmPairs=0,previousPcmPairs=0;
     float lengthScale=1.f;
-    PxU32 hullRecords=0,hullPlanePairs=0;
+    PxU32 hullRecords=0,hullPairs=0;
     VkDeviceSize contactBytes() const
     {
         return primitiveContactBytes(pairs,pointLimit,pcmPairs);
     }
     VkDeviceSize statusBytes() const
     {
-        return 4+(hullPlanePairs ? 4+VkDeviceSize(hullPlanePairs)*4 : 0)+
+        return 4+(hullPairs ? 4+VkDeviceSize(hullPairs)*4 : 0)+
                (pcmPairs ? 4+VkDeviceSize(pairs)*4+VkDeviceSize(pcmPairs)*pcmCacheBytes : 0)+
                (remap && pairs ? 4*(VkDeviceSize(pairs)+(VkDeviceSize(previousPairs)+31)/32) : 0);
     }
@@ -44,10 +44,10 @@ struct PrimitiveStream
 class PrimitiveNphase final : public ComputePass
 {
     ContactChanges changes;
-    ComputePass boxes,pcm,hullPlanes;
+    ComputePass boxes,pcm,hullPcm;
 public:
     explicit PrimitiveNphase(Context& context) :
-        ComputePass(context),changes(context),boxes(context),pcm(context),hullPlanes(context) {}
+        ComputePass(context),changes(context),boxes(context),pcm(context),hullPcm(context) {}
     bool init();
     // Operates on the caller's command buffer. One independent binding set
     // per in-flight stream. No host synchronization between passes.

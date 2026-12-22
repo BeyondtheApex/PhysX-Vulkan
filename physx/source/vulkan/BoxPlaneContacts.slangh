@@ -34,7 +34,7 @@ uint planePolygon(float3 n,out bool adjacent)
     uint2 pair=edges[edge];
     return inner(normals[pair.x],n)>inner(normals[pair.y],n) ? pair.x : pair.y;
 }
-#ifdef HULL_PLANE_NPHASE
+#ifdef HULL_PCM_NPHASE
 #define PLANE_CAPACITY 32
 #include "HullPlaneContacts.slangh"
 #else
@@ -102,7 +102,7 @@ void planeContacts(inout Patch h,Shape plane,Shape box,uint id,uint slot,uint la
     float4 invRotation=conjugate(rotation);
     float3 n=planeRotate(invRotation,float3(1,0,0));
     n*=rsqrt(sq(n));
-#ifdef HULL_PLANE_NPHASE
+#ifdef HULL_PCM_NPHASE
     float3 ext=asfloat(data[p.hullBase+box.mesh.x+1]).xyz;
     float radius=sqrt(sq(ext));
 #else
@@ -129,7 +129,7 @@ void planeContacts(inout Patch h,Shape plane,Shape box,uint id,uint slot,uint la
             v[j]=rotate(rotation,local)+offset;
         }
     }
-#ifdef HULL_PLANE_NPHASE
+#ifdef HULL_PCM_NPHASE
     if(lane==0) hullReuse=uint(reuse);
     GroupMemoryBarrierWithGroupSync();
     if(hullReuse==0) buildHullFace(box,-n,rotation,offset,lane);
@@ -140,7 +140,7 @@ void planeContacts(inout Patch h,Shape plane,Shape box,uint id,uint slot,uint la
     for(uint i=0;i<12;i++) output[dst+i]=asuint(history(src,i));
     if(reuse) mask=(1u<<count)-1;
     else {
-#ifdef HULL_PLANE_NPHASE
+#ifdef HULL_PCM_NPHASE
         count=0;
         for(uint i=0;i<hullCount;i++) {
             float3 pt=hullPoints[i];

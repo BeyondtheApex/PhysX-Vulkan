@@ -49,7 +49,7 @@ def compare_scenes(reference: Path, candidate: Path):
              "x", "vx", "spin", "signed friction x", "rotation z", "rotation w")
     expected = reference.read_text(encoding="ascii").splitlines()
     actual = candidate.read_text(encoding="ascii").splitlines()
-    frames = 9*160
+    frames = 11*160
     if len(expected) <= frames or len(expected) != len(actual):
         raise ValueError("Incomplete scene trace")
     maxima = [0.0] * len(names)
@@ -83,7 +83,7 @@ def compare_scenes(reference: Path, candidate: Path):
         if point == count:
             actor += 1
             point = 0
-    if actor != 18 or point:
+    if actor != 54 or point:
         raise ValueError("Incomplete hull contacts")
     print(f"{len(actual)-frames} ordered convex contacts match, max abs {worst:.9g}")
 

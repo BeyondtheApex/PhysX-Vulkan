@@ -91,11 +91,6 @@ uint witnessPolygon(float3 witness,float3 n,float3 ext)
     return index;
 }
 
-struct CapsulePatch {
-    float3 localA[4];
-    float4 localB[4];
-    uint count;
-};
 void clipCapsule(inout CapsulePatch patch,float3 a,float3 b,float3 n,float3 witness,
                  float3 ext,float maxT,float4 inverse,float3 center)
 {
@@ -110,103 +105,15 @@ void clipCapsule(inout CapsulePatch patch,float3 a,float3 b,float3 n,float3 witn
     }
     if(patch.count==2) return;
     uint4 face=polygons[witnessPolygon(witness,n,ext)];
-    precise float3 line=b-a;
-    float3 perp=cross(-n,line);
     for(uint i=0;i<4 && patch.count<4;i++) {
         float3 start=corners[face[i]]*ext;
         float3 edge=corners[face[(i+1)%4]]*ext-start;
-        float3 plane=cross(edge,-n);
-        float h=inner(plane,start),u=inner(plane,a),v=inner(plane,b);
-        float denom=inner(plane,line);
-        if((u-h)*(v-h)>0 || denom==0) continue;
-        float3 point=mad(line,(h-u)/denom,a);
-        float3 offset=point-start;
-        float t=inner(perp,offset)/inner(perp,edge);
-        if(t< -0.005 || t>1.005) continue;
-        float3 delta=mad(-edge,t,offset);
-        float sep=inner(delta,n);
-        if(-sep<=maxT) {
+        float3 point;
+        float4 hit;
+        if(capsuleEdge(a,b,n,start,edge,maxT,point,hit)) {
             uint j=patch.count++;
             patch.localA[j]=planeRotate(inverse,point-center);
-            patch.localB[j]=float4(point-delta,sep);
+            patch.localB[j]=hit;
         }
     }
-}
-
-void capsuleBoxContacts(inout Patch h,Shape capsule,Shape box,uint id,uint slot)
-{
-    uint src=p.pcmScratch+1+p.pairs+48*slot,dst=10*p.pairs+12*slot;
-    float3 ext=box.size;
-    float4 inv=conjugate(box.q);
-    float4 rotation=pcmRotation(inv,capsule.q);
-    float3 center=rotate(inv,capsule.pos-box.pos);
-    float radius=capsule.size.y,limit=capsule.distance+box.distance;
-    float margin=min(radius,min(0.25*min(ext.x,min(ext.y,ext.z)),0.05*p.lengthScale));
-    uint old=status[src+3];
-    float threshold=margin*(old==0 ? 0.5 : old==1 ? 0.1 : 0.75);
-    float angle=old==0 ? 0.9995 : old==1 ? 0.9999 : 0.9997;
-    float qa=rotationDot(capsule.q,history(src,1)),qb=rotationDot(box.q,history(src,2));
-    bool reuse=old<=4 && all(abs(center-history(src,0).xyz)<=threshold) && min(qa,qb)>=angle;
-    if(reuse) reuse=acos(min(qb,1.0))*sqrt(sq(ext))<=threshold;
-    float3 n=history(src,3).xyz;
-    CapsulePatch patch=(CapsulePatch)0;
-    if(reuse) {
-        patch.count=old;
-        for(uint i=0;i<old;i++) {
-            float3 a=history(src,4+i).xyz,b=history(src,8+i).xyz;
-            float3 v=rotate(rotation,a)+center;
-            float sep=inner(v-b,n);
-            if(sq(b-mad(-n,sep,v))>(margin*0.8)*(margin*0.8)) reuse=false;
-            patch.localB[i]=float4(b,sep);
-        }
-    }
-    if(reuse) {
-        for(uint i=0;i<12;i++) output[dst+i]=asuint(history(src,i));
-    } else {
-        patch.count=0;
-        float3 halfAxis=rotate(rotation,float3(capsule.size.x,0,0));
-        // Round both transformed vertices before subtracting them. Folding
-        // b-a into -2*halfAxis changes edge distances at the contact limit.
-        precise float3 a=center+halfAxis,b=center-halfAxis;
-        float3 witness;
-        float3 diff=segmentBox(a,b,ext,witness);
-        float distance=sqrt(sq(diff));
-        if(distance<=radius+limit) {
-            precise float invDistance=rcp(max(distance,1.17549435e-38));
-            n=distance>0 ? diff*invDistance : coreAxis(center,halfAxis,ext);
-            // Preserve the first support direction when it already bounds
-            // the distance to the SDK's convergence ratio. The reciprocal
-            // and multiplication must round before ray clipping.
-            bool distant=false;
-            if(distance>0 && sq(center)>0) {
-                float len=max(sqrt(sq(center)),1.17549435e-38);
-                precise float3 initial=center*rcp(len);
-                float lower=inner(initial,select(initial<0,ext,-ext)+
-                                      (inner(halfAxis,initial)>0 ? b : a));
-                if(lower>=distance*(1.0-0.000225)) n=initial;
-                distant=lower>radius+limit;
-            }
-            if(distance==0) witness=clamp(witness+n*sqrt(sq(ext))*2,-ext,ext);
-            if(!distant) clipCapsule(patch,a,b,n,witness,ext,radius+limit,conjugate(rotation),center);
-        }
-        output[dst]=uint4(asuint(center),patch.count);
-        output[dst+1]=asuint(capsule.q);
-        output[dst+2]=asuint(box.q);
-        output[dst+3]=asuint(float4(n,0));
-        for(uint i=0;i<patch.count;i++) {
-            output[dst+4+i]=asuint(float4(patch.localA[i],0));
-            output[dst+8+i]=asuint(patch.localB[i]);
-        }
-    }
-    for(uint i=0;i<patch.count;i++) {
-        float sep=patch.localB[i].w-radius;
-        if(sep<=limit) {
-            float4 pt=float4(rotate(box.q,patch.localB[i].xyz)+box.pos,sep);
-            uint j=h.count++;
-            if(j==0) h.first=pt;
-            else if(j==1) h.second=pt;
-            else output[6*p.pairs+4*id+j-2]=asuint(pt);
-        }
-    }
-    if(h.count>0) h.normal=rotate(box.q,normalize(n));
 }

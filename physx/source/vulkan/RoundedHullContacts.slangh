@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: Apache-2.0
+// One 64-lane group handles the entire cooked hull. A sphere is a segment
+// of zero length. Scale vertices before computing Euclidean distances.
+groupshared float3 scaledVerts[64];
+groupshared float4 nearDelta[64];
+groupshared float3 nearPoint[64];
+groupshared uint nearFace[64];
+groupshared float4 supportAxis[64];
+groupshared float3 supportPoint[64];
+groupshared float supportBound[64];
+groupshared float4 rayIntervals[64];
+groupshared float4 edgeHits[32];
+
+float3 toVertex(float3 v,float3 scale,float4 q)
+{
+    return rotate(conjugate(q),rotate(q,v)/scale);
+}
+float3 faceVertex(uint indices,uint offset)
+{
+    uint id=data[indices+offset/4][offset%4];
+    return scaledVerts[id];
+}
+
+struct ClosestFeature {
+    float4 delta;
+    float3 point;
+    float4 plane;
+    float3 support;
+    uint face;
+};
+void candidate(inout ClosestFeature f,float3 delta,float3 point)
+{
+    float d2=sq(delta);
+    if(d2<f.delta.w) { f.delta=float4(delta,d2); f.point=point; f.face=0xffffffffu; }
+}
+
+void projectFace(inout ClosestFeature f,float3 a,float3 b,float3 n,uint2 span,uint indices)
+{
+    float3 first=faceVertex(indices,span.x);
+    float da=inner(n,a-first),db=inner(n,b-first);
+    float3 origin=da<=db ? a : b;
+    f.plane=float4(n,min(da,db));
+    f.support=mad(-n,f.plane.w,origin);
+    // An interior minimum projects an endpoint, or any point on a
+    // parallel segment whose projection crosses this polygon. Keep the
+    // face distance in the latter case even when both endpoints miss.
+    if(f.plane.w<=0) return;
+    float lo=0,hi=da==db ? 1.0 : 0.0;
+    float3 prev=faceVertex(indices,span.x+span.y-1);
+    for(uint i=0;i<span.y;i++) {
+        float3 v=faceVertex(indices,span.x+i);
+        float3 side=cross(n,v-prev);
+        float start=inner(side,origin-prev);
+        float slope=inner(side,b-a);
+        if(slope>0) lo=max(lo,-start/slope);
+        else if(slope<0) hi=min(hi,-start/slope);
+        else if(start<0) return;
+        if(lo>hi) return;
+        prev=v;
+    }
+    f.support=mad(b-a,(lo+hi)*0.5,f.support);
+    candidate(f,n*f.plane.w,f.support);
+}
+
+// A face contact has two witnesses. Interpolate the repeated sphere center
+// with the same weights as its support triangle. They need not sum to one
+// in FP32, and the persistent B point is refreshed against the true center
+// on the next step. Keep the local distance separate from that rounding.
+float3 sphereFaceOrigin(float3 center,float3 delta,uint2 span,uint indices)
+{
+    uint root=0;
+    float score=-3.402823466e+38;
+    for(uint i=0;i<span.y;i++) {
+        float d=inner(faceVertex(indices,span.x+i),center);
+        if(d>score) { score=d; root=i; }
+    }
+    float3 a=center-faceVertex(indices,span.x+root);
+    float3 b=center-faceVertex(indices,span.x+(root+1)%span.y);
+    for(uint i=2;i<span.y;i++) {
+        float3 c=center-faceVertex(indices,span.x+(root+i)%span.y);
+        float3 normal=cross(a-c,b-c);
+        float3 m=abs(normal);
+        uint k=m.x>=max(m.y,m.z) ? 0 : m.y>=m.z ? 1 : 2;
+        if(m[k]>0) {
+            float inv=rcp(normal[k]);
+            float u=cross(a-delta,b-delta)[k]*inv;
+            float v=cross(b-delta,c-delta)[k]*inv;
+            precise float w=1.0-u-v;
+            if(min(u,min(v,w))>=0) {
+                precise float3 weighted=center*v;
+                return mad(center,w,mad(center,u,weighted));
+            }
+        }
+        b=c;
+    }
+    return center;
+}
+
+float3 onSegment(float3 x,float3 a,float3 b)
+{
+    float3 d=b-a;
+    float len=sq(d);
+    if(len==0) return a;
+    float t=inner(x-a,d)/len;
+    if(t>=1) return b;
+    return mad(d,max(t,0.0),a);
+}
+
+void projectEdge(inout ClosestFeature f,float3 a,float3 b,uint4 edge)
+{
+    float3 u=scaledVerts[edge.z],v=scaledVerts[edge.w];
+    float3 x=onSegment(a,u,v),y=onSegment(b,u,v);
+    candidate(f,a-x,x);
+    candidate(f,b-y,y);
+    candidate(f,onSegment(u,a,b)-u,u);
+    candidate(f,onSegment(v,a,b)-v,v);
+    float3 line=b-a,e=v-u;
+    float3 axis=cross(line,e);
+    float d2=sq(axis);
+    if(d2==0) return;
+    // The remaining candidate is the common perpendicular of the two
+    // lines, provided its endpoints lie on the finite segments.
+    float t=inner(cross(u-a,e),axis)/d2;
+    float s=inner(cross(u-a,line),axis)/d2;
+    axis*=rsqrt(d2);
+    float3 w=mad(e,saturate(s),u);
+    if(t>0 && t<1 && s>0 && s<1) candidate(f,axis*inner(axis,a-u),w);
+
+    // Only axes in the cone spanned by the adjacent outward normals
+    // support this edge. These form the side faces of the swept hull.
+    float3 n0=hullNormals[edge.x],n1=hullNormals[edge.y];
+    float3 turn=cross(n0,n1);
+    if(sq(turn)==0) return;
+    float c0=inner(turn,cross(n0,axis)),c1=inner(turn,cross(axis,n1));
+    // At cone boundaries the matching face already supplies this axis.
+    if(c0==0 || c1==0) return;
+    if(c0<0 || c1<0) {
+        if(c0>0 || c1>0) return;
+        axis=-axis;
+    }
+    float separation=min(inner(axis,a-u),inner(axis,b-u));
+    if(separation>f.plane.w) { f.plane=float4(axis,separation); f.support=w; }
+}
+
+// Each component pair stores entry and negated exit. A componentwise
+// maximum intersects the half-spaces without a subgroup width assumption.
+float2 rayInterval(float d,float denom)
+{
+    if(abs(denom)<1e-7) return float2(d>0 ? 3.402823466e+38 : 0,-3.402823466e+38);
+    float t=-d/denom;
+    return denom<0 ? float2(max(0.0,t),-3.402823466e+38) : float2(0,-t);
+}
+void buildRoundedHull(inout CapsulePatch patch,inout float3 n,Shape rounded,Shape solid,
+                      float3 center,float4 rotation,float maxT,uint lane)
+{
+    uint base=p.hullBase+solid.mesh.x;
+    uint4 h=data[base];
+    uint planes=base+3+h.x,edgesBase=planes+2*h.y,indices=edgesBase+h.z;
+    float4 q=asfloat(data[p.hullBase+solid.mesh.y]);
+    bool sphere=rounded.type==0;
+    float3 halfAxis=sphere ? float3(0) : rotate(rotation,float3(rounded.size.x,0,0));
+    precise float3 a=center+halfAxis,b=center-halfAxis;
+    float len=max(sqrt(sq(center)),1.17549435e-38);
+    precise float3 initial=center*rcp(len);
+    float bound=-3.402823466e+38;
+    if(lane<h.x) {
+        float3 v=asfloat(data[base+3+lane]).xyz;
+        v=rotate(conjugate(q),rotate(q,v)*solid.size);
+        scaledVerts[lane]=v;
+        bound=inner(initial,v);
+    }
+    float4 plane=0;
+    if(lane<h.y) {
+        plane=asfloat(data[planes+lane]);
+        float3 normal=toVertex(plane.xyz,solid.size,q);
+        hullNormals[lane]=normal*rsqrt(sq(normal));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    ClosestFeature f=(ClosestFeature)0;
+    f.delta.w=3.402823466e+38;
+    f.plane.w=-3.402823466e+38;
+    f.face=0xffffffffu;
+    if(lane<h.y) {
+        projectFace(f,a,b,hullNormals[lane],data[planes+h.y+lane].xy,indices);
+        if(f.delta.w<3.402823466e+38) f.face=lane;
+    }
+    for(uint i=lane;i<h.z;i+=64) projectEdge(f,a,b,data[edgesBase+i]);
+    nearDelta[lane]=f.delta;
+    nearPoint[lane]=f.point;
+    nearFace[lane]=f.face;
+    supportAxis[lane]=f.plane;
+    supportPoint[lane]=f.support;
+    supportBound[lane]=bound;
+    GroupMemoryBarrierWithGroupSync();
+    for(uint stride=32;stride>0;stride>>=1) {
+        if(lane<stride) {
+            uint other=lane+stride;
+            if(nearDelta[other].w<nearDelta[lane].w) {
+                nearDelta[lane]=nearDelta[other];
+                nearPoint[lane]=nearPoint[other];
+                nearFace[lane]=nearFace[other];
+            }
+            if(supportAxis[other].w>supportAxis[lane].w) {
+                supportAxis[lane]=supportAxis[other];
+                supportPoint[lane]=supportPoint[other];
+            }
+            supportBound[lane]=max(supportBound[lane],supportBound[other]);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    bool outside=supportAxis[0].w>0 && nearDelta[0].w>0;
+    float distance=outside ? sqrt(nearDelta[0].w) : supportAxis[0].w;
+    float3 witness=outside ? nearPoint[0] : supportPoint[0];
+    float lower=min(inner(a,initial),inner(b,initial))-supportBound[0];
+    if(lower>maxT || distance>maxT) return;
+    precise float invDistance=rcp(max(distance,1.17549435e-38));
+    n=outside ? nearDelta[0].xyz*invDistance : supportAxis[0].xyz;
+    if(outside && lower>=distance*(1.0-0.000225)) n=initial;
+    if(sphere) {
+        if(lane==0) {
+            float3 origin=center;
+            if(outside && nearFace[0]<h.y) {
+                float3 delta=nearDelta[0].xyz;
+                origin=sphereFaceOrigin(center,delta,data[planes+h.y+nearFace[0]].xy,indices);
+                witness=mad(-normalize(delta),distance,origin);
+            }
+            patch.localA[0]=0;
+            patch.localB[0]=float4(witness,inner(origin-witness,n));
+            patch.count=1;
+        }
+        return;
+    }
+
+    float4 interval=float4(0,-3.402823466e+38,0,-3.402823466e+38);
+    float witnessDist=3.402823466e+38;
+    float eps=clamp(asfloat(data[base+1].w)*0.01,0.01*p.lengthScale,0.05*p.lengthScale);
+    if(lane<h.y) {
+        float denom=inner(plane.xyz,toVertex(-n,solid.size,q));
+        float da=inner(plane.xyz,toVertex(a,solid.size,q))+plane.w;
+        float db=inner(plane.xyz,toVertex(b,solid.size,q))+plane.w;
+        interval=float4(rayInterval(da,denom),rayInterval(db,denom));
+        float d=inner(plane.xyz,toVertex(witness,solid.size,q))+plane.w;
+        if(d>=-eps) witnessDist=d;
+    }
+    // The last support bound must be read by all lanes before this array
+    // becomes scratch for witness-plane distances.
+    GroupMemoryBarrierWithGroupSync();
+    rayIntervals[lane]=interval;
+    supportBound[lane]=witnessDist;
+    GroupMemoryBarrierWithGroupSync();
+    for(uint stride=32;stride>0;stride>>=1) {
+        if(lane<stride) {
+            rayIntervals[lane]=max(rayIntervals[lane],rayIntervals[lane+stride]);
+            supportBound[lane]=min(supportBound[lane],supportBound[lane+stride]);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    float4 rays=rayIntervals[0];
+    float4 inverse=conjugate(rotation);
+    for(uint i=0;i<2;i++) {
+        float t=rays[2*i];
+        if(t<=-rays[2*i+1] && t<=maxT) {
+            float3 v=i==0 ? a : b;
+            uint j=patch.count++;
+            patch.localA[j]=planeRotate(inverse,v-center);
+            patch.localB[j]=float4(mad(-n,t,v),t);
+        }
+    }
+    if(patch.count==2) return;
+    float score=-2;
+    if(lane<h.y && witnessDist-supportBound[0]<eps) score=inner(hullNormals[lane],n);
+    hullScores[lane]=float2(score,0);
+    hullIndices[lane]=uint2(lane,0);
+    GroupMemoryBarrierWithGroupSync();
+    for(uint stride=32;stride>0;stride>>=1) {
+        if(lane<stride) {
+            uint other=lane+stride;
+            if(prefer(hullScores[other].x,hullIndices[other].x,hullScores[lane].x,hullIndices[lane].x)) {
+                hullIndices[lane]=hullIndices[other];
+                hullScores[lane]=hullScores[other];
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    uint2 span=data[planes+h.y+hullIndices[0].x].xy;
+    if(lane<span.y) {
+        float3 start=faceVertex(indices,span.x+lane);
+        float3 end=faceVertex(indices,span.x+(lane+1)%span.y);
+        float3 point;
+        float4 hit;
+        bool valid=capsuleEdge(a,b,n,start,end-start,maxT,point,hit);
+        hullPoints[lane]=point;
+        edgeHits[lane]=valid ? hit : float4(0,0,0,3.402823466e+38);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if(lane==0) for(uint i=0;i<span.y && patch.count<4;i++) {
+        if(edgeHits[i].w==3.402823466e+38) continue;
+        uint j=patch.count++;
+        patch.localA[j]=planeRotate(inverse,hullPoints[i]-center);
+        patch.localB[j]=edgeHits[i];
+    }
+}

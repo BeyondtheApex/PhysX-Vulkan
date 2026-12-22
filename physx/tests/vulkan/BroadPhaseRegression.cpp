@@ -255,11 +255,13 @@ static PxConvexMesh* cookHull(PxPhysics& physics,const PxVec3* vertices,PxU32 co
 
 #include "HullRegression.h"
 
-enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest, HullRest, CapsuleRest, CapsuleImpact };
+enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest, HullRest, CapsuleRest, CapsuleImpact,
+                 SphereOnHull, CapsuleOnHull };
 static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* trace,TraceCase mode)
 {
     const bool dynamicPair=mode==Elastic || mode==BoxImpact || mode==CapsuleImpact,slide=mode==Slide;
-    const bool capsule=mode==CapsuleRest || mode==CapsuleImpact;
+    const bool capsule=mode==CapsuleRest || mode==CapsuleImpact || mode==CapsuleOnHull;
+    const bool hullFloor=mode==SphereOnHull || mode==CapsuleOnHull;
     const bool plane=mode==PlaneRest || mode==HullRest;
     const bool boxes=mode==BoxDrop || mode==BoxImpact || plane;
     Dispatcher dispatcher;
@@ -281,7 +283,7 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
 #endif
     if(!scene) return false;
     PxConvexMesh* mesh=nullptr;
-    if(mode==HullRest)
+    if(mode==HullRest || hullFloor)
     {
         PxVec3 vertices[8];
         for(unsigned i=0;i<8;++i) vertices[i]=PxVec3(i&1 ? 0.5f : -0.5f,i&2 ? 0.5f : -0.5f,i&4 ? 0.5f : -0.5f);
@@ -289,16 +291,17 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
         if(!mesh) { scene->release(); return false; }
     }
     auto* material=physics.createMaterial(0.5f,0.5f,dynamicPair ? 1.f : 0.f);
-    auto* a=physics.createRigidDynamic(PxTransform(PxVec3(0,slide || plane || mode==CapsuleRest ? 0.5f : 2.f,0)));
+    const bool resting=plane || mode==CapsuleRest || hullFloor;
+    auto* a=physics.createRigidDynamic(PxTransform(PxVec3(0,slide || resting ? 0.5f : 2.f,0)));
     auto* b=dynamicPair ? physics.createRigidDynamic(PxTransform(PxVec3(0,0,0))) : nullptr;
     const PxTransform floorPose=plane ? PxTransform(PxVec3(0),PxQuat(0.5f,0.5f,0.5f,0.5f)) :
                                         PxTransform(PxVec3(0,-0.5f,0));
     auto* ground=dynamicPair ? nullptr : physics.createRigidStatic(floorPose);
     auto* shape=capsule ? physics.createShape(PxCapsuleGeometry(0.5f,0.75f),*material)
-                     : mesh ? physics.createShape(PxConvexMeshGeometry(mesh),*material)
+                     : mode==HullRest ? physics.createShape(PxConvexMeshGeometry(mesh),*material)
                      : boxes ? physics.createShape(PxBoxGeometry(0.5f,0.5f,0.5f),*material)
                       : physics.createShape(PxSphereGeometry(0.5f),*material);
-    if(mesh) mesh->release();
+    if(mode==HullRest) mesh->release();
     a->attachShape(*shape);
     a->setSolverIterationCounts(8,3);
     a->setLinearVelocity(PxVec3(slide ? 1.5f : 0.f,dynamicPair ? -2.f : 0.f,0));
@@ -317,8 +320,10 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
     }
     else
     {
-        auto* surface=plane ? physics.createShape(PxPlaneGeometry(),*material) :
+        auto* surface=hullFloor ? physics.createShape(PxConvexMeshGeometry(mesh,PxMeshScale(PxVec3(4,1,3),PxQuat(PxIdentity))),*material) :
+                      plane ? physics.createShape(PxPlaneGeometry(),*material) :
                               physics.createShape(PxBoxGeometry(10,0.5f,10),*material);
+        if(hullFloor) mesh->release();
         ground->attachShape(*surface);
         surface->release();
         scene->addActor(*ground);
@@ -350,13 +355,14 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
         totals.impulse+=log.impulse;
         totals.friction+=log.friction;
     }
-    ok &= totals.found==(mode==Wake ? 2u : 1u) && totals.lost==(slide || mode==BoxDrop || plane || mode==CapsuleRest ? 0u : 1u) &&
+    ok &= totals.found==(mode==Wake ? 2u : 1u) && totals.lost==(slide || mode==BoxDrop || resting ? 0u : 1u) &&
           totals.points && totals.impulse>0.f;
     if(slide) ok &= totals.friction>1.f && a->getAngularVelocity().z<0 && a->getLinearVelocity().x>0;
     else if(b) ok &= a->getLinearVelocity().y>0 && b->getLinearVelocity().y<0;
     else ok &= a->isSleeping() && totals.persist>0 && totals.anchors>0;
     std::printf("Scene TGS %s found/persist/lost %u/%u/%u, points %u, anchors %u, impulse %.9g: %s\n",
-        capsule ? (b ? "capsule impact" : "capsule box") : mode==HullRest ? "hull plane" : plane ? "box plane" :
+        hullFloor ? (capsule ? "capsule hull" : "sphere hull") : capsule ? (b ? "capsule impact" : "capsule box") :
+        mode==HullRest ? "hull plane" : plane ? "box plane" :
         boxes ? (b ? "box impact" : "box drop") : slide ? "slide" : b ? "dynamic" : "wake",
         totals.found,totals.persist,totals.lost,totals.points,totals.anchors,
         totals.impulse,ok ? "PASS" : "FAIL");
@@ -595,9 +601,9 @@ static bool testRejectedPair(PxPhysics& physics,DeviceContext& context,Errors& e
     auto* a=physics.createRigidDynamic(PxTransform(PxVec3(0,0,0)));
     auto* b=physics.createRigidDynamic(PxTransform(PxVec3(0,0.8f,0)));
     a->attachShape(*shape);
-    auto* capsule=physics.createShape(PxCapsuleGeometry(0.5f,0.5f),*material);
-    b->attachShape(*capsule);
-    capsule->release();
+    auto* box=physics.createShape(PxBoxGeometry(0.5f,0.5f,0.5f),*material);
+    b->attachShape(*box);
+    box->release();
     shape->release();
     scene->addActor(*a);
     scene->addActor(*b);
@@ -711,6 +717,8 @@ int main(int argc,char** argv)
     ok &= testDynamicsTrace(*physics,*context,dynamics,HullRest);
     ok &= testDynamicsTrace(*physics,*context,dynamics,CapsuleRest);
     ok &= testDynamicsTrace(*physics,*context,dynamics,CapsuleImpact);
+    ok &= testDynamicsTrace(*physics,*context,dynamics,SphereOnHull);
+    ok &= testDynamicsTrace(*physics,*context,dynamics,CapsuleOnHull);
     ok &= testHullBatch(*physics,*context,dynamics);
     ok &= std::fclose(dynamics)==0;
     ok &= testManagerChurn(*physics,*context,BoxChurn);

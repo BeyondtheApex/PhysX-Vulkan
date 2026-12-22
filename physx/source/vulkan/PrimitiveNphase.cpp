@@ -10,7 +10,7 @@ struct PrimitiveParams
     PxU32 rowSize,stage,bodyCapacity,remapOffset,previousPairs,pointLimit;
     PxU32 pcmPairs,oldPcmPairs,pcmScratch;
     float lengthScale;
-    PxU32 hullBase,hullRecords,hullPlanePairs,hullJobs;
+    PxU32 hullBase,hullRecords,hullPairs,hullJobs;
 };
 }
 bool PrimitiveNphase::init()
@@ -24,10 +24,10 @@ bool PrimitiveNphase::init()
     static const PxU32 boxPcmCode[] = {
 #include "BoxPcmNphase.inl"
     };
-    static const PxU32 hullPlaneCode[] = {
-#include "HullPlaneNphase.inl"
+    static const PxU32 hullPcmCode[] = {
+#include "HullPcmNphase.inl"
     };
-    return hullPlanes.create(hullPlaneCode,sizeof(hullPlaneCode),sizeof(PrimitiveParams),4) &&
+    return hullPcm.create(hullPcmCode,sizeof(hullPcmCode),sizeof(PrimitiveParams),4) &&
            pcm.create(boxPcmCode,sizeof(boxPcmCode),sizeof(PrimitiveParams),4) &&
            create(code,sizeof(code),sizeof(PrimitiveParams),4) && changes.init() &&
            boxes.create(boxCode,sizeof(boxCode),sizeof(PrimitiveParams),4);
@@ -39,7 +39,7 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
     if(!target || !s.status.handle || s.status.size<s.statusBytes() || (!s.remap && s.previousPairs) ||
        (s.changes && (!s.changes->handle || s.changes->size<ContactChanges::bytes(s.pairs))) ||
        (s.pointLimit!=2 && s.pointLimit!=6) ||
-       s.hullPlanePairs>s.pcmPairs || (s.hullPlanePairs && !s.hullRecords) ||
+       s.hullPairs>s.pcmPairs || (s.hullPairs && !s.hullRecords) ||
        (s.pcmPairs && (s.pointLimit!=6 || s.pcmPairs>s.pairs || !(s.lengthScale>0) || !PxIsFinite(s.lengthScale))) ||
        (s.previousPcmPairs && (!s.pcmPairs || s.previousPcmPairs>oldPairs ||
             s.contacts.size<primitiveContactBytes(oldPairs,6,s.previousPcmPairs))) ||
@@ -79,8 +79,8 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
     PrimitiveParams params={s.pairs,s.shapes,s.materials,s.transforms,width*128,0,s.bodyCapacity,
                             s.remap ? PxU32(bytes/16) : 0,s.previousPairs,s.pointLimit,
                             s.pcmPairs,s.previousPcmPairs,1+(s.remap ? s.pairs+(s.previousPairs+31)/32 : 0),
-                            s.lengthScale,PxU32(hullBase/16),s.hullRecords,s.hullPlanePairs,
-                            s.hullPlanePairs ? PxU32(s.statusBytes()/4)-s.hullPlanePairs-1 : 0};
+                            s.lengthScale,PxU32(hullBase/16),s.hullRecords,s.hullPairs,
+                            s.hullPairs ? PxU32(s.statusBytes()/4)-s.hullPairs-1 : 0};
     dep.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
     for(;params.stage<2;++params.stage)
     {
@@ -104,15 +104,15 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
         vkCmdDispatch(target,width,rows,1);
         vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
     }
-    if(s.hullPlanePairs)
+    if(s.hullPairs)
     {
-        // The validation pass compacts just the mesh-plane jobs. Each
+        // The validation pass compacts just the convex mesh jobs. Each
         // workgroup owns one job, irrespective of the device subgroup size.
-        const PxU32 jobRows=(s.hullPlanePairs+65534)/65535;
-        params.rowSize=(s.hullPlanePairs+jobRows-1)/jobRows;
-        hullPlanes.updateBindings(buffers,4);
-        hullPlanes.bind(target);
-        vkCmdPushConstants(target,hullPlanes.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
+        const PxU32 jobRows=(s.hullPairs+65534)/65535;
+        params.rowSize=(s.hullPairs+jobRows-1)/jobRows;
+        hullPcm.updateBindings(buffers,4);
+        hullPcm.bind(target);
+        vkCmdPushConstants(target,hullPcm.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
         vkCmdDispatch(target,params.rowSize,jobRows,1);
         vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
     }

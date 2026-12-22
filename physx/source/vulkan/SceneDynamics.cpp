@@ -175,7 +175,8 @@ bool SceneDynamics::collide()
         const PxcNpWorkUnit& u=bucket.managers[i]->getWorkUnit();
         const PxU32 a=u.getGeomType0(),b=u.getGeomType1();
         if(a!=PxGeometryType::eCONVEXMESH && b!=PxGeometryType::eCONVEXMESH) continue;
-        if(PxMin(a,b)!=PxGeometryType::ePLANE)
+        const PxU32 other=a==PxGeometryType::eCONVEXMESH ? b : a;
+        if(other!=PxGeometryType::ePLANE && other!=PxGeometryType::eSPHERE && other!=PxGeometryType::eCAPSULE)
         {
             fail("unsupported convex mesh pair",i);
             return false;
@@ -186,13 +187,13 @@ bool SceneDynamics::collide()
             fail("incompatible convex hull or allocation failure",i);
             return false;
         }
-        ++stream.hullPlanePairs;
+        ++stream.hullPairs;
     }
-    const PxU64 records=PxU64(hulls.size())+stream.hullPlanePairs;
+    const PxU64 records=PxU64(hulls.size())+stream.hullPairs;
     const PxU64 inputBytes=bytes+records*sizeof(HullRecord);
     if(inputBytes>np.ctx.properties.limits.maxStorageBufferRange) return false;
     stream.hullRecords=PxU32(records);
-    stream.pcmPairs=stream.hullPlanePairs;
+    stream.pcmPairs=stream.hullPairs;
     if(!reserve(Input,inputBytes,true) || !reserve(Poses,PxU64(n)*2*sizeof(PrimitiveTransform),true) ||
        !reserve(Changes,ContactChanges::bytes(n),true)) return false;
     pointLimit=stream.pcmPairs ? 6 : 2;

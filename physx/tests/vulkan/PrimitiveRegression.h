@@ -52,8 +52,14 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
     }
     auto submit=[&](DeviceBuffers& io,regression::primitive::Case& c,bool first,unsigned expectedStatus,
                     unsigned limit=2u,bool pcm=false,unsigned meshCase=0) {
-        auto geometry=meshCase ? unitHull() : std::vector<vk::HullRecord>();
-        if(meshCase)
+        const bool roundedHull=c.shapes.size()>=2 && c.shapes[1].type==5;
+        auto geometry=meshCase || roundedHull ? unitHull() : std::vector<vk::HullRecord>();
+        if(roundedHull)
+        {
+            for(unsigned i=0;i<c.pairs.size();++i)
+                c.shapes[2*i+1].reserved[1]=unsigned(geometry.size()-1);
+        }
+        else if(meshCase)
         {
             for(unsigned i=0;i<c.pairs.size();i+=2) {
                 auto& s=c.shapes[2*i];
@@ -87,10 +93,10 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
             const auto* src=reinterpret_cast<const char*>(mapping.data());
             bytes.insert(bytes.end(),src,src+mapping.size()*sizeof(mapping[0]));
         }
-        if(meshCase)
+        if(!geometry.empty())
         {
-            input.hullPlanePairs=(n+1)/2;
-            if(meshCase==9) --input.hullPlanePairs;
+            input.hullPairs=roundedHull ? n : (n+1)/2;
+            if(meshCase==9) --input.hullPairs;
             input.hullRecords=unsigned(geometry.size());
             const auto* src=reinterpret_cast<const char*>(geometry.data());
             bytes.insert(bytes.end(),src,src+geometry.size()*sizeof(geometry[0]));
@@ -111,6 +117,15 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
             shortStream.hullRecords=input.hullRecords;
             if(pass.record(cmd,alias) || pass.record(cmd,shortStream)) return false;
             auto bad=input;
+            if(input.hullPairs)
+            {
+                ++bad.hullRecords;
+                if(pass.record(cmd,bad)) return false;
+                --bad.hullRecords;
+                bad.hullPairs=input.pcmPairs+1;
+                if(pass.record(cmd,bad)) return false;
+                bad.hullPairs=input.hullPairs;
+            }
             bad.pointLimit=5;
             if(pass.record(cmd,bad)) return false;
             bad.pointLimit=limit;
@@ -331,19 +346,22 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
             total=single=dual=touches=patches=types=reported=0;
         }
     }
+    for(unsigned mode=0;mode<3;++mode)
     {
         using namespace regression::primitive;
+        const char* label=mode==0 ? "Capsule-box" : mode==1 ? "Capsule-hull" : "Sphere-hull";
         DeviceBuffers io(ctx);
         Case c(capsuleBoxCount);
         bool seen[5]={};
         for(unsigned step=0;step<capsuleBoxSteps;step++)
         {
             if(step) std::reverse(c.results.begin(),c.results.end());
-            capsuleBoxCases(c,step);
-            if(!step && !submit(io,c,true,32,6,true)) return false;
+            if(mode) roundedHullCases(c,step,mode==2);
+            else capsuleBoxCases(c,step);
+            if(!step && !mode && !submit(io,c,true,32,6,true)) return false;
             if(!scene.init(c) || !submit(io,c,!step,0,6,true))
             {
-                std::fprintf(stderr,"Capsule-box PCM mismatch at step %u\n",step);
+                std::fprintf(stderr,"%s PCM mismatch at step %u\n",label,step);
                 return false;
             }
             for(const auto& contact:c.results)
@@ -352,8 +370,9 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
                 seen[contact.count]=true;
             }
         }
-        if(!seen[0] || !seen[1] || !seen[2] || !seen[3]) return false;
-        std::printf("Capsule-box PCM: %u pairs, %u points, max abs %.9g\n",total,reported,double(stats.maxAbs));
+        if(!seen[0] || !seen[1] || (mode<2 && (!seen[2] || !seen[3])) ||
+           (mode==2 && (seen[2] || seen[3] || seen[4]))) return false;
+        std::printf("%s PCM: %u pairs, %u points, max abs %.9g\n",label,total,reported,double(stats.maxAbs));
         stats=ContactStats();
         total=single=dual=touches=patches=types=reported=0;
     }

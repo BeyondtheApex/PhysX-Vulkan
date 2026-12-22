@@ -78,6 +78,8 @@ static bool testHullBatch(PxPhysics& physics,DeviceContext& context,FILE* trace)
     ground->attachShape(*surface);
     surface->release();
     scene->addActor(*ground);
+    std::vector<PxRigidStatic*> supports;
+    unsigned row=0;
     bool ok=true;
     for(unsigned sides:{3u,5u,8u,16u,17u,32u})
     {
@@ -104,7 +106,7 @@ static bool testHullBatch(PxPhysics& physics,DeviceContext& context,FILE* trace)
             const PxQuat q=variant==2 ? PxQuat(0.63f,PxVec3(1,0,0)) : PxQuat(PxIdentity);
             float height=0;
             for(unsigned i=0;i<2*sides;++i) height=PxMax(height,-q.rotate(scale.transform(v[i])).y);
-            const float x=4.f*(float(log.entries.size())-9.f);
+            const float x=4.f*(float(3*row+variant)-9.f);
             auto* body=physics.createRigidDynamic(PxTransform(PxVec3(x,height-0.01f,0),q));
             auto* shape=physics.createShape(PxConvexMeshGeometry(mesh,scale),*material);
             body->attachShape(*shape);
@@ -115,6 +117,33 @@ static bool testHullBatch(PxPhysics& physics,DeviceContext& context,FILE* trace)
             entry.actor=body;
             log.entries.push_back(entry);
         }
+        // Exercise the same cooked data from all three mesh paths in
+        // one submission. The long capsule spans the polygon with both
+        // endpoints outside, requiring ordered edge contacts.
+        for(unsigned variant=0;variant<6;++variant)
+        {
+            const bool tilted=variant>=3;
+            const PxQuat q=tilted ? PxQuat(0.28f,0.f,0.f,0.96f) : PxQuat(PxIdentity);
+            const PxVec3 origin(6.f*(float(row)-2.5f),2,5.f+4.f*float(variant));
+            auto* support=physics.createRigidStatic(PxTransform(origin,q));
+            PxMeshScale scale(PxVec3(1.25f,1,0.75f),PxQuat(0.42f,PxVec3(0,1,0)));
+            auto* hull=physics.createShape(PxConvexMeshGeometry(mesh,scale),*material);
+            support->attachShape(*hull);
+            hull->release();
+            scene->addActor(*support);
+            supports.push_back(support);
+            auto* shape=variant%3==0 ? physics.createShape(PxSphereGeometry(0.25f),*material) :
+                physics.createShape(PxCapsuleGeometry(0.25f,variant%3==1 ? 0.25f : 1.75f),*material);
+            auto* body=physics.createRigidDynamic(PxTransform(origin+q.rotate(PxVec3(0,0.74f,0.0625f)),q));
+            body->attachShape(*shape);
+            shape->release();
+            body->setLinearVelocity(PxVec3(0,-0.5f,0));
+            scene->addActor(*body);
+            HullLog::Entry entry={};
+            entry.actor=body;
+            log.entries.push_back(entry);
+        }
+        ++row;
         mesh->release();
     }
     PxU32 error=0;
@@ -123,7 +152,8 @@ static bool testHullBatch(PxPhysics& physics,DeviceContext& context,FILE* trace)
     for(unsigned i=0;i<log.entries.size();++i)
     {
         const auto& e=log.entries[i];
-        ok &= e.count>0 && (i%3==2 || e.count==(i<3 ? 3u : 4u));
+        if(i%9<3) ok &= e.count>0 && (i%3==2 || e.count==(i<3 ? 3u : 4u));
+        else ok &= e.count==(i%3==0 ? 1u : 2u);
         for(unsigned j=0;j<e.count;++j)
         {
             const auto& c=e.contacts[j];
@@ -135,6 +165,7 @@ static bool testHullBatch(PxPhysics& physics,DeviceContext& context,FILE* trace)
         }
         e.actor->release();
     }
+    for(auto* support:supports) support->release();
     ground->release();
     material->release();
     scene->release();

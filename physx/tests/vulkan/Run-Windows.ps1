@@ -50,7 +50,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]PrimitiveNphase.inl') -or
                 !($dependencies -match 'vulkan[/\\]BoxNphase.inl') -or
                 !($dependencies -match 'vulkan[/\\]BoxPcmNphase.inl') -or
-                !($dependencies -match 'vulkan[/\\]HullPlaneNphase.inl') -or
+                !($dependencies -match 'vulkan[/\\]HullPcmNphase.inl') -or
                 !($dependencies -match 'vulkan[/\\]ContactChanges.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrimitive.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrep.inl')) {
@@ -155,9 +155,10 @@ function Invoke-TgsRegression([string]$Reference) {
         ($pcm -match 'OpGroupNonUniform')) {
         throw 'Box PCM arithmetic or subgroup independence changed'
     }
-    $hulls = spirv-dis "$build/vulkan/HullPlaneNphase.spv"
-    if ($LASTEXITCODE -or !($hulls -match 'OpControlBarrier') -or ($hulls -match 'OpGroupNonUniform')) {
-        throw 'Hull plane workgroup synchronization or subgroup independence changed'
+    $hulls = spirv-dis "$build/vulkan/HullPcmNphase.spv"
+    if ($LASTEXITCODE -or !($hulls -match 'OpControlBarrier') -or !($hulls -match 'LocalSize 64 1 1') -or
+        !($hulls -match 'NoContraction') -or !($hulls -match ' Fma ') -or ($hulls -match 'OpGroupNonUniform')) {
+        throw 'Hull PCM arithmetic, group size, synchronization or subgroup independence changed'
     }
     $gather = spirv-dis "$build/vulkan/TgsPrimitive.spv"
     if ($LASTEXITCODE -or !($gather -match 'OpAtomicOr')) {

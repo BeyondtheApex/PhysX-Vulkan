@@ -1,3 +1,3 @@
 // SPDX-License-Identifier: Apache-2.0
-#define HULL_PLANE_NPHASE
+#define HULL_PCM_NPHASE
 #include "PrimitiveNphase.slang"
