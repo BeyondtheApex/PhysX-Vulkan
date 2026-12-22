@@ -1,3 +1,3 @@
 // SPDX-License-Identifier: Apache-2.0
-#define BOX_PLANE_NPHASE
+#define BOX_PCM_NPHASE
 #include "PrimitiveNphase.slang"

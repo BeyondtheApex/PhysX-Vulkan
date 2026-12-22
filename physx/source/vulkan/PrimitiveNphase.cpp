@@ -8,7 +8,7 @@ struct PrimitiveParams
 {
     PxU32 pairs,shapes,materials,transforms;
     PxU32 rowSize,stage,bodyCapacity,remapOffset,previousPairs,pointLimit;
-    PxU32 planePairs,oldPlanePairs,planeScratch;
+    PxU32 pcmPairs,oldPcmPairs,pcmScratch;
     float lengthScale;
     PxU32 hullBase,hullRecords,hullPlanePairs,hullJobs;
 };
@@ -21,14 +21,14 @@ bool PrimitiveNphase::init()
     static const PxU32 boxCode[] = {
 #include "BoxNphase.inl"
     };
-    static const PxU32 planeCode[] = {
-#include "BoxPlaneNphase.inl"
+    static const PxU32 boxPcmCode[] = {
+#include "BoxPcmNphase.inl"
     };
     static const PxU32 hullPlaneCode[] = {
 #include "HullPlaneNphase.inl"
     };
     return hullPlanes.create(hullPlaneCode,sizeof(hullPlaneCode),sizeof(PrimitiveParams),4) &&
-           planes.create(planeCode,sizeof(planeCode),sizeof(PrimitiveParams),4) &&
+           pcm.create(boxPcmCode,sizeof(boxPcmCode),sizeof(PrimitiveParams),4) &&
            create(code,sizeof(code),sizeof(PrimitiveParams),4) && changes.init() &&
            boxes.create(boxCode,sizeof(boxCode),sizeof(PrimitiveParams),4);
 }
@@ -39,10 +39,10 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
     if(!target || !s.status.handle || s.status.size<s.statusBytes() || (!s.remap && s.previousPairs) ||
        (s.changes && (!s.changes->handle || s.changes->size<ContactChanges::bytes(s.pairs))) ||
        (s.pointLimit!=2 && s.pointLimit!=6) ||
-       s.hullPlanePairs>s.planePairs || (s.hullPlanePairs && !s.hullRecords) ||
-       (s.planePairs && (s.pointLimit!=6 || s.planePairs>s.pairs || !(s.lengthScale>0) || !PxIsFinite(s.lengthScale))) ||
-       (s.previousPlanePairs && (!s.planePairs || s.previousPlanePairs>oldPairs ||
-            s.contacts.size<primitiveContactBytes(oldPairs,6,s.previousPlanePairs))) ||
+       s.hullPlanePairs>s.pcmPairs || (s.hullPlanePairs && !s.hullRecords) ||
+       (s.pcmPairs && (s.pointLimit!=6 || s.pcmPairs>s.pairs || !(s.lengthScale>0) || !PxIsFinite(s.lengthScale))) ||
+       (s.previousPcmPairs && (!s.pcmPairs || s.previousPcmPairs>oldPairs ||
+            s.contacts.size<primitiveContactBytes(oldPairs,6,s.previousPcmPairs))) ||
        (s.reports && (!s.changes || s.reports->size<ContactChanges::reportBytes(s.pairs,s.pointLimit)))) return false;
     for(PxU32 i=0;i<4+PxU32(s.changes!=NULL)+PxU32(s.reports!=NULL);++i)
     {
@@ -78,7 +78,7 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
     const PxU32 width=(groups+rows-1)/rows;
     PrimitiveParams params={s.pairs,s.shapes,s.materials,s.transforms,width*128,0,s.bodyCapacity,
                             s.remap ? PxU32(bytes/16) : 0,s.previousPairs,s.pointLimit,
-                            s.planePairs,s.previousPlanePairs,1+(s.remap ? s.pairs+(s.previousPairs+31)/32 : 0),
+                            s.pcmPairs,s.previousPcmPairs,1+(s.remap ? s.pairs+(s.previousPairs+31)/32 : 0),
                             s.lengthScale,PxU32(hullBase/16),s.hullRecords,s.hullPlanePairs,
                             s.hullPlanePairs ? PxU32(s.statusBytes()/4)-s.hullPlanePairs-1 : 0};
     dep.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
@@ -96,11 +96,11 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
         vkCmdDispatch(target,width,rows,1);
         vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
     }
-    if(s.planePairs)
+    if(s.pcmPairs)
     {
-        planes.updateBindings(buffers,4);
-        planes.bind(target);
-        vkCmdPushConstants(target,planes.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
+        pcm.updateBindings(buffers,4);
+        pcm.bind(target);
+        vkCmdPushConstants(target,pcm.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
         vkCmdDispatch(target,width,rows,1);
         vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
     }

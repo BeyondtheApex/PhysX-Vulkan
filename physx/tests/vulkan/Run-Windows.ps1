@@ -49,7 +49,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]TgsPost.inl') -or
                 !($dependencies -match 'vulkan[/\\]PrimitiveNphase.inl') -or
                 !($dependencies -match 'vulkan[/\\]BoxNphase.inl') -or
-                !($dependencies -match 'vulkan[/\\]BoxPlaneNphase.inl') -or
+                !($dependencies -match 'vulkan[/\\]BoxPcmNphase.inl') -or
                 !($dependencies -match 'vulkan[/\\]HullPlaneNphase.inl') -or
                 !($dependencies -match 'vulkan[/\\]ContactChanges.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrimitive.inl') -or
@@ -97,8 +97,15 @@ function New-TgsReference {
     if ($LASTEXITCODE) { throw 'TGS reference driver compilation failed' }
     link /nologo "$build/tgs-driver.obj" $solver $prep $pre $initStatic $post $primitive $box $changeKernels "$env:CUDA_PATH/lib/x64/cudart.lib" "/out:$build/tgs-reference.exe"
     if ($LASTEXITCODE) { throw 'TGS reference link failed' }
-    & "$build/tgs-reference.exe" "$build/tgs.ref"
-    if ($LASTEXITCODE) { throw 'TGS reference execution failed' }
+    # A concurrent replay must never see a truncated or partially written file.
+    $pending = Join-Path $build ("tgs-" + [Guid]::NewGuid().ToString('N') + ".partial")
+    try {
+        & "$build/tgs-reference.exe" $pending
+        if ($LASTEXITCODE) { throw 'TGS reference execution failed' }
+        [System.IO.File]::Move($pending, "$build/tgs.ref", $true)
+    } finally {
+        if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending }
+    }
 }
 function Invoke-TgsRegression([string]$Reference) {
     $build = "$Workspace/out/vk"
@@ -142,6 +149,11 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($boxModule -match 'NoContraction') -or !($boxModule -match ' Fma ') -or
         ($boxModule -match 'OpGroupNonUniform')) {
         throw 'Box contact arithmetic or subgroup independence changed'
+    }
+    $pcm = spirv-dis "$build/vulkan/BoxPcmNphase.spv"
+    if ($LASTEXITCODE -or !($pcm -match 'NoContraction') -or !($pcm -match ' Fma ') -or
+        ($pcm -match 'OpGroupNonUniform')) {
+        throw 'Box PCM arithmetic or subgroup independence changed'
     }
     $hulls = spirv-dis "$build/vulkan/HullPlaneNphase.spv"
     if ($LASTEXITCODE -or !($hulls -match 'OpControlBarrier') -or ($hulls -match 'OpGroupNonUniform')) {

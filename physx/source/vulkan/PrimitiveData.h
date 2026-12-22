@@ -50,15 +50,15 @@ struct alignas(16) PrimitiveContact
     TgsVector points[2],normalRestitution;
     float staticFriction,dynamicFriction,damping,reserved;
     uint32_t material0,material1,flags,count;
-    uint32_t state,touchChanged,patchChanged,planeSlot; // one based, zero for no PCM storage
+    uint32_t state,touchChanged,patchChanged,pcmSlot; // one based, zero for no PCM storage
 };
 // Extra point coordinates follow the complete base array. The state
 // offset stays fixed when a scene first adds boxes or removes the last one.
-constexpr uint32_t planeCacheBytes=12*sizeof(TgsVector);
-inline uint64_t primitiveContactBytes(uint32_t pairs,uint32_t pointLimit,uint32_t planePairs=0)
+constexpr uint32_t pcmCacheBytes=12*sizeof(TgsVector);
+inline uint64_t primitiveContactBytes(uint32_t pairs,uint32_t pointLimit,uint32_t pcmPairs=0)
 {
     return uint64_t(pairs)*(sizeof(PrimitiveContact)+(pointLimit-2)*sizeof(TgsVector))+
-           uint64_t(planePairs)*planeCacheBytes;
+           uint64_t(pcmPairs)*pcmCacheBytes;
 }
 static_assert(sizeof(PrimitivePair)==16 && sizeof(PrimitiveShape)==32 && sizeof(PrimitiveMaterial)==32 &&
               sizeof(PrimitiveTransform)==32 && sizeof(PrimitiveInstance)==48 &&

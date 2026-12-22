@@ -51,7 +51,7 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
            !checkBytes(empty.host[4].mapped,&header,sizeof(header),"empty event header")) return false;
     }
     auto submit=[&](DeviceBuffers& io,regression::primitive::Case& c,bool first,unsigned expectedStatus,
-                    unsigned limit=2u,bool planes=false,unsigned meshCase=0) {
+                    unsigned limit=2u,bool pcm=false,unsigned meshCase=0) {
         auto geometry=meshCase ? unitHull() : std::vector<vk::HullRecord>();
         if(meshCase)
         {
@@ -76,9 +76,9 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
         vk::PrimitiveStream input={d[0],d[1],d[2],d[3],n,uint32_t(c.shapes.size()),
                                    uint32_t(c.materials.size()),uint32_t(c.poses.size()),0,&d[4],&d[5]};
         input.pointLimit=limit;
-        input.planePairs=planes ? n : 0;
-        input.previousPlanePairs=first ? 0 : input.planePairs;
-        if(planes)
+        input.pcmPairs=pcm ? n : 0;
+        input.previousPcmPairs=first ? 0 : input.pcmPairs;
+        if(pcm)
         {
             input.remap=true;
             input.previousPairs=n;
@@ -118,7 +118,7 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
             truncated.size-=16;
             vk::PrimitiveStream shortContacts={d[0],d[1],truncated,d[3],n,input.shapes,input.materials,input.transforms};
             shortContacts.pointLimit=limit;
-            shortContacts.planePairs=input.planePairs;
+            shortContacts.pcmPairs=input.pcmPairs;
             if(pass.record(cmd,shortContacts)) return false;
             bad.changes=&d[2];
             if(pass.record(cmd,bad)) return false;
@@ -132,7 +132,7 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
             bad.reports=&shortOutput;
             if(pass.record(cmd,bad)) return false;
         }
-        if(planes && expectedStatus==32) --input.planePairs;
+        if(pcm && expectedStatus==32) --input.pcmPairs;
         if(!pass.record(cmd,input)) return false;
         constexpr auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,copy=VK_PIPELINE_STAGE_TRANSFER_BIT;
         barrier(cmd,compute|copy,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,copy,VK_ACCESS_TRANSFER_READ_BIT);
@@ -149,7 +149,26 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
         vk::ContactChangeHeader expected={expectedStatus,n,0,0,0,0,0,0};
         if(!expectedStatus && !ref.read(reinterpret_cast<char*>(&expected),sizeof(expected))) return false;
         const auto* packet=static_cast<const char*>(h[4].mapped);
-        if(!checkBytes(packet,&expected,sizeof(expected),"NP change header")) return false;
+        if(!checkBytes(packet,&expected,sizeof(expected),"NP change header"))
+        {
+            if(!expectedStatus && expected.pairs==n && expected.total<=2*n)
+            {
+                ref.seekg(sizeof(vk::ContactChange)*expected.total,std::ios::cur);
+                if(!ref.read(reinterpret_cast<char*>(c.results.data()),prefix)) return false;
+                const auto* actual=static_cast<const vk::PrimitiveContact*>(h[2].mapped);
+                unsigned shown=0;
+                for(unsigned i=0;i<n && shown<24;++i) if(c.results[i].count!=actual[i].count)
+                {
+                    const auto& a=actual[i];
+                    const auto& r=c.results[i];
+                    std::fprintf(stderr,"Pair %u counts %u/%u sep %.9g/%.9g normal %.9g %.9g %.9g / %.9g %.9g %.9g\n",
+                        i,r.count,a.count,r.points[0].w,a.points[0].w,r.normalRestitution.x,r.normalRestitution.y,
+                        r.normalRestitution.z,a.normalRestitution.x,a.normalRestitution.y,a.normalRestitution.z);
+                    ++shown;
+                }
+            }
+            return false;
+        }
         if(expectedStatus) return checkBytes(h[2].mapped,initial.data(),h[2].size,"NP rejected result");
         if(expected.pairs!=n || expected.total>2*n || expected.active>n || expected.points>limit*n) return false;
         std::vector<vk::ContactChange> changes(expected.total);
@@ -193,11 +212,11 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
         {
             auto& r=c.results[i];
             const auto& a=actual[i];
-            if(planes)
+            if(pcm)
             {
-                if(!a.planeSlot || a.planeSlot>n || occupied[a.planeSlot-1]) return false;
-                occupied[a.planeSlot-1]=true;
-                r.planeSlot=a.planeSlot;
+                if(!a.pcmSlot || a.pcmSlot>n || occupied[a.pcmSlot-1]) return false;
+                occupied[a.pcmSlot-1]=true;
+                r.pcmSlot=a.pcmSlot;
             }
             const auto* more=reinterpret_cast<const vk::TgsVector*>(actual+n);
             auto point=[&](unsigned j) -> const vk::TgsVector& { return j<2 ? a.points[j] : more[4*i+j-2]; };
@@ -311,6 +330,32 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
             stats=ContactStats();
             total=single=dual=touches=patches=types=reported=0;
         }
+    }
+    {
+        using namespace regression::primitive;
+        DeviceBuffers io(ctx);
+        Case c(capsuleBoxCount);
+        bool seen[5]={};
+        for(unsigned step=0;step<capsuleBoxSteps;step++)
+        {
+            if(step) std::reverse(c.results.begin(),c.results.end());
+            capsuleBoxCases(c,step);
+            if(!step && !submit(io,c,true,32,6,true)) return false;
+            if(!scene.init(c) || !submit(io,c,!step,0,6,true))
+            {
+                std::fprintf(stderr,"Capsule-box PCM mismatch at step %u\n",step);
+                return false;
+            }
+            for(const auto& contact:c.results)
+            {
+                if(contact.count>4) return false;
+                seen[contact.count]=true;
+            }
+        }
+        if(!seen[0] || !seen[1] || !seen[2] || !seen[3]) return false;
+        std::printf("Capsule-box PCM: %u pairs, %u points, max abs %.9g\n",total,reported,double(stats.maxAbs));
+        stats=ContactStats();
+        total=single=dual=touches=patches=types=reported=0;
     }
     for(unsigned fault=0;fault<6;++fault)
     {

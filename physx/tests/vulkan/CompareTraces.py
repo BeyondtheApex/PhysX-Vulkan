@@ -49,7 +49,7 @@ def compare_scenes(reference: Path, candidate: Path):
              "x", "vx", "spin", "signed friction x", "rotation z", "rotation w")
     expected = reference.read_text(encoding="ascii").splitlines()
     actual = candidate.read_text(encoding="ascii").splitlines()
-    frames = 7*160
+    frames = 9*160
     if len(expected) <= frames or len(expected) != len(actual):
         raise ValueError("Incomplete scene trace")
     maxima = [0.0] * len(names)

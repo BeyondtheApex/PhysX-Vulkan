@@ -78,7 +78,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     TgsPartitionPlan plan;
     ContactEvents events;
     PartitionBucket bucket={};
-    PxU32 pointLimit=2,previousPlanePairs=0;
+    PxU32 pointLimit=2,previousPcmPairs=0;
     const PxU32 maxPartitions,staticWidth;
     const bool substeps;
     bool ready=false;
@@ -192,10 +192,10 @@ bool SceneDynamics::collide()
     const PxU64 inputBytes=bytes+records*sizeof(HullRecord);
     if(inputBytes>np.ctx.properties.limits.maxStorageBufferRange) return false;
     stream.hullRecords=PxU32(records);
-    stream.planePairs=stream.hullPlanePairs;
+    stream.pcmPairs=stream.hullPlanePairs;
     if(!reserve(Input,inputBytes,true) || !reserve(Poses,PxU64(n)*2*sizeof(PrimitiveTransform),true) ||
        !reserve(Changes,ContactChanges::bytes(n),true)) return false;
-    pointLimit=stream.planePairs ? 6 : 2;
+    pointLimit=stream.pcmPairs ? 6 : 2;
     HullRecord* geometry=reinterpret_cast<HullRecord*>(static_cast<PxU8*>(buffers[Input].mapped)+bytes);
     hulls.copyTo(geometry);
     PxU32 rotation=hulls.size();
@@ -215,10 +215,10 @@ bool SceneDynamics::collide()
             return false;
         }
         if(u.getGeomType0()==PxGeometryType::eBOX && u.getGeomType1()==PxGeometryType::eBOX) pointLimit=6;
-        if((u.getGeomType0()==PxGeometryType::ePLANE && u.getGeomType1()==PxGeometryType::eBOX) ||
-           (u.getGeomType1()==PxGeometryType::ePLANE && u.getGeomType0()==PxGeometryType::eBOX))
+        const PxU32 lo=PxMin(u.getGeomType0(),u.getGeomType1()),hi=PxMax(u.getGeomType0(),u.getGeomType1());
+        if(hi==PxGeometryType::eBOX && (lo==PxGeometryType::ePLANE || lo==PxGeometryType::eCAPSULE))
         {
-            ++stream.planePairs;
+            ++stream.pcmPairs;
             pointLimit=6;
         }
         pairs[i]={2*i,2*i+1,2*i,2*i+1};
@@ -243,7 +243,7 @@ bool SceneDynamics::collide()
         remap[i]={h.contact-1,h.contact ? 0 : ContactEvents::initialState(cm,touch,out.nbPatches)};
     }
     stream.pointLimit=pointLimit;
-    stream.previousPlanePairs=stream.planePairs ? previousPlanePairs : 0;
+    stream.previousPcmPairs=stream.pcmPairs ? previousPcmPairs : 0;
     stream.lengthScale=getLengthScale();
     if(!reserve(NpStatus,stream.statusBytes(),true)) return false;
     if(!reserve(Reports,ContactChanges::reportBytes(n,pointLimit),true) || !reserve(Impulses,impulseBytes(),true)) return false;
@@ -255,7 +255,7 @@ bool SceneDynamics::collide()
     if(ok && old.handle && previousPairs)
     {
         makeVisible(np.cmd);
-        const PxU64 keep=primitiveContactBytes(previousPairs,stream.previousPlanePairs ? 6 : 2,stream.previousPlanePairs);
+        const PxU64 keep=primitiveContactBytes(previousPairs,stream.previousPcmPairs ? 6 : 2,stream.previousPcmPairs);
         const VkBufferCopy copy={0,0,keep};
         vkCmdCopyBuffer(np.cmd,old.handle,buffers[Contacts].handle,1,&copy);
     }
@@ -291,7 +291,7 @@ bool SceneDynamics::collide()
     }
     ll.putNpThreadContext(thread);
     previousPairs=n;
-    previousPlanePairs=stream.planePairs;
+    previousPcmPairs=stream.pcmPairs;
     return ok;
 }
 

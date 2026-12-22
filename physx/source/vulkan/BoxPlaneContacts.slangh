@@ -85,13 +85,19 @@ float3 planeRotate(float4 q,float3 v)
     return mad(q.xyz,inner(q.xyz,d),mad(d,mad(q.w,q.w,-0.5),skew*q.w));
 }
 float rotationDot(float4 a,float4 b) { return mad(a.w,b.w,inner(a.xyz,b.xyz)); }
+// Keep the SDK quaternion product's component order. Precomputing a
+// rounded cross product can move an endpoint across a clipping plane.
+float4 pcmRotation(float4 a,float4 b)
+{
+    float3 sum=mad(a.w,b.xyz,b.w*a.xyz);
+    return float4(mad(-b.yzx,a.zxy,mad(a.yzx,b.zxy,sum)),
+                  mad(-a.z,b.z,mad(-a.y,b.y,mad(a.w,b.w,-a.x*b.x))));
+}
 void planeContacts(inout Patch h,Shape plane,Shape box,uint id,uint slot,uint lane)
 {
-    uint src=p.planeScratch+1+p.pairs+48*slot,dst=10*p.pairs+12*slot;
+    uint src=p.pcmScratch+1+p.pairs+48*slot,dst=10*p.pairs+12*slot;
     float4 invPlane=conjugate(plane.q);
-    float3 sum=mad(invPlane.w,box.q.xyz,box.q.w*invPlane.xyz);
-    float4 rotation=float4(mad(-box.q.yzx,invPlane.zxy,mad(invPlane.yzx,box.q.zxy,sum)),
-        mad(-invPlane.z,box.q.z,mad(-invPlane.y,box.q.y,mad(invPlane.w,box.q.w,-invPlane.x*box.q.x))));
+    float4 rotation=pcmRotation(invPlane,box.q);
     float3 offset=rotate(invPlane,box.pos-plane.pos);
     float4 invRotation=conjugate(rotation);
     float3 n=planeRotate(invRotation,float3(1,0,0));

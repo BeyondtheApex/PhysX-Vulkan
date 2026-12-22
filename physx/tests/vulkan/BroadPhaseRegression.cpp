@@ -255,10 +255,11 @@ static PxConvexMesh* cookHull(PxPhysics& physics,const PxVec3* vertices,PxU32 co
 
 #include "HullRegression.h"
 
-enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest, HullRest };
+enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest, HullRest, CapsuleRest, CapsuleImpact };
 static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* trace,TraceCase mode)
 {
-    const bool dynamicPair=mode==Elastic || mode==BoxImpact,slide=mode==Slide;
+    const bool dynamicPair=mode==Elastic || mode==BoxImpact || mode==CapsuleImpact,slide=mode==Slide;
+    const bool capsule=mode==CapsuleRest || mode==CapsuleImpact;
     const bool plane=mode==PlaneRest || mode==HullRest;
     const bool boxes=mode==BoxDrop || mode==BoxImpact || plane;
     Dispatcher dispatcher;
@@ -288,12 +289,13 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
         if(!mesh) { scene->release(); return false; }
     }
     auto* material=physics.createMaterial(0.5f,0.5f,dynamicPair ? 1.f : 0.f);
-    auto* a=physics.createRigidDynamic(PxTransform(PxVec3(0,slide || plane ? 0.5f : 2.f,0)));
+    auto* a=physics.createRigidDynamic(PxTransform(PxVec3(0,slide || plane || mode==CapsuleRest ? 0.5f : 2.f,0)));
     auto* b=dynamicPair ? physics.createRigidDynamic(PxTransform(PxVec3(0,0,0))) : nullptr;
     const PxTransform floorPose=plane ? PxTransform(PxVec3(0),PxQuat(0.5f,0.5f,0.5f,0.5f)) :
                                         PxTransform(PxVec3(0,-0.5f,0));
     auto* ground=dynamicPair ? nullptr : physics.createRigidStatic(floorPose);
-    auto* shape=mesh ? physics.createShape(PxConvexMeshGeometry(mesh),*material)
+    auto* shape=capsule ? physics.createShape(PxCapsuleGeometry(0.5f,0.75f),*material)
+                     : mesh ? physics.createShape(PxConvexMeshGeometry(mesh),*material)
                      : boxes ? physics.createShape(PxBoxGeometry(0.5f,0.5f,0.5f),*material)
                       : physics.createShape(PxSphereGeometry(0.5f),*material);
     if(mesh) mesh->release();
@@ -303,7 +305,13 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
     scene->addActor(*a);
     if(b)
     {
-        b->attachShape(*shape);
+        if(capsule)
+        {
+            auto* box=physics.createShape(PxBoxGeometry(1,0.5f,1),*material);
+            b->attachShape(*box);
+            box->release();
+        }
+        else b->attachShape(*shape);
         b->setLinearVelocity(PxVec3(0,2,0));
         scene->addActor(*b);
     }
@@ -326,7 +334,7 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
             a->setLinearVelocity(PxVec3(0,2,0));
         }
         log=ContactLog();
-        log.expectedPoints=boxes ? 4 : 1;
+        log.expectedPoints=capsule ? 2 : boxes ? 4 : 1;
         PxU32 error=0;
         ok &= scene->simulate(1.f/60.f) && scene->fetchResults(true,&error) && !error && log.valid;
         std::fprintf(trace,"%d %u %u %u %u %u %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n",int(mode),frame,
@@ -342,13 +350,14 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
         totals.impulse+=log.impulse;
         totals.friction+=log.friction;
     }
-    ok &= totals.found==(mode==Wake ? 2u : 1u) && totals.lost==(slide || mode==BoxDrop || plane ? 0u : 1u) &&
+    ok &= totals.found==(mode==Wake ? 2u : 1u) && totals.lost==(slide || mode==BoxDrop || plane || mode==CapsuleRest ? 0u : 1u) &&
           totals.points && totals.impulse>0.f;
     if(slide) ok &= totals.friction>1.f && a->getAngularVelocity().z<0 && a->getLinearVelocity().x>0;
     else if(b) ok &= a->getLinearVelocity().y>0 && b->getLinearVelocity().y<0;
     else ok &= a->isSleeping() && totals.persist>0 && totals.anchors>0;
     std::printf("Scene TGS %s found/persist/lost %u/%u/%u, points %u, anchors %u, impulse %.9g: %s\n",
-        mode==HullRest ? "hull plane" : plane ? "box plane" : boxes ? (b ? "box impact" : "box drop") : slide ? "slide" : b ? "dynamic" : "wake",
+        capsule ? (b ? "capsule impact" : "capsule box") : mode==HullRest ? "hull plane" : plane ? "box plane" :
+        boxes ? (b ? "box impact" : "box drop") : slide ? "slide" : b ? "dynamic" : "wake",
         totals.found,totals.persist,totals.lost,totals.points,totals.anchors,
         totals.impulse,ok ? "PASS" : "FAIL");
     a->release();
@@ -361,8 +370,10 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
 
 // Force manager growth across a scan workgroup, swap removal of live
 // contacts, edge reuse and an empty bucket. Check all surviving bodies.
-static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,bool plane)
+enum ChurnCase { BoxChurn, PlaneChurn, CapsuleChurn };
+static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,ChurnCase mode)
 {
+    const bool plane=mode==PlaneChurn,capsule=mode==CapsuleChurn;
     Dispatcher dispatcher;
     ContactLog log;
     PxSceneDesc desc(physics.getTolerancesScale());
@@ -391,10 +402,10 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,bool plan
     auto* sphere=physics.createShape(PxSphereGeometry(0.5f),*material);
     PxRigidDynamic* bodies[137]={};
     // Alternate compact and extended storage with sphere managers still
-    // touching. Check both a six-point clipped face and a four-point PCM
-    // that must survive growth of the contact allocation.
+    // touching. Check six-point clipped faces and persistent plane or
+    // capsule manifolds across growth of the contact allocation.
     PxRigidStatic* base=nullptr;
-    if(!plane)
+    if(mode==BoxChurn)
     {
         base=physics.createRigidStatic(PxTransform(PxVec3(47.75f,-0.5f,0.3125f),PxQuat(0,0.6f,0,0.8f)));
         auto* support=physics.createShape(PxBoxGeometry(0.75f,0.5f,1),*material);
@@ -402,7 +413,8 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,bool plan
         support->release();
         scene->addActor(*base);
     }
-    auto* cube=physics.createShape(PxBoxGeometry(1,0.5f,1),*material);
+    auto* probe=capsule ? physics.createShape(PxCapsuleGeometry(0.5f,0.75f),*material)
+                        : physics.createShape(PxBoxGeometry(1,0.5f,1),*material);
     PxRigidDynamic* extra=nullptr;
     bool ok=true;
     for(unsigned step=0;step<12 && ok;++step)
@@ -412,8 +424,8 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,bool plan
         if(!extend && extra) { extra->release(); extra=nullptr; }
         else if(extend && !extra)
         {
-            extra=physics.createRigidDynamic(PxTransform(PxVec3(48,0.5f,0)));
-            ok &= extra->attachShape(*cube) && scene->addActor(*extra);
+            extra=physics.createRigidDynamic(PxTransform(PxVec3(capsule ? 18.f : 48.f,0.5f,0)));
+            ok &= extra->attachShape(*probe) && scene->addActor(*extra);
             ++added;
         }
         else if(extend) ++existing;
@@ -433,8 +445,8 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,bool plan
             else if(wanted) ++existing;
         }
         log=ContactLog();
-        log.boxShape=cube;
-        log.boxPoints=plane ? 4u : 6u;
+        log.boxShape=probe;
+        log.boxPoints=capsule ? 2u : plane ? 4u : 6u;
         PxU32 error=0;
         ok &= scene->simulate(1.f/60.f) && scene->fetchResults(true,&error) && !error;
         ok &= log.valid && log.found==added && log.persist==existing && log.boxPatches==unsigned(extend) &&
@@ -448,13 +460,14 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,bool plan
     }
     for(auto* body:bodies) if(body) body->release();
     if(extra) extra->release();
-    cube->release();
+    probe->release();
     if(base) base->release();
     sphere->release();
     ground->release();
     material->release();
     scene->release();
-    std::printf("Scene manager churn, 137 spheres and %s: %s\n",plane ? "plane PCM" : "six-point box patches",ok ? "PASS" : "FAIL");
+    std::printf("Scene manager churn, 137 spheres and %s: %s\n",
+                capsule ? "capsule PCM" : plane ? "plane PCM" : "six-point box patches",ok ? "PASS" : "FAIL");
     return ok;
 }
 
@@ -574,7 +587,11 @@ static bool testRejectedPair(PxPhysics& physics,DeviceContext& context,Errors& e
     auto* scene=PxCreateVulkanScene(physics,desc,context);
     if(!scene) return false;
     auto* material=physics.createMaterial(0.5f,0.5f,0.f);
-    auto* shape=physics.createShape(PxBoxGeometry(0.5f,0.5f,0.5f),*material);
+    const PxVec3 vertices[]={{0,0.5f,0},{-0.5f,-0.5f,-0.5f},{0.5f,-0.5f,-0.5f},{0,-0.5f,0.5f}};
+    auto* mesh=cookHull(physics,vertices,4);
+    if(!mesh) { material->release(); scene->release(); return false; }
+    auto* shape=physics.createShape(PxConvexMeshGeometry(mesh),*material);
+    mesh->release();
     auto* a=physics.createRigidDynamic(PxTransform(PxVec3(0,0,0)));
     auto* b=physics.createRigidDynamic(PxTransform(PxVec3(0,0.8f,0)));
     a->attachShape(*shape);
@@ -586,7 +603,7 @@ static bool testRejectedPair(PxPhysics& physics,DeviceContext& context,Errors& e
     scene->addActor(*b);
     PxU32 state=0;
     errors.expectedCode=PxErrorCode::eINTERNAL_ERROR;
-    errors.expectedError="primitive generation (status 2)";
+    errors.expectedError="unsupported convex mesh pair";
     bool ok=scene->simulate(1.f/60.f) && scene->fetchResults(true,&state);
     ok &= !errors.expectedError && state==PxU32(PxErrorCode::eINTERNAL_ERROR);
     errors.expectedCode=PxErrorCode::eINVALID_OPERATION;
@@ -692,10 +709,13 @@ int main(int argc,char** argv)
     ok &= testDynamicsTrace(*physics,*context,dynamics,BoxImpact);
     ok &= testDynamicsTrace(*physics,*context,dynamics,PlaneRest);
     ok &= testDynamicsTrace(*physics,*context,dynamics,HullRest);
+    ok &= testDynamicsTrace(*physics,*context,dynamics,CapsuleRest);
+    ok &= testDynamicsTrace(*physics,*context,dynamics,CapsuleImpact);
     ok &= testHullBatch(*physics,*context,dynamics);
     ok &= std::fclose(dynamics)==0;
-    ok &= testManagerChurn(*physics,*context,false);
-    ok &= testManagerChurn(*physics,*context,true);
+    ok &= testManagerChurn(*physics,*context,BoxChurn);
+    ok &= testManagerChurn(*physics,*context,PlaneChurn);
+    ok &= testManagerChurn(*physics,*context,CapsuleChurn);
 #ifndef TEST_CUDA
     if(!testRollback(*context,errors)) { std::puts("rollback failed"); ok=false; }
     if(!testNoFallback(*physics,errors)) { std::puts("CPU substitution guard failed"); ok=false; }

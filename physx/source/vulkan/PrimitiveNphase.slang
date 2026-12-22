@@ -7,7 +7,7 @@
 // changes of touch state never depend on a global allocation order.
 struct Params {
     uint pairs,shapes,materials,transforms,rowSize,stage,bodyCapacity,remapOffset,previousPairs,pointLimit;
-    uint planePairs,oldPlanePairs,planeScratch;
+    uint pcmPairs,oldPcmPairs,pcmScratch;
     float lengthScale;
     uint hullBase,hullRecords,hullPlanePairs,hullJobs;
 };
@@ -253,8 +253,11 @@ void capsules(inout Patch h,Shape a,Shape b,float margin)
 #ifdef BOX_NPHASE
 #include "BoxContacts.slangh"
 #endif
-#if defined(BOX_PLANE_NPHASE) || defined(HULL_PLANE_NPHASE)
+#if defined(BOX_PCM_NPHASE) || defined(HULL_PLANE_NPHASE)
 #include "BoxPlaneContacts.slangh"
+#endif
+#ifdef BOX_PCM_NPHASE
+#include "CapsuleBoxContacts.slangh"
 #endif
 
 #ifdef HULL_PLANE_NPHASE
@@ -302,7 +305,7 @@ void main(uint3 tid:SV_DispatchThreadID)
             }
         }
         if(error!=0) { InterlockedOr(status[0],error); return; }
-        if(lo==1 && (hi==3 || hi==5) && p.planePairs!=0) {
+        if(((lo==1 && (hi==3 || hi==5)) || (lo==2 && hi==3)) && p.pcmPairs!=0) {
             if(hi==5) {
                 if(p.hullPlanePairs==0) error|=64;
                 else {
@@ -313,16 +316,16 @@ void main(uint3 tid:SV_DispatchThreadID)
                 }
             }
             uint slot;
-            InterlockedAdd(status[p.planeScratch],1,slot);
-            if(slot>=p.planePairs) error|=32;
+            InterlockedAdd(status[p.pcmScratch],1,slot);
+            if(slot>=p.pcmPairs) error|=32;
             else {
-                status[p.planeScratch+1+id]=slot;
-                if(previous!=0xffffffffu && p.oldPlanePairs!=0) {
+                status[p.pcmScratch+1+id]=slot;
+                if(previous!=0xffffffffu && p.oldPcmPairs!=0) {
                     uint oldSlot=output[6*previous+5].w;
-                    if(oldSlot>p.oldPlanePairs) error|=32;
+                    if(oldSlot>p.oldPcmPairs) error|=32;
                     else if(oldSlot!=0) {
                         uint src=10*(p.remapOffset!=0 ? p.previousPairs : p.pairs)+12*(oldSlot-1);
-                        uint dst=p.planeScratch+1+p.pairs+48*slot;
+                        uint dst=p.pcmScratch+1+p.pairs+48*slot;
                         for(uint i=0;i<12;i++) {
                             uint4 v=output[src+i];
                             for(uint j=0;j<4;j++) status[dst+4*i+j]=v[j];
@@ -339,20 +342,22 @@ void main(uint3 tid:SV_DispatchThreadID)
     bool boxPair=a.type==3 && b.type==3;
     bool meshPair=max(a.type,b.type)==5;
     bool planePair=min(a.type,b.type)==1 && (max(a.type,b.type)==3 || meshPair);
+    bool capsuleBox=min(a.type,b.type)==2 && max(a.type,b.type)==3;
     uint cache=0;
 #ifdef HULL_PLANE_NPHASE
-    cache=1+status[p.planeScratch+1+id];
+    cache=1+status[p.pcmScratch+1+id];
     planeContacts(h,flip ? b : a,flip ? a : b,id,cache-1,lane);
     if(lane!=0) return;
-#elif defined(BOX_PLANE_NPHASE)
-    if(!planePair || meshPair) return;
-    cache=1+status[p.planeScratch+1+id];
-    planeContacts(h,flip ? b : a,flip ? a : b,id,cache-1,0);
+#elif defined(BOX_PCM_NPHASE)
+    if((!planePair || meshPair) && !capsuleBox) return;
+    cache=1+status[p.pcmScratch+1+id];
+    if(capsuleBox) capsuleBoxContacts(h,flip ? b : a,flip ? a : b,id,cache-1);
+    else planeContacts(h,flip ? b : a,flip ? a : b,id,cache-1,0);
 #elif defined(BOX_NPHASE)
     if(!boxPair) return;
     boxContacts(h,a,b,id);
 #else
-    if(boxPair || planePair) return;
+    if(boxPair || planePair || capsuleBox) return;
     Shape x=flip ? b : a,y=flip ? a : b;
     float margin=x.distance+y.distance;
     if(x.type==0) sphere(h,x,y,margin);

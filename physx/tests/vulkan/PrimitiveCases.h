@@ -160,6 +160,46 @@ inline void planeCases(Case& c,unsigned step)
 }
 constexpr unsigned planeSteps=6,planeCount=259;
 
+constexpr unsigned capsuleBoxSteps=6,capsuleBoxCount=518;
+inline void capsuleBoxCases(Case& c,unsigned step)
+{
+    for(uint32_t i=0;i<c.pairs.size();++i)
+    {
+        const unsigned j=2*i,k=j+1,index=i%(capsuleBoxCount/2),kind=index%12;
+        const float half=kind==2 ? 1.5f : kind==3 ? 0.75f : 0.5f;
+        c.shapes[j]={half,0.25f,0.25f,2,(i+3)%19,{}};
+        c.shapes[k]={1,0.5f,0.75f,3,i%19,{}};
+        const unsigned slot=step%2 ? capsuleBoxCount-1-i : i;
+        c.pairs[slot]=i/12%2 ? PrimitivePair{k,j,k,j} : PrimitivePair{j,k,j,k};
+        const float d=float((index/24)%11)/64;
+        float x=kind==3 ? 0.625f : 0.f,y=0.6875f+d,z=0;
+        TgsVector q={0,0,0,1};
+        if(kind==1) { q={0.5f,0.5f,0.5f,0.5f}; y+=half; }
+        if(kind==4) { y=-y; z=0.25f; }
+        if(kind==5) { z=0.875f; y=0.625f+d; }
+        if(kind==6) { x=1.625f; y=0.625f+d; z=0.875f; }
+        if(kind==7) { x=1.6875f+d; y=0; }
+        if(kind==8) { q={0,0,0.6f,0.8f}; y+=0.48f; }
+        if(kind==9) { q={0,0.28f,0,0.96f}; x=0.75f; }
+        if(kind==10) { y=0.375f; z=d; }
+        if(kind==11) { z=0.9375f+d; y=0; }
+        if(step==1) x+=1.f/512;
+        if(step==2) x+=1.f/16;
+        if(step==3) y+=3;
+        if(step==5) q={0,0.6f,0,0.8f};
+        c.poses[j]={q,{x,y,z,0.015625f}};
+        c.poses[k]={{0,0,0,1},{0,0,0,0.015625f}};
+        if(i>=capsuleBoxCount/2)
+        {
+            // Repeat in a translated frame with cyclically permuted axes.
+            const TgsVector rotated={0.5f*(q.w+q.x+q.z-q.y),0.5f*(q.w+q.y+q.x-q.z),
+                                     0.5f*(q.w+q.z+q.y-q.x),0.5f*(q.w-q.x-q.y-q.z)};
+            c.poses[j]={rotated,{z+2,x-2,y+1,0.015625f}};
+            c.poses[k]={{0.5f,0.5f,0.5f,0.5f},{2,-2,1,0.015625f}};
+        }
+    }
+}
+
 // Clipped faces of differing aspect ratios, skew edges, exact ties,
 // overlapping and separated boxes. Vary both orientations and pair order.
 inline Case boxCases()
