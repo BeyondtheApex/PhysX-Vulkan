@@ -149,7 +149,7 @@ static void cudaPrimitives(regression::primitive::Case& c,FILE* events=nullptr,
     auto* change=touch+n;
     PxgPatchAndContactCounters counters={};
     auto* count=upload(&counters);
-    if(pcm && (c.shapes.front().type==2 || c.shapes.front().type==0))
+    if(pcm && (c.shapes.front().type==2 || c.shapes.front().type==0 || c.shapes[1].type==5))
     {
         convexConvexNphase_stage1Kernel<<<(n+31)/32,dim3(32,4)>>>(n,1.f,inputs,transforms,geom,pcm,touch);
         CUDA_CALL(cudaGetLastError());
@@ -229,7 +229,7 @@ static bool writePrimitives(FILE* file)
         std::vector<PxU8> blob(computeBoxHullByteSize());
         layOutBoxHull(blob.data());
         auto* hull=upload(blob.data(),blob.size());
-        for(unsigned mode=0;mode<4;++mode)
+        for(unsigned mode=0;mode<6;++mode)
         {
             const unsigned pairs=mode ? capsuleBoxCount : planeCount;
             const unsigned frames=mode ? capsuleBoxSteps : planeSteps;
@@ -247,7 +247,8 @@ static bool writePrimitives(FILE* file)
                     std::reverse(history.begin(),history.end());
                     CUDA_CALL(cudaMemcpy(pcm,history.data(),pairs*sizeof(history[0]),cudaMemcpyHostToDevice));
                 }
-                if(mode>=2) roundedHullCases(c,step,mode==3);
+                if(mode>=4) polyCases(c,step,mode==5);
+                else if(mode>=2) roundedHullCases(c,step,mode==3);
                 else if(mode) capsuleBoxCases(c,step);
                 else planeCases(c,step);
                 cudaPrimitives(c,file,&extra,pcm,hull);
@@ -258,6 +259,8 @@ static bool writePrimitives(FILE* file)
             CUDA_CALL(cudaFree(pcm));
         }
         CUDA_CALL(cudaFree(hull));
+        std::printf("Upstream convexConvexNphase and finishContactsKernel: %u box-hull and %u hull-hull pairs\n",
+                    capsuleBoxCount*capsuleBoxSteps,capsuleBoxCount*capsuleBoxSteps);
         std::printf("Upstream convexPlaneNphase_Kernel: %u pairs\n",planeCount*planeSteps);
         std::printf("Upstream convexConvexNphase and finishContactsKernel: %u capsule-box pairs\n",
                     capsuleBoxCount*capsuleBoxSteps);

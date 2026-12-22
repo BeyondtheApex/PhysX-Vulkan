@@ -117,12 +117,12 @@ static bool testHullBatch(PxPhysics& physics,DeviceContext& context,FILE* trace)
             entry.actor=body;
             log.entries.push_back(entry);
         }
-        // Exercise the same cooked data from all three mesh paths in
+        // Exercise the same cooked data from all five mesh paths in
         // one submission. The long capsule spans the polygon with both
         // endpoints outside, requiring ordered edge contacts.
-        for(unsigned variant=0;variant<6;++variant)
+        for(unsigned variant=0;variant<8;++variant)
         {
-            const bool tilted=variant>=3;
+            const bool tilted=variant>=3 && variant<6;
             const PxQuat q=tilted ? PxQuat(0.28f,0.f,0.f,0.96f) : PxQuat(PxIdentity);
             const PxVec3 origin(6.f*(float(row)-2.5f),2,5.f+4.f*float(variant));
             auto* support=physics.createRigidStatic(PxTransform(origin,q));
@@ -132,7 +132,10 @@ static bool testHullBatch(PxPhysics& physics,DeviceContext& context,FILE* trace)
             hull->release();
             scene->addActor(*support);
             supports.push_back(support);
-            auto* shape=variant%3==0 ? physics.createShape(PxSphereGeometry(0.25f),*material) :
+            const PxMeshScale topScale(PxVec3(0.625f,0.5f,0.5f),PxQuat(0.31f,PxVec3(0,1,0)));
+            auto* shape=variant==6 ? physics.createShape(PxBoxGeometry(0.375f,0.25f,0.3125f),*material) :
+                variant==7 ? physics.createShape(PxConvexMeshGeometry(mesh,topScale),*material) :
+                variant%3==0 ? physics.createShape(PxSphereGeometry(0.25f),*material) :
                 physics.createShape(PxCapsuleGeometry(0.25f,variant%3==1 ? 0.25f : 1.75f),*material);
             auto* body=physics.createRigidDynamic(PxTransform(origin+q.rotate(PxVec3(0,0.74f,0.0625f)),q));
             body->attachShape(*shape);
@@ -152,8 +155,10 @@ static bool testHullBatch(PxPhysics& physics,DeviceContext& context,FILE* trace)
     for(unsigned i=0;i<log.entries.size();++i)
     {
         const auto& e=log.entries[i];
-        if(i%9<3) ok &= e.count>0 && (i%3==2 || e.count==(i<3 ? 3u : 4u));
-        else ok &= e.count==(i%3==0 ? 1u : 2u);
+        const unsigned variant=i%11;
+        if(variant<3) ok &= e.count>0 && (variant==2 || e.count==(i<3 ? 3u : 4u));
+        else if(variant<9) ok &= e.count==(variant%3==0 ? 1u : 2u);
+        else ok &= e.count>=3 && e.count<=4;
         for(unsigned j=0;j<e.count;++j)
         {
             const auto& c=e.contacts[j];

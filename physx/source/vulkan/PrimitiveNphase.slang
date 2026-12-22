@@ -9,7 +9,7 @@ struct Params {
     uint pairs,shapes,materials,transforms,rowSize,stage,bodyCapacity,remapOffset,previousPairs,pointLimit;
     uint pcmPairs,oldPcmPairs,pcmScratch;
     float lengthScale;
-    uint hullBase,hullRecords,hullPairs,hullJobs;
+    uint hullBase,hullRecords,hullPairs,hullJobs,polyPairs;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> data;
@@ -253,18 +253,37 @@ void capsules(inout Patch h,Shape a,Shape b,float margin)
 #ifdef BOX_NPHASE
 #include "BoxContacts.slangh"
 #endif
-#if defined(BOX_PCM_NPHASE) || defined(HULL_PCM_NPHASE)
+#if defined(BOX_PCM_NPHASE) || defined(HULL_PCM_NPHASE) || defined(POLY_NPHASE)
 #include "BoxPlaneContacts.slangh"
+#ifdef POLY_NPHASE
+#include "PolyContacts.slangh"
+groupshared uint polyError;
+#else
 #include "RoundedContacts.slangh"
 #endif
+#endif
 
-#ifdef HULL_PCM_NPHASE
+#if defined(HULL_PCM_NPHASE) || defined(POLY_NPHASE)
 [numthreads(64,1,1)]
 void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
     uint job=group.x+p.rowSize*group.y;
-    if(job>=p.hullPairs || status[0]!=0 || job>=status[p.hullJobs]) return;
-    uint id=status[p.hullJobs+1+job];
+#ifdef POLY_NPHASE
+    uint counter=p.hullJobs+1,start=p.hullPairs-p.polyPairs;
+    // A malformed polygon in another group can also set an error
+    // during clipping. Make the early exit uniform across this group.
+    if(lane==0) {
+        uint code;
+        InterlockedOr(status[0],0u,code);
+        polyError=code;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if(polyError!=0 || job>=status[counter]) return;
+#else
+    uint counter=p.hullJobs,start=0;
+    if(status[0]!=0 || job>=status[counter]) return;
+#endif
+    uint id=status[p.hullJobs+2+start+job];
 #else
 [numthreads(128,1,1)]
 void main(uint3 tid:SV_DispatchThreadID)
@@ -277,9 +296,11 @@ void main(uint3 tid:SV_DispatchThreadID)
         InterlockedOr(status[0],1u);
         return;
     }
+#ifndef POLY_NPHASE
     if(p.stage!=0) {
         if(status[0]!=0) return;
     }
+#endif
     Shape a=loadShape(pair.x,pair.z),b=loadShape(pair.y,pair.w);
     if(p.stage==0) {
         uint lo=min(a.type,b.type),hi=max(a.type,b.type);
@@ -303,14 +324,15 @@ void main(uint3 tid:SV_DispatchThreadID)
             }
         }
         if(error!=0) { InterlockedOr(status[0],error); return; }
-        if(((hi==3 && (lo==1 || lo==2)) || (hi==5 && lo<=2)) && p.pcmPairs!=0) {
+        if(((hi==3 && (lo==1 || lo==2)) || (hi==5 && lo!=4)) && p.pcmPairs!=0) {
             if(hi==5) {
                 if(p.hullPairs==0) error|=64;
                 else {
                     uint jobIndex;
-                    InterlockedAdd(status[p.hullJobs],1,jobIndex);
-                    if(jobIndex>=p.hullPairs) error|=64;
-                    else status[p.hullJobs+1+jobIndex]=id;
+                    uint kind=uint(lo>=3),split=p.hullPairs-p.polyPairs;
+                    InterlockedAdd(status[p.hullJobs+kind],1,jobIndex);
+                    if(jobIndex>=(kind!=0 ? p.polyPairs : split)) error|=64;
+                    else status[p.hullJobs+2+kind*split+jobIndex]=id;
                 }
             }
             uint slot;
@@ -342,7 +364,11 @@ void main(uint3 tid:SV_DispatchThreadID)
     bool planePair=min(a.type,b.type)==1 && (max(a.type,b.type)==3 || meshPair);
     bool capsuleBox=min(a.type,b.type)==2 && max(a.type,b.type)==3;
     uint cache=0;
-#ifdef HULL_PCM_NPHASE
+#ifdef POLY_NPHASE
+    cache=1+status[p.pcmScratch+1+id];
+    polyContacts(h,flip ? b : a,flip ? a : b,id,cache-1,lane);
+    if(lane!=0) return;
+#elif defined(HULL_PCM_NPHASE)
     cache=1+status[p.pcmScratch+1+id];
     if(planePair) planeContacts(h,flip ? b : a,flip ? a : b,id,cache-1,lane);
     else roundedContacts(h,flip ? b : a,flip ? a : b,id,cache-1,lane);

@@ -1,0 +1,111 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// A clipped manifold can be empty even when the distance is exactly
+// the contact offset. Recover a consistent point on both features by
+// projecting the origin onto a simplex of Minkowski support pairs.
+struct MinkowskiPoint {
+    float3 delta;
+    uint pair;
+};
+MinkowskiPoint fromPair(uint pair)
+{
+    MinkowskiPoint s;
+    s.pair=pair;
+    s.delta=polyV[pair&255]-polyV[64+(pair>>8)];
+    return s;
+}
+uint supportVertex(Poly m,float3 dir)
+{
+    float best=-3.402823466e+38;
+    uint index=0;
+    for(uint i=0;i<m.nv;i++) {
+        float d=inner(polyV[m.offset+i],dir);
+        if(d>best) { best=d; index=i; }
+    }
+    return index;
+}
+struct Simplex {
+    MinkowskiPoint v[3];
+    float3 weights;
+    float3 point;
+    uint size;
+};
+void insertPoint(inout Simplex hull,MinkowskiPoint tip)
+{
+    Simplex next=(Simplex)0;
+    next.point=tip.delta;
+    next.v[0]=tip;
+    next.size=1;
+    next.weights.x=1;
+    float best=sq(next.point);
+    // The old simplex was already minimized. Only the faces and
+    // edges incident on the new support can improve its upper bound.
+    for(uint i=0;i<hull.size;i++) {
+        float3 u=hull.v[i].delta-tip.delta;
+        if(sq(u)==0) continue;
+        float t=saturate(-inner(u,tip.delta)/sq(u));
+        float3 candidate=mad(t,u,tip.delta);
+        if(hull.size==1 && t>0 && t<1) {
+            // The line projection uses the old vertex as origin. Keep
+            // the product before division for support ties at the offset.
+            float3 base=hull.v[0].delta;
+            float3 edge=tip.delta-base;
+            precise float3 num=edge*(-inner(base,edge));
+            candidate=mad(num,rcp(sq(edge)),base);
+        }
+        if(sq(candidate)<best) {
+            next.point=candidate;
+            best=sq(candidate);
+            next.size=2;
+            next.v[1]=hull.v[i];
+            next.weights=float3(1-t,t,0);
+        }
+        for(uint j=i+1;j<hull.size;j++) {
+            float3 v=hull.v[j].delta-tip.delta;
+            float3 n=cross(u,v);
+            float m=sq(n);
+            if(m==0) continue;
+            float a=inner(cross(v,tip.delta),n)/m,b=inner(cross(tip.delta,u),n)/m;
+            if(a<=0 || b<=0 || a+b>=1) continue;
+            float projection=inner(n,tip.delta);
+            candidate=n*(projection/m);
+            if(sq(candidate)>=best) continue;
+            best=sq(candidate);
+            next.point=candidate;
+            next.size=3;
+            next.v[1]=hull.v[i];
+            next.v[2]=hull.v[j];
+            next.weights=float3(1-a-b,a,b);
+        }
+    }
+    hull=next;
+}
+float3 distanceWitness(Poly a,Poly b,float3 center,Feature f,float limit,out bool distant)
+{
+    Simplex hull=(Simplex)0;
+    float3 pt=sq(center)>0 ? center : float3(1,0,0);
+    float upper=3.402823466e+38;
+    distant=false;
+    for(uint iter=0;iter<a.nv+b.nv;iter++) {
+        if(sq(pt)==0) break;
+        float3 dir=pt/sqrt(sq(pt));
+        MinkowskiPoint s=fromPair(supportVertex(a,-dir)|(supportVertex(b,dir)<<8));
+        float lower=inner(dir,s.delta);
+        if(lower>limit) { distant=true; return 0; }
+        if(lower>=upper*(1.0-0.000225)) break;
+        Simplex trial=hull;
+        insertPoint(trial,s);
+        float d=sqrt(sq(trial.point));
+        if(d>=upper) break;
+        pt=trial.point;
+        hull=trial;
+        upper=d;
+    }
+    // A degenerate simplex cannot replace the exact feature solution.
+    if(hull.size==0 || abs(upper-f.axis.w)>p.lengthScale*1e-6) return f.b;
+    float3 pa=0;
+    for(uint i=0;i<hull.size;i++) pa=mad(hull.weights[i],polyV[hull.v[i].pair&255],pa);
+    return pa-pt;
+}

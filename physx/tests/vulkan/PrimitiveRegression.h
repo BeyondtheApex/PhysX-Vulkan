@@ -52,12 +52,11 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
     }
     auto submit=[&](DeviceBuffers& io,regression::primitive::Case& c,bool first,unsigned expectedStatus,
                     unsigned limit=2u,bool pcm=false,unsigned meshCase=0) {
-        const bool roundedHull=c.shapes.size()>=2 && c.shapes[1].type==5;
-        auto geometry=meshCase || roundedHull ? unitHull() : std::vector<vk::HullRecord>();
-        if(roundedHull)
+        const bool hullBatch=c.shapes.size()>=2 && c.shapes[1].type==5;
+        auto geometry=meshCase || hullBatch ? unitHull() : std::vector<vk::HullRecord>();
+        if(hullBatch)
         {
-            for(unsigned i=0;i<c.pairs.size();++i)
-                c.shapes[2*i+1].reserved[1]=unsigned(geometry.size()-1);
+            for(auto& s:c.shapes) if(s.type==5) s.reserved[1]=unsigned(geometry.size()-1);
         }
         else if(meshCase)
         {
@@ -95,8 +94,10 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
         }
         if(!geometry.empty())
         {
-            input.hullPairs=roundedHull ? n : (n+1)/2;
+            input.hullPairs=hullBatch ? n : (n+1)/2;
+            if(hullBatch && c.shapes[0].type>=3) input.polyPairs=n;
             if(meshCase==9) --input.hullPairs;
+            if(meshCase==10) --input.polyPairs;
             input.hullRecords=unsigned(geometry.size());
             const auto* src=reinterpret_cast<const char*>(geometry.data());
             bytes.insert(bytes.end(),src,src+geometry.size()*sizeof(geometry[0]));
@@ -125,6 +126,9 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
                 bad.hullPairs=input.pcmPairs+1;
                 if(pass.record(cmd,bad)) return false;
                 bad.hullPairs=input.hullPairs;
+                bad.polyPairs=bad.hullPairs+1;
+                if(pass.record(cmd,bad)) return false;
+                bad.polyPairs=input.polyPairs;
             }
             bad.pointLimit=5;
             if(pass.record(cmd,bad)) return false;
@@ -346,19 +350,22 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
             total=single=dual=touches=patches=types=reported=0;
         }
     }
-    for(unsigned mode=0;mode<3;++mode)
+    for(unsigned mode=0;mode<5;++mode)
     {
         using namespace regression::primitive;
-        const char* label=mode==0 ? "Capsule-box" : mode==1 ? "Capsule-hull" : "Sphere-hull";
+        const char* label=mode==0 ? "Capsule-box" : mode==1 ? "Capsule-hull" :
+                          mode==2 ? "Sphere-hull" : mode==3 ? "Box-hull" : "Hull-hull";
         DeviceBuffers io(ctx);
         Case c(capsuleBoxCount);
         bool seen[5]={};
         for(unsigned step=0;step<capsuleBoxSteps;step++)
         {
             if(step) std::reverse(c.results.begin(),c.results.end());
-            if(mode) roundedHullCases(c,step,mode==2);
+            if(mode>=3) polyCases(c,step,mode==4);
+            else if(mode) roundedHullCases(c,step,mode==2);
             else capsuleBoxCases(c,step);
             if(!step && !mode && !submit(io,c,true,32,6,true)) return false;
+            if(!step && mode>=3 && !submit(io,c,true,64,6,true,10)) return false;
             if(!scene.init(c) || !submit(io,c,!step,0,6,true))
             {
                 std::fprintf(stderr,"%s PCM mismatch at step %u\n",label,step);
@@ -371,7 +378,7 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
             }
         }
         if(!seen[0] || !seen[1] || (mode<2 && (!seen[2] || !seen[3])) ||
-           (mode==2 && (seen[2] || seen[3] || seen[4]))) return false;
+           (mode>=3 && (!seen[2] || !seen[4])) || (mode==2 && (seen[2] || seen[3] || seen[4]))) return false;
         std::printf("%s PCM: %u pairs, %u points, max abs %.9g\n",label,total,reported,double(stats.maxAbs));
         stats=ContactStats();
         total=single=dual=touches=patches=types=reported=0;

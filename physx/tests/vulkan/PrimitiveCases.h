@@ -222,6 +222,37 @@ inline void roundedHullCases(Case& c,unsigned step,bool sphere)
     }
 }
 
+// Face containment, crossed faces, tilted edges and vertex contacts.
+// Reverse the manager table each frame without changing shape ownership.
+inline void polyCases(Case& c,unsigned step,bool twoMeshes)
+{
+    for(unsigned i=0;i<c.pairs.size();++i)
+    {
+        unsigned j=i*2,k=j+1,kind=i%10;
+        c.shapes[j]={0.5f,0.25f,kind==2 ? 1.f : 0.375f,twoMeshes ? 5u : 3u,(i+3)%19,{}};
+        c.shapes[k]={1,0.5f,0.75f,5,i%19,{}};
+        unsigned slot=step%2 ? capsuleBoxCount-1-i : i;
+        c.pairs[slot]=i/10%2 ? PrimitivePair{k,j,k,j} : PrimitivePair{j,k,j,k};
+        float d=float(int(i/20%12)-7)/64.f;
+        float x=0,y=0.75f+d,z=0;
+        TgsVector q={0,0,0,1};
+        if(kind==1) x=0.875f;
+        if(kind==3) { x=-0.8125f; z=0.625f; }
+        if(kind==4) { q={0,0.28f,0,0.96f}; z=-0.5625f; }
+        if(kind==5) { q={0,0,0.6f,0.8f}; y=1.05f+d; }
+        if(kind==6) { q={0.36f,0.48f,0,0.8f}; y=1.1f+d; }
+        if(kind==7) { y=0; x=-1.5f-d; }
+        if(kind==8) { y=0.375f; z=1.125f+d; }
+        if(kind==9) { x=1.4375f; z=1.0625f; y=-y; }
+        if(step==1) x+=1.f/512;
+        if(step==2) x+=1.f/16;
+        if(step==3) y+=4;
+        if(step==5) q={0.5f,0.5f,0.5f,0.5f};
+        c.poses[j]={q,{x,y,z,0.015625f}};
+        c.poses[k]={{0,0,0,1},{0,0,0,0.015625f}};
+    }
+}
+
 // Clipped faces of differing aspect ratios, skew edges, exact ties,
 // overlapping and separated boxes. Vary both orientations and pair order.
 inline Case boxCases()

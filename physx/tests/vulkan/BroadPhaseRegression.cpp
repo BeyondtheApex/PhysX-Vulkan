@@ -239,31 +239,31 @@ struct ContactLog : PxSimulationEventCallback
     }
 };
 
-static PxConvexMesh* cookHull(PxPhysics& physics,const PxVec3* vertices,PxU32 count)
+static PxConvexMesh* cookHull(PxPhysics& physics,const PxVec3* vertices,PxU32 count,bool gpu=true)
 {
     PxCookingParams params(physics.getTolerancesScale());
-    params.buildGPUData=true;
+    params.buildGPUData=gpu;
     PxConvexMeshDesc desc;
     desc.points.data=vertices;
     desc.points.count=count;
     desc.points.stride=sizeof(PxVec3);
     desc.flags=PxConvexFlag::eCOMPUTE_CONVEX;
     auto* mesh=PxCreateConvexMesh(params,desc,physics.getPhysicsInsertionCallback());
-    if(mesh && !mesh->isGpuCompatible()) { mesh->release(); return nullptr; }
+    if(mesh && mesh->isGpuCompatible()!=gpu) { mesh->release(); return nullptr; }
     return mesh;
 }
 
 #include "HullRegression.h"
 
 enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest, HullRest, CapsuleRest, CapsuleImpact,
-                 SphereOnHull, CapsuleOnHull };
+                 SphereOnHull, CapsuleOnHull, BoxOnHull, HullOnHull };
 static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* trace,TraceCase mode)
 {
     const bool dynamicPair=mode==Elastic || mode==BoxImpact || mode==CapsuleImpact,slide=mode==Slide;
     const bool capsule=mode==CapsuleRest || mode==CapsuleImpact || mode==CapsuleOnHull;
-    const bool hullFloor=mode==SphereOnHull || mode==CapsuleOnHull;
+    const bool hullFloor=mode==SphereOnHull || mode==CapsuleOnHull || mode==BoxOnHull || mode==HullOnHull;
     const bool plane=mode==PlaneRest || mode==HullRest;
-    const bool boxes=mode==BoxDrop || mode==BoxImpact || plane;
+    const bool boxes=mode==BoxDrop || mode==BoxImpact || plane || mode==BoxOnHull || mode==HullOnHull;
     Dispatcher dispatcher;
     ContactLog log,totals;
     PxSceneDesc desc(physics.getTolerancesScale());
@@ -298,7 +298,7 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
                                         PxTransform(PxVec3(0,-0.5f,0));
     auto* ground=dynamicPair ? nullptr : physics.createRigidStatic(floorPose);
     auto* shape=capsule ? physics.createShape(PxCapsuleGeometry(0.5f,0.75f),*material)
-                     : mode==HullRest ? physics.createShape(PxConvexMeshGeometry(mesh),*material)
+                     : (mode==HullRest || mode==HullOnHull) ? physics.createShape(PxConvexMeshGeometry(mesh),*material)
                      : boxes ? physics.createShape(PxBoxGeometry(0.5f,0.5f,0.5f),*material)
                       : physics.createShape(PxSphereGeometry(0.5f),*material);
     if(mode==HullRest) mesh->release();
@@ -361,6 +361,7 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
     else if(b) ok &= a->getLinearVelocity().y>0 && b->getLinearVelocity().y<0;
     else ok &= a->isSleeping() && totals.persist>0 && totals.anchors>0;
     std::printf("Scene TGS %s found/persist/lost %u/%u/%u, points %u, anchors %u, impulse %.9g: %s\n",
+        mode==BoxOnHull ? "box hull" : mode==HullOnHull ? "hull hull" :
         hullFloor ? (capsule ? "capsule hull" : "sphere hull") : capsule ? (b ? "capsule impact" : "capsule box") :
         mode==HullRest ? "hull plane" : plane ? "box plane" :
         boxes ? (b ? "box impact" : "box drop") : slide ? "slide" : b ? "dynamic" : "wake",
@@ -594,7 +595,7 @@ static bool testRejectedPair(PxPhysics& physics,DeviceContext& context,Errors& e
     if(!scene) return false;
     auto* material=physics.createMaterial(0.5f,0.5f,0.f);
     const PxVec3 vertices[]={{0,0.5f,0},{-0.5f,-0.5f,-0.5f},{0.5f,-0.5f,-0.5f},{0,-0.5f,0.5f}};
-    auto* mesh=cookHull(physics,vertices,4);
+    auto* mesh=cookHull(physics,vertices,4,false);
     if(!mesh) { material->release(); scene->release(); return false; }
     auto* shape=physics.createShape(PxConvexMeshGeometry(mesh),*material);
     mesh->release();
@@ -609,7 +610,7 @@ static bool testRejectedPair(PxPhysics& physics,DeviceContext& context,Errors& e
     scene->addActor(*b);
     PxU32 state=0;
     errors.expectedCode=PxErrorCode::eINTERNAL_ERROR;
-    errors.expectedError="unsupported convex mesh pair";
+    errors.expectedError="incompatible convex hull or allocation failure";
     bool ok=scene->simulate(1.f/60.f) && scene->fetchResults(true,&state);
     ok &= !errors.expectedError && state==PxU32(PxErrorCode::eINTERNAL_ERROR);
     errors.expectedCode=PxErrorCode::eINVALID_OPERATION;
@@ -719,6 +720,8 @@ int main(int argc,char** argv)
     ok &= testDynamicsTrace(*physics,*context,dynamics,CapsuleImpact);
     ok &= testDynamicsTrace(*physics,*context,dynamics,SphereOnHull);
     ok &= testDynamicsTrace(*physics,*context,dynamics,CapsuleOnHull);
+    ok &= testDynamicsTrace(*physics,*context,dynamics,BoxOnHull);
+    ok &= testDynamicsTrace(*physics,*context,dynamics,HullOnHull);
     ok &= testHullBatch(*physics,*context,dynamics);
     ok &= std::fclose(dynamics)==0;
     ok &= testManagerChurn(*physics,*context,BoxChurn);

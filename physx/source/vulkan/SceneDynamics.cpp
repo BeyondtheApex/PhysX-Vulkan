@@ -170,26 +170,34 @@ bool SceneDynamics::collide()
         n,n*2,materials,n*2,0,&buffers[Changes],&buffers[Reports],true,previousPairs};
     static_assert(PxGeometryType::eCONVEXMESH==5,"convex shader type");
     hulls.clear();
+    PxU64 instances=0;
     for(PxU32 i=0;i<n;++i)
     {
         const PxcNpWorkUnit& u=bucket.managers[i]->getWorkUnit();
         const PxU32 a=u.getGeomType0(),b=u.getGeomType1();
         if(a!=PxGeometryType::eCONVEXMESH && b!=PxGeometryType::eCONVEXMESH) continue;
         const PxU32 other=a==PxGeometryType::eCONVEXMESH ? b : a;
-        if(other!=PxGeometryType::ePLANE && other!=PxGeometryType::eSPHERE && other!=PxGeometryType::eCAPSULE)
+        if(other==PxGeometryType::eBOX || other==PxGeometryType::eCONVEXMESH)
+            ++stream.polyPairs;
+        else if(other!=PxGeometryType::ePLANE && other!=PxGeometryType::eSPHERE && other!=PxGeometryType::eCAPSULE)
         {
             fail("unsupported convex mesh pair",i);
             return false;
         }
-        const PxsShapeCore& core=*(a==PxGeometryType::eCONVEXMESH ? u.getShapeCore0() : u.getShapeCore1());
-        if(!hulls.collect(static_cast<const PxConvexMeshGeometry&>(core.mGeometry.getGeometry())))
+        for(PxU32 side=0;side<2;++side)
         {
-            fail("incompatible convex hull or allocation failure",i);
-            return false;
+            if((side ? b : a)!=PxGeometryType::eCONVEXMESH) continue;
+            const PxsShapeCore& core=*(side ? u.getShapeCore1() : u.getShapeCore0());
+            if(!hulls.collect(static_cast<const PxConvexMeshGeometry&>(core.mGeometry.getGeometry())))
+            {
+                fail("incompatible convex hull or allocation failure",i);
+                return false;
+            }
+            ++instances;
         }
         ++stream.hullPairs;
     }
-    const PxU64 records=PxU64(hulls.size())+stream.hullPairs;
+    const PxU64 records=PxU64(hulls.size())+instances;
     const PxU64 inputBytes=bytes+records*sizeof(HullRecord);
     if(inputBytes>np.ctx.properties.limits.maxStorageBufferRange) return false;
     stream.hullRecords=PxU32(records);

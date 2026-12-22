@@ -1,0 +1,478 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// All support tests and clipping operate in shape B space. The first
+// 64 entries belong to A. No lane ordering or subgroup size is assumed.
+groupshared float3 polyV[128];
+groupshared float4 polyP[128];
+groupshared float3 localPlaneA[64];
+groupshared float4 axes[64];
+groupshared uint axisIds[64];
+groupshared float3 witness[64];
+groupshared float faceGaps[128];
+groupshared uint refresh;
+groupshared float3 faceV[64];
+groupshared uint2 sideMask[64];
+groupshared float4 clipPoints[128];
+
+static const uint2 boxEnds[12]={
+    uint2(0,1),uint2(3,0),uint2(5,0),uint2(1,2),uint2(7,1),uint2(2,3),
+    uint2(2,6),uint2(3,4),uint2(4,5),uint2(6,4),uint2(5,7),uint2(6,7)};
+struct Poly {
+    uint base,offset,nv,nf,ne,planes,indices;
+    float3 ext;
+    float4 scaleQ;
+};
+Poly polyInfo(Shape s,uint offset)
+{
+    Poly m;
+    m.base=p.hullBase+s.mesh.x;
+    m.offset=offset;
+    uint4 counts=uint4(8,6,12,24);
+    m.ext=s.size;
+    m.scaleQ=float4(0,0,0,1);
+    if(s.type==5) {
+        counts=data[m.base];
+        m.scaleQ=asfloat(data[p.hullBase+s.mesh.y]);
+        m.ext*=asfloat(data[m.base+1]).xyz;
+    }
+    m.nv=counts.x; m.nf=counts.y; m.ne=counts.z;
+    m.planes=s.type==5 ? m.base+3+m.nv : 0;
+    m.indices=m.planes+2*m.nf+m.ne;
+    return m;
+}
+uint4 polyEdge(Poly m,uint i)
+{
+    if(m.planes==0) return uint4(edges[i],boxEnds[i]);
+    return data[m.planes+2*m.nf+i];
+}
+uint2 polySpan(Poly m,uint face)
+{
+    if(m.planes==0) return uint2(4*face,4);
+    return data[m.planes+m.nf+face].xy;
+}
+float3 polyPoint(Poly m,uint i)
+{
+    uint v;
+    if(m.planes==0) v=polygons[i/4][i%4];
+    else v=data[m.indices+i/4][i%4];
+    return polyV[m.offset+v];
+}
+void polyLoad(Poly m,Shape s,float4 q,float3 pos,uint lane)
+{
+    if(lane<m.nv) {
+        float3 v;
+        if(m.planes==0) v=corners[lane]*s.size;
+        else {
+            v=asfloat(data[m.base+3+lane]).xyz;
+            v=rotate(conjugate(m.scaleQ),rotate(m.scaleQ,v)*s.size);
+        }
+        polyV[m.offset+lane]=m.offset==0 ? rotate(q,v)+pos : v;
+    }
+    if(lane<m.nf) {
+        float4 plane;
+        if(m.planes==0) plane=float4(normals[lane],-1);
+        else plane=asfloat(data[m.planes+lane]);
+        plane.xyz=rotate(conjugate(m.scaleQ),rotate(m.scaleQ,plane.xyz)/s.size);
+        plane*=rcp(sqrt(sq(plane.xyz)));
+        if(m.offset==0) {
+            localPlaneA[lane]=plane.xyz;
+            precise float3 rotated=planeRotate(q,plane.xyz);
+            plane.xyz=rotated;
+            plane.w-=inner(pos,plane.xyz);
+            plane*=rcp(sqrt(sq(plane.xyz)));
+        }
+        polyP[m.offset+lane]=plane;
+    }
+}
+
+struct Feature {
+    float4 axis; // signed gap, or negative squared distance for closest search
+    uint key;
+    float3 b;
+};
+void offer(inout Feature f,float3 n,float d,uint key,float3 b)
+{
+    if(d>f.axis.w || (d==f.axis.w && key<f.key)) {
+        f.axis=float4(n,d);
+        f.key=key;
+        f.b=b;
+    }
+}
+void bestFeature(inout Feature f,uint lane)
+{
+    axes[lane]=f.axis;
+    axisIds[lane]=f.key;
+    witness[lane]=f.b;
+    GroupMemoryBarrierWithGroupSync();
+    for(uint stride=32;stride>0;stride>>=1) {
+        if(lane<stride) {
+            uint j=lane+stride;
+            offer(f,axes[j].xyz,axes[j].w,axisIds[j],witness[j]);
+            axes[lane]=f.axis;
+            axisIds[lane]=f.key;
+            witness[lane]=f.b;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    f.axis=axes[0]; f.key=axisIds[0]; f.b=witness[0];
+    GroupMemoryBarrierWithGroupSync();
+}
+void faceAxes(inout Feature f,Poly m,Poly other,uint lane,bool closest)
+{
+    if(lane>=m.nf) return;
+    float4 plane=polyP[m.offset+lane];
+    float3 n=plane.xyz;
+    uint2 span=polySpan(m,lane);
+    float3 origin=polyPoint(m,span.x);
+    float gap=3.402823466e+38;
+    float3 point=0;
+    for(uint i=0;i<other.nv;i++) {
+        float3 v=polyV[other.offset+i];
+        float s=inner(n,v-origin);
+        if(s>=gap) continue;
+        if(closest) {
+            if(s<=0) continue;
+            bool inside=true;
+            float3 prev=polyPoint(m,span.x+span.y-1);
+            for(uint j=0;j<span.y;j++) {
+                float3 cur=polyPoint(m,span.x+j);
+                if(inner(cross(cur-prev,n),v-prev)>0) { inside=false; break; }
+                prev=cur;
+            }
+            if(!inside) continue;
+        }
+        gap=s; point=v;
+    }
+    if(!closest) faceGaps[m.offset+lane]=gap;
+    if(gap==3.402823466e+38) return;
+    float3 b=m.offset==0 ? point : mad(-n,gap,point);
+    float3 normal=m.offset==0 ? -n : n;
+    offer(f,closest ? normal*gap : normal,closest ? -gap*gap : gap,m.offset+lane,b);
+}
+// A Minkowski edge pair is a supporting facet only when opposite
+// directions of its common perpendicular lie in both normal cones.
+bool inCone(float3 n,float3 u,float3 v)
+{
+    float3 edge=cross(u,v);
+    return sq(edge)>0 && inner(cross(u,n),edge)>=0 && inner(cross(n,v),edge)>=0;
+}
+float3 edgeDelta(float3 a,float3 u,float3 b,float3 v,out float3 pb)
+{
+    float3 w=a-b;
+    float uu=sq(u),vv=sq(v),uv=inner(u,v),uw=inner(u,w),vw=inner(v,w);
+    float denom=sq(cross(u,v));
+    float t=denom>0 ? saturate((uv*vw-vv*uw)/denom) : 0;
+    float s=saturate((uv*t+vw)/vv);
+    t=saturate((uv*s-uw)/uu);
+    pb=mad(v,s,b);
+    return mad(u,t,a)-pb;
+}
+void edgeAxes(inout Feature f,Poly a,Poly b,uint lane,bool closest)
+{
+    for(uint i=lane;i<a.ne*b.ne;i+=64) {
+        uint4 ea=polyEdge(a,i/b.ne),eb=polyEdge(b,i%b.ne);
+        float3 va=polyV[ea.z],vb=polyV[64+eb.z];
+        float3 u=polyV[ea.w]-va,v=polyV[64+eb.w]-vb;
+        float3 pb;
+        if(closest) {
+            float3 delta=edgeDelta(va,u,vb,v,pb);
+            offer(f,delta,-sq(delta),128+i,pb);
+        } else {
+            float3 n=cross(u,v);
+            float n2=sq(n);
+            if(n2==0) continue;
+            float3 a0=polyP[ea.x].xyz,a1=polyP[ea.y].xyz;
+            float3 b0=polyP[64+eb.x].xyz,b1=polyP[64+eb.y].xyz;
+            if(inner(n,b0+b1)<0) n=-n;
+            if(!inCone(-n,a0,a1) || !inCone(n,b0,b1)) continue;
+            n*=rsqrt(n2);
+            float gap=inner(n,va-vb);
+            if(gap<f.axis.w) continue;
+            edgeDelta(va,u,vb,v,pb);
+            offer(f,n,gap,128+i,pb);
+        }
+    }
+}
+// At equal depths, follow the oriented common edge. At a corner
+// prefer the axis aligned most closely with the relative translation.
+uint resolveTie(Poly a,Poly b,Feature f,float3 center)
+{
+    float3 n=f.axis.xyz;
+    uint chosen=f.key,aligned=chosen;
+    float score=inner(n,center);
+    float3 edge=0;
+    bool corner=false;
+    for(uint i=0;i<a.nf+b.nf;i++) {
+        uint k=i<a.nf ? i : i-a.nf+64;
+        if(k==f.key || abs(faceGaps[k]-f.axis.w)>abs(f.axis.w)*4.76837158e-7) continue;
+        float3 m=polyP[k].xyz*(k<64 ? -1.0 : 1.0);
+        float3 line=cross(n,m);
+        if(sq(line)<1e-10) continue;
+        if(sq(edge)==0) {
+            edge=line;
+            if(inner(line,center)>0) chosen=k;
+        } else if(abs(inner(edge,m))>1e-5) corner=true;
+        float d=inner(m,center);
+        if(d>score) { score=d; aligned=k; }
+    }
+    return corner ? aligned : chosen;
+}
+Feature polySearch(Poly a,Poly b,float3 center,float limit,uint lane)
+{
+    Feature f=(Feature)0;
+    f.axis.w=-3.402823466e+38;
+    faceAxes(f,a,b,lane,false);
+    faceAxes(f,b,a,lane,false);
+    edgeAxes(f,a,b,lane,false);
+    bestFeature(f,lane);
+    if(f.key<128 && f.axis.w<=0) {
+        if(lane==0) {
+            uint tiedFace=resolveTie(a,b,f,center);
+            if(tiedFace!=f.key) {
+                f.axis.w=-3.402823466e+38;
+                if(tiedFace<64) faceAxes(f,a,b,tiedFace,false);
+                else faceAxes(f,b,a,tiedFace-64,false);
+            }
+            axes[0]=f.axis;
+            witness[0]=f.b;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        f.axis=axes[0]; f.b=witness[0];
+    }
+    // SAT alone overestimates the contact envelope near corners. Resolve
+    // the actual closest features of separated hulls within the envelope.
+    if(f.axis.w>0 && f.axis.w<=limit) {
+        Feature near=(Feature)0;
+        near.axis.w=-3.402823466e+38;
+        faceAxes(near,a,b,lane,true);
+        faceAxes(near,b,a,lane,true);
+        edgeAxes(near,a,b,lane,true);
+        bestFeature(near,lane);
+        if(near.axis.w<0) {
+            float d=sqrt(-near.axis.w);
+            near.axis=float4(near.axis.xyz/d,d);
+            if(near.key>=128 || near.key!=f.key) f=near;
+        }
+    }
+    return f;
+}
+
+#include "PolyWitness.slangh"
+
+// Clip incident vertices first, then reference vertices, then strict
+// crossings in incident-edge major order. Each row encodes up to 32 sides.
+// Unlike a subgroup ballot, a full 32-vertex face needs no shift by 32.
+float signedPlane(float4 plane,float3 pt) { return inner(plane.xyz,pt)+plane.w; }
+uint polyFace(Poly m,float3 dir,float3 point)
+{
+    float depth=-3.402823466e+38,best=-2;
+    uint face=0;
+    float eps=0.01*p.lengthScale;
+    for(uint i=0;i<m.nf;i++) {
+        float4 plane=polyP[m.offset+i];
+        float dist=signedPlane(plane,point);
+        float score=inner(plane.xyz,dir);
+        if((dist>=-eps && (depth< -eps || score>best)) || (depth< -eps && dist>depth)) {
+            depth=dist; best=score; face=i;
+        }
+    }
+    return face;
+}
+uint clipFace(Poly a,Poly b,Feature f,float4 rotation,float limit,uint lane,out bool refB,out float3 normal)
+{
+    float3 n=f.axis.xyz;
+    float3 pa=mad(n,f.axis.w,f.b);
+    uint ia=polyFace(a,-n,pa),ib=polyFace(b,n,f.b);
+    float4 planeA=polyP[ia],planeB=polyP[64+ib];
+    float dotA=abs(inner(planeA.xyz,n)),dotB=abs(inner(planeB.xyz,n));
+    // The SDK compares projections before rotating A's plane into B.
+    // One rounding step here decides which polygon owns the contact.
+    refB=dotB>abs(inner(localPlaneA[ia],planeRotate(conjugate(rotation),-n)));
+    float4 r=refB ? planeB : planeA,s=refB ? planeA : planeB;
+    normal=refB ? r.xyz : -r.xyz;
+    float denom=inner(s.xyz,r.xyz);
+    if(min(dotA,dotB)<1e-6 || denom==0) return 0;
+    uint2 sa=polySpan(a,ia),sb=polySpan(b,ib);
+    uint nr=refB ? sb.y : sa.y,ni=refB ? sa.y : sb.y;
+    if(lane<sa.y) faceV[(refB ? 32 : 0)+lane]=polyPoint(a,sa.x+lane);
+    if(lane<sb.y) faceV[(refB ? 0 : 32)+lane]=polyPoint(b,sb.x+lane);
+    GroupMemoryBarrierWithGroupSync();
+    uint2 masks=0;
+    uint idx=lane%32;
+    bool incident=lane>=32;
+    if(idx<(incident ? ni : nr)) {
+        float3 v=faceV[lane];
+        uint count=incident ? nr : ni;
+        uint base=incident ? 0 : 32;
+        for(uint j=0;j<count;j++) {
+            float3 prev=faceV[base+j];
+            float3 edge=faceV[base+(j+1)%count]-prev;
+            float3 side=incident ? cross(edge,r.xyz) : cross(r.xyz,edge);
+            float d=inner(v,side)-inner(prev,side);
+            if(d<0) masks.x|=1u<<j;
+            if(d>0) masks.y|=1u<<j;
+        }
+    }
+    sideMask[lane]=masks;
+    GroupMemoryBarrierWithGroupSync();
+    if(lane!=0) return 0;
+    uint count=0,outs=0;
+    for(uint i=0;i<ni;i++) {
+        float3 v=faceV[32+i];
+        float d=signedPlane(r,v);
+        outs|=sideMask[32+i].y;
+        if(sideMask[32+i].y==0 && d<limit)
+            clipPoints[count++]=float4(mad(-r.xyz,d,v),d);
+    }
+    if(outs==0) return count;
+    outs=0;
+    for(uint i=0;i<nr;i++) {
+        float3 v=faceV[i];
+        float d=-signedPlane(s,v)/denom;
+        outs|=sideMask[i].y;
+        if(sideMask[i].y==0 && d<limit) clipPoints[count++]=float4(v,d);
+    }
+    if(outs==0) return count;
+    for(uint j=0;j<ni;j++) {
+        uint k=(j+1)%ni;
+        uint2 l=sideMask[32+j],m=sideMask[32+k];
+        uint hits=(l.x&m.y)|(l.y&m.x);
+        float3 v=faceV[32+j];
+        float3 side=cross(r.xyz,faceV[32+k]-v);
+        for(;hits!=0;hits&=hits-1) {
+            uint i=firstbitlow(hits),next=(i+1)%nr;
+            uint2 x=sideMask[i],y=sideMask[next];
+            if((((x.x&y.y)|(x.y&y.x))&(1u<<j))==0) continue;
+            float3 u=faceV[i],edge=faceV[next]-u;
+            float det=inner(side,edge);
+            if(det==0) continue;
+            float t=(inner(side,v)-inner(side,u))/det;
+            float d0=-signedPlane(s,u)/denom;
+            float d1=-signedPlane(s,faceV[next])/denom;
+            float d=mad(t,d1-d0,d0);
+            if(d<limit) {
+                // Two convex polygons have at most nr+ni strict crossings.
+                // Reject inconsistent winding instead of overrunning scratch.
+                if(count>=128) { InterlockedOr(status[0],128u); return 0; }
+                clipPoints[count++]=float4(mad(edge,t,u),d);
+            }
+        }
+    }
+    return count;
+}
+// Retain original emission order after deepest/farthest/extrema selection.
+uint reduceClip(uint count,float3 axis,out uint4 selected)
+{
+    selected=uint4(0,1,2,3);
+    if(count<=4) return count;
+    uint a=0,b=0,c=0,d=0,second=0;
+    for(uint i=1;i<count;i++) if(clipPoints[i].w<clipPoints[a].w) a=i;
+    float3 origin=clipPoints[a].xyz;
+    float far=-1;
+    for(uint i=0;i<count;i++) {
+        float dist=sq(clipPoints[i].xyz-origin);
+        if(i!=a && dist>far) { far=dist; b=i; }
+    }
+    float3 dir=cross(axis,clipPoints[b].xyz-origin);
+    float hi=-3.402823466e+38,lo=-hi,hi2=hi;
+    for(uint i=0;i<count;i++) if(i!=a && i!=b) {
+        float v=inner(dir,clipPoints[i].xyz-origin);
+        if(v>hi) { hi=v; c=i; }
+    }
+    for(uint i=0;i<count;i++) if(i!=a && i!=b && i!=c) {
+        float v=inner(dir,clipPoints[i].xyz-origin);
+        if(v<lo) { lo=v; d=i; }
+        if(v>hi2) { hi2=v; second=i; }
+    }
+    if(lo*hi>0) d=second;
+    uint k=0;
+    for(uint i=0;i<count;i++) if(i==a || i==b || i==c || i==d) selected[k++]=i;
+    return k;
+}
+
+void polyContacts(inout Patch h,Shape sa,Shape sb,uint id,uint slot,uint lane)
+{
+    Poly a=polyInfo(sa,0),b=polyInfo(sb,64);
+    uint src=p.pcmScratch+1+p.pairs+48*slot,dst=10*p.pairs+12*slot;
+    float4 inv=conjugate(sb.q);
+    float4 rotation=pcmRotation(inv,sa.q);
+    float3 center=rotate(inv,sa.pos-sb.pos);
+    float limit=sa.distance+sb.distance;
+    float3 ext=min(a.ext,b.ext);
+    float margin=min(0.25*min(ext.x,min(ext.y,ext.z)),0.05*p.lengthScale);
+    uint count=status[src+3];
+    float3 n=history(src,3).xyz;
+    float4 points[4];
+    if(lane==0) {
+        float threshold=margin*(count==0 ? 0.5 : count==1 ? 0.125 : count==2 ? 0.25 : 0.375);
+        float qa=rotationDot(sa.q,history(src,1)),qb=rotationDot(sb.q,history(src,2));
+        bool reuse=count<=4 && all(abs(center-history(src,0).xyz)<=threshold) &&
+                   min(qa,qb)>=(count==0 ? 0.9998 : 0.9999);
+        if(reuse) reuse=acos(min(qa,1.0))*sqrt(sq(a.ext))<=threshold &&
+                        acos(min(qb,1.0))*sqrt(sq(b.ext))<=threshold;
+        if(reuse) {
+            for(uint i=0;i<count;i++) {
+                float3 va=rotate(rotation,history(src,4+i).xyz)+center;
+                float3 vb=history(src,8+i).xyz;
+                float d=inner(va-vb,n);
+                points[i]=float4(vb,d);
+                if(sq(vb-mad(-n,d,va))>(margin*0.8)*(margin*0.8)) reuse=false;
+            }
+        }
+        refresh=uint(!reuse);
+        if(reuse) for(uint i=0;i<12;i++) output[dst+i]=asuint(history(src,i));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if(refresh!=0) {
+        polyLoad(a,sa,rotation,center,lane);
+        polyLoad(b,sb,rotation,center,lane);
+        GroupMemoryBarrierWithGroupSync();
+        Feature f=polySearch(a,b,center,limit,lane);
+        count=0;
+        n=f.axis.xyz;
+        if(f.axis.w<=limit) {
+            bool refB;
+            float3 clipN;
+            uint hits=clipFace(a,b,f,rotation,limit,lane,refB,clipN);
+            if(lane==0) {
+                if(hits>0) {
+                    uint4 chosen;
+                    n=clipN;
+                    count=reduceClip(hits,refB ? n : -n,chosen);
+                    for(uint i=0;i<count;i++) {
+                        float4 pt=clipPoints[chosen[i]];
+                        points[i]=float4(refB ? pt.xyz : mad(-n,pt.w,pt.xyz),pt.w);
+                    }
+                } else {
+                    float3 point=f.b;
+                    bool distant=false;
+                    if(f.axis.w>0) point=distanceWitness(a,b,center,f,limit,distant);
+                    count=distant ? 0 : 1;
+                    points[0]=float4(point,f.axis.w);
+                }
+            }
+        }
+        if(lane==0) {
+            output[dst]=uint4(asuint(center),count);
+            output[dst+1]=asuint(sa.q);
+            output[dst+2]=asuint(sb.q);
+            output[dst+3]=asuint(float4(n,0));
+            for(uint i=0;i<count;i++) {
+                float3 v=mad(n,points[i].w,points[i].xyz);
+                output[dst+4+i]=asuint(float4(planeRotate(conjugate(rotation),v-center),0));
+                output[dst+8+i]=asuint(points[i]);
+            }
+        }
+    }
+    if(lane!=0) return;
+    for(uint i=0;i<count;i++) if(points[i].w<=limit) {
+        float4 pt=float4(rotate(sb.q,points[i].xyz)+sb.pos,points[i].w);
+        uint j=h.count++;
+        if(j==0) h.first=pt;
+        else if(j==1) h.second=pt;
+        else output[6*p.pairs+4*id+j-2]=asuint(pt);
+    }
+    if(h.count!=0) h.normal=rotate(sb.q,normalize(n*float(count)));
+}
