@@ -356,7 +356,7 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
         const char* label=mode==0 ? "Capsule-box" : mode==1 ? "Capsule-hull" :
                           mode==2 ? "Sphere-hull" : mode==3 ? "Box-hull" : "Hull-hull";
         DeviceBuffers io(ctx);
-        Case c(capsuleBoxCount);
+        Case c(mode>=3 ? polyCount : capsuleBoxCount);
         bool seen[5]={};
         for(unsigned step=0;step<capsuleBoxSteps;step++)
         {

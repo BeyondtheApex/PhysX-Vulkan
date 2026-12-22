@@ -224,14 +224,15 @@ inline void roundedHullCases(Case& c,unsigned step,bool sphere)
 
 // Face containment, crossed faces, tilted edges and vertex contacts.
 // Reverse the manager table each frame without changing shape ownership.
+constexpr unsigned polyCount=capsuleBoxCount+64;
 inline void polyCases(Case& c,unsigned step,bool twoMeshes)
 {
     for(unsigned i=0;i<c.pairs.size();++i)
     {
-        unsigned j=i*2,k=j+1,kind=i%10;
+        unsigned j=i*2,k=j+1,kind=i<capsuleBoxCount ? i%10 : 10;
         c.shapes[j]={0.5f,0.25f,kind==2 ? 1.f : 0.375f,twoMeshes ? 5u : 3u,(i+3)%19,{}};
         c.shapes[k]={1,0.5f,0.75f,5,i%19,{}};
-        unsigned slot=step%2 ? capsuleBoxCount-1-i : i;
+        unsigned slot=step%2 ? polyCount-1-i : i;
         c.pairs[slot]=i/10%2 ? PrimitivePair{k,j,k,j} : PrimitivePair{j,k,j,k};
         float d=float(int(i/20%12)-7)/64.f;
         float x=0,y=0.75f+d,z=0;
@@ -244,6 +245,17 @@ inline void polyCases(Case& c,unsigned step,bool twoMeshes)
         if(kind==7) { y=0; x=-1.5f-d; }
         if(kind==8) { y=0.375f; z=1.125f+d; }
         if(kind==9) { x=1.4375f; z=1.0625f; y=-y; }
+        if(kind==10)
+        {
+            // A's local X edge at (-halfY,+halfZ) passes through
+            // B's top-front X edge. The common normal is (0,20,9)
+            // normalized, distinct from all twelve face normals.
+            q={0.36f,0.48f,0,0.8f};
+            float shift=float(int((i-capsuleBoxCount)%16)-9)/256.f;
+            x=-0.2016f;
+            y=0.9012f+shift;
+            z=0.789f+0.45f*shift;
+        }
         if(step==1) x+=1.f/512;
         if(step==2) x+=1.f/16;
         if(step==3) y+=4;

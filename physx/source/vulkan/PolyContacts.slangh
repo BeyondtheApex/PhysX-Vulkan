@@ -252,7 +252,11 @@ Feature polySearch(Poly a,Poly b,float3 center,float limit,uint lane)
         bestFeature(near,lane);
         if(near.axis.w<0) {
             float d=sqrt(-near.axis.w);
-            near.axis=float4(near.axis.xyz/d,d);
+            // Subtracting two almost coincident edge points can leave
+            // a vector of pure roundoff. Its length is still tested,
+            // but the perpendicular is more stable than that direction.
+            float resolution=4.76837158e-7*max(length(near.b),length(center));
+            near.axis=float4(d<=resolution ? f.axis.xyz : near.axis.xyz/d,d);
             if(near.key>=128 || near.key!=f.key) f=near;
         }
     }
@@ -280,7 +284,7 @@ uint polyFace(Poly m,float3 dir,float3 point)
     }
     return face;
 }
-uint clipFace(Poly a,Poly b,Feature f,float4 rotation,float limit,uint lane,out bool refB,out float3 normal)
+uint clipFace(Poly a,Poly b,Feature f,float3 support,float4 rotation,float limit,uint lane,out bool refB,out float3 normal)
 {
     float3 n=f.axis.xyz;
     float3 pa=mad(n,f.axis.w,f.b);
@@ -289,7 +293,7 @@ uint clipFace(Poly a,Poly b,Feature f,float4 rotation,float limit,uint lane,out 
     float dotA=abs(inner(planeA.xyz,n)),dotB=abs(inner(planeB.xyz,n));
     // The SDK compares projections before rotating A's plane into B.
     // One rounding step here decides which polygon owns the contact.
-    refB=dotB>abs(inner(localPlaneA[ia],planeRotate(conjugate(rotation),-n)));
+    refB=abs(inner(planeB.xyz,support))>abs(inner(localPlaneA[ia],planeRotate(conjugate(rotation),-support)));
     float4 r=refB ? planeB : planeA,s=refB ? planeA : planeB;
     normal=refB ? r.xyz : -r.xyz;
     float denom=inner(s.xyz,r.xyz);
@@ -435,7 +439,18 @@ void polyContacts(inout Patch h,Shape sa,Shape sb,uint id,uint slot,uint lane)
         if(f.axis.w<=limit) {
             bool refB;
             float3 clipN;
-            uint hits=clipFace(a,b,f,rotation,limit,lane,refB,clipN);
+            float3 support=n,point=f.b;
+            bool distant=false;
+            if(f.axis.w>0) {
+                if(lane==0) {
+                    point=distanceWitness(a,b,center,f,limit,distant,support);
+                    if(inner(support,n)<0.999) support=n;
+                    axes[0]=float4(support,0);
+                }
+                GroupMemoryBarrierWithGroupSync();
+                support=axes[0].xyz;
+            }
+            uint hits=clipFace(a,b,f,support,rotation,limit,lane,refB,clipN);
             if(lane==0) {
                 if(hits>0) {
                     uint4 chosen;
@@ -446,9 +461,6 @@ void polyContacts(inout Patch h,Shape sa,Shape sb,uint id,uint slot,uint lane)
                         points[i]=float4(refB ? pt.xyz : mad(-n,pt.w,pt.xyz),pt.w);
                     }
                 } else {
-                    float3 point=f.b;
-                    bool distant=false;
-                    if(f.axis.w>0) point=distanceWitness(a,b,center,f,limit,distant);
                     count=distant ? 0 : 1;
                     points[0]=float4(point,f.axis.w);
                 }

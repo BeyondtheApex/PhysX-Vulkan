@@ -32,6 +32,18 @@ struct Simplex {
     float3 point;
     uint size;
 };
+// Each CUDA product is rounded before the other two components
+// are accumulated across lanes. Keep that order in scalar code.
+float supportDot(float3 a,float3 b)
+{
+    precise float3 v=a*b;
+    return (v.x+v.y)+v.z;
+}
+float3 supportCross(float3 a,float3 b)
+{
+    precise float3 sub=a.zxy*b.yzx;
+    return mad(a.yzx,b.zxy,-sub);
+}
 void insertPoint(inout Simplex hull,MinkowskiPoint tip)
 {
     Simplex next=(Simplex)0;
@@ -45,15 +57,15 @@ void insertPoint(inout Simplex hull,MinkowskiPoint tip)
     for(uint i=0;i<hull.size;i++) {
         float3 u=hull.v[i].delta-tip.delta;
         if(sq(u)==0) continue;
-        float t=saturate(-inner(u,tip.delta)/sq(u));
+        float t=saturate(-supportDot(u,tip.delta)/supportDot(u,u));
         float3 candidate=mad(t,u,tip.delta);
         if(hull.size==1 && t>0 && t<1) {
             // The line projection uses the old vertex as origin. Keep
             // the product before division for support ties at the offset.
             float3 base=hull.v[0].delta;
             float3 edge=tip.delta-base;
-            precise float3 num=edge*(-inner(base,edge));
-            candidate=mad(num,rcp(sq(edge)),base);
+            precise float3 num=edge*(-supportDot(base,edge));
+            candidate=mad(num,rcp(supportDot(edge,edge)),base);
         }
         if(sq(candidate)<best) {
             next.point=candidate;
@@ -64,13 +76,22 @@ void insertPoint(inout Simplex hull,MinkowskiPoint tip)
         }
         for(uint j=i+1;j<hull.size;j++) {
             float3 v=hull.v[j].delta-tip.delta;
-            float3 n=cross(u,v);
-            float m=sq(n);
+            // Near a common edge a rounded barycentric sum can be
+            // exactly one even though both edge half-spaces are open.
+            // Test the side planes with the shorter edge to the tip.
+            float3 baseEdge=hull.v[j].delta-hull.v[i].delta;
+            float3 shortEdge=supportDot(u,u)<=supportDot(v,v) ? -u : -v;
+            float3 n=supportCross(baseEdge,shortEdge);
+            float m=supportDot(n,n);
             if(m==0) continue;
             float a=inner(cross(v,tip.delta),n)/m,b=inner(cross(tip.delta,u),n)/m;
-            if(a<=0 || b<=0 || a+b>=1) continue;
-            float projection=inner(n,tip.delta);
-            candidate=n*(projection/m);
+            if(hull.size==2) {
+                if(supportDot(supportCross(n,-u),tip.delta)<=0 ||
+                   supportDot(supportCross(-n,-v),tip.delta)<=0) continue;
+            } else if(a<=0 || b<=0 || a+b>=1) continue;
+            float projection=supportDot(n,tip.delta);
+            precise float3 scaled=n*projection;
+            candidate=scaled*rcp(m);
             if(sq(candidate)>=best) continue;
             best=sq(candidate);
             next.point=candidate;
@@ -82,26 +103,29 @@ void insertPoint(inout Simplex hull,MinkowskiPoint tip)
     }
     hull=next;
 }
-float3 distanceWitness(Poly a,Poly b,float3 center,Feature f,float limit,out bool distant)
+float3 distanceWitness(Poly a,Poly b,float3 center,Feature f,float limit,out bool distant,out float3 direction)
 {
     Simplex hull=(Simplex)0;
     float3 pt=sq(center)>0 ? center : float3(1,0,0);
     float upper=3.402823466e+38;
+    float bound=0;
+    direction=f.axis.xyz;
     distant=false;
     for(uint iter=0;iter<a.nv+b.nv;iter++) {
         if(sq(pt)==0) break;
-        float3 dir=pt/sqrt(sq(pt));
+        float3 dir=pt/sqrt(supportDot(pt,pt));
         MinkowskiPoint s=fromPair(supportVertex(a,-dir)|(supportVertex(b,dir)<<8));
-        float lower=inner(dir,s.delta);
+        float lower=supportDot(dir,s.delta);
+        if(lower>bound) { bound=lower; direction=dir; }
         if(lower>limit) { distant=true; return 0; }
         if(lower>=upper*(1.0-0.000225)) break;
         Simplex trial=hull;
         insertPoint(trial,s);
-        float d=sqrt(sq(trial.point));
-        if(d>=upper) break;
+        float d=sqrt(supportDot(trial.point,trial.point));
+        if(d>=upper && trial.size<=hull.size) break;
         pt=trial.point;
         hull=trial;
-        upper=d;
+        upper=min(upper,d);
     }
     // A degenerate simplex cannot replace the exact feature solution.
     if(hull.size==0 || abs(upper-f.axis.w)>p.lengthScale*1e-6) return f.b;

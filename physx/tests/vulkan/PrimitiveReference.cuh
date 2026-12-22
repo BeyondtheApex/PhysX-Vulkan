@@ -231,7 +231,7 @@ static bool writePrimitives(FILE* file)
         auto* hull=upload(blob.data(),blob.size());
         for(unsigned mode=0;mode<6;++mode)
         {
-            const unsigned pairs=mode ? capsuleBoxCount : planeCount;
+            const unsigned pairs=mode>=4 ? polyCount : mode ? capsuleBoxCount : planeCount;
             const unsigned frames=mode ? capsuleBoxSteps : planeSteps;
             std::vector<PxgPersistentContactManifold> history(pairs);
             for(auto& h:history) h.clear();
@@ -260,7 +260,7 @@ static bool writePrimitives(FILE* file)
         }
         CUDA_CALL(cudaFree(hull));
         std::printf("Upstream convexConvexNphase and finishContactsKernel: %u box-hull and %u hull-hull pairs\n",
-                    capsuleBoxCount*capsuleBoxSteps,capsuleBoxCount*capsuleBoxSteps);
+                    polyCount*capsuleBoxSteps,polyCount*capsuleBoxSteps);
         std::printf("Upstream convexPlaneNphase_Kernel: %u pairs\n",planeCount*planeSteps);
         std::printf("Upstream convexConvexNphase and finishContactsKernel: %u capsule-box pairs\n",
                     capsuleBoxCount*capsuleBoxSteps);
