@@ -9,6 +9,7 @@
 #include "PxgConstraintBlock.h"
 #include "PxgConstraintPrep.h"
 #include "PxgFrictionPatch.h"
+#include "constraintPrepShared.cuh"
 #include "TgsPrepCases.h"
 #include <cstdio>
 #include <cstdlib>
@@ -242,6 +243,7 @@ struct UpstreamContacts
 };
 
 #include "TgsPrepReference.cuh"
+#include "TgsRoutingReference.cuh"
 
 static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velocity=false,FILE* file=nullptr,
                 regression::ContactCase* contacts=nullptr,regression::PrepCase* raw=nullptr)
@@ -260,6 +262,7 @@ static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velo
     core.numArticBatches=0;
     core.accumulatedBodyDeltaVOffset=p.outputBase;
     core.solverBodyReferences=reinterpret_cast<PxgSolverReferences*>(upload(c.refs.data(),c.refs.size()));
+    if(raw) checkRouting(*raw,core.solverBodyReferences);
     core.islandContextPool=upload(&island);
     PxgSolverSharedDesc<IterativeSolveDataTGS> shared={};
     auto& data=shared.iterativeData;

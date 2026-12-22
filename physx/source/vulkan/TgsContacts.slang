@@ -37,9 +37,12 @@ uint slot(uint id, uint slab) { return (id-p.start)*p.slabs+slab; }
 uint owner(uint dst) { return 1+(dst/96)*32+dst%32; }
 void claim(uint dst, uint key)
 {
-    uint finalDst = p.batchCount*192+(key/32)*96+key%32;
-    bool next = dst >= p.end*192 && dst < p.batchCount*192 && dst%96 < 32;
-    if (!next && dst != finalDst) {
+    // Final slots may be rotated within a body. CheckOutputs independently
+    // verifies the exact predecessor using the completed scatter table.
+    uint base = p.batchCount*192;
+    uint finalKey = ((dst-base)/96)*32+dst%32;
+    bool valid = dst>=base ? finalKey/p.slabs==key/p.slabs : dst>=p.end*192;
+    if (!valid || dst%96>=32) {
         InterlockedOr(status[0],4u);
         return;
     }

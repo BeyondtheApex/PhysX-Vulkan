@@ -165,6 +165,7 @@ bool checkBytes(const void* actual,const void* expected,size_t bytes,const char*
 struct ContactStats
 {
     unsigned differing=0, compared=0, slipping=0, sticking=0, loaded=0;
+    unsigned packedRows=0,reservedRows=0;
     float maxAbs=0;
     bool valid=true;
 
@@ -216,11 +217,33 @@ struct ContactStats
         for(unsigned i=0;i<c.p.bodies;++i) check(c.p.outputBase+c.p.start+i,c.p.bodies+c.p.start);
         return !std::memcmp(c.velocities.data(),buffer.mapped,buffer.size);
     }
-    bool readContacts(std::istream& ref,const vk::Buffer& data,regression::ContactCase& c)
+    bool readContacts(std::istream& ref,const vk::Buffer& data,regression::ContactCase& c,const uint32_t* packedCount)
     {
         const size_t offset=c.patches.size()*sizeof(c.patches[0]);
         ref.read(reinterpret_cast<char*>(c.patches.data()),offset);
         ref.read(reinterpret_cast<char*>(c.rows.data()),data.size-offset);
+        if(!ref) return false;
+        if(packedCount)
+        {
+            uint32_t cursor=0;
+            std::vector<vk::TgsContactRow> dense(c.rows.size());
+            for(auto& patch:c.patches) if(patch.bodyA!=0xffffffffu)
+            {
+                const uint32_t count=patch.normalCount+patch.frictionCount;
+                if(uint64_t(patch.firstRow)+count>c.rows.size() || uint64_t(cursor)+count>dense.size()) return false;
+                std::copy_n(c.rows.begin()+patch.firstRow,count,dense.begin()+cursor);
+                patch.firstRow=cursor;
+                cursor+=count;
+            }
+            if(cursor!=*packedCount)
+            {
+                std::fprintf(stderr,"GPU row count %u expected %u\n",*packedCount,cursor);
+                return false;
+            }
+            c.rows.swap(dense);
+            packedRows+=cursor;
+            reservedRows+=unsigned(c.rows.size());
+        }
         if(!ref || !checkBytes(data.mapped,c.patches.data(),offset,"patch")) return false;
         const auto* actual=reinterpret_cast<const vk::TgsContactRow*>(static_cast<const char*>(data.mapped)+offset);
         for(const auto& patch:c.patches) if(patch.bodyA!=0xffffffffu)
@@ -251,7 +274,8 @@ struct ContactStats
 
 bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bool velocity,
                 float& maxRotation,unsigned expectedStatus=0,regression::ContactCase* contacts=nullptr,
-                ContactStats* stats=nullptr,regression::PrepCase* raw=nullptr,vk::Buffer* persistent=nullptr)
+                ContactStats* stats=nullptr,regression::PrepCase* raw=nullptr,vk::Buffer* persistent=nullptr,
+                bool route=false,unsigned routeFault=0)
 {
     const auto& p=c.p;
     const vk::AverageParams layout={p.bodies,p.start,p.articulations,p.slabs,p.averageBase,p.outputBase,p.lanes};
@@ -261,6 +285,7 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
     auto* h=buf.host;
     auto cmd=pass.cmd;
     vk::ContactStream stream={d[5],0,0,nullptr};
+    vk::TgsPartitionPlan plan;
     vk::PrepStream prep={d[6],d[7],0,0,0,0,0,0,0,0,0,0,0,0,0};
     const auto* source=raw ? &prep : nullptr;
     const auto* input=contacts ? &stream : nullptr;
@@ -269,7 +294,46 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
     const bool retained=raw && raw->historyStep>1;
     if(raw)
     {
-        geometry=raw->packSource();
+        if(route)
+        {
+            std::vector<vk::TgsManifold> compact;
+            const uint32_t width=uint32_t(contacts->ends.size());
+            std::vector<uint32_t> counts(width*p.slabs);
+            for(uint32_t k=0;k<width;++k)
+            for(uint32_t i=k ? contacts->ends[k-1]*32 : 0;i<contacts->ends[k]*32;++i)
+            {
+                auto m=raw->manifolds[i];
+                if(m.bodyA==0xffffffffu) continue;
+                m.partition=m.slab*width+k;
+                m.entry=counts[m.partition]++;
+                m.outB=0xdeadbeefu;
+                m.firstRow=0xffffffffu;
+                compact.push_back(m);
+            }
+            if(!plan.build(counts.data(),uint32_t(counts.size()),width) ||
+               plan.count()!=compact.size() || plan.slabs()!=p.slabs || plan.batches()*192!=p.averageBase ||
+               !std::equal(contacts->ends.begin(),contacts->ends.end(),plan.ends())) return false;
+            switch(routeFault)
+            {
+            case 1: compact[0].partition=uint32_t(counts.size()); break;
+            case 2: compact[0].entry=counts[0]; break;
+            case 3: compact[0].entry=compact[1].entry; break;
+            case 4: compact[0].bodyA=compact[1].bodyB; break;
+            case 5: compact[0].bodyB=compact[0].bodyA; break;
+            case 6: compact[0].bodyA=p.start-1; break;
+            case 7: compact[0].bodyB=p.start+p.bodies; break;
+            }
+            // Make physical storage order unrelated to partition and lane.
+            uint32_t seed=0x7ab28u+raw->historyStep;
+            for(size_t i=compact.size();i>1;--i)
+            {
+                seed=seed*1664525u+1013904223u;
+                std::swap(compact[i-1],compact[seed%i]);
+            }
+            geometry=raw->packSource(&compact);
+            prep.plan=&plan;
+        }
+        else geometry=raw->packSource();
         cacheBytes=raw->cache.size()*sizeof(raw->cache[0]);
         cache.resize((cacheBytes+raw->report.size()*4+15)&~size_t(15));
         std::memcpy(cache.data(),raw->cache.data(),cacheBytes);
@@ -297,8 +361,10 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
            !h[8].create(pass.ctx,contacts->history.size()*4,true)) return false;
         stream.rows=uint32_t(contacts->rows.size());
         stream.partitions=uint32_t(contacts->ends.size());
-        stream.ends=contacts->ends.data();
+        stream.ends=route ? plan.ends() : contacts->ends.data();
     }
+    const auto statusCapacity=pass.statusBytes(layout,input,source);
+    if(routeFault==8) stream.rows=1;
     constexpr auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,copy=VK_PIPELINE_STAGE_TRANSFER_BIT;
     auto uploadPrep=[&]()
     {
@@ -316,9 +382,9 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
     {
         return pass.begin() && (!contacts || buf.upload(cmd,5,packed.data(),packed.size())) &&
                uploadPrep() &&
-               buf.upload(cmd,0,c.velocities.data(),nv) && buf.upload(cmd,1,c.refs.data(),nr) &&
+               buf.upload(cmd,0,c.velocities.data(),nv) && buf.upload(cmd,1,route ? nullptr : c.refs.data(),nr) &&
                buf.upload(cmd,2,c.active.data(),nm) && buf.upload(cmd,3,c.bodies.data(),nb) &&
-               buf.upload(cmd,4,nullptr,pass.statusBytes(layout,input,source)) &&
+               buf.upload(cmd,4,nullptr,statusCapacity) &&
                pass.initialize(layout,d[0],d[1],d[2],d[3],d[4],c.accelerationStep,c.invDt,input,source);
     };
     auto finish=[&]()
@@ -396,7 +462,7 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
             }
     }
     const auto status=*static_cast<const unsigned*>(h[4].mapped);
-    if(status!=expectedStatus || std::memcmp(c.refs.data(),h[1].mapped,nr))
+    if(status!=expectedStatus || (!routeFault && std::memcmp(c.refs.data(),h[1].mapped,nr)))
     {
         std::fprintf(stderr,"TGS status=%u expected=%u\n",status,expectedStatus);
         return false;
@@ -412,9 +478,34 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
                std::memcmp(cache.data()+cacheBytes,cacheOut+cacheBytes,cache.size()-cacheBytes) ||
                std::memcmp(packed.data()+base,static_cast<const char*>(h[5].mapped)+base,packed.size()-base)) return false;
         }
-        return (!contacts || raw || !std::memcmp(contacts->pack().data(),h[5].mapped,h[5].size)) &&
+        const bool preserved=(!contacts || raw || !std::memcmp(contacts->pack().data(),h[5].mapped,h[5].size)) &&
                !std::memcmp(c.bodies.data(),h[3].mapped,nb) && !std::memcmp(c.velocities.data(),h[9].mapped,nv) &&
                !std::memcmp(c.velocities.data(),h[0].mapped,nv) && !std::memcmp(c.active.data(),h[2].mapped,nm);
+        if(!preserved || routeFault!=8) return preserved;
+        const auto* words=static_cast<const uint32_t*>(h[4].mapped);
+        const uint32_t required=words[pass.rowCountOffset(layout,stream,prep)/4];
+        if(required<=1 || required>contacts->rows.size()) return false;
+        // Grow the logical capacity of the existing device allocation.
+        // Never re-upload the source, previous cache or initial solver state.
+        for(auto size:{required-1,required})
+        {
+            stream.rows=size;
+            if(!pass.begin()) return false;
+            barrier(cmd,copy|compute,VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_SHADER_WRITE_BIT,copy|compute,
+                    VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
+            if(!pass.initialize(layout,d[0],d[1],d[2],d[3],d[4],c.accelerationStep,c.invDt,input,source) ||
+               !pass.solveContactIsland(positions,velocities,contacts->substepForces) || !finish()) return false;
+            if(words[pass.rowCountOffset(layout,stream,prep)/4]!=required) return false;
+            if(size<required)
+            {
+                if(!(words[0]&4096) || std::memcmp(c.bodies.data(),h[3].mapped,nb) ||
+                   std::memcmp(c.velocities.data(),h[0].mapped,nv)) return false;
+            }
+            else if(words[0] || std::memcmp(c.refs.data(),h[1].mapped,nr) ||
+                    !std::memcmp(c.velocities.data(),h[0].mapped,nv)) return false;
+        }
+        std::printf("TGS row retry: %u rows required, one short rejected, exact fit solved without re-upload\n",required);
+        return true;
     }
     if(!compare(ref,h[9],"substep")) return false;
     if(contacts)
@@ -458,7 +549,8 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
             return false;
         }
     }
-    if(contacts && (!compare(ref,h[10],"active slabs") || !stats->readContacts(ref,h[5],*contacts))) return false;
+    const auto* packedCount=route ? static_cast<const uint32_t*>(h[4].mapped)+pass.rowCountOffset(layout,stream,prep)/4 : nullptr;
+    if(contacts && (!compare(ref,h[10],"active slabs") || !stats->readContacts(ref,h[5],*contacts,packedCount))) return false;
     if(raw)
     {
         if(std::memcmp(h[6].mapped,geometry.data(),geometry.size())) return false;
@@ -569,10 +661,42 @@ bool runBodies(vk::TgsBodies& pass,std::istream& ref)
         }
         if(!testBodies(pass,ref,bad,true,maxRotation,flag,&bad,&generated,&bad)) return false;
     }
-    std::printf("TGS prep validation: 8 faults detected, previous cache, rows and reports preserved\n");
+    {
+        regression::PrepCase bad(1,3,1,true,false);
+        // A permutation preserves distinct addresses but changes FP32 reduction order.
+        std::swap(bad.manifolds[0].outA,bad.manifolds[32].outA);
+        if(!testBodies(pass,ref,bad,true,maxRotation,32,&bad,&generated,&bad)) return false;
+    }
+    std::printf("TGS prep validation: 9 faults detected, previous cache, rows and reports preserved\n");
+    vk::TgsPartitionPlan plan;
+    const uint32_t sizes[]={33,0,32,1,1,0,0,0,2};
+    const uint32_t ends[]={4,4,5,6};
+    if(!plan.build(sizes,9,4) || plan.count()!=69 || plan.slabs()!=3 || plan.partitions()!=4 ||
+       !std::equal(ends,ends+4,plan.ends()) || plan.build(sizes,9,3) || plan.count() ||
+       plan.build(sizes,9,64) || plan.build(sizes,9,0) || plan.build(sizes,0,4) ||
+       plan.build(sizes+1,1,4) || plan.build(nullptr,1,1)) return false;
+    const uint32_t overflow[]={0xffffffffu,2};
+    if(plan.build(overflow,2,1)) return false;
+    for(unsigned fault=1;fault<=8;++fault)
+    {
+        regression::PrepCase bad(33,1,1,true,true);
+        const unsigned flag=fault==4 ? (2048|4|32) : fault==8 ? (4096|4|32) : 1024;
+        if(!testBodies(pass,ref,bad,true,maxRotation,flag,&bad,&generated,&bad,nullptr,true,fault)) return false;
+    }
+    std::printf("TGS partition validation: 8 GPU faults detected, solver state and reports preserved\n");
+    DeviceBuffers routedCache(pass.ctx);
+    ContactStats routed;
     unsigned reused=0,rebuilt=0,one=0,two=0,lastPoint=0;
     cases=0; maxRotation=0;
     if(!regression::visitPrep([&](regression::PrepCase& c) {
+        const auto start=ref.tellg();
+        auto shuffled=c;
+        if(!testBodies(pass,ref,shuffled,true,maxRotation,0,&shuffled,&routed,&shuffled,&routedCache.device[7],true))
+        {
+            std::fprintf(stderr,"GPU routing failure in case %u\n",cases);
+            return false;
+        }
+        if(!ref.seekg(start)) return false;
         if(!testBodies(pass,ref,c,true,maxRotation,0,&c,&generated,&c,&retained.device[7]))
         {
             std::fprintf(stderr,"Prep case %u, bodies %u slabs %u previous %u invDt %g\n",
@@ -598,7 +722,10 @@ bool runBodies(vk::TgsBodies& pass,std::istream& ref)
                 cases,double(generated.maxAbs),double(maxRotation));
     std::printf("Generated: %u/%u numeric differences, %u single, %u double, history %u reused, %u rebuilt\n",
                 generated.differing,generated.compared,one,two,reused,rebuilt);
-    return generated.valid && one && two && reused && rebuilt && lastPoint && ref.peek()==std::char_traits<char>::eof();
+    std::printf("GPU routing: %u shuffled compact inputs, exact references, max abs %.9g\n",cases,double(routed.maxAbs));
+    std::printf("GPU row allocation: %u actual rows within %u reserved slots\n",routed.packedRows,routed.reservedRows);
+    return generated.valid && routed.valid && routed.compared==generated.compared && routed.differing==generated.differing &&
+           one && two && reused && rebuilt && lastPoint && ref.peek()==std::char_traits<char>::eof();
 }
 }
 

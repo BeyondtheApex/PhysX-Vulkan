@@ -15,8 +15,11 @@ struct alignas(16) TgsPrepBody
 };
 struct alignas(16) TgsManifold
 {
-    uint32_t bodyA, bodyB, slab, flags; // UINT32_MAX bodyA denotes padding
-    uint32_t outA, outB, firstRow, count;
+    uint32_t bodyA, bodyB; // UINT32_MAX bodyA denotes padding in pre-routed streams
+    union { uint32_t slab, partition; };
+    uint32_t flags;
+    union { uint32_t outA, entry; };
+    uint32_t outB, firstRow, count;
     uint32_t firstPoint, firstPrevious, previousCount, patchIndex;
     TgsVector normalRestitution;
     TgsVector material; // rest distance, static friction, dynamic friction, damping

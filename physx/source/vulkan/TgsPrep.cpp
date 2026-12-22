@@ -4,7 +4,7 @@
 namespace physx { namespace vk {
 bool TgsPrep::init()
 {
-    static_assert(sizeof(Params)==84, "TGS preparation constants");
+    static_assert(sizeof(Params)==96, "TGS preparation constants");
     static const PxU32 code[] = {
 #include "TgsPrep.inl"
     };
@@ -12,11 +12,12 @@ bool TgsPrep::init()
 }
 
 bool TgsPrep::prepare(const PrepStream& s, const ContactStream& stream, const AverageParams& p,
-                      const Buffer& status, PxU32 claimBase, float step, float invDt)
+                      const Buffer& status, PxU32 claimBase, PxU32 routeBase, float step, float invDt)
 {
     const PxU64 total = PxU64(p.start)+p.bodies;
     const PxU64 patches = p.averageBase/192*32;
-    const PxU64 bytes = total*sizeof(TgsPrepBody)+patches*sizeof(TgsManifold)+
+    const PxU32 entries = s.plan ? s.plan->count() : PxU32(patches);
+    const PxU64 bytes = total*sizeof(TgsPrepBody)+PxU64(entries)*sizeof(TgsManifold)+
         PxU64(s.points)*sizeof(TgsPoint)+((PxU64(s.indices)+3)/4)*16;
     const PxU64 prevEnd = s.previousCount ? PxU64(s.previousBase)+s.previousCount : 0;
     const PxU64 currEnd = PxU64(s.currentBase)+patches;
@@ -31,7 +32,7 @@ bool TgsPrep::prepare(const PrepStream& s, const ContactStream& stream, const Av
         return false;
     params = {PxU32(total),PxU32(patches),s.points,s.indices,s.previousBase,s.previousCount,s.currentBase,0,
               step,s.invStep,s.dt,invDt,s.bounceThreshold,s.frictionOffset,s.correlationDistance,s.bias,0,
-              s.forceCount,s.reportCount,PxU32(reportBase),claimBase};
+              s.forceCount,s.reportCount,PxU32(reportBase),claimBase,entries,routeBase,s.plan ? s.plan->maxPartitions() : 0};
     const Buffer* buffers[] = {&s.source,&s.cache,&stream.data,&status};
     updateBindings(buffers,4);
     return true;

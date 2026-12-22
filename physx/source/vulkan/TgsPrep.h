@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-#include "TgsContacts.h"
+#include "TgsRouting.h"
 #include "TgsPrepData.h"
 
 namespace physx { namespace vk {
@@ -15,6 +15,11 @@ struct PrepStream
     // reportCount records matching PxgFrictionPatchGPU (13 words each).
     PxU32 forceCount, reportCount;
     float dt, invStep, bounceThreshold, frictionOffset, correlationDistance, bias;
+    // With a plan, supply count() unordered, unpadded manifolds with
+    // partition and entry instead of slab and outA. outB and firstRow are
+    // ignored. The GPU packs actual rows within ContactStream::rows.
+    // The references buffer is then GPU scratch/output, never an input.
+    const TgsPartitionPlan* plan = NULL;
 };
 
 class TgsPrep final : public ComputePass
@@ -28,12 +33,13 @@ class TgsPrep final : public ComputePass
         float bounce, offset, correlation, bias;
         PxU32 rowSize;
         PxU32 forceCount, reportCount, reportBase, claimBase;
+        PxU32 entries, routeBase, width;
     } params = {};
     enum Stage { Headers, Rows, Reports };
     explicit TgsPrep(Context& context) : ComputePass(context) {}
     bool init();
     bool prepare(const PrepStream& prep, const ContactStream& stream, const AverageParams& p,
-                 const Buffer& status, PxU32 claimBase, float step, float invDt);
+                 const Buffer& status, PxU32 claimBase, PxU32 routeBase, float step, float invDt);
     void dispatch(VkCommandBuffer cmdBuffer, Stage stage);
 };
 } }

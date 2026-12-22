@@ -8,6 +8,7 @@ struct Params {
     float bounce, offset, correlation, bias;
     uint rowSize;
     uint forceCount, reportCount, reportBase, claimBase;
+    uint entries, routeBase, width;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> source;
@@ -56,7 +57,7 @@ float3 filterSlop(float3 x,float threshold)
 {
     return float3(abs(x.x)<threshold ? 0.0 : x.x,abs(x.y)<threshold ? 0.0 : x.y,abs(x.z)<threshold ? 0.0 : x.z);
 }
-uint pointBase() { return p.bodies*8+p.patches*7; }
+uint pointBase() { return p.bodies*8+p.entries*7; }
 float4 pointAt(uint i) { return asfloat(source[pointBase()+2*i]); }
 float4 targetAt(uint i) { return asfloat(source[pointBase()+2*i+1]); }
 uint historyIndex(uint i) { return source[pointBase()+p.points*2+i/4][i%4]; }
@@ -146,13 +147,18 @@ void claim(uint key)
     InterlockedOr(status[p.claimBase+key/32],bit,old);
     if((old&bit)!=0) InterlockedOr(status[0],512u);
 }
-void prepareHeader(uint m,uint h,uint c)
+void prepareHeader(uint m,uint h,uint c,uint route)
 {
-    uint4 ids=source[m],routing=source[m+1],span=source[m+2];
     for(uint j=0;j<8;++j) stream[h+j]=0;
     stream[h].x=0xffffffffu;
     for(uint j=0;j<10;++j) cache[c+j]=0;
+    if(m==0) return;
+    uint4 ids=source[m],routing=source[m+1],span=source[m+2];
     if(ids.x==0xffffffffu) return;
+    if(p.width!=0) {
+        ids.z/=p.width;
+        routing.xy=uint2(status[route+1],status[route+2]);
+    }
     uint count=routing.w;
     if(ids.x>=p.bodies || ids.y>=p.bodies || count>255 || span.x>p.points || count>p.points-span.x ||
        ((ids.w&2u)!=0 && (ids.w&4u)==0)) {
@@ -339,11 +345,16 @@ void main(uint3 tid : SV_DispatchThreadID)
     uint i=tid.x+tid.y*p.rowSize;
     if(i>=p.patches) return;
     uint m=p.bodies*8+i*7,h=i*8,c=(p.currentBase+i)*10;
+    uint route=p.routeBase+i*3;
+    if(p.width!=0) {
+        uint index=status[route];
+        m=index==0 ? 0 : p.bodies*8+(index-1)*7;
+    }
     if(p.stage==0) {
-        prepareHeader(m,h,c);
+        prepareHeader(m,h,c,route);
         return;
     }
-    if(status[0]!=0) return;
+    if(status[0]!=0 || m==0) return;
     if(p.stage==1) prepareRows(m,h,c);
     else writeBack(h,c);
 }

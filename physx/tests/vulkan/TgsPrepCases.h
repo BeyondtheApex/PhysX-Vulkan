@@ -6,6 +6,9 @@
 namespace regression {
 struct PrepCase : ContactCase
 {
+    struct Link { uint32_t body, current, successor, entry, second, endpoint; };
+    std::vector<Link> links;
+    std::vector<uint32_t> starts;
     std::vector<physx::vk::TgsPrepBody> frames;
     std::vector<physx::vk::TgsManifold> manifolds;
     std::vector<physx::vk::TgsPoint> points;
@@ -99,9 +102,59 @@ struct PrepCase : ContactCase
             rows.resize(rows.size()+m.count+4);
         }
         report.resize(points.size()+(patches.size()+3)*13,0);
+        buildLinks();
     }
 
-    std::vector<char> packSource() const
+    // Model the upstream incremental partitioner's per-body circular lists
+    // in true partition order, independent of the Vulkan reverse traversal.
+    void buildLinks()
+    {
+        struct Edge { uint32_t partition,entry,lane,side; };
+        const uint32_t width=uint32_t(ends.size());
+        const uint32_t n=width*p.slabs;
+        std::vector<std::vector<Edge>> rings(((n+31)/32)*p.bodies);
+        std::vector<uint32_t> counts(n);
+        starts.assign(n,0);
+        links.clear();
+        std::fill(refs.begin(),refs.end(),0xffffffffu);
+        for(uint32_t k=0;k<width;++k)
+        for(uint32_t i=k ? ends[k-1]*32 : 0;i<ends[k]*32;++i)
+        {
+            const auto& m=manifolds[i];
+            if(m.bodyA==0xffffffffu) continue;
+            const uint32_t part=m.slab*width+k;
+            const uint32_t index=counts[part]++;
+            if(!index) starts[part]=i/32;
+            for(uint32_t side=0;side<2;++side)
+            {
+                const uint32_t body=(side ? m.bodyB : m.bodyA)-p.start;
+                rings[part/32*p.bodies+body].push_back({part,index,i,side});
+            }
+        }
+        for(size_t r=0;r<rings.size();++r)
+        {
+            auto& ring=rings[r];
+            std::sort(ring.begin(),ring.end(),[](Edge a,Edge b){return a.partition<b.partition;});
+            for(size_t i=0;i<ring.size();++i)
+            {
+                const auto a=ring[i],b=ring[(i+1)%ring.size()];
+                const uint32_t body=p.start+uint32_t(r%p.bodies);
+                links.push_back({body,a.partition,b.partition,b.entry,b.side,a.lane*2+a.side});
+                uint32_t dst=(b.lane/32)*192+b.lane%32+b.side*96;
+                if(b.partition<=a.partition || a.partition/width!=b.partition/width)
+                {
+                    refs[(body-p.start)*p.slabs+b.partition/width]=dst;
+                    dst=destination(body,b.partition/width);
+                }
+                auto& h=patches[a.lane];
+                auto& m=manifolds[a.lane];
+                if(a.side) m.outB=h.outB=dst;
+                else m.outA=h.outA=dst;
+            }
+        }
+    }
+
+    std::vector<char> packSource(const std::vector<physx::vk::TgsManifold>* compact=nullptr) const
     {
         std::vector<char> bytes;
         auto append=[&](const auto& items)
@@ -110,7 +163,7 @@ struct PrepCase : ContactCase
             const char* src=reinterpret_cast<const char*>(items.data());
             bytes.insert(bytes.end(),src,src+items.size()*sizeof(items[0]));
         };
-        append(frames); append(manifolds); append(points); append(indices);
+        append(frames); append(compact ? *compact : manifolds); append(points); append(indices);
         bytes.resize((bytes.size()+15)&~size_t(15));
         return bytes;
     }
@@ -126,6 +179,37 @@ template<typename Visitor> bool visitPrep(Visitor&& visit,bool cudaReference)
                     PrepCase c(n,slabs,slabs==1 ? 1 : 2,realtime,reuse);
                     if(!visit(c)) return false;
                 }
+    // Cross the 128*128 boundary of the hierarchical row-offset scan.
+    {
+        PrepCase c(16385,1,1,true,false);
+        if(!visit(c)) return false;
+    }
+    // Holes in a body's partition bitmap, partial 32-partition groups and
+    // constraints which change a body's side between consecutive batches.
+    for(uint32_t width:{1u,2u,4u,8u,16u,32u})
+    {
+        PrepCase c(9,32/width+1,width,true,false);
+        for(uint32_t i=0;i<c.manifolds.size();++i)
+        {
+            auto& m=c.manifolds[i];
+            auto& h=c.patches[i];
+            if(m.bodyA==0xffffffffu) continue;
+            if(i%32>=(1+(i/32*5+8)%9))
+            {
+                h={}; m={};
+                h.bodyA=m.bodyA=0xffffffffu;
+                continue;
+            }
+            if((i/32)%3==2)
+            {
+                std::swap(m.bodyA,m.bodyB);
+                std::swap(h.bodyA,h.bodyB);
+                m.normalRestitution.y=-m.normalRestitution.y;
+            }
+        }
+        c.buildLinks();
+        if(!visit(c)) return false;
+    }
     // Exercise the full PxU8 count range and a target velocity on point 254.
     for(uint32_t count:{32u,127u,255u})
     {

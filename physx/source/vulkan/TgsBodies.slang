@@ -10,6 +10,7 @@ struct Params {
     uint averageBase, op, rowSize;
     float invDt;
     float4 gravityDt;
+    uint ringSize;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<float4> v;
@@ -95,6 +96,16 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (p.op == 7) {
         if (i >= slots) return;
         uint expected = refs[i] == 0xffffffffu ? 0u : i+1;
+        if (expected!=0 && p.ringSize>1) {
+            uint base=i-i%p.slabs;
+            uint first=base+(i%p.slabs)/p.ringSize*p.ringSize;
+            uint end=min(first+p.ringSize,base+p.slabs);
+            uint prev=i;
+            do {
+                prev=prev==first ? end-1 : prev-1;
+            } while(prev!=i && refs[prev]==0xffffffffu);
+            expected=prev+1;
+        }
         if (status[1+p.averageBase/3+i] != expected) InterlockedOr(status[0],32u);
         return;
     }

@@ -44,6 +44,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]TgsAverage.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsBodies.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsContacts.inl') -or
+                !($dependencies -match 'vulkan[/\\]TgsRouting.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrep.inl')) {
                 throw 'Ninja did not track embedded shader includes. Check MSVC /showIncludes encoding.'
             }
@@ -73,7 +74,7 @@ function New-TgsReference {
     $flags = [regex]::Matches($unit.command,'(?:-I|-D)(?:"[^"]+"|[^ ]+)') | ForEach-Object { $_.Value.Replace('"','') }
     $solver = (Get-ChildItem $build -Recurse -Filter 'solverMultiBlockTGS.cu.obj').FullName
     $prep = (Get-ChildItem $build -Recurse -Filter 'constraintBlockPrepTGS.cu.obj').FullName
-    nvcc -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @flags -c "$PSScriptRoot/TgsReference.cu" -o "$build/tgs-driver.obj"
+    nvcc -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @flags "-I$Workspace/upstream/PhysX/physx/source/gpusolver/src/CUDA" -c "$PSScriptRoot/TgsReference.cu" -o "$build/tgs-driver.obj"
     if ($LASTEXITCODE) { throw 'TGS reference driver compilation failed' }
     link /nologo "$build/tgs-driver.obj" $solver $prep "$env:CUDA_PATH/lib/x64/cudart.lib" "/out:$build/tgs-reference.exe"
     if ($LASTEXITCODE) { throw 'TGS reference link failed' }
@@ -104,7 +105,12 @@ function Invoke-TgsRegression([string]$Reference) {
         !($prepModule -match 'OpAtomicOr')) {
         throw 'TGS preparation shader lost arithmetic or writeback operations'
     }
-    $kernels = 'Context','ComputePass','TgsAverage','TgsBodies','TgsContacts','TgsPrep' | ForEach-Object { "$objects/$_.cpp.obj" }
+    $routing = spirv-dis "$build/vulkan/TgsRouting.spv"
+    if ($LASTEXITCODE -or !($routing -match 'OpAtomicCompareExchange') -or !($routing -match 'OpAtomicExchange') -or
+        !($routing -match 'OpControlBarrier')) {
+        throw 'TGS routing shader lost lane ownership checks or scan barriers'
+    }
+    $kernels = 'Context','ComputePass','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting' | ForEach-Object { "$objects/$_.cpp.obj" }
     cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/TgsRegression.cpp" "/Fo$build/tgs.obj" "/Fe$bin/tgs.exe" /link @kernels "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan TGS test compilation failed' }
     & "$bin/tgs.exe" $Reference 2>&1 | Tee-Object -FilePath "$build/tgs.log"

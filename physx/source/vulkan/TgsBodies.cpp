@@ -15,11 +15,11 @@ void dependency(VkCommandBuffer cmd, VkPipelineStageFlags stage, VkAccessFlags w
 
 bool TgsBodies::init()
 {
-    static_assert(sizeof(Params)==48, "TGS body constants");
+    static_assert(sizeof(Params)==52, "TGS body constants");
     static const PxU32 code[] = {
 #include "TgsBodies.inl"
     };
-    return create(code,sizeof(code),sizeof(Params),4) && average.init() && contacts.init() && prep.init();
+    return create(code,sizeof(code),sizeof(Params),4) && average.init() && contacts.init() && routing.init() && prep.init();
 }
 
 bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, const Buffer& refs, const Buffer& active,
@@ -61,22 +61,35 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
         PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Invalid TGS contact stream");
         return false;
     }
-    if(raw && !prep.prepare(*raw,*stream,p,status,PxU32(statusBytes(p,stream)/4),gravityStepDt.w,invDt))
+    const TgsPartitionPlan* plan = raw ? raw->plan : NULL;
+    const VkDeviceSize clearBytes = statusBytes(p,stream,raw)-(plan ? plan->tableBytes() : 0);
+    const PxU32 routeBase = plan ? PxU32(rowCountOffset(p,*stream,*raw)/4)+1 : 0;
+    if(raw && !prep.prepare(*raw,*stream,p,status,PxU32(statusBytes(p,stream)/4),routeBase,gravityStepDt.w,invDt))
     {
         PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Invalid TGS preparation input or cache span");
         return false;
     }
-    params = {PxU32(total),p.start,p.slabs,p.outputBase,p.averageBase,0,0,invDt,gravityStepDt};
+    const PxU32 width = plan ? plan->maxPartitions() : stream ? stream->partitions : 1;
+    if(raw && p.slabs>1 && (!width || width>32 || (width&(width-1)))) return false;
+    const PxU32 ring = raw && p.slabs>1 ? 32/width : 1;
+    params = {PxU32(total),p.start,p.slabs,p.outputBase,p.averageBase,0,0,invDt,gravityStepDt,ring};
     const Buffer* buffers[] = {&velocities,&refs,&bodies,&status};
     updateBindings(buffers,4);
-    vkCmdFillBuffer(cmd,status.handle,0,statusBytes(p,stream,raw),0);
+    if(plan && !routing.prepare(cmd,*plan,p,*stream,raw->source,refs,status,routeBase))
+    {
+        PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Invalid TGS partition plan");
+        return false;
+    }
+    vkCmdFillBuffer(cmd,status.handle,0,clearBytes,0);
     dependency(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+    if(plan) routing.record(cmd,*plan);
     if(stream)
     {
         hasContacts = true;
         hasPrep = raw!=NULL;
         dispatch(ClaimInputs);
         if(hasPrep) prep.dispatch(cmd,TgsPrep::Headers);
+        if(plan) routing.allocateRows(cmd);
         contacts.validate(cmd);
         dispatch(CheckOutputs);
         // Row counts depend on friction correlation. Validate all ranges and
