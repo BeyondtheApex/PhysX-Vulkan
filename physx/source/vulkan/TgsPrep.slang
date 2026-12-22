@@ -147,11 +147,11 @@ void claim(uint key)
     InterlockedOr(status[p.claimBase+key/32],bit,old);
     if((old&bit)!=0) InterlockedOr(status[0],512u);
 }
-void prepareHeader(uint m,uint h,uint c,uint route)
+void prepareHeader(uint m,uint h,uint c,uint route,bool invalidFrame)
 {
     for(uint j=0;j<8;++j) stream[h+j]=0;
     stream[h].x=0xffffffffu;
-    for(uint j=0;j<10;++j) cache[c+j]=0;
+    if(!invalidFrame) for(uint j=0;j<10;++j) cache[c+j]=0;
     if(m==0) return;
     uint4 ids=source[m],routing=source[m+1],span=source[m+2];
     if(ids.x==0xffffffffu) return;
@@ -183,6 +183,11 @@ void prepareHeader(uint m,uint h,uint c,uint route)
         if(candidate>=p.previousCount) { InterlockedOr(status[0],128u); return; }
         uint4 old=cache[(p.previousBase+candidate)*10+8];
         if(old.x>2 || old.y>1) { InterlockedOr(status[0],128u); return; }
+    }
+    if(invalidFrame) {
+        stream[h]=ids;
+        stream[h+1]=uint4(routing.xy,0,0);
+        return;
     }
     Body a=body(ids.x),b=body(ids.y);
     float4 normal=asfloat(source[m+3]),material=asfloat(source[m+4]),scale=asfloat(source[m+5]);
@@ -351,7 +356,8 @@ void main(uint3 tid : SV_DispatchThreadID)
         m=index==0 ? 0 : p.bodies*8+(index-1)*7;
     }
     if(p.stage==0) {
-        prepareHeader(m,h,c,route);
+        // A snapshot avoids racing the atomic status updates in prepareHeader.
+        prepareHeader(m,h,c,route,status[p.claimBase-1]!=0);
         return;
     }
     if(status[0]!=0 || m==0) return;

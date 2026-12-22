@@ -89,7 +89,7 @@ struct CudaPrep
         desc.blockContactCurrentPrepPool=upload(inputs.data(),count);
         desc.blockContactPoints=upload(points.data(),points.size());
         desc.blockCurrentAnchorPatches=upload(fresh.data(),count);
-        desc.body2WorldPool=upload(poses.data(),poses.size());
+        desc.body2WorldPool=core.outBody2World ? core.outBody2World : upload(poses.data(),poses.size());
         desc.numContactBatches=core.numBatches;
         desc.numStaticContactBatches=count-core.numBatches;
         desc.totalCurrentEdges=desc.totalPreviousEdges=count*32;
@@ -183,7 +183,7 @@ struct CudaPrep
         CUDA_CALL(cudaFree(desc.blockContactCurrentPrepPool));
         CUDA_CALL(cudaFree(desc.blockContactPoints));
         CUDA_CALL(cudaFree(desc.blockCurrentAnchorPatches));
-        CUDA_CALL(cudaFree(desc.body2WorldPool));
+        if(!core.outBody2World) CUDA_CALL(cudaFree(desc.body2WorldPool));
         CUDA_CALL(cudaFree(shared.blockCurrentFrictionPatches));
         CUDA_CALL(cudaFree(desc.blockPreviousFrictionIndices));
         CUDA_CALL(cudaFree(desc.blockPreviousAnchorPatches));

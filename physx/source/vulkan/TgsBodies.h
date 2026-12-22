@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "TgsPrep.h"
+#include "TgsFrame.h"
 
 namespace physx { namespace vk {
 class TgsBodies final : public ComputePass
@@ -9,6 +10,8 @@ class TgsBodies final : public ComputePass
     TgsContacts contacts;
     TgsRouting routing;
     TgsPrep prep;
+    TgsFrame frame;
+    bool hasFrame = false;
     bool hasPrep = false;
     bool hasContacts = false;
     struct Params
@@ -22,7 +25,7 @@ class TgsBodies final : public ComputePass
     enum Stage { Validate, Initialize, Accelerate, Integrate, Scatter, WriteBack, ClaimInputs, CheckOutputs };
     void dispatch(Stage stage);
 public:
-    explicit TgsBodies(Context& context) : ComputePass(context), average(context), contacts(context), routing(context), prep(context) {}
+    explicit TgsBodies(Context& context) : ComputePass(context), average(context), contacts(context), routing(context), prep(context), frame(context) {}
     bool init();
     // Record into cmd after begin() and uploads. Bindings and references are
     // immutable for this submission. status[0] must be zero before committing
@@ -30,13 +33,17 @@ public:
     // output, 16 overlapping rows, 32 missing or misrouted velocity, 64 invalid
     // manifold/point range, 128 bad cache, 256 bad report offset, 512 duplicate
     // report, 1024 invalid or duplicate entry, 2048 body conflict within a
-    // partition, 4096 insufficient row capacity, 8192 invalid static contact).
+    // partition, 4096 insufficient row capacity, 8192 invalid static contact,
+    // 16384 invalid or duplicate node, 32768 invalid rigid body input).
+    // FrameStream also treats the solver bodies, generated prep frames and
+    // node-to-solver map as scratch. Scene body state commits in finishFrame.
     // Generated references, headers and current cache
     // are scratch until status is checked. Previous cache is always read-only.
     static VkDeviceSize statusBytes(const AverageParams& p, const ContactStream* stream=NULL,const PrepStream* raw=NULL)
     {
         if(!stream) return (1+p.averageBase/96)*sizeof(PxU32);
-        const PxU64 claims = raw ? (PxU64(raw->forceCount)+raw->reportCount+31)/32 : 0;
+        // One immutable frame validation result precedes the report claims.
+        const PxU64 claims = raw ? 1+(PxU64(raw->forceCount)+raw->reportCount+31)/32 : 0;
         const PxU64 routingBytes = raw && raw->plan ? 4+stream->patches(p)*12+raw->plan->tableBytes() : 0;
         return (stream->staticBase(p)+stream->staticWords(p)+claims)*sizeof(PxU32)+routingBytes;
     }
@@ -49,12 +56,14 @@ public:
     }
     bool initialize(const AverageParams& p, const Buffer& velocities, const Buffer& refs, const Buffer& active,
                     const Buffer& bodies, const Buffer& status, TgsVector gravityStepDt, float invDt,
-                    const ContactStream* stream=NULL, const PrepStream* raw=NULL);
+                    const ContactStream* stream=NULL, const PrepStream* raw=NULL,const FrameStream* input=NULL);
     void markContacts(float elapsed, float minPen) { if(hasContacts) contacts.mark(cmd,elapsed,minPen); }
     void solveContacts() { if(hasContacts) contacts.solve(cmd); }
     void writeContactReports() { if(hasPrep) prep.dispatch(cmd,TgsPrep::Reports); }
+    void finishFrame() { if(hasFrame) frame.integrate(cmd); }
     // Complete rigid contact iteration loop after initialize(). With substep
-    // forces disabled the incoming velocities must already include frame forces.
+    // forces disabled, frame.gather integrates external forces. Without a
+    // FrameStream, the incoming velocities must already include frame forces.
     bool solveContactIsland(PxU32 positionIterations, PxU32 velocityIterations, bool substepForces);
     void accelerate() { dispatch(Accelerate); }
     void reduce();

@@ -11,7 +11,7 @@
 #include "PxgConstraintPrep.h"
 #include "PxgFrictionPatch.h"
 #include "constraintPrepShared.cuh"
-#include "TgsStaticCases.h"
+#include "TgsFrameCases.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -60,6 +60,7 @@ static void setupBodies(regression::BodyCase& c,PxgSolverCoreDesc& core,Shared& 
         if(raw)
         {
             const auto& f=raw->frames[i];
+            if(i<c.p.start) data[i].body2World=PxAlignedTransform(vec(f.position),PxAlignedQuat(vec(f.rotation)));
             data[i].initialLinVelXYZ_invMassW=vec(f.linearMass);
             data[i].initialAngVelXYZ_penBiasClamp=vec(f.angularClamp);
             data[i].maxImpulse=f.maxImpulse;
@@ -255,10 +256,12 @@ struct UpstreamContacts
 };
 
 #include "TgsPrepReference.cuh"
+#include "TgsFrameReference.cuh"
 #include "TgsRoutingReference.cuh"
 
 static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velocity=false,FILE* file=nullptr,
-                regression::ContactCase* contacts=nullptr,regression::PrepCase* raw=nullptr)
+                regression::ContactCase* contacts=nullptr,regression::PrepCase* raw=nullptr,
+                regression::FrameCase* frame=nullptr)
 {
     const auto& p=c.p;
     static_assert(sizeof(PxgSolverReferences)==4 && sizeof(regression::Vec)==sizeof(float4),"layout");
@@ -286,7 +289,9 @@ static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velo
     auto& data=shared.iterativeData;
     data.solverBodyVelPool=reinterpret_cast<float4*>(upload(c.velocities.data(),c.velocities.size()));
     data.solverEncodedReferenceCount=upload(c.active.data(),c.active.size());
-    if(body) setupBodies(*body,core,shared,raw);
+    if(body) setupBodies(*body,core,shared,frame ? frame : raw);
+    CudaFrame frameDriver;
+    if(frame) frameDriver.gather(*frame,core,shared);
     UpstreamContacts solver;
     if(contacts) solver.prepare(*contacts,core,shared,statics);
     if(raw) statics.setup(*raw,core,shared);
@@ -308,9 +313,9 @@ static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velo
         const unsigned velocities=contacts ? contacts->velocitiesCount : unsigned(velocity);
         for(unsigned step=0;step<positions;++step)
         {
-            if(!contacts || contacts->substepForces)
+            if(frame ? frame->substepForces : (!contacts || contacts->substepForces))
                 applyTGSSubstepGravity<<<grid,dim3(32,4)>>>(deviceCore,deviceShared,xyz(body->accelerationStep));
-            if(step==0)
+            if(step==0 && !frame)
             {
                 CUDA_CALL(cudaMemcpy(c.velocities.data(),data.solverBodyVelPool,c.velocities.size()*16,cudaMemcpyDeviceToHost));
                 if(std::fwrite(c.velocities.data(),16,c.velocities.size(),file)!=c.velocities.size()) std::exit(5);
@@ -343,6 +348,7 @@ static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velo
     if(raw) writebackBlocksTGS<<<unsigned((solver.batches.size()+7)/8),256>>>(deviceCore,deviceShared,0);
     CUDA_CALL(cudaGetLastError());
     CUDA_CALL(cudaDeviceSynchronize());
+    if(frame) frameDriver.finish(*frame,core,deviceCore,deviceShared);
     if(body) readBodies(*body,core);
     if(contacts) solver.read(*contacts,core,shared);
     if(raw) prep.read(*raw,solver,core,shared);
@@ -411,5 +417,18 @@ int main(int argc,char** argv)
                std::fwrite(c.report.data(),4,c.report.size(),file)==c.report.size();
     },true)) return 5;
     std::printf("Upstream solveStaticBlockTGS + propagateStaticSolverBodyVelocitiesTGS: %u cases\n",cases);
+    cases=0;
+    if(!regression::visitFrames([&](regression::FrameCase& c) {
+        run(c,&c,true,file,c.mode?&c:nullptr,c.mode?&c:nullptr,&c);
+        const auto scene=c.scene();
+        if(std::fwrite(scene.data(),1,scene.size(),file)!=scene.size() ||
+           std::fwrite(c.frames.data(),sizeof(c.frames[0]),c.frames.size(),file)!=c.frames.size()) return false;
+        for(const auto& b:c.bodies)
+            if(std::fwrite(&b.linear,16,1,file)!=1 || std::fwrite(&b.angular,16,1,file)!=1) return false;
+        if(c.historyStep && std::fwrite(c.cache.data(),sizeof(c.cache[0]),c.cache.size(),file)!=c.cache.size()) return false;
+        ++cases;
+        return c.report.empty() || std::fwrite(c.report.data(),4,c.report.size(),file)==c.report.size();
+    },true)) return 5;
+    std::printf("Upstream TGS pre/post integration: %u frames\n",cases);
     return std::fclose(file)!=0;
 }

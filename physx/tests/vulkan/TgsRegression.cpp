@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "TgsStaticCases.h"
+#include "TgsFrameCases.h"
 #include "TgsBodies.h"
 #include <limits>
 #include "extensions/PxDefaultAllocator.h"
@@ -92,7 +92,7 @@ static bool run(vk::TgsAverage& kernel,std::istream& reference)
 struct DeviceBuffers
 {
     vk::Context& ctx;
-    vk::Buffer device[8],host[11];
+    vk::Buffer device[9],host[11];
     explicit DeviceBuffers(vk::Context& owner) : ctx(owner) {}
     ~DeviceBuffers()
     {
@@ -273,10 +273,12 @@ struct ContactStats
     }
 };
 
+#include "TgsFrameRegression.h"
+
 bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bool velocity,
                 float& maxRotation,unsigned expectedStatus=0,regression::ContactCase* contacts=nullptr,
                 ContactStats* stats=nullptr,regression::PrepCase* raw=nullptr,vk::Buffer* persistent=nullptr,
-                bool route=false,unsigned routeFault=0)
+                bool route=false,unsigned routeFault=0,regression::FrameCase* frame=nullptr,vk::Buffer* sceneState=nullptr)
 {
     const auto& p=c.p;
     const vk::AverageParams layout={p.bodies,p.start,p.articulations,p.slabs,p.averageBase,p.outputBase,p.lanes};
@@ -368,8 +370,8 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
     {
         packed=contacts->pack();
         if(raw) std::fill(packed.begin(),packed.end(),char(0));
-        if(!h[10].create(pass.ctx,contacts->marked.size()*4,true) ||
-           !h[8].create(pass.ctx,contacts->history.size()*4,true)) return false;
+        if(!frame && (!h[10].create(pass.ctx,contacts->marked.size()*4,true) ||
+           !h[8].create(pass.ctx,contacts->history.size()*4,true))) return false;
         stream.rows=uint32_t(contacts->rows.size());
         stream.partitions=uint32_t(contacts->ends.size());
         stream.ends=route ? plan.ends() : contacts->ends.data();
@@ -382,6 +384,8 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
         stats->staticJobs+=jobs ? jobs : stream.staticCount;
     }
     if(routeFault==8) stream.rows=1;
+    if(frame) return runFrame(pass,ref,*frame,*stats,*sceneState,*persistent,buf,layout,input,source,
+                              geometry,packed,cache,cacheBytes,expectedStatus);
     constexpr auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,copy=VK_PIPELINE_STAGE_TRANSFER_BIT;
     auto uploadPrep=[&]()
     {
@@ -592,6 +596,57 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
     return true;
 }
 
+bool testFrames(vk::TgsBodies& pass,std::istream& ref)
+{
+    DeviceBuffers retained(pass.ctx);
+    ContactStats stats;
+    unsigned cases=0,events=0,reused=0,loaded=0;
+    auto test=[&](regression::FrameCase& c,unsigned status) {
+        float unused=0;
+        auto* contacts=c.mode ? &c : nullptr;
+        if(c.step==1) retained.device[8].destroy(pass.ctx.device);
+        if(!testBodies(pass,ref,c,true,unused,status,contacts,&stats,contacts,&retained.device[7],c.mode!=0,0,&c,&retained.device[8]))
+        {
+            std::fprintf(stderr,"Frame %u mode %u step %u bodies %u forces %d stabilize %d invDt %g expected %u\n",
+                         cases,c.mode,c.step,c.p.bodies,int(c.substepForces),int(c.stabilize),double(c.invDt),status);
+            return false;
+        }
+        return true;
+    };
+    constexpr unsigned faults=9;
+    for(unsigned fault=0;fault<faults;++fault)
+    {
+        regression::FrameCase c(17,2,true,true,true);
+        auto& s=c.sims[c.slots[c.p.start].node];
+        if(fault==0) c.slots[1].node=c.slots[2].node;
+        if(fault==1) c.slots[c.p.start].node=uint32_t(c.nodes.size());
+        if(fault==2) c.slots[0].node=0;
+        if(fault==3) s.inverseInertiaThreshold.z=-1;
+        if(fault==4) s.thresholds.y=std::numeric_limits<float>::quiet_NaN();
+        if(fault==5) s.linearMass.w=-1;
+        if(fault==6) s.sleepAngularScale.w=std::numeric_limits<float>::infinity();
+        if(fault==7) s.rotation={};
+        if(fault==8) s.limitsDamping.z=-1;
+        if(!test(c,fault>=3 ? 32768 : 16384)) return false;
+    }
+    if(!regression::visitFrames([&](regression::FrameCase& c) {
+        if(!test(c,0)) return false;
+        for(const auto& slot:c.slots) events|=slot.sleepFlags;
+        if(c.historyStep) for(size_t i=0;i<c.previousCount;++i)
+        {
+            const auto& f=c.cache[c.previousCount+i];
+            if(f.count==1 && f.id0==255) ++reused;
+            if(c.report[i]>0) ++loaded;
+        }
+        ++cases;
+        return true;
+    },false)) return false;
+    std::printf("TGS frame pre/post integration: %u frames, %u faults, events %x, %u/%u differences, max abs %.9g\n",
+                cases,faults,events,stats.differing,stats.compared,double(stats.maxAbs));
+    std::printf("Resident scene and cache: 120 steps, %u loaded contacts, %u retained anchors\n",loaded,reused);
+    return (events&30)==30 && loaded==120*32 && reused==119*32;
+}
+
 bool runBodies(vk::TgsBodies& pass,std::istream& ref)
 {
     if(!pass.init()) return false;
@@ -797,7 +852,7 @@ bool runBodies(vk::TgsBodies& pass,std::istream& ref)
     std::printf("Moving platform: %u retained anchors, %u rejected after separation\n",platformReused,platformSeparated);
     return platformReused && platformSeparated && staticReused && staticRebuilt && movingLoaded && statics.staticJobs<statics.staticLanes &&
            statics.valid && statics.loaded && generated.valid && routed.valid && routed.compared==generated.compared && routed.differing==generated.differing &&
-           one && two && reused && rebuilt && lastPoint && ref.peek()==std::char_traits<char>::eof();
+           one && two && reused && rebuilt && lastPoint && testFrames(pass,ref) && ref.peek()==std::char_traits<char>::eof();
 }
 }
 

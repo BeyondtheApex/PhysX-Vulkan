@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+struct Params {
+    uint total,start,capacity,outputBase;
+    uint stage,rowSize,substepForces,stabilization;
+    float4 gravityDt;
+    uint frameStatus;
+};
+[[vk::push_constant]] ConstantBuffer<Params> p;
+[[vk::binding(0,0)]] RWStructuredBuffer<uint4> scene;
+[[vk::binding(1,0)]] RWStructuredBuffer<uint4> bodies;
+[[vk::binding(3,0)]] RWStructuredBuffer<uint> status;
+uint nodeBase(uint node) { return p.capacity*14+node*3; }
+uint slotBase(uint slot) { return p.capacity*17+slot*2; }
+
+float3 locked(float3 v,uint flags)
+{
+    return float3((flags&1)!=0 ? 0.0 : v.x,(flags&2)!=0 ? 0.0 : v.y,(flags&4)!=0 ? 0.0 : v.z);
+}
+float inner(float3 a,float3 b) { return mad(a.z,b.z,mad(a.x,b.x,a.y*b.y)); }
+float3 rotate(float4 q,float3 v)
+{
+    float3 d=2.0*v;
+    return mad(q.xyz,inner(q.xyz,d),mad(d,mad(q.w,q.w,-0.5),cross(q.xyz,d)*q.w));
+}
+float3 rotateInv(float4 q,float3 v) { return rotate(float4(-q.xyz,q.w),v); }
+float3 transform(float3 x,float3 y,float3 z,float3 v)
+{
+    return mad(z,v.z,mad(x,v.x,y*v.y));
+}

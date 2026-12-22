@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include "TgsFrameData.h"
+#include "TgsAverage.h"
+
+namespace physx { namespace vk {
+struct FrameStream
+{
+    // [TgsBodySim x capacity][TgsNode x capacity][TgsBodySlot x total].
+    // Slot zero is the static sentinel (node UINT32_MAX). Kinematics then
+    // active dynamics follow it. Slot.node is an unpacked PxNodeIndex::index().
+    const Buffer& scene;
+    // First start entries are static/kinematic inputs. The remaining entries
+    // are GPU outputs. Must be PrepStream::source when contacts are generated.
+    const Buffer& frames;
+    PxU32 capacity;
+    float dt;
+    bool substepForces, stabilization;
+
+    static VkDeviceSize bytes(PxU32 capacity,PxU32 total)
+    {
+        return VkDeviceSize(capacity)*(sizeof(TgsBodySim)+sizeof(TgsNode))+VkDeviceSize(total)*sizeof(TgsBodySlot);
+    }
+};
+
+class TgsFrame
+{
+    friend class TgsBodies;
+    ComputePass pre,post;
+    struct Params
+    {
+        PxU32 total,start,capacity,outputBase;
+        PxU32 stage,rowSize,substepForces,stabilization;
+        TgsVector gravityDt;
+        PxU32 frameStatus;
+    } params = {};
+    explicit TgsFrame(Context& ctx) : pre(ctx),post(ctx) {}
+    bool init();
+    bool prepare(const FrameStream& frame,const AverageParams& p,const Buffer& velocities,
+                 const Buffer& bodies,const Buffer& status,TgsVector gravity,PxU32 frameStatus);
+    void gather(VkCommandBuffer cmd);
+    void integrate(VkCommandBuffer cmd);
+    void dispatch(VkCommandBuffer cmd,ComputePass& pass,PxU32 stage,PxU32 count);
+};
+} }

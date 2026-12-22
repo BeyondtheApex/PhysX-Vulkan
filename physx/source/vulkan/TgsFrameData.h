@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include "TgsPrepData.h"
+#include <cstddef>
+
+namespace physx { namespace vk {
+// Same 14-vector payload as PxgBodySim, including the packed pair of uint16
+// flags. Keep it independent of the CUDA headers in the Vulkan build.
+struct alignas(16) TgsBodySim
+{
+    TgsVector linearMass, angularClamp, limitsDamping, inverseInertiaThreshold;
+    TgsVector sleepLinearFreeze, sleepAngularScale, thresholds;
+    TgsVector rotation, position, actorRotation, actorPositionImpulse;
+    uint32_t articulation, flags;
+    uint16_t locks, disableGravity;
+    float slop;
+    TgsVector externalLinear, externalAngular;
+};
+
+// Node IDs are sparse. Interactions and island touches are inputs, solverIndex
+// is rebuilt each frame and previous velocities are saved before integration.
+struct alignas(16) TgsNode
+{
+    uint32_t solverIndex, interactions, staticTouches, reserved;
+    TgsVector previousLinear, previousAngular;
+};
+
+struct alignas(16) TgsBodySlot
+{
+    uint32_t node, bodyFlags;
+    float reportThreshold;
+    uint32_t reserved;
+    float wakeCounter;
+    uint32_t sleepFlags, reserved1, reserved2;
+};
+
+static_assert(sizeof(TgsBodySim)==224 && offsetof(TgsBodySim,locks)==184 &&
+              sizeof(TgsNode)==48 && sizeof(TgsBodySlot)==32, "TGS scene storage layout");
+} }

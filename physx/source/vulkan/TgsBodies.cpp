@@ -19,20 +19,34 @@ bool TgsBodies::init()
     static const PxU32 code[] = {
 #include "TgsBodies.inl"
     };
-    return create(code,sizeof(code),sizeof(Params),4) && average.init() && contacts.init() && routing.init() && prep.init();
+    return create(code,sizeof(code),sizeof(Params),4) && average.init() && contacts.init() && routing.init() && prep.init() && frame.init();
 }
 
 bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, const Buffer& refs, const Buffer& active,
                            const Buffer& bodies, const Buffer& status, TgsVector gravityStepDt, float invDt,
-                           const ContactStream* stream, const PrepStream* raw)
+                           const ContactStream* stream, const PrepStream* raw,const FrameStream* input)
 {
-    hasContacts = hasPrep = false;
+    hasFrame = hasContacts = hasPrep = false;
     const PxU64 total = PxU64(p.start)+p.bodies;
     // A conflicting status/velocity binding would let the preflight clear live
     // solver state. Reject aliases before recording any transfer or dispatch.
-    const Buffer* all[] = {&velocities,&refs,&active,&bodies,&status,stream ? &stream->data : NULL,
-                           raw ? &raw->source : NULL,raw ? &raw->cache : NULL};
-    for(PxU32 i=0;i<(raw ? 8u : stream ? 6u : 5u);++i)
+    const Buffer* all[10] = {&velocities,&refs,&active,&bodies,&status};
+    PxU32 count=5;
+    if(stream) all[count++]=&stream->data;
+    if(raw)
+    {
+        if(!stream) return false;
+        all[count++]=&raw->source;
+        all[count++]=&raw->cache;
+    }
+    if(input)
+    {
+        if(raw && (input->frames.handle!=raw->source.handle || input->dt!=raw->dt)) return false;
+        if(!stream && p.averageBase!=0) return false;
+        all[count++]=&input->scene;
+        if(!raw) all[count++]=&input->frames;
+    }
+    for(PxU32 i=0;i<count;++i)
     {
         if(!all[i] || !all[i]->handle || !all[i]->size || all[i]->size>ctx.properties.limits.maxStorageBufferRange)
         {
@@ -56,6 +70,12 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
         return false;
     }
     if(!average.prepare(velocities,refs,active,p,&status)) return false;
+    const PxU32 frameStatus = raw ? PxU32(statusBytes(p,stream)/sizeof(PxU32)) : 0;
+    if(input && !frame.prepare(*input,p,velocities,bodies,status,gravityStepDt,frameStatus))
+    {
+        PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Invalid TGS scene storage or frame duration");
+        return false;
+    }
     if(stream && ((stream->staticCount && (!raw || !raw->plan)) ||
                   !contacts.prepare(p,*stream,velocities,active,status)))
     {
@@ -65,7 +85,7 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     const TgsPartitionPlan* plan = raw ? raw->plan : NULL;
     const VkDeviceSize clearBytes = statusBytes(p,stream,raw)-(plan ? plan->tableBytes() : 0);
     const PxU32 routeBase = plan ? PxU32(rowCountOffset(p,*stream,*raw)/4)+1 : 0;
-    if(raw && !prep.prepare(*raw,*stream,p,status,PxU32(statusBytes(p,stream)/4),routeBase,gravityStepDt.w,invDt))
+    if(raw && !prep.prepare(*raw,*stream,p,status,frameStatus+1,routeBase,gravityStepDt.w,invDt))
     {
         PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Invalid TGS preparation input or cache span");
         return false;
@@ -83,6 +103,8 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     }
     vkCmdFillBuffer(cmd,status.handle,0,clearBytes,0);
     dependency(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+    hasFrame=input!=NULL;
+    if(hasFrame) frame.gather(cmd);
     if(plan) routing.record(cmd,*plan);
     if(stream)
     {
@@ -138,9 +160,9 @@ void TgsBodies::propagate(bool velocityIteration)
 
 bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityIterations, bool substepForces)
 {
-    if(!hasContacts || !positionIterations)
+    if((!hasContacts && !hasFrame) || !positionIterations || (hasFrame && bool(frame.params.substepForces)!=substepForces))
     {
-        PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Missing TGS contacts or position iterations");
+        PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Missing TGS input, zero iterations or inconsistent force mode");
         return false;
     }
     float elapsed = 0;
@@ -163,6 +185,7 @@ bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityItera
         propagate(true);
     }
     writeContactReports();
+    finishFrame();
     return true;
 }
 } }
