@@ -1,0 +1,231 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+struct Params {
+    uint records,pairs,capacity,rowSize;
+    uint stage,entries,level,parent;
+};
+struct Query {
+    float4 lo,hi,shapePos,shapeQ,localCenter,meshPos,meshQ,scale,scaleQ;
+    uint base,manager,meshShape,reserved;
+};
+[[vk::push_constant]] ConstantBuffer<Params> p;
+[[vk::binding(0,0)]] StructuredBuffer<uint4> geometry;
+[[vk::binding(1,0)]] StructuredBuffer<Query> queries;
+[[vk::binding(2,0)]] RWStructuredBuffer<uint4> scratch;
+[[vk::binding(3,0)]] RWStructuredBuffer<uint4> candidates;
+
+// The node arity is fixed by the SDK. All 32 invocations synchronize
+// through workgroup memory, including on devices with narrower waves.
+groupshared uint2 partial[32];
+groupshared uint2 pending[320];
+groupshared uint bits;
+
+uint2 accumulate(uint2 a,uint2 b)
+{
+    uint lo=a.x+b.x;
+    return uint2(lo,a.y+b.y+uint(lo<a.x));
+}
+void scan(uint job,uint lane)
+{
+    uint i=32*job+lane;
+    uint2 v=0;
+    if(i<p.entries) v=scratch[p.level+i].xy;
+    partial[lane]=v;
+    GroupMemoryBarrierWithGroupSync();
+    for(uint step=1;step<32;step*=2) {
+        if(lane>=step) v=accumulate(v,partial[lane-step]);
+        GroupMemoryBarrierWithGroupSync();
+        partial[lane]=v;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if(i<p.entries) scratch[p.level+i].z=lane!=0 ? partial[(lane+31)%32].x : 0;
+    if(lane==31) {
+        if(p.parent!=0) scratch[p.parent+job]=uint4(v,0,0);
+        else {
+            uint error=scratch[0].x;
+            if(v.y!=0 || v.x>p.capacity) error|=4;
+            scratch[0]=uint4(error,v,0);
+        }
+    }
+}
+float inner(float3 a,float3 b) { return mad(a.z,b.z,mad(a.x,b.x,a.y*b.y)); }
+float3 cross3(float3 a,float3 b)
+{
+    precise float3 sub=a.zxy*b.yzx;
+    return mad(a.yzx,b.zxy,-sub);
+}
+float4 inv(float4 q) { return float4(-q.xyz,q.w); }
+float3 rotate(float4 q,float3 v)
+{
+    float3 d=v*2;
+    return mad(q.xyz,inner(q.xyz,d),mad(d,mad(q.w,q.w,-0.5),cross3(q.xyz,d)*q.w));
+}
+float3 vertexSpace(Query q,float3 v)
+{
+    return rotate(inv(q.scaleQ),rotate(q.scaleQ,v)/q.scale.xyz);
+}
+float3 world(Query q,float3 v)
+{
+    v=rotate(inv(q.scaleQ),rotate(q.scaleQ,v)*q.scale.xyz);
+    return rotate(q.meshQ,v)+q.meshPos.xyz;
+}
+bool unit(float4 q) { return all(isfinite(q)) && abs(dot(q,q)-1)<0.02; }
+bool valid(Query q)
+{
+    return q.base<p.records && q.reserved==0 && all(isfinite(q.lo)) && all(isfinite(q.hi)) &&
+           all(q.lo.xyz<=q.hi.xyz) && min(q.lo.w,q.hi.w)>=0 &&
+           unit(q.shapeQ) && unit(q.meshQ) && unit(q.scaleQ) &&
+           all(isfinite(q.scale.xyz)) && all(q.scale.xyz!=0) &&
+           all(isfinite(q.shapePos.xyz)) && all(isfinite(q.localCenter.xyz)) && all(isfinite(q.meshPos.xyz));
+}
+
+// Akenine-Moller triangle/box SAT. Preserve the choice of edge
+// endpoints in GuIntersectionTriangleBoxRef for grazing contacts.
+bool edgeTest(float3 edge,float3 a,float3 b,float3 c,float3 d,float3 extent)
+{
+    float3 x=cross3(a,edge),y=cross3(b,edge);
+    x.z=cross3(c,edge).z;
+    y.z=cross3(d,edge).z;
+    float3 f=abs(edge);
+    float3 r=mad(f.zxy,extent.yzx,f.yzx*extent.zxy);
+    return all(min(x,y)<=r) && all(max(x,y)>=-r);
+}
+bool triangleBox(float3 a,float3 b,float3 c,float3 extent)
+{
+    if(any(min(min(a,b),c)>extent) || any(max(max(a,b),c)<-extent)) return false;
+    if(all(abs(a)<=extent) || all(abs(b)<=extent) || all(abs(c)<=extent)) return true;
+    float3 u=b-a,v=c-b,w=a-c;
+    if(!edgeTest(u,a,c,b,c,extent) || !edgeTest(v,a,c,a,b,extent) ||
+       !edgeTest(w,a,b,b,c,extent)) return false;
+    float3 n=cross3(u,v);
+    return abs(inner(n,a))<=inner(abs(n),extent);
+}
+uint vote(bool active,uint lane)
+{
+    if(lane==0) bits=0;
+    GroupMemoryBarrierWithGroupSync();
+    if(active) InterlockedOr(bits,1u<<lane);
+    GroupMemoryBarrierWithGroupSync();
+    uint result=bits;
+    GroupMemoryBarrierWithGroupSync();
+    return result;
+}
+void fail(uint error,uint lane)
+{
+    if(lane==0) InterlockedOr(scratch[0].x,error);
+}
+void traverse(uint job,uint lane)
+{
+    bool emit=p.stage==3;
+    // During the count pass the error word is an atomic destination.
+    // Read it only after the dispatch barrier that precedes emission.
+    if(emit) {
+        if(scratch[0].x!=0) return;
+    }
+    Query q=queries[job];
+    if(!emit && lane==0) scratch[1+job]=0;
+    if(!valid(q)) { fail(1,lane); return; }
+    uint4 h=geometry[q.base];
+    uint left=p.records-q.base;
+    if(any(h.xyz==0) || h.x>=h.w || h.w>=left || h.y>left-h.w || h.z>(left-h.w-h.y)/3) {
+        fail(2,lane); return;
+    }
+    uint start=0;
+    if(emit) start=scratch[1+job].z;
+    float margin=q.lo.w+q.hi.w;
+    float3 center=(q.hi.xyz+q.lo.xyz)*0.5,extent=(q.hi.xyz-q.lo.xyz)*0.5+margin;
+    float4 meshInv=inv(q.meshQ);
+    float3 local=rotate(meshInv,q.shapePos.xyz-q.meshPos.xyz);
+    float3 com=vertexSpace(q,local+rotate(meshInv,rotate(q.shapeQ,q.localCenter.xyz)));
+    float3 mid=vertexSpace(q,rotate(meshInv,center-q.meshPos.xyz));
+    float3 radius=abs(vertexSpace(q,rotate(meshInv,float3(extent.x,0,0))))+
+                  abs(vertexSpace(q,rotate(meshInv,float3(0,extent.y,0))))+
+                  abs(vertexSpace(q,rotate(meshInv,float3(0,0,extent.z))));
+    if(!all(isfinite(com)) || !all(isfinite(mid)) || !all(isfinite(radius))) {
+        fail(1,lane); return;
+    }
+    uint verts=q.base+h.w,faces=verts+h.y;
+    uint depth=0,current=0,found=0,visited=0;
+    while(true) {
+        if((current&1)==0) {
+            uint node=current>>1;
+            if(node>=h.x || ++visited>h.x) { fail(2,lane); return; }
+            uint2 row=geometry[q.base+1+node].xy;
+            if(row.x<=h.x || row.x>=h.w || row.y==0 || row.y>32 || row.y*2>h.w-row.x) {
+                fail(2,lane); return;
+            }
+            uint index=q.base+row.x;
+            bool overlap=false;
+            if(lane<row.y) {
+                float3 lo=asfloat(geometry[index+2*lane].xyz),hi=asfloat(geometry[index+2*lane+1].xyz);
+                overlap=all(lo<=mid+radius) && all(hi>=mid-radius);
+            }
+            uint mask=vote(overlap,lane);
+            if(mask!=0) {
+                if(depth==320) { fail(2,lane); return; }
+                if(lane==0) pending[depth]=uint2(index,mask);
+                depth++;
+            }
+        } else {
+            uint first=current>>7,n=(current>>1)&63;
+            if(n==0 || n>32 || first>=h.z || n>h.z-first) { fail(2,lane); return; }
+            uint t=first+lane;
+            bool hit=false;
+            uint4 tri=0;
+            if(lane<n) {
+                tri=geometry[faces+3*t];
+                if(any(tri.xyz>=h.y) || tri.w>=h.z) {
+                    if(!emit) InterlockedOr(scratch[0].x,2u);
+                } else {
+                    float3 a=asfloat(geometry[verts+tri.x].xyz);
+                    float3 b=asfloat(geometry[verts+tri.y].xyz);
+                    float3 c=asfloat(geometry[verts+tri.z].xyz);
+                    float3 normal=cross3(b-a,c-a);
+                    float length2=inner(normal,normal);
+                    if(length2>0) {
+                        normal*=rsqrt(length2);
+                        if(inner(normal,com)>=inner(normal,a))
+                            hit=triangleBox(world(q,a)-center,world(q,b)-center,world(q,c)-center,extent);
+                    }
+                }
+            }
+            uint mask=vote(hit,lane);
+            uint count=countbits(mask);
+            if(count>h.z-found) { fail(2,lane); return; }
+            if(hit && emit) {
+                uint rank=found+countbits(mask&((1u<<lane)-1));
+                uint outId=2*(start+rank);
+                uint2 info=geometry[faces+3*t+2].xy;
+                candidates[outId]=uint4(q.manager,t,rank,q.meshShape);
+                candidates[outId+1]=uint4(tri.w,info,0);
+            }
+            found+=count;
+        }
+        if(depth==0) break;
+        // Visit children in descending slot order, equivalent to pushing
+        // matching lanes in increasing order and popping a LIFO. One mask
+        // per level replaces the flat pending-node stack.
+        GroupMemoryBarrierWithGroupSync();
+        uint2 top=pending[depth-1];
+        uint slot=firstbithigh(top.y);
+        current=geometry[top.x+2*slot].w;
+        top.y^=1u<<slot;
+        GroupMemoryBarrierWithGroupSync();
+        if(top.y==0) depth--;
+        else if(lane==0) pending[depth-1]=top;
+    }
+    if(!emit && lane==0) scratch[1+job]=uint4(found,0,0,0);
+}
+[numthreads(32,1,1)]
+void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
+{
+    uint job=group.x+group.y*p.rowSize;
+    if(p.stage==0 || p.stage==3) {
+        if(job<p.pairs) traverse(job,lane);
+    } else if(32*job<p.entries) {
+        if(p.stage==1) scan(job,lane);
+        else if(32*job+lane<p.entries) scratch[p.level+32*job+lane].z+=scratch[p.parent+job].z;
+    }
+}

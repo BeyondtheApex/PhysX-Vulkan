@@ -3,6 +3,8 @@
 #include "TgsBodies.h"
 #include "PrimitiveCases.h"
 #include "PrimitiveNphase.h"
+#include "MeshMidphase.h"
+#include "MeshCases.h"
 #include "PrimitiveManagers.h"
 #include "PxContact.h"
 #include "ContactEvents.h"
@@ -291,6 +293,7 @@ struct ContactStats
 #include "ContactEventRegression.h"
 #include "PrimitiveManagerRegression.h"
 #include "PrimitiveRegression.h"
+#include "MeshRegression.h"
 
 bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bool velocity,
                 float& maxRotation,unsigned expectedStatus=0,regression::ContactCase* contacts=nullptr,
@@ -944,7 +947,7 @@ bool runBodies(vk::TgsBodies& pass,std::istream& ref)
     return platformReused && platformSeparated && staticReused && staticRebuilt && movingLoaded && statics.staticJobs<statics.staticLanes &&
            statics.valid && statics.loaded && generated.valid && routed.valid && routed.compared==generated.compared && routed.differing==generated.differing &&
            one && two && reused && rebuilt && lastPoint && testFrames(pass,ref) && runPrimitives(pass.ctx,ref) &&
-           ref.peek()==std::char_traits<char>::eof();
+           runMeshes(pass.ctx,ref) && ref.peek()==std::char_traits<char>::eof();
 }
 }
 

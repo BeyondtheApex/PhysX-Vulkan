@@ -258,6 +258,7 @@ struct UpstreamContacts
 #include "TgsPrepReference.cuh"
 #include "TgsFrameReference.cuh"
 #include "PrimitiveReference.cuh"
+#include "MeshReference.cuh"
 #include "TgsRoutingReference.cuh"
 
 static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velocity=false,FILE* file=nullptr,
@@ -455,5 +456,6 @@ int main(int argc,char** argv)
     },true)) return 5;
     std::printf("Upstream TGS pre/post integration: %u frames\n",cases);
     if(!writePrimitives(file)) return 5;
+    if(!regression::mesh::writeMesh(file)) return 7;
     return std::fclose(file)!=0;
 }

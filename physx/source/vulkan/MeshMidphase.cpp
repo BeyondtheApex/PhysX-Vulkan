@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "MeshMidphase.h"
+#include "mesh/GuTriangleMesh.h"
+#include "mesh/GuBV32.h"
+
+namespace physx { namespace vk {
+namespace {
+struct Params
+{
+    PxU32 records,pairs,capacity,rowSize;
+    PxU32 stage,entries,level,parent;
+};
+MeshRecord point(const PxVec3& v,PxU32 w)
+{
+    MeshRecord r;
+    PxMemCopy(&r,&v,sizeof(v));
+    r.w=w;
+    return r;
+}
+PxU32 groups(PxU32 n) { return n/32+PxU32(n%32!=0); }
+}
+
+bool TriangleMeshes::append(const PxTriangleMesh& mesh,PxU32& base)
+{
+    const Gu::TriangleMesh& m=static_cast<const Gu::TriangleMesh&>(mesh);
+    const Gu::BV32Tree* tree=m.mGRB_BV32Tree;
+    const PxU32 nv=m.getNbVerticesFast(),nt=m.getNbTrianglesFast();
+    if(!nv || !nt || !tree || !tree->mPackedNodes || !tree->mNbPackedNodes || !m.mGRB_triIndices ||
+       !m.mGRB_triAdjacencies || !m.mGRB_faceRemap || !m.getVerticesFast()) return false;
+    const PxU32 nn=tree->mNbPackedNodes;
+    PxU64 slots=0;
+    for(PxU32 i=0;i<nn;i++)
+    {
+        const PxU32 count=tree->mPackedNodes[i].mNbNodes;
+        if(!count || count>32) return false;
+        slots+=count;
+    }
+    const PxU64 required=1+PxU64(nn)+2*slots+nv+3*PxU64(nt);
+    if(required+size()>PX_MAX_U32/sizeof(MeshRecord)) return false;
+    // Validate a rooted tree and an exact partition of triangle ids before
+    // appending. In particular, overlapping leaves cannot duplicate contacts.
+    PxArray<PxU8> seen;
+    PxArray<PxU16> depth;
+    if(!seen.reserve(nn+nt) || !depth.reserve(nn)) return false;
+    seen.resize(nn+nt,PxU8(0));
+    // The SDK's <=32 triangle fast path leaves mDepth uninitialized.
+    // Derive it from child links for both cooked and deserialized trees.
+    depth.resize(nn,PxU16(0));
+    seen[0]=1;
+    for(PxU32 i=0;i<nn;i++)
+    {
+        const Gu::BV32DataPacked& node=tree->mPackedNodes[i];
+        if(!seen[i] || depth[i]>=320) return false;
+        for(PxU32 j=0;j<node.mNbNodes;j++)
+        {
+            const PxVec3 lo=node.mMin[j].getXYZ(),hi=node.mMax[j].getXYZ();
+            if(!lo.isFinite() || !hi.isFinite() || lo.x>hi.x || lo.y>hi.y || lo.z>hi.z) return false;
+            if(node.isLeaf(j))
+            {
+                const PxU32 start=node.getPrimitiveStartIndex(j),n=node.getNbReferencedPrimitives(j);
+                if(!n || n>32 || start>=nt || n>nt-start) return false;
+                for(PxU32 k=0;k<n;k++) if(seen[nn+start+k]++) return false;
+            }
+            else
+            {
+                const PxU32 child=node.getChildOffset(j);
+                if(child<=i || child>=nn || seen[child]++) return false;
+                depth[child]=PxU16(depth[i]+1);
+            }
+        }
+    }
+    const PxU16* small=m.has16BitIndices() ? static_cast<const PxU16*>(m.mGRB_triIndices) : NULL;
+    const PxU32* large=static_cast<const PxU32*>(m.mGRB_triIndices);
+    const PxVec3* vertices=m.getVerticesFast();
+    for(PxU32 i=0;i<nv;i++) if(!vertices[i].isFinite()) return false;
+    for(PxU32 i=0;i<nt;i++)
+    {
+        if(!seen[nn+i] || m.mGRB_faceRemap[i]>=nt) return false;
+        for(PxU32 j=3*i;j<3*i+3;j++) if((small ? small[j] : large[j])>=nv) return false;
+    }
+    const PxU32 pos=size(),verts=1+nn+2*PxU32(slots);
+    if(!records.reserve(pos+PxU32(required))) return false;
+    records.pushBack({nn,nv,nt,verts});
+    PxU32 offset=1+nn;
+    for(PxU32 i=0;i<nn;i++)
+    {
+        const PxU32 count=tree->mPackedNodes[i].mNbNodes;
+        records.pushBack({offset,count,0,0});
+        offset+=count*2;
+    }
+    for(PxU32 i=0;i<nn;i++)
+    {
+        const Gu::BV32DataPacked& node=tree->mPackedNodes[i];
+        for(PxU32 j=0;j<node.mNbNodes;j++)
+        {
+            const PxU32 code=node.isLeaf(j) ? node.mData[j] : (node.getChildOffset(j)<<1);
+            records.pushBack(point(node.mMin[j].getXYZ(),code));
+            records.pushBack(point(node.mMax[j].getXYZ(),0));
+        }
+    }
+    for(PxU32 i=0;i<nv;i++) records.pushBack(point(vertices[i],0));
+    const PxU16* materials=m.getMaterials();
+    const PxU32* remap=m.getFaceRemap();
+    const PxU8* adjacency=static_cast<const PxU8*>(m.mGRB_triAdjacencies);
+    for(PxU32 i=0;i<nt;i++)
+    {
+        const PxU32 face=m.mGRB_faceRemap[i];
+        const PxU32 j=3*i;
+        records.pushBack({small ? PxU32(small[j]) : large[j],small ? PxU32(small[j+1]) : large[j+1],
+                          small ? PxU32(small[j+2]) : large[j+2],face});
+        MeshRecord adj;
+        PxMemCopy(&adj,adjacency+i*16,16);
+        records.pushBack(adj);
+        records.pushBack({materials ? PxU32(materials[face]) : 0u,remap ? remap[face] : PX_MAX_U32,0,0});
+    }
+    base=pos;
+    return true;
+}
+
+VkDeviceSize MeshStream::scratchBytes() const
+{
+    VkDeviceSize entries=pairs;
+    for(PxU32 n=pairs;n>32;) { n=groups(n); entries+=n; }
+    return sizeof(MeshStatus)+entries*sizeof(MeshRange);
+}
+bool MeshMidphase::init()
+{
+    static const PxU32 code[]={
+#include "MeshMidphase.inl"
+    };
+    return create(code,sizeof(code),sizeof(Params),4);
+}
+bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
+{
+    const Buffer* buffers[]={&s.geometry,&s.queries,&s.scratch,&s.candidates};
+    if(!target || !s.scratch.handle || s.scratch.size<s.scratchBytes()) return false;
+    if(s.pairs && (!s.records || s.geometry.size<VkDeviceSize(s.records)*16 ||
+       s.queries.size<VkDeviceSize(s.pairs)*sizeof(MeshQuery) ||
+       s.candidates.size<VkDeviceSize(s.capacity)*sizeof(MeshCandidate))) return false;
+    for(PxU32 i=0;i<4;i++)
+    {
+        if(s.pairs && (!buffers[i]->handle || !buffers[i]->size ||
+                       buffers[i]->size>ctx.properties.limits.maxStorageBufferRange)) return false;
+        for(PxU32 j=0;j<i;j++)
+            if(buffers[i]->handle && buffers[i]->handle==buffers[j]->handle) return false;
+    }
+    VkMemoryBarrier dep={};
+    dep.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    const auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,copy=VK_PIPELINE_STAGE_TRANSFER_BIT;
+    dep.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+    dep.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(target,compute|copy,copy,0,1,&dep,0,NULL,0,NULL);
+    vkCmdFillBuffer(target,s.scratch.handle,0,sizeof(MeshStatus),0);
+    dep.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(target,compute|copy,compute,0,1,&dep,0,NULL,0,NULL);
+    if(!s.pairs) return true;
+    updateBindings(buffers,4);
+    bind(target);
+    dep.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+    auto dispatch=[&](PxU32 stage,PxU32 n,PxU32 level,PxU32 parent)
+    {
+        const PxU32 jobs=stage==0 || stage==3 ? n : groups(n);
+        const PxU32 rows=(jobs+65534)/65535,width=(jobs+rows-1)/rows;
+        const Params params={s.records,s.pairs,s.capacity,width,stage,n,level,parent};
+        vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
+        vkCmdDispatch(target,width,rows,1);
+        vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
+    };
+    dispatch(0,s.pairs,1,0);
+    PxU32 counts[7]={s.pairs},levels[7]={1},depth=0;
+    while(counts[depth]>32)
+    {
+        const PxU32 next=levels[depth]+counts[depth];
+        dispatch(1,counts[depth],levels[depth],next);
+        counts[depth+1]=groups(counts[depth]);
+        levels[++depth]=next;
+    }
+    dispatch(1,counts[depth],levels[depth],0);
+    while(depth)
+    {
+        --depth;
+        dispatch(2,counts[depth],levels[depth],levels[depth+1]);
+    }
+    dispatch(3,s.pairs,1,0);
+    return true;
+}
+} }

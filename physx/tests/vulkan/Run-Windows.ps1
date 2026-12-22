@@ -52,6 +52,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]BoxPcmNphase.inl') -or
                 !($dependencies -match 'vulkan[/\\]HullPcmNphase.inl') -or
                 !($dependencies -match 'vulkan[/\\]PolyNphase.inl') -or
+                !($dependencies -match 'vulkan[/\\]MeshMidphase.inl') -or
                 !($dependencies -match 'vulkan[/\\]ContactChanges.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrimitive.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrep.inl')) {
@@ -89,6 +90,10 @@ function New-TgsReference {
     $box = (Get-ChildItem $build -Recurse -Filter 'cudaBox.cu.obj').FullName
     $primitive = (Get-ChildItem $build -Recurse -Filter 'cudaSphere.cu.obj').FullName
     $changeKernels = (Get-ChildItem $build -Recurse -Filter 'cudaGJKEPA.cu.obj').FullName
+    $meshKernels = (Get-ChildItem $build -Recurse -Filter 'convexMeshMidphase.cu.obj').FullName
+    $bin = (Get-ChildItem "$build/lib/bin/*/release/PhysXCommon_64.dll").DirectoryName
+    $root = "$Workspace/upstream/PhysX/physx/source"
+    $flags += @("-I$root/gpunarrowphase/src/CUDA","-I$root/geomutils/src/mesh","-I$root/geomutils/src")
     # Compile the pinned SDK's private box packing routines unchanged.
     $geometry = Get-Content "$Workspace/upstream/PhysX/physx/source/gpunarrowphase/src/PxgGeometryManager.cpp" -Raw
     $hull = [regex]::Matches($geometry,'(?ms)^static (?:PxU64 computeBoxHullByteSize\(\)|void layOutBoxHull\(void\* mem\))\s*\{.*?^\}')
@@ -96,12 +101,12 @@ function New-TgsReference {
     $hull.Value | Set-Content "$build/ReferenceBoxHull.inl" -Encoding utf8NoBOM
     nvcc "-I$build" -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @flags "-I$Workspace/upstream/PhysX/physx/source/gpusolver/src/CUDA" -c "$PSScriptRoot/TgsReference.cu" -o "$build/tgs-driver.obj"
     if ($LASTEXITCODE) { throw 'TGS reference driver compilation failed' }
-    link /nologo "$build/tgs-driver.obj" $solver $prep $pre $initStatic $post $primitive $box $changeKernels "$env:CUDA_PATH/lib/x64/cudart.lib" "/out:$build/tgs-reference.exe"
+    link /nologo "$build/tgs-driver.obj" $solver $prep $pre $initStatic $post $primitive $box $changeKernels $meshKernels "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib "/out:$bin/tgs-reference.exe"
     if ($LASTEXITCODE) { throw 'TGS reference link failed' }
     # A concurrent replay must never see a truncated or partially written file.
     $pending = Join-Path $build ("tgs-" + [Guid]::NewGuid().ToString('N') + ".partial")
     try {
-        & "$build/tgs-reference.exe" $pending
+        & "$bin/tgs-reference.exe" $pending
         if ($LASTEXITCODE) { throw 'TGS reference execution failed' }
         [System.IO.File]::Move($pending, "$build/tgs.ref", $true)
     } finally {
@@ -163,6 +168,11 @@ function Invoke-TgsRegression([string]$Reference) {
             throw "$shader arithmetic, group size, synchronization or subgroup independence changed"
         }
     }
+    $mesh = spirv-dis "$build/vulkan/MeshMidphase.spv"
+    if ($LASTEXITCODE -or !($mesh -match 'OpControlBarrier') -or !($mesh -match 'LocalSize 32 1 1') -or
+        !($mesh -match 'OpAtomicOr') -or ($mesh -match 'OpGroupNonUniform')) {
+        throw 'Mesh traversal requires workgroup synchronization independent of subgroup width'
+    }
     $gather = spirv-dis "$build/vulkan/TgsPrimitive.spv"
     if ($LASTEXITCODE -or !($gather -match 'OpAtomicOr')) {
         throw 'TGS primitive input lost ownership validation'
@@ -176,13 +186,13 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($changes -match 'OpControlBarrier') -or ($changes -match 'OpAtomicIAdd')) {
         throw 'Contact compaction lost workgroup barriers or stable indexing'
     }
-    $kernels = 'Context','ComputePass','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','PrimitiveNphase','PrimitiveManagers','RigidPartition','ContactChanges','ContactEvents' | ForEach-Object { "$objects/$_.cpp.obj" }
+    $kernels = 'Context','ComputePass','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','PrimitiveNphase','MeshMidphase','PrimitiveManagers','RigidPartition','ContactChanges','ContactEvents' | ForEach-Object { "$objects/$_.cpp.obj" }
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsContactManager.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsIslandSim.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsSimpleIslandManager.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/PhysXTask.dir/__/__/task/src/TaskManager.cpp.obj"
     $internal = 'lowlevel/software/include','lowlevel/common/include/pipeline','lowlevel/api/include','common/src','geomutils/src' | ForEach-Object { "/I$sdk/source/$_" }
-    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" @internal "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/TgsRegression.cpp" "/Fo$build/tgs.obj" "/Fe$bin/tgs.exe" /link @kernels "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
+    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" @internal "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/TgsRegression.cpp" "/Fo$build/tgs.obj" "/Fe$bin/tgs.exe" /link @kernels "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan TGS test compilation failed' }
     & "$bin/tgs.exe" $Reference 2>&1 | Tee-Object -FilePath "$build/tgs.log"
     if ($LASTEXITCODE -or (Select-String -Path "$build/tgs.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
