@@ -1,0 +1,40 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+struct Params {
+    uint records,pairs,capacity,rowSize;
+    uint stage,entries,level,parent,spheres;
+};
+struct Query {
+    float4 lo,hi,shapePos,shapeQ,localCenter,meshPos,meshQ,scale,scaleQ;
+    uint base,manager,meshShape,reserved;
+};
+[[vk::push_constant]] ConstantBuffer<Params> p;
+[[vk::binding(0,0)]] StructuredBuffer<uint4> geometry;
+[[vk::binding(1,0)]] StructuredBuffer<Query> queries;
+[[vk::binding(2,0)]] RWStructuredBuffer<uint4> scratch;
+[[vk::binding(3,0)]] RWStructuredBuffer<uint4> candidates;
+// Each query owns a separate table of exactly range.x buckets. Node
+// storage is indexed by candidate ID. Every node fits even if all keys
+// collide. Zero terminates a chain and nonzero links encode id + 1.
+uint bucket(uint4 range,uint triangle)
+{
+    return p.level+range.z+(triangle%range.x);
+}
+float inner(float3 a,float3 b) { return mad(a.z,b.z,mad(a.x,b.x,a.y*b.y)); }
+float3 cross3(float3 a,float3 b)
+{
+    precise float3 sub=a.zxy*b.yzx;
+    return mad(a.yzx,b.zxy,-sub);
+}
+float4 inv(float4 q) { return float4(-q.xyz,q.w); }
+float3 rotate(float4 q,float3 v)
+{
+    float3 d=v*2;
+    return mad(q.xyz,inner(q.xyz,d),mad(d,mad(q.w,q.w,-0.5),cross3(q.xyz,d)*q.w));
+}
+float3 vertexSpace(Query q,float3 v)
+{
+    return rotate(inv(q.scaleQ),rotate(q.scaleQ,v)/q.scale.xyz);
+}

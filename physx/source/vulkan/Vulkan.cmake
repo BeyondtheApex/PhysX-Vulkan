@@ -9,6 +9,8 @@ function(px_compile_compute name)
     set(includes "")
     if(name MATCHES "^Tgs(Pre|Post)$")
         list(APPEND includes "${_vk_src}/TgsFrame.slangh")
+    elseif(name MATCHES "^(MeshMidphase|SphereMesh|MeshPost)$")
+        list(APPEND includes "${_vk_src}/MeshShared.slangh")
     elseif(name STREQUAL "PolyNphase")
         list(APPEND includes "${_vk_src}/PrimitiveNphase.slang" "${_vk_src}/BoxPlaneContacts.slangh"
             "${_vk_src}/PolyContacts.slangh" "${_vk_src}/PolyWitness.slangh")
@@ -37,6 +39,8 @@ endfunction()
 
 px_compile_compute(BroadPhase)
 px_compile_compute(MeshMidphase -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
+px_compile_compute(MeshPost)
+px_compile_compute(SphereMesh -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(TgsRouting)
 # Slang 2026.1's direct emitter drops NoContraction for this shader. Preserve
 # the SDK's separate FP32 multiply and add through Slang's GLSL emission path.

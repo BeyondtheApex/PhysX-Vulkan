@@ -8,7 +8,7 @@ namespace {
 struct Params
 {
     PxU32 records,pairs,capacity,rowSize;
-    PxU32 stage,entries,level,parent;
+    PxU32 stage,entries,level,parent,spheres;
 };
 MeshRecord point(const PxVec3& v,PxU32 w)
 {
@@ -35,8 +35,11 @@ bool TriangleMeshes::append(const PxTriangleMesh& mesh,PxU32& base)
         if(!count || count>32) return false;
         slots+=count;
     }
-    const PxU64 required=1+PxU64(nn)+2*slots+nv+3*PxU64(nt);
+    const PxU64 required=1+PxU64(nn)+2*slots+nv+3*PxU64(nt)+(3*PxU64(nt)+3)/4;
     if(required+size()>PX_MAX_U32/sizeof(MeshRecord)) return false;
+    const PxU32* starts=m.mAccumulatedTrianglesRef;
+    const PxU32* refs=m.mTrianglesReferences;
+    if(!starts || !refs || starts[0] || m.mNbTrianglesReferences!=3*nt) return false;
     // Validate a rooted tree and an exact partition of triangle ids before
     // appending. In particular, overlapping leaves cannot duplicate contacts.
     PxArray<PxU8> seen;
@@ -72,7 +75,12 @@ bool TriangleMeshes::append(const PxTriangleMesh& mesh,PxU32& base)
     const PxU16* small=m.has16BitIndices() ? static_cast<const PxU16*>(m.mGRB_triIndices) : NULL;
     const PxU32* large=static_cast<const PxU32*>(m.mGRB_triIndices);
     const PxVec3* vertices=m.getVerticesFast();
-    for(PxU32 i=0;i<nv;i++) if(!vertices[i].isFinite()) return false;
+    for(PxU32 i=0;i<nv;i++)
+    {
+        const PxU32 end=i+1==nv ? 3*nt : starts[i+1];
+        if(!vertices[i].isFinite() || starts[i]>end || end>3*nt) return false;
+        for(PxU32 j=starts[i];j<end;j++) if(refs[j]>=nt) return false;
+    }
     for(PxU32 i=0;i<nt;i++)
     {
         if(!seen[nn+i] || m.mGRB_faceRemap[i]>=nt) return false;
@@ -98,7 +106,7 @@ bool TriangleMeshes::append(const PxTriangleMesh& mesh,PxU32& base)
             records.pushBack(point(node.mMax[j].getXYZ(),0));
         }
     }
-    for(PxU32 i=0;i<nv;i++) records.pushBack(point(vertices[i],0));
+    for(PxU32 i=0;i<nv;i++) records.pushBack(point(vertices[i],starts[i]));
     const PxU16* materials=m.getMaterials();
     const PxU32* remap=m.getFaceRemap();
     const PxU8* adjacency=static_cast<const PxU8*>(m.mGRB_triAdjacencies);
@@ -113,6 +121,12 @@ bool TriangleMeshes::append(const PxTriangleMesh& mesh,PxU32& base)
         records.pushBack(adj);
         records.pushBack({materials ? PxU32(materials[face]) : 0u,remap ? remap[face] : PX_MAX_U32,0,0});
     }
+    for(PxU32 i=0;i<3*nt;i+=4)
+    {
+        MeshRecord ref={};
+        PxMemCopy(&ref,refs+i,PxMin(4u,3*nt-i)*sizeof(PxU32));
+        records.pushBack(ref);
+    }
     base=pos;
     return true;
 }
@@ -121,14 +135,22 @@ VkDeviceSize MeshStream::scratchBytes() const
 {
     VkDeviceSize entries=pairs;
     for(PxU32 n=pairs;n>32;) { n=groups(n); entries+=n; }
-    return sizeof(MeshStatus)+entries*sizeof(MeshRange);
+    return sizeof(MeshStatus)+(entries+(spheres ? capacity : 0))*sizeof(MeshRange);
 }
 bool MeshMidphase::init()
 {
     static const PxU32 code[]={
 #include "MeshMidphase.inl"
     };
-    return create(code,sizeof(code),sizeof(Params),4);
+    static const PxU32 sphereCode[]={
+#include "SphereMesh.inl"
+    };
+    static const PxU32 postCode[]={
+#include "MeshPost.inl"
+    };
+    return create(code,sizeof(code),sizeof(Params),4) &&
+           sphere.create(sphereCode,sizeof(sphereCode),sizeof(Params),4) &&
+           post.create(postCode,sizeof(postCode),sizeof(Params),4);
 }
 bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
 {
@@ -136,7 +158,7 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
     if(!target || !s.scratch.handle || s.scratch.size<s.scratchBytes()) return false;
     if(s.pairs && (!s.records || s.geometry.size<VkDeviceSize(s.records)*16 ||
        s.queries.size<VkDeviceSize(s.pairs)*sizeof(MeshQuery) ||
-       s.candidates.size<VkDeviceSize(s.capacity)*sizeof(MeshCandidate))) return false;
+       s.candidates.size<s.candidateBytes() || (s.spheres && !s.scratch.indirect))) return false;
     for(PxU32 i=0;i<4;i++)
     {
         if(s.pairs && (!buffers[i]->handle || !buffers[i]->size ||
@@ -149,7 +171,7 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
     const auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,copy=VK_PIPELINE_STAGE_TRANSFER_BIT;
     dep.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
     dep.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
-    vkCmdPipelineBarrier(target,compute|copy,copy,0,1,&dep,0,NULL,0,NULL);
+    vkCmdPipelineBarrier(target,compute|copy|VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,copy,0,1,&dep,0,NULL,0,NULL);
     vkCmdFillBuffer(target,s.scratch.handle,0,sizeof(MeshStatus),0);
     dep.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(target,compute|copy,compute,0,1,&dep,0,NULL,0,NULL);
@@ -161,13 +183,13 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
     {
         const PxU32 jobs=stage==0 || stage==3 ? n : groups(n);
         const PxU32 rows=(jobs+65534)/65535,width=(jobs+rows-1)/rows;
-        const Params params={s.records,s.pairs,s.capacity,width,stage,n,level,parent};
+        const Params params={s.records,s.pairs,s.capacity,width,stage,n,level,parent,PxU32(s.spheres)};
         vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
         vkCmdDispatch(target,width,rows,1);
         vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
     };
-    dispatch(0,s.pairs,1,0);
-    PxU32 counts[7]={s.pairs},levels[7]={1},depth=0;
+    dispatch(0,s.pairs,2,0);
+    PxU32 counts[7]={s.pairs},levels[7]={2},depth=0;
     while(counts[depth]>32)
     {
         const PxU32 next=levels[depth]+counts[depth];
@@ -181,7 +203,28 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
         --depth;
         dispatch(2,counts[depth],levels[depth],levels[depth+1]);
     }
-    dispatch(3,s.pairs,1,0);
+    const PxU32 table=s.spheres ? PxU32(s.scratchBytes()/sizeof(MeshRange))-s.capacity : 0;
+    dispatch(3,s.pairs,2,table);
+    if(s.spheres)
+    {
+        dep.dstAccessMask=VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+        vkCmdPipelineBarrier(target,compute,VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,0,1,&dep,0,NULL,0,NULL);
+        sphere.updateBindings(buffers,4);
+        sphere.bind(target);
+        const Params params={s.records,s.pairs,s.capacity,65535,4,0,table,0,1};
+        vkCmdPushConstants(target,sphere.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
+        vkCmdDispatchIndirect(target,s.scratch.handle,offsetof(MeshStatus,groupsX));
+        dep.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+        // The hash entries share a buffer with the indirect arguments.
+        dep.dstAccessMask|=VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+        vkCmdPipelineBarrier(target,compute,compute|VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,0,1,&dep,0,NULL,0,NULL);
+        post.updateBindings(buffers,4);
+        post.bind(target);
+        vkCmdPushConstants(target,post.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
+        vkCmdDispatchIndirect(target,s.scratch.handle,offsetof(MeshStatus,groupsX));
+        dep.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
+    }
     return true;
 }
 } }

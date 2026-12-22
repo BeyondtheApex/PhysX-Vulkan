@@ -13,6 +13,15 @@ extern "C" __global__ void midphaseGeneratePairs(PxU32,PxReal,const PxgContactMa
     const PxsCachedTransform*,const PxBounds3*,const PxReal*,const PxgShape*,ConvexMeshPair*,
     PxgPersistentContactMultiManifold*,PxsContactManagerOutput*,PxU8*,PxU32*,PxU32*,PxU32*,PxU32);
 
+extern "C" __global__ void sphereTrimeshNarrowphase(const PxgContactManagerInput*,const PxsCachedTransform*,
+    const PxReal*,const PxgShape*,SphereMeshPair*,SphereTriNormalAndIndex**,SphereTriContacts**,PxReal**,
+    SphereTriIntermediateData**,PxU32**,PxU32**,PxU8*,PxU32*,PxU32*,PxU32*,PxU32,ConvexTriContact*,
+    PxU32*,PxU32*,PxU32*,PxU32);
+
+extern "C" __global__ void sortTriangleIndices(ConvexMeshPair*,PxU32**,PxU32);
+extern "C" __global__ void convexTrimeshPostProcess(ConvexMeshPair*,ConvexTriNormalAndIndex**,
+    ConvexTriIntermediateData**,const PxU32**,PxU32**,PxU8*,PxU32*,PxgShape*);
+
 namespace regression { namespace mesh {
 struct ReferenceError : PxErrorCallback
 {
@@ -22,13 +31,13 @@ struct ReferenceError : PxErrorCallback
         std::exit(8);
     }
 };
-// Reproduce the SDK's layOutTriMesh prefix consumed by the midphase.
+// Reproduce the SDK's layOutTriMesh prefix through the vertex adjacency lists.
 // No Vulkan acceleration structure or traversal is used to generate the oracle.
 static PxU8* meshUpload(const Gu::TriangleMesh& mesh)
 {
     const Gu::BV32Tree& tree=*mesh.mGRB_BV32Tree;
     unsigned nv=mesh.getNbVerticesFast(),nt=mesh.getNbTrianglesFast(),nn=tree.mNbPackedNodes;
-    std::vector<uint4> raw(1+nn*sizeof(Gu::BV32DataPacked)/16+nv+nt);
+    std::vector<uint4> raw(1+nn*sizeof(Gu::BV32DataPacked)/16+nv+2*nt+(nt*4+nv+1+3)/4);
     uint4* v=raw.data();
     *v++=make_uint4(nv,nt,0,nn);
     std::memcpy(v,tree.mPackedNodes,nn*sizeof(Gu::BV32DataPacked));
@@ -43,9 +52,15 @@ static PxU8* meshUpload(const Gu::TriangleMesh& mesh)
         Gu::getVertexRefs(i,a,b,c,mesh.mGRB_triIndices,mesh.has16BitIndices());
         *v++=make_uint4(a,b,c,0);
     }
+    std::memcpy(v,mesh.mGRB_triAdjacencies,nt*16);
+    auto* map=reinterpret_cast<unsigned*>(v+nt);
+    std::memcpy(map,mesh.mGRB_faceRemap,nt*4);
+    std::memcpy(map+nt,mesh.mAccumulatedTrianglesRef,nv*4);
+    map[nt+nv]=mesh.mNbTrianglesReferences;
+    std::memcpy(map+nt+nv+1,mesh.mTrianglesReferences,3*nt*4);
     return reinterpret_cast<PxU8*>(upload(raw.data(),raw.size()));
 }
-static bool writeMesh(FILE* file)
+static bool writeMesh(FILE* file,bool spheres)
 {
     PxDefaultAllocator allocator;
     ReferenceError errors;
@@ -73,16 +88,17 @@ static bool writeMesh(FILE* file)
     for(unsigned i=0;i<n;i++) {
         const unsigned a=2*i,b=a+1;
         inputs[i]=i%2 ? PxgContactManagerInput{b,a,b,a} : PxgContactManagerInput{a,b,a,b};
-        const auto q=query(i);
+        const auto q=query(i,spheres);
+        const auto& t=q.shapeRotation;
         const auto& r=q.meshRotation;
         const auto& s=q.scaleRotation;
-        poses[a].transform=PxTransform(xyz(q.shapePos));
+        poses[a].transform=PxTransform(xyz(q.shapePos),PxQuat(t.x,t.y,t.z,t.w));
         poses[b].transform=PxTransform(xyz(q.meshPos),PxQuat(r.x,r.y,r.z,r.w));
         bounds[a]=PxBounds3(xyz(q.minimum),xyz(q.maximum));
         offsets[a]=q.minimum.w;
         offsets[b]=q.maximum.w;
-        const PxVec3 e=bounds[a].getExtents();
-        shapes[a].type=(i/24)%3==0 ? PxGeometryType::eSPHERE :
+        const PxVec3 e=spheres ? PxVec3(q.shapePos.w) : bounds[a].getExtents();
+        shapes[a].type=spheres || (i/24)%3==0 ? PxGeometryType::eSPHERE :
                        (i/24)%3==1 ? PxGeometryType::eCAPSULE : PxGeometryType::eBOX;
         shapes[a].scale=PxMeshScale(shapes[a].type==PxGeometryType::eCAPSULE ? PxVec3(0.75f,e.y,e.y) : e,PxQuat(PxIdentity));
         shapes[a].hullOrMeshPtr=reinterpret_cast<size_t>(hull);
@@ -112,6 +128,82 @@ static bool writeMesh(FILE* file)
     std::vector<uint4> hits(counts[0]);
     CUDA_CALL(cudaMemcpy(hits.data(),stack,hits.size()*16,cudaMemcpyDeviceToHost));
     CUDA_CALL(cudaMemcpy(info.data(),meta,n*sizeof(info[0]),cudaMemcpyDeviceToHost));
+    std::vector<vk::SphereTriangle> results;
+    if(spheres) {
+        const unsigned total=counts[0];
+        void** pointers=nullptr;
+        void* output[6]={};
+        ConvexTriContact* temp=nullptr;
+        unsigned totals[3]={};
+        auto* more=upload(totals,3);
+        CUDA_CALL(cudaMalloc(&pointers,sizeof(output)));
+        CUDA_CALL(cudaMalloc(&temp,total*sizeof(*temp)));
+        sphereTrimeshNarrowphase<<<(total+63)/64,64>>>(pairs,transform,distance,geom,meta,
+            reinterpret_cast<SphereTriNormalAndIndex**>(pointers),reinterpret_cast<SphereTriContacts**>(pointers+1),
+            reinterpret_cast<float**>(pointers+2),reinterpret_cast<SphereTriIntermediateData**>(pointers+3),
+            reinterpret_cast<unsigned**>(pointers+4),reinterpret_cast<unsigned**>(pointers+5),
+            stack,counters+1,counters+2,more,bytes,temp,more+1,more+2,counters,n);
+        CUDA_CALL(cudaGetLastError());
+        CUDA_CALL(cudaMemcpy(totals,more,sizeof(totals),cudaMemcpyDeviceToHost));
+        CUDA_CALL(cudaMemcpy(output,pointers,sizeof(output),cudaMemcpyDeviceToHost));
+        if(!totals[0] || totals[0]>=totals[1] || totals[1]>=total || totals[2]>bytes) return false;
+        std::vector<SphereTriNormalAndIndex> ni(total);
+        std::vector<SphereTriContacts> ind(total);
+        std::vector<float> depth(total);
+        std::vector<SphereTriIntermediateData> interm(total);
+        std::vector<unsigned> ordered(counts[2]),second(totals[0]),features(total);
+        std::vector<ConvexTriContact> contacts(totals[1]);
+        CUDA_CALL(cudaMemcpy(ni.data(),output[0],ni.size()*sizeof(ni[0]),cudaMemcpyDeviceToHost));
+        CUDA_CALL(cudaMemcpy(ind.data(),output[1],ind.size()*sizeof(ind[0]),cudaMemcpyDeviceToHost));
+        CUDA_CALL(cudaMemcpy(depth.data(),output[2],depth.size()*4,cudaMemcpyDeviceToHost));
+        CUDA_CALL(cudaMemcpy(interm.data(),output[3],interm.size()*sizeof(interm[0]),cudaMemcpyDeviceToHost));
+        CUDA_CALL(cudaMemcpy(ordered.data(),output[4],ordered.size()*4,cudaMemcpyDeviceToHost));
+        CUDA_CALL(cudaMemcpy(second.data(),output[5],second.size()*4,cudaMemcpyDeviceToHost));
+        CUDA_CALL(cudaMemcpy(contacts.data(),temp,contacts.size()*sizeof(*temp),cudaMemcpyDeviceToHost));
+        // Deferred IDs refer to the original unordered midphase output, while
+        // normals and contacts use the manager-local traversal rank.
+        for(unsigned x:second) {
+            unsigned idx=x&0x1fffffffu;
+            if(idx>=total || hits[idx].x>=n) return false;
+            unsigned k=info[hits[idx].x].startIndex+hits[idx].z;
+            if(k>=total || features[k]) return false;
+            features[k]=x&0xe0000000u;
+        }
+        sortTriangleIndices<<<(n+1)/2,dim3(32,2)>>>(meta,reinterpret_cast<unsigned**>(pointers+4),n);
+        CUDA_CALL(cudaGetLastError());
+        auto* sorted=static_cast<const unsigned*>(output[4]);
+        auto** sortedPtr=upload(&sorted);
+        convexTrimeshPostProcess<<<(totals[0]+63)/64,64>>>(meta,reinterpret_cast<SphereTriNormalAndIndex**>(pointers),
+            reinterpret_cast<SphereTriIntermediateData**>(pointers+3),sortedPtr,
+            reinterpret_cast<unsigned**>(pointers+5),stack,more,geom);
+        CUDA_CALL(cudaGetLastError());
+        std::vector<SphereTriNormalAndIndex> filtered(total);
+        CUDA_CALL(cudaMemcpy(filtered.data(),output[0],ni.size()*sizeof(ni[0]),cudaMemcpyDeviceToHost));
+        CUDA_CALL(cudaFree(sortedPtr));
+        unsigned count=0,kept=0;
+        for(unsigned i=0;i<n;i++) for(int j=0;j<info[i].count;j++) {
+            const unsigned k=info[i].startIndex+j,p=info[i].roundedStartIndex+j;
+            if(k>=total || p>=ordered.size() || (ordered[p]&0x3fffffffu)!=interm[k].gpuTriIndex) return false;
+            const unsigned index=unsigned(ni[k].index);
+            if(bool(index>>31)!=bool(features[k])) return false;
+            if(SphereTriNormalAndIndex::getNbContacts(index)) {
+                if(ind[k].index>=contacts.size()) return false;
+                const float4 pt=contacts[ind[k].index].contact_sepW;
+                if(pt.x || pt.y || pt.z || pt.w!=depth[k]) return false;
+                count++;
+            }
+            const unsigned finalIndex=unsigned(filtered[k].index);
+            kept+=SphereTriNormalAndIndex::getNbContacts(finalIndex);
+            results.push_back({pack(ni[k].normal,depth[k]),index,ordered[p],features[k],finalIndex});
+        }
+        if(count!=contacts.size() || results.size()!=total) return false;
+        if(!kept || kept>=count) return false;
+        std::printf("Upstream convexTrimeshPostProcess: %u kept\n",kept);
+        std::printf("Upstream sphereTrimeshNarrowphase: %u contacts, %u deferred\n",count,totals[0]);
+        CUDA_CALL(cudaFree(temp));
+        CUDA_CALL(cudaFree(pointers));
+        CUDA_CALL(cudaFree(more));
+    }
     std::sort(hits.begin(),hits.end(),[](const uint4& a,const uint4& b) {
         return a.x==b.x ? a.z<b.z : a.x<b.x;
     });
@@ -128,7 +220,7 @@ static bool writeMesh(FILE* file)
             const auto face=mesh.mGRB_faceRemap[h.y];
             const auto* source=mesh.getTrianglesRemap();
             reference.push_back({i,h.y,h.z,h.w,face,mesh.hasPerTriangleMaterials() ?
-                PxU32(mesh.getTriangleMaterialIndex(face)) : 0u,source ? source[face] : PX_MAX_U32,0});
+                PxU32(mesh.getTriangleMaterialIndex(face)) : 0u,source ? source[face] : PX_MAX_U32,i});
         }
     }
     if(!empty || reference.size()!=hits.size()) return false;
@@ -138,6 +230,7 @@ static bool writeMesh(FILE* file)
     foundation->release();
     std::printf("Upstream midphaseGeneratePairs: %u queries, %u empty, %u triangles\n",n,empty,counts[0]);
     return std::fwrite(counts,sizeof(unsigned),1,file)==1 &&
-           std::fwrite(reference.data(),sizeof(reference[0]),reference.size(),file)==reference.size();
+           std::fwrite(reference.data(),sizeof(reference[0]),reference.size(),file)==reference.size() &&
+           (!spheres || std::fwrite(results.data(),sizeof(results[0]),results.size(),file)==results.size());
 }
 } }

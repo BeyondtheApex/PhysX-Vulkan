@@ -2,19 +2,7 @@
 // Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
 // SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
-struct Params {
-    uint records,pairs,capacity,rowSize;
-    uint stage,entries,level,parent;
-};
-struct Query {
-    float4 lo,hi,shapePos,shapeQ,localCenter,meshPos,meshQ,scale,scaleQ;
-    uint base,manager,meshShape,reserved;
-};
-[[vk::push_constant]] ConstantBuffer<Params> p;
-[[vk::binding(0,0)]] StructuredBuffer<uint4> geometry;
-[[vk::binding(1,0)]] StructuredBuffer<Query> queries;
-[[vk::binding(2,0)]] RWStructuredBuffer<uint4> scratch;
-[[vk::binding(3,0)]] RWStructuredBuffer<uint4> candidates;
+#include "MeshShared.slangh"
 
 // The node arity is fixed by the SDK. All 32 invocations synchronize
 // through workgroup memory, including on devices with narrower waves.
@@ -47,24 +35,10 @@ void scan(uint job,uint lane)
             uint error=scratch[0].x;
             if(v.y!=0 || v.x>p.capacity) error|=4;
             scratch[0]=uint4(error,v,0);
+            uint jobs=error==0 ? (v.x+127)/128 : 0;
+            scratch[1]=uint4(min(jobs,65535u),(jobs+65534)/65535,1,0);
         }
     }
-}
-float inner(float3 a,float3 b) { return mad(a.z,b.z,mad(a.x,b.x,a.y*b.y)); }
-float3 cross3(float3 a,float3 b)
-{
-    precise float3 sub=a.zxy*b.yzx;
-    return mad(a.yzx,b.zxy,-sub);
-}
-float4 inv(float4 q) { return float4(-q.xyz,q.w); }
-float3 rotate(float4 q,float3 v)
-{
-    float3 d=v*2;
-    return mad(q.xyz,inner(q.xyz,d),mad(d,mad(q.w,q.w,-0.5),cross3(q.xyz,d)*q.w));
-}
-float3 vertexSpace(Query q,float3 v)
-{
-    return rotate(inv(q.scaleQ),rotate(q.scaleQ,v)/q.scale.xyz);
 }
 float3 world(Query q,float3 v)
 {
@@ -125,15 +99,18 @@ void traverse(uint job,uint lane)
         if(scratch[0].x!=0) return;
     }
     Query q=queries[job];
-    if(!emit && lane==0) scratch[1+job]=0;
-    if(!valid(q)) { fail(1,lane); return; }
+    if(!emit && lane==0) scratch[2+job]=0;
+    if(!valid(q) || (p.spheres!=0 && (!(q.shapePos.w>0) || !isfinite(q.shapePos.w)))) {
+        fail(1,lane); return;
+    }
     uint4 h=geometry[q.base];
     uint left=p.records-q.base;
     if(any(h.xyz==0) || h.x>=h.w || h.w>=left || h.y>left-h.w || h.z>(left-h.w-h.y)/3) {
         fail(2,lane); return;
     }
+    if(p.spheres!=0 && (3*h.z+3)/4>left-h.w-h.y-3*h.z) { fail(2,lane); return; }
     uint start=0;
-    if(emit) start=scratch[1+job].z;
+    if(emit) start=scratch[2+job].z;
     float margin=q.lo.w+q.hi.w;
     float3 center=(q.hi.xyz+q.lo.xyz)*0.5,extent=(q.hi.xyz-q.lo.xyz)*0.5+margin;
     float4 meshInv=inv(q.meshQ);
@@ -196,10 +173,11 @@ void traverse(uint job,uint lane)
             if(count>h.z-found) { fail(2,lane); return; }
             if(hit && emit) {
                 uint rank=found+countbits(mask&((1u<<lane)-1));
+                if(p.spheres!=0) scratch[p.parent+start+rank]=0;
                 uint outId=2*(start+rank);
                 uint2 info=geometry[faces+3*t+2].xy;
                 candidates[outId]=uint4(q.manager,t,rank,q.meshShape);
-                candidates[outId+1]=uint4(tri.w,info,0);
+                candidates[outId+1]=uint4(tri.w,info,job);
             }
             found+=count;
         }
@@ -216,7 +194,7 @@ void traverse(uint job,uint lane)
         if(top.y==0) depth--;
         else if(lane==0) pending[depth-1]=top;
     }
-    if(!emit && lane==0) scratch[1+job]=uint4(found,0,0,0);
+    if(!emit && lane==0) scratch[2+job]=uint4(found,0,0,0);
 }
 [numthreads(32,1,1)]
 void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)

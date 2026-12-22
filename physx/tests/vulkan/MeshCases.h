@@ -3,6 +3,7 @@
 #include "cooking/PxCooking.h"
 #include "geometry/PxMeshScale.h"
 #include "../../source/vulkan/MeshData.h"
+#include <cmath>
 #include <vector>
 
 namespace regression { namespace mesh {
@@ -46,7 +47,7 @@ inline PxTriangleMesh* cook(unsigned index,bool gpu=true)
 inline vk::TgsVector pack(PxVec3 v,float w=0) { return {v.x,v.y,v.z,w}; }
 inline vk::TgsVector pack(PxQuat q) { return {q.x,q.y,q.z,q.w}; }
 inline unsigned meshIndex(unsigned i) { return i%3; }
-inline vk::MeshQuery query(unsigned i)
+inline vk::MeshQuery query(unsigned i,bool spheres)
 {
     const unsigned index=meshIndex(i);
     const unsigned variant=(i/3)%8;
@@ -58,20 +59,30 @@ inline vk::MeshQuery query(unsigned i)
     const float x=(float((i*37)%211)/211.f-0.5f)*(sizes[index]+2);
     const float z=(float((i*103)%197)/197.f-0.5f)*(sizes[index]+2);
     const float y=i%11==0 ? -0.35f : i%7==0 ? 1.4f : 0.287f;
-    const PxVec3 center=i<3 ? PxVec3(0,0.5f,0) : meshPos+meshQ.rotate(transform.transform(PxVec3(x,y,z)));
+    const PxVec3 center=spheres && i==24 ? PxVec3(0) : i<3 ? PxVec3(0,0.5f,0) : meshPos+meshQ.rotate(transform.transform(PxVec3(x,y,z)));
     const float radius=i<3 ? 80.f : 0.33f+float(i%9)*0.071f;
     PxVec3 ext(radius);
-    if((i/24)%3==1) ext.x+=0.75f;
-    if((i/24)%3==2) ext.z+=0.375f;
+    if(!spheres && (i/24)%3==1) ext.x+=0.75f;
+    if(!spheres && (i/24)%3==2) ext.z+=0.375f;
     vk::MeshQuery q={};
     q.minimum=pack(center-ext,0.0125f);
     q.maximum=pack(center+ext,0.02f);
-    q.shapePos=pack(center);
-    q.shapeRotation=pack(PxQuat(PxIdentity));
+    q.shapePos=pack(center,radius);
+    q.shapeRotation=pack(spheres && (variant&4) ? PxQuat(0.5f,0.5f,0.5f,0.5f) : PxQuat(PxIdentity));
     q.meshPos=pack(meshPos);
     q.meshRotation=pack(meshQ);
     q.scale=pack(scale);
     q.scaleRotation=pack(scaleQ);
+    // On the horizontal mesh put the center exactly on, immediately
+    // inside and immediately outside the inflated radius. The face test
+    // must exclude equality even when the broad bounds still touch.
+    if(spheres && (i==48 || i==72 || i==96)) {
+        const float height=i==48 ? 0.5f : std::nextafter(0.5f,i==72 ? 0.f : 1.f);
+        const PxVec3 c(-0.125f,height,-0.125f);
+        q.minimum=pack(c-PxVec3(0.46875f),0.015625f);
+        q.maximum=pack(c+PxVec3(0.46875f),0.015625f);
+        q.shapePos=pack(c,0.46875f);
+    }
     q.manager=i;
     q.meshShape=2*i+1;
     return q;

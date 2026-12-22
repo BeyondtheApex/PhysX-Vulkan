@@ -47,7 +47,8 @@ struct Buffer
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkDeviceSize size = 0;
     void* mapped = NULL;
-    bool create(Context&, VkDeviceSize bytes, bool host);
+    bool indirect=false;
+    bool create(Context&, VkDeviceSize bytes, bool host, bool indirectDispatch=false);
     void destroy(VkDevice);
 };
 } }

@@ -114,9 +114,9 @@ struct DeviceBuffers
         for(auto& buffer:device) buffer.destroy(ctx.device);
         for(auto& buffer:host) buffer.destroy(ctx.device);
     }
-    bool upload(VkCommandBuffer cmd,unsigned i,const void* src,size_t size)
+    bool upload(VkCommandBuffer cmd,unsigned i,const void* src,size_t size,bool indirect=false)
     {
-        if(!device[i].handle && (!device[i].create(ctx,size,false) || !host[i].create(ctx,size,true))) return false;
+        if(!device[i].handle && (!device[i].create(ctx,size,false,indirect) || !host[i].create(ctx,size,true))) return false;
         if(device[i].size!=size || host[i].size!=size) return false;
         if(src)
         {
@@ -947,7 +947,7 @@ bool runBodies(vk::TgsBodies& pass,std::istream& ref)
     return platformReused && platformSeparated && staticReused && staticRebuilt && movingLoaded && statics.staticJobs<statics.staticLanes &&
            statics.valid && statics.loaded && generated.valid && routed.valid && routed.compared==generated.compared && routed.differing==generated.differing &&
            one && two && reused && rebuilt && lastPoint && testFrames(pass,ref) && runPrimitives(pass.ctx,ref) &&
-           runMeshes(pass.ctx,ref) && ref.peek()==std::char_traits<char>::eof();
+           runMeshes(pass.ctx,ref,false) && runMeshes(pass.ctx,ref,true) && ref.peek()==std::char_traits<char>::eof();
 }
 }
 

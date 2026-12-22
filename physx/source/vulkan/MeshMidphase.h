@@ -21,15 +21,23 @@ struct MeshStream
 {
     const Buffer& geometry;
     const Buffer& queries;
-    Buffer& scratch; // MeshStatus followed by one MeshRange per query and scan levels
+    Buffer& scratch; // MeshStatus followed by one MeshRange per query, scan levels and optional hash entries
     Buffer& candidates;
     PxU32 records,pairs,capacity;
+    // Sphere batches append capacity SphereTriangle entries after the
+    // candidates. The validated count drives the second pipeline directly.
+    bool spheres=false;
     VkDeviceSize scratchBytes() const;
+    VkDeviceSize candidateBytes() const
+    {
+        return VkDeviceSize(capacity)*(sizeof(MeshCandidate)+(spheres ? sizeof(SphereTriangle) : 0));
+    }
 };
 class MeshMidphase final : public ComputePass
 {
+    ComputePass sphere,post;
 public:
-    explicit MeshMidphase(Context& context) : ComputePass(context) {}
+    explicit MeshMidphase(Context& context) : ComputePass(context),sphere(context),post(context) {}
     bool init();
     // A failed count/validation pass never publishes a partial candidate list.
     bool record(VkCommandBuffer target,const MeshStream& stream);

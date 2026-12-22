@@ -88,7 +88,7 @@ bool Context::submit(VkCommandBuffer cmd, VkFence done)
     return check(result, "submit compute commands");
 }
 
-bool Buffer::create(Context& ctx, VkDeviceSize bytes, bool host)
+bool Buffer::create(Context& ctx, VkDeviceSize bytes, bool host, bool indirectDispatch)
 {
     if(!bytes || bytes > ctx.properties.limits.maxStorageBufferRange)
     {
@@ -101,6 +101,8 @@ bool Buffer::create(Context& ctx, VkDeviceSize bytes, bool host)
     bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bi.size = bytes;
     bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if(indirectDispatch) bi.usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+    indirect=indirectDispatch;
     if(!check(vkCreateBuffer(ctx.device, &bi, NULL, &handle), "create storage buffer")) return false;
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(ctx.device, handle, &req);
