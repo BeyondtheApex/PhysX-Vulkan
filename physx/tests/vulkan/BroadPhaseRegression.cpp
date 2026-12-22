@@ -197,8 +197,8 @@ struct ContactLog final : PxSimulationEventCallback
 {
     unsigned found=0,persist=0,lost=0,points=0,anchors=0;
     unsigned expectedPoints=1;
-    PxShape* sixPointShape=nullptr;
-    unsigned sixPointPatches=0;
+    PxShape* boxShape=nullptr;
+    unsigned boxPatches=0,boxPoints=0;
     float impulse=0,friction=0,tangent=0;
     bool valid=true;
     void onConstraintBreak(PxConstraintInfo*,PxU32) override {}
@@ -218,9 +218,9 @@ struct ContactLog final : PxSimulationEventCallback
             PxContactPairFrictionAnchor patch[2];
             const auto n=pair.extractContacts(contacts,6);
             const auto m=pair.extractFrictionAnchors(patch,2);
-            const bool six=sixPointShape && (pair.shapes[0]==sixPointShape || pair.shapes[1]==sixPointShape);
-            if(six) ++sixPointPatches;
-            valid &= n==(six ? 6u : expectedPoints) && n==pair.contactCount;
+            const bool box=boxShape && (pair.shapes[0]==boxShape || pair.shapes[1]==boxShape);
+            if(box) ++boxPatches;
+            valid &= n==(box ? boxPoints : expectedPoints) && n==pair.contactCount;
             points+=n;
             anchors+=m;
             for(unsigned j=0;j<n;++j)
@@ -239,11 +239,12 @@ struct ContactLog final : PxSimulationEventCallback
     }
 };
 
-enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact };
+enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest };
 static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* trace,TraceCase mode)
 {
     const bool dynamicPair=mode==Elastic || mode==BoxImpact,slide=mode==Slide;
-    const bool boxes=mode==BoxDrop || mode==BoxImpact;
+    const bool plane=mode==PlaneRest;
+    const bool boxes=mode==BoxDrop || mode==BoxImpact || plane;
     Dispatcher dispatcher;
     ContactLog log,totals;
     PxSceneDesc desc(physics.getTolerancesScale());
@@ -263,9 +264,11 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
 #endif
     if(!scene) return false;
     auto* material=physics.createMaterial(0.5f,0.5f,dynamicPair ? 1.f : 0.f);
-    auto* a=physics.createRigidDynamic(PxTransform(PxVec3(0,slide ? 0.5f : 2.f,0)));
+    auto* a=physics.createRigidDynamic(PxTransform(PxVec3(0,slide || plane ? 0.5f : 2.f,0)));
     auto* b=dynamicPair ? physics.createRigidDynamic(PxTransform(PxVec3(0,0,0))) : nullptr;
-    auto* ground=dynamicPair ? nullptr : physics.createRigidStatic(PxTransform(PxVec3(0,-0.5f,0)));
+    const PxTransform floorPose=plane ? PxTransform(PxVec3(0),PxQuat(0.5f,0.5f,0.5f,0.5f)) :
+                                        PxTransform(PxVec3(0,-0.5f,0));
+    auto* ground=dynamicPair ? nullptr : physics.createRigidStatic(floorPose);
     auto* shape=boxes ? physics.createShape(PxBoxGeometry(0.5f,0.5f,0.5f),*material)
                       : physics.createShape(PxSphereGeometry(0.5f),*material);
     a->attachShape(*shape);
@@ -280,9 +283,10 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
     }
     else
     {
-        auto* box=physics.createShape(PxBoxGeometry(10,0.5f,10),*material);
-        ground->attachShape(*box);
-        box->release();
+        auto* surface=plane ? physics.createShape(PxPlaneGeometry(),*material) :
+                              physics.createShape(PxBoxGeometry(10,0.5f,10),*material);
+        ground->attachShape(*surface);
+        surface->release();
         scene->addActor(*ground);
     }
     shape->release();
@@ -312,12 +316,13 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
         totals.impulse+=log.impulse;
         totals.friction+=log.friction;
     }
-    ok &= totals.found==(mode==Wake ? 2u : 1u) && totals.lost==(slide || mode==BoxDrop ? 0u : 1u) && totals.points && totals.impulse>0.f;
+    ok &= totals.found==(mode==Wake ? 2u : 1u) && totals.lost==(slide || mode==BoxDrop || plane ? 0u : 1u) &&
+          totals.points && totals.impulse>0.f;
     if(slide) ok &= totals.friction>1.f && a->getAngularVelocity().z<0 && a->getLinearVelocity().x>0;
     else if(b) ok &= a->getLinearVelocity().y>0 && b->getLinearVelocity().y<0;
     else ok &= a->isSleeping() && totals.persist>0 && totals.anchors>0;
     std::printf("Scene TGS %s found/persist/lost %u/%u/%u, points %u, anchors %u, impulse %.9g: %s\n",
-        boxes ? (b ? "box impact" : "box drop") : slide ? "slide" : b ? "dynamic" : "wake",
+        plane ? "box plane" : boxes ? (b ? "box impact" : "box drop") : slide ? "slide" : b ? "dynamic" : "wake",
         totals.found,totals.persist,totals.lost,totals.points,totals.anchors,
         totals.impulse,ok ? "PASS" : "FAIL");
     a->release();
@@ -330,7 +335,7 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
 
 // Force manager growth across a scan workgroup, swap removal of live
 // contacts, edge reuse and an empty bucket. Check all surviving bodies.
-static bool testManagerChurn(PxPhysics& physics,DeviceContext& context)
+static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,bool plane)
 {
     Dispatcher dispatcher;
     ContactLog log;
@@ -350,20 +355,27 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context)
 #endif
     if(!scene) return false;
     auto* material=physics.createMaterial(0.5f,0.5f,0.f);
-    auto* ground=physics.createRigidStatic(PxTransform(PxVec3(0,-0.5f,0)));
-    auto* slab=physics.createShape(PxBoxGeometry(30,0.5f,30),*material);
+    auto* ground=physics.createRigidStatic(plane ? PxTransform(PxVec3(0),PxQuat(0.5f,0.5f,0.5f,0.5f)) :
+                                                 PxTransform(PxVec3(0,-0.5f,0)));
+    auto* slab=plane ? physics.createShape(PxPlaneGeometry(),*material) :
+                       physics.createShape(PxBoxGeometry(30,0.5f,30),*material);
     ground->attachShape(*slab);
     slab->release();
     scene->addActor(*ground);
     auto* sphere=physics.createShape(PxSphereGeometry(0.5f),*material);
     PxRigidDynamic* bodies[137]={};
     // Alternate compact and extended storage with sphere managers still
-    // touching. The rotated face clips to six points on the added box.
-    auto* base=physics.createRigidStatic(PxTransform(PxVec3(47.75f,-0.5f,0.3125f),PxQuat(0,0.6f,0,0.8f)));
-    auto* support=physics.createShape(PxBoxGeometry(0.75f,0.5f,1),*material);
-    base->attachShape(*support);
-    support->release();
-    scene->addActor(*base);
+    // touching. Check both a six-point clipped face and a four-point PCM
+    // that must survive growth of the contact allocation.
+    PxRigidStatic* base=nullptr;
+    if(!plane)
+    {
+        base=physics.createRigidStatic(PxTransform(PxVec3(47.75f,-0.5f,0.3125f),PxQuat(0,0.6f,0,0.8f)));
+        auto* support=physics.createShape(PxBoxGeometry(0.75f,0.5f,1),*material);
+        base->attachShape(*support);
+        support->release();
+        scene->addActor(*base);
+    }
     auto* cube=physics.createShape(PxBoxGeometry(1,0.5f,1),*material);
     PxRigidDynamic* extra=nullptr;
     bool ok=true;
@@ -395,11 +407,12 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context)
             else if(wanted) ++existing;
         }
         log=ContactLog();
-        log.sixPointShape=cube;
+        log.boxShape=cube;
+        log.boxPoints=plane ? 4u : 6u;
         PxU32 error=0;
         ok &= scene->simulate(1.f/60.f) && scene->fetchResults(true,&error) && !error;
-        ok &= log.valid && log.found==added && log.persist==existing && log.sixPointPatches==unsigned(extend) &&
-              log.points==existing+added+(extend ? 5u : 0u);
+        ok &= log.valid && log.found==added && log.persist==existing && log.boxPatches==unsigned(extend) &&
+              log.points==existing+added+(extend ? log.boxPoints-1 : 0u);
         if(extra) ok &= extra->getGlobalPose().isValid() && extra->getLinearVelocity().isFinite();
         for(auto* body:bodies) if(body)
             ok &= PxAbs(body->getGlobalPose().p.y-0.5f)<1e-5f && body->getLinearVelocity().magnitude()<1e-5f;
@@ -410,12 +423,12 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context)
     for(auto* body:bodies) if(body) body->release();
     if(extra) extra->release();
     cube->release();
-    base->release();
+    if(base) base->release();
     sphere->release();
     ground->release();
     material->release();
     scene->release();
-    std::printf("Scene manager churn, 137 spheres and six-point box patches: %s\n",ok ? "PASS" : "FAIL");
+    std::printf("Scene manager churn, 137 spheres and %s: %s\n",plane ? "plane PCM" : "six-point box patches",ok ? "PASS" : "FAIL");
     return ok;
 }
 
@@ -651,8 +664,10 @@ int main(int argc,char** argv)
     ok &= testDynamicsTrace(*physics,*context,dynamics,Slide);
     ok &= testDynamicsTrace(*physics,*context,dynamics,BoxDrop);
     ok &= testDynamicsTrace(*physics,*context,dynamics,BoxImpact);
+    ok &= testDynamicsTrace(*physics,*context,dynamics,PlaneRest);
     ok &= std::fclose(dynamics)==0;
-    ok &= testManagerChurn(*physics,*context);
+    ok &= testManagerChurn(*physics,*context,false);
+    ok &= testManagerChurn(*physics,*context,true);
 #ifndef TEST_CUDA
     if(!testRollback(*context,errors)) { std::puts("rollback failed"); ok=false; }
     if(!testNoFallback(*physics,errors)) { std::puts("CPU substitution guard failed"); ok=false; }

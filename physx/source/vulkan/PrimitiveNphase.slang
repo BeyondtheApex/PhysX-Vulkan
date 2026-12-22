@@ -5,7 +5,11 @@
 // Vulkan implementation of PhysX's sphere bucket, including plane/capsule
 // and capsule/capsule. A manager owns its patch and both point slots, so
 // changes of touch state never depend on a global allocation order.
-struct Params { uint pairs,shapes,materials,transforms,rowSize,stage,bodyCapacity,remapOffset,previousPairs,pointLimit; };
+struct Params {
+    uint pairs,shapes,materials,transforms,rowSize,stage,bodyCapacity,remapOffset,previousPairs,pointLimit;
+    uint planePairs,oldPlanePairs,planeScratch;
+    float lengthScale;
+};
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> data;
 [[vk::binding(1,0)]] StructuredBuffer<float4> poses;
@@ -215,6 +219,9 @@ void capsules(inout Patch h,Shape a,Shape b,float margin)
 #ifdef BOX_NPHASE
 #include "BoxContacts.slangh"
 #endif
+#ifdef BOX_PLANE_NPHASE
+#include "BoxPlaneContacts.slangh"
+#endif
 
 [numthreads(128,1,1)]
 void main(uint3 tid:SV_DispatchThreadID)
@@ -233,11 +240,13 @@ void main(uint3 tid:SV_DispatchThreadID)
     if(p.stage==0) {
         uint lo=min(a.type,b.type),hi=max(a.type,b.type);
         uint error=validate(a)|validate(b);
+        uint previous=id;
         // Gather before any slot is overwritten, including cycles and
         // refreshed managers that move from the old table to the new tail.
         if(p.remapOffset!=0) {
             uint4 v=data[p.remapOffset+id/2];
             uint2 entry=(id&1)==0 ? v.xy : v.zw;
+            previous=entry.x;
             if(entry.x==0xffffffffu) {
                 if((entry.y&0xff0000ffu)!=0 || ((entry.y>>16)&3)==3) error|=16;
                 status[1+id]=entry.y;
@@ -249,18 +258,43 @@ void main(uint3 tid:SV_DispatchThreadID)
                 status[1+id]=output[6*entry.x+5].x;
             }
         }
-        if(!((lo==0 && hi<=3) || (lo>=1 && hi==2) || (lo==3 && hi==3 && p.pointLimit==6))) error|=2;
+        if(lo==1 && hi==3 && p.planePairs!=0 && error==0) {
+            uint slot;
+            InterlockedAdd(status[p.planeScratch],1,slot);
+            if(slot>=p.planePairs) error|=32;
+            else {
+                status[p.planeScratch+1+id]=slot;
+                if(previous!=0xffffffffu && p.oldPlanePairs!=0) {
+                    uint oldSlot=output[6*previous+5].w;
+                    if(oldSlot>p.oldPlanePairs) error|=32;
+                    else if(oldSlot!=0) {
+                        uint src=10*(p.remapOffset!=0 ? p.previousPairs : p.pairs)+12*(oldSlot-1);
+                        uint dst=p.planeScratch+1+p.pairs+48*slot;
+                        for(uint i=0;i<12;i++) {
+                            uint4 v=output[src+i];
+                            for(uint j=0;j<4;j++) status[dst+4*i+j]=v[j];
+                        }
+                    }
+                }
+            }
+        } else if(!((lo==0 && hi<=3) || (lo>=1 && hi==2) || (lo==3 && hi==3 && p.pointLimit==6))) error|=2;
         if(error!=0) InterlockedOr(status[0],error);
         return;
     }
     Patch h=(Patch)0;
     bool flip=a.type>b.type;
     bool boxPair=a.type==3 && b.type==3;
-#ifdef BOX_NPHASE
+    bool planePair=min(a.type,b.type)==1 && max(a.type,b.type)==3;
+    uint cache=0;
+#ifdef BOX_PLANE_NPHASE
+    if(!planePair) return;
+    cache=1+status[p.planeScratch+1+id];
+    planeContacts(h,flip ? b : a,flip ? a : b,id,cache-1);
+#elif defined(BOX_NPHASE)
     if(!boxPair) return;
     boxContacts(h,a,b,id);
 #else
-    if(boxPair) return;
+    if(boxPair || planePair) return;
     Shape x=flip ? b : a,y=flip ? a : b;
     float margin=x.distance+y.distance;
     if(x.type==0) sphere(h,x,y,margin);
@@ -275,11 +309,15 @@ void main(uint3 tid:SV_DispatchThreadID)
     bool hit=h.count!=0;
     uint next=(flags&~3u)|(hit ? 2u : 1u);
     uint changed=uint(((flags&2)!=0)!=hit || (flags&3)==0);
-    output[base+5]=uint4((prev<<24)|(next<<16)|(uint(hit)<<8),changed,uint(prev!=uint(hit)),0);
+    output[base+5]=uint4((prev<<24)|(next<<16)|(uint(hit)<<8),changed,uint(prev!=uint(hit)),cache);
     output[base]=asuint(h.first);
     output[base+1]=asuint(h.second);
     float4 mat=0;
     uint combined=0;
+    // The convex-plane patch always stores plane material first.
+    if(planePair && flip) {
+        uint tmp=a.material; a.material=b.material; b.material=tmp;
+    }
     if(hit) mat=material(a.material,b.material,combined);
     output[base+2]=asuint(float4(flip && hit ? -h.normal : h.normal,mat.z));
     output[base+3]=asuint(float4(mat.xy,mat.w,0));

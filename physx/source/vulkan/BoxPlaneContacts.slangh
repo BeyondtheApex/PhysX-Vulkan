@@ -1,0 +1,147 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Feature order follows PxgGeometryManager::layOutBoxHull.
+static const float3 corners[8]={
+    float3(-1,1,-1),float3(1,1,-1),float3(1,-1,-1),float3(-1,-1,-1),
+    float3(-1,-1,1),float3(-1,1,1),float3(1,-1,1),float3(1,1,1)};
+static const uint4 polygons[6]={
+    uint4(0,1,2,3),uint4(4,5,0,3),uint4(4,3,2,6),
+    uint4(7,1,0,5),uint4(7,5,4,6),uint4(7,6,2,1)};
+static const float3 normals[6]={
+    float3(0,0,-1),float3(-1,0,0),float3(0,-1,0),
+    float3(0,1,0),float3(0,0,1),float3(1,0,0)};
+static const uint2 edges[12]={
+    uint2(0,3),uint2(0,1),uint2(1,3),uint2(0,5),uint2(3,5),uint2(0,2),
+    uint2(2,5),uint2(1,2),uint2(1,4),uint2(2,4),uint2(3,4),uint2(4,5)};
+
+uint planePolygon(float3 n,out bool adjacent)
+{
+    float best=-2,edgeBest=-2;
+    uint index=0,edge=0;
+    for(uint i=0;i<6;i++) {
+        float d=inner(normals[i],n);
+        if(d>best) { best=d; index=i; }
+    }
+    for(uint j=0;j<12;j++) {
+        uint2 pair=edges[j];
+        float d=inner(normalize(normals[pair.x]+normals[pair.y]),n);
+        if(d>edgeBest) { edgeBest=d; edge=j; }
+    }
+    adjacent=edgeBest+5e-4>best;
+    if(!adjacent) return index;
+    uint2 pair=edges[edge];
+    return inner(normals[pair.x],n)>inner(normals[pair.y],n) ? pair.x : pair.y;
+}
+uint planeMask(float3 v[8],uint count)
+{
+    if(count<=4) return (1u<<count)-1;
+    uint i0=0,i1=0;
+    for(uint i=1;i<count;i++) if(v[i].x<v[i0].x) i0=i;
+    float far=-1;
+    for(uint i=0;i<count;i++) {
+        float d=sq(v[i0]-v[i]);
+        if(i!=i0 && d>far) { far=d; i1=i; }
+    }
+    float3 d=cross(float3(1,0,0),v[i1]-v[i0]);
+    uint mask=(1u<<i0)|(1u<<i1),left=0,right=0;
+    float low=3.402823466e+38,high=-low;
+    for(uint i=0;i<count;i++) if((mask&(1u<<i))==0) {
+        float s=inner(d,v[i]-v[i0]);
+        if(s>high) { high=s; right=i; }
+    }
+    mask|=1u<<right;
+    for(uint i=0;i<count;i++) if((mask&(1u<<i))==0) {
+        float s=inner(d,v[i]-v[i0]);
+        if(s<low) { low=s; left=i; }
+    }
+    uint last=left;
+    if(low*high>0) {
+        float best=-3.402823466e+38;
+        for(uint i=0;i<count;i++) if((mask&(1u<<i))==0) {
+            float s=inner(d,v[i]-v[i0]);
+            if(s>best) { best=s; last=i; }
+        }
+    }
+    return mask|(1u<<last);
+}
+float4 history(uint base,uint idx)
+{
+    uint k=base+4*idx;
+    return asfloat(uint4(status[k],status[k+1],status[k+2],status[k+3]));
+}
+float3 planeRotate(float4 q,float3 v)
+{
+    float3 d=v*2;
+    precise float3 sub=q.zxy*d.yzx;
+    float3 skew=mad(q.yzx,d.zxy,-sub);
+    return mad(q.xyz,inner(q.xyz,d),mad(d,mad(q.w,q.w,-0.5),skew*q.w));
+}
+float rotationDot(float4 a,float4 b) { return mad(a.w,b.w,inner(a.xyz,b.xyz)); }
+void planeContacts(inout Patch h,Shape plane,Shape box,uint id,uint slot)
+{
+    uint src=p.planeScratch+1+p.pairs+48*slot,dst=10*p.pairs+12*slot;
+    float4 invPlane=conjugate(plane.q);
+    float3 sum=mad(invPlane.w,box.q.xyz,box.q.w*invPlane.xyz);
+    float4 rotation=float4(mad(-box.q.yzx,invPlane.zxy,mad(invPlane.yzx,box.q.zxy,sum)),
+        mad(-invPlane.z,box.q.z,mad(-invPlane.y,box.q.y,mad(invPlane.w,box.q.w,-invPlane.x*box.q.x))));
+    float3 offset=rotate(invPlane,box.pos-plane.pos);
+    float4 invRotation=conjugate(rotation);
+    float3 n=planeRotate(invRotation,float3(1,0,0));
+    n*=rsqrt(sq(n));
+    float margin=min(0.25*min(box.size.x,min(box.size.y,box.size.z)),0.05*p.lengthScale);
+    uint old=status[src+3];
+    float3 diff=abs(offset-history(src,0).xyz);
+    float threshold=margin*(old==1 ? 0.125 : (old==2 ? 0.25 : 0.375));
+    float a=rotationDot(plane.q,history(src,1)),b=rotationDot(box.q,history(src,2));
+    bool reuse=old>0 && old<=4 && all(diff<=threshold) && min(a,b)>=0.99996;
+    if(reuse) reuse=acos(min(1.0,min(a,b)))*sqrt(3.0)<=threshold;
+
+    float3 v[8];
+    float sep[4];
+    if(reuse) {
+        for(uint j=0;j<old;j++) {
+            float3 local=history(src,8+j).xyz;
+            float3 delta=local-planeRotate(invRotation,history(src,4+j).xyz-offset);
+            sep[j]=inner(delta,n);
+            if(sq(delta-n*sep[j])>(margin*0.8)*(margin*0.8)) reuse=false;
+            v[j]=rotate(rotation,local)+offset;
+        }
+    }
+    uint count=old,mask=0;
+    // Preserve the last successful cache even if a new search misses.
+    for(uint i=0;i<12;i++) output[dst+i]=asuint(history(src,i));
+    if(reuse) mask=(1u<<count)-1;
+    else {
+        bool adjacent;
+        uint4 indices=polygons[planePolygon(-n,adjacent)];
+        count=0;
+        // In the pinned kernel each incident feature indexes the selected
+        // polygon. Preserve multiplicity before reducing to the PCM limit.
+        for(uint pass=0;pass<(adjacent ? 2u : 1u);pass++) for(uint i=0;i<4;i++) {
+            float3 pt=rotate(rotation,corners[indices[i]]*box.size)+offset;
+            if(pt.x<plane.distance+box.distance) v[count++]=pt;
+        }
+        mask=planeMask(v,count);
+        if(mask!=0) {
+            output[dst]=uint4(asuint(offset),countbits(mask));
+            output[dst+1]=asuint(plane.q);
+            output[dst+2]=asuint(box.q);
+        }
+    }
+    for(uint i=0;i<count;i++) if((mask&(1u<<i))!=0) {
+        uint j=h.count++;
+        float distance=v[i].x;
+        if(reuse) distance=sep[i];
+        else {
+            output[dst+4+j]=asuint(float4(0,v[i].yz,0));
+            output[dst+8+j]=asuint(float4(rotate(invRotation,v[i]-offset),0));
+        }
+        float4 pt=float4(rotate(plane.q,v[i])+plane.pos,distance);
+        if(j==0) h.first=pt;
+        else if(j==1) h.second=pt;
+        else output[6*p.pairs+4*id+j-2]=asuint(pt);
+    }
+    if(h.count!=0) h.normal=-rotate(plane.q,float3(1,0,0));
+}

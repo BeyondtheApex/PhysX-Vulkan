@@ -49,6 +49,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]TgsPost.inl') -or
                 !($dependencies -match 'vulkan[/\\]PrimitiveNphase.inl') -or
                 !($dependencies -match 'vulkan[/\\]BoxNphase.inl') -or
+                !($dependencies -match 'vulkan[/\\]BoxPlaneNphase.inl') -or
                 !($dependencies -match 'vulkan[/\\]ContactChanges.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrimitive.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrep.inl')) {
@@ -86,7 +87,12 @@ function New-TgsReference {
     $box = (Get-ChildItem $build -Recurse -Filter 'cudaBox.cu.obj').FullName
     $primitive = (Get-ChildItem $build -Recurse -Filter 'cudaSphere.cu.obj').FullName
     $changeKernels = (Get-ChildItem $build -Recurse -Filter 'cudaGJKEPA.cu.obj').FullName
-    nvcc -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @flags "-I$Workspace/upstream/PhysX/physx/source/gpusolver/src/CUDA" -c "$PSScriptRoot/TgsReference.cu" -o "$build/tgs-driver.obj"
+    # Compile the pinned SDK's private box packing routines unchanged.
+    $geometry = Get-Content "$Workspace/upstream/PhysX/physx/source/gpunarrowphase/src/PxgGeometryManager.cpp" -Raw
+    $hull = [regex]::Matches($geometry,'(?ms)^static (?:PxU64 computeBoxHullByteSize\(\)|void layOutBoxHull\(void\* mem\))\s*\{.*?^\}')
+    if ($hull.Count -ne 2) { throw 'Cannot extract reference box hull packing functions' }
+    $hull.Value | Set-Content "$build/ReferenceBoxHull.inl" -Encoding utf8NoBOM
+    nvcc "-I$build" -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @flags "-I$Workspace/upstream/PhysX/physx/source/gpusolver/src/CUDA" -c "$PSScriptRoot/TgsReference.cu" -o "$build/tgs-driver.obj"
     if ($LASTEXITCODE) { throw 'TGS reference driver compilation failed' }
     link /nologo "$build/tgs-driver.obj" $solver $prep $pre $initStatic $post $primitive $box $changeKernels "$env:CUDA_PATH/lib/x64/cudart.lib" "/out:$build/tgs-reference.exe"
     if ($LASTEXITCODE) { throw 'TGS reference link failed' }

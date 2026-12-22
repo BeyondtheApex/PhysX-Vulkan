@@ -138,6 +138,28 @@ struct Case
 constexpr unsigned sizes[]={1,127,128,129,1543,16384,16385};
 constexpr unsigned steps=4;
 
+// Every frame reverses manager order. Manager zero moves outside the
+// generation distance in frame one, but stays in the persistent manifold.
+inline void planeCases(Case& c,unsigned step)
+{
+    const TgsVector orientations[]={{0,0,0,1},{0,0,0.6f,0.8f},{0,0.28f,0,0.96f},
+                                    {0.36f,0.48f,0,0.8f},{0.5f,0.5f,-0.5f,0.5f}};
+    for(uint32_t i=0;i<c.pairs.size();i++)
+    {
+        const uint32_t j=2*i,k=j+1;
+        c.shapes[j]={0.5f,0.75f,1.f,3,(i+3)%19,{}};
+        c.shapes[k]={0,0,0,1,i%19,{}};
+        c.pairs[step%2 ? c.pairs.size()-1-i : i]={j,k,j,k};
+        float x=i ? float(i%21)/16 : 0.5302734375f;
+        if(step==1) x+=1.f/256;
+        if(step==2) x+=1.f/16;
+        if(step==3) x+=2;
+        c.poses[j]={orientations[(i+(step==5 ? 1 : 0))%5],{x,float(i%7)/8,0,0.015625f}};
+        c.poses[k]={{0,0,0,1},{0,0,0,0.015625f}};
+    }
+}
+constexpr unsigned planeSteps=6,planeCount=259;
+
 // Clipped faces of differing aspect ratios, skew edges, exact ties,
 // overlapping and separated boxes. Vary both orientations and pair order.
 inline Case boxCases()

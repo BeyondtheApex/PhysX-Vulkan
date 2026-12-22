@@ -27,26 +27,40 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
         if(!pass.finish() || *static_cast<const uint32_t*>(empty.host[3].mapped)!=0 ||
            !checkBytes(empty.host[4].mapped,&header,sizeof(header),"empty event header")) return false;
     }
-    auto submit=[&](DeviceBuffers& io,regression::primitive::Case& c,bool first,unsigned expectedStatus,unsigned limit=2u) {
-        const auto bytes=c.pack();
+    auto submit=[&](DeviceBuffers& io,regression::primitive::Case& c,bool first,unsigned expectedStatus,
+                    unsigned limit=2u,bool planes=false) {
+        auto bytes=c.pack();
         const auto n=uint32_t(c.pairs.size());
         auto* d=io.device;
         auto* h=io.host;
         const size_t prefix=n*sizeof(c.results[0]);
-        std::vector<unsigned char> initial(size_t(vk::primitiveContactBytes(n,limit)));
+        vk::PrimitiveStream input={d[0],d[1],d[2],d[3],n,uint32_t(c.shapes.size()),
+                                   uint32_t(c.materials.size()),uint32_t(c.poses.size()),0,&d[4],&d[5]};
+        input.pointLimit=limit;
+        input.planePairs=planes ? n : 0;
+        input.previousPlanePairs=first ? 0 : input.planePairs;
+        if(planes)
+        {
+            input.remap=true;
+            input.previousPairs=n;
+            std::vector<vk::PrimitiveRemap> mapping(n+(n&1));
+            for(unsigned i=0;i<n;i++) mapping[i]={first ? i : n-i-1,0};
+            const auto* src=reinterpret_cast<const char*>(mapping.data());
+            bytes.insert(bytes.end(),src,src+mapping.size()*sizeof(mapping[0]));
+        }
+        std::vector<unsigned char> initial(size_t(input.contactBytes()));
         std::memcpy(initial.data(),c.results.data(),prefix);
         if(!pass.begin() || !io.upload(cmd,0,bytes.data(),bytes.size()) ||
            !io.upload(cmd,1,c.poses.data(),c.poses.size()*sizeof(c.poses[0])) ||
            !io.upload(cmd,2,first ? initial.data() : nullptr,initial.size()) ||
-           !io.upload(cmd,3,nullptr,4) || !io.upload(cmd,4,nullptr,vk::ContactChanges::bytes(n)) ||
+           !io.upload(cmd,3,nullptr,input.statusBytes()) || !io.upload(cmd,4,nullptr,vk::ContactChanges::bytes(n)) ||
            !io.upload(cmd,5,nullptr,vk::ContactChanges::reportBytes(n,limit))) return false;
-        vk::PrimitiveStream input={d[0],d[1],d[2],d[3],n,uint32_t(c.shapes.size()),
-                                   uint32_t(c.materials.size()),uint32_t(c.poses.size()),0,&d[4],&d[5]};
-        input.pointLimit=limit;
         if(first)
         {
             vk::PrimitiveStream alias={d[0],d[1],d[2],d[2],n,input.shapes,input.materials,input.transforms};
             vk::PrimitiveStream shortStream={d[0],d[1],d[2],d[3],n+1,input.shapes,input.materials,input.transforms};
+            shortStream.remap=input.remap;
+            shortStream.previousPairs=input.previousPairs;
             if(pass.record(cmd,alias) || pass.record(cmd,shortStream)) return false;
             auto bad=input;
             bad.pointLimit=5;
@@ -56,6 +70,7 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
             truncated.size-=16;
             vk::PrimitiveStream shortContacts={d[0],d[1],truncated,d[3],n,input.shapes,input.materials,input.transforms};
             shortContacts.pointLimit=limit;
+            shortContacts.planePairs=input.planePairs;
             if(pass.record(cmd,shortContacts)) return false;
             bad.changes=&d[2];
             if(pass.record(cmd,bad)) return false;
@@ -69,6 +84,7 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
             bad.reports=&shortOutput;
             if(pass.record(cmd,bad)) return false;
         }
+        if(planes && expectedStatus==32) --input.planePairs;
         if(!pass.record(cmd,input)) return false;
         constexpr auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,copy=VK_PIPELINE_STAGE_TRANSFER_BIT;
         barrier(cmd,compute|copy,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,copy,VK_ACCESS_TRANSFER_READ_BIT);
@@ -86,7 +102,7 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
         if(!expectedStatus && !ref.read(reinterpret_cast<char*>(&expected),sizeof(expected))) return false;
         const auto* packet=static_cast<const char*>(h[4].mapped);
         if(!checkBytes(packet,&expected,sizeof(expected),"NP change header")) return false;
-        if(expectedStatus) return checkBytes(h[2].mapped,c.results.data(),h[2].size,"NP rejected result");
+        if(expectedStatus) return checkBytes(h[2].mapped,initial.data(),h[2].size,"NP rejected result");
         if(expected.pairs!=n || expected.total>2*n || expected.active>n || expected.points>limit*n) return false;
         std::vector<vk::ContactChange> changes(expected.total);
         const auto bytesChanged=sizeof(vk::ContactChange)*expected.total;
@@ -124,10 +140,17 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
             return false;
         }
         const auto* actual=static_cast<const vk::PrimitiveContact*>(h[2].mapped);
+        std::vector<bool> occupied(n);
         for(unsigned i=0;i<n;++i)
         {
             auto& r=c.results[i];
             const auto& a=actual[i];
+            if(planes)
+            {
+                if(!a.planeSlot || a.planeSlot>n || occupied[a.planeSlot-1]) return false;
+                occupied[a.planeSlot-1]=true;
+                r.planeSlot=a.planeSlot;
+            }
             const auto* more=reinterpret_cast<const vk::TgsVector*>(actual+n);
             auto point=[&](unsigned j) -> const vk::TgsVector& { return j<2 ? a.points[j] : more[4*i+j-2]; };
             const auto& out=outputs[i];
@@ -197,6 +220,29 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
         std::printf("Box contacts: %u pairs, counts 0..6: %u %u %u %u %u %u %u, max abs %.9g\n",
                     total,counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],counts[6],double(stats.maxAbs));
         for(unsigned n:counts) if(!n) return false;
+        stats=ContactStats();
+        total=single=dual=touches=patches=types=reported=0;
+    }
+    {
+        DeviceBuffers io(ctx);
+        using namespace regression::primitive;
+        Case c(planeCount);
+        for(unsigned step=0;step<planeSteps;step++)
+        {
+            if(step) std::reverse(c.results.begin(),c.results.end());
+            planeCases(c,step);
+            if(!step && !submit(io,c,true,32,6,true))
+            {
+                std::fprintf(stderr,"Plane PCM capacity guard failed\n");
+                return false;
+            }
+            if(!scene.init(c) || !submit(io,c,!step,0,6,true))
+            {
+                std::fprintf(stderr,"Plane PCM migration failed at step %u\n",step);
+                return false;
+            }
+        }
+        std::printf("Box-plane PCM: %u pairs, %u points, max abs %.9g\n",total,reported,double(stats.maxAbs));
         stats=ContactStats();
         total=single=dual=touches=patches=types=reported=0;
     }

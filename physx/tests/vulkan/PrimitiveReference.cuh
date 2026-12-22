@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "PrimitiveCases.h"
+#include <algorithm>
 #include "cudaNpCommon.h"
+#include "PxgPersistentContactManifold.h"
+#include "ReferenceBoxHull.inl"
 #include "PxgConvexConvexShape.h"
 #include "PxgContactManager.h"
 #include "PxsCachedTransform.h"
@@ -10,6 +13,10 @@
 #include "PxContact.h"
 #include "PxgNpKernelIndices.h"
 #include "../../source/vulkan/ContactChangeData.h"
+
+extern "C" __global__ void convexPlaneNphase_Kernel(PxU32,const PxgContactManagerInput*,PxsContactManagerOutput*,
+    PxgShape*,const PxsCachedTransform*,const PxReal*,const PxsMaterialData*,PxU8*,PxU8*,PxgPersistentContactManifold*,
+    PxgPatchAndContactCounters*,PxU32*,PxU32*,PxU8*,PxU8*,PxU8*,PxU32,PxU32,PxU32,PxReal);
 
 extern "C" __global__ void boxBoxNphase_Kernel(PxU32,const PxgContactManagerInput*,PxsContactManagerOutput*,
     PxgShape*,const PxsCachedTransform*,const PxReal*,const PxsMaterialData*,PxU8*,PxU8*,PxgPatchAndContactCounters*,
@@ -69,7 +76,8 @@ static void writeChanges(FILE* file,unsigned n,PxU32* flags,PxsContactManagerOut
 // Convert addresses to manager-local records after the original kernel runs.
 // Allocation order may vary across CUDA launches.
 static void cudaPrimitives(regression::primitive::Case& c,FILE* events=nullptr,
-                           std::vector<vk::TgsVector>* extra=nullptr)
+                           std::vector<vk::TgsVector>* extra=nullptr,
+                           PxgPersistentContactManifold* pcm=nullptr,void* hull=nullptr)
 {
     using namespace regression::primitive;
     const unsigned n=unsigned(c.pairs.size());
@@ -101,6 +109,8 @@ static void cudaPrimitives(regression::primitive::Case& c,FILE* events=nullptr,
     {
         const auto& s=c.shapes[i];
         shapes[i].type=s.type;
+        shapes[i].scale.rotation=PxQuat(PxIdentity);
+        shapes[i].hullOrMeshPtr=reinterpret_cast<size_t>(hull);
         shapes[i].scale.scale=PxVec3(s.x,s.y,s.z);
         shapes[i].materialIndex=s.material;
     }
@@ -131,7 +141,10 @@ static void cudaPrimitives(regression::primitive::Case& c,FILE* events=nullptr,
     auto* change=touch+n;
     PxgPatchAndContactCounters counters={};
     auto* count=upload(&counters);
-    if(extra)
+    if(pcm)
+        convexPlaneNphase_Kernel<<<(n+3)/4,dim3(32,4)>>>(n,inputs,out,geom,transforms,offsets,mats,contacts,stream,pcm,
+            count,touch,change,stream,contacts,force,n*sizeof(PxContactPatch),6*n*sizeof(PxContact),6*n*sizeof(float),1.f);
+    else if(extra)
         boxBoxNphase_Kernel<<<(n+15)/16,64>>>(n,inputs,out,geom,transforms,offsets,mats,contacts,stream,
             count,touch,change,stream,contacts,force,n*sizeof(PxContactPatch),6*n*sizeof(PxContact),6*n*sizeof(float),1.f);
     else
@@ -193,6 +206,35 @@ static bool writePrimitives(FILE* file)
     if(std::fwrite(boxes.results.data(),sizeof(boxes.results[0]),length,file)!=length ||
        std::fwrite(extra.data(),sizeof(extra[0]),extra.size(),file)!=extra.size()) return false;
     std::printf("Upstream boxBoxNphase_Kernel: %zu pairs\n",length);
+    {
+        using namespace regression::primitive;
+        std::vector<PxU8> blob(computeBoxHullByteSize());
+        layOutBoxHull(blob.data());
+        auto* hull=upload(blob.data(),blob.size());
+        std::vector<PxgPersistentContactManifold> history(planeCount);
+        for(auto& h:history) h.clear();
+        auto* pcm=upload(history.data(),history.size());
+        Case c(planeCount);
+        extra.clear();
+        for(unsigned step=0;step<planeSteps;step++)
+        {
+            if(step)
+            {
+                std::reverse(c.results.begin(),c.results.end());
+                CUDA_CALL(cudaMemcpy(history.data(),pcm,planeCount*sizeof(history[0]),cudaMemcpyDeviceToHost));
+                std::reverse(history.begin(),history.end());
+                CUDA_CALL(cudaMemcpy(pcm,history.data(),planeCount*sizeof(history[0]),cudaMemcpyHostToDevice));
+            }
+            planeCases(c,step);
+            cudaPrimitives(c,file,&extra,pcm,hull);
+            if(step==1 && (c.results.back().count!=4 || c.results.back().points[0].w<=0.03125f)) return false;
+            if(std::fwrite(c.results.data(),sizeof(c.results[0]),planeCount,file)!=planeCount ||
+               std::fwrite(extra.data(),sizeof(extra[0]),extra.size(),file)!=extra.size()) return false;
+        }
+        CUDA_CALL(cudaFree(pcm));
+        CUDA_CALL(cudaFree(hull));
+        std::printf("Upstream convexPlaneNphase_Kernel: %u pairs\n",planeCount*planeSteps);
+    }
     unsigned total=0;
     for(auto n:regression::primitive::sizes)
     {
