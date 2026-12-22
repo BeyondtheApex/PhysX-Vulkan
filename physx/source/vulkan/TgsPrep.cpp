@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "TgsPrep.h"
+
+namespace physx { namespace vk {
+bool TgsPrep::init()
+{
+    static_assert(sizeof(Params)==84, "TGS preparation constants");
+    static const PxU32 code[] = {
+#include "TgsPrep.inl"
+    };
+    return create(code,sizeof(code),sizeof(Params),4);
+}
+
+bool TgsPrep::prepare(const PrepStream& s, const ContactStream& stream, const AverageParams& p,
+                      const Buffer& status, PxU32 claimBase, float step, float invDt)
+{
+    const PxU64 total = PxU64(p.start)+p.bodies;
+    const PxU64 patches = p.averageBase/192*32;
+    const PxU64 bytes = total*sizeof(TgsPrepBody)+patches*sizeof(TgsManifold)+
+        PxU64(s.points)*sizeof(TgsPoint)+((PxU64(s.indices)+3)/4)*16;
+    const PxU64 prevEnd = s.previousCount ? PxU64(s.previousBase)+s.previousCount : 0;
+    const PxU64 currEnd = PxU64(s.currentBase)+patches;
+    const PxU64 reportBase = PxMax(prevEnd,currEnd)*sizeof(TgsFrictionCache)/16;
+    const PxU64 reportWords = s.forceCount+PxU64(s.reportCount)*13;
+    if(bytes>s.source.size || reportBase+(reportWords+3)/4>s.cache.size/16 ||
+       (s.previousCount && (prevEnd>s.cache.size/sizeof(TgsFrictionCache) ||
+           (s.currentBase<prevEnd && s.previousBase<currEnd))) ||
+       !PxIsFinite(s.dt) || !PxIsFinite(s.invStep) || s.dt<=0 || s.invStep<=0 ||
+       !PxIsFinite(s.bounceThreshold) || !PxIsFinite(s.frictionOffset) ||
+       !PxIsFinite(s.correlationDistance) || !PxIsFinite(s.bias))
+        return false;
+    params = {PxU32(total),PxU32(patches),s.points,s.indices,s.previousBase,s.previousCount,s.currentBase,0,
+              step,s.invStep,s.dt,invDt,s.bounceThreshold,s.frictionOffset,s.correlationDistance,s.bias,0,
+              s.forceCount,s.reportCount,PxU32(reportBase),claimBase};
+    const Buffer* buffers[] = {&s.source,&s.cache,&stream.data,&status};
+    updateBindings(buffers,4);
+    return true;
+}
+
+void TgsPrep::dispatch(VkCommandBuffer cmdBuffer, Stage stage)
+{
+    const PxU32 groups = (params.patches+127)/128;
+    const PxU32 rows = (groups+65534)/65535;
+    const PxU32 width = (groups+rows-1)/rows;
+    params.rowSize = width*128;
+    params.stage = stage;
+    bind(cmdBuffer);
+    vkCmdPushConstants(cmdBuffer,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
+    vkCmdDispatch(cmdBuffer,width,rows,1);
+    VkMemoryBarrier barrier = {};
+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmdBuffer,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         0,1,&barrier,0,NULL,0,NULL);
+}
+} }

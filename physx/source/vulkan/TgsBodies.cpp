@@ -19,21 +19,22 @@ bool TgsBodies::init()
     static const PxU32 code[] = {
 #include "TgsBodies.inl"
     };
-    return create(code,sizeof(code),sizeof(Params),4) && average.init() && contacts.init();
+    return create(code,sizeof(code),sizeof(Params),4) && average.init() && contacts.init() && prep.init();
 }
 
 bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, const Buffer& refs, const Buffer& active,
                            const Buffer& bodies, const Buffer& status, TgsVector gravityStepDt, float invDt,
-                           const ContactStream* stream)
+                           const ContactStream* stream, const PrepStream* raw)
 {
-    hasContacts = false;
+    hasContacts = hasPrep = false;
     const PxU64 total = PxU64(p.start)+p.bodies;
     // A conflicting status/velocity binding would let the preflight clear live
     // solver state. Reject aliases before recording any transfer or dispatch.
-    const Buffer* all[] = {&velocities,&refs,&active,&bodies,&status,stream ? &stream->data : NULL};
-    for(PxU32 i=0;i<(stream ? 6u : 5u);++i)
+    const Buffer* all[] = {&velocities,&refs,&active,&bodies,&status,stream ? &stream->data : NULL,
+                           raw ? &raw->source : NULL,raw ? &raw->cache : NULL};
+    for(PxU32 i=0;i<(raw ? 8u : stream ? 6u : 5u);++i)
     {
-        if(!all[i]->handle || !all[i]->size || all[i]->size>ctx.properties.limits.maxStorageBufferRange)
+        if(!all[i] || !all[i]->handle || !all[i]->size || all[i]->size>ctx.properties.limits.maxStorageBufferRange)
         {
             PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Invalid TGS storage buffer %u",i);
             return false;
@@ -47,7 +48,7 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     }
     if(!p.start || !p.slabs || p.averageBase%96 || p.averageBase>p.outputBase ||
        p.outputBase+3*total>velocities.size/16 || total>bodies.size/sizeof(TgsBodyData) ||
-       statusBytes(p,stream)>status.size || !PxIsFinite(gravityStepDt.x) || !PxIsFinite(gravityStepDt.y) ||
+       statusBytes(p,stream,raw)>status.size || !PxIsFinite(gravityStepDt.x) || !PxIsFinite(gravityStepDt.y) ||
        !PxIsFinite(gravityStepDt.z) || !PxIsFinite(gravityStepDt.w) || !PxIsFinite(invDt) ||
        gravityStepDt.w<=0 || invDt<=0)
     {
@@ -60,17 +61,27 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
         PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Invalid TGS contact stream");
         return false;
     }
+    if(raw && !prep.prepare(*raw,*stream,p,status,PxU32(statusBytes(p,stream)/4),gravityStepDt.w,invDt))
+    {
+        PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Invalid TGS preparation input or cache span");
+        return false;
+    }
     params = {PxU32(total),p.start,p.slabs,p.outputBase,p.averageBase,0,0,invDt,gravityStepDt};
     const Buffer* buffers[] = {&velocities,&refs,&bodies,&status};
     updateBindings(buffers,4);
-    vkCmdFillBuffer(cmd,status.handle,0,statusBytes(p,stream),0);
+    vkCmdFillBuffer(cmd,status.handle,0,statusBytes(p,stream,raw),0);
     dependency(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
     if(stream)
     {
         hasContacts = true;
+        hasPrep = raw!=NULL;
         dispatch(ClaimInputs);
+        if(hasPrep) prep.dispatch(cmd,TgsPrep::Headers);
         contacts.validate(cmd);
         dispatch(CheckOutputs);
+        // Row counts depend on friction correlation. Validate all ranges and
+        // ownership on the device before any row writes or velocity updates.
+        if(hasPrep) prep.dispatch(cmd,TgsPrep::Rows);
     }
     else dispatch(Validate);
     dispatch(Initialize);
@@ -136,6 +147,7 @@ bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityItera
         reduce();
         propagate(true);
     }
+    writeContactReports();
     return true;
 }
 } }

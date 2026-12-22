@@ -7,7 +7,9 @@
 #include "PxgBodySim.h"
 #include "PxgSolverConstraintDesc.h"
 #include "PxgConstraintBlock.h"
-#include "TgsContactCases.h"
+#include "PxgConstraintPrep.h"
+#include "PxgFrictionPatch.h"
+#include "TgsPrepCases.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -37,7 +39,7 @@ template<class T> static T* upload(const T* data, size_t count=1)
 static float4 vec(regression::Vec v) { return make_float4(v.x,v.y,v.z,v.w); }
 static PxVec3 xyz(regression::Vec v) { return PxVec3(v.x,v.y,v.z); }
 
-static void setupBodies(regression::BodyCase& c,PxgSolverCoreDesc& core,Shared& shared)
+static void setupBodies(regression::BodyCase& c,PxgSolverCoreDesc& core,Shared& shared,regression::PrepCase* raw)
 {
     const PxU32 n=c.p.start+c.p.bodies;
     std::vector<float4> initial(2*n),motion(2*n);
@@ -52,6 +54,14 @@ static void setupBodies(regression::BodyCase& c,PxgSolverCoreDesc& core,Shared& 
         motion[i]=vec(b.motionLinear);
         motion[i+n]=vec(b.motionAngular);
         data[i].islandNodeIndex=PxNodeIndex(i);
+        if(raw)
+        {
+            const auto& f=raw->frames[i];
+            data[i].initialLinVelXYZ_invMassW=vec(f.linearMass);
+            data[i].initialAngVelXYZ_penBiasClamp=vec(f.angularClamp);
+            data[i].maxImpulse=f.maxImpulse;
+            data[i].offsetSlop=f.slop;
+        }
         sim[i].lockFlags=PxU16(b.locks);
         sim[i].disableGravity=PxU16(b.disableGravity);
         sim[i].externalLinearAcceleration=vec(b.externalLinear);
@@ -117,6 +127,7 @@ struct UpstreamContacts
             b.constraintType=PxgSolverConstraintDesc::eCONTACT;
             b.mConstraintBatchIndex=i;
             b.startConstraintIndex=unsigned(normals.size());
+            b.blockContactIndex=b.startConstraintIndex;
             b.startFrictionIndex=unsigned(tangents.size());
             for(unsigned j=0;j<32;++j)
             {
@@ -202,6 +213,7 @@ struct UpstreamContacts
     void read(regression::ContactCase& c,PxgSolverCoreDesc& core,Shared& shared)
     {
         auto& d=shared.iterativeData;
+        CUDA_CALL(cudaMemcpy(headers.data(),d.blockContactHeaders,headers.size()*sizeof(headers[0]),cudaMemcpyDeviceToHost));
         CUDA_CALL(cudaMemcpy(normals.data(),d.blockContactPoints,normals.size()*sizeof(normals[0]),cudaMemcpyDeviceToHost));
         CUDA_CALL(cudaMemcpy(friction.data(),d.blockFrictionHeaders,friction.size()*sizeof(friction[0]),cudaMemcpyDeviceToHost));
         CUDA_CALL(cudaMemcpy(tangents.data(),d.blockFrictions,tangents.size()*sizeof(tangents[0]),cudaMemcpyDeviceToHost));
@@ -211,6 +223,8 @@ struct UpstreamContacts
             for(unsigned j=0;j<b.mDescStride;++j)
             {
                 auto& out=c.patches[i*32+j];
+                out.normalCount=headers[i].numNormalConstr[j];
+                out.frictionCount=friction[i].numFrictionConstr[j];
                 out.broken=friction[i].broken[j];
                 for(unsigned k=0;k<out.normalCount;++k)
                     c.rows[out.firstRow+k].impulse=normals[b.startConstraintIndex+k].appliedForce[j];
@@ -227,8 +241,10 @@ struct UpstreamContacts
     }
 };
 
+#include "TgsPrepReference.cuh"
+
 static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velocity=false,FILE* file=nullptr,
-                regression::ContactCase* contacts=nullptr)
+                regression::ContactCase* contacts=nullptr,regression::PrepCase* raw=nullptr)
 {
     const auto& p=c.p;
     static_assert(sizeof(PxgSolverReferences)==4 && sizeof(regression::Vec)==sizeof(float4),"layout");
@@ -237,6 +253,7 @@ static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velo
     island.mBodyCount=p.bodies;
     island.mArticulationCount=p.articulations;
     if(contacts) island.mNumPartitions=unsigned(contacts->ends.size());
+    if(raw) island.mBatchCount=raw->ends.back();
     PxgSolverCoreDesc core={};
     core.numSlabs=p.slabs;
     core.numBatches=p.averageBase/192;
@@ -248,15 +265,22 @@ static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velo
     auto& data=shared.iterativeData;
     data.solverBodyVelPool=reinterpret_cast<float4*>(upload(c.velocities.data(),c.velocities.size()));
     data.solverEncodedReferenceCount=upload(c.active.data(),c.active.size());
-    if(body) setupBodies(*body,core,shared);
+    if(body) setupBodies(*body,core,shared,raw);
     UpstreamContacts solver;
     if(contacts) solver.prepare(*contacts,core,shared);
+    CudaPrep prep;
+    if(raw) prep.setup(*raw,solver,core,shared);
     auto* deviceCore=upload(&core);
     auto* deviceShared=upload(&shared);
     const unsigned grid=((p.bodies+p.start)*p.lanes+127)/128;
     const unsigned avgGrid=(p.bodies*p.lanes+127)/128;
     if(body)
     {
+        if(raw)
+        {
+            contactConstraintBlockPrepareParallelLaunchTGS<<<(core.numBatches+1)/2,64>>>(prep.device,deviceShared);
+            CUDA_CALL(cudaGetLastError());
+        }
         initializeSolverVelocitiesTGS<<<grid,dim3(32,4)>>>(deviceCore,deviceShared);
         const unsigned positions=contacts ? contacts->positions : regression::positionSteps;
         const unsigned velocities=contacts ? contacts->velocitiesCount : unsigned(velocity);
@@ -287,10 +311,12 @@ static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velo
         }
     }
     else computeAverageSolverBodyVelocityTGS<<<avgGrid,dim3(32,4)>>>(deviceCore,deviceShared);
+    if(raw) writebackBlocksTGS<<<(core.numBatches+7)/8,256>>>(deviceCore,deviceShared,0);
     CUDA_CALL(cudaGetLastError());
     CUDA_CALL(cudaDeviceSynchronize());
     if(body) readBodies(*body,core);
     if(contacts) solver.read(*contacts,core,shared);
+    if(raw) prep.read(*raw,solver,core,shared);
     CUDA_CALL(cudaMemcpy(c.velocities.data(),data.solverBodyVelPool,c.velocities.size()*16,cudaMemcpyDeviceToHost));
     CUDA_CALL(cudaMemcpy(c.active.data(),data.solverEncodedReferenceCount,c.active.size()*4,cudaMemcpyDeviceToHost));
     CUDA_CALL(cudaFree(deviceCore));
@@ -328,8 +354,8 @@ int main(int argc,char** argv)
     })) return 5;
     std::printf("Upstream TGS body pipeline: %u cases\n",cases);
     cases=0;
-    if(!regression::visitContacts([&](regression::ContactCase& c) {
-        run(c,&c,true,file,&c);
+    auto writeContacts=[&](regression::ContactCase& c,regression::PrepCase* raw) {
+        run(c,&c,true,file,&c,raw);
         ++cases;
         const auto packed=c.pack();
         return std::fwrite(c.history.data(),4,c.history.size(),file)==c.history.size() &&
@@ -338,7 +364,15 @@ int main(int argc,char** argv)
                std::fwrite(c.bodies.data(),sizeof(c.bodies[0]),c.bodies.size(),file)==c.bodies.size() &&
                std::fwrite(c.marked.data(),4,c.marked.size(),file)==c.marked.size() &&
                std::fwrite(packed.data(),1,packed.size(),file)==packed.size();
-    })) return 5;
+    };
+    if(!regression::visitContacts([&](regression::ContactCase& c) { return writeContacts(c,nullptr); })) return 5;
     std::printf("Upstream markActiveSlabTGS + solveBlockUnified: %u cases\n",cases);
+    cases=0;
+    if(!regression::visitPrep([&](regression::PrepCase& c) {
+        return writeContacts(c,&c) &&
+               std::fwrite(c.cache.data(),sizeof(c.cache[0]),c.cache.size(),file)==c.cache.size() &&
+               std::fwrite(c.report.data(),4,c.report.size(),file)==c.report.size();
+    },true)) return 5;
+    std::printf("Upstream contact preparation + solver + writeback: %u cases\n",cases);
     return std::fclose(file)!=0;
 }

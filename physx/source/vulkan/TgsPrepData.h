@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include "TgsContactData.h"
+
+namespace physx { namespace vk {
+// Solver-indexed body data before mass scaling. The angular velocity and pose
+// are in world space, not the scaled velocity and delta pose used by TgsBodies.
+struct alignas(16) TgsPrepBody
+{
+    TgsVector position, rotation;
+    TgsVector linearMass, angularClamp;
+    TgsVector inertia0, inertia1, inertia2;
+    float maxImpulse, slop;
+    uint32_t kinematic, reserved;
+};
+struct alignas(16) TgsManifold
+{
+    uint32_t bodyA, bodyB, slab, flags; // UINT32_MAX bodyA denotes padding
+    uint32_t outA, outB, firstRow, count;
+    uint32_t firstPoint, firstPrevious, previousCount, patchIndex;
+    TgsVector normalRestitution;
+    TgsVector material; // rest distance, static friction, dynamic friction, damping
+    TgsVector scales;   // linear A, angular A, linear B, angular B
+    float torsionRadius, minRadius;
+    uint32_t writeback, reserved;
+};
+struct alignas(16) TgsPoint
+{
+    TgsVector positionSeparation, targetImpulse;
+};
+struct alignas(16) TgsFrictionCache
+{
+    TgsVector normalA, normalB, localA[2], localB[2], world[2];
+    uint32_t count, broken, id0, id1;
+    uint32_t patchIndex, writeback, reserved0, reserved1;
+};
+static_assert(sizeof(TgsPrepBody)==128 && sizeof(TgsManifold)==112 && sizeof(TgsPoint)==32 &&
+              sizeof(TgsFrictionCache)==160, "TGS preparation layout");
+} }

@@ -43,7 +43,8 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
             if ($LASTEXITCODE -or !($dependencies -match 'vulkan[/\\]BroadPhase.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsAverage.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsBodies.inl') -or
-                !($dependencies -match 'vulkan[/\\]TgsContacts.inl')) {
+                !($dependencies -match 'vulkan[/\\]TgsContacts.inl') -or
+                !($dependencies -match 'vulkan[/\\]TgsPrep.inl')) {
                 throw 'Ninja did not track embedded shader includes. Check MSVC /showIncludes encoding.'
             }
         }
@@ -71,9 +72,10 @@ function New-TgsReference {
     # Use the upstream descriptor types and build defines, and link its actual kernel.
     $flags = [regex]::Matches($unit.command,'(?:-I|-D)(?:"[^"]+"|[^ ]+)') | ForEach-Object { $_.Value.Replace('"','') }
     $solver = (Get-ChildItem $build -Recurse -Filter 'solverMultiBlockTGS.cu.obj').FullName
+    $prep = (Get-ChildItem $build -Recurse -Filter 'constraintBlockPrepTGS.cu.obj').FullName
     nvcc -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @flags -c "$PSScriptRoot/TgsReference.cu" -o "$build/tgs-driver.obj"
     if ($LASTEXITCODE) { throw 'TGS reference driver compilation failed' }
-    link /nologo "$build/tgs-driver.obj" $solver "$env:CUDA_PATH/lib/x64/cudart.lib" "/out:$build/tgs-reference.exe"
+    link /nologo "$build/tgs-driver.obj" $solver $prep "$env:CUDA_PATH/lib/x64/cudart.lib" "/out:$build/tgs-reference.exe"
     if ($LASTEXITCODE) { throw 'TGS reference link failed' }
     & "$build/tgs-reference.exe" "$build/tgs.ref"
     if ($LASTEXITCODE) { throw 'TGS reference execution failed' }
@@ -97,7 +99,12 @@ function Invoke-TgsRegression([string]$Reference) {
         !($contacts -match 'OpAtomicCompareExchange') -or !($contacts -match 'OpAtomicOr')) {
         throw 'TGS contact shader lost arithmetic or ownership checks'
     }
-    $kernels = 'Context','ComputePass','TgsAverage','TgsBodies','TgsContacts' | ForEach-Object { "$objects/$_.cpp.obj" }
+    $prepModule = spirv-dis "$build/vulkan/TgsPrep.spv"
+    if ($LASTEXITCODE -or !($prepModule -match ' Fma ') -or !($prepModule -match 'OpAtomicExchange') -or
+        !($prepModule -match 'OpAtomicOr')) {
+        throw 'TGS preparation shader lost arithmetic or writeback operations'
+    }
+    $kernels = 'Context','ComputePass','TgsAverage','TgsBodies','TgsContacts','TgsPrep' | ForEach-Object { "$objects/$_.cpp.obj" }
     cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/TgsRegression.cpp" "/Fo$build/tgs.obj" "/Fe$bin/tgs.exe" /link @kernels "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan TGS test compilation failed' }
     & "$bin/tgs.exe" $Reference 2>&1 | Tee-Object -FilePath "$build/tgs.log"
