@@ -18,6 +18,8 @@
 #undef doTriangleTriangleCollision
 #undef reduceContactsSingleWarp
 #include "SDFPatchCases.h"
+#include "SDFContactCases.h"
+#include <cstring>
 #include "extensions/PxDefaultAllocator.h"
 #include "foundation/PxPhysicsVersion.h"
 #include "foundation/PxErrorCallback.h"
@@ -123,6 +125,7 @@ template<typename T> T* copy(const T* src,unsigned n)
     SDF_CUDA(cudaMemcpy(result,src,sizeof(T)*n,cudaMemcpyHostToDevice));
     return result;
 }
+#include "SDFContactReference.cuh"
 #include "SDFPatchReference.cuh"
 // The replay oracle enumerates every child with the pinned subdivision
 // helpers. It does not inherit the fixed size of CUDA's shared work list.
@@ -265,6 +268,11 @@ bool writeSdfTriangles(FILE* file)
     {
         PatchCases cases(i==1);
         ok=patchReference(file,cases.frames,cases.managers,cases.hits,i ? 1.e-3f : 1.e-5f);
+    }
+    if(ok)
+    {
+        ReportCases cases;
+        ok=patchReference(file,cases.frames,cases.managers,cases.hits,1.e-5f);
     }
     foundation->release();
     std::printf("Upstream doTriangleSDFCollision: %u inputs\n",count*8);

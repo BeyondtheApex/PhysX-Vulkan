@@ -226,6 +226,7 @@ struct MeshReplay : MeshCases
         const auto bytes=sizeof(roots[0])*k;
         TreeTest tree(ctx);
         PatchReplay patches(ctx);
+        if(!patches.world.init(managers)) return false;
         if(!ref.read(reinterpret_cast<char*>(counts),sizeof(counts)) || counts[0]!=n || counts[1]!=k ||
            counts[2]!=managers || !ref.read(reinterpret_cast<char*>(pairs.data()),n*sizeof(pairs[0])) ||
            !ref.read(reinterpret_cast<char*>(frames),sizeof(frames)) ||
@@ -246,7 +247,9 @@ struct MeshReplay : MeshCases
                (!reuse && !builder.record(cmd,geometry,cache,atlas,slots)) ||
                builder.traverse(cmd,pass,atlas,slots-1) ||
                !builder.traverse(cmd,pass,atlas,slots)) return false;
-            if(!patches.pass.record(cmd,builder,pass,1.f) || !patches.capture(cmd)) return false;
+            if(!patches.pass.record(cmd,builder,pass,1.f) || !patches.capture(cmd) ||
+               !patches.world.pass.record(cmd,builder,pass,patches.pass,patches.world.materials,materialSlots) ||
+               !patches.world.capture(cmd)) return false;
             VkBufferCopy cp={0,0,sizeof(vk::SdfQueueStatus)};
             vkCmdCopyBuffer(cmd,pass.statusBuffer().handle,tree.readback.handle,1,&cp);
             if(!fault)
@@ -265,7 +268,8 @@ struct MeshReplay : MeshCases
             vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                  VK_PIPELINE_STAGE_HOST_BIT,0,1,&b,0,nullptr,0,nullptr);
             if(!pass.finish()) return false;
-            return !fault || patches.failed(static_cast<const vk::SdfQueueStatus*>(tree.readback.mapped)->error);
+            const auto failure=static_cast<const vk::SdfQueueStatus*>(tree.readback.mapped)->error;
+            return !fault || (patches.failed(failure) && patches.world.failed(failure));
         };
         const auto& status=*static_cast<const vk::SdfQueueStatus*>(tree.readback.mapped);
         if(!step)

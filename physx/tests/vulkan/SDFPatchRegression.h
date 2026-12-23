@@ -2,6 +2,7 @@
 #pragma once
 #include "SDFPatchCases.h"
 #include "SDFPatches.h"
+#include "SDFContactRegression.h"
 #include <istream>
 #include <cstdio>
 #include <cstring>
@@ -10,8 +11,9 @@ namespace regression { namespace sdf {
 struct PatchReplay
 {
     vk::SDFPatches pass;
+    ContactReplay world;
     vk::Buffer output,header,stream,descriptors;
-    explicit PatchReplay(vk::Context& context):pass(context) {}
+    explicit PatchReplay(vk::Context& context):pass(context),world(context) {}
     ~PatchReplay()
     {
         output.destroy(pass.device);
@@ -23,9 +25,75 @@ struct PatchReplay
     bool stress(std::istream& ref,bool dense)
     {
         PatchCases cases(dense);
+        return batch(ref,cases,dense,!dense);
+    }
+    bool reports(std::istream& ref)
+    {
+        ReportCases cases;
+        if(!batch(ref,cases,false,false)) return false;
+        const auto* loc=reinterpret_cast<const vk::SdfLocation*>(&world.status()+1);
+        const unsigned n=cases.managers;
+        return loc[n-1].patches==128 && loc[n-1].points==768 &&
+               world.retry({pass.result(),descriptors,stream,world.materials,n,materialSlots}) && carry();
+    }
+    bool carry()
+    {
+        // Exercise multiple tiles of group sums and the extra workgroup
+        // in a two-dimensional dispatch. Active pairs straddle every tile.
+        constexpr unsigned n=65537,step=128,k=(n+step-1)/step;
+        const size_t prefix=n*(sizeof(vk::SdfPair)+sizeof(vk::SdfSource));
+        descriptors.destroy(pass.device);
+        header.destroy(pass.device);
+        if(!header.create(pass.ctx,sizeof(vk::SdfPatchStatus)+n*sizeof(vk::SdfManifold)+k*sizeof(vk::SdfPatch),true) ||
+           !descriptors.create(pass.ctx,prefix+n*sizeof(vk::SdfFrame),true) || stream.size<k*sizeof(vk::SdfHit))
+            return false;
+        auto* s=static_cast<vk::SdfPatchStatus*>(header.mapped);
+        auto* ranges=reinterpret_cast<vk::SdfManifold*>(s+1);
+        auto* patches=reinterpret_cast<vk::SdfPatch*>(ranges+n);
+        auto* frames=reinterpret_cast<vk::SdfFrame*>(static_cast<PxU8*>(descriptors.mapped)+prefix);
+        auto* hits=static_cast<vk::SdfHit*>(stream.mapped);
+        const PxVec3 normal(0,1,0);
+        for(unsigned total : {k,0u})
+        {
+            *s={0,total,total,n};
+            unsigned next=0;
+            for(unsigned i=0;i<n;++i)
+            {
+                const unsigned active=total && i%step==0 ? 1 : 0;
+                ranges[i]={{next,active},active,0,n-i,0,1,0};
+                frames[i]={PxQuat(PxIdentity),PxVec3(float(i),0,0),1,n-i,0,1,0,{i,1},{next,active}};
+                if(active)
+                {
+                    patches[next]={normal,-1,{next},1,0};
+                    hits[next]={next,0,0,i,{PxVec3(0),-1,normal,3}};
+                    ++next;
+                }
+            }
+            if(!world.pass.reserve(n,total,total) ||
+               !world.submit({header,descriptors,stream,world.materials,n,materialSlots})) return false;
+            const auto& out=world.status();
+            if(out.error || out.published!=n || out.requiredPoints!=total || out.requiredPatches!=total) return false;
+            const auto* loc=reinterpret_cast<const vk::SdfLocation*>(&out+1);
+            const auto* points=reinterpret_cast<const PxContact*>(
+                static_cast<const PxU8*>(world.output.mapped)+world.pass.pointOffset());
+            for(unsigned i=0;i<n;++i)
+            {
+                const auto& r=loc[i];
+                const auto expected=ranges[i].patches;
+                if(r.patch!=expected.first || r.firstPoint!=expected.first || r.manager!=n-i ||
+                   r.patches!=expected.count || r.points!=expected.count ||
+                   (r.points && points[r.firstPoint].contact.x!=float(i))) return false;
+            }
+        }
+        std::printf("SDF reports: %u managers, %u sparse contacts then all empty\n",n,k);
+        return true;
+    }
+    template<class T>
+    bool batch(std::istream& ref,T& cases,bool dense,bool faults)
+    {
         const unsigned n=cases.managers;
         const size_t offset=n*(sizeof(vk::SdfPair)+sizeof(vk::SdfSource));
-        if(pass.begin() || pass.finish() || !pass.init() || !header.create(pass.ctx,sizeof(vk::SdfQueueStatus),true) ||
+        if(!world.init(n) || pass.begin() || pass.finish() || !pass.init() || !header.create(pass.ctx,sizeof(vk::SdfQueueStatus),true) ||
            !stream.create(pass.ctx,(cases.hits.size()+1)*sizeof(vk::SdfHit),true) ||
            !descriptors.create(pass.ctx,offset+sizeof(cases.frames),true)) return false;
         auto* frames=reinterpret_cast<vk::SdfFrame*>(static_cast<PxU8*>(descriptors.mapped)+offset);
@@ -39,7 +107,9 @@ struct PatchReplay
             std::memcpy(stream.mapped,cases.hits.data(),size*sizeof(vk::SdfHit));
             if(!pass.begin() || pass.record(pass.cmd,header,stream,descriptors,n,n,0) ||
                !pass.record(pass.cmd,header,stream,descriptors,n,n,dense ? 100.f : 1.f) ||
-               !capture(pass.cmd)) return false;
+               !capture(pass.cmd) ||
+               !world.pass.record(pass.cmd,{pass.result(),descriptors,stream,world.materials,n,materialSlots}) ||
+               !world.capture(pass.cmd)) return false;
             VkMemoryBarrier b={};
             b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
             b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -47,14 +117,14 @@ struct PatchReplay
             vkCmdPipelineBarrier(pass.cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
                                  0,1,&b,0,nullptr,0,nullptr);
             if(!pass.finish()) return false;
-            if(error && !failed(error))
+            if(error && (!failed(error) || !world.failed(error)))
             {
                 std::fprintf(stderr,"SDF patch fault: %u expected %u\n",status().error,error);
                 return false;
             }
             return error || compare(ref,frames,n,cases.hits.data(),size);
         };
-        if(!dense)
+        if(faults)
         {
             auto more=cases.hits[127];
             more.setOrdinal(128*1024);
@@ -159,7 +229,7 @@ struct PatchReplay
         }
         std::printf("SDF patches: %u managers, %u hits, %u patches, %u points, max position %.9g normal %.9g depth %.9g\n",
                     managers,n,total,points,maxPoint,maxNormal,maxDepth);
-        return s.patches==total && s.points==points;
+        return s.patches==total && s.points==points && world.compare(ref,frames,managers);
     }
 };
 } }

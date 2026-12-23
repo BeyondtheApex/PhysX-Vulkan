@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "SDFContacts.h"
+#include "PxContact.h"
+
+namespace physx { namespace vk {
+bool SDFContacts::reserve(PxU32 n,PxU32 patches,PxU32 points)
+{
+    static_assert(sizeof(PxContactPatch)==64 && sizeof(PxContact)==16 &&
+                  offsetof(PxContactPatch,startContactIndex)==44 && offsetof(PxContactPatch,materialIndex0)==50,
+                  "SDF contact ABI");
+    const auto bytes=16+64ull*n+16*((VkDeviceSize(n)+127)/128)+64ull*patches+
+                     16ull*points+16*((VkDeviceSize(points)+3)/4);
+    if(!n || n>PX_MAX_U32/768 || bytes>ctx.properties.limits.maxStorageBufferRange) return false;
+    if(!pipeline)
+    {
+        static const PxU32 code[]={
+#include "SDFContacts.inl"
+        };
+        if(pool || !create(code,sizeof(code),sizeof(Params),4,&hitSet)) return false;
+    }
+    if(output.size<bytes)
+    {
+        Buffer next;
+        if(!next.create(ctx,bytes,false))
+        {
+            next.destroy(device);
+            return false;
+        }
+        output.destroy(device);
+        output=next;
+    }
+    count=n;
+    patchCapacity=patches;
+    pointCapacity=points;
+    return true;
+}
+
+bool SDFContacts::grow(const SdfContactStatus& status)
+{
+    const PxU32 allowed=SdfContactStatus::ePATCH_SPACE|SdfContactStatus::ePOINT_SPACE;
+    if(status.published || !status.error || (status.error&~allowed) ||
+       status.requiredPatches>128*count || status.requiredPoints>6*status.requiredPatches ||
+       status.requiredPoints<status.requiredPatches ||
+       (patchCapacity>=status.requiredPatches && pointCapacity>=status.requiredPoints)) return false;
+    return reserve(count,PxMax(patchCapacity,status.requiredPatches),PxMax(pointCapacity,status.requiredPoints));
+}
+
+bool SDFContacts::record(VkCommandBuffer target,const SDFMeshes& meshes,const SDFQueue& queue,
+                         const SDFPatches& patches,const Buffer& materials,PxU32 materialCount)
+{
+    return meshes.ready(ctx) && meshes.managerCount()==count && &queue.ctx==&ctx && &patches.ctx==&ctx &&
+           patches.resultBytes() && record(target,{patches.result(),meshes.pairBuffer(),queue.contacts(),
+                                                   materials,meshes.pairCount(),materialCount});
+}
+
+bool SDFContacts::record(VkCommandBuffer target,const SdfContactInput& in)
+{
+    const auto prefix=sizeof(SdfPatchStatus)+VkDeviceSize(count)*sizeof(SdfManifold);
+    if(!target || !count || in.directions<count || in.directions>2*count || !in.materialCount ||
+       in.materials.size<VkDeviceSize(in.materialCount)*sizeof(PrimitiveMaterial) ||
+       in.descriptors.size<VkDeviceSize(in.directions)*(sizeof(SdfPair)+sizeof(SdfSource))+
+                           VkDeviceSize(count)*sizeof(SdfFrame) ||
+       in.hits.size<sizeof(SdfHit) || in.patches.size<prefix) return false;
+    const Buffer* sources[]={&in.patches,&in.descriptors,&in.materials,&in.hits};
+    for(unsigned i=0;i<4;i++)
+    {
+        if(!sources[i]->handle || sources[i]->size>ctx.properties.limits.maxStorageBufferRange ||
+           sources[i]->handle==output.handle) return false;
+        for(unsigned j=0;j<i;j++) if(sources[i]->handle==sources[j]->handle) return false;
+    }
+    const Buffer* streams[]={&in.patches,&in.descriptors,&in.materials,&output};
+    updateBindings(streams,4);
+    streams[2]=&in.hits;
+    updateBindings(streams,4,hitSet);
+    const auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    const auto transfer=VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkMemoryBarrier b={};
+    b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+    b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_READ_BIT;
+    auto order=[&]() { vkCmdPipelineBarrier(target,compute|transfer,compute|transfer,0,1,&b,0,nullptr,0,nullptr); };
+    vkCmdFillBuffer(target,output.handle,0,sizeof(SdfContactStatus),0);
+    if(pointCapacity) vkCmdFillBuffer(target,output.handle,forceOffset(),resultBytes()-forceOffset(),0);
+    order();
+    Params p={0,0,count,in.directions,in.materialCount,PxU32((in.patches.size-prefix)/sizeof(SdfPatch)),
+              PxU32(in.hits.size/sizeof(SdfHit)),(count+127)/128,patchCapacity,pointCapacity,
+              PxU32(patchOffset()/4),PxU32(pointOffset()/4)};
+    bind(target);
+    for(;p.stage<4;++p.stage)
+    {
+        if(p.stage==2) bind(target,hitSet);
+        const PxU32 n=p.stage==0 ? p.groups : p.stage==2 ? count : 1;
+        const PxU32 height=(n+65534)/65535;
+        p.width=(n+height-1)/height;
+        vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        vkCmdDispatch(target,p.width,height,1);
+        order();
+    }
+    return true;
+}
+} }

@@ -127,6 +127,10 @@ inline bool run(vk::Context& ctx,std::istream& ref)
         PatchReplay patches(ctx);
         if(!patches.stress(ref,i!=0)) return false;
     }
+    {
+        PatchReplay patches(ctx);
+        if(!patches.reports(ref)) return false;
+    }
     Cases fault(0);
     fault.jobs[1].pair=pairCount;
     fault.jobs[2].sub=9u<<26;

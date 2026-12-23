@@ -88,8 +88,8 @@ static bool patchReference(FILE* file,const vk::SdfFrame* frames,unsigned n,
     SDF_CUDA(cudaGetLastError());
     SDF_CUDA(cudaMemcpy(counts.data(),lengths,n*sizeof(*lengths),cudaMemcpyDeviceToHost));
     SDF_CUDA(cudaMemcpy(result.data(),output,sizeof(*output)*result.size(),cudaMemcpyDeviceToHost));
-    SDF_CUDA(cudaFree(output));
-    SDF_CUDA(cudaFree(lengths));
+    bool ok=true;
+
     SDF_CUDA(cudaFree(ranges));
     SDF_CUDA(cudaFree(ids));
     SDF_CUDA(cudaFree(input));
@@ -97,10 +97,13 @@ static bool patchReference(FILE* file,const vk::SdfFrame* frames,unsigned n,
     for(unsigned i=0;i<n;++i)
     {
         if(counts[i]>128 || std::fwrite(&counts[i],sizeof(unsigned),1,file)!=1 ||
-           std::fwrite(result.data()+128*i,sizeof(*output),counts[i],file)!=counts[i]) return false;
+           std::fwrite(result.data()+128*i,sizeof(*output),counts[i],file)!=counts[i]) { ok=false; break; }
         total+=counts[i];
         for(unsigned j=0;j<counts[i];++j) points+=result[i*128+j].count;
     }
     std::printf("CUDA SDF patches: %u managers, %zu hits, %u patches, %u retained points\n",n,hits.size(),total,points);
-    return true;
+    ok=ok && contactReference(file,frames,n,output,lengths);
+    SDF_CUDA(cudaFree(output));
+    SDF_CUDA(cudaFree(lengths));
+    return ok;
 }
