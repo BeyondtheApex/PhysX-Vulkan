@@ -7,7 +7,7 @@
 namespace particleFixture
 {
 using U=uint32_t;
-constexpr char version[]="PhysX-4f5f4773/Particles/7";
+constexpr char version[]="PhysX-4f5f4773/Particles/8";
 constexpr U groups=17,materials=5,stride=15;
 constexpr U sizes[]={1,31,128,129,1025,65539,8193,4095};
 struct V { float x,y,z,w; };
@@ -33,6 +33,24 @@ struct Case
     float spiky1() const { return 15.f/(3.14159265f*radius()*radius()*radius()); }
     float spiky2() const { return 30.f/(3.14159265f*radius()*radius()*radius()*radius()); }
     float boundary() const { return (mode&2)?.375f:0.f; }
+    U steps() const { return (mode&1)?4:0; }
+    U locks() const { return (mode+(n==4095 || n==31?4u:0u))&7u; }
+    float maxVelocity() const { return n==8193?.015f:n==4095?.24f:10.25f; }
+    float mixing() const { return n==4095?.4f:.75f; }
+    float epsilon() const { return mode==0?0.f:n==8193?1.e-8f:.00001f; }
+    std::vector<U> corrections() const
+    {
+        std::vector<U> v(4+4*n+4,0x5a5a5a5a);
+        v[0]=v[1]=0;
+        for(U i=0;i<n;++i)
+        {
+            v[4+4*i]=word(float(int(i%5)-2)*.375f);
+            v[5+4*i]=word(float(int(i%3)-1)*.0625f);
+            v[6+4*i]=word(float(int(i%7)-3)*.125f);
+            v[7+4*i]=word(float(i%5));
+        }
+        return v;
+    }
     U iterations() const { return diffuse()?0:n==8193?6:n==4095?5:n==128?4:0; }
     bool skipPosition() const { return mode==3; }
     float step() const { return (mode&1)?dt*.25f:dt; }

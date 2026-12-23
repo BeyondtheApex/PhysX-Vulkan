@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ParticleDensity.h"
+#include "ParticleFrame.h"
 #include "RegressionDevice.h"
 #include "ParticleCases.h"
 #include "extensions/PxDefaultAllocator.h"
@@ -23,6 +24,7 @@ struct Errors : PxErrorCallback
 };
 
 #include "ParticleDensityRegression.h"
+#include "ParticleFrameRegression.h"
 
 struct FluidChecks
 {
@@ -125,7 +127,8 @@ struct Batch
         for(auto& b:gpu) b.destroy(pass.device);
         for(auto& b:host) b.destroy(pass.device);
     }
-    bool execute(Case& c,bool repeat=false)
+    enum Mode { Single,Repeat,Frame };
+    bool execute(Case& c,Mode mode=Single)
     {
         using G=vk::ParticleGrid;
         const U flags=c.diffuse() ? G::eDIFFUSE|(c.mode==4?0u:U(G::eDIFFUSE_CONTACTS)) : c.mode;
@@ -192,13 +195,14 @@ struct Batch
                 vkCmdCopyBuffer(pass.cmd,gpu[src].handle,host[6+j].handle,1,&copy);
             }
             vk::ParticleIteration it={c.step(),c.coefficient(),c.relaxation()};
-            if(repeat)
+            if(mode!=Single)
             {
                 it.updates=c.iterations();
-                it.skipPosition=c.skipPosition();
+                it.skipPosition=mode==Repeat && c.skipPosition();
             }
+            const vk::ParticleMotion motion={c.step(),c.maxVelocity(),c.mixing(),c.epsilon(),c.locks(),c.steps()};
             auto solve=[&](const vk::Buffer& state) {
-                return density.solve(pass.cmd,g,settings,it,gpu[3],gpu[1],gpu[2],job,gpu[5],state);
+                return density.solve(pass.cmd,g,settings,it,gpu[3],gpu[1],gpu[2],job,gpu[5],state,mode==Frame?&motion:nullptr);
             };
             gpu[5].size=4*c.workspace()-4;
             if(solve(gpu[0])) return false;
@@ -226,10 +230,11 @@ struct Batch
         {
             const U capacity=c.n,forceWords=2*capacity*c.limit();
             const auto* before=static_cast<const U*>(host[7].mapped);
-            if(std::memcmp(c.state.data(),host[6].mapped,48*capacity) ||
+            if((mode!=Frame && std::memcmp(c.state.data(),host[6].mapped,48*capacity)) ||
                std::memcmp(c.state.data()+4*capacity,static_cast<const V*>(host[6].mapped)+4*capacity,16) ||
                !std::equal(c.neighbors.begin()+forceWords,c.neighbors.end(),before+forceWords)) return false;
-            if(repeat)
+            if(mode==Frame) return !c.fluid[0] && !c.aux[0];
+            if(mode==Repeat)
             {
                 if(c.fluid[0] || c.aux[0]) return false;
                 std::copy_n(c.sorted.data(),16*capacity,c.updated.data());
@@ -257,11 +262,13 @@ bool test(vk::Context& ctx,std::ifstream& input)
     vk::ParticlePredict pass(ctx);
     vk::ParticleDensity density(ctx);
     FluidChecks fluid;
+    FrameChecks frames(ctx);
     if(!pass.init()) return false;
     if(!density.init() || !FluidFixture(density).run()) return false;
     U byMode[7][2]={};
     U entries=0,full=0,over32=0,neighborErrors=0;
     U iterations=0,updated=0,changed=0,positionChanges=0,friction=0;
+    U frameWords=0,frameErrors=0;
     U checkedGrid=0,gridMismatch=0;
     U compared=0,differ=0,gridErrors=0,above=0;
     float peak=0;
@@ -280,7 +287,7 @@ bool test(vk::Context& ctx,std::ifstream& input)
             if(!input.read(reinterpret_cast<char*>(ref.updated.data()),4*ref.updated.size())) return false;
             Case repeated(n,m);
             Batch again(pass,density);
-            if(!again.execute(repeated,true)) return false;
+            if(!again.execute(repeated,Batch::Repeat)) return false;
             iterations+=c.iterations();
             updated+=U(c.updated.size());
             const U start=4+4*groups+4*n;
@@ -298,6 +305,23 @@ bool test(vk::Context& ctx,std::ifstream& input)
                     std::printf("Iteration n=%u m=%u i=%u %08x vs %08x\n",n,m,i,repeated.updated[i],ref.updated[i]);
             }
         }
+        if(c.iterations())
+        {
+            Case integrated(n,m);
+            Batch chain(pass,density);
+            if(!chain.execute(integrated,Batch::Frame)) return false;
+            const U count=32*n+2*n*c.limit();
+            std::vector<U> expected(count),actual(count);
+            if(!input.read(reinterpret_cast<char*>(expected.data()),4*count)) return false;
+            std::copy_n(integrated.sorted.data(),16*n,actual.data());
+            std::memcpy(actual.data()+16*n,integrated.state.data(),64*n);
+            std::copy_n(integrated.neighbors.data(),2*n*c.limit(),actual.data()+32*n);
+            frameWords+=count;
+            for(U i=0;i<count;++i)
+                if(actual[i]!=expected[i] && frameErrors++<6)
+                    std::printf("Particle chain n=%u m=%u i=%u %08x vs %08x\n",n,m,i,actual[i],expected[i]);
+        }
+        if(!frames.run(c,input)) return false;
         for(U i=0;i<c.neighbors.size();++i)
         {
             if(c.neighbors[i]!=ref.neighbors[i] && neighborErrors++<6)
@@ -396,7 +420,8 @@ bool test(vk::Context& ctx,std::ifstream& input)
         if(c.aux!=ref.aux || c.sorted!=ref.sorted || c.neighbors!=ref.neighbors || std::memcmp(c.state.data(),ref.state.data(),16*c.state.size())) return false;
     }
     std::puts("Particle validation: 9 rejected batches, previous state and work retained");
-    return iterations && !changed && positionChanges && friction && fluidOK && full && over32 && !neighborErrors && !gridMismatch && !differ && !above && !gridErrors;
+    std::printf("Particle chain: %u/%u differ\n",frameErrors,frameWords);
+    return frames.report() && frameWords && !frameErrors && iterations && !changed && positionChanges && friction && fluidOK && full && over32 && !neighborErrors && !gridMismatch && !differ && !above && !gridErrors;
 }
 }
 

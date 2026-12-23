@@ -221,6 +221,11 @@ function Invoke-ParticleRegression {
         ($density -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
         throw 'Particle density lost validation, FP32 arithmetic or ordered traversal'
     }
+    $frame = spirv-dis "$build/vulkan/ParticleFrame.spv"
+    if ($LASTEXITCODE -or !($frame -match ' Fma ') -or !($frame -match 'OpAtomicOr') -or
+        ($frame -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
+        throw 'Particle frame lost validation, FP32 arithmetic or subgroup independence'
+    }
     $solve = spirv-dis "$build/vulkan/ParticleSolve.spv"
     if ($LASTEXITCODE -or !($solve -match 'OpLoopMerge') -or !($solve -match ' Fma ') -or
         !($solve -match 'OpAtomicOr') -or !($solve -match 'NoContraction') -or
@@ -242,7 +247,7 @@ function Invoke-ParticleRegression {
         !($predict -match 'OpAtomicOr') -or ($predict -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
         throw 'Particle prediction lost FP32 projection, validation or subgroup independence'
     }
-    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/ParticlePredict.cpp.obj" "$objects/ParticleDensity.cpp.obj" "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
+    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/ParticlePredict.cpp.obj" "$objects/ParticleDensity.cpp.obj" "$objects/ParticleFrame.cpp.obj" "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan particle regression compilation failed' }
     & "$bin/particles.exe" $ParticleReference 2>&1 | Tee-Object -FilePath "$build/particles.log"
     if ($LASTEXITCODE -or (Select-String -Path "$build/particles.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {

@@ -93,4 +93,46 @@ static void fluidReference(Case& c,PxgParticleSystem& ps,std::ofstream& out)
     check(cudaMemcpy(c.updated.data()+16*n,ps.mAccumDeltaP,16*n,cudaMemcpyDeviceToHost));
     check(cudaMemcpy(c.updated.data()+20*n,ps.mDensityCollisionImpulses,8*n*c.limit(),cudaMemcpyDeviceToHost));
     out.write(reinterpret_cast<const char*>(c.updated.data()),4*c.updated.size());
+
+    // Replay the whole self-contact sequence from the sorted input.
+    // Padded slots can be read by the raw CUDA potential kernel only.
+    const U blocks=(n+255)/256;
+    check(cudaMemcpy(ps.mSortedPositions_InvMass,c.sorted.data(),64*n,cudaMemcpyHostToDevice));
+    check(cudaMemcpy(ps.mUnsortedPositions_InvMass,c.state.data(),64*n,cudaMemcpyHostToDevice));
+    check(cudaMemcpy(ps.mDensityCollisionImpulses,c.neighbors.data(),8*n*c.limit(),cudaMemcpyHostToDevice));
+    check(cudaMemcpy(data.data,c.fluid.data(),4*c.fluid.size(),cudaMemcpyHostToDevice));
+    p.mMaxVelocity=c.maxVelocity();
+    p.mLockFlags=PxU16(c.locks());
+    ps.mCollisionIndex=padded.data+2*n*c.limit();
+    check(cudaMemcpy(instance.data,&ps,sizeof(ps),cudaMemcpyHostToDevice));
+    const bool external=(c.mode&2)!=0;
+    for(U k=0;k<c.iterations();++k)
+    {
+        if(k<c.steps())
+        {
+            ps_stepParticlesLaunch<<<blocks,256>>>(instance.data,active.data,c.step(),1.f/c.dt,k==0,true,
+                external,PxVec3(c.gravity.x,c.gravity.y,c.gravity.z));
+            check(cudaGetLastError());
+        }
+        ps_calculateDensityAndPotentialLaunch<<<blocks,256>>>(instance.data,active.data,k==0 && potentials);
+        check(cudaGetLastError());
+        ps_solveDensityLaunch<<<blocks,256>>>(instance.data,active.data,c.coefficient(),c.step());
+        check(cudaGetLastError());
+        ps_applyDeltaLaunch<<<blocks,256>>>(instance.data,active.data,c.step());
+        check(cudaGetLastError());
+        ps_updateParticleLaunch<<<blocks,256>>>(instance.data,active.data,1.f/c.step(),false);
+        check(cudaGetLastError());
+    }
+    if(c.steps() && !external)
+    {
+        ps_finalizeParticlesLaunch<<<blocks,256>>>(instance.data,0,1.f/c.dt,c.mixing());
+        check(cudaGetLastError());
+    }
+    ps_integrateLaunch<<<blocks,256>>>(instance.data,active.data,c.dt,c.epsilon());
+    check(cudaGetLastError());
+    std::vector<U> frame(32*n+2*n*c.limit());
+    check(cudaMemcpy(frame.data(),ps.mSortedPositions_InvMass,64*n,cudaMemcpyDeviceToHost));
+    check(cudaMemcpy(frame.data()+16*n,ps.mUnsortedPositions_InvMass,64*n,cudaMemcpyDeviceToHost));
+    check(cudaMemcpy(frame.data()+32*n,ps.mDensityCollisionImpulses,8*n*c.limit(),cudaMemcpyDeviceToHost));
+    out.write(reinterpret_cast<const char*>(frame.data()),4*frame.size());
 }

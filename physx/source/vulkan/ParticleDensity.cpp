@@ -51,6 +51,15 @@ bool ParticleDensity::record(VkCommandBuffer target,const ParticleGrid& g,const 
     const Buffer& ordered,const Buffer& metadata,const Buffer& upstream,
     const ParticlePredict::Neighborhood& neighborhood,const Buffer& result)
 {
+    if(!prepareDensity(target,g,f,ordered,metadata,upstream,neighborhood,result)) return false;
+    dispatchDensity(target,g,f,neighborhood.limit);
+    return true;
+}
+
+bool ParticleDensity::prepareDensity(VkCommandBuffer target,const ParticleGrid& g,const ParticleFluid& f,
+    const Buffer& ordered,const Buffer& metadata,const Buffer& upstream,
+    const ParticlePredict::Neighborhood& neighborhood,const Buffer& result)
+{
     if(!target || !validate(g,f,ordered,metadata,neighborhood,result,upstream) || !init()) return false;
     const Buffer* streams[]={&ordered,&metadata,&neighborhood.result,&result};
     updateBindings(streams,4);
@@ -62,7 +71,6 @@ bool ParticleDensity::record(VkCommandBuffer target,const ParticleGrid& g,const 
                          0,1,&b,0,nullptr,0,nullptr);
     const VkBufferCopy status={0,4,4};
     vkCmdCopyBuffer(target,upstream.handle,result.handle,1,&status);
-    dispatchDensity(target,g,f,neighborhood.limit);
     return true;
 }
 
@@ -90,7 +98,7 @@ void ParticleDensity::dispatchDensity(VkCommandBuffer target,const ParticleGrid&
 
 bool ParticleDensity::solve(VkCommandBuffer target,const ParticleGrid& g,const ParticleFluid& f,
     const ParticleIteration& it,const Buffer& ordered,const Buffer& metadata,const Buffer& upstream,
-    const ParticlePredict::Neighborhood& neighborhood,const Buffer& result,const Buffer& state)
+    const ParticlePredict::Neighborhood& neighborhood,const Buffer& result,const Buffer& state,const ParticleMotion* motion)
 {
     struct SolvePush
     {
@@ -111,7 +119,11 @@ bool ParticleDensity::solve(VkCommandBuffer target,const ParticleGrid& g,const P
 #include "ParticleSolve.inl"
     };
     if(!solver.pipeline && !solver.create(code,sizeof(code),sizeof(SolvePush),4,alternate,2)) return false;
-    if(!record(target,g,f,ordered,metadata,upstream,neighborhood,result)) return false;
+    const PxU32 corrections=4+4*g.groups+8*g.capacity;
+    if(motion && (!it.updates || motion->dt!=it.dt || motion->positionIterations>it.updates ||
+       ((g.flags&ParticleGrid::eTGS)!=0)!=(motion->positionIterations!=0) ||
+       !frame.prepare(target,g,*motion,ordered,metadata,state,result,corrections))) return false;
+    if(!prepareDensity(target,g,f,ordered,metadata,upstream,neighborhood,result)) return false;
     const Buffer* streams[]={&ordered,&metadata,&neighborhood.result,&result};
     solver.updateBindings(streams,4);
     streams[0]=&state;
@@ -131,7 +143,8 @@ bool ParticleDensity::solve(VkCommandBuffer target,const ParticleGrid& g,const P
     const PxU32 count=PxMax(1u,it.updates);
     for(PxU32 i=0;i<count;++i)
     {
-        if(i) dispatchDensity(target,g,next,neighborhood.limit);
+        if(motion && i<motion->positionIterations && !frame.step(i==0)) return false;
+        dispatchDensity(target,g,i?next:f,neighborhood.limit);
         for(p.stage=f.disabled?3u:0u;p.stage<(it.updates?5u:3u);++p.stage)
         {
             if(p.stage==0) solver.bind(target);
@@ -142,6 +155,15 @@ bool ParticleDensity::solve(VkCommandBuffer target,const ParticleGrid& g,const P
             vkCmdPushConstants(target,solver.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
             vkCmdDispatch(target,width,rows,1);
         }
+    }
+    if(motion)
+    {
+        if((g.flags&ParticleGrid::eTGS) && !frame.finalizeVelocity()) return false;
+        b.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0,1,&b,0,nullptr,0,nullptr);
+        vkCmdFillBuffer(target,result.handle,4*VkDeviceSize(corrections),16*n,0);
+        if(!frame.integrate()) return false;
     }
     return true;
 }
