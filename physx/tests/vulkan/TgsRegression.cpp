@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "TgsFrameCases.h"
 #include "TgsBodies.h"
+#include "ForceThreshold.h"
 #include "PrimitiveCases.h"
 #include "PrimitiveNphase.h"
 #include "MeshMidphase.h"
@@ -289,6 +290,7 @@ struct ContactStats
     }
 };
 
+#include "ThresholdKernelRegression.h"
 #include "IslandRegression.h"
 #include "TgsFrameRegression.h"
 #include "ContactEventRegression.h"
@@ -981,7 +983,7 @@ int main(int argc,char** argv)
     {
         vk::TgsAverage kernel(*static_cast<vk::Context*>(context));
         vk::TgsBodies pipeline(*static_cast<vk::Context*>(context));
-        ok=testSleepingContacts() && run(kernel,reference) && runBodies(pipeline,reference);
+        ok=testThresholdKernel(kernel.ctx) && testSleepingContacts() && run(kernel,reference) && runBodies(pipeline,reference);
     }
     context->release();
     foundation->release();

@@ -82,6 +82,36 @@ def compare_fields(expected, actual):
     print("30 mixed heightfield edit and triangle mesh records match")
 
 
+def compare_thresholds(expected, actual):
+    cases = (1, 1, 1, 257, 2, 1)
+    if len(expected) != 10*sum(cases) or len(actual) != len(expected):
+        raise ValueError("Incomplete threshold trace")
+    index = anomalies = 0
+    worst = 0.0
+    for kind, count in enumerate(cases):
+        for frame in range(10):
+            for pair in range(count):
+                a, b = expected[index].split(), actual[index].split()
+                index += 1
+                if (len(a) != 8 or len(b) != 8 or a[:4] != ["t", str(kind), str(frame), str(pair)]
+                        or a[:4] != b[:4] or a[5:7] != b[5:7]):
+                    raise ValueError(f"Threshold contact mismatch {a} vs {b}")
+                diff = abs(float(a[7]) - float(b[7]))
+                if not math.isfinite(diff) or diff > 2e-6:
+                    raise ValueError(f"Threshold impulse mismatch {a} vs {b}")
+                worst = max(worst, diff)
+                cuda, vk = int(a[4]), int(b[4])
+                if cuda != vk:
+                    # Original TGS can emit two transitions for one shape interaction.
+                    # Vulkan must also pass independent analytic checks for EVERY row.
+                    if not ((kind in (4, 5) and (cuda, vk) == (0x148, 0x88)) or
+                            (kind == 5 and (cuda, vk) == (0xc8, 0x48))):
+                        raise ValueError(f"Threshold event mismatch {a} vs {b}")
+                    print(f"SDK duplicate threshold flags at {kind}/{frame}/{pair}: CUDA {cuda:#x} Vulkan {vk:#x}")
+                    anomalies += 1
+    print(f"{index} threshold samples, {anomalies} CUDA flag anomalies, max impulse delta {worst:.9g}")
+
+
 def compare_scenes(reference: Path, candidate: Path):
     # Event timing and multiplicity are exact. The remaining columns are
     # unrounded FP32 output printed with nine significant digits.
@@ -137,7 +167,9 @@ def compare_scenes(reference: Path, candidate: Path):
     if actor != 66 or point:
         raise ValueError("Incomplete hull contacts")
     print(f"{fields-frames} ordered convex contacts match, max abs {worst:.9g}")
-    compare_fields(expected[fields:], actual[fields:])
+    split = fields + 2*6*169 + 30
+    compare_fields(expected[fields:split], actual[fields:split])
+    compare_thresholds(expected[split:], actual[split:])
 
 
 if __name__ == "__main__":

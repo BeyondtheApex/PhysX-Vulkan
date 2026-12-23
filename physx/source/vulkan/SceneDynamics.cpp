@@ -9,6 +9,8 @@
 #include <cstring>
 #include "RigidPartition.h"
 #include "TgsBodies.h"
+#include "ForceThreshold.h"
+#include "DyThresholdTable.h"
 #include "PxsContext.h"
 #include "PxsNphaseImplementationContext.h"
 #include "PxsSimpleIslandManager.h"
@@ -104,7 +106,12 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     } primitives,meshes;
     // Stable work-unit indices and transient solver patch slots are separate.
     static constexpr PxU32 meshTag=0x80000000u;
-    struct Lanes { PxU32 id[4]; };
+    // Zero means no event. The other states also detect duplicate GPU outputs.
+    enum ThresholdState : PxU32 { NoEvent, Below, Above };
+    struct Lanes { PxU32 id[4]; ThresholdState threshold; };
+    ForceThreshold thresholds;
+    bool thresholdsReady=false;
+    PxArray<ThresholdJob> thresholdJobs;
     PxArray<PxU32> firstSolver;
     PxArray<Lanes> history[2];
     PxU32 historyIndex=0;
@@ -125,7 +132,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     const bool substeps;
     bool ready=false;
     enum Index { Input,Poses,Contacts,Changes,Reports,NpStatus,Scene,Source,Velocities,Refs,
-                 Active,Bodies,Status,Rows,Cache,OldCache,Impulses,
+                 Active,Bodies,Status,Rows,Cache,OldCache,Impulses,ThresholdWork,ThresholdPacket,
                  MeshGeometry,MeshUpload,MeshQueries,MeshMaterials,MeshScratch,MeshReadback,MeshOutput,OldMesh,MeshChanges,Count };
     Buffer buffers[Count];
     VkDeviceSize impulseBytes() const
@@ -173,7 +180,7 @@ public:
                   Bp::BroadPhase& broad,const PxSceneDesc& desc,PxU64 id)
         : Dy::Context(islands,allocator,allocator,low.getSimStats(),desc.maxBiasCoefficient,
                       desc.getTolerancesScale().length,id,desc.flags),
-          ll(low),bp(broad),np(sceneDevice(bp)),mesh(np.ctx),meshForces(np.ctx),solver(np.ctx),partition(islands),
+          ll(low),bp(broad),np(sceneDevice(bp)),thresholds(np.ctx),mesh(np.ctx),meshForces(np.ctx),solver(np.ctx),partition(islands),
           maxPartitions(desc.gpuMaxNumPartitions),staticWidth(desc.gpuMaxNumStaticPartitions),
           substeps(desc.flags & PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS)
     {
@@ -203,6 +210,7 @@ public:
     void update(Cm::FlushPool&,PxBaseTask*,PxBaseTask*,PxBaseTask*,PxvNphaseImplementationContext*,
                 PxU32,PxU32,PxReal dt,const PxVec3& gravity,Cm::PinnableBitMap&) override
     {
+        getForceChangedThresholdStream().clear();
         if(hasBroadPhaseError(bp)) return;
         mDt=dt;
         mInvDt=1.f/dt;
@@ -436,7 +444,7 @@ bool SceneDynamics::collide()
     {
         PxsContactManager* cm=bucket.managers[i];
         const PxcNpWorkUnit& u=cm->getWorkUnit();
-        if((u.mFlags&(PxcNpWorkUnitFlag::eMODIFIABLE_CONTACT|PxcNpWorkUnitFlag::eFORCE_THRESHOLD)) ||
+        if((u.mFlags&PxcNpWorkUnitFlag::eMODIFIABLE_CONTACT) ||
            !(u.mFlags&PxcNpWorkUnitFlag::eDETECT_DISCRETE_CONTACT))
         {
             fail("unsupported contact flags",u.mFlags);
@@ -729,6 +737,7 @@ bool SceneDynamics::solve()
     if(!partition.gather(slots,total,start,n)) return false;
     TgsPrepBody* frames=static_cast<TgsPrepBody*>(frame.frames.mapped);
     PxMemZero(frames,start*sizeof(TgsPrepBody));
+    slots[0].reportThreshold=PX_MAX_F32;
     frames[0].rotation.w=1;
     frames[0].maxImpulse=PX_MAX_F32;
     frames[0].angularClamp.w=-PX_MAX_F32;
@@ -740,6 +749,7 @@ bool SceneDynamics::solve()
         const PxsBodyCore& c=b.getCore();
         if(i<start)
         {
+            slots[i].reportThreshold=c.contactReportThreshold;
             frames[i].position=pack(c.body2World.p);
             frames[i].rotation=pack(c.body2World.q);
             frames[i].linearMass=pack(c.linearVelocity);
@@ -763,6 +773,7 @@ bool SceneDynamics::solve()
     const IG::GPUExternalData& graph=*sim.mGpuData;
     const auto& previous=history[historyIndex];
     auto& next=history[historyIndex^1];
+    thresholdJobs.clear();
     if(!next.resize(bucket.count)) return false;
     if(bucket.count) PxMemZero(next.begin(),size_t(bucket.count)*sizeof(Lanes));
     for(PxU32 i=0;i<bucket.count;++i)
@@ -778,6 +789,16 @@ bool SceneDynamics::solve()
         const PxU32 first=firstSolver[i];
         const bool isMesh=first>=primitives.size();
         if(out.nbPatches>(isMesh ? 4 : 1)) return false;
+        if(u.mFlags&PxcNpWorkUnitFlag::eFORCE_THRESHOLD)
+        {
+            if(!bucket.managers[i]->getShapeInteraction() ||
+               (thresholdJobs.size()==thresholdJobs.capacity() &&
+                !thresholdJobs.reserve(PxMax(16u,2*thresholdJobs.size())))) return false;
+            // On reactivation a new manager can still own a previously
+            // exceeded ShapeInteraction. Let Sc reconcile its existing flags.
+            const bool prior=!h.friction || previous[h.friction-1].threshold==Above;
+            thresholdJobs.pushBack({used,out.nbPatches,i,PxU32(prior)});
+        }
         // RigidPartition prepends each new patch to the edge list.
         for(PxU32 k=out.nbPatches;k;--k)
         {
@@ -808,6 +829,17 @@ bool SceneDynamics::solve()
         if(edge) return false;
     }
     if(used!=entries) { fail("incomplete contact list",used); return false; }
+    const PxU32 jobs=thresholdJobs.size();
+    const ThresholdStream limits={buffers[Scene],buffers[Source],buffers[Cache],buffers[ThresholdWork],
+        buffers[ThresholdPacket],capacity,total,entries,bucket.count,jobs,pointLimit*solverCount,forceOffset,mDt};
+    if(jobs)
+    {
+        if(!thresholdsReady) thresholdsReady=thresholds.init();
+        if(!thresholdsReady || !reserve(ThresholdWork,limits.scratchBytes(jobs)) ||
+           !reserve(ThresholdPacket,limits.packetBytes(jobs),true) ||
+           !getForceChangedThresholdStream().reserve(jobs)) return false;
+        PxMemCopy(limits.packet.mapped,thresholdJobs.begin(),sizeof(ThresholdJob)*jobs);
+    }
     Dy::BiasCoefficientCollection bias;
     bias.set(true,true,pos);
     const float step=mDt/float(pos);
@@ -839,6 +871,7 @@ bool SceneDynamics::solve()
     if(entries)
     {
         makeVisible(solver.cmd);
+        if(jobs && !thresholds.record(solver.cmd,limits)) return false;
         if(!meshes.size())
         {
             const VkBufferCopy copy={forceOffset,0,forceBytes};
@@ -888,6 +921,29 @@ bool SceneDynamics::solve()
             ++routed;
         }
         if(routed!=entries) return false;
+        if(jobs)
+        {
+            const auto& header=*static_cast<const ThresholdHeader*>(limits.packet.mapped);
+            if(header.error || header.count>jobs) { fail("force threshold",header.error); return false; }
+            const auto* records=reinterpret_cast<const ThresholdEvent*>(&header+1);
+            auto& changes=getForceChangedThresholdStream();
+            for(PxU32 j=0;j<header.count;j++)
+            {
+                const auto& record=records[j];
+                if(record.manager>=bucket.count || record.exceeded>1 || record.node0>=record.node1 ||
+                   next[record.manager].threshold!=NoEvent || !next[record.manager].id[0]) return false;
+                auto* cm=bucket.managers[record.manager];
+                if(!(cm->getWorkUnit().mFlags&PxcNpWorkUnitFlag::eFORCE_THRESHOLD)) return false;
+                next[record.manager].threshold=record.exceeded ? Above : Below;
+            }
+            if(!changes.resize(header.count)) return false;
+            for(PxU32 j=0;j<header.count;j++)
+            {
+                const auto& record=records[j];
+                changes[j]={bucket.managers[record.manager]->getShapeInteraction(),record.impulse,record.limit,
+                            PxNodeIndex(record.node0),PxNodeIndex(record.node1),record.total,0};
+            }
+        }
         PxSwap(buffers[OldCache],buffers[Cache]);
     }
     for(PxU32 i=0;i<bucket.count;++i)

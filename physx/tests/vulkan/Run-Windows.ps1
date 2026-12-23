@@ -229,11 +229,16 @@ function Invoke-TgsRegression([string]$Reference) {
         !($routing -match 'OpControlBarrier') -or !($routing -match 'OpAtomicIAdd')) {
         throw 'TGS routing shader lost lane ownership checks or scan barriers'
     }
+    $threshold = spirv-dis "$build/vulkan/ForceThreshold.spv"
+    if ($LASTEXITCODE -or !($threshold -match 'LocalSize 128 1 1') -or !($threshold -match 'OpControlBarrier') -or
+        !($threshold -match 'NoContraction') -or ($threshold -match 'OpGroupNonUniform')) {
+        throw 'Threshold accumulation lost precise arithmetic or workgroup synchronization'
+    }
     $changes = spirv-dis "$build/vulkan/ContactChanges.spv"
     if ($LASTEXITCODE -or !($changes -match 'OpControlBarrier') -or ($changes -match 'OpAtomicIAdd')) {
         throw 'Contact compaction lost workgroup barriers or stable indexing'
     }
-    $kernels = 'Context','ComputePass','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','PrimitiveNphase','MeshMidphase','PrimitiveManagers','RigidPartition','ContactChanges','ContactEvents' | ForEach-Object { "$objects/$_.cpp.obj" }
+    $kernels = 'Context','ComputePass','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ForceThreshold','PrimitiveNphase','MeshMidphase','PrimitiveManagers','RigidPartition','ContactChanges','ContactEvents' | ForEach-Object { "$objects/$_.cpp.obj" }
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsContactManager.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsIslandSim.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsSimpleIslandManager.cpp.obj"

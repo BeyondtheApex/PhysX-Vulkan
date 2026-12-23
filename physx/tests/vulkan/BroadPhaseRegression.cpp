@@ -327,6 +327,7 @@ static PxShape* triangleSurface(PxPhysics& physics,PxMaterial& material,unsigned
 }
 
 #include "HeightFieldRegression.h"
+#include "ThresholdRegression.h"
 
 enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest, HullRest, CapsuleRest, CapsuleImpact,
                  SphereOnHull, CapsuleOnHull, BoxOnHull, HullOnHull, SphereOnMesh, MeshCorner, MeshWake, MeshPocket, CapsuleOnMesh,
@@ -913,6 +914,13 @@ int main(int argc,char** argv)
     ok &= testHeightField(*physics,*context,dynamics);
     ok &= testHeightField(*physics,*context,dynamics,true);
     ok &= testFieldUpdates(*physics,*context,dynamics);
+    for(auto kind : {thresholds::Single,thresholds::Dynamic,thresholds::Kinematic,thresholds::Many,thresholds::Compound,thresholds::Corner})
+    {
+        ok &= thresholds::test(*physics,*context,dynamics,kind);
+#ifndef TEST_CUDA
+        if(kind!=thresholds::Dynamic) ok &= thresholds::test(*physics,*context,nullptr,kind);
+#endif
+    }
     ok &= std::fclose(dynamics)==0;
     ok &= testManagerChurn(*physics,*context,BoxChurn);
     ok &= testManagerChurn(*physics,*context,PlaneChurn);
