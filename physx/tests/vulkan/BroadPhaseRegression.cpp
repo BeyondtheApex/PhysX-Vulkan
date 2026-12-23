@@ -935,7 +935,7 @@ int main(int argc,char** argv)
             if(kind!=thresholds::Dynamic) ok &= thresholds::test(*physics,*context,nullptr,kind,solver);
 #endif
         }
-        for(unsigned mode=0;mode<5;mode++) {
+        for(unsigned mode=0;mode<6;mode++) {
             if(mode==2 && solver==PxSolverType::ePGS) continue; // TGS substep forces only
             ok &= accelerations::test(*physics,*context,dynamics,mode,solver);
         }

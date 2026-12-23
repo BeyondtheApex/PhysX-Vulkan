@@ -122,7 +122,7 @@ def compare_thresholds(expected, actual, tag):
 def compare_accelerations(expected, actual, tag):
     index = 0
     maxima = [0.0]*4
-    for mode, count in enumerate((8, 513, 513, 1, 513)):
+    for mode, count in enumerate((8, 513, 513, 1, 513, 8)):
         if tag == "A" and mode == 2:
             continue  # eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS
         for frame in range(12):

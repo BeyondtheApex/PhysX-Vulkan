@@ -29,7 +29,7 @@ static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,unsigned 
     auto* slab=physics.createShape(PxBoxGeometry(4,0.5f,4),*material);
     bool ok=ground->attachShape(*slab) && scene->addActor(*ground);
     slab->release();
-    const unsigned capacity=mode==3 ? 1 : enabled ? 513 : 8;
+    const unsigned capacity=mode==3 ? 1 : (mode==5 || !enabled) ? 8 : 513;
     unsigned n=mode==4 ? 8 : capacity;
     std::vector<PxRigidDynamic*> bodies(capacity);
     std::vector<PxVec3> before(capacity),spin(capacity);
@@ -74,6 +74,17 @@ static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,unsigned 
             if(f==1) bodies[0]->putToSleep();
             if(f==6) bodies[0]->wakeUp();
         } else {
+            if(mode==5) {
+                auto& b=*bodies[0];
+                if(f%4==1) b.setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,true);
+                if(f%4==3) {
+                    b.setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,false);
+                    b.setLinearVelocity(PxVec3(0.5f,0,0));
+                    b.setAngularVelocity(PxVec3(0,0,-0.5f));
+                }
+                if(b.getRigidBodyFlags()&PxRigidBodyFlag::eKINEMATIC)
+                    b.setKinematicTarget(PxTransform(PxVec3(-4.f,10.f+float(f+1)/64.f,0)));
+            }
             if(f==5) {
                 // Move the last actor in the SDK's dense array, then recycle a node.
                 bodies[7]->release();
@@ -82,7 +93,7 @@ static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,unsigned 
             bodies[1]->setKinematicTarget(PxTransform(PxVec3(-2.f,10.f+float(f+1)/64.f,0)));
             if(f==2) bodies[5]->putToSleep();
             if(f==6) bodies[5]->wakeUp();
-            if(f==4) {
+            if(f==4 && mode!=5) {
                 bodies[0]->setLinearVelocity(PxVec3(-0.125f,1,0));
                 bodies[0]->setAngularVelocity(PxVec3(0,0,-0.25f));
             }
@@ -93,13 +104,21 @@ static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,unsigned 
         }
         for(unsigned i=0;i<n;i++) {
             auto& b=*bodies[i];
-            if(mode!=3 && i!=1 && i!=2 && i!=5 && (i==3 ? f==0 : (i+f)%4==0)) {
+            if(mode!=3 && !(b.getRigidBodyFlags()&PxRigidBodyFlag::eKINEMATIC) && i!=2 && i!=5 &&
+               (i==3 ? f==0 : (i+f)%4==0)) {
                 const auto type=i==3 ? PxForceMode::eACCELERATION : PxForceMode::Enum((f+i/4)%4);
                 b.addForce(PxVec3(1.f+float(i%3),2,-1),type);
                 b.addTorque(mode==4 && i>=8 ? PxVec3(0.25f,0.5f,-0.125f) : PxVec3(0,0,0.25f),type);
             }
             before[i]=b.getLinearVelocity();
             spin[i]=b.getAngularVelocity();
+            if(mode==5 && i==0 && f%4==1) {
+                // NpScene computes kinematic deltas against its own velocity
+                // history. GPU dynamics does not update this history. It is
+                // seeded at insertion and updated by the explicit setters.
+                before[i]=PxVec3(f==1 ? 0.25f : 0.5f,0,0);
+                spin[i]=PxVec3(0,0,f==1 ? 0.5f : -0.5f);
+            }
         }
         PxU32 error=0;
         ok &= scene->simulate(dt) && scene->fetchResults(true,&error) && !error;
