@@ -138,6 +138,17 @@ bool ParticleDensity::solve(VkCommandBuffer target,const ParticleGrid& g,const P
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
     b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+    // TGS steps precede density, which normally imports prediction errors.
+    // Latch the upstream status before any access to the unpublished grid.
+    if(motion && motion->positionIterations)
+    {
+        p.stage=5;
+        solver.bind(target);
+        vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0,1,&b,0,nullptr,0,nullptr);
+        vkCmdPushConstants(target,solver.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        vkCmdDispatch(target,1,1,1);
+    }
     ParticleFluid next=f;
     next.potentials=false;
     const PxU32 count=PxMax(1u,it.updates);

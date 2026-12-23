@@ -248,7 +248,7 @@ struct Batch
             if((mode!=Frame && std::memcmp(c.state.data(),host[6].mapped,48*capacity)) ||
                std::memcmp(c.state.data()+4*capacity,static_cast<const V*>(host[6].mapped)+4*capacity,16) ||
                !std::equal(c.neighbors.begin()+forceWords,c.neighbors.end(),before+forceWords)) return false;
-            if(mode==Frame) return !c.fluid[0] && !c.aux[0] && users.published(c);
+            if(mode==Frame) return users.published(c);
             if(mode==Repeat)
             {
                 if(c.fluid[0] || c.aux[0]) return false;
@@ -324,7 +324,7 @@ bool test(vk::Context& ctx,std::ifstream& input)
         {
             Case integrated(n,m);
             Batch chain(pass,density);
-            if(!chain.execute(integrated,Batch::Frame)) return false;
+            if(!chain.execute(integrated,Batch::Frame) || integrated.aux[0] || integrated.fluid[0]) return false;
             std::vector<U> curl(4*n);
             if(!input.read(reinterpret_cast<char*>(curl.data()),16*n)) return false;
             for(U i=0;i<4*n;++i)
@@ -444,7 +444,16 @@ bool test(vk::Context& ctx,std::ifstream& input)
         if(c.fluid!=ref.fluid) { std::printf("Fluid upstream failure %u got %u %u\n",error,c.fluid[0],c.fluid[1]); return false; }
         if(c.aux!=ref.aux || c.sorted!=ref.sorted || c.neighbors!=ref.neighbors || std::memcmp(c.state.data(),ref.state.data(),16*c.state.size())) return false;
     }
-    std::puts("Particle validation: 9 rejected batches, previous state and work retained");
+    for(U mode:{0u,1u,2u,3u})
+    {
+        Case c(128,mode);
+        c.meta[1]=groups;
+        const Case pristine=c;
+        if(!Batch(pass,density).execute(c,Batch::Frame) || c.aux[0]!=4 || c.fluid[0]!=4 ||
+           c.sorted!=pristine.sorted || c.neighbors!=pristine.neighbors ||
+           std::memcmp(c.state.data(),pristine.state.data(),16*c.state.size())) return false;
+    }
+    std::puts("Particle validation: 9 rejected batches and 4 frame failures, previous state and work retained");
     std::printf("Particle chain: %u/%u differ\n",frameErrors,frameWords);
     return frames.report() && frameWords && !frameErrors && iterations && !changed && positionChanges && friction && fluidOK && full && over32 && !neighborErrors && !gridMismatch && !differ && !above && !gridErrors;
 }

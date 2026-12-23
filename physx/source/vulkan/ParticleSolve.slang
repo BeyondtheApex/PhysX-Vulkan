@@ -186,6 +186,11 @@ void updateParticle(uint i,uint live)
 void main(uint3 id:SV_DispatchThreadID)
 {
     uint i=id.x+p.row*id.y;
+    if(p.stage==5)
+    {
+        if(i==0 && fluid[1]!=0) reject(0,fluid[1]);
+        return;
+    }
     uint n=p.n,live=metadata[0],span=n*p.limit;
     uint base=4+4*p.groups,tmp=base+8*n;
     if(p.stage>=3) { updateParticle(i,live); return; }
