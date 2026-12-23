@@ -5,11 +5,13 @@ struct Params
     uint count,capacity,indices,status;
     uint trees,output,input,width;
     uint automatic,stage,operation,destination,results,groups;
+    float gx,gy,gz;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint> indices;
 [[vk::binding(1,0)]] RWStructuredBuffer<uint> data;
 [[vk::binding(2,0)]] RWStructuredBuffer<uint4> packet;
+[[vk::binding(3,0)]] RWStructuredBuffer<uint> workspace;
 
 float4 conjQ(float4 q) { return float4(-q.xyz,q.w); }
 float4 relativeProduct(float4 a,float4 b)
@@ -62,12 +64,147 @@ void centerOfMass(uint job,uint lane)
     }
 }
 
+// Dirty kinematics have consumed the two joint-state rows. Reuse them
+// for a reverse-order force reduction, once per distinct tree. Projection
+// onto the joint axes is parallel and uses the same columns as J.
+void gravityWrenches(uint first,uint count)
+{
+    for(uint i=first;i<first+count;++i)
+    {
+        uint dst=p.input+8*i;
+        float im=asfloat(packet[p.output+8*i+6].x);
+        float mass=im==0?0:1.0/im;
+        float3 f=-float3(p.gx,p.gy,p.gz)*mass;
+        packet[dst+6]=uint4(asuint(f),0);
+        packet[dst+7]=0;
+    }
+    for(uint i=first+count-1;i>first;--i)
+    {
+        uint src=p.input+8*i;
+        uint parent=packet[src].x;
+        uint dst=p.input+8*parent;
+        float3 r=asfloat(packet[p.output+8*i+1].xyz)-asfloat(packet[p.output+8*parent+1].xyz);
+        float3 f=asfloat(packet[src+6].xyz);
+        precise float3 torque=asfloat(packet[src+7].xyz)+orderedCross(r,f);
+        precise float3 moment=asfloat(packet[dst+7].xyz)+torque;
+        precise float3 force=asfloat(packet[dst+6].xyz)+f;
+        packet[dst+6]=uint4(asuint(force),0);
+        packet[dst+7]=uint4(asuint(moment),0);
+    }
+}
+void worldAxis(uint i,uint localDof,out float3 v,out float3 w)
+{
+    uint src=p.input+8*i;
+    uint axis=packet[src+5][localDof];
+    float3 basis=0;
+    basis[axis%3]=1;
+    float3 u=normalize(rotate(asfloat(packet[src+4]),basis));
+    float4 q=asfloat(packet[p.output+8*i]);
+    w=axis<3?rotate(q,u):float3(0);
+    v=rotate(q,axis<3?orderedCross(u,-asfloat(packet[src+3].xyz)):u);
+}
+void projectGravity(uint first,uint count,uint base,uint start,uint lane)
+{
+    for(uint i=first+lane;i<first+count;i+=64)
+    {
+        uint src=p.input+8*i;
+        float3 f=asfloat(packet[src+6].xyz),torque=asfloat(packet[src+7].xyz);
+        if(!all(isfinite(f)) || !all(isfinite(torque))) InterlockedOr(packet[0].z,1u<<26);
+        if(i==first)
+        {
+            if(base!=0)
+            {
+                for(uint j=0;j<3;++j)
+                {
+                    workspace[start+j]=asuint(f[j]);
+                    workspace[start+3+j]=asuint(torque[j]);
+                }
+            }
+            continue;
+        }
+        uint4 info=packet[src];
+        for(uint k=0;k<info.y;++k)
+        {
+            float3 v,w;
+            worldAxis(i,k,v,w);
+            precise float effort=inner(w,torque)+inner(v,f);
+            if(!isfinite(effort)) InterlockedOr(packet[0].z,1u<<26);
+            workspace[start+base+info.w+k]=asuint(effort);
+        }
+    }
+}
+
+// A lane owns whole columns, including every parent value it consumes.
+// This avoids a workgroup barrier per link and works for any tree depth.
+// First evaluate in device-private storage. Only publish after the batch
+// and all transformed axes passed validation.
+void computeColumns(uint job,uint lane)
+{
+    if(job>=p.count) return;
+    uint status=packet[0].x | (packet[0].y!=0?1u<<27:0);
+    if(p.stage==2)
+    {
+        status|=packet[0].z;
+        if(job==0 && lane==0 && p.status!=0xffffffffu) data[p.status]=status;
+    }
+    if(status!=0) return;
+    uint id=indices[p.indices+job],first=packet[p.trees+id].x;
+    uint count=packet[p.trees+id].y,root=p.output+8*first;
+    uint base=packet[root+6].y,cols=base+packet[root+6].z;
+    uint start=p.results*job;
+    if(p.stage==2)
+    {
+        uint entries=p.operation==4?cols:cols*(base+6*(count-1));
+        for(uint k=lane;k<entries;k+=64) data[p.destination+start+k]=workspace[start+k];
+        return;
+    }
+    if(p.operation==4)
+    {
+        projectGravity(first,count,base,start,lane);
+        return;
+    }
+    for(uint col=lane;col<cols;col+=64)
+    {
+        uint at=start+col;
+        for(uint row=0;row<base;++row) workspace[at+row*cols]=asuint(float(col==row));
+        for(uint i=first+1;i<first+count;++i)
+        {
+            uint src=p.input+8*i;
+            uint4 joint=packet[src];
+            uint offset=base+joint.w;
+            uint link=p.output+8*i;
+            float3 v=0,w=0;
+            if(col>=offset && col-offset<joint.y)
+            {
+                worldAxis(i,col-offset,v,w);
+            }
+            else if(col<offset && (base!=0 || joint.x!=first))
+            {
+                uint prev=at+(base+6*(joint.x-first)-6)*cols;
+                v=asfloat(uint3(workspace[prev],workspace[prev+cols],workspace[prev+2*cols]));
+                w=asfloat(uint3(workspace[prev+3*cols],workspace[prev+4*cols],workspace[prev+5*cols]));
+                float3 delta=asfloat(packet[link+1].xyz)-asfloat(packet[p.output+8*joint.x+1].xyz);
+                v+=orderedCross(w,delta);
+            }
+            if(!all(isfinite(v)) || !all(isfinite(w))) InterlockedOr(packet[0].z,1u<<26);
+            uint pos=at+(base+6*(i-first-1))*cols;
+            workspace[pos]=asuint(v.x); workspace[pos+cols]=asuint(v.y); workspace[pos+2*cols]=asuint(v.z);
+            workspace[pos+3*cols]=asuint(w.x); workspace[pos+4*cols]=asuint(w.y); workspace[pos+5*cols]=asuint(w.z);
+        }
+    }
+}
+
 // Each tree owns a disjoint interval in topological order. No shared
 // memory limit on depth and no subgroup size or forward-progress assumption.
 [numthreads(64,1,1)]
 void main(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
     uint k=tid.x+tid.y*p.width;
+    if(p.stage!=0 && (p.operation==1 || p.operation==4))
+    {
+        computeColumns(group.x+p.groups*group.y,lane);
+        return;
+    }
     if(p.stage==1)
     {
         centerOfMass(group.x+p.groups*group.y,lane);
@@ -100,7 +237,11 @@ void main(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_Grou
         if(p.operation==0) InterlockedOr(packet[0].x,1u<<25);
         return;
     }
-    if(packet[head].w==0) return;
+    if(packet[head].w==0)
+    {
+        if(p.operation==4) gravityWrenches(first,count);
+        return;
+    }
     bool pose=p.automatic==0 || (packet[head].w&1)!=0;
     if(!pose) return;
     packet[1+first].x=first+1;
@@ -165,4 +306,5 @@ void main(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_Grou
             packet[dst+5]=uint4(asuint(linear),0);
         }
     }
+    if(p.operation==4) gravityWrenches(first,count);
 }

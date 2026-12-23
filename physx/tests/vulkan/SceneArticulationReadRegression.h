@@ -336,6 +336,33 @@ static bool artReads(PxPhysics& physics,DeviceContext& context,FILE* trace,unsig
         // automatic-only cases untouched until the next simulation.
         if(frame || mode<2 || (mode>=6 && mode<10))
         {
+            for(bool gravity:{false,true})
+            {
+                const unsigned span=(6+maxDofs)*(gravity?1:18);
+                const auto op=gravity?PxArticulationGPUAPIComputeType::eGRAVITY_COMPENSATION:
+                                      PxArticulationGPUAPIComputeType::eDENSE_JACOBIANS;
+#ifdef TEST_CUDA
+                if(!scene->getDirectGPUAPI().computeArticulationData(output,indices,op,2)) return false;
+                C::copyDToH(context,result.data+4,output,2*span);
+#else
+                if(!client.gather(context,*scene,result,0,true,4*span,4,false,op)) return false;
+                if(std::memcmp(result.data+4,result.data+4+2*span,2*span*4)) return false;
+#endif
+                for(unsigned i=0;i<2;++i)
+                {
+                    const unsigned u=(i+frame+1)%2;
+                    const unsigned cols=u?maxDofs:7;
+                    const unsigned entries=(gravity?1:12)*cols;
+                    const float* values=result.data+4+span*i;
+                    std::fprintf(trace,"%s %u %u %u %u",gravity?"artgrav":"artjac",mode,frame,u,cols);
+                    for(unsigned k=0;k<entries;++k) std::fprintf(trace," %.9g",double(values[k]));
+                    std::fprintf(trace,"\n");
+#ifndef TEST_CUDA
+                    for(unsigned k=entries;k<span;++k)
+                        if(std::memcmp(values+k,&ArtClient::guard,4)) return false;
+#endif
+                }
+            }
             for(unsigned space=0;space<2;++space)
             {
                 const auto op=space?PxArticulationGPUAPIComputeType::eARTICULATION_COMS_ROOT_FRAME:
@@ -440,6 +467,84 @@ static bool artReads(PxPhysics& physics,DeviceContext& context,FILE* trace,unsig
 }
 
 #ifndef TEST_CUDA
+static bool jacobianWide(PxPhysics& physics,DeviceContext& context)
+{
+    Dispatcher dispatcher;
+    PxSceneDesc desc(physics.getTolerancesScale());
+    desc.cpuDispatcher=&dispatcher;
+    desc.gravity=PxVec3(0,-2,0);
+    desc.filterShader=filter;
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+    auto* scene=PxCreateVulkanScene(physics,desc,context);
+    auto* tree=physics.createArticulationReducedCoordinate();
+    if(!scene || !tree) return false;
+    tree->setArticulationFlag(PxArticulationFlag::eFIX_BASE,true);
+    constexpr unsigned dofs=70,n=dofs+1,span=(6+dofs)*n*6;
+    PxArticulationLink* links[n]={};
+    for(unsigned i=0;i<n;++i)
+    {
+        const unsigned parent=i?(i-1)/2:0;
+        auto* link=links[i]=tree->createLink(i?links[parent]:nullptr,PxTransform(PxVec3(float(i),0,0)));
+        if(!link) return false;
+        link->setMass(1);
+        if(!i) continue;
+        auto* j=link->getInboundJoint();
+        j->setJointType(PxArticulationJointType::ePRISMATIC);
+        j->setMotion(PxArticulationAxis::eY,PxArticulationMotion::eFREE);
+        j->setParentPose(PxTransform(PxVec3(float(i-parent),0,0)));
+    }
+    if(!scene->addArticulation(*tree)) return false;
+    sceneread::Allocation ids,out;
+    const auto device=PxGetVulkanDevice(context);
+    if(!ids.init(device,4,true) || !out.init(device,4*(span+3),true)) return false;
+    *static_cast<PxU32*>(ids.mapped)=tree->getGPUIndex();
+    auto* raw=static_cast<PxU32*>(out.mapped);
+    std::memset(raw,0xcd,4*(span+3));
+    PxVulkanArticulationCompute r;
+    r.type=PxArticulationGPUAPIComputeType::eDENSE_JACOBIANS;
+    r.count=1;
+    r.indices=ids.buffer;
+    r.indexBytes=4;
+    r.data=out.buffer;
+    r.dataOffset=8;
+    r.statusOffset=0;
+    r.dataBytes=4*(span+2)-1;
+    if(PxComputeVulkanArticulationData(*scene,context,r)) return false;
+    r.dataBytes=4*(span+3);
+    if(!PxComputeVulkanArticulationData(*scene,context,r) || raw[0] || raw[1]!=ArtClient::guard) return false;
+    // A prismatic Y column contributes exactly one to every descendant's
+    // Y velocity. Siblings are independent, including across lane 63.
+    const auto* matrix=static_cast<const float*>(out.mapped)+2;
+    unsigned descendants[dofs]={};
+    for(unsigned i=1;i<n;++i)
+    {
+        const unsigned row=links[i]->getLinkIndex()-1;
+        if(row>=dofs) return false;
+        bool ancestor[dofs]={};
+        for(unsigned j=i;j;j=(j-1)/2)
+        {
+            const unsigned col=links[j]->getLinkIndex()-1;
+            if(col>=dofs) return false;
+            ancestor[col]=true;
+            ++descendants[col];
+        }
+        for(unsigned k=0;k<6;++k)
+            for(unsigned col=0;col<dofs;++col)
+                if(matrix[(row*6+k)*dofs+col]!=(k==1 && ancestor[col]?1.f:0.f)) return false;
+    }
+    for(unsigned i=2+6*dofs*dofs;i<span+3;++i) if(raw[i]!=ArtClient::guard) return false;
+    std::memset(raw,0xcd,4*(span+3));
+    r.type=PxArticulationGPUAPIComputeType::eGRAVITY_COMPENSATION;
+    r.dataBytes=4*(dofs+6+2);
+    if(!PxComputeVulkanArticulationData(*scene,context,r) || raw[0] || raw[1]!=ArtClient::guard) return false;
+    for(unsigned i=0;i<dofs;++i) if(matrix[i]!=2.f*descendants[i]) return false;
+    for(unsigned i=2+dofs;i<span+3;++i) if(raw[i]!=ArtClient::guard) return false;
+    tree->release();
+    scene->release();
+    return true;
+}
+
 static bool comLong(PxPhysics& physics,DeviceContext& context)
 {
     Dispatcher dispatcher;

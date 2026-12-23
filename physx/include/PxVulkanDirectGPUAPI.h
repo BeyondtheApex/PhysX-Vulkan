@@ -122,6 +122,11 @@ PX_C_EXPORT PX_PHYSX_CORE_API bool PxSetVulkanArticulationData(
 // and eARTICULATION_COMS_ROOT_FRAME allow repeated IDs, update dirty
 // kinematics and return one PxVec3 per input at dataOffset. The root
 // reference is the root COM, including its orientation.
+// eDENSE_JACOBIANS uses (6 + maxDofs) * 6 * maxLinks floats per ID.
+// Each matrix is compact row-major in its block, with six base DOFs
+// for a floating root. Padding is preserved. Repeated IDs are allowed.
+// eGRAVITY_COMPENSATION has maxDofs+6 floats per ID. The first six
+// components for a floating base are the root force and torque.
 // The optional status word uses the same conventions
 // as PxVulkanArticulationWrite, with bit 27 for invalid shape bounds.
 struct PxVulkanArticulationCompute

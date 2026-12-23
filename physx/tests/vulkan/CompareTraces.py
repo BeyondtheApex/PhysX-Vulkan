@@ -593,6 +593,10 @@ def compare_articulation_reads(expected, actual):
     for mode in range(12):
         for frame in range(3):
             if frame or mode < 2 or 6 <= mode < 10:
+                layout.extend(("artjac", mode, frame, tree, (4 if mode >= 8 else 2) if tree else 7)
+                              for tree in ((frame+1) % 2, frame % 2))
+                layout.extend(("artgrav", mode, frame, tree, (4 if mode >= 8 else 2) if tree else 7)
+                              for tree in ((frame+1) % 2, frame % 2))
                 layout.extend(("artcom", mode, frame, space, tree)
                               for space in range(2) for tree in ((frame+1) % 2, frame % 2))
             for field in range(19):
@@ -606,9 +610,23 @@ def compare_articulation_reads(expected, actual):
     if min(len(expected), len(actual)) < n:
         raise ValueError("Missing device articulation reads")
     worst = center = 0.0
+    operations = {"artjac": [0, 0.0], "artgrav": [0, 0.0]}
     count = 0
     for key, a, b in zip(layout, expected[-n:], actual[-n:]):
         left, right = a.split(), b.split()
+        if key[0] in operations:
+            stats = operations[key[0]]
+            rows = 12 if key[0] == "artjac" else 1
+            if (len(left) != 5+rows*key[4] or len(right) != len(left) or left[:5] != right[:5]
+                    or left[:5] != list(map(str, key))):
+                raise ValueError(f"Articulation compute layout differs at {key}: {a} / {b}")
+            for x, y in zip(left[5:], right[5:]):
+                delta = abs(float(x)-float(y))
+                if not math.isfinite(delta) or delta > 2e-6:
+                    raise ValueError(f"Articulation compute differs at {key}: {a} / {b}")
+                stats[1] = max(stats[1], delta)
+            stats[0] += 1
+            continue
         if key[0] == "artcom":
             if len(left) != 8 or len(right) != 8 or left[:5] != right[:5] or left[:5] != list(map(str, key)):
                 raise ValueError(f"Articulation COM layout differs at {key}: {a} / {b}")
@@ -628,7 +646,10 @@ def compare_articulation_reads(expected, actual):
             if not math.isfinite(delta) or delta > (0 if field in (3, 4, 5) or field >= 15 else 2e-6):
                 raise ValueError(f"Device articulation state differs at {key}: {a} / {b}")
             worst = max(worst, delta)
-    print(f"Direct articulation 19 read and 14 write fields, {n-count} records, max abs {worst:.9g}")
+    reads = n-count-sum(v[0] for v in operations.values())
+    print(f"Direct articulation 19 read and 14 write fields, {reads} records, max abs {worst:.9g}")
+    for op, (entries, delta) in operations.items():
+        print(f"Direct articulation {op}, {entries} records, max abs {delta:.9g}")
     print(f"Direct articulation COM world/root, {count} records, max abs {center:.9g}")
     del expected[-n:]
     del actual[-n:]
