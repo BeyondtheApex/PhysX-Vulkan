@@ -45,13 +45,14 @@ struct Acceleration { Spatial motion,internal,velocity,transmitted; };
 struct Response { float column[6][6]; Vec cfm; };
 // Joint input buffer holds Frame[links], then Control[dofs]. Axes are
 // packed in the same order as the motion columns, skipping locked axes.
-struct Frame { Vec parentP,parentQ,childP,childQ; };
+struct Frame { Vec parentP,parentQ,childP,childQ; Spatial deltaMotion; };
 struct Control
 {
     uint32_t axis,motion,driveType,limitsAreForces;
     Vec state; // position, target position, target speed, legacy joint friction
     Vec gains; // stiffness, damping, max force, max effort
-    Vec limits; // low, high, reserved
+    Vec limits; // low, high, speed-effort gradient, velocity-dependent resistance
+    Vec friction; // static effort, dynamic effort, viscous coefficient, maximum actuator velocity
 };
 struct JointRow
 {
@@ -61,7 +62,18 @@ struct JointRow
     Vec drive; // target speed + bias, bias coefficient, velocity and impulse multipliers
     Vec impulses; // drive, friction, low, high
 };
-static_assert(sizeof(Frame)==64 && sizeof(Control)==64 && sizeof(JointRow)==192,"Joint setup ABI");
+// Root impulse holds the accumulated deferred root Z. A non-root
+// stores the solver impulse excluding its own joint constraints.
+struct SolverLink { Spatial impulse,internal; Vec deferred; };
+enum SolveOrder : uint32_t { Combined, BeforeContacts, AfterContacts };
+struct Iteration
+{
+    float elapsed,bias;
+    SolveOrder order;
+    bool velocity;
+};
+static_assert(sizeof(SolverLink)==80,"Joint iteration ABI");
+static_assert(sizeof(Frame)==96 && sizeof(Control)==80 && sizeof(JointRow)==192,"Joint setup ABI");
 // Impulse top/bottom are linear/angular. Response top/bottom are angular/linear.
 struct SelfImpulse { uint32_t a,b,pathBegin,pathCount; Spatial impulse0,impulse1; };
 struct SelfDelta { Spatial velocity0,velocity1; };

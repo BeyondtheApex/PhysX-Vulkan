@@ -33,7 +33,7 @@ struct DeviceBatch
            !joints.create(pass.ctx,b.frames.size()*sizeof(Frame)+b.controls.size()*sizeof(Control),true) ||
            !queries.create(pass.ctx,b.requests.size()*sizeof(SelfImpulse),true) ||
            !scratch.create(pass.ctx,pass.bytes(uint32_t(b.trees.size()),uint32_t(b.links.size()),uint32_t(b.dofs.size()),
-                                              b.local,uint32_t(b.requests.size()),b.pathCells,true),true)) return false;
+                                              b.local,uint32_t(b.requests.size()),b.pathCells,true,true),true)) return false;
         std::memcpy(joints.mapped,b.frames.data(),b.frames.size()*sizeof(Frame));
         if(!b.controls.empty()) std::memcpy(static_cast<Frame*>(joints.mapped)+b.frames.size(),b.controls.data(),b.controls.size()*sizeof(Control));
         std::memcpy(queries.mapped,b.requests.data(),size_t(queries.size));
@@ -44,7 +44,7 @@ struct DeviceBatch
     }
     bool bind(const Batch& b,const physx::vk::Buffer& output)
     {
-        physx::vk::ArticulationInertia::JointSetup setup={joints,b.stepDt,b.tgs};
+        physx::vk::ArticulationInertia::JointSetup setup={joints,b.stepDt,b.tgs,true};
         return pass.prepare(uint32_t(b.trees.size()),uint32_t(b.links.size()),uint32_t(b.dofs.size()),
                             b.gravityDt,b.substeps,b.local,ranges,links,dofs,output,
                             &queries,uint32_t(b.requests.size()),b.pathCells,&setup);
@@ -92,11 +92,17 @@ struct DeviceBatch
         copy(staging.queries,queries);
         copy(staging.joints,joints);
         if(bits) vkCmdResetQueryPool(pass.cmd,timestamps,0,2);
-        pass.record(pass.cmd);
+        auto solve=[&]()
+        {
+            pass.record(pass.cmd);
+            for(const auto& it:b.iterations) if(!pass.recordIteration(pass.cmd,it)) return false;
+            return true;
+        };
+        if(!solve()) return false;
         // One warm-up, then consecutive reuse with no intermediate host wait or copy.
         constexpr uint32_t rounds=8;
         if(bits) vkCmdWriteTimestamp(pass.cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,timestamps,0);
-        for(uint32_t i=0;i<rounds;++i) pass.record(pass.cmd);
+        for(uint32_t i=0;i<rounds;++i) if(!solve()) return false;
         if(bits) vkCmdWriteTimestamp(pass.cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,timestamps,1);
         VkMemoryBarrier barrier={};
         barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -179,6 +185,16 @@ struct DeviceBatch
         q[0]=b.requests[0];
         for(size_t i=0;i<sizeof(Vec)*b.pathCells;++i) if(stack[i]!=0xa5) return false;
         auto* ctrl=reinterpret_cast<Control*>(static_cast<Frame*>(joints.mapped)+b.frames.size());
+        ctrl[0].friction.x=-1;
+        if(!dispatch(BadControl)) return false;
+        ctrl[0]=b.controls[0];
+        ctrl[0].limits.z=std::numeric_limits<float>::quiet_NaN();
+        if(!dispatch(BadControl)) return false;
+        ctrl[0]=b.controls[0];
+        if(!pass.begin()) return false;
+        if(pass.recordIteration(pass.cmd,{-1,.8f,Combined,false}) ||
+           pass.recordIteration(pass.cmd,{0,-1,Combined,true}) ||
+           pass.recordIteration(pass.cmd,{0,.8f,SolveOrder(3),true}) || !pass.finish()) return false;
         ctrl[1].axis=ctrl[0].axis;
         if(!dispatch(BadControl)) return false;
         ctrl[1]=b.controls[1];
@@ -245,6 +261,8 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     uint32_t compared=0,different=0,links=0,trees=0,bad=0,pairs=0,path=0,cells=0,padded=0;
     uint32_t rows=0,singular=0;
     float maxError=0;
+    uint32_t solved=0,sweeps=0,solveBad=0,nonfinite=0;
+    float peakRest=0;
     for(unsigned mode=0;mode<batchCount;++mode)
     {
         Batch b(mode);
@@ -252,12 +270,58 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
         if(!gpu.init(b) || !gpu.bind(b,gpu.scratch) || !gpu.dispatch(0)) return false;
         if(!b.controls.empty() && !gpu.withoutPairs(b)) return false;
         if((mode==0 || mode==4) && !gpu.invalid(b)) return false;
-        const size_t resultBytes=size_t(gpu.scratch.size)-sizeof(Vec)*b.pathCells;
+        const size_t baseBytes=size_t(pass.bytes(uint32_t(b.trees.size()),uint32_t(b.links.size()),uint32_t(b.dofs.size()),
+                                               b.local,uint32_t(b.requests.size()),0,true));
+        const size_t stateBytes=b.links.size()*sizeof(SolverLink)+b.dofs.size()*sizeof(Vec);
+        const size_t resultBytes=baseBytes+stateBytes;
         pairs+=uint32_t(b.requests.size());
         path=std::max(path,b.maxPath);
         cells+=b.pathCells;
         padded+=uint32_t(b.requests.size())*b.maxPath;
-        if(mode==0 || mode==4 || mode==8)
+        const size_t n=(baseBytes-16)/4;
+        std::vector<float> expected(n);
+        if(!ref.read(reinterpret_cast<char*>(expected.data()),n*4)) return false;
+        std::vector<float> expectedState(stateBytes/4),unmodified;
+        if(b.guarded)
+        {
+            unmodified.resize(expectedState.size()*b.iterations.size());
+            if(!ref.read(reinterpret_cast<char*>(unmodified.data()),stateBytes*b.iterations.size())) return false;
+        }
+        for(size_t k=0;k<b.iterations.size();++k)
+        {
+            if(!pass.begin() || !pass.recordIteration(pass.cmd,b.iterations[k]) || !pass.finish() ||
+               *static_cast<const uint32_t*>(gpu.scratch.mapped)) return false;
+            if(!ref.read(reinterpret_cast<char*>(expectedState.data()),stateBytes)) return false;
+            const auto* state=static_cast<const float*>(gpu.scratch.mapped)+baseBytes/4;
+            ++sweeps;
+            for(size_t j=0;j<expectedState.size();++j)
+            {
+                float x=state[j],y=expectedState[j];
+                if(b.guarded)
+                {
+                    const float raw=unmodified[k*expectedState.size()+j];
+                    const size_t axis=b.links.size()*sizeof(SolverLink)/4;
+                    // Only the fixed base and its one prismatic child in tree 1
+                    // have a singular reciprocal. Every finite value remains a gate.
+                    if(!std::isfinite(raw))
+                    {
+                        const auto& tree=b.trees[1];
+                        const size_t link=j/(sizeof(SolverLink)/4);
+                        if(!(j<axis && link>=tree.first && link<tree.first+tree.count) &&
+                           !(j>=axis && (j-axis)/4==tree.dof)) return false;
+                        ++nonfinite;
+                    }
+                    else if(x!=raw) return false;
+                }
+                if(mode>=10) peakRest=std::max(peakRest,std::abs(x));
+                if(!std::isfinite(x) || !std::isfinite(y) || x!=y)
+                {
+                    if(++solveBad<=12) std::fprintf(stderr,"Solver mode %u pass %zu slot %zu: %.9g vs CUDA %.9g\n",mode,k,j,double(x),double(y));
+                }
+                ++solved;
+            }
+        }
+        if(mode==0 || mode==4 || mode==8 || mode==13 || mode==14)
         {
             std::vector<unsigned char> prior(resultBytes);
             std::memcpy(prior.data(),gpu.scratch.mapped,prior.size());
@@ -265,9 +329,6 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
             DeviceBatch device(pass);
             if(!device.resident(b,gpu) || std::memcmp(prior.data(),gpu.scratch.mapped,prior.size())) return false;
         }
-        const size_t n=(resultBytes-16)/4;
-        std::vector<float> expected(n);
-        if(!ref.read(reinterpret_cast<char*>(expected.data()),n*4)) return false;
         const auto* result=static_cast<const float*>(gpu.scratch.mapped)+4;
         const size_t rowStart=n-b.controls.size()*sizeof(JointRow)/4;
         rows+=uint32_t(b.controls.size());
@@ -308,6 +369,8 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     std::printf("Articulation self response: %u pairs, longest path %u edges, %u vs %u padded entries\n",pairs,path,cells,padded);
     std::printf("Articulation inertia: %u trees, %u links, %u/%u differences, max scaled %.9g, %u failures\n",
                 trees,links,different,compared-singular,double(maxError),bad);
-    return bad==0 && singular==2;
+    std::printf("Articulation solver: %u sweeps, %u/%u differences\n",sweeps,solveBad,solved);
+    std::printf("Articulation solver: %u raw CUDA nonfinite slots, peak rest-fixture state %.9g\n",nonfinite,double(peakRest));
+    return bad==0 && singular==2 && solveBad==0 && nonfinite==250 && peakRest>0;
 }
 } }

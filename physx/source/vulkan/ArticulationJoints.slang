@@ -11,7 +11,7 @@ struct Control
 };
 Control controlAt(uint j)
 {
-    uint at=4*(p.links+j);
+    uint at=6*p.links+5*j;
     uint4 ids=controls[at];
     Control c={ids.x,ids.y,ids.z,ids.w,asfloat(controls[at+1]),asfloat(controls[at+2]),asfloat(controls[at+3].xy)};
     return c;
@@ -149,14 +149,14 @@ void main(uint3 thread:SV_DispatchThreadID)
     float4 qa=links[l.parent].rotation,qb=l.rotation;
     if(linearJoint)
     {
-        float3 a=asfloat(controls[4*i].xyz),b=asfloat(controls[4*i+2].xyz);
+        float3 a=asfloat(controls[6*i].xyz),b=asfloat(controls[6*i+2].xyz);
         if(!all(isfinite(a)) || !all(isfinite(b))) { fail(256); return; }
         armA=rotate(qa,a);
         armB=rotate(qb,b);
     }
     else if(l.dofs>1 && driven)
     {
-        float4 a=asfloat(controls[4*i+1]),b=asfloat(controls[4*i+3]);
+        float4 a=asfloat(controls[6*i+1]),b=asfloat(controls[6*i+3]);
         if(!all(isfinite(a)) || !all(isfinite(b))) { fail(256); return; }
         angularError=sphericalError(frameProduct(qa,a),frameProduct(qb,b),target);
     }

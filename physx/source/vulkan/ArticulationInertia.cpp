@@ -2,9 +2,17 @@
 #include "ArticulationInertia.h"
 
 namespace physx { namespace vk {
+// Expose independent trees to multiple compute units even in small
+// batches. Limit divergence on long, heterogeneous depth-first walks.
+// The group has 64 lanes, independent of hardware subgroup width.
+static PxU32 solveLanes(PxU32 trees)
+{
+    return PxClamp(trees/256,1u,64u);
+}
+
 bool ArticulationInertia::init()
 {
-    static_assert(sizeof(Params)==64,"Inertia constants");
+    static_assert(sizeof(Params)==80,"Inertia constants");
     static const PxU32 code[]={
 #include "ArticulationInertia.inl"
     };
@@ -17,6 +25,9 @@ bool ArticulationInertia::init()
     static const PxU32 selfCode[]={
 #include "ArticulationSelfResponse.inl"
     };
+    static const PxU32 solveCode[]={
+#include "ArticulationSolve.inl"
+    };
     static const PxU32 jointCode[]={
 #include "ArticulationJoints.inl"
     };
@@ -27,6 +38,7 @@ bool ArticulationInertia::init()
            propagation.create(reverse,sizeof(reverse),sizeof(Params),4) &&
            response.create(responseCode,sizeof(responseCode),sizeof(Params),4) &&
            selfResponse.create(selfCode,sizeof(selfCode),sizeof(Params),4) &&
+           solver.create(solveCode,sizeof(solveCode),sizeof(Params),4) &&
            joints.create(jointCode,sizeof(jointCode),sizeof(Params),4) &&
            acceleration.create(forward,sizeof(forward),sizeof(Params),4);
 }
@@ -39,11 +51,11 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
     if(!trees || links<trees || !(g.w>0) || !PxIsFinite(g.w) || !PxIsFinite(1.f/g.w) ||
        !PxIsFinite(g.x) || !PxIsFinite(g.y) || !PxIsFinite(g.z)) return false;
     if((requests!=NULL)!=(pairs!=0) || (!pairs && pathCapacity)) return false;
-    if(setup && (!PxIsFinite(setup->stepDt) || !(setup->stepDt>0) || setup->stepDt>g.w ||
+    if(setup && (!PxIsFinite(setup->stepDt) || !(setup->stepDt>0) || !PxIsFinite(1.f/setup->stepDt) || setup->stepDt>g.w ||
                  (!setup->tgs && setup->stepDt!=g.w))) return false;
     const Buffer* buffers[]={&ranges,&input,&motion,&scratch,requests,setup?&setup->input:NULL};
     const PxU64 sizes[]={PxU64(trees)*sizeof(articulation::Tree),PxU64(links)*sizeof(articulation::Link),
-        PxU64(PxMax(1u,dofs))*sizeof(articulation::Dof),bytes(trees,links,dofs,local,pairs,pathCapacity,setup!=NULL),
+        PxU64(PxMax(1u,dofs))*sizeof(articulation::Dof),bytes(trees,links,dofs,local,pairs,pathCapacity,setup!=NULL,setup && setup->solve),
         PxU64(pairs)*sizeof(articulation::SelfImpulse),
         PxU64(links)*sizeof(articulation::Frame)+PxU64(dofs)*sizeof(articulation::Control)};
     for(PxU32 i=0;i<6;++i)
@@ -66,9 +78,11 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
     {
         buffers[0]=&setup->input;
         joints.updateBindings(buffers,4);
+        if(setup->solve) solver.updateBindings(buffers,4);
     }
     p={g,trees,links,dofs,substeps?1u:0u,0,0,local?1u:0u,pairs,pathCapacity,
-       setup?setup->stepDt:0.f,setup && setup->tgs?1u:0u,setup?1u:0u};
+       setup?setup->stepDt:0.f,setup && setup->tgs?1u:0u,setup?(setup->solve?2u:1u):0u,
+       0.f,0.f,setup?1.f/setup->stepDt:0.f,0};
     output=scratch.handle;
     return true;
 }
@@ -90,25 +104,27 @@ void ArticulationInertia::record(VkCommandBuffer target)
     vkCmdFillBuffer(target,output,0,16,0);
     // Configuration, motion, isolated inertia, COM, reverse propagation,
     // basis responses, acceleration, then optional pair validation, pair solve and joint setup.
-    ComputePass* const stages[]={this,this,this,this,&propagation,&response,&acceleration,&selfResponse,&selfResponse,&joints};
+    ComputePass* const stages[]={this,this,this,this,&propagation,&response,&acceleration,&selfResponse,&selfResponse,&joints,&solver};
     ComputePass* current=NULL;
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
-    for(p.phase=p.local?0u:2u;p.phase<10;++p.phase)
+    for(p.phase=p.local?0u:2u;p.phase<11;++p.phase)
     {
         const bool pair=p.phase==7 || p.phase==8;
-        if((pair && !p.pairs) || (p.phase==9 && (!p.setup || !p.dofs))) continue;
+        if((p.phase==10 && p.setup!=2) || (pair && !p.pairs) || (p.phase==9 && (!p.setup || !p.dofs))) continue;
         b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
         vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&b,0,NULL,0,NULL);
         // Response uses a whole group per tree, one invocation per spatial axis.
         const bool columns=p.phase==5;
         const PxU32 items=pair?p.pairs:(p.phase==2 || p.phase==9)?p.links:p.trees;
-        const PxU32 groups=columns?items:(items+127)/128;
+        const PxU32 lanes=p.phase==10?solveLanes(p.trees):128u;
+        if(p.phase==10) p.flags=lanes<<8;
+        const PxU32 groups=columns?items:(items+lanes-1)/lanes;
         const PxU32 rows=(groups+65534)/65535;
         const PxU32 width=(groups+rows-1)/rows;
-        p.rowSize=columns?width:width*128;
+        p.rowSize=columns?width:width*lanes;
         ComputePass& stage=*stages[p.phase];
         if(current!=&stage)
         {
@@ -118,5 +134,29 @@ void ArticulationInertia::record(VkCommandBuffer target)
         vkCmdPushConstants(target,stage.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
         vkCmdDispatch(target,width,rows,1);
     }
+}
+bool ArticulationInertia::recordIteration(VkCommandBuffer target,const articulation::Iteration& it)
+{
+    if(!target || !output || p.setup!=2 || !PxIsFinite(it.elapsed) || it.elapsed<0 ||
+       !PxIsFinite(it.bias) || it.bias<0 || it.order>articulation::AfterContacts) return false;
+    p.phase=11;
+    p.elapsed=it.elapsed;
+    p.bias=it.bias;
+    const PxU32 lanes=solveLanes(p.trees);
+    p.flags=PxU32(it.order)|(it.velocity?4u:0u)|(lanes<<8);
+    const PxU32 groups=(p.trees+lanes-1)/lanes;
+    const PxU32 rows=(groups+65534)/65535;
+    const PxU32 width=(groups+rows-1)/rows;
+    p.rowSize=width*lanes;
+    VkMemoryBarrier b={};
+    b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&b,0,NULL,0,NULL);
+    solver.bind(target);
+    vkCmdPushConstants(target,solver.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+    vkCmdDispatch(target,width,rows,1);
+    return true;
 }
 } }

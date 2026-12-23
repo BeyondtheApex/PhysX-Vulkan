@@ -7,7 +7,7 @@
 namespace regression { namespace articulation {
 using namespace physx::vk::articulation;
 using physx::vk::articulation::Vec;
-constexpr unsigned batchCount=10;
+constexpr unsigned batchCount=15;
 struct Batch
 {
     std::vector<Tree> trees;
@@ -16,7 +16,8 @@ struct Batch
     std::vector<Frame> frames;
     std::vector<Control> controls;
     float stepDt;
-    bool tgs;
+    bool tgs,guarded;
+    std::vector<Iteration> iterations;
     std::vector<SelfImpulse> requests;
     std::vector<uint32_t> offsets;
     uint32_t maxPath=0,pathCells=0;
@@ -25,14 +26,23 @@ struct Batch
     explicit Batch(uint32_t mode) : gravityDt{0.75f,-9.81f,-1.25f,mode<2?1.f/60.f:1.f/120.f},substeps((mode&1)!=0),local(mode>=4)
     {
         tgs=mode%2!=0;
+        guarded=mode==8 || mode==9;
+        if(mode>=12) substeps=false;
         stepDt=gravityDt.w/(tgs?4.f:1.f);
+        for(uint32_t it=0;it<6;++it)
+        {
+            const bool split=mode==4 || mode==5 || mode==12 || mode==13;
+            Iteration iter={tgs?stepDt*float(it<4?it:4):0.f,tgs?.7f:.8f,split?BeforeContacts:Combined,it>=4};
+            iterations.push_back(iter);
+            if(split) { iter.order=AfterContacts; iterations.push_back(iter); }
+        }
         uint32_t seed=7903;
         auto number=[&](){ seed=1664525u*seed+1013904223u; return float(int(seed>>16)-32768)/32768.f; };
         auto vector=[&](float scale)->Vec { return {number()*scale,number()*scale,number()*scale,0}; };
         const uint32_t counts[]={1,2,3,7,31,32,33,64,127,128,129,255};
-        for(uint32_t a=0;a<(mode>=8?12u:mode%4<2?67u:3u);++a)
+        for(uint32_t a=0;a<(mode==14?2049u:mode>=8?12u:mode%4<2?67u:3u);++a)
         {
-            Tree t={uint32_t(links.size()),mode>=8?(a<5?2u:counts[a]):mode%4<2?counts[a%12]:a+1,uint32_t(dofs.size()),0};
+            Tree t={uint32_t(links.size()),mode==14?8u:mode>=8?(a<5?2u:counts[a]):mode%4<2?counts[a%12]:a+1,uint32_t(dofs.size()),0};
             for(uint32_t i=0;i<t.count;++i)
             {
                 const uint32_t k=uint32_t(links.size());
@@ -82,6 +92,19 @@ struct Batch
                     }
                     if(b.fixedBase) b.angular=b.linear={};
                 }
+                if(mode>=10)
+                {
+                    // Rest configuration: anchors coincide in world space and the
+                    // child COM is displaced along +X from the joint origin.
+                    b.rotation={0,0,0,1};
+                    b.position=i?links[b.parent].position:Vec{};
+                    if(i) b.position.x+=.25f;
+                    b.inverseInertiaMass={3,4,5,1};
+                    b.angular=b.linear={};
+                    b.externalLinear=vector(.35f);
+                    b.externalAngular=vector(.5f);
+                    b.cfmScale=.025f;
+                }
                 for(uint32_t j=0;j<b.dofs;++j)
                 {
                     Dof d={vector(1),vector(2),{}};
@@ -112,6 +135,18 @@ struct Batch
                             }
                         }
                         if(a<5) d.armatureEffort.x=0;
+                    }
+                    if(mode>=10)
+                    {
+                        d.angularSpeed.w*=.125f;
+                        d.linear={0,0,0,.65f+float(k%3)};
+                        if(b.jointType==1) d.linear.x=1;
+                        else
+                        {
+                            d.linear.y=d.angularSpeed.z*.125f;
+                            d.linear.z=-d.angularSpeed.y*.125f;
+                        }
+                        d.armatureEffort={.05f,.025f,.025f,0};
                     }
                     dofs.push_back(d);
                 }
@@ -152,7 +187,8 @@ struct Batch
             uint32_t i=uint32_t(frames.size());
             const Vec id={0,0,0,1};
             frames.push_back({vector(.5f),i%3?id:links[l.parent].rotation,
-                              vector(.35f),i%5?id:l.rotation});
+                              vector(.35f),i%5?id:l.rotation,{}});
+            if(mode>=10) frames.back()={{.125f,0,0,0},id,{-.125f,0,0,0},id,{}};
             for(uint32_t k=0;k<l.dofs;++k)
             {
                 uint32_t j=l.dof+k;
@@ -164,10 +200,22 @@ struct Batch
                 c.state={number()*3,i%7?number()*2:0,number()*4,.05f*float(i%6)};
                 if(c.driveType!=2)
                     c.gains={j%7?300.f:0.f,j%3?12.f:0.f,j%11?15.f:0.f,j%4?0.f:13.f};
-                c.limits={-.6f,.75f,0,0};
+                c.limits={-.6f,.75f,j%3?.03f:0.f,j%5?.125f:0.f};
+                c.friction={j%3==0?.8f:0.f,j%3==0?.65f:0.f,j%4?.025f:0.f,3.f+float(j%9)};
+                if(mode>=10)
+                {
+                    c.axis=l.jointType==1?3:k;
+                    c.state.x=0;
+                    c.state.y*=.1f;
+                    c.state.z*=.2f;
+                    c.limits.x=-.01f;
+                    c.limits.y=.01f;
+                }
                 controls.push_back(c);
             }
         }
+        if(tgs && mode<10)
+            for(auto& frame:frames) frame.deltaMotion={vector(.016f),vector(.012f)};
     }
 };
 } }

@@ -70,7 +70,7 @@ void main(uint3 thread:SV_DispatchThreadID)
         return;
     }
     uint i=scratch[dst].x;
-    uint stack=rowBase(p.setup!=0?p.dofs:0)+req.ids.z;
+    uint stack=(p.setup==2?traversalBase(p.links):rowBase(p.setup!=0?p.dofs:0))+req.ids.z;
     uint depth=0;
     Pair z0=ascend(stack,a,i,depth,pairOf(-req.linear0.xyz,-req.angular0.xyz));
     uint mid=depth;

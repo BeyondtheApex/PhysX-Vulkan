@@ -8,6 +8,8 @@ struct Params
     uint phase,rowSize,local,pairs,pathCapacity;
     float stepDt;
     uint tgs,setup;
+    float elapsed,bias,invDt;
+    uint flags;
 };
 struct Tree { uint first,count,dof,dofs; };
 struct Link
@@ -63,4 +65,8 @@ uint accelBase(uint i) { return inverseBase(p.trees)+8*i; }
 uint jointBase(uint j) { return accelBase(p.links)+j; }
 uint responseBase(uint i) { return jointBase(p.dofs)+10*i; }
 uint rowBase(uint j) { return responseBase(p.links)+4*p.pairs+12*j; }
+uint solverBase(uint i) { return rowBase(p.dofs)+5*i; }
+uint impulseBase(uint j) { return solverBase(p.links)+j; }
+uint treeBase(uint a) { return impulseBase(p.dofs)+a; }
+uint traversalBase(uint i) { return treeBase(p.trees)+5*i; }
 float3 read3(uint dst) { return asfloat(scratch[dst].xyz); }
