@@ -66,7 +66,7 @@ static bool validSdf(Context& ctx,const SdfSolverRange& r,PxU32 forceCount)
 
 bool ContactGather::prepareLinks(const LinkContactReports& reports,const Buffer& source,const Buffer& scratch,
                                  PxU32 bodies,PxU32 links,PxU32 patches,PxU32 stride,PxU64 offset,
-                                 const Buffer* const* bound,PxU32 boundCount)
+                                 const Buffer* const* bound,PxU32 boundCount,const Buffer* cache,PxU32 reportBase)
 {
     const auto* a=reports.primitives;
     const auto* b=reports.sdf;
@@ -103,7 +103,7 @@ bool ContactGather::prepareLinks(const LinkContactReports& reports,const Buffer&
            !validSdf(primitive.ctx,r,reports.forceCount)) return false;
         mesh={0,r.count,0,writer.managers(),base,patches,split+1,0,0,
               r.forceBase,r.patches,r.points,PxU32(writer.patchOffset()/4),PxU32(writer.pointOffset()/4),
-              PxU32(writer.forceOffset()/4),0,split+2,0,a?a->count:0,stride,origins};
+              PxU32(writer.forceOffset()/4),reportBase*4,split+2,0,a?a->count:0,stride,origins};
     }
     if(!initGather(a!=nullptr,b!=nullptr)) return false;
     if(a)
@@ -113,9 +113,8 @@ bool ContactGather::prepareLinks(const LinkContactReports& reports,const Buffer&
     }
     if(b)
     {
-        // This binding set only reads reports. WriteSdf uses the rigid
-        // pass's separate descriptor set and force cache.
-        const Buffer* src[]={&b->contacts.result(),&source,&source,&scratch};
+        // Without a history cache the writeback stage is never dispatched.
+        const Buffer* src[]={&b->contacts.result(),&source,cache?cache:&source,&scratch};
         sdf.updateBindings(src,4);
     }
     claims=scratch.handle;

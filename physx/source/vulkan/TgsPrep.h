@@ -112,7 +112,7 @@ class ContactGather
     void dispatchSdf(VkCommandBuffer target,SdfStage stage);
     bool prepareLinks(const LinkContactReports& reports,const Buffer& source,const Buffer& scratch,
                       PxU32 bodies,PxU32 links,PxU32 patches,PxU32 stride,PxU64 offset,
-                      const Buffer* const* bound,PxU32 boundCount);
+                      const Buffer* const* bound,PxU32 boundCount,const Buffer* cache,PxU32 reportBase);
     void gatherLinks(VkCommandBuffer target);
 public:
     explicit ContactGather(Context& owner):primitive(owner),sdf(owner) {}

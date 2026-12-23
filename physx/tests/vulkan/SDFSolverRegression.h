@@ -294,7 +294,7 @@ struct SdfSolve
 static bool checkSdfSolver(regression::sdf::ContactReplay& world)
 {
     SdfSolve solver(world);
-    if(!solver.pass.init() || !testLinkReports(solver,false,false) || !testLinkReports(solver,true,true)) return false;
+    if(!solver.pass.init()) return false;
     for(bool dynamic:{false,true})
     for(bool pgs:{false,true})
     {
@@ -314,5 +314,5 @@ static bool checkSdfSolver(regression::sdf::ContactReplay& world)
                !solver.run(dynamic,pgs,true,0,rest,false,true)) return false;
         }
     }
-    return true;
+    return testLinkReports(solver,false,false) && testLinkReports(solver,true,true);
 }

@@ -211,6 +211,126 @@ static bool testLinkReports(SdfSolve& world,bool mesh,bool useSdf)
         if(std::memcmp(src,expected.data(),nc*sizeof(*src)) ||
            std::memcmp(pts,expectedPoints.data(),points*sizeof(*pts))) return fail(__LINE__);
     }
+    DeviceBatch hist(pass);
+    ArticulationInertia::ContactHistory history={hist.banks,nc,0,nc,nc,reports.forceCount,100+nc,.04f,.025f};
+    if(!hist.banks.create(ctx,history.bytes(nc),true) ||
+       !hist.joints.create(ctx,ext.joints.size+history.indexBytes(),true) ||
+       !hist.scratch.create(ctx,ext.scratch.size+history.claimBytes(),true)) return fail(__LINE__);
+    std::memcpy(hist.joints.mapped,ext.joints.mapped,size_t(ext.joints.size));
+    std::memset(hist.banks.mapped,0,size_t(hist.banks.size));
+    auto* m=reinterpret_cast<TgsManifold*>(static_cast<PxU8*>(hist.joints.mapped)+
+        (reinterpret_cast<PxU8*>(src)-static_cast<PxU8*>(ext.joints.mapped)));
+    auto* index=reinterpret_cast<PxU32*>(static_cast<PxU8*>(hist.joints.mapped)+ext.joints.size);
+    auto* old=static_cast<TgsFrictionCache*>(hist.banks.mapped);
+    for(PxU32 i=0;i<nc;++i)
+    {
+        index[i]=i;
+        m[i].firstPrevious=i;
+        m[i].previousCount=1;
+        if(i!=2) m[i].flags&=~4u;
+    }
+    ArticulationInertia::ContactSetup automatic={hist.joints,nb,nc,points,cases.bounce,cases.bias};
+    automatic.staticCount=nc;
+    automatic.pointStride=step;
+    automatic.reports=&reports;
+    automatic.history=&history;
+    setup.contacts=&automatic;
+    auto bind=[&]() {
+        return pass.prepare(nt,nl,nd,b.gravityDt,b.substeps,b.local,gpu.ranges,gpu.links,gpu.dofs,
+                            hist.scratch,&gpu.queries,np,b.pathCells,&setup);
+    };
+    history.currentBase=nc-1;
+    if(bind()) return fail(__LINE__);
+    history.currentBase=nc;
+    --hist.scratch.size;
+    if(bind()) return fail(__LINE__);
+    ++hist.scratch.size;
+    --hist.banks.size;
+    if(bind()) return fail(__LINE__);
+    ++hist.banks.size;
+    if(!bind()) return fail(__LINE__);
+    auto simulate=[&](bool reject)
+    {
+        if(!pass.begin()) return false;
+        pass.record(pass.cmd);
+        if(!pass.recordIteration(pass.cmd,b.iterations.front()) || !pass.recordContactReports(pass.cmd)) return false;
+        if(useSdf && !world.world.capture(pass.cmd)) return false;
+        if(!pass.finish()) return false;
+        const PxU32 status=*static_cast<PxU32*>(hist.scratch.mapped);
+        if(status!=(reject?PxU32(BadReport):0u)) { std::fprintf(stderr,"Link history status %u\n",status); return false; }
+        return true;
+    };
+    auto reject=[&]()
+    {
+        const auto* begin=static_cast<const PxU8*>(hist.banks.mapped);
+        std::vector<PxU8> before(begin,begin+hist.banks.size);
+        return simulate(true) && !std::memcmp(begin,before.data(),before.size());
+    };
+    index[0]=nc;
+    if(!reject()) return fail(__LINE__);
+    index[0]=0;
+    m[2].writeback=force;
+    if(!reject()) return fail(__LINE__);
+    m[2].writeback=0;
+    m[1].patchIndex=m[0].patchIndex;
+    if(!reject()) return fail(__LINE__);
+    m[1].patchIndex=101;
+    old[0].count=3;
+    if(!reject()) return fail(__LINE__);
+    old[0].count=0;
+    auto* hs=reinterpret_cast<const ContactPatch*>(static_cast<PxU8*>(hist.scratch.mapped)+head);
+    auto* rows=reinterpret_cast<const ContactRow*>(hs+nc);
+    auto* forces=reinterpret_cast<const float*>(old+2*nc);
+    unsigned nonzero=0,friction=0,reused=0;
+    for(unsigned it=0;it<3;++it)
+    {
+        // The next bank is independent. Make the first sphere stick in
+        // frame two, then explicitly break it before frame three.
+        if(it)
+        {
+            std::swap(history.previousBase,history.currentBase);
+            old[history.previousBase].broken=it==2;
+            if(!bind()) return fail(__LINE__);
+        }
+        if(!simulate(false)) return fail(__LINE__);
+        const auto* current=old+history.currentBase;
+        if(!current[0].count || (current[0].id0==255)!=(it==1)) return fail(__LINE__);
+        for(unsigned i=0;i<nc;++i)
+        {
+            const auto& h=hs[i].data;
+            const auto& entry=current[i];
+            if(h.normalCount!=expected[i].count || entry.broken!=h.broken || entry.count!=h.frictionCount/2 ||
+               entry.patchIndex!=expected[i].patchIndex || entry.writeback!=expected[i].writeback) return fail(__LINE__);
+            for(unsigned j=0;j<h.normalCount;++j)
+            {
+                const float f=forces[entry.writeback+j];
+                if(!std::isfinite(f) || f!=rows[h.firstRow+j].data.impulse) return fail(__LINE__);
+                nonzero+=unsigned(f!=0);
+            }
+            const auto* report=forces+history.forceCount+13*entry.patchIndex;
+            unsigned n;
+            std::memcpy(&n,report+12,4);
+            if(n!=entry.count) return fail(__LINE__);
+            reused+=unsigned(n && entry.id0==255);
+            for(unsigned j=0;j<n;++j)
+            {
+                const unsigned r=h.firstRow+h.normalCount+2*j;
+                float x=rows[r].data.impulse,y=rows[r+1].data.impulse;
+                const auto& a=h.tangent0;
+                const auto& z=h.tangent1;
+                const float f[]={std::fma(a.x,x,z.x*y),std::fma(a.y,x,z.y*y),std::fma(a.z,x,z.z*y)};
+                if(std::memcmp(&entry.world[j],report+3*j,12)) return fail(__LINE__);
+                for(unsigned k=0;k<3;++k)
+                    if(!std::isfinite(report[6+3*j+k]) || f[k]!=report[6+3*j+k]) return fail(__LINE__);
+                friction+=unsigned(x!=0 || y!=0);
+            }
+        }
+        if(useSdf && std::memcmp(static_cast<const PxU8*>(world.world.output.mapped)+world.world.pass.forceOffset(),
+                                 forces+sdfBase,sizeof(float)*world.points)) return fail(__LINE__);
+    }
+    std::printf("Link history: %u patches, 3 frames, %u nonzero, %u friction, %u retained, exact reports\n",
+                nc,nonzero,friction,reused);
+    if(!nonzero || !friction || !reused) return fail(__LINE__);
     std::printf("Link report gather: %u spheres, %u mesh patches, %u SDF, %u supplied, exact twice\n",
                 sphere,fromMesh,fromSdf,provided);
     return true;

@@ -77,6 +77,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]DirectRigid.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsAverage.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationInertia.inl') -or
+                !($dependencies -match 'vulkan[/\\]LinkFriction.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationResponse.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationSelfResponse.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationJoints.inl') -or
@@ -429,6 +430,11 @@ function Invoke-TgsRegression([string]$Reference) {
         !($jointPrep -match 'OpIsInf') -or ($jointPrep -match 'OpGroupNonUniform') -or
         ($jointPrep -match ' Binding ([4-9]|[1-9][0-9]+)\b')) {
         throw 'TGS joint preparation lost input guards, FP32 arithmetic or portable workgroup layout'
+    }
+    $linkModule = spirv-dis "$build/vulkan/LinkFriction.spv"
+    if ($LASTEXITCODE -or !($linkModule -match ' Fma ') -or !($linkModule -match 'OpAtomicExchange') -or
+        !($linkModule -match 'OpAtomicOr') -or ($linkModule -match 'OpGroupNonUniform')) {
+        throw 'Link friction shader lost correlation or report ownership checks'
     }
     $prepModule = spirv-dis "$build/vulkan/TgsPrep.spv"
     if ($LASTEXITCODE -or !($prepModule -match ' Fma ') -or !($prepModule -match 'OpAtomicExchange') -or

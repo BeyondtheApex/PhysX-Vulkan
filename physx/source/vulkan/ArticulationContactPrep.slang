@@ -331,7 +331,7 @@ void main(uint3 tid:SV_DispatchThreadID)
     uint first=source[m+2].x,n=source[m+1].w,anchors=source[c+8].x;
     if(p.phase==30)
     {
-        if(!validate(i,m,c,ids,first,n,anchors)) fail(16384);
+        if(!validate(i,m,c,ids,first,n,(p.flags&2)!=0?0:anchors)) fail(16384);
     }
     else prepare(i,m,c,ids,first,n,anchors);
 }

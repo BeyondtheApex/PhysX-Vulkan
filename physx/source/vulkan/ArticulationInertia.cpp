@@ -106,7 +106,10 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
                     !PxIsFinite(contacts->bias) || contacts->bias<0.f)) return false;
     const LinkContactReports* reports=contacts?contacts->reports:nullptr;
     hasReports=reports!=nullptr;
-    const PxU64 claims=reports?reports->claimBytes():0;
+    const ContactHistory* history=contacts?contacts->history:nullptr;
+    hasHistory=history!=nullptr;
+    const PxU64 reportClaims=reports?reports->claimBytes():0;
+    const PxU64 claims=reportClaims+(history?history->claimBytes():0);
     fixedPointSlots=contacts && contacts->pointStride!=0;
     if(fixedPointSlots && PxU64(contacts->pointStride)*patches!=points) return false;
     staticCount=contacts?contacts->staticCount:0;
@@ -149,27 +152,52 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
                  (!setup->tgs && setup->stepDt!=g.w))) return false;
     const Buffer* buffers[]={&ranges,&input,&motion,&scratch,requests,setup?&setup->input:NULL,setup?setup->state:NULL,
                             setup?setup->externalImpulses:NULL,contacts?&contacts->input:NULL,contacts?contacts->work:NULL,
-                            contacts?contacts->active:NULL,packed?&packed->velocities:NULL,packed?&packed->references:NULL};
+                            contacts?contacts->active:NULL,packed?&packed->velocities:NULL,packed?&packed->references:NULL,
+                            history?&history->cache:NULL};
     const PxU64 sizes[]={PxU64(trees)*sizeof(articulation::Tree),PxU64(links)*sizeof(articulation::Link),
         PxU64(PxMax(1u,dofs))*sizeof(articulation::Dof),bytes(trees,links,dofs,local,pairs,pathCapacity,setup!=NULL,setup && setup->solve,setup && setup->integrate,mimics,attachments)
             +contactBytes(patches,points,staticCount?links:0,selfCount?trees:0)+claims,
         PxU64(pairs)*sizeof(articulation::SelfImpulse),
         inputBytes(trees,links,dofs,mimics,tendons,attachments),stateBytes(trees,links),
         PxU64(trees)*sizeof(articulation::ImpulseRange)+PxU64(slabs)*sizeof(articulation::ImpulseSlab),
-        contactInputBytes(links,bodies,patches,points)+(reports?PxU64(patches)*sizeof(LinkContactOrigin):0),
+        contactInputBytes(links,bodies,patches,points)+(reports?PxU64(patches)*sizeof(LinkContactOrigin):0)+
+            (history?history->indexBytes():0),
         contactWorkBytes(bodies,patches,slabs,groups?trees:0,packed!=nullptr),
         contactActiveBytes(bodies,trees,groups),
         packed?(PxU64(packed->layout.outputBase)+3*PxU64(bodies))*16:0,
-        packed?PxU64(packed->layout.bodies)*groups*4:0};
-    for(PxU32 i=0;i<13;++i)
+        packed?PxU64(packed->layout.bodies)*groups*4:0,history?history->bytes(patches):0};
+    for(PxU32 i=0;i<14;++i)
     {
         if(!buffers[i]) continue;
         if(!buffers[i]->handle || buffers[i]->size<sizes[i] ||
            buffers[i]->size>ctx.properties.limits.maxStorageBufferRange) return false;
         for(PxU32 j=0;j<i;++j) if(buffers[j] && buffers[j]->handle==buffers[i]->handle) return false;
     }
+    const PxU32 headerBase=PxU32((sizes[3]-claims-contactBytes(patches,points,staticCount?links:0,selfCount?trees:0))/16);
+    if(history)
+    {
+        static_assert(sizeof(articulation::Link)==176 && offsetof(articulation::Link,position)==32 &&
+                      offsetof(articulation::Link,rotation)==48,"Link pose ABI");
+        const auto& h=*history;
+        if((reports && h.forceCount!=reports->forceCount) ||
+           !PxIsFinite(h.offset) || !PxIsFinite(h.correlation) || h.correlation<0 ||
+           (h.previousCount && h.previousBase<PxU64(h.currentBase)+patches &&
+            h.currentBase<PxU64(h.previousBase)+h.previousCount)) return false;
+        if(!frictionPass.pipeline)
+        {
+            static const PxU32 code[]={
+#include "LinkFriction.inl"
+            };
+            if(!frictionPass.create(code,sizeof(code),sizeof(FrictionParams),4)) return false;
+        }
+        const Buffer* bindings[]={&contacts->input,&h.cache,&input,&scratch};
+        frictionPass.updateBindings(bindings,4);
+        fp={bodies,links,patches,points,h.indices,PxU32((sizes[8]-h.indexBytes())/16),
+            h.previousBase,h.previousCount,h.currentBase,h.forceCount,h.reportCount,PxU32(h.reportOffset(patches)/16),
+            PxU32((sizes[3]-claims)/16),headerBase,0,0,h.offset,h.correlation};
+    }
     if(reports && !gather.prepareLinks(*reports,contacts->input,scratch,bodies,links,patches,
-                                       contacts->pointStride,sizes[3]-claims,buffers,13)) return false;
+                                       contacts->pointStride,sizes[3]-reportClaims,buffers,14,history?&history->cache:nullptr,fp.reportBase)) return false;
     if(packed)
     {
         const AverageParams& poolLayout=packed->layout;
@@ -178,10 +206,10 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
             sharedPool=true;
             sharedScratch=scratch;
             sharedRefs=packed->references;
-            for(PxU32 i=0;i<13;++i) sharedHandles[i]=buffers[i]?buffers[i]->handle:VK_NULL_HANDLE;
+            for(PxU32 i=0;i<14;++i) sharedHandles[i]=buffers[i]?buffers[i]->handle:VK_NULL_HANDLE;
         }
         if(!rigidAverage.prepare(packed->velocities,packed->references,*contacts->active,poolLayout,&scratch)) return false;
-        rp={bodies,poolLayout.start,groups,patches,PxU32((sizes[3]-claims-contactBytes(patches,points,staticCount?links:0,selfCount?trees:0))/16),
+        rp={bodies,poolLayout.start,groups,patches,headerBase,
             PxU32(contactWorkBytes(bodies,patches,slabs,trees)/16),poolLayout.averageBase,poolLayout.outputBase,
             0,0,0,0,packed->ring,PxU32(setup->tgs)};
         const Buffer* bindings[]={contacts->work,&scratch,&packed->velocities,&packed->references};
@@ -345,7 +373,21 @@ void ArticulationInertia::recordPreparation(VkCommandBuffer target,bool continui
         // for external ownership and mass splitting.
         p.firstPatch=dynamicCount;
         p.patchCount=staticCount;
-        recordSolver(target,contactPrep,30,PxU32(fixedPointSlots));
+        recordSolver(target,contactPrep,30,PxU32(fixedPointSlots)|(hasHistory?2u:0u));
+        if(hasHistory)
+        {
+            if(fp.forceCount || fp.reportCount)
+            {
+                b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+                b.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+                vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                     VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&b,0,NULL,0,NULL);
+                vkCmdFillBuffer(target,output,16ull*fp.claimBase,16ull*((fp.forceCount+fp.reportCount+127)/128),0);
+            }
+            dispatchFriction(target,0);
+            dispatchFriction(target,1);
+            recordSolver(target,contactPrep,30,PxU32(fixedPointSlots));
+        }
         recordSolver(target,contactPrep,31,0);
         if(staticCount || selfCount) recordSolver(target,contactPrep,43,0);
         p.patchCount=dynamicCount;
@@ -411,6 +453,26 @@ static void contactDependency(VkCommandBuffer target)
     vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&b,0,NULL,0,NULL);
 }
+void ArticulationInertia::dispatchFriction(VkCommandBuffer target,PxU32 stage)
+{
+    const PxU32 groups=(p.patches+127)/128,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
+    fp.rowSize=128*width;
+    fp.stage=stage;
+    contactDependency(target);
+    frictionPass.bind(target);
+    vkCmdPushConstants(target,frictionPass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(fp),&fp);
+    vkCmdDispatch(target,width,rows,1);
+}
+
+bool ArticulationInertia::recordContactReports(VkCommandBuffer target)
+{
+    if(!target || !output || !hasHistory) return false;
+    dispatchFriction(target,2);
+    contactDependency(target);
+    if(hasReports && gather.mesh.count) gather.dispatchSdf(target,ContactGather::WriteSdf);
+    return true;
+}
+
 void ArticulationInertia::recordRigid(VkCommandBuffer target,RigidStage stage,PxU32 first,PxU32 count)
 {
     rp.first=first;

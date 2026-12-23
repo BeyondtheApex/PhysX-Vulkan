@@ -342,6 +342,7 @@ bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityItera
     }
     if(coupled) mergeStage(Sync,1);
     writeContactReports();
+    if(articulations && articulations->pass->hasHistory && !articulations->pass->recordContactReports(cmd)) return false;
     finishFrame();
     return true;
 }

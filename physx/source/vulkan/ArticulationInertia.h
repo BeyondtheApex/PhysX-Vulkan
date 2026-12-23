@@ -24,6 +24,17 @@ class ArticulationInertia final : public ComputePass
     ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish,advance,mimic,tendon,external,contactPrep,contactSolve,staticSolver,selfSolver;
     PxU32 staticCount=0,selfCount=0,dynamicCount=0;
     ContactGather gather;
+    ComputePass frictionPass;
+    struct FrictionParams
+    {
+        PxU32 bodies,links,patches,points;
+        PxU32 indices,indexBase,previousBase,previousCount;
+        PxU32 currentBase,forceCount,reportCount,reportBase;
+        PxU32 claimBase,headers,stage,rowSize;
+        float offset,correlation;
+    } fp={};
+    bool hasHistory=false;
+    void dispatchFriction(VkCommandBuffer target,PxU32 stage);
     bool fixedPointSlots=false,hasReports=false;
     ComputePass rigid;
     TgsAverage rigidAverage;
@@ -37,7 +48,7 @@ class ArticulationInertia final : public ComputePass
     bool sharedPool=false,generateSlots=false;
     PxU64 routeGeneration=0;
     Buffer sharedScratch,sharedRefs;
-    VkBuffer sharedHandles[13]={};
+    VkBuffer sharedHandles[14]={};
     void recordRigid(VkCommandBuffer target,RigidStage stage,PxU32 first,PxU32 count);
     bool recordPool(VkCommandBuffer target,float elapsed,bool velocityPass,bool friction,bool route,bool coupled,TgsBodies* scene=nullptr);
     bool solvePartition(VkCommandBuffer target,PxU32 first,PxU32 count,float elapsed,
@@ -67,6 +78,28 @@ public:
         // payloads and tasks. recordNextFrame() requires a drained pool.
         bool generateSlots=false;
     };
+    // Previous and current TgsFrictionCache arrays cannot overlap.
+    // A scalar force plane and 13 words per friction report follow both.
+    // Append the padded uint32 history index table after optional origins
+    // in the contact input. Indices are relative to the previous span.
+    struct ContactHistory
+    {
+        const Buffer& cache;
+        PxU32 indices,previousBase,previousCount,currentBase;
+        PxU32 forceCount,reportCount;
+        float offset,correlation;
+        PxU64 indexBytes() const { return 16*((PxU64(indices)+3)/4); }
+        PxU64 claimBytes() const { return 16*((PxU64(forceCount)+reportCount+127)/128); }
+        PxU64 reportOffset(PxU32 patches) const
+        {
+            const PxU64 old=previousCount?PxU64(previousBase)+previousCount:0;
+            return PxMax(old,PxU64(currentBase)+patches)*sizeof(TgsFrictionCache);
+        }
+        PxU64 bytes(PxU32 patches) const
+        {
+            return reportOffset(patches)+16*((PxU64(forceCount)+13ull*reportCount+3)/4);
+        }
+    };
     struct ContactSetup
     {
         const Buffer& input;
@@ -93,6 +126,9 @@ public:
         // friction caches and reserve reports->claimBytes() after scratch.
         // Each new preparation refreshes geometry from the GPU reports.
         const LinkContactReports* reports=nullptr;
+        // Generate anchors into the input cache area. Reserve an
+        // additional history->claimBytes() before any report claims.
+        const ContactHistory* history=nullptr;
     };
     struct JointSetup
     {
@@ -108,7 +144,7 @@ public:
         PxU32 slabs=0;
         const ContactSetup* contacts=nullptr;
     };
-    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner),mimic(owner),tendon(owner),external(owner),contactPrep(owner),contactSolve(owner),staticSolver(owner),selfSolver(owner),gather(owner),rigid(owner),rigidAverage(owner) {}
+    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner),mimic(owner),tendon(owner),external(owner),contactPrep(owner),contactSolve(owner),staticSolver(owner),selfSolver(owner),gather(owner),frictionPass(owner),rigid(owner),rigidAverage(owner) {}
     bool init();
     // Scratch layout. Check status before consuming COM or link results. Bindings must
     // remain unchanged until all recorded commands complete.
@@ -210,6 +246,8 @@ public:
     // PGS position/velocity boundary. Consume pending impulses and
     // preserve the link and joint speeds used for pose integration.
     bool recordSaveVelocity(VkCommandBuffer target);
+    // After the final velocity iteration. Automatic in solveContactIsland.
+    bool recordContactReports(VkCommandBuffer target);
     // End a TGS position iteration. Consume pending impulses and advance
     // joint coordinates, poses and accumulated motion by the configured dt.
     bool recordStep(VkCommandBuffer target);
