@@ -720,7 +720,7 @@ struct InternalContactTrace
     size_t batches=0,sweeps=0,patches=0,normal=0,friction=0,broken=0,active=0;
     size_t values=0,differences=0,prepValues=0,prepDiff=0;
     float peak=0;
-    bool run(unsigned mode,DeviceBatch& gpu,const Batch& b,std::istream& ref,bool oblique,bool self=false)
+    bool run(unsigned mode,DeviceBatch& gpu,const Batch& b,std::istream& ref,bool oblique,bool self=false,bool fixed=false)
     {
         auto& pass=gpu.pass;
         ContactCases cases(b,oblique);
@@ -728,12 +728,27 @@ struct InternalContactTrace
         const uint32_t nt=uint32_t(b.trees.size()),nl=uint32_t(b.links.size()),nd=uint32_t(b.dofs.size());
         const uint32_t np=uint32_t(b.requests.size()),nb=uint32_t(cases.bodies.size());
         const uint32_t nc=uint32_t(cases.patches.size()),n=uint32_t(cases.points.size());
+        const uint32_t capacity=fixed?nc*ContactCases::maximum:n;
+        if(fixed)
+        {
+            const auto points=cases.points;
+            cases.points.resize(capacity);
+            std::memset(cases.points.data(),0xff,capacity*sizeof(cases.points[0]));
+            for(uint32_t i=0;i<nc;++i)
+            {
+                auto& m=cases.patches[i];
+                const uint32_t first=i*ContactCases::maximum;
+                std::copy_n(points.begin()+m.firstPoint,m.count,cases.points.begin()+first);
+                m.firstPoint=first;
+                m.firstRow=first+4*i;
+            }
+        }
         const auto head=pass.bytes(nt,nl,nd,b.local,np,b.pathCells,true,true);
-        const auto tail=pass.contactBytes(nc,n,self?0:nl,self?nt:0);
+        const auto tail=pass.contactBytes(nc,capacity,self?0:nl,self?nt:0);
         const auto stateOffset=pass.bytes(nt,nl,nd,b.local,np,0,true);
         const auto stateBytes=nl*sizeof(SolverLink)+nd*sizeof(Vec);
         DeviceBatch extra(pass);
-        if(!extra.joints.create(pass.ctx,pass.contactInputBytes(nl,nb,nc,n),true) ||
+        if(!extra.joints.create(pass.ctx,pass.contactInputBytes(nl,nb,nc,capacity),true) ||
            !extra.scratch.create(pass.ctx,head+tail,true)) return false;
         auto* input=static_cast<unsigned char*>(extra.joints.mapped);
         size_t cursor=0;
@@ -750,7 +765,8 @@ struct InternalContactTrace
         append(cases.points);
         append(cases.anchors);
         if(cursor!=extra.joints.size) return false;
-        physx::vk::ArticulationInertia::ContactSetup contacts={extra.joints,nb,nc,n,cases.bounce,cases.bias};
+        physx::vk::ArticulationInertia::ContactSetup contacts={extra.joints,nb,nc,capacity,cases.bounce,cases.bias};
+        contacts.pointStride=fixed?ContactCases::maximum:0;
         auto prepare=[&]()
         {
             physx::vk::ArticulationInertia::JointSetup setup={gpu.joints,b.stepDt,b.tgs,true};
@@ -762,10 +778,25 @@ struct InternalContactTrace
         count=nc+1;
         if(prepare()) return false;
         count=nc;
+        if(fixed)
+        {
+            contacts.pointStride=UINT32_MAX;
+            if(prepare()) return false;
+            contacts.pointStride=ContactCases::maximum;
+        }
         --extra.scratch.size;
         if(prepare()) return false;
         ++extra.scratch.size;
         if(!prepare()) return false;
+        if(fixed && mode==10)
+        {
+            --stream[1].firstPoint;
+            if(!extra.dispatch(BadContact)) return false;
+            stream[1]=cases.patches[1];
+            stream[0].count=ContactCases::maximum+1;
+            if(!extra.dispatch(BadContact)) return false;
+            stream[0]=cases.patches[0];
+        }
         if(self && (mode==10 || mode==11))
         {
             stream[0].bodyB=nb+b.trees[1].first;
@@ -814,13 +845,15 @@ struct InternalContactTrace
         };
         for(uint32_t j=0;j<nc;++j)
         {
-            const auto& h=prepared[j].data;
+            auto& h=prepared[j].data;
+            const uint32_t original=h.firstRow;
+            if(fixed) h.firstRow=cases.patches[j].firstRow;
             if(std::memcmp(headers+j,prepared.data()+j,48) ||
                !check(headers+j,prepared.data()+j,12,sizeof(ContactPatch)/4,j,UINT32_MAX)) return false;
             for(uint32_t k=0;k<h.normalCount+h.frictionCount;++k)
-                if(!check(rows+h.firstRow+k,constraints.data()+h.firstRow+k,0,sizeof(ContactRow)/4,j,k)) return false;
+                if(!check(rows+h.firstRow+k,constraints.data()+original+k,0,sizeof(ContactRow)/4,j,k)) return false;
         }
-        auto* indices=reinterpret_cast<const uint32_t*>(rows+n+4*nc);
+        auto* indices=reinterpret_cast<const uint32_t*>(rows+capacity+4*nc);
         uint32_t next=0;
         for(uint32_t i=0;i<(self?nt:nl);++i)
         {
@@ -878,9 +911,9 @@ struct InternalContactTrace
         }
         return gpu.bind(b,gpu.scratch);
     }
-    bool report(bool self=false) const
+    bool report(bool self=false,bool fixed=false) const
     {
-        const char* label=self?"Self":"Static";
+        const char* label=fixed?(self?"Fixed-slot self":"Fixed-slot static"):(self?"Self":"Static");
         std::printf("%s contact prep: %zu/%zu differences\n",label,prepDiff,prepValues);
         std::printf("%s link contacts: %zu batches, %zu sweeps, %zu patches, %zu normals, %zu friction, %zu nonzero, %zu broken, %zu/%zu differences, max %.9g\n",
                     label,batches,sweeps,patches,normal,friction,active,broken,differences,values,double(peak));
@@ -2164,7 +2197,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     uint32_t tracePhases=0,traceValues=0,traceBad=0;
     uint32_t stepPhases=0,stepValues=0,stepBad=0;
     FrameTrace trajectory;
-    InternalContactTrace staticTrace,selfTrace;
+    InternalContactTrace staticTrace,selfTrace,fixedStatic,fixedSelf;
     ContactTrace contactTrace,coupledTrace,mixedTrace;
     physx::vk::TgsBodies mixedSolver(ctx);
     if(!mixedSolver.init()) return false;
@@ -2202,7 +2235,13 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
         if(b.trees.size()==12 && b.finalize)
             for(bool self:{false,true})
                 for(bool oblique:{false,true})
+                {
+                    const auto start=ref.tellg();
                     if(!(self?selfTrace:staticTrace).run(mode,gpu,b,ref,oblique,self)) return false;
+                    const auto end=ref.tellg();
+                    if(!ref.seekg(start) || !(self?fixedSelf:fixedStatic).run(mode,gpu,b,ref,oblique,self,true) ||
+                       ref.tellg()!=end) return false;
+                }
         std::vector<float> expectedState(stateBytes/4),unmodified;
         if(b.guarded)
         {
@@ -2391,7 +2430,8 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
                 external.errors,external.values,external.slots,external.active,external.pairs,external.padded);
     std::printf("Articulation partitions: %zu/%zu differences, %zu readers, %zu non-root, %zu changes, %zu gaps\n",
                 partitionTrace.errors,partitionTrace.values,partitionTrace.readers,partitionTrace.held,partitionTrace.changes,partitionTrace.gaps);
-    return staticTrace.report() && selfTrace.report(true) && contactTrace.report() && coupledTrace.reportCoupled() && mixedTrace.reportMixed() && !partitionTrace.errors && partitionTrace.values==12234348 && partitionTrace.readers==30846 &&
+    return staticTrace.report() && selfTrace.report(true) && fixedStatic.report(false,true) &&
+           fixedSelf.report(true,true) && contactTrace.report() && coupledTrace.reportCoupled() && mixedTrace.reportMixed() && !partitionTrace.errors && partitionTrace.values==12234348 && partitionTrace.readers==30846 &&
            partitionTrace.changes==3954 && partitionTrace.gaps==480 && partitionTrace.held==3965 &&
            external.values==16828740 && !external.errors && external.pairs==9546 && external.active==31405 &&
            external.slots==38433 && external.slots<external.padded && trajectory.check() &&

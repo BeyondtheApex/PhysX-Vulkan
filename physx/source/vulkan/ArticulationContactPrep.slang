@@ -69,9 +69,19 @@ bool valid(Endpoint b)
 }
 bool validate(uint i,uint m,uint c,uint4 ids,uint first,uint n,uint anchors)
 {
-    uint end=i+1<p.patches?source[m+9].x:p.points;
-    if((i==0 && first!=0) || first>end || end>p.points || n!=end-first ||
-       ids.x==ids.y || max(ids.x,ids.y)>=p.bodies+p.links || max(ids.x,ids.y)<p.bodies ||
+    if((p.flags&1)!=0)
+    {
+        // Fixed slots from device gather. The host checked the capacity
+        // product in 64 bits. Neither read nor validate the padding.
+        uint stride=p.points/p.patches;
+        if(first!=i*stride || n>stride) return false;
+    }
+    else
+    {
+        uint end=i+1<p.patches?source[m+9].x:p.points;
+        if((i==0 && first!=0) || first>end || end>p.points || n!=end-first) return false;
+    }
+    if(ids.x==ids.y || max(ids.x,ids.y)>=p.bodies+p.links || max(ids.x,ids.y)<p.bodies ||
        anchors>2 || (n==0 && anchors!=0) || (ids.w&~31u)!=0 ||
        ((ids.w&8)!=0 && anchors!=0)) return false;
     if(i>=p.patches-p.patchCount)

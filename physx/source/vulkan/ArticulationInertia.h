@@ -23,6 +23,7 @@ class ArticulationInertia final : public ComputePass
     } p={};
     ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish,advance,mimic,tendon,external,contactPrep,contactSolve,staticSolver,selfSolver;
     PxU32 staticCount=0,selfCount=0,dynamicCount=0;
+    bool fixedPointSlots=false;
     ComputePass rigid;
     TgsAverage rigidAverage;
     struct RigidParams
@@ -83,6 +84,10 @@ public:
         // Preserve insertion order because each contact sees the
         // deferred impulses from earlier contacts of the same tree.
         PxU32 selfCount=0;
+        // Zero selects a contiguous point stream. Otherwise each
+        // manifold owns exactly pointStride slots, of which only count
+        // are initialized. Unused positions never enter the solver.
+        PxU32 pointStride=0;
     };
     struct JointSetup
     {

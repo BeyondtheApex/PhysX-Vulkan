@@ -104,6 +104,8 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
     const PxU32 bodies=contacts?contacts->bodies:0,patches=contacts?contacts->patches:0,points=contacts?contacts->points:0;
     if(contacts && (!setup->solve || !patches || !bodies || !PxIsFinite(contacts->bounce) ||
                     !PxIsFinite(contacts->bias) || contacts->bias<0.f)) return false;
+    fixedPointSlots=contacts && contacts->pointStride!=0;
+    if(fixedPointSlots && PxU64(contacts->pointStride)*patches!=points) return false;
     staticCount=contacts?contacts->staticCount:0;
     selfCount=contacts?contacts->selfCount:0;
     if(staticCount>patches || selfCount>patches-staticCount) return false;
@@ -336,7 +338,7 @@ void ArticulationInertia::recordPreparation(VkCommandBuffer target,bool continui
         // for external ownership and mass splitting.
         p.firstPatch=dynamicCount;
         p.patchCount=staticCount;
-        recordSolver(target,contactPrep,30,0);
+        recordSolver(target,contactPrep,30,PxU32(fixedPointSlots));
         recordSolver(target,contactPrep,31,0);
         if(staticCount || selfCount) recordSolver(target,contactPrep,43,0);
         p.patchCount=dynamicCount;

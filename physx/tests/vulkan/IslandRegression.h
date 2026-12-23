@@ -115,7 +115,7 @@ bool denseIslandRoutes(const regression::PrepCase& c,vk::TgsPartitionPlan& plan,
 bool solveLinkIsland(vk::Context& ctx, const vk::RigidPartition& partition,
                      const vk::RigidPartition::LinkPlan& plan,const vk::TgsPartitionPlan& rigid,
                      const PartitionEdge& ordinary,const std::vector<PxU32>& mapping,
-                     PxU32 firstTree,PxU32 secondTree,unsigned mode)
+                     PxU32 firstTree,PxU32 secondTree,unsigned mode,PxU32 stride,std::vector<float>& result)
 {
     using namespace regression::articulation;
     using namespace physx::vk;
@@ -141,7 +141,9 @@ bool solveLinkIsland(vk::Context& ctx, const vk::RigidPartition& partition,
     cases.bodies.push_back(cases.bodies[ContactCases::dynamicId]);
     cases.patches.resize(nc);
     cases.anchors.assign(nc,{});
-    cases.points.resize(nc);
+    const PxU32 points=nc*stride;
+    cases.points.resize(points);
+    std::memset(cases.points.data(),0xff,points*sizeof(cases.points[0]));
     for(PxU32 i=0;i<nc;++i)
     {
         auto& m=cases.patches[i];
@@ -149,19 +151,19 @@ bool solveLinkIsland(vk::Context& ctx, const vk::RigidPartition& partition,
         m={};
         if(!edge || !route(*edge,m)) return false;
         m.count=1;
-        m.firstPoint=i;
-        m.firstRow=5*i;
+        m.firstPoint=stride*i;
+        m.firstRow=(stride+4)*i;
         const float sign=(partition.patchIndex(plan.ids[i])&1)?-1.f:1.f;
         m.normalRestitution={2*sign/7,-3*sign/7,6*sign/7,0};
         m.material={0,.7f,.5f,0};
         m.flags|=8;
         const auto at=b.links[PxMax(m.bodyA,m.bodyB)-nb].position;
-        cases.points[i]={{at.x+.0625f,at.y-.125f,at.z+.05f,-.03f-.005f*float(i%7)},{0,0,0,.125f}};
+        cases.points[m.firstPoint]={{at.x+.0625f,at.y-.125f,at.z+.05f,-.03f-.005f*float(i%7)},{0,0,0,.125f}};
     }
     const PxU32 slots=2*plan.slabs,base=192,output=base+96*((slots+31)/32);
     const auto head=pass.bytes(nt,nl,nd,b.local,np,b.pathCells,true,true,true);
-    if(!ext.joints.create(ctx,pass.contactInputBytes(nl,nb,nc,nc),true) ||
-       !ext.scratch.create(ctx,head+pass.contactBytes(nc,nc,nl,nt),true) ||
+    if(!ext.joints.create(ctx,pass.contactInputBytes(nl,nb,nc,points),true) ||
+       !ext.scratch.create(ctx,head+pass.contactBytes(nc,points,nl,nt),true) ||
        !ext.links.create(ctx,(output+3*nb)*sizeof(Vec),true) ||
        !ext.dofs.create(ctx,slots*sizeof(PxU32),true) ||
        !ext.queries.create(ctx,pass.contactActiveBytes(nb,nt,plan.slabs),true) ||
@@ -177,8 +179,8 @@ bool solveLinkIsland(vk::Context& ctx, const vk::RigidPartition& partition,
     append(cases.bodies); append(cases.properties); append(cases.patches); append(cases.points); append(cases.anchors);
     ArticulationInertia::RigidPool pool={ext.links,ext.dofs,{2,2,nt,plan.slabs,base,output,4},
         plan.ends.begin(),plan.ends.size(),plan.width,true,true};
-    ArticulationInertia::ContactSetup contacts={ext.joints,nb,nc,nc,cases.bounce,cases.bias,&ext.banks,
-        &ext.queries,plan.slabs,&pool,plan.staticCount,plan.selfCount};
+    ArticulationInertia::ContactSetup contacts={ext.joints,nb,nc,points,cases.bounce,cases.bias,&ext.banks,
+        &ext.queries,plan.slabs,&pool,plan.staticCount,plan.selfCount,stride==1?0u:stride};
     ArticulationInertia::JointSetup setup={gpu.joints,b.stepDt,b.tgs,true,true,&gpu.banks};
     setup.contacts=&contacts;
     setup.externalImpulses=&ext.ranges;
@@ -227,13 +229,22 @@ bool solveLinkIsland(vk::Context& ctx, const vk::RigidPartition& partition,
     for(PxU32 i=0;i<nc;++i)
     {
         const auto& patch=headers[i].data;
-        if(patch.normalCount!=1 || patch.firstRow!=5*i) return false;
+        if(patch.normalCount!=1 || patch.firstRow!=(stride+4)*i) return false;
         const float f=rows[patch.firstRow].data.impulse;
         if(!std::isfinite(f)) return false;
+        result.push_back(f);
         if(f!=0) ++active[i<plan.ends.back()?0:i<nc-plan.staticCount?1:2];
     }
-    std::printf("Link island GPU mode %u: %u dynamic, %u self, %u static nonzero, rigid %.7g\n",
-                mode,active[0],active[1],active[2],double(row.impulse));
+    const auto plane=pass.bytes(nt,nl,nd,b.local,np,0,true)+nl*(sizeof(SolverLink)+sizeof(SolverFeedback))+nd*sizeof(Vec);
+    const auto* speeds=reinterpret_cast<const float*>(static_cast<unsigned char*>(ext.scratch.mapped)+plane);
+    for(PxU32 i=0;i<nl*(b.tgs?16u:8u);++i)
+    {
+        if(!std::isfinite(speeds[i])) return false;
+        result.push_back(speeds[i]);
+    }
+    result.push_back(row.impulse);
+    std::printf("Link island GPU mode %u stride %u: %u dynamic, %u self, %u static nonzero, rigid %.7g\n",
+                mode,stride,active[0],active[1],active[2],double(row.impulse));
     return active[0] && active[1]==plan.selfCount && active[2] && std::isfinite(row.impulse) && row.impulse!=0;
 }
 
@@ -313,8 +324,13 @@ bool testLinkIslands(vk::Context& ctx)
     for(PxU32 i=0;i<10;++i) if(!match(45+i,2,9-i,9,0)) return fail(__LINE__);
     if(!match(55,6,0,12,1)) return fail(__LINE__);
     for(unsigned mode=10;mode<=13;++mode)
-        if(!solveLinkIsland(ctx,partition,links,rigid,*data.getFirstPartitionEdge(edges[0]),mapping,
-                            t.index(),u.index(),mode)) return fail(__LINE__);
+    {
+        std::vector<float> packed,padded;
+        const auto& ordinary=*data.getFirstPartitionEdge(edges[0]);
+        if(!solveLinkIsland(ctx,partition,links,rigid,ordinary,mapping,t.index(),u.index(),mode,1,packed) ||
+           !solveLinkIsland(ctx,partition,links,rigid,ordinary,mapping,t.index(),u.index(),mode,6,padded) ||
+           packed!=padded) return fail(__LINE__);
+    }
     ranges[t.index()].count=5;
     if(match(7,4,0,9,5)) return fail(__LINE__);
     ranges[t.index()].count=6;
