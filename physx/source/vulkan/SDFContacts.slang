@@ -163,7 +163,10 @@ void writeManager(uint i,uint lane)
     uint f=7*pc.directions+4*i;
     float4 q=asfloat(frames[f]);
     float3 p=asfloat(frames[f+1].xyz);
-    float3 normal=rotate(q,asfloat(reduced[src].xyz));
+    uint2 dirs=frames[f+3].xy;
+    bool edited=pc.normalBase!=0 && (frames[5*dirs.x+4].x&4)!=0;
+    float3 normal=asfloat(reduced[src].xyz);
+    if(!edited) normal=rotate(q,normal);
     if(frames[f+1].w==0) normal=-normal;
     if(!all(isfinite(normal))) InterlockedOr(report[0],32768u);
     uint4 coeff=load4(material(i)),mat=load4(material(i)+4);
@@ -173,14 +176,13 @@ void writeManager(uint i,uint lane)
     store4(patch+8,uint4(coeff.yxw,start|(n<<16)|(mat.x<<24)));
     // No face-index stream for mesh/mesh. Preserve original shape order.
     store4(patch+12,uint4(mat.y<<16,mat.z,0,0));
-    uint2 dirs=frames[f+3].xy;
     for(uint j=0;j<n;++j)
     {
         uint index=reduced[src+1+j/4][j%4];
         if(index>=pc.maxHits) { InterlockedOr(report[0],32768u); continue; }
         uint hit=3*index;
         float4 v=asfloat(inputData[hit+1]);
-        float3 world=rotate(q,v.xyz)+p;
+        float3 world=edited ? v.xyz : rotate(q,v.xyz)+p;
         if(inputData[hit].w-dirs.x>=dirs.y || (inputData[hit+2].w&2)==0 ||
            !all(isfinite(world)) || !isfinite(v.w))
         {
@@ -189,9 +191,9 @@ void writeManager(uint i,uint lane)
         }
         uint offset=4*(base.y+start+j);
         store4(pc.pointBase+offset,asuint(float4(world,v.w)));
-        if(pc.normalBase!=0 && (frames[5*dirs.x+4].x&4)!=0)
+        if(edited)
         {
-            float3 axis=rotate(q,asfloat(inputData[hit+2].xyz));
+            float3 axis=asfloat(inputData[hit+2].xyz);
             if(frames[f+1].w==0) axis=-axis;
             if(!all(isfinite(axis))) InterlockedOr(report[0],32768u);
             store4(pc.normalBase+offset,uint4(asuint(axis),0));

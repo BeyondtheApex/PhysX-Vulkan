@@ -7,6 +7,7 @@
 #include "SDFMeshRegression.h"
 #include "contact/GuContactMeshMesh.h"
 #include "mesh/GuTriangleRefinement.h"
+#include "foundation/PxSIMDHelpers.h"
 #include <istream>
 #include <cstring>
 #include <cstdio>
@@ -87,8 +88,8 @@ inline vk::SdfCandidate editOracle(const Gu::CollisionSDF& field,const vk::SdfPa
     const PxMeshScale scale(pair.scale,pair.rotation);
     const auto inverse=scale.getInverse().toMat33();
     const PxTransform toB(pair.offset,pair.toB);
-    for(auto* v:{&t.a,&t.b,&t.c})
-        *v=inverse*(pair.mode==3 ? toB.transformInv(*v) : *v);
+    const PxMat33Padded world(toB.q);
+    const auto normals=world*inverse;
     Gu::getSubTriangle(t.a,t.b,t.c,t.sub,depth);
     const float cutoff=pair.distance/pair.scale.abs().minElement();
     if(!Gu::sdfTriangleSphericalCull(field,t.a,t.b,t.c,cutoff)) return out;
@@ -104,7 +105,7 @@ inline vk::SdfCandidate editOracle(const Gu::CollisionSDF& field,const vk::SdfPa
     PxVec3 point,dir;
     float separation=Gu::sdfTriangleCollision(field,t.a,t.b,t.c,point,dir,cutoff);
     if(separation>=cutoff) return out;
-    dir=inverse*dir;
+    dir=normals*dir;
     const float mag=dir.magnitudeSquared();
     if(mag<1.e-6f) return out;
     const float inv=PxRecipSqrt(mag);
@@ -113,13 +114,12 @@ inline vk::SdfCandidate editOracle(const Gu::CollisionSDF& field,const vk::SdfPa
     {
         const auto n=(t.b-t.a).getNormalized().cross(t.c-t.a).getNormalized();
         const auto center=(field.mSdfBoxLower+field.mSdfBoxUpper)*0.5f;
-        const auto face=(inverse*n*(-PxSign((center-t.a).dot(n)))).getNormalized();
-        if(!face.isZero()) dir=face;
+        const auto face=(normals*n*(-PxSign((center-t.a).dot(n)))).getNormalized();
+        if(!face.isZero()) { dir=face; dir/=inv; dir*=inv; }
     }
     out.flags|=C::eHIT;
-    out.point=scale.toMat33()*point;
-    out.normal=pair.mode>=2 ? toB.q.rotate(dir) : -dir;
-    if(pair.mode>=2) out.point=toB.transform(out.point);
+    out.point=toB.p+(world*scale.toMat33())*point;
+    out.normal=pair.mode>=2 ? dir : -dir;
     out.separation=separation*inv;
     return out;
 }
@@ -130,19 +130,31 @@ inline bool editTriangles(vk::Context& ctx)
     if(!replay.init()) return false;
     unsigned hits=0,refined=0,errors=0;
     float point=0,normal=0,depth=0;
-    for(unsigned mode=0;mode<8;mode++)
+    for(unsigned mode=0;mode<16;mode++)
     {
-        if(mode%4==0 && !replay.load(mode>=4)) return false;
+        bool skew=(mode&4)!=0;
+        if(mode%4==0 && !replay.load(skew)) return false;
         Cases cases(mode%4);
-        // Isolate the triangle stage from matrix fusion in mesh assembly.
-        for(auto& p:cases.pairs)
+        if(mode<8)
         {
-            p.rotation=PxQuat(PxIdentity);
-            p.scale=p.manager<3 ? PxVec3(1) : PxVec3(2.f,0.5f,1.f);
-            p.toB=PxQuat(PxIdentity);
+            for(auto& p:cases.pairs)
+            {
+                p.rotation=PxQuat(PxIdentity);
+                p.scale=p.manager<3 ? PxVec3(1) : PxVec3(2.f,0.5f,1.f);
+                p.toB=PxQuat(PxIdentity);
+            }
         }
         cases.pairs[5].mode=vk::SdfPair::eREVERSE_LOCAL;
-        auto* mesh=static_cast<Gu::TriangleMesh*>(scenesdf::cook(mode%4,mode>=4,*PxGetStandaloneInsertionCallback()));
+        // The root pass supplies field-space triangles. Preserve the old
+        // inputs in the first sweep, then add rotated nonuniform transforms.
+        for(auto& job:cases.jobs)
+        {
+            const auto& p=cases.pairs[job.pair];
+            const auto inverse=PxMeshScale(p.scale,p.rotation).getInverse().toMat33();
+            for(auto* v:{&job.a,&job.b,&job.c})
+                *v=inverse*(p.mode==3 ? PxTransform(p.offset,p.toB).transformInv(*v) : *v);
+        }
+        auto* mesh=static_cast<Gu::TriangleMesh*>(scenesdf::cook(mode%4,skew,*PxGetStandaloneInsertionCallback()));
         if(!mesh) return false;
         const Gu::CollisionSDF field(mesh->getSdfDataFast());
         if(!replay.execute(cases)) { mesh->release(); return false; }
@@ -169,7 +181,7 @@ inline bool editTriangles(vk::Context& ctx)
         mesh->release();
     }
     std::printf("Edit SDF: %u triangles, %u hits, %u refinements, max %.8g %.8g %.8g, %u errors\n",
-                count*8,hits,refined,point,normal,depth,errors);
+                count*16,hits,refined,point,normal,depth,errors);
     return hits && refined && !errors;
 }
 

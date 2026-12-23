@@ -52,7 +52,8 @@ bool SDFContacts::grow(const SdfContactStatus& status)
 bool SDFContacts::record(VkCommandBuffer target,const SDFMeshes& meshes,const SDFQueue& queue,
                          const SDFPatches& patches,const Buffer& materials,PxU32 materialCount)
 {
-    return meshes.ready(ctx) && meshes.managerCount()==count && &queue.ctx==&ctx && &patches.ctx==&ctx &&
+    return meshes.ready(ctx) && (!meshes.hasEdits() || normals) &&
+           meshes.managerCount()==count && &queue.ctx==&ctx && &patches.ctx==&ctx &&
            patches.resultBytes() && record(target,{patches.result(),meshes.pairBuffer(),queue.contacts(),
                                                    materials,meshes.pairCount(),materialCount});
 }

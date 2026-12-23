@@ -147,17 +147,11 @@ float3 editSearch(SdfField s,float3 a,float3 b,float3 c,float3 center)
     return point;
 }
 
+#include "SDFEditBasis.slangh"
 Candidate collide(SdfField s,Triangle t,Pair p)
 {
     Candidate r=(Candidate)0;
     float3 a=t.a,b=t.b,c=t.c;
-    if(p.mode==3)
-    {
-        a=rotateInv(p.toB,a-p.offset);
-        b=rotateInv(p.toB,b-p.offset);
-        c=rotateInv(p.toB,c-p.offset);
-    }
-    a=vertex(a,p); b=vertex(b,p); c=vertex(c,p);
     uint depth=t.sub>>26;
     subdivide(a,b,c,t.sub,depth);
     float3 extent=abs(p.scale);
@@ -181,7 +175,9 @@ Candidate collide(SdfField s,Triangle t,Pair p)
     float3 dir=editUnit(grad*abs(sep)+diff);
     sep+=editDot(dir,diff);
     if(sep>=tolerance) return r;
-    dir=vertex(dir,p);
+    EditBasis rotation=editPose(p.toB);
+    EditBasis normals=rotation.compose(editScale(p.rotation,editInverseScale(p.scale)));
+    dir=normals.apply(dir);
     float n2=editSq(dir);
     if(n2<1.e-6) return r;
     float inv=editReciprocal(editLength(dir));
@@ -190,13 +186,15 @@ Candidate collide(SdfField s,Triangle t,Pair p)
     {
         float3 n=editUnit(cross(editUnit(b-a),c-a));
         float side=editDot((s.lower+s.upper)*0.5-a,n);
-        float3 face=editUnit(vertex(n,p)*(side<0 ? 1.0 : -1.0));
-        if(editSq(face)>0) dir=face;
+        float3 face=editUnit(normals.apply(n)*(side<0 ? 1.0 : -1.0));
+        // Match the two rounded scale operations on Gu's refined normal.
+        precise float3 restored=face*editReciprocal(inv)*inv;
+        if(editSq(face)>0) dir=restored;
     }
     r.flags|=2;
-    r.point=shape(point,p);
-    if(p.mode>=2) r.point=rotate(p.toB,r.point)+p.offset;
-    r.normal=p.mode>=2 ? rotate(p.toB,dir) : -dir;
+    precise float3 position=p.offset+rotation.compose(editScale(p.rotation,p.scale)).apply(point);
+    r.point=position;
+    r.normal=p.mode>=2 ? dir : -dir;
     r.separation=sep*inv;
     return r;
 }

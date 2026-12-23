@@ -51,13 +51,13 @@ float planarDistance(float3 p,float3 axis)
     precise float d=guDot(p,p)-h*h;
     return d;
 }
-uint reduceAnchors(uint lane,uint n,float3 axis,float4 q,float3 t)
+uint reduceAnchors(uint lane,uint n,float3 axis)
 {
     if(n<=5) return n;
     uint all=n==32 ? 0xffffffffu : (1u<<n)-1;
     uint id=lane<n ? merged[lane] : merged[0];
     float4 point=pointAt(id);
-    float3 v=rotate(q,point.xyz)+t;
+    float3 v=point.xyz;
     projected[lane]=v;
     uint a=highest(all,planarDistance(v,axis),lane);
     float3 delta=v-projected[a];
@@ -157,8 +157,6 @@ uint editLeaves(uint lane,uint n,uint frame,out uint count)
 {
     count=0;
     sortLeaves(lane,n);
-    float4 q=asfloat(descriptors[frame]);
-    float3 t=asfloat(descriptors[frame+1].xyz);
     float sign=descriptors[frame+1].w==0 ? -1.0 : 1.0;
     uint live=0;
     for(uint i=32*lane;i<min(n,32*lane+32);i++) live|=1u<<(i&31);
@@ -187,7 +185,7 @@ uint editLeaves(uint lane,uint n,uint frame,out uint count)
         uint best=highest(chunks,-deepest,lane);
         if(lane==0) editDepth[count]=-scores[best];
         uint used=0;
-        float3 worldNormal=rotate(q,normal)*sign;
+        float3 worldNormal=normal*sign;
         for(uint parts=chunks;parts!=0;parts&=parts-1)
         {
             uint chunk=firstbitlow(parts);
@@ -200,10 +198,10 @@ uint editLeaves(uint lane,uint n,uint frame,out uint count)
                 for(uint j=0;j<take;j++) remaining&=remaining-1;
                 used+=take;
                 GroupMemoryBarrierWithGroupSync();
-                if(used==32) used=reduceAnchors(lane,used,worldNormal,q,t);
+                if(used==32) used=reduceAnchors(lane,used,worldNormal);
             }
         }
-        used=reduceAnchors(lane,used,worldNormal,q,t);
+        used=reduceAnchors(lane,used,worldNormal);
         if(lane<5) retained[count*6+lane]=lane<used ? merged[lane] : 0;
         if(lane==0) { sizes[count]=used; normals[count]=normal; }
         count++;

@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: Apache-2.0
+float3 editOffset(float4 q,float3 d)
+{
+    precise float3 v=d*2.0;
+    precise float3 axis=q.yzx*v.zxy-q.zxy*v.yzx;
+    precise float proj=q.x*v.x+q.y*v.y+q.z*v.z;
+    precise float3 result=v*(q.w*q.w-0.5)-axis*q.w+q.xyz*proj;
+    return result;
+}
+
+// Column vectors keep the multiplication order of PxMat33. The world
+// rotation and scale compose before transforming points and normals.
+struct EditBasis
+{
+    float3 x,y,z;
+    float3 apply(float3 p)
+    {
+        precise float3 v=x*p.x+y*p.y+z*p.z;
+        return v;
+    }
+    EditBasis compose(EditBasis b)
+    {
+        EditBasis c;
+        c.x=apply(b.x);
+        c.y=apply(b.y);
+        c.z=apply(b.z);
+        return c;
+    }
+};
+
+EditBasis editRotation(float4 q)
+{
+    precise float3 d=q.xyz+q.xyz;
+    precise float3 square=d*q.xyz;
+    precise float3 crossTerm=d.xxy*q.yzz;
+    precise float3 scaled=d.zyx*q.www;
+    precise float3 a=crossTerm+scaled,b=crossTerm-scaled;
+    precise float3 diag=1.0-square.yxx-square.zzy;
+    EditBasis r;
+    r.x=float3(diag.x,a.x,b.y);
+    r.y=float3(b.x,diag.y,a.z);
+    r.z=float3(a.y,b.z,diag.z);
+    return r;
+}
+
+// PxMat33Padded uses QuatGetMat33V, whose diagonal is 2*w*w-1
+// plus 2*v*v. A scalar PxMat33 instead subtracts two squares from 1.
+EditBasis editPose(float4 q)
+{
+    EditBasis r=editRotation(q);
+    precise float3 diag=(2.0*q.w*q.w-1.0)+2.0*q.xyz*q.xyz;
+    r.x.x=diag.x;
+    r.y.y=diag.y;
+    r.z.z=diag.z;
+    return r;
+}
+
+EditBasis editScale(float4 q,float3 scale)
+{
+    EditBasis r=editRotation(q),s;
+    s.x=float3(r.x.x,r.y.x,r.z.x)*scale.x;
+    s.y=float3(r.x.y,r.y.y,r.z.y)*scale.y;
+    s.z=float3(r.x.z,r.y.z,r.z.z)*scale.z;
+    return s.compose(r);
+}
+
+float3 editInverseScale(float3 scale)
+{
+    precise float3 v=1.0/scale;
+    return mad(mad(-v,scale,1.0),v,v);
+}

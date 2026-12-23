@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "RigidMath.slangh"
+#include "SDFEditBasis.slangh"
 struct Params { uint count,width,directions,limit,managers; };
 [[vk::push_constant]] ConstantBuffer<Params> pc;
 [[vk::binding(3,0)]] RWStructuredBuffer<uint> atlas;
@@ -33,17 +34,32 @@ void main(uint3 tid:SV_DispatchThreadID)
     if(h.y>pc.limit-pos || h.z>(pc.limit-pos-h.y)/3) { InterlockedOr(atlas[0],128u); return; }
     uint4 ids=meshes[pos+h.y+3*local];
     if(any(ids.xyz>=h.y) || ids.w>=h.z) { InterlockedOr(atlas[0],128u); return; }
+    float4 r=asfloat(descriptors[src+1]),q=asfloat(descriptors[5*lo+2]);
+    float3 t=asfloat(descriptors[5*lo+3].xyz);
     if((range.x&4)!=0)
     {
         uint rank=meshes[pos+h.y+3*local+2].z;
-        if(rank>=range.w) { InterlockedOr(atlas[0],128u); return; }
+        if(rank>=range.w || range.y>=pc.managers) { InterlockedOr(atlas[0],128u); return; }
         // Keep BV32 storage order for the streaming reduction. Only the
         // compact reducer consumes this key. Mesh pairs have no face stream.
-        ids.w=rank;
+        uint frame=7*pc.directions+4*range.y;
+        float4 relative=asfloat(descriptors[frame]);
+        float3 offset=asfloat(descriptors[frame+1].xyz);
+        EditBasis inv=editScale(asfloat(descriptors[5*lo+1]),editInverseScale(asfloat(descriptors[5*lo].xyz)));
+        EditBasis sourceScale=editScale(r,asfloat(s.xyz));
+        // Reverse directions subtract the translation before rotation.
+        // Avoid cancellation between separately rotated world positions.
+        EditBasis reverse=editPose(float4(-relative.xyz,relative.w));
+        uint3 keys=uint3(rank,0,lo);
+        [unroll] for(uint j=0;j<3;j++)
+        {
+            float3 v=sourceScale.apply(asfloat(meshes[pos+ids[j]].xyz));
+            float3 point=inv.apply((range.x&3)==3 ? reverse.apply(v-offset) : rotate(relative,v)+offset);
+            if(!all(isfinite(point))) InterlockedOr(atlas[0],128u);
+            roots[3*i+j]=uint4(asuint(point),keys[j]);
+        }
+        return;
     }
-
-    float4 r=asfloat(descriptors[src+1]),q=asfloat(descriptors[5*lo+2]);
-    float3 t=asfloat(descriptors[5*lo+3].xyz);
     uint3 tags=uint3(ids.w,0,lo);
     [unroll] for(uint k=0;k<3;k++)
     {

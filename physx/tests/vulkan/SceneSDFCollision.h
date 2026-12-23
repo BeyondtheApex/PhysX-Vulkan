@@ -155,7 +155,7 @@ static bool collide(PxPhysics& physics,DeviceContext& ctx,PxSolverType::Enum sol
     for(unsigned i=0;i<6;++i)
     {
         log=Collision();
-        log.capture=modify && (i==0 || i==4);
+        log.capture=modify;
         if(i==3) body->setGlobalPose(PxTransform(0,4,0));
         if(i==0 || i==4)
         {

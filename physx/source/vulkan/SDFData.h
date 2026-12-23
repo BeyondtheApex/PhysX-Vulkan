@@ -8,6 +8,9 @@ namespace physx { namespace vk {
 // sub encodes the four-way subdivision path using GuTriangleRefinement.
 // For editable mesh pairs face carries the traversal rank instead of the
 // SDK face index. The original BV32 triangle is still identified by root.
+// Edited roots are in field vertex space. Their pair contains the field's
+// world pose and the local frame index. The shared frame holds the relative
+// pose for both directions and the original manager ID. Hits are world space.
 struct SdfTriangle
 {
     PxVec3 a; PxU32 face;
