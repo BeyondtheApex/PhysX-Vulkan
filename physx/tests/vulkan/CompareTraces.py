@@ -512,6 +512,34 @@ def compare_sdf_collisions(reference, candidate):
               f"rotation {max(w[6:10]):.9g} velocity {max(w[3], *w[10:]):.9g}")
 
 
+def compare_articulations(expected, actual):
+    # Each active tree reports sleep, three scalars per DOF and 25 per link.
+    layout = [("art", mode, frame, tree, 108 if tree < 2 else 114)
+              for mode in (0, 1, 2, 3, 5, 7) for frame in range(12) for tree in range(3)]
+    layout += [("idle", tgs, frame, 0, 6) for tgs in range(2) for frame in range(10)]
+    if min(len(expected), len(actual)) < len(layout):
+        raise ValueError("Missing articulation trace")
+    total = differences = 0
+    worst = 0.0
+    for (tag, mode, frame, tree, fields), a, b in zip(layout, expected[-len(layout):], actual[-len(layout):]):
+        key = [tag, str(mode), str(frame), str(tree)]
+        left, right = a.split(), b.split()
+        if (left[:4] != key or right[:4] != key or len(left) != 4+fields or len(right) != 4+fields):
+            raise ValueError(f"Malformed articulation record at {key}")
+        for index, (x, y) in enumerate(zip(left[4:], right[4:])):
+            delta = abs(float(x)-float(y))
+            # Wake state is exact. Only the spherical tree uses rotation-vector math.
+            tolerance = 1e-8 if tree == 2 and index >= 2 else 0
+            if not math.isfinite(delta) or delta > tolerance:
+                raise ValueError(f"Articulation {key} field {index} differs: {x} vs {y}")
+            total += 1
+            differences += int(delta != 0)
+            worst = max(worst, delta)
+    print(f"Public articulations {total} fields, {differences} differences, max abs {worst:.9g}")
+    del expected[-len(layout):]
+    del actual[-len(layout):]
+
+
 def compare_scenes(reference: Path, candidate: Path):
     # Event timing and multiplicity are exact. The remaining columns are
     # unrounded FP32 output printed with nine significant digits.
@@ -521,6 +549,7 @@ def compare_scenes(reference: Path, candidate: Path):
              "face 0 impulse", "face 1 impulse", "face 2 impulse", "face 3 impulse")
     expected = reference.read_text(encoding="ascii").splitlines()
     actual = candidate.read_text(encoding="ascii").splitlines()
+    compare_articulations(expected, actual)
     frames = 31*160
     if len(expected) <= frames or len(expected) != len(actual):
         raise ValueError("Incomplete scene trace")

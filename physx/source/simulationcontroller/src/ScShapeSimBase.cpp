@@ -472,7 +472,12 @@ void Sc::ArticulationSim::updateCached(const UpdateCachedParams& params, Pinnabl
 	BodySim** bodies = mBodies.begin();
 	for(PxU32 i=0; i<nbBodies; i++)
 	{
-		bodies[i]->updateCached(params, shapeChangedMap, fromTask, useAtomics);
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		if(mScene.isUsingVulkanDynamics() && fromTask)
+			vk::publishShapes(*mScene.getDynamicsContext(), *bodies[i], params, *shapeChangedMap);
+		else
+#endif
+			bodies[i]->updateCached(params, shapeChangedMap, fromTask, useAtomics);
 	}
 }
 

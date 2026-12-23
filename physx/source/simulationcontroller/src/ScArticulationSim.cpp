@@ -384,6 +384,19 @@ void Sc::ArticulationSim::putToSleep()
 
 void Sc::ArticulationSim::sleepCheck(PxReal dt, PxMutex& articulationSleepLock)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(mScene.isUsingVulkanDynamics())
+	{
+		// The Vulkan publication pass has already advanced all link filters.
+		if(mCore.getWakeCounter()==0 && mBodies.size() && mBodies[0]->isActive())
+		{
+			articulationSleepLock.lock();
+			mScene.getSimpleIslandManager()->deactivateNode(mIslandNodeIndex);
+			articulationSleepLock.unlock();
+		}
+		return;
+	}
+#endif
 	if(!mBodies.size())
 		return;
 

@@ -68,6 +68,9 @@ public:
     bool prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulation::Vec gravityDt,bool substeps,bool local,
                  const Buffer& ranges,const Buffer& input,const Buffer& motion,const Buffer& scratch,
                  const Buffer* requests=NULL,PxU32 pairs=0,PxU32 pathCapacity=0,const JointSetup* setup=NULL);
+    // Scene inputs supply axis indices and child frames instead of precomputed
+    // columns. Requires host-validated, disjoint DOF ranges and writable motion.
+    bool recordScene(VkCommandBuffer target);
     void record(VkCommandBuffer target);
     // Explicit in-place continuation after recordPublish. Requires writable,
     // exclusively owned link, motion and joint input buffers and unchanged

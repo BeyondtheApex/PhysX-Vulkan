@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "SceneArticulations.h"
+#include "SceneShapes.h"
+#include "ScArticulationSim.h"
+#include "ScArticulationCore.h"
+#include "ScBodySim.h"
+#include "PxsSimpleIslandManager.h"
+#include "DyArticulationJointCore.h"
+#include "lowleveldynamics/shared/DyCpuGpuBiasCoefficient.h"
+
+namespace physx { namespace vk {
+namespace a=articulation;
+namespace {
+a::Vec vec(const PxVec3& v,float w=0) { return {v.x,v.y,v.z,w}; }
+a::Vec quat(const PxQuat& q) { return {q.x,q.y,q.z,q.w}; }
+PxVec3 xyz(a::Vec v) { return PxVec3(v.x,v.y,v.z); }
+}
+
+SceneArticulations::~SceneArticulations()
+{
+    for(Buffer& buffer:buffers) buffer.destroy(pass.device);
+}
+
+bool SceneArticulations::reserve(Slot slot,PxU64 size)
+{
+    Buffer& b=buffers[slot];
+    if(b.size>=size) return true;
+    const PxU64 limit=pass.ctx.properties.limits.maxStorageBufferRange;
+    if(slot<Upload && size>limit) return false;
+    Buffer next;
+    if(!next.create(pass.ctx,slot<Upload?PxMin(limit,size+size/2):size,slot>=Upload))
+    {
+        next.destroy(pass.device);
+        return false;
+    }
+    b.destroy(pass.device);
+    b=next;
+    return true;
+}
+
+bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* offsets)
+{
+    auto* base=static_cast<PxU8*>(buffers[Upload].mapped);
+    auto* trees=reinterpret_cast<a::Tree*>(base+offsets[Trees]);
+    auto* bodies=reinterpret_cast<a::Link*>(base+offsets[Links]);
+    auto* motion=reinterpret_cast<a::Dof*>(base+offsets[Motion]);
+    auto* frames=reinterpret_cast<a::Frame*>(base+offsets[Joints]);
+    auto* controls=reinterpret_cast<a::Control*>(frames+links);
+    auto* states=reinterpret_cast<a::TreeSleep*>(base+offsets[State]);
+    auto* previous=reinterpret_cast<a::PublishedLink*>(states+owners.size());
+    PxU32 index=0,cursor=0;
+    if(!dofs) motion[0]={};
+    for(PxU32 t=0;t<owners.size();++t)
+    {
+        auto& owner=*owners[t];
+        auto& data=owner.getArticulationData();
+        const auto& core=owner.getCore().getCore();
+        const auto flags=core.flags;
+        const a::Tree tree={index,data.getLinkCount(),cursor,data.getDofs()};
+        trees[t]=tree;
+        states[t]={core.sleepThreshold,core.wakeCounter,0,0};
+        for(PxU32 i=0;i<tree.count;++i,++index)
+        {
+            const auto& link=data.getLink(i);
+            auto& body=*owner.getBodies()[i];
+            const auto& rigid=body.getLowLevelBody();
+            if(!shapes.collect(rigid,SceneShapes::linkTag|index)) return false;
+            const auto& c=*link.bodyCore;
+            const auto& ext=data.getExternalAcceleration(i);
+            a::Link& l=bodies[index];
+            l={};
+            l.tree=t;
+            l.parent=tree.first+(i?link.parent:0);
+            l.dof=cursor;
+            l.fixedBase=!i && (flags&PxArticulationFlag::eFIX_BASE);
+            l.flags=a::HasAcceleration;
+            if(c.disableGravity) l.flags|=a::DisableGravity;
+            if(c.mFlags&PxRigidBodyFlag::eRETAIN_ACCELERATIONS) l.flags|=a::RetainAcceleration;
+            l.cfmScale=l.fixedBase?0.f:c.cfmScale*invScale;
+            l.position=vec(c.body2World.p);
+            l.rotation=quat(c.body2World.q);
+            l.inverseInertiaMass=vec(c.inverseInertia,c.inverseMass);
+            l.angular=vec(c.angularVelocity);
+            l.linear=vec(c.linearVelocity);
+            l.dampingLimits={c.linearDamping,c.angularDamping,c.maxLinearVelocitySq,c.maxAngularVelocitySq};
+            l.externalLinear=vec(ext.linear);
+            l.externalAngular=vec(ext.angular);
+            auto& prev=previous[index];
+            prev={};
+            // The solver only consumes sleep and mass fields of the first
+            // bank. SceneShapes uses these two rows for the local COM.
+            prev.position=vec(c.getBody2Actor().p);
+            prev.rotation=quat(c.getBody2Actor().q);
+            prev.angularClamp.w=c.maxPenBias;
+            prev.linearInvMass.w=c.inverseMass;
+            prev.sleepLinearWake=vec(rigid.mSleepLinVelAcc,c.wakeCounter);
+            prev.sleepAngular=vec(rigid.mSleepAngVelAcc);
+            frames[index]={};
+            if(!i) continue;
+            const auto& joint=data.getJointData(i);
+            if(!link.inboundJoint || link.parent>=i || joint.nbDof>3 || joint.jointOffset!=cursor-tree.dof ||
+               joint.nbDof>tree.dofs-(cursor-tree.dof)) return false;
+            const auto& j=*link.inboundJoint;
+            frames[index]={vec(j.parentPose.p),quat(j.parentPose.q),vec(j.childPose.p),quat(j.childPose.q),{}};
+            l.jointType=j.jointType;
+            l.dofs=joint.nbDof;
+            for(PxU32 k=0;k<l.dofs;++k,++cursor)
+            {
+                const PxU32 axis=j.dofIds[k],id=cursor-tree.dof;
+                if(axis>=PxArticulationAxis::eCOUNT) return false;
+                const auto& drive=j.drives[axis];
+                const auto& env=drive.envelope;
+                const auto& fr=j.frictionParams[axis];
+                const auto& lim=j.limits[axis];
+                const float force=data.getJointForces()[id];
+                motion[cursor]={{0,0,0,data.getJointVelocities()[id]},{0,0,0,j.maxJointVelocity[axis]},
+                                {j.armature[axis],force,force,0}};
+                controls[cursor]={axis,PxU32(j.motion[axis]),PxU32(drive.driveType),
+                    (flags&PxArticulationFlag::eDRIVE_LIMITS_ARE_FORCES)?1u:0u,
+                    {data.getJointPositions()[id],data.getJointTargetPositions()[id],data.getJointTargetVelocities()[id],j.frictionCoefficient},
+                    {drive.stiffness,drive.damping,drive.maxForce,env.maxEffort},
+                    {lim.low,lim.high,env.speedEffortGradient,env.velocityDependentResistance},
+                    {fr.staticFrictionEffort,fr.dynamicFrictionEffort,fr.viscousFrictionCoefficient,env.maxActuatorVelocity}};
+            }
+        }
+        if(cursor-tree.dof!=tree.dofs) return false;
+    }
+    return true;
+}
+
+bool SceneArticulations::solve(SceneShapes& shapes,const IG::IslandSim& sim,const PxVec3& gravity,float timestep,float scale,
+                               bool tgs,bool substeps,bool split,bool disableSleep,PxU32& pos,PxU32& vel)
+{
+    error=links=dofs=0;
+    dt=timestep;
+    owners.clear();
+    const PxU32 count=sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE);
+    if(!count) return true;
+    const auto* nodes=sim.getActiveNodes(IG::Node::eARTICULATION_TYPE);
+    if(!owners.reserve(count)) return false;
+    for(PxU32 i=0;i<count;++i)
+    {
+        auto* owner=Sc::getArticulationSim(sim,nodes[i]);
+        if(!owner) return false;
+        const auto& data=owner->getArticulationData();
+        if(data.getSpatialTendonCount() || data.getFixedTendonCount() || data.getMimicJointCount())
+        { error=0x20000; return false; }
+        if(!data.getLinkCount() || data.getLinkCount()!=owner->getNbBodies() ||
+           data.getLinkCount()>PX_MAX_U32-links || data.getDofs()>PX_MAX_U32-dofs) return false;
+        links+=data.getLinkCount();
+        dofs+=data.getDofs();
+        pos=PxMax(pos,PxU32(owner->getIterationCounts())&255u);
+        vel=PxMax(vel,PxU32(owner->getIterationCounts())>>8);
+        owners.pushBack(owner);
+    }
+    if(!pos || (!ready && !pass.init())) return false;
+    ready=true;
+    const PxU64 bank=pass.stateBytes(count,links)/2,jointBytes=PxU64(dofs)*sizeof(a::Vec);
+    const PxU64 sizes[]={PxU64(count)*sizeof(a::Tree),PxU64(links)*sizeof(a::Link),
+                         PxU64(PxMax(1u,dofs))*sizeof(a::Dof),
+                         PxU64(links)*sizeof(a::Frame)+PxU64(dofs)*sizeof(a::Control),bank};
+    PxU64 offsets[State+1],total=0;
+    for(PxU32 i=0;i<=State;++i)
+    {
+        offsets[i]=total;
+        total+=sizes[i];
+        if(!reserve(Slot(i),i==State?2*bank:sizes[i])) return false;
+    }
+    if(!reserve(Scratch,pass.bytes(count,links,dofs,true,0,0,true,true,true)) ||
+       !reserve(Upload,total) || !reserve(Download,16+bank+jointBytes) || !pack(shapes,1.f/scale,offsets)) return false;
+    shapes.endLinks(buffers[State],count,links);
+    const float step=tgs?dt/float(pos):dt;
+    const ArticulationInertia::JointSetup setup={buffers[Joints],step,tgs,true,true,&buffers[State]};
+    if(!pass.prepare(count,links,dofs,vec(gravity,dt),tgs && substeps,true,buffers[Trees],buffers[Links],
+                     buffers[Motion],buffers[Scratch],nullptr,0,0,&setup) || !pass.begin()) return false;
+    const auto cmd=pass.cmd;
+    for(PxU32 i=0;i<=State;++i)
+    {
+        const VkBufferCopy region={offsets[i],0,sizes[i]};
+        vkCmdCopyBuffer(cmd,buffers[Upload].handle,buffers[i].handle,1,&region);
+    }
+    if(!pass.recordScene(cmd)) return false;
+    Dy::BiasCoefficientCollection bias;
+    bias.set(true,tgs,pos);
+    float elapsed=0;
+    for(PxU32 i=0;i<pos+vel;++i)
+    {
+        const bool velocity=i>=pos;
+        if(tgs && substeps && !velocity && !pass.recordSubstepForces(cmd)) return false;
+        if(!pass.recordIteration(cmd,{elapsed,bias.articulation,split?a::BeforeContacts:a::Combined,velocity}) ||
+           (split && !pass.recordIteration(cmd,{elapsed,bias.articulation,a::AfterContacts,velocity}))) return false;
+        if(tgs && !velocity)
+        {
+            if(!pass.recordStep(cmd)) return false;
+            elapsed+=step;
+        }
+        if(!tgs && i+1==pos && !pass.recordSaveVelocity(cmd)) return false;
+    }
+    if(!pass.recordFinalize(cmd) || !pass.recordPublish(cmd,false,disableSleep)) return false;
+    VkMemoryBarrier barrier={};
+    barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
+    const PxU64 jointOffset=pass.bytes(count,links,dofs,true)-PxU64(links)*sizeof(a::Response)-jointBytes;
+    const VkBufferCopy parts[]={{0,0,16},{jointOffset,16+bank,jointBytes}};
+    const VkBufferCopy state={bank,16,bank};
+    vkCmdCopyBuffer(cmd,buffers[Scratch].handle,buffers[Download].handle,dofs?2:1,parts);
+    vkCmdCopyBuffer(cmd,buffers[State].handle,buffers[Download].handle,1,&state);
+    // In mixed scenes the rigid solver records both sets of bounds together.
+    const bool alone=!sim.getNbActiveNodes(IG::Node::eRIGID_BODY_TYPE);
+    if(alone && !shapes.record(cmd,buffers[State],0,0,0)) return false;
+    if(!pass.finish()) return false;
+    if(alone && (error=shapes.publish())!=0) return false;
+    error=*static_cast<const PxU32*>(buffers[Download].mapped);
+    return error==0;
+}
+
+void SceneArticulations::publish()
+{
+    if(owners.empty()) return;
+    const auto* states=reinterpret_cast<const a::TreeSleep*>(static_cast<const PxU8*>(buffers[Download].mapped)+16);
+    const auto* bodies=reinterpret_cast<const a::PublishedLink*>(states+owners.size());
+    const auto* joint=reinterpret_cast<const a::Vec*>(bodies+links);
+    for(auto* owner:owners)
+    {
+        auto& data=owner->getArticulationData();
+        data.setDt(dt);
+        data.setDataDirty(true);
+        owner->getCore().setWakeCounterInternal(states->wake);
+        ++states;
+        for(PxU32 i=0;i<data.getLinkCount();++i,++bodies)
+        {
+            auto& rigid=owner->getBodies()[i]->getLowLevelBody();
+            rigid.saveLastCCDTransform();
+            auto& c=rigid.getCore();
+            const auto q=bodies->rotation;
+            c.body2World=PxTransform(xyz(bodies->position),PxQuat(q.x,q.y,q.z,q.w));
+            c.angularVelocity=xyz(bodies->angularClamp);
+            c.linearVelocity=xyz(bodies->linearInvMass);
+            c.wakeCounter=c.solverWakeCounter=bodies->sleepLinearWake.w;
+            rigid.mSleepLinVelAcc=xyz(bodies->sleepLinearWake);
+            rigid.mSleepAngVelAcc=xyz(bodies->sleepAngular);
+            data.getMotionVelocity(i)=Cm::SpatialVectorF(c.angularVelocity,c.linearVelocity);
+            data.getMotionAcceleration(i)=Cm::SpatialVectorF(xyz(bodies->acceleration.top),xyz(bodies->acceleration.bottom));
+            data.getLinkIncomingJointForces()[i]=Cm::SpatialVectorF(xyz(bodies->incoming.top),xyz(bodies->incoming.bottom));
+        }
+        for(PxU32 j=0;j<data.getDofs();++j,++joint)
+        {
+            data.getJointAccelerations()[j]=joint->x;
+            data.getJointVelocities()[j]=data.getJointNewVelocities()[j]=joint->y;
+            data.getJointPositions()[j]=joint->w;
+        }
+    }
+}
+} }

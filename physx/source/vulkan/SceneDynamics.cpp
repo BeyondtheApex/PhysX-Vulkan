@@ -2,6 +2,7 @@
 #include "SceneDynamics.h"
 #include "PxsVulkanContactCount.h"
 #include "SceneBodies.h"
+#include "SceneArticulations.h"
 #include "SceneRead.h"
 #include "SceneD6Read.h"
 #include "SceneContactRead.h"
@@ -144,6 +145,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     ComputePass meshForces;
     TgsBodies solver;
     SceneBodies sceneBodies;
+    SceneArticulations articulations;
     SceneRead reader;
     SceneShapes sceneShapes;
     SceneWrite writer;
@@ -216,7 +218,7 @@ public:
         : Dy::Context(islands,allocator,allocator,low.getSimStats(),desc.maxBiasCoefficient,
                       desc.getTolerancesScale().length,id,desc.flags),
           ll(low),bp(broad),bounds(shapeBounds),np(sceneDevice(bp)),modify(np.ctx),thresholds(np.ctx),
-          mesh(np.ctx),geometryCache(np.ctx),meshQueries(np.ctx),meshForces(np.ctx),solver(np.ctx),sceneBodies(np.ctx),reader(np.ctx),
+          mesh(np.ctx),geometryCache(np.ctx),meshQueries(np.ctx),meshForces(np.ctx),solver(np.ctx),sceneBodies(np.ctx),articulations(np.ctx),reader(np.ctx),
           sceneShapes(np.ctx,shapeCache(bp)),writer(np.ctx),scenePoses(np.ctx),partition(islands),d6Reader(np.ctx),
           contactReader(np.ctx),sdf(np.ctx),sdfContacts(np.ctx),
           maxPartitions(desc.gpuMaxNumPartitions),staticWidth(desc.gpuMaxNumStaticPartitions),
@@ -863,7 +865,7 @@ bool SceneDynamics::solve()
     if(!d6Reader.nextFrame()) return false;
     sceneShapes.begin();
     const IG::IslandSim& sim=mIslandManager.getAccurateIslandSim();
-    for(PxU32 t=IG::Node::eARTICULATION_TYPE;t<IG::Node::eTYPE_COUNT;++t)
+    for(PxU32 t=IG::Node::eARTICULATION_TYPE+1;t<IG::Node::eTYPE_COUNT;++t)
         if(sim.getNbActiveNodes(IG::Node::NodeType(t))) { fail("unsupported node",t); return false; }
     for(PxU32 t=IG::Edge::eCONSTRAINT+1;t<IG::Edge::eEDGE_TYPE_COUNT;++t)
         if(sim.getNbActiveEdges(IG::Edge::EdgeType(t))) { fail("unsupported constraint",t); return false; }
@@ -879,8 +881,28 @@ bool SceneDynamics::solve()
     const PxU32 contacts=entries-jointCount;
     const PxU32 solverCount=solverSlots()+modify.owners.size();
     const PxU32 forceCount=forceSlots()+modify.points;
+    // CUDA shares the largest iteration counts across all active objects.
+    PxU32 pos=0,vel=0;
+    if(sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE))
+    {
+        const auto* nodes=sim.getActiveNodes(IG::Node::eRIGID_BODY_TYPE);
+        for(PxU32 i=0;i<n;++i)
+        {
+            const PxU32 counts=bodyAt(sim,nodes[i].index()).getCore().solverIterationCounts;
+            pos=PxMax(pos,counts&255u);
+            vel=PxMax(vel,counts>>8);
+        }
+    }
+    if(!articulations.solve(sceneShapes,sim,mGravity,mDt,getLengthScale(),!pgs,substeps,
+                            mSolveArticulationContactLast,isSleepingDisabled(),pos,vel))
+    {
+        fail("articulation",articulations.status());
+        return false;
+    }
     if(!n)
     {
+        if(entries) return false;
+        articulations.publish();
         previousPatches=0;
         laneIds[historyIndex].clear();
         for(PxU32 i=0;i<bucket.count;++i)
@@ -888,7 +910,7 @@ bool SceneDynamics::solve()
             auto& out=bucket.outputs[i];
             History{History::read(out).contact,0}.write(out);
         }
-        return entries==0;
+        return true;
     }
     const PxU64 spans=PxU64(n)*plan.slabs();
     const PxU64 base=PxU64(plan.batches())*192,output=base+96*((spans+31)/32);
@@ -934,7 +956,6 @@ bool SceneDynamics::solve()
     frames[0].rotation.w=1;
     frames[0].maxImpulse=PX_MAX_F32;
     frames[0].angularClamp.w=-PX_MAX_F32;
-    PxU32 pos=0,vel=0;
     for(PxU32 i=1;i<total;++i)
     {
         const PxU32 node=slots[i].node;
@@ -1093,7 +1114,7 @@ bool SceneDynamics::solve()
         stream.jointInput=&jointStream;
         stream.reportJoints=jointCount;
         // Match PxgTGSCudaSolverCore::solvePartitions for rigid islands.
-        stream.wholeIsland=!pgs && PxU64(total)*p.slabs<=944;
+        stream.wholeIsland=!pgs && !sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE) && PxU64(total)*p.slabs<=944;
     }
     if(entries && !reserve(Rows,PxU64(patches)*sizeof(TgsContactPatch)+PxU64(stream.rows)*sizeof(TgsContactRow)))
         return false;
@@ -1253,6 +1274,7 @@ bool SceneDynamics::solve()
     if(jointStream.d6) d6Reader.publish(jointStream,stream.reportBase(p),mInvDt);
     previousBase=previousPatches;
     previousPatches=patches;
+    articulations.publish();
     sceneBodies.publish();
     reportsReady=reportAccelerations;
     for(PxU32 i=start;i<total;++i) commitBody(bodyAt(sim,slots[i].node),sceneBodies.body(slots[i].node));

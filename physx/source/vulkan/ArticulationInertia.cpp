@@ -126,6 +126,14 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
     return true;
 }
 
+bool ArticulationInertia::recordScene(VkCommandBuffer target)
+{
+    if(!target || !output || !hasState) return false;
+    if(p.dofs && !recordSolver(target,advance,23,0)) return false;
+    record(target);
+    return true;
+}
+
 void ArticulationInertia::record(VkCommandBuffer target)
 {
     PX_ASSERT(output);
@@ -231,9 +239,9 @@ bool ArticulationInertia::recordOutputVelocity(VkCommandBuffer target)
 bool ArticulationInertia::recordSolver(VkCommandBuffer target,ComputePass& stage,PxU32 phase,PxU32 flags)
 {
     p.phase=phase;
-    const PxU32 lanes=(phase==19 || phase==22)?64u:solveLanes(p.trees);
+    const PxU32 lanes=(phase==19 || phase==22 || phase==23)?64u:solveLanes(p.trees);
     p.flags=flags|(lanes<<8);
-    const PxU32 items=(phase==19 || phase==22)?p.links:p.trees;
+    const PxU32 items=(phase==19 || phase==22 || phase==23)?p.links:p.trees;
     const PxU32 groups=(items+lanes-1)/lanes;
     const PxU32 rows=(groups+65534)/65535;
     const PxU32 width=(groups+rows-1)/rows;

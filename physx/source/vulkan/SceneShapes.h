@@ -13,8 +13,11 @@ class SceneShapes
 {
     struct Owner { PxU32 node=PX_MAX_U32; const PxConvexMesh* hull=nullptr; };
     struct Hull { PxU32 block,users; };
-    struct Params { PxU32 capacity,count,vertices,rowSize,firstDynamic,total,shapeCapacity,status; };
+    struct Params { PxU32 capacity,count,vertices,rowSize,firstDynamic,total,shapeCapacity,status,first,end,treeCount,linkCount; };
     ComputePass pass;
+    VkDescriptorSet linkSet=VK_NULL_HANDLE;
+    const Buffer* linkState=nullptr;
+    PxU32 linkShapes=0,trees=0,links=0;
     SceneShapeCache& cache;
     SceneShapeCache saved;
     bool writing=false;
@@ -33,6 +36,16 @@ public:
     ~SceneShapes();
     void invalidate(PxU32 id);
     void begin();
+    // Collect link shapes first. Their dense link indices have a separate
+    // namespace from the rigid island nodes used in the second dispatch.
+    static constexpr PxU32 linkTag=0x80000000u;
+    void endLinks(const Buffer& state,PxU32 treeCount,PxU32 linkCount)
+    {
+        linkState=&state;
+        linkShapes=cache.active.size();
+        trees=treeCount;
+        links=linkCount;
+    }
     void beginWrite();
     void finishWrite(bool submitted,bool success);
     bool collect(const PxsRigidBody& rigid,PxU32 node);

@@ -3,6 +3,7 @@
 struct Params {
     uint capacity,count,vertices,rowSize;
     uint firstDynamic,total,shapeCapacity,status;
+    uint first,end,trees,links;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> scene;
@@ -16,30 +17,45 @@ float3 shapeVertex(uint i) { return points[i].xyz; }
 [numthreads(128,1,1)]
 void main(uint3 tid:SV_DispatchThreadID)
 {
-    uint i=tid.x+tid.y*p.rowSize;
-    if(i>=p.count) return;
+    uint i=p.first+tid.x+tid.y*p.rowSize;
+    if(i>=p.end) return;
     uint id=results[p.count*4+(i>>2)][i&3];
     if(id>=p.shapeCapacity) { InterlockedOr(results[p.status].x,1u); return; }
     uint k=id*6,node=shapes[k+1].w;
-    if(node>=p.capacity) { InterlockedOr(results[p.status].x,2u); return; }
-    uint b=node*14;
-    if(p.firstDynamic==0)
+    float4 q;
+    float3 pos,lo,hi;
+    bool valid;
+    if(p.links!=0)
     {
-        // A direct write stages world and local poses together. The
-        // one-based claim maps a sparse node to its transaction slot.
-        if(scene[0].x!=0) return;
-        uint slot=scene[1+node].x;
-        if(slot==0) return;
-        b=p.total+8*(slot-1)-7;
+        node^=0x80000000u;
+        if(node>=p.links) { InterlockedOr(results[p.status].x,2u); return; }
+        // The input bank's two unused pose rows carry the body-to-actor
+        // transform. The output bank contains the integrated COM pose.
+        uint src=p.trees+10*node,dst=src+p.trees+10*p.links;
+        valid=worldShapeFromCOM(k,asfloat(scene[dst+1]),asfloat(scene[dst].xyz),
+                                asfloat(scene[src+1]),asfloat(scene[src].xyz),q,pos,lo,hi);
     }
     else
     {
-        uint slot=scene[p.capacity*14+node*3].x;
-        if(slot<p.firstDynamic || slot>=p.total) { InterlockedOr(results[p.status].x,4u); return; }
+        if(node>=p.capacity) { InterlockedOr(results[p.status].x,2u); return; }
+        uint b=node*14;
+        if(p.firstDynamic==0)
+        {
+            // A direct write stages world and local poses together. The
+            // one-based claim maps a sparse node to its transaction slot.
+            if(scene[0].x!=0) return;
+            uint slot=scene[1+node].x;
+            if(slot==0) return;
+            b=p.total+8*(slot-1)-7;
+        }
+        else
+        {
+            uint slot=scene[p.capacity*14+node*3].x;
+            if(slot<p.firstDynamic || slot>=p.total) { InterlockedOr(results[p.status].x,4u); return; }
+        }
+        valid=worldShape(b,k,asfloat(scene[b+7]),asfloat(scene[b+8].xyz),q,pos,lo,hi);
     }
-    float4 q;
-    float3 pos,lo,hi;
-    if(!worldShape(b,k,asfloat(scene[b+7]),asfloat(scene[b+8].xyz),q,pos,lo,hi)) {
+    if(!valid) {
         InterlockedOr(results[p.status].x,8u);
         return;
     }

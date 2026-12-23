@@ -84,15 +84,21 @@ bool computeBounds(uint k,float4 q,float3 pos,out float3 lo,out float3 hi)
     return true;
 }
 
-bool worldShape(uint b,uint k,float4 worldQ,float3 worldP,
+bool worldShapeFromCOM(uint k,float4 worldQ,float3 worldP,float4 actor,float3 actorP,
                 out float4 q,out float3 pos,out float3 lo,out float3 hi)
 {
     lo=hi=0;
-    float4 actor=asfloat(scene[b+9]),local=asfloat(shapes[k]);
-    float3 offset=asfloat(shapes[k+1].xyz)-asfloat(scene[b+10].xyz);
+    float4 local=asfloat(shapes[k]);
+    float3 offset=asfloat(shapes[k+1].xyz)-actorP;
     q=product(worldQ,product(float4(-actor.xyz,actor.w),local));
     pos=worldP+rotate(worldQ,rotateInv(actor,offset));
     return unitRotation(local) && unitRotation(actor) &&
            all(isfinite(q)) && all(isfinite(pos)) && computeBounds(k,q,pos,lo,hi) &&
            all(isfinite(lo)) && all(isfinite(hi)) && all(lo<=hi);
+}
+
+bool worldShape(uint b,uint k,float4 worldQ,float3 worldP,
+                out float4 q,out float3 pos,out float3 lo,out float3 hi)
+{
+    return worldShapeFromCOM(k,worldQ,worldP,asfloat(scene[b+9]),asfloat(scene[b+10].xyz),q,pos,lo,hi);
 }

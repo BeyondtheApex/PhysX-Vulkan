@@ -91,6 +91,8 @@ void SceneShapes::invalidate(PxU32 id)
 
 void SceneShapes::begin()
 {
+    linkState=nullptr;
+    linkShapes=trees=links=0;
     cache.published=false;
     cache.active.clear();
     descriptors.clear();
@@ -196,7 +198,7 @@ bool SceneShapes::record(VkCommandBuffer target,const Buffer& scene,PxU32 capaci
         static const PxU32 code[]={
 #include "SceneShapes.inl"
         };
-        if(!pass.create(code,sizeof(code),sizeof(Params),4)) return false;
+        if(!pass.create(code,sizeof(code),sizeof(Params),4,&linkSet)) return false;
     }
     const VkDeviceSize outputBytes=VkDeviceSize(count)*sizeof(RigidShapeResult);
     const VkDeviceSize idBytes=((VkDeviceSize(count)+3)/4)*16;
@@ -278,16 +280,21 @@ bool SceneShapes::record(VkCommandBuffer target,const Buffer& scene,PxU32 capaci
     vkCmdCopyBuffer(target,cache.host.handle,cache.gpu.handle,1,&ids);
     vkCmdFillBuffer(target,cache.gpu.handle,outputBytes+idBytes,16,0);
     order(target);
-    const Buffer* streams[]={&scene,&shapes,&points,&cache.gpu};
-    pass.updateBindings(streams,4);
-    pass.bind(target);
-    const PxU32 groups=(count+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
-    const PxU32 statusRow=PxU32((outputBytes+idBytes)/16);
-    const Params p={capacity,count,blocks*verticesPerBlock,width*128,firstDynamic,total,
-                    PxU32(shapes.size/sizeof(RigidShape)),statusRow};
-    vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
-    vkCmdDispatch(target,width,height,1);
-    order(target);
+    auto dispatch=[&](const Buffer& input,PxU32 first,PxU32 end,VkDescriptorSet set)
+    {
+        const Buffer* streams[]={&input,&shapes,&points,&cache.gpu};
+        pass.updateBindings(streams,4,set);
+        pass.bind(target,set);
+        const PxU32 groups=(end-first+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
+        const Params p={capacity,count,blocks*verticesPerBlock,width*128,firstDynamic,total,
+                        PxU32(shapes.size/sizeof(RigidShape)),PxU32((outputBytes+idBytes)/16),
+                        first,end,set==linkSet?trees:0u,set==linkSet?links:0u};
+        vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        vkCmdDispatch(target,width,height,1);
+        order(target);
+    };
+    if(linkShapes) dispatch(*linkState,0,linkShapes,linkSet);
+    if(count>linkShapes) dispatch(scene,linkShapes,count,pass.set);
     const VkBufferCopy reads[]={{0,0,outputBytes},{outputBytes+idBytes,outputBytes,4}};
     vkCmdCopyBuffer(target,cache.gpu.handle,cache.host.handle,2,reads);
     if(writing)
