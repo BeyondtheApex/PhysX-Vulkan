@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: Apache-2.0
+
+Pair fixedRow(uint i,uint frame,Pair column,bool linearJoint)
+{
+    if(!linearJoint) return pairOf(float3(0),column.top);
+    uint pose=stepBase(i);
+    float3 pos=read3(pose);
+    // Keep the same world joint origin rounding as the tendon kernel.
+    precise float3 point=pos+rotate(asfloat(scratch[pose+1]),asfloat(controls[frame].xyz));
+    return pairOf(column.bottom,orderedCross(point-pos,column.bottom));
+}
+
+void setupFixed(uint root,uint first,float4 params)
+{
+    uint4 start=controls[attachment(first)];
+    uint2 pending=start.zw;
+    Pair row0=(Pair)0;
+    while(any(pending))
+    {
+        uint id=highestNode(pending);
+        uint at=attachment(first+id);
+        uint4 node=controls[at];
+        pending[id>>5]^=1u<<(id&31);
+        pending|=node.zw;
+        uint axisId=uint(asfloat(controls[at+1].y));
+        uint i=node.x,dst=work(first+id),j=scratch[dst].x;
+        Pair col=axis(j);
+        if(node.y==0) row0=fixedRow(start.x,6*i,col,axisId>=3);
+        Pair row1=fixedRow(i,6*i+2,col,axisId>=3);
+        setupSpring(root,start.x,i,row0,row1,params,dst);
+    }
+}
+
+// A fixed tendon contributes its descendants' impulses to the reported
+// joint wrench, excluding the row applied at the joint itself. Deferred
+// joint velocities still include that row and the whole descendant load.
+Pair propagateFixed(uint i,Pair z)
+{
+    float3 q;
+    Pair parent=parentImpulse(i,links[i],z,q);
+    uint at=solverBase(i)+4;
+    put(at,float4(read3(at)+q,0));
+    return parent;
+}
+
+void solveFixed(uint tree,uint root,uint first,uint count,float offset)
+{
+    if(count<=1) return;
+    uint4 start=controls[attachment(first)];
+    uint a=start.x;
+    uint2 pending=start.zw;
+    uint firstChild=highestNode(pending);
+    Pair velocity=liveVelocity(tree,root,a);
+    Pair initial=readPair(accelBase(a)+4);
+    // Columns 1-2 cache velocity deltas, 3-4 sum child impulses.
+    // Column 0 remains owned by the articulation traversal.
+    storePair(traversalBase(a)+1,addPair(velocity,neg(initial)));
+    storePair(traversalBase(a)+3,(Pair)0);
+    float coordinate=0,speed=0;
+    while(any(pending))
+    {
+        uint id=highestNode(pending);
+        pending[id>>5]^=1u<<(id&31);
+        uint at=attachment(first+id),dst=work(first+id);
+        uint4 node=controls[at];
+        pending|=node.zw;
+        uint i=node.x,parent=links[i].parent;
+        Pair dp=readPair(traversalBase(parent)+1);
+        Pair dc=childDelta(i,dp);
+        storePair(traversalBase(i)+1,dc);
+        storePair(traversalBase(i)+3,(Pair)0);
+        Pair va=addPair(readPair(accelBase(parent)+4),dp);
+        Pair vb=addPair(readPair(accelBase(i)+4),dc);
+        float relative=project(readPair(dst+3),vb)-project(readPair(dst+1),va);
+        float c=asfloat(controls[at+1].w);
+        uint j=scratch[dst].x;
+        // PGS reuses the joint state's w for saved position velocities.
+        float q=p.tgs!=0?asfloat(scratch[jointBase(j)].w):asfloat(controls[6*p.links+5*j+1].x);
+        coordinate=mad(q,c,coordinate);
+        speed=mad(relative,c,speed);
+    }
+    float3 lengths=asfloat(controls[attachment(first)+2].xyz);
+    float length=coordinate+offset;
+    float scale=1.0/float(count-1);
+    float error=(length-lengths.x)*scale;
+    float limit=(length<lengths.y?length-lengths.y:length>lengths.z?length-lengths.z:0)*scale;
+    speed*=scale;
+    if(!isfinite(speed) || !isfinite(error) || !isfinite(limit)) { fail(8); return; }
+
+    // Validation proved that every node occurs once, and that the parent
+    // precedes the child. Descending IDs give the SDK's reverse bit walk.
+    float sum=0;
+    for(uint id=count-1;id!=0;--id)
+    {
+        uint at=attachment(first+id),dst=work(first+id);
+        uint i=controls[at].x,parent=links[i].parent;
+        float recip=asfloat(controls[at+1].x);
+        float3 rest=read3(dst+5);
+        float2 stop=asfloat(scratch[dst+6].xy);
+        float2 old=asfloat(scratch[dst+7].xy);
+        precise float bias=mad(error,rest.x,speed*rest.y);
+        precise float bound=limit*stop.x;
+        float force=mad(recip,bias,old.x*rest.z);
+        float reaction=mad(recip,bound,old.y*stop.y);
+        float delta=(force-old.x)+(reaction-old.y);
+        if(!isfinite(delta)) { fail(8); return; }
+        put(dst+7,float4(force,reaction,0,0));
+        sum+=delta;
+        Pair child=readPair(traversalBase(i)+3);
+        storePair(solverBase(i),addPair(readPair(solverBase(i)),child));
+        Pair z=propagateFixed(i,accumulate(child,readPair(dst+3),-delta));
+        uint target=traversalBase(parent)+3;
+        storePair(target,addPair(readPair(target),z));
+    }
+    Pair z=accumulate(readPair(traversalBase(a)+3),readPair(work(first+firstChild)+1),sum);
+    for(uint i=a;i!=root;i=links[i].parent) z=propagateFixed(i,z);
+    storePair(solverBase(root),addPair(readPair(solverBase(root)),z));
+    scratch[traversalBase(root)].z=1;
+}

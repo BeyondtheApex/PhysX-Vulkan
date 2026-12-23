@@ -242,7 +242,7 @@ function Invoke-TgsRegression([string]$Reference) {
         $jointSolve = spirv-dis "$build/vulkan/$shader.spv"
         if ($LASTEXITCODE -or !($jointSolve -match 'NoContraction') -or !($jointSolve -match ' Fma ') -or
             !($jointSolve -match 'OpLoopMerge') -or !($jointSolve -match 'OpAtomicOr') -or
-            ($jointSolve -match 'OpGroupNonUniform|OpTypeFloat 16')) {
+            ($jointSolve -match 'OpGroupNonUniform|OpTypeFloat 16|OpTypeInt 64')) {
             throw "$shader lost FP32 arithmetic, traversal or validation"
         }
     }

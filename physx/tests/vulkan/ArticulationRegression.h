@@ -297,7 +297,7 @@ struct DeviceBatch
         std::memcpy(extra.joints.mapped,joints.mapped,size_t(joints.size));
         auto* table=reinterpret_cast<TendonRange*>(static_cast<unsigned char*>(extra.joints.mapped)+joints.size);
         for(uint32_t i=0;i<nt;++i) table[i]={uint32_t(i>tree),uint32_t(i==tree),i>tree?n:0,i==tree?n:0};
-        auto* spring=reinterpret_cast<SpatialTendon*>(table+nt);
+        auto* spring=reinterpret_cast<Tendon*>(table+nt);
         *spring={0,n,0,0,{12,2,8,.125f}};
         auto* v=reinterpret_cast<Attachment*>(spring+1);
         // Mask bits 31, 32 and 63 plus a 127-edge response path.
@@ -347,6 +347,39 @@ struct DeviceBatch
         const auto& impulses=reinterpret_cast<const Vec*>(end)[-1];
         if(!std::isfinite(impulses.x) || !std::isfinite(impulses.y) || !impulses.x || !impulses.y) return false;
         std::puts("Spatial tendon ranges, 64 attachments, 128-link traversal and recovery passed");
+
+        // Keep the same mask and response slices for a 64-node fixed
+        // tendon. Start halfway down the chain, below the floating root.
+        spring->kind=2;
+        if(!extra.dispatch(BadTendon)) return false;
+        spring->kind=FixedTendon;
+        for(uint32_t i=0;i<n;++i)
+        {
+            const uint32_t link=t.first+64+i;
+            if(!b.links[link].dofs) return false;
+            v[i].link=link;
+            v[i].relativeCoefficient={.75f,float(b.controls[b.links[link].dof].axis),0,1.25f};
+        }
+        if(!extra.dispatch(0)) return false;
+        --v[32].link; // no longer a direct child of the specified parent
+        if(!extra.dispatch(BadTendon)) return false;
+        ++v[32].link;
+        const auto params=v[63].relativeCoefficient;
+        v[63].relativeCoefficient.y=6;
+        if(!extra.dispatch(BadTendon)) return false;
+        v[63].relativeCoefficient.y=.5f;
+        if(!extra.dispatch(BadTendon)) return false;
+        v[63].relativeCoefficient.y=params.y>=3?0.f:3.f; // locked axis
+        if(!extra.dispatch(BadTendon)) return false;
+        v[63].relativeCoefficient=params;
+        v[63].relativeCoefficient.x=std::numeric_limits<float>::infinity();
+        if(!extra.dispatch(BadTendon)) return false;
+        v[63].relativeCoefficient=params;
+        if(!extra.dispatch(0) || !pass.begin() ||
+           !pass.recordIteration(pass.cmd,{0,.8f,Combined,false}) || !pass.recordStep(pass.cmd) ||
+           !pass.finish() || *static_cast<const uint32_t*>(extra.scratch.mapped)) return false;
+        if(!std::isfinite(impulses.x) || !impulses.x) return false;
+        std::puts("Fixed tendon 64 nodes, ancestor propagation, axis validation and recovery passed");
         return bind(b,scratch) && dispatch(0);
     }
     bool invalidStep(const Batch& b)

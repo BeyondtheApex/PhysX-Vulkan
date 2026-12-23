@@ -3,16 +3,6 @@
 #include "ArticulationMath.slangh"
 #include "ArticulationCoupling.slangh"
 
-// Each tree owns its deferred impulses. Visit coupled rows in SDK order
-// so a later row sees every earlier impulse, including on shared paths.
-uint localDof(uint i,uint axisId)
-{
-    Link l=links[i];
-    for(uint k=0;k<l.dofs;++k)
-        if(controls[6*p.links+5*(l.dof+k)].x==axisId) return k;
-    return 3;
-}
-
 float3 unitDof(uint k,float value)
 {
     float3 q=0;

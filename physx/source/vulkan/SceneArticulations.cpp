@@ -53,7 +53,7 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
     auto* ranges=reinterpret_cast<a::MimicRange*>(controls+dofs);
     auto* rows=mimics?reinterpret_cast<a::Mimic*>(ranges+owners.size()):nullptr;
     auto* slices=mimics?reinterpret_cast<a::TendonRange*>(rows+mimics):reinterpret_cast<a::TendonRange*>(ranges);
-    auto* springs=tendons?reinterpret_cast<a::SpatialTendon*>(slices+owners.size()):nullptr;
+    auto* springs=tendons?reinterpret_cast<a::Tendon*>(slices+owners.size()):nullptr;
     auto* points=tendons?reinterpret_cast<a::Attachment*>(springs+tendons):nullptr;
     PxU32 index=0,cursor=0,row=0,spring=0,point=0;
     if(!dofs) motion[0]={};
@@ -80,18 +80,32 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
         if(tendons)
         {
             const PxU32 count=data.getSpatialTendonCount(),begin=point;
-            slices[t]={spring,count,begin,0};
+            slices[t]={spring,count+data.getFixedTendonCount(),begin,0};
             for(PxU32 k=0;k<count;++k)
             {
                 auto& tendon=*data.getSpatialTendon(k);
                 const PxU32 n=tendon.getNumAttachments();
-                springs[spring++]={point,n,0,0,{tendon.mStiffness,tendon.mDamping,tendon.mLimitStiffness,tendon.mOffset}};
+                springs[spring++]={point,n,a::SpatialTendon,0,{tendon.mStiffness,tendon.mDamping,tendon.mLimitStiffness,tendon.mOffset}};
                 for(PxU32 j=0;j<n;++j)
                 {
                     const auto& v=tendon.getAttachment(j);
                     if(v.linkInd>=tree.count || v.myInd!=j) { error=a::BadTendon; return false; }
                     points[point++]={tree.first+v.linkInd,v.parent,PxU32(v.children),PxU32(v.children>>32),
                                      vec(v.relativeOffset,v.coefficient),{v.restLength,v.lowLimit,v.highLimit,0}};
+                }
+            }
+            for(PxU32 k=0;k<data.getFixedTendonCount();++k)
+            {
+                auto& tendon=*data.getFixedTendon(k);
+                const PxU32 n=tendon.getNumJoints();
+                springs[spring++]={point,n,a::FixedTendon,0,{tendon.mStiffness,tendon.mDamping,tendon.mLimitStiffness,tendon.mOffset}};
+                for(PxU32 j=0;j<n;++j)
+                {
+                    const auto& v=tendon.getTendonJoint(j);
+                    if(v.linkInd>=tree.count) { error=a::BadTendon; return false; }
+                    points[point++]={tree.first+v.linkInd,v.parent,PxU32(v.children),PxU32(v.children>>32),
+                                     {v.recipCoefficient,float(v.axis),0,v.coefficient},
+                                     j?a::Vec{}:a::Vec{tendon.mRestLength,tendon.mLowLimit,tendon.mHighLimit,0}};
                 }
             }
             slices[t].attachments=point-begin;
@@ -181,8 +195,6 @@ bool SceneArticulations::solve(SceneShapes& shapes,const IG::IslandSim& sim,cons
         auto* owner=Sc::getArticulationSim(sim,nodes[i]);
         if(!owner) return false;
         const auto& data=owner->getArticulationData();
-        if(data.getFixedTendonCount())
-        { error=0x20000; return false; }
         if(!data.getLinkCount() || data.getLinkCount()!=owner->getNbBodies() ||
            data.getLinkCount()>PX_MAX_U32-links || data.getDofs()>PX_MAX_U32-dofs) return false;
         if(data.getMimicJointCount()>PX_MAX_U32-mimics) return false;
@@ -193,6 +205,15 @@ bool SceneArticulations::solve(SceneShapes& shapes,const IG::IslandSim& sim,cons
         {
             auto* tendon=data.getSpatialTendon(j);
             const PxU32 n=tendon?tendon->getNumAttachments():0;
+            if(!n || n>64 || n>PX_MAX_U32-attachments) { error=a::BadTendon; return false; }
+            attachments+=n;
+        }
+        if(data.getFixedTendonCount()>PX_MAX_U32-tendons) return false;
+        tendons+=data.getFixedTendonCount();
+        for(PxU32 j=0;j<data.getFixedTendonCount();++j)
+        {
+            auto* tendon=data.getFixedTendon(j);
+            const PxU32 n=tendon?tendon->getNumJoints():0;
             if(!n || n>64 || n>PX_MAX_U32-attachments) { error=a::BadTendon; return false; }
             attachments+=n;
         }

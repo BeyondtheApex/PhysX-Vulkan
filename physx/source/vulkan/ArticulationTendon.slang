@@ -10,13 +10,17 @@ uint work(uint j) { return traversalBase(p.links)+p.pathCapacity+p.mimics+8*j; }
 // Phase 10 checked the ranges across trees. Validate the local partition
 // and all edges before any response walk. The attachment mask is a pair
 // of words, independent of subgroup width and shaderInt64 support.
-bool validTendon(uint4 t,uint first,uint n)
+uint highestNode(uint2 mask)
+{
+    return mask.y!=0?32+firstbithigh(mask.y):firstbithigh(mask.x);
+}
+bool validTendon(uint4 t,uint first,uint n,bool fixedJoint)
 {
     uint2 pending=uint2(1,0),seen=0;
     for(uint k=0;k<n;++k)
     {
         if(!any(pending)) return false;
-        uint id=pending.y!=0?32+firstbithigh(pending.y):firstbithigh(pending.x);
+        uint id=highestNode(pending);
         if(id>=n) return false;
         uint2 bit=0;
         bit[id>>5]=1u<<(id&31);
@@ -33,7 +37,19 @@ bool validTendon(uint4 t,uint first,uint n)
         else
         {
             if(v.y>=n) return false;
-            if(!any(controls[attachment(first+v.y)].zw&bit)) return false;
+            uint4 parent=controls[attachment(first+v.y)];
+            if(!any(parent.zw&bit)) return false;
+            if(fixedJoint)
+            {
+                // Fixed tendon edges follow actual joints. Node numbering
+                // from the SDK is parent first, which the reverse pass uses.
+                float axisId=asfloat(controls[at+1].y);
+                if(v.y>=id || v.x==t.x || links[v.x].parent!=parent.x ||
+                   axisId<0 || axisId>=6 || floor(axisId)!=axisId) return false;
+                uint localAxis=localDof(v.x,uint(axisId));
+                if(localAxis>=3) return false;
+                scratch[work(first+id)].x=links[v.x].dof+localAxis;
+            }
         }
         pending|=v.zw;
     }
@@ -48,7 +64,7 @@ float3 spring(float k,float damping,float response)
     return float3(kx*p.stepDt,-x*a,p.tgs!=0?1:1-x);
 }
 
-void setupLeaf(uint root,uint a,uint b,Pair row0,Pair row1,float4 params,uint dst)
+void setupSpring(uint root,uint a,uint b,Pair row0,Pair row1,float4 params,uint dst)
 {
     uint i=a,j=b;
     while(i!=j)
@@ -97,7 +113,7 @@ void measure(uint root,uint first,float4 params,bool setup)
     Pair row0=(Pair)0;
     while(any(pending))
     {
-        uint id=pending.y!=0?32+firstbithigh(pending.y):firstbithigh(pending.x);
+        uint id=highestNode(pending);
         pending[id>>5]^=1u<<(id&31);
         uint at=attachment(first+id);
         uint4 v=controls[at];
@@ -116,10 +132,18 @@ void measure(uint root,uint first,float4 params,bool setup)
         {
             scratch[work(first+count++)].y=first+id;
             Pair row1=pairOf(normal,orderedCross(rb,normal));
-            setupLeaf(root,controls[start].x,v.x,row0,row1,params,work(first+id));
+            setupSpring(root,controls[start].x,v.x,row0,row1,params,work(first+id));
         }
     }
     if(setup) scratch[work(first)].z=count;
+}
+
+Pair childDelta(uint i,Pair dv)
+{
+    Link l=links[i];
+    dv.bottom+=orderedCross(dv.top,offsetOfLink(i,l));
+    float3 rhs=projectedRhs(l,dv,read3(solverBase(i)+4));
+    return addPair(dv,jointVelocity(l,rhs,(Pair)0));
 }
 
 Pair liveVelocity(uint tree,uint root,uint end)
@@ -137,10 +161,7 @@ Pair liveVelocity(uint tree,uint root,uint end)
     while(i!=end)
     {
         i=scratch[traversalBase(i)+1].x;
-        Link l=links[i];
-        dv.bottom+=orderedCross(dv.top,offsetOfLink(i,l));
-        float3 rhs=projectedRhs(l,dv,read3(solverBase(i)+4));
-        dv=addPair(dv,jointVelocity(l,rhs,(Pair)0));
+        dv=childDelta(i,dv);
     }
     return addPair(dv,readPair(accelBase(end)+4));
 }
@@ -180,6 +201,8 @@ void solveLeaves(uint tree,uint root,uint first)
     }
 }
 
+#include "ArticulationFixedTendon.slangh"
+
 [numthreads(64,1,1)]
 void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
@@ -194,18 +217,24 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     if(scratch[traversalBase(t.x)].w>=2) { fail(512); return; }
     uint4 range=controls[tendonTable()+tree];
     uint cursor=range.z,end=cursor+range.w;
+    uint previousKind=0;
     for(uint j=range.x;j<range.x+range.y;++j)
     {
         uint at=tendonTable()+p.trees+2*j;
         uint2 slice=controls[at].xy;
+        uint kind=controls[at].z;
         float4 params=asfloat(controls[at+1]);
         if(p.phase==26)
         {
             if(slice.x!=cursor || slice.y==0 || slice.y>64 || slice.y>end-cursor || !all(isfinite(params)))
             { fail(4096); return; }
-            if(!validTendon(t,cursor,slice.y)) { fail(4096); return; }
-            measure(t.x,cursor,params,true);
+            if(kind>1 || kind<previousKind) { fail(4096); return; }
+            previousKind=kind;
+            if(!validTendon(t,cursor,slice.y,kind!=0)) { fail(4096); return; }
+            if(kind==0) measure(t.x,cursor,params,true);
+            else setupFixed(t.x,cursor,params);
         }
+        else if(kind!=0) solveFixed(tree,t.x,cursor,slice.y,params.w);
         else
         {
             if(p.tgs!=0) measure(t.x,cursor,params,false);

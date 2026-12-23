@@ -521,11 +521,15 @@ def compare_articulations(expected, actual):
     layout += [("art", mode, frame, tree, 108 + 6*(tree == 2) + 3*bool(mode & 8))
                for mode in (16, 17, 18, 19, 21, 23, 24, 25, 26, 27, 29, 31)
                for frame in range(12) for tree in range(3)]
+    layout += [("art", mode, frame, tree, 108 + 6*(tree == 2) + 3*bool(mode & 8))
+               for features in (32, 40, 48, 56) for solver in (0, 1, 2, 3, 5, 7)
+               for mode in (features | solver,) for frame in range(12) for tree in range(3)]
     layout += [("idle", tgs, frame, 0, 6) for tgs in range(2) for frame in range(10)]
     if min(len(expected), len(actual)) < len(layout):
         raise ValueError("Missing articulation trace")
     total = differences = coupled = spatial = spatial_diff = 0
-    spatial_max = 0.0
+    fixed = fixed_diff = 0
+    fixed_max = spatial_max = 0.0
     worst = 0.0
     for (tag, mode, frame, tree, fields), a, b in zip(layout, expected[-len(layout):], actual[-len(layout):]):
         key = [tag, str(mode), str(frame), str(tree)]
@@ -540,7 +544,21 @@ def compare_articulations(expected, actual):
             if 8 <= mode < 16:
                 coupled += 1
             tolerance = 1e-8 if mode < 8 and tree == 2 and index >= 2 else 0
-            if mode & 16:
+            if mode & 32:
+                fixed += 1
+                fixed_diff += int(delta != 0)
+                fixed_max = max(fixed_max, delta)
+                # Non-mimic trees with fixed bases agree exactly. Keep
+                # the sleep state exact for every topology, and separate
+                # the derivative tolerances from those for positions.
+                if index >= 2 and (tree == 0 or mode & 8):
+                    link_start = fields - 4*25
+                    if index < link_start:
+                        tolerance = (1e-8, 2e-7, 8e-6)[(index-2) % 3]
+                    else:
+                        component = (index-link_start) % 25
+                        tolerance = 2e-6 if component < 7 else 1e-6 if component < 13 else 8e-6
+            elif mode & 16:
                 spatial += 1
                 spatial_diff += int(delta != 0)
                 spatial_max = max(spatial_max, delta)
@@ -560,6 +578,7 @@ def compare_articulations(expected, actual):
             total += 1
             differences += int(delta != 0)
             worst = max(worst, delta)
+    print(f"Public fixed tendons {fixed} fields, {fixed_diff} differences, max abs {fixed_max:.9g}")
     print(f"Public spatial tendons {spatial} fields, {spatial_diff} differences, max abs {spatial_max:.9g}")
     print(f"Public mimic joints {coupled} fields match exactly")
     print(f"Public articulations {total} fields, {differences} differences, max abs {worst:.9g}")

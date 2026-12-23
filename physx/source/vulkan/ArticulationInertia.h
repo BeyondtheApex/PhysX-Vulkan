@@ -55,7 +55,7 @@ public:
     // one entry per edge between endpoints, across both branches.
     // The stack is transient and its unused entries are unspecified.
     // One Vec per mimic joint follows the path stack (DOFs and response).
-    // Eight Vec per attachment hold length, leaf order, rows, springs and impulses.
+    // Eight Vec per attachment or tendon joint hold length, leaf order, rows, springs and impulses.
     static PxU64 bytes(PxU32 trees,PxU32 links,PxU32 dofs,bool local,PxU32 pairs=0,PxU32 pathCapacity=0,bool setup=false,bool solve=false,bool integrate=false,PxU32 mimics=0,PxU32 attachments=0)
     {
         const PxU64 base=(1+PxU64(trees))*sizeof(articulation::Vec)+PxU64(links)*sizeof(articulation::Inertia)
@@ -73,7 +73,7 @@ public:
     {
         return PxU64(links)*sizeof(articulation::Frame)+PxU64(dofs)*sizeof(articulation::Control)+
                (mimics?PxU64(trees)*sizeof(articulation::MimicRange)+PxU64(mimics)*sizeof(articulation::Mimic):0)+
-               (tendons?PxU64(trees)*sizeof(articulation::TendonRange)+PxU64(tendons)*sizeof(articulation::SpatialTendon)+
+               (tendons?PxU64(trees)*sizeof(articulation::TendonRange)+PxU64(tendons)*sizeof(articulation::Tendon)+
                         PxU64(attachments)*sizeof(articulation::Attachment):0);
     }
     bool prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulation::Vec gravityDt,bool substeps,bool local,

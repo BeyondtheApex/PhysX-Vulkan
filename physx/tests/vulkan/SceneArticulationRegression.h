@@ -34,6 +34,8 @@ static bool run(PxPhysics& physics,DeviceContext& context,unsigned mode,FILE* tr
         box->release();
     }
     const bool coupled=(mode&8)!=0;
+    PxArticulationFixedTendon* fixed=nullptr;
+    PxArticulationTendonJoint* branch=nullptr;
     PxArticulationSpatialTendon* spatial=nullptr;
     PxArticulationAttachment* tip=nullptr;
     PxArticulationMimicJoint* edited=nullptr;
@@ -137,6 +139,43 @@ static bool run(PxPhysics& physics,DeviceContext& context,unsigned mode,FILE* tr
                 other->setLimitParameters({.875f,1.f});
             }
         }
+        if(mode&32)
+        {
+            auto* tendon=art->createFixedTendon();
+            if(!tendon) return false;
+            tendon->setStiffness(26.f);
+            tendon->setDamping(1.375f);
+            tendon->setLimitStiffness(32.f);
+            tendon->setRestLength(.0078125f);
+            tendon->setOffset(t==1?-.03125f:.03125f);
+            tendon->setLimitParameters({-.015625f,.015625f});
+            // Include a dummy root coefficient as in SnippetFixedTendon.
+            // Different axes, signed coefficients and a non-reciprocal
+            // gain distinguish the coordinate sum from the reaction.
+            auto* root=tendon->createTendonJoint(nullptr,Axis::eSWING2,42.f,1.f/42.f,links[t][0]);
+            if(!root) return false;
+            auto* hinge=tendon->createTendonJoint(root,Axis::eSWING2,1.25f,.8f,links[t][1]);
+            if(!hinge) return false;
+            if(t!=1)
+            {
+                auto* slider=tendon->createTendonJoint(root,Axis::eY,-.75f,-1.5f,links[t][2]);
+                if(!slider) return false;
+                if(!t) { fixed=tendon; branch=slider; }
+            }
+            if(coupled && !tendon->createTendonJoint(hinge,Axis::eY,2.f,.5f,links[t][3])) return false;
+            if(coupled && t==1)
+            {
+                // A second tendon starts below the articulation root and
+                // reads the joint velocity changed by the preceding row.
+                auto* nested=art->createFixedTendon();
+                if(!nested) return false;
+                nested->setStiffness(9.f);
+                nested->setDamping(.625f);
+                nested->setRestLength(.0625f);
+                auto* start=nested->createTendonJoint(nullptr,Axis::eSWING2,1,1,links[t][1]);
+                if(!start || !nested->createTendonJoint(start,Axis::eY,1,1,links[t][3])) return false;
+            }
+        }
         if(!scene->addArticulation(*art)) return false;
         cache[t]=art->createCache();
         if(!cache[t] || art->getDofs()!=(t==2?4u:2u)+unsigned(coupled)) return false;
@@ -150,6 +189,16 @@ static bool run(PxPhysics& physics,DeviceContext& context,unsigned mode,FILE* tr
             arts[2]->copyInternalStateToCache(*cache[2],PxArticulationCacheFlag::eFORCE);
             cache[2]->jointForce[1]=.35f;
             arts[2]->applyCache(*cache[2],PxArticulationCacheFlag::eFORCE);
+        }
+        if(fixed && frame==7)
+        {
+            fixed->setOffset(-.046875f);
+            fixed->setRestLength(.015625f);
+            fixed->setLimitParameters({-.025f,.0125f});
+            fixed->setStiffness(38.f);
+            fixed->setLimitStiffness(16.f);
+            fixed->setDamping(2.25f);
+            branch->setCoefficient(Axis::eY,.625f,1.75f);
         }
         if(spatial && frame==5)
         {
@@ -497,13 +546,125 @@ static bool springs(PxPhysics& physics,DeviceContext& context,bool tgs)
     std::printf("Spatial springs %s max error %.9g %s\n",tgs?"TGS":"PGS",worst,ok?"passed":"FAILED");
     return ok;
 }
+// Two independent, unit-axis sliders on a fixed base. Explicitly compute
+// the scalar spring recurrence, averaging over the two joint axes and
+// applying the user-supplied gains independently of length coefficients.
+static bool fixedSprings(PxPhysics& physics,DeviceContext& context,bool tgs)
+{
+    Dispatcher dispatcher;
+    PxSceneDesc desc(physics.getTolerancesScale());
+    desc.cpuDispatcher=&dispatcher;
+    desc.gravity=PxVec3(0);
+    desc.filterShader=filter;
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.solverType=tgs?PxSolverType::eTGS:PxSolverType::ePGS;
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+#ifdef TEST_CUDA
+    desc.cudaContextManager=&context;
+    auto* scene=physics.createScene(desc);
+#else
+    auto* scene=PxCreateVulkanScene(physics,desc,context);
+#endif
+    if(!scene) return false;
+    constexpr unsigned count=67;
+    constexpr float dt=1.f/64;
+    constexpr double mass[]={2,4},coefficient[]={2,-1},gain[]={.5,-1.5};
+    PxArticulationReducedCoordinate* trees[count]={};
+    PxArticulationJointReducedCoordinate* joints[count][2]={};
+    for(unsigned i=0;i<count;++i)
+    {
+        auto* art=trees[i]=physics.createArticulationReducedCoordinate();
+        if(!art) return false;
+        art->setArticulationFlag(PxArticulationFlag::eFIX_BASE,true);
+        art->setSolverIterationCounts(1,1);
+        art->setSleepThreshold(0); // compare all oscillations, including the damped tail
+        auto* root=art->createLink(nullptr,PxTransform(PxIdentity));
+        if(!root) return false;
+        PxArticulationLink* sliders[2];
+        for(unsigned j=0;j<2;++j)
+        {
+            auto* link=sliders[j]=art->createLink(root,PxTransform(PxIdentity));
+            if(!link) return false;
+            link->setMass(float(mass[j]));
+            link->setLinearDamping(0);
+            link->setAngularDamping(0);
+            auto* joint=joints[i][j]=link->getInboundJoint();
+            joint->setJointType(PxArticulationJointType::ePRISMATIC);
+            joint->setMotion(PxArticulationAxis::eX,PxArticulationMotion::eFREE);
+        }
+        if(i%5)
+        {
+            auto* cable=art->createFixedTendon();
+            if(!cable) return false;
+            cable->setStiffness(64);
+            cable->setDamping(2);
+            cable->setLimitStiffness(32);
+            cable->setLimitParameters({-.125f,.125f});
+            cable->setOffset(i%2?.25f:-.25f);
+            auto* anchor=cable->createTendonJoint(nullptr,PxArticulationAxis::eX,42,1.f/42,root);
+            if(!anchor) return false;
+            for(unsigned j=0;j<2;++j)
+                if(!cable->createTendonJoint(anchor,PxArticulationAxis::eX,float(coefficient[j]),
+                                            float(gain[j]),sliders[j])) return false;
+        }
+        if(!scene->addArticulation(*art)) return false;
+    }
+    double x[count][2]={},v[count][2]={},worst=0;
+    bool ok=true;
+    for(unsigned frame=0;frame<256 && ok;++frame)
+    {
+        scene->simulate(dt);
+        PxU32 error=0;
+        if(!scene->fetchResults(true,&error) || error) { ok=false; break; }
+        for(unsigned i=0;i<count && ok;++i)
+        {
+            double applied[2]={},bound[2]={};
+            const double q=2*x[i][0]-x[i][1];
+            for(unsigned it=0;it<2 && i%5;++it)
+            {
+                const double length=(tgs?2*x[i][0]-x[i][1]:q)+(i%2?.25:-.25);
+                const double speed=2*v[i][0]-v[i][1];
+                const double limit=length>.125?length-.125:length<-.125?length+.125:0;
+                for(unsigned j=0;j<2;++j)
+                {
+                    const double a=dt*(64*dt+2),b=dt*(32*dt+2);
+                    const double r=1/(1+a/mass[j]),l=1/(1+b/mass[j]);
+                    const double force=applied[j]*(tgs?1:1-r)-.5*gain[j]*r*(64*dt*length+a*speed);
+                    const double stop=bound[j]*(tgs?1:1-l)-.5*gain[j]*l*32*dt*limit;
+                    v[i][j]+=(force-applied[j]+stop-bound[j])/mass[j];
+                    if(!it) x[i][j]+=dt*v[i][j];
+                    applied[j]=force;
+                    bound[j]=stop;
+                }
+            }
+            for(unsigned j=0;j<2;++j)
+            {
+                const double pos=joints[i][j]->getJointPosition(PxArticulationAxis::eX);
+                const double vel=joints[i][j]->getJointVelocity(PxArticulationAxis::eX);
+                worst=PxMax(worst,PxMax(std::abs(x[i][j]-pos),std::abs(v[i][j]-vel)));
+                if(!std::isfinite(pos) || !std::isfinite(vel) || worst>(frame<8?3.e-7:8.e-7))
+                {
+                    std::printf("Fixed slider frame %u tree %u joint %u expected %.9g %.9g got %.9g %.9g\n",
+                                frame,i,j,x[i][j],v[i][j],pos,vel);
+                    ok=false;
+                }
+            }
+        }
+    }
+    for(auto* tree:trees) tree->release();
+    scene->release();
+    std::printf("Fixed springs %s 67 trees 256 frames max error %.9g %s\n",tgs?"TGS":"PGS",worst,ok?"passed":"FAILED");
+    return ok;
+}
 static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace)
 {
     bool ok=true;
-    for(unsigned mode:{0u,1u,2u,3u,5u,7u,8u,9u,10u,11u,13u,15u,16u,17u,18u,19u,21u,23u,24u,25u,26u,27u,29u,31u})
-        if(!run(physics,context,mode,trace)) { ok=false; break; }
+    for(unsigned features=0;features<64 && ok;features+=8)
+        for(unsigned solver:{0u,1u,2u,3u,5u,7u})
+            if(!run(physics,context,features|solver,trace)) { ok=false; break; }
     for(bool tgs:{false,true})
         for(bool explicitVelocity:{false,true}) ok &= projection(physics,context,tgs,explicitVelocity);
+    for(bool tgs:{false,true}) ok &= fixedSprings(physics,context,tgs);
     for(bool tgs:{false,true}) ok &= springs(physics,context,tgs);
     for(bool tgs:{false,true}) ok &= sleep(physics,context,tgs,trace);
     return ok;

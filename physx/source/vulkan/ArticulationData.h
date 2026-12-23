@@ -64,20 +64,24 @@ struct Mimic
 };
 static_assert(sizeof(MimicRange)==16 && sizeof(Mimic)==32,"Mimic joint ABI");
 
-// Spatial tendon tables follow any mimic data. Link indices are global,
-// attachment indices within a tendon (including child bits) are local.
+// Tendons follow any mimic data, spatial before fixed in each tree.
+// Link indices are global, node indices and child bits are tendon-local.
 struct TendonRange { uint32_t first,count,begin,attachments; };
-struct SpatialTendon
+enum TendonKind : uint32_t { SpatialTendon=0, FixedTendon=1 };
+struct Tendon
 {
-    uint32_t begin,count,pad0,pad1;
+    uint32_t begin,count,kind,pad;
     Vec spring; // stiffness, damping, limit stiffness, offset
 };
 struct Attachment
 {
     uint32_t link,parent,childrenLow,childrenHigh;
+    // Spatial: relative offset (xyz), coefficient (w), leaf lengths.
+    // Fixed: reciprocal coefficient (x), axis (y), coefficient (w),
+    // and the tendon lengths in the root node.
     Vec relativeCoefficient,restLowHigh;
 };
-static_assert(sizeof(TendonRange)==16 && sizeof(SpatialTendon)==32 && sizeof(Attachment)==48,"Spatial tendon ABI");
+static_assert(sizeof(TendonRange)==16 && sizeof(Tendon)==32 && sizeof(Attachment)==48,"Tendon ABI");
 struct JointRow
 {
     Spatial row0,row1,deltaA,deltaB;
