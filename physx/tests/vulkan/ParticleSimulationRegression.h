@@ -20,6 +20,7 @@ struct ResidentChecks : ParticleUsers
             {c.step(),c.maxVelocity(),c.mixing(),c.epsilon(),c.locks(),c.steps()},
             c.limit(),.0625f,c.meta.data()+1+n,c.meta.data()+1+n+groups,&boundary
         };
+        if(!c.mode && !boundFrame(pass,step,c,first)) return false;
         U status=0;
         auto record=[&]() { return simulation.record(pass.cmd,step,slices,4); };
         auto submit=[&](U expected) {

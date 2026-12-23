@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "Context.h"
-#include "PxVulkanParticleBuffer.h"
+#include "ParticleBindings.h"
 #include "PxPhysics.h"
 #include "NpFactory.h"
 #include "NpPhysics.h"
@@ -16,7 +16,7 @@ void pointerError()
 }
 
 template<class Api>
-class Storage : public Api, public PxUserAllocated
+class Storage : public BoundStorage<Api>, public PxUserAllocated
 {
     Context& ctx;
     Buffer arrays[5];
@@ -25,10 +25,10 @@ class Storage : public Api, public PxUserAllocated
     PxU32 active=0;
     const char* label=nullptr;
 protected:
-    PxU32 flags=0;
+    using BoundStorage<Api>::link;
 public:
     Storage(Context& context,PxU32 count,PxType type)
-        : Api(type),ctx(context),capacity(count),id(PxU32(PxAtomicIncrement(&nextId))-1)
+        : BoundStorage<Api>(type),ctx(context),capacity(count),id(PxU32(PxAtomicIncrement(&nextId))-1)
     {
         ctx.acquireReference();
     }
@@ -54,24 +54,24 @@ public:
     PxU32* getPhases() const override { pointerError(); return nullptr; }
     void setNbActiveParticles(PxU32 count) override
     {
+        if(!link.writable()) return;
         if(count>capacity)
         {
             PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Active particles exceed buffer capacity.");
             return;
         }
         if(count!=active)
-            flags|=PxParticleBufferFlag::eUPDATE_POSITION|PxParticleBufferFlag::eUPDATE_VELOCITY|PxParticleBufferFlag::eUPDATE_PHASE;
+            link.flags|=PxParticleBufferFlag::eUPDATE_POSITION|PxParticleBufferFlag::eUPDATE_VELOCITY|PxParticleBufferFlag::eUPDATE_PHASE;
         active=count;
     }
     PxU32 getNbActiveParticles() const override { return active; }
     PxU32 getMaxParticles() const override { return capacity; }
-    PxU32 getFlatListStartIndex() const override { return 0; }
-    void raiseFlags(PxParticleBufferFlag::Enum value) override { flags|=value; }
     PxU32 getUniqueId() const override { return id; }
     void setName(const char* name) override { label=name; }
     const char* getName() const override { return label; }
     void release() override
     {
+        if(!link.detach()) return;
         const PxBase* observed=this;
         void* data=this->userData;
         NpFactory::getInstance().onParticleBufferRelease(this);
@@ -85,7 +85,11 @@ class Regular final : public Storage<PxVulkanParticleBuffer>
 public:
     Regular(Context& ctx_,PxU32 n,PxU32) : Storage(ctx_,n,PxConcreteType::ePARTICLE_BUFFER) {}
     const char* getConcreteTypeName() const override { return "PxParticleBuffer"; }
-    bool isKindOf(const char* name) const override { PX_IS_KIND_OF(name,"PxParticleBuffer",PxBase); }
+    bool isKindOf(const char* name) const override
+    {
+        if(!Pxstrcmp(name,PxTypeInfo<RegularStorage>::name())) return true;
+        PX_IS_KIND_OF(name,"PxParticleBuffer",PxBase);
+    }
 };
 
 class Diffuse final : public Storage<PxVulkanParticleAndDiffuseBuffer>
@@ -99,6 +103,7 @@ public:
     const char* getConcreteTypeName() const override { return "PxParticleAndDiffuseBuffer"; }
     bool isKindOf(const char* name) const override
     {
+        if(!Pxstrcmp(name,PxTypeInfo<DiffuseStorage>::name())) return true;
         if(!Pxstrcmp(name,"PxParticleBuffer")) return true;
         PX_IS_KIND_OF(name,"PxParticleAndDiffuseBuffer",PxBase);
     }
@@ -107,19 +112,21 @@ public:
     PxU32 getNbActiveDiffuseParticles() const override { return 0; }
     void setMaxActiveDiffuseParticles(PxU32 count) override
     {
+        if(!link.writable()) return;
         if(count>maximum)
         {
             PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Diffuse limit exceeds buffer capacity.");
             return;
         }
         limit=count;
-        flags|=PxParticleBufferFlag::eUPDATE_DIFFUSE_PARAM;
+        link.flags|=PxParticleBufferFlag::eUPDATE_DIFFUSE_PARAM;
     }
     PxU32 getMaxDiffuseParticles() const override { return maximum; }
     void setDiffuseParticleParams(const PxDiffuseParticleParams& value) override
     {
+        if(!link.writable()) return;
         params=value;
-        flags|=PxParticleBufferFlag::eUPDATE_DIFFUSE_PARAM;
+        link.flags|=PxParticleBufferFlag::eUPDATE_DIFFUSE_PARAM;
     }
     PxDiffuseParticleParams getDiffuseParticleParams() const override { return params; }
 };

@@ -3,6 +3,9 @@
 #include "ParticleFrame.h"
 #include "ParticleTransfer.h"
 #include "ParticleSimulation.h"
+#include "ParticleBindings.h"
+#include "PxPhysics.h"
+#include "common/PxTolerancesScale.h"
 #include "ParticleTransferCases.h"
 #include "RegressionDevice.h"
 #include "ParticleCases.h"
@@ -273,6 +276,7 @@ struct Batch
     }
 };
 
+#include "ParticleBindingRegression.h"
 #include "ParticleSimulationRegression.h"
 
 bool test(vk::Context& ctx,std::ifstream& input)
@@ -425,6 +429,7 @@ bool test(vk::Context& ctx,std::ifstream& input)
     for(U m=0;m<7;++m) std::printf("Particle mode %u position %u velocity %u\n",m,byMode[m][0],byMode[m][1]);
     std::printf("Particle iterations: %u, %u/%u differ, %u position changes, %u friction impulses\n",
                 iterations,changed,updated,positionChanges,friction);
+    std::puts("Particle SDK: 3 mixed-buffer systems, exact scatter, pending flags, retry, resize and detach passed");
     std::puts("Particle residency: 12 multi-frame systems, cancellation, GPU rejection, recovery and empty layout passed");
     const bool fluidOK=fluid.report();
     if(!TransferChecks(ctx).run(pass,input)) { std::puts("Particle transfers failed"); return false; }
@@ -483,7 +488,9 @@ int main(int argc,char** argv)
     auto* ctx=PxCreateVulkanContext(*foundation,config);
     if(!ctx) return 5;
     regressionDevice::report(*ctx);
-    const bool ok=test(static_cast<vk::Context&>(*ctx),input);
+    auto* physics=PxCreatePhysics(PX_PHYSICS_VERSION,*foundation,PxTolerancesScale());
+    const bool ok=physics && test(static_cast<vk::Context&>(*ctx),input);
+    if(physics) physics->release();
     ctx->release();
     foundation->release();
     return ok && !errors.failed?0:6;

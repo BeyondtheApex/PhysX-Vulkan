@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "ParticleBindings.h"
+
+namespace physx { namespace vk {
+namespace {
+constexpr PxU32 mainFlags=PxParticleBufferFlag::eUPDATE_POSITION|
+    PxParticleBufferFlag::eUPDATE_VELOCITY|PxParticleBufferFlag::eUPDATE_PHASE;
+
+void clear(ParticleLink& link)
+{
+    link.owner=nullptr;
+    link.buffer=nullptr;
+    link.start=0;
+    link.busy=false;
+}
+}
+
+bool ParticleLink::writable() const
+{
+    if(!busy) return true;
+    PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,
+        "Particle buffer has an outstanding Vulkan simulation submission.");
+    return false;
+}
+
+bool ParticleLink::detach()
+{
+    return writable() && (!owner || owner->remove(*buffer));
+}
+
+ParticleBindings::~ParticleBindings()
+{
+    PX_ASSERT(!pending);
+    for(PxU32 i=0;i<size();++i) clear(at(i));
+}
+
+bool ParticleBindings::attach(ParticleLink& link,PxParticleBuffer& buffer,const PxVulkanParticleViews& views,
+                              PxArray<ParticleLink*>& list)
+{
+    if(pending || link.owner || views.context!=&ctx || !list.pushBack(&link)) return false;
+    changed=true;
+    link.index=list.size()-1;
+    link.owner=this;
+    link.buffer=&buffer;
+    link.flags|=mainFlags;
+    return true;
+}
+
+bool ParticleBindings::add(PxParticleBuffer& buffer)
+{
+    if(auto* b=buffer.is<RegularStorage>()) return attach(b->link,buffer,b->getVulkanViews(),regular);
+    if(auto* b=buffer.is<DiffuseStorage>()) return attach(b->link,buffer,b->getVulkanViews(),diffuse);
+    return false;
+}
+
+bool ParticleBindings::remove(PxParticleBuffer& buffer)
+{
+    if(pending) return false;
+    auto* a=buffer.is<RegularStorage>();
+    auto* b=buffer.is<DiffuseStorage>();
+    if(!a && !b) return false;
+    auto& list=a?regular:diffuse;
+    auto& link=a?a->link:b->link;
+    if(link.owner!=this) return false;
+    const PxU32 index=link.index;
+    list.replaceWithLast(index);
+    if(index<list.size()) list[index]->index=index;
+    clear(link);
+    changed=true;
+    return true;
+}
+
+bool ParticleBindings::recordMain(VkCommandBuffer cmd,const ParticleStep& step)
+{
+    if(pending || !slices.resize(size())) return false;
+    for(PxU32 i=0;i<size();++i)
+    {
+        ParticleLink& link=at(i);
+        if(changed)
+        {
+            link.flags|=mainFlags;
+            if(i>=regular.size()) link.flags|=PxParticleBufferFlag::eUPDATE_DIFFUSE_PARAM;
+        }
+        PxParticleBuffer& b=*link.buffer;
+        const PxVulkanParticleViews v=i<regular.size()?static_cast<RegularStorage&>(b).getVulkanViews()
+                                                      :static_cast<DiffuseStorage&>(b).getVulkanViews();
+        const PxU32 n=b.getMaxParticles();
+        const VkDeviceSize bytes=16ull*n;
+        slices[i]={b.getUniqueId(),n,b.getNbActiveParticles(),link.flags&mainFlags,
+                   {v.positionInvMass,VK_NULL_HANDLE,bytes},{v.velocity,VK_NULL_HANDLE,bytes},
+                   {v.phase,VK_NULL_HANDLE,4ull*n},{}};
+    }
+    if(!simulation.record(cmd,step,slices.begin(),size())) return false;
+    for(PxU32 i=0;i<size();++i)
+    {
+        ParticleLink& link=at(i);
+        link.busy=true;
+        // A new raiseFlags during flight must survive even if it targets
+        // the same attribute. Return these bits on cancellation or error.
+        link.flags&=~slices[i].flags;
+    }
+    pending=true;
+    return true;
+}
+
+bool ParticleBindings::complete(bool submitted,PxU32& status)
+{
+    if(!pending) return false;
+    pending=false;
+    const bool success=simulation.complete(submitted,status);
+    if(success) changed=false;
+    for(PxU32 i=0;i<size();++i)
+    {
+        ParticleLink& link=at(i);
+        link.busy=false;
+        if(success) link.start=simulation.committed()->offset(i);
+        else link.flags|=slices[i].flags;
+    }
+    return success;
+}
+} }

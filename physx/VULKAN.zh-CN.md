@@ -71,6 +71,14 @@ python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validatio
 
 [应用侧测试](tests/vulkan/ParticleBufferRegression.h)对 513 个常规粒子和 257 个弥散粒子的设备数组逐字写入和读回，同时检查零弥散容量、越界拒绝、引用保活及内存释放通知。SDK 关闭时自动回收未显式释放的 Vulkan 缓冲区。此测试没有向粒子系统添加缓冲区。
 
+[粒子缓冲区绑定](source/vulkan/ParticleBindings.cpp)接收 SDK 创建的常规和弥散缓冲区，按类别分别维护，上游同类列表的末项填补移除位置。成员增删触发全部主粒子属性刷新。提交期间拒绝解绑、释放和改活跃数，允许再次标记属性。失败恢复被消费的更新位，成功后更新 `getFlatListStartIndex()`。解绑时偏移归零。这里只处理主粒子，弥散参数有独立更新位。
+
+[汇入与回写](source/vulkan/ParticleTransfer.cpp)以活跃数计算扁平偏移，以容量作为内部数组步长。主机按 ID 整理范围。GPU 从用户数组读取已标记属性和新粒子，从上次提交的设备数据搬移未更新属性。[回写着色器](source/vulkan/ParticleTransfer.slang)检查整个系统的最终状态，只写活跃区的位置、逆质量和速度。格式 `PhysX-4f5f4773/Particles/10` 追加[固定提交的两个原始搬运内核](tests/vulkan/ParticleTransferReference.cuh)输出。11 个缓冲区、855 个活跃粒子及尾部保护区逐字一致。另测重排、缩减、扩展、缓冲区别名和失败不回写。
+
+[常驻执行器](source/vulkan/ParticleSimulation.cpp)将自碰撞链录入调用方的命令缓冲区。每系统允许一个未完成帧，双份扁平状态和元数据，共用临时空间与计算管线。TGS 首个子步前合并预测错误。提交完成后只读回四字节状态，成功才切换数据。失败后复用上一帧，设备丢失仍需重建。带静止姿态的内部用例要求所有活跃段都提供该数组，公开的主粒子缓冲区没有这个字段。
+
+[跨帧测试](tests/vulkan/ParticleSimulationRegression.h)的 12 个系统覆盖取消、错误相位、丢弃未标记的修改、恢复和清空布局。首帧参与原版 CUDA 逐字对照，下一帧与独立重建的 Vulkan 执行比较。[绑定测试](tests/vulkan/ParticleBindingRegression.h)对 128、4,095 和 8,193 个粒子使用真实 SDK 对象，检查反序绑定、回写、重试、偏移和释放。测试直接调用内部调度，公开 `PxPBDParticleSystem`、场景生命周期、回调、刚体与 FEM 耦合和弥散生成尚未接通。
+
 [开发包生成脚本](tests/vulkan/MakeSdkKit.py)与离线回归包用途不同。在干净提交上完成回归后，从工作区根目录的 MSVC x64 开发环境执行 `python -B engine/physx/tests/vulkan/MakeSdkKit.py out/PhysX-Vulkan-SDK.zip`，输出名必须尚不存在。默认使用 `out/vk`。脚本检查源码和构建选项，构建及安装 SDK，检查运行库依赖，附带示例和许可证，解压核对文件后重新构建并运行外部客户端。通过后才发布目标文件。客户端验证不替代完整回归。包内的 SHA-256 清单用于检查文件完整性，不能认证发布者。
 
 [安装后客户端](tests/vulkan/InstalledClient)不依赖 PhysX 源码路径。Windows 的 MSVC 开发环境中，在工作区根目录运行以下命令。使用 Release 动态库，CMake 通过导入目标传递 Vulkan 后端和无 CUDA 编译选项，应用另外查找 Vulkan 开发包。默认错误回调需链接 PhysXExtensions。
