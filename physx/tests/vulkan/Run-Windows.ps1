@@ -81,6 +81,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]ArticulationSelfResponse.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationJoints.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationMimic.inl') -or
+                !($dependencies -match 'vulkan[/\\]ArticulationContactPrep.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationImpulses.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationTendon.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationSolve.inl') -or
@@ -202,7 +203,7 @@ function New-TgsReference {
     if (!$art) { throw 'CUDA articulation compile information missing' }
     $artKernel = (Get-ChildItem $build -Recurse -Filter 'forwardDynamic2.cu.obj').FullName
     $artFlags = [regex]::Matches($art.command,'(?:-I|-D)(?:"[^"]+"|[^ ]+)') | ForEach-Object { $_.Value.Replace('"','') }
-    nvcc -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @artFlags -use_fast_math "-I$root/gpuarticulation/src/CUDA" -c "$PSScriptRoot/ArticulationReference.cu" -o "$build/art-driver.obj"
+    nvcc -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @artFlags -use_fast_math "-I$root/gpuarticulation/src/CUDA" "-I$root/gpusolver/src/CUDA" -c "$PSScriptRoot/ArticulationReference.cu" -o "$build/art-driver.obj"
     if ($LASTEXITCODE) { throw 'Articulation reference driver compilation failed' }
     # Keep the shipped fast-math kernel. Compile a second copy of the pinned
     # source with a correctly rounded friction-cone sqrt for mixed joint graphs.
@@ -239,7 +240,7 @@ function Invoke-TgsRegression([string]$Reference) {
         ($advance -match 'OpGroupNonUniform|OpTypeFloat 16')) {
         throw 'Articulation frame transition lost validation or DOF traversal'
     }
-    foreach ($shader in 'ArticulationImpulses','ArticulationTendon','ArticulationMimic','ArticulationSolve','ArticulationVelocity','ArticulationStep','ArticulationFrame','ArticulationPublish') {
+    foreach ($shader in 'ArticulationContactPrep','ArticulationImpulses','ArticulationTendon','ArticulationMimic','ArticulationSolve','ArticulationVelocity','ArticulationStep','ArticulationFrame','ArticulationPublish') {
         $jointSolve = spirv-dis "$build/vulkan/$shader.spv"
         if ($LASTEXITCODE -or !($jointSolve -match 'NoContraction') -or !($jointSolve -match ' Fma ') -or
             !($jointSolve -match 'OpLoopMerge') -or !($jointSolve -match 'OpAtomicOr') -or

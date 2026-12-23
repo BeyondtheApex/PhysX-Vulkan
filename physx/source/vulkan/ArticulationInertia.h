@@ -15,13 +15,21 @@ class ArticulationInertia final : public ComputePass
         PxU32 tgs,setup;
         float elapsed,bias,invDt;
         PxU32 flags,mimics,tendons,attachments,slabs;
+        PxU32 bodies,patches,points;
+        float bounce,contactBias;
     } p={};
-    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish,advance,mimic,tendon,external;
+    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish,advance,mimic,tendon,external,contactPrep;
     bool hasState=false;
     VkBuffer output=VK_NULL_HANDLE;
     void recordPreparation(VkCommandBuffer target,bool continuing);
     bool recordSolver(VkCommandBuffer target,ComputePass& stage,PxU32 phase,PxU32 flags);
 public:
+    struct ContactSetup
+    {
+        const Buffer& input;
+        PxU32 bodies,patches,points;
+        float bounce,bias;
+    };
     struct JointSetup
     {
         const Buffer& input;
@@ -34,8 +42,9 @@ public:
         PxU32 tendons=0,attachments=0;
         const Buffer* externalImpulses=nullptr; // ImpulseRange[trees] then ImpulseSlab[slabs]
         PxU32 slabs=0;
+        const ContactSetup* contacts=nullptr;
     };
-    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner),mimic(owner),tendon(owner),external(owner) {}
+    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner),mimic(owner),tendon(owner),external(owner),contactPrep(owner) {}
     bool init();
     // Scratch layout. Check status before consuming COM or link results. Bindings must
     // remain unchanged until all recorded commands complete.
@@ -70,6 +79,16 @@ public:
                       PxU64(links)*sizeof(articulation::SolverFeedback)+
                       (PxU64(trees)+dofs+9*PxU64(links))*sizeof(articulation::Vec):0)
               +(PxU64(pathCapacity)+mimics+8*PxU64(attachments))*sizeof(articulation::Vec);
+    }
+    static PxU64 contactInputBytes(PxU32 links,PxU32 bodies,PxU32 patches,PxU32 points)
+    {
+        return PxU64(bodies)*sizeof(TgsPrepBody)+PxU64(links)*sizeof(articulation::LinkContact)+
+               PxU64(patches)*(sizeof(TgsManifold)+sizeof(TgsFrictionCache))+PxU64(points)*sizeof(TgsPoint);
+    }
+    static PxU64 contactBytes(PxU32 patches,PxU32 points)
+    {
+        return PxU64(patches)*sizeof(articulation::ContactPatch)+
+               (PxU64(points)+4*PxU64(patches))*sizeof(articulation::ContactRow);
     }
     static PxU64 inputBytes(PxU32 trees,PxU32 links,PxU32 dofs,PxU32 mimics,PxU32 tendons=0,PxU32 attachments=0)
     {

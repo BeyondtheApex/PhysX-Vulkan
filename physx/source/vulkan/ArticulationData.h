@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include <stdint.h>
+#include "TgsPrepData.h"
 
 namespace physx { namespace vk { namespace articulation {
 
@@ -140,10 +141,25 @@ static_assert(sizeof(Frame)==96 && sizeof(Control)==80 && sizeof(JointRow)==192,
 // Impulse top/bottom are linear/angular. Response top/bottom are angular/linear.
 struct SelfImpulse { uint32_t a,b,pathBegin,pathCount; Spatial impulse0,impulse1; };
 struct SelfDelta { Spatial velocity0,velocity1; };
+// Extended contact input: TgsPrepBody[bodies], LinkContact[links],
+// TgsManifold[patches], TgsPoint[points], TgsFrictionCache[patches].
+// Body indices below bodies refer to rigid bodies (zero is static).
+// The remaining indices address links in the current packed frame.
+struct LinkContact { float clamp,slop; uint32_t reserved[2]; };
+// The scratch tail holds ContactPatch[patches], ContactRow[points+4*patches].
+// firstRow = firstPoint + 4*patch. Delta velocities include the sign on B.
+struct ContactPatch
+{
+    TgsContactPatch data;
+    float cfm,minNormalForce;
+    uint32_t reserved[2];
+};
+struct ContactRow { TgsContactRow data; SelfDelta delta; };
+static_assert(sizeof(LinkContact)==16 && sizeof(ContactPatch)==144 && sizeof(ContactRow)==128,"Extended contact ABI");
 static_assert(sizeof(SelfImpulse)==80 && sizeof(SelfDelta)==64,"Link pair ABI");
 static_assert(sizeof(Response)==160,"Impulse response ABI");
 static_assert(sizeof(Acceleration)==128,"Acceleration ABI");
-enum InertiaStatus : uint32_t { BadTree=1, BadLink=2, BadDof=4, BadNumber=8, BadMass=16, BadJoint=32, BadPair=64, PathOverflow=128, BadControl=256, BadSequence=512, BadSleep=1024, BadMimic=2048, BadTendon=4096, BadImpulse=8192 };
+enum InertiaStatus : uint32_t { BadTree=1, BadLink=2, BadDof=4, BadNumber=8, BadMass=16, BadJoint=32, BadPair=64, PathOverflow=128, BadControl=256, BadSequence=512, BadSleep=1024, BadMimic=2048, BadTendon=4096, BadImpulse=8192, BadContact=16384 };
 static_assert(sizeof(WorldColumn)==32 && sizeof(Blocks)==144 && sizeof(Subtree)==208 && sizeof(Projection)==96,"Propagation ABI");
 static_assert(sizeof(Link)==176 && sizeof(Dof)==48 && sizeof(Tree)==16 && sizeof(Motion)==48 && sizeof(Inertia)==240,"Articulation ABI");
 

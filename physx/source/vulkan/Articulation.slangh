@@ -10,6 +10,8 @@ struct Params
     uint tgs,setup;
     float elapsed,bias,invDt;
     uint flags,mimics,tendons,attachments,slabs;
+    uint bodies,patches,points;
+    float bounce,contactBias;
 };
 struct Tree { uint first,count,dof,dofs; };
 struct Link
@@ -26,7 +28,9 @@ struct Dof { float4 angularSpeed,linear,armatureEffort; };
 [[vk::binding(1,0)]] RWStructuredBuffer<Link> links;
 [[vk::binding(2,0)]] RWStructuredBuffer<Dof> motion;
 #else
-#ifdef ARTICULATION_IMPULSES
+#ifdef ARTICULATION_CONTACT_PREP
+[[vk::binding(0,0)]] StructuredBuffer<uint4> source;
+#elif defined(ARTICULATION_IMPULSES)
 [[vk::binding(0,0)]] RWStructuredBuffer<uint4> impulses;
 #elif defined(ARTICULATION_JOINTS)
 [[vk::binding(0,0)]] StructuredBuffer<uint4> controls;
@@ -86,6 +90,11 @@ uint treeBase(uint a) { return stepBase(p.setup==3?p.links:0)+a; }
 uint tendonTable() { return 6*p.links+5*p.dofs+(p.mimics!=0?p.trees+2*p.mimics:0); }
 uint traversalBase(uint i) { return treeBase(p.trees)+5*i; }
 float3 read3(uint dst) { return asfloat(scratch[dst].xyz); }
+uint contactBase(uint patchIndex)
+{
+    return traversalBase(p.links)+p.pathCapacity+p.mimics+8*p.attachments+9*patchIndex;
+}
+uint contactRow(uint i) { return contactBase(p.patches)+8*i; }
 // Root .z is zero for a clean tree, one for deferred root state,
 // or 2 + the local link retaining an inter-partition impulse.
 // The high bit marks unconsumed slabs for a skipped partition.

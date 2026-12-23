@@ -12,7 +12,7 @@ static PxU32 solveLanes(PxU32 trees)
 
 bool ArticulationInertia::init()
 {
-    static_assert(sizeof(Params)==96,"Inertia constants");
+    static_assert(sizeof(Params)==116,"Inertia constants");
     static const PxU32 code[]={
 #include "ArticulationInertia.inl"
     };
@@ -46,6 +46,9 @@ bool ArticulationInertia::init()
     static const PxU32 mimicCode[]={
 #include "ArticulationMimic.inl"
     };
+    static const PxU32 contactCode[]={
+#include "ArticulationContactPrep.inl"
+    };
     static const PxU32 externalCode[]={
 #include "ArticulationImpulses.inl"
     };
@@ -69,6 +72,7 @@ bool ArticulationInertia::init()
            velocity.create(velocityCode,sizeof(velocityCode),sizeof(Params),4) &&
            tendon.create(tendonCode,sizeof(tendonCode),sizeof(Params),4) &&
            mimic.create(mimicCode,sizeof(mimicCode),sizeof(Params),4) &&
+           contactPrep.create(contactCode,sizeof(contactCode),sizeof(Params),4) &&
            external.create(externalCode,sizeof(externalCode),sizeof(Params),4) &&
            solver.create(solveCode,sizeof(solveCode),sizeof(Params),4) &&
            joints.create(jointCode,sizeof(jointCode),sizeof(Params),4) &&
@@ -83,6 +87,10 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
     hasState=false;
     const PxU32 mimics=setup?setup->mimics:0;
     const PxU32 tendons=setup?setup->tendons:0,attachments=setup?setup->attachments:0;
+    const ContactSetup* contacts=setup?setup->contacts:nullptr;
+    const PxU32 bodies=contacts?contacts->bodies:0,patches=contacts?contacts->patches:0,points=contacts?contacts->points:0;
+    if(contacts && (!setup->solve || !patches || !bodies || !PxIsFinite(contacts->bounce) ||
+                    !PxIsFinite(contacts->bias) || contacts->bias<0.f)) return false;
     const PxU32 slabs=setup?setup->slabs:0;
     if(setup && ((setup->externalImpulses!=nullptr)!=(slabs!=0) || (slabs && !setup->solve))) return false;
     if((!tendons && attachments) || attachments<tendons) return false;
@@ -94,13 +102,15 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
     if(setup && (!PxIsFinite(setup->stepDt) || !(setup->stepDt>0) || !PxIsFinite(1.f/setup->stepDt) || setup->stepDt>g.w ||
                  (!setup->tgs && setup->stepDt!=g.w))) return false;
     const Buffer* buffers[]={&ranges,&input,&motion,&scratch,requests,setup?&setup->input:NULL,setup?setup->state:NULL,
-                            setup?setup->externalImpulses:NULL};
+                            setup?setup->externalImpulses:NULL,contacts?&contacts->input:NULL};
     const PxU64 sizes[]={PxU64(trees)*sizeof(articulation::Tree),PxU64(links)*sizeof(articulation::Link),
-        PxU64(PxMax(1u,dofs))*sizeof(articulation::Dof),bytes(trees,links,dofs,local,pairs,pathCapacity,setup!=NULL,setup && setup->solve,setup && setup->integrate,mimics,attachments),
+        PxU64(PxMax(1u,dofs))*sizeof(articulation::Dof),bytes(trees,links,dofs,local,pairs,pathCapacity,setup!=NULL,setup && setup->solve,setup && setup->integrate,mimics,attachments)
+            +contactBytes(patches,points),
         PxU64(pairs)*sizeof(articulation::SelfImpulse),
         inputBytes(trees,links,dofs,mimics,tendons,attachments),stateBytes(trees,links),
-        PxU64(trees)*sizeof(articulation::ImpulseRange)+PxU64(slabs)*sizeof(articulation::ImpulseSlab)};
-    for(PxU32 i=0;i<8;++i)
+        PxU64(trees)*sizeof(articulation::ImpulseRange)+PxU64(slabs)*sizeof(articulation::ImpulseSlab),
+        contactInputBytes(links,bodies,patches,points)};
+    for(PxU32 i=0;i<9;++i)
     {
         if(!buffers[i]) continue;
         if(!buffers[i]->handle || buffers[i]->size<sizes[i] ||
@@ -122,6 +132,12 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
         joints.updateBindings(buffers,4);
         if(setup->solve)
         {
+            if(contacts)
+            {
+                buffers[0]=&contacts->input;
+                contactPrep.updateBindings(buffers,4);
+                buffers[0]=&setup->input;
+            }
             if(slabs)
             {
                 buffers[0]=setup->externalImpulses;
@@ -148,7 +164,8 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
     }
     p={g,trees,links,dofs,substeps?1u:0u,0,0,local?1u:0u,pairs,pathCapacity,
        setup?setup->stepDt:0.f,setup && setup->tgs?1u:0u,setup?(setup->integrate?3u:setup->solve?2u:1u):0u,
-       0.f,0.f,setup?1.f/setup->stepDt:0.f,0,mimics,tendons,attachments,slabs};
+       0.f,0.f,setup?1.f/setup->stepDt:0.f,0,mimics,tendons,attachments,slabs,
+       bodies,patches,points,contacts?contacts->bounce:0.f,contacts?contacts->bias:0.f};
     output=scratch.handle;
     return true;
 }
@@ -221,6 +238,11 @@ void ArticulationInertia::recordPreparation(VkCommandBuffer target,bool continui
         vkCmdPushConstants(target,stage.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
         vkCmdDispatch(target,width,rows,1);
     }
+    if(p.patches)
+    {
+        recordSolver(target,contactPrep,30,0);
+        recordSolver(target,contactPrep,31,0);
+    }
     if(p.tendons) recordSolver(target,tendon,26,0);
     if(p.mimics) recordSolver(target,mimic,24,0);
 }
@@ -282,9 +304,11 @@ bool ArticulationInertia::recordOutputVelocity(VkCommandBuffer target)
 bool ArticulationInertia::recordSolver(VkCommandBuffer target,ComputePass& stage,PxU32 phase,PxU32 flags)
 {
     p.phase=phase;
-    const PxU32 lanes=(phase==19 || phase==22 || phase==23)?64u:solveLanes(p.trees);
+    const bool perLink=phase==19 || phase==22 || phase==23;
+    const bool perPatch=phase==30 || phase==31;
+    const PxU32 lanes=perLink || perPatch?64u:solveLanes(p.trees);
     p.flags=flags|(lanes<<8);
-    const PxU32 items=(phase==19 || phase==22 || phase==23)?p.links:p.trees;
+    const PxU32 items=perPatch?p.patches:perLink?p.links:p.trees;
     const PxU32 groups=(items+lanes-1)/lanes;
     const PxU32 rows=(groups+65534)/65535;
     const PxU32 width=(groups+rows-1)/rows;

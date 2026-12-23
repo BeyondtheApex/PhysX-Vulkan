@@ -5,6 +5,7 @@
 #include "PxgBodySim.h"
 #include "PxSpatialMatrix.h"
 #include "internalConstraints2.cu"
+#include "artiConstraintPrep2.cu"
 #include "PxgSolverCoreDesc.h"
 #include "PxgSolverBody.h"
 #include "ArticulationCases.h"
@@ -527,6 +528,9 @@ bool partitionTrace(FILE* file,PxgArticulationCoreDesc& c,const regression::arti
     return true;
 }
 
+}
+#include "ArticulationContactReference.cuh"
+namespace cudaArticulation {
 bool writeBatch(FILE* file,const regression::articulation::Batch& b)
 {
     const PxU32 n=PxU32(b.trees.size()),blocks=(n+31)/32;
@@ -801,6 +805,8 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
         }
     }
     if(!writeArray(file,rows)) return false;
+    for(bool oblique:{false,true})
+        if(!writeContacts(file,b,matrices.p,flat.p,cfm.p,oblique)) return false;
     Array<PxgArticulationTraversalStackData> stack(blocks*nl);
     Array<PxgSolverSharedDesc<IterativeSolveData>> pgs;
     Array<PxgSolverSharedDesc<IterativeSolveDataTGS>> tgs;
@@ -1137,6 +1143,6 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
 bool writeArticulations(FILE* file)
 {
     for(unsigned i=0;i<regression::articulation::batchCount;++i) if(!cudaArticulation::writeBatch(file,regression::articulation::Batch(i))) return false;
-    std::printf("Upstream forwardDynamics: 16 articulation batches, 12 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, external solver slabs, partition dependencies and velocity previews, internal rows, PGS/TGS sweeps, velocity output, PGS position velocity save, TGS substep forces pose integration, eight consecutive frame updates, link forces and sleep\n");
+    std::printf("Upstream forwardDynamics: 16 articulation batches, 12 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, external solver slabs, partition dependencies and velocity previews, extended contact preparation, internal rows, PGS/TGS sweeps, velocity output, PGS position velocity save, TGS substep forces pose integration, eight consecutive frame updates, link forces and sleep\n");
     return true;
 }
