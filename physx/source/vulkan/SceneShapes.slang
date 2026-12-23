@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "RigidMath.slangh"
+struct Params {
+    uint capacity,count,vertices,rowSize;
+    uint firstDynamic,total,shapeCapacity,status;
+};
+[[vk::push_constant]] ConstantBuffer<Params> p;
+[[vk::binding(0,0)]] StructuredBuffer<uint4> scene;
+[[vk::binding(1,0)]] StructuredBuffer<uint4> shapes;
+[[vk::binding(2,0)]] StructuredBuffer<float4> points;
+// Dense SDK results, followed by packed element IDs and one status row.
+[[vk::binding(3,0)]] RWStructuredBuffer<uint4> results;
+float3 shapeVertex(uint i) { return points[i].xyz; }
+#include "RigidBounds.slangh"
+
+[numthreads(128,1,1)]
+void main(uint3 tid:SV_DispatchThreadID)
+{
+    uint i=tid.x+tid.y*p.rowSize;
+    if(i>=p.count) return;
+    uint id=results[p.count*4+(i>>2)][i&3];
+    if(id>=p.shapeCapacity) { InterlockedOr(results[p.status].x,1u); return; }
+    uint k=id*6,node=shapes[k+1].w;
+    if(node>=p.capacity) { InterlockedOr(results[p.status].x,2u); return; }
+    uint slot=scene[p.capacity*14+node*3].x;
+    if(slot<p.firstDynamic || slot>=p.total) { InterlockedOr(results[p.status].x,4u); return; }
+    uint b=node*14;
+    float4 q;
+    float3 pos,lo,hi;
+    if(!worldShape(b,k,asfloat(scene[b+7]),asfloat(scene[b+8].xyz),q,pos,lo,hi)) {
+        InterlockedOr(results[p.status].x,8u);
+        return;
+    }
+    uint dst=i*4;
+    results[dst]=asuint(q);
+    results[dst+1]=uint4(asuint(pos),0);
+    results[dst+2]=asuint(float4(lo,hi.x));
+    results[dst+3]=uint4(asuint(hi.yz),1,1);
+}

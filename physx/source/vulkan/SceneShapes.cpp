@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "SceneShapes.h"
+#include "ScBodySim.h"
+#include "ScShapeSim.h"
+#include "GuBounds.h"
+#include "geometry/PxConvexMesh.h"
+
+namespace physx { namespace vk {
+namespace {
+constexpr PxU32 verticesPerBlock=64;
+constexpr VkPipelineStageFlags gpu=VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+void order(VkCommandBuffer target,bool host=false)
+{
+    VkMemoryBarrier b={};
+    b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.dstAccessMask=host ? VK_ACCESS_HOST_READ_BIT :
+        b.srcAccessMask|VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(target,gpu,host ? VK_PIPELINE_STAGE_HOST_BIT : gpu,0,1,&b,0,nullptr,0,nullptr);
+}
+template<class T> bool append(PxArray<T>& list,const T& value)
+{
+    if(list.size()==list.capacity() && !list.reserve(PxMax(16u,list.size()*2))) return false;
+    list.pushBack(value);
+    return true;
+}
+template<class T> bool cover(PxArray<T>& list,PxU32 index,const T& initial)
+{
+    return index<list.size() || (index<0x40000000u && list.resize(PxMax(index+1,PxMax(16u,list.size()*2)),initial));
+}
+}
+
+SceneShapes::~SceneShapes()
+{
+    shapes.destroy(pass.device);
+    points.destroy(pass.device);
+    previousShapes.destroy(pass.device);
+    previousPoints.destroy(pass.device);
+}
+
+void SceneShapes::invalidate(PxU32 id)
+{
+    cache.invalidate(id);
+    if(id>=owners.size()) return;
+    // The SDK keeps the immutable mesh alive through the attached shape.
+    // End this association before releasing its element ID or geometry.
+    if(const PxConvexMesh* mesh=owners[id].hull)
+    {
+        Hull& h=hulls[mesh];
+        if(!--h.users)
+        {
+            freeBlocks.pushBack(h.block);
+            hulls.erase(mesh);
+        }
+    }
+    owners[id]=Owner();
+}
+
+void SceneShapes::begin()
+{
+    cache.published=false;
+    cache.active.clear();
+    descriptors.clear();
+    edited.clear();
+    newHulls.clear();
+}
+
+bool SceneShapes::describe(PxU32 id,PxU32 node,const PxsShapeCore& shape)
+{
+    const auto& g=shape.mGeometry.getGeometry();
+    const auto& t=shape.getTransform();
+    const PxBounds3 bounds=Gu::computeBounds(g,PxTransform(PxIdentity));
+    RigidShape info={};
+    info.rotation={t.q.x,t.q.y,t.q.z,t.q.w};
+    PxMemCopy(info.position,&t.p,12);
+    PxMemCopy(info.minimum,&bounds.minimum,12);
+    PxMemCopy(info.maximum,&bounds.maximum,12);
+    info.node=node;
+    info.type=PxU32(g.getType());
+    Owner& owner=owners[id];
+    owner.node=node;
+    if(g.getType()==PxGeometryType::eCONVEXMESH)
+    {
+        const auto& geo=static_cast<const PxConvexMeshGeometry&>(g);
+        const PxConvexMesh* mesh=geo.convexMesh;
+        if(!mesh) return false;
+        if(mesh->isGpuCompatible())
+        {
+            info.vertices=mesh->getNbVertices();
+            if(!info.vertices || info.vertices>verticesPerBlock) return false;
+            if(!hulls.find(mesh))
+            {
+                PxU32 block;
+                if(freeBlocks.size()) block=freeBlocks.popBack();
+                else
+                {
+                    if(blocks>=pass.ctx.properties.limits.maxStorageBufferRange/(verticesPerBlock*16) ||
+                       (blocks>=freeBlocks.capacity() && !freeBlocks.reserve(PxMax(16u,blocks*2)))) return false;
+                    block=blocks++;
+                }
+                if(!hulls.insert(mesh,{block,0}) || !append(newHulls,mesh)) return false;
+            }
+            Hull& h=hulls[mesh];
+            ++h.users;
+            owner.hull=mesh;
+            info.first=h.block*verticesPerBlock;
+            PxMemCopy(info.scale,&geo.scale.scale,12);
+            const PxQuat q=geo.scale.rotation;
+            info.scaleRotation={q.x,q.y,q.z,q.w};
+        }
+    }
+    return append(descriptors,info) && append(edited,id);
+}
+
+bool SceneShapes::collect(const PxsRigidBody& rigid,PxU32 node)
+{
+    const auto& body=*reinterpret_cast<const Sc::BodySim*>(reinterpret_cast<const PxU8*>(&rigid)-Sc::BodySim::getRigidBodyOffset());
+    for(PxU32 i=0;i<body.getNbElements();++i)
+    {
+        const auto& shape=*static_cast<const Sc::ShapeSim*>(body.getElements()[i]);
+        if(!(shape.getFlags() & PxU32(PxShapeFlag::eSIMULATION_SHAPE|PxShapeFlag::eTRIGGER_SHAPE|PxShapeFlag::eSCENE_QUERY_SHAPE))) continue;
+        const PxU32 id=shape.getElementID();
+        if(id>=pass.ctx.properties.limits.maxStorageBufferRange/sizeof(RigidShape) ||
+           !cover(owners,id,Owner()) || !cover(cache.indices,id,PX_MAX_U32)) return false;
+        if(owners[id].node!=node)
+        {
+            invalidate(id);
+            if(!describe(id,node,shape.getCore())) return false;
+        }
+        const PxU32 index=cache.indices[id];
+        if(index<cache.active.size() && cache.active[index]==id) return false;
+        cache.indices[id]=cache.active.size();
+        if(!append(cache.active,id)) return false;
+    }
+    return true;
+}
+
+bool SceneShapes::grow(Buffer& buffer,VkDeviceSize bytes,Buffer* previous,bool host)
+{
+    if(buffer.size>=bytes) return true;
+    const VkDeviceSize limit=pass.ctx.properties.limits.maxStorageBufferRange;
+    if(bytes>limit) return false;
+    Buffer next;
+    if(!next.create(pass.ctx,PxMin(limit,PxMax<VkDeviceSize>(256,bytes+bytes/2)),host))
+    {
+        next.destroy(pass.device);
+        return false;
+    }
+    if(previous) *previous=buffer;
+    else buffer.destroy(pass.device);
+    buffer=next;
+    return true;
+}
+
+bool SceneShapes::record(VkCommandBuffer target,const Buffer& scene,PxU32 capacity,PxU32 firstDynamic,PxU32 total)
+{
+    const PxU32 count=cache.active.size();
+    if(!count) return true;
+    if(!pass.pipeline)
+    {
+        static const PxU32 code[]={
+#include "SceneShapes.inl"
+        };
+        if(!pass.create(code,sizeof(code),sizeof(Params),4)) return false;
+    }
+    const VkDeviceSize outputBytes=VkDeviceSize(count)*sizeof(RigidShapeResult);
+    const VkDeviceSize idBytes=((VkDeviceSize(count)+3)/4)*16;
+    const VkDeviceSize descriptorBytes=VkDeviceSize(edited.size())*sizeof(RigidShape);
+    VkDeviceSize uploadBytes=idBytes+descriptorBytes;
+    for(const auto* hull:newHulls) uploadBytes+=VkDeviceSize(hull->getNbVertices())*sizeof(TgsVector);
+    const VkDeviceSize maxShapes=pass.ctx.properties.limits.maxStorageBufferRange/sizeof(RigidShape);
+    if(!grow(cache.gpu,outputBytes+idBytes+16) ||
+       !grow(cache.host,PxMax(outputBytes+16,uploadBytes),nullptr,true) ||
+       !grow(shapes,PxMin<VkDeviceSize>(owners.size(),maxShapes)*sizeof(RigidShape),&previousShapes) ||
+       !grow(points,PxMax<VkDeviceSize>(16,VkDeviceSize(blocks)*verticesPerBlock*16),&previousPoints) ||
+       !regions.reserve(PxMax(1u,PxMax(edited.size(),newHulls.size())))) return false;
+
+    // All uploads precede the dense readback into this same host buffer.
+    auto* bytes=static_cast<PxU8*>(cache.host.mapped);
+    PxMemCopy(bytes,cache.active.begin(),size_t(count)*4);
+    order(target);
+    if(previousShapes.handle || previousPoints.handle)
+    {
+        auto migrate=[&](const Buffer& from,const Buffer& to) {
+            if(!from.handle) return;
+            const VkBufferCopy region={0,0,from.size};
+            vkCmdCopyBuffer(target,from.handle,to.handle,1,&region);
+        };
+        migrate(previousShapes,shapes);
+        migrate(previousPoints,points);
+        order(target);
+    }
+    if(edited.size())
+    {
+        PxMemCopy(bytes+idBytes,descriptors.begin(),size_t(descriptorBytes));
+        regions.clear();
+        for(PxU32 i=0;i<edited.size();++i)
+        {
+            const VkDeviceSize dst=VkDeviceSize(edited[i])*sizeof(RigidShape);
+            if(i && edited[i]==edited[i-1]+1) regions.back().size+=sizeof(RigidShape);
+            else regions.pushBack({idBytes+VkDeviceSize(i)*sizeof(RigidShape),dst,sizeof(RigidShape)});
+        }
+        vkCmdCopyBuffer(target,cache.host.handle,shapes.handle,regions.size(),regions.begin());
+    }
+    if(newHulls.size())
+    {
+        regions.clear();
+        VkDeviceSize offset=idBytes+descriptorBytes;
+        for(const auto* hull:newHulls)
+        {
+            auto* dst=reinterpret_cast<TgsVector*>(bytes+offset);
+            const auto* vertices=hull->getVertices();
+            const PxU32 n=hull->getNbVertices();
+            for(PxU32 i=0;i<n;++i) dst[i]={vertices[i].x,vertices[i].y,vertices[i].z,0};
+            const auto block=hulls[hull].block;
+            regions.pushBack({offset,VkDeviceSize(block)*verticesPerBlock*16,VkDeviceSize(n)*16});
+            offset+=VkDeviceSize(n)*16;
+        }
+        vkCmdCopyBuffer(target,cache.host.handle,points.handle,regions.size(),regions.begin());
+    }
+    const VkBufferCopy ids={0,outputBytes,VkDeviceSize(count)*4};
+    vkCmdCopyBuffer(target,cache.host.handle,cache.gpu.handle,1,&ids);
+    vkCmdFillBuffer(target,cache.gpu.handle,outputBytes+idBytes,16,0);
+    order(target);
+    const Buffer* streams[]={&scene,&shapes,&points,&cache.gpu};
+    pass.updateBindings(streams,4);
+    pass.bind(target);
+    const PxU32 groups=(count+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
+    const PxU32 statusRow=PxU32((outputBytes+idBytes)/16);
+    const Params p={capacity,count,blocks*verticesPerBlock,width*128,firstDynamic,total,
+                    PxU32(shapes.size/sizeof(RigidShape)),statusRow};
+    vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+    vkCmdDispatch(target,width,height,1);
+    order(target);
+    const VkBufferCopy reads[]={{0,0,outputBytes},{outputBytes+idBytes,outputBytes,4}};
+    vkCmdCopyBuffer(target,cache.gpu.handle,cache.host.handle,2,reads);
+    order(target,true);
+    return true;
+}
+
+PxU32 SceneShapes::publish()
+{
+    previousShapes.destroy(pass.device);
+    previousPoints.destroy(pass.device);
+    if(!cache.active.size()) return 0;
+    const auto* status=static_cast<const PxU32*>(cache.host.mapped)+cache.active.size()*16;
+    cache.published=*status==0;
+    return *status;
+}
+} }

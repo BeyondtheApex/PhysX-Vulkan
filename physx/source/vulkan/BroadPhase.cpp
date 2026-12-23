@@ -2,8 +2,10 @@
 #include "ComputePass.h"
 #include "RigidShapeBroadPhase.h"
 #include "RigidShapeData.h"
+#include "SceneShapeCache.h"
 #include "BpBroadPhase.h"
 #include "PxSceneDesc.h"
+#include <atomic>
 
 namespace physx { namespace vk {
 
@@ -18,8 +20,15 @@ struct Delta
     PxU32 environment;
     PxBounds3 bounds;
 };
-struct Params { PxU32 pass, capacity, shifts, pairLimit, width, src, count, stride, envBits, fromShapes; };
-static_assert(sizeof(Delta)==40 && sizeof(Params)==40 && sizeof(Bp::BroadPhasePair)==8, "SPIR-V layout mismatch");
+struct ResidentDelta
+{
+    PxU32 id,group;
+    float distance;
+    PxU32 environment,index;
+};
+struct Params { PxU32 pass, capacity, shifts, pairLimit, width, src, count, stride, envBits, fromShapes, hostCount; };
+static_assert(sizeof(Delta)==40 && sizeof(ResidentDelta)==20 && sizeof(Params)==44 &&
+              sizeof(Bp::BroadPhasePair)==8, "SPIR-V layout mismatch");
 
 void sync(VkCommandBuffer cmd, VkPipelineStageFlags from, VkAccessFlags writes,
           VkPipelineStageFlags to, VkAccessFlags reads)
@@ -37,20 +46,24 @@ const VkPipelineStageFlags transfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
 class GpuBroadPhase final : public Bp::BroadPhase, private ComputePass
 {
     Buffer input, history, tree, output;
+    VkDescriptorSet integratedSet=VK_NULL_HANDLE;
     PxArray<PxU32> groups; // API validation only. All overlap state lives on the device.
     PxArray<PxU32> environments;
     PxU32 capacity = 0, created = 0, deleted = 0;
     const PxU32 limit;
     const PxU32 shifts, envBits;
     const bool sceneOwned;
-    bool failed = false, pending = false;
-    void recordPasses(VkCommandBuffer target,PxU32 changes,bool rebase,bool fromShapes);
+    // Multiple after-integration tasks may report a scene failure.
+    std::atomic<bool> failed{false};
+    bool pending = false;
+    void recordPasses(VkCommandBuffer target,PxU32 changes,bool rebase,bool fromShapes,PxU32 resident=0);
 
     bool grow(PxU32 requested);
-    bool execute(PxU32 changes, bool rebase = false);
+    bool execute(PxU32 changes, bool rebase = false,PxU32 resident=0);
     Bp::BroadPhaseUpdateError::Enum validate(const Bp::BroadPhaseUpdateData& data) const;
 
 public:
+    SceneShapeCache integrated;
     GpuBroadPhase(Context& context, PxU32 maxPairs, const PxGpuBroadPhaseDesc& d, bool fromScene)
         : ComputePass(context), limit(maxPairs),
           shifts(d.gpuBroadPhaseNbBitsShiftX | (PxU32(d.gpuBroadPhaseNbBitsShiftY)<<8) | (PxU32(d.gpuBroadPhaseNbBitsShiftZ)<<16)),
@@ -64,6 +77,7 @@ public:
         history.destroy(device);
         tree.destroy(device);
         output.destroy(device);
+        integrated.destroy(device);
     }
     bool init();
     bool hasFailed() const { return failed; }
@@ -98,7 +112,7 @@ public:
 bool GpuBroadPhase::init()
 {
     if(!output.create(ctx, 16ull + 16ull*limit, true)) return false;
-    return ComputePass::create(shaderCode,sizeof(shaderCode),sizeof(Params),4);
+    return ComputePass::create(shaderCode,sizeof(shaderCode),sizeof(Params),4,sceneOwned ? &integratedSet : nullptr);
 }
 
 bool GpuBroadPhase::grow(PxU32 requested)
@@ -146,18 +160,26 @@ bool GpuBroadPhase::grow(PxU32 requested)
     return true;
 }
 
-bool GpuBroadPhase::execute(PxU32 changes, bool rebase)
+bool GpuBroadPhase::execute(PxU32 changes, bool rebase,PxU32 resident)
 {
     if(!begin()) return false;
     PxMemZero(output.mapped,16);
-    recordPasses(cmd,changes,rebase,false);
+    recordPasses(cmd,changes,rebase,false,resident);
     return finish();
 }
 
-void GpuBroadPhase::recordPasses(VkCommandBuffer target,PxU32 changes,bool rebase,bool fromShapes)
+void GpuBroadPhase::recordPasses(VkCommandBuffer target,PxU32 changes,bool rebase,bool fromShapes,PxU32 resident)
 {
-    bind(target);
-    Params p = {0,capacity,shifts,limit,0,0,0,0,envBits,PxU32(fromShapes)};
+    if(resident)
+    {
+        // Pass 0 does not need the tree. Reuse that binding to stay at
+        // four storage descriptors, even for mixed CPU/device changes.
+        const Buffer* buffers[]={&input,&history,&integrated.gpu,&output};
+        updateBindings(buffers,4,integratedSet);
+        bind(target,integratedSet);
+    }
+    else bind(target);
+    Params p = {0,capacity,shifts,limit,0,0,0,0,envBits,PxU32(fromShapes),changes-resident};
     auto dispatch = [&](PxU32 pass, PxU32 count, PxU32 width)
     {
         sync(target,compute,VK_ACCESS_SHADER_WRITE_BIT,compute,accessRW);
@@ -171,6 +193,7 @@ void GpuBroadPhase::recordPasses(VkCommandBuffer target,PxU32 changes,bool rebas
     };
     if(fromShapes) dispatch(8,changes,0);
     dispatch(0,changes,0);
+    if(resident) bind(target);
     if(rebase)
     {
         dispatch(6,changes,0);
@@ -294,23 +317,31 @@ void GpuBroadPhase::update(PxcScratchAllocator*, const Bp::BroadPhaseUpdateData&
         return;
     }
     Delta* entries = static_cast<Delta*>(input.mapped);
+    auto* end=static_cast<ResidentDelta*>(input.mapped)+2*capacity;
+    PxU32 hostCount=0,resident=0;
     for(PxU32 i=0; i<changes; ++i)
     {
-        Delta& entry = entries[i];
         if(i < d.getNumCreatedHandles()+d.getNumUpdatedHandles())
         {
             const PxU32 id = i<d.getNumCreatedHandles() ? d.getCreatedHandles()[i]
                 : d.getUpdatedHandles()[i-d.getNumCreatedHandles()];
-            entry = {id,PxU32(d.getGroups()[id]),d.getContactDistance() ? d.getContactDistance()[id] : 0.0f,
-                d.getEnvIDs() ? d.getEnvIDs()[id] : PX_INVALID_U32,d.getAABBs()[id]};
+            const PxU32 index=integrated.match(id,d.getAABBs()[id]);
+            const PxU32 group=PxU32(d.getGroups()[id]),env=d.getEnvIDs() ? d.getEnvIDs()[id] : PX_INVALID_U32;
+            const float distance=d.getContactDistance() ? d.getContactDistance()[id] : 0.f;
+            if(index!=PX_MAX_U32)
+            {
+                *--end={id,group,distance,env,index};
+                ++resident;
+            }
+            else entries[hostCount++]={id,group,distance,env,d.getAABBs()[id]};
         }
         else
         {
             const PxU32 id = d.getRemovedHandles()[i-d.getNumCreatedHandles()-d.getNumUpdatedHandles()];
-            entry = {id,PX_INVALID_BP_FILTER_GROUP,0.0f,PX_INVALID_U32,PxBounds3(PxVec3(0.0f),PxVec3(0.0f))};
+            entries[hostCount++] = {id,PX_INVALID_BP_FILTER_GROUP,0.0f,PX_INVALID_U32,PxBounds3(PxVec3(0.0f),PxVec3(0.0f))};
         }
     }
-    if(!execute(changes)) { failed = true; return; }
+    if(!execute(changes,false,resident)) { failed = true; return; }
     const PxU32* counters = static_cast<const PxU32*>(output.mapped);
     if(counters[2])
     {
@@ -368,6 +399,7 @@ bool hasBroadPhaseError(const Bp::BroadPhase& bp)
 }
 
 Context& sceneDevice(Bp::BroadPhase& bp) { return static_cast<GpuBroadPhase&>(bp).context(); }
+SceneShapeCache& shapeCache(Bp::BroadPhase& bp) { return static_cast<GpuBroadPhase&>(bp).integrated; }
 void failScene(Bp::BroadPhase& bp) { static_cast<GpuBroadPhase&>(bp).fail(); }
 
 static Bp::BroadPhase* makeBroadPhase(PxVulkanContext& context, PxU32 limit, const PxGpuBroadPhaseDesc& config, bool fromScene)

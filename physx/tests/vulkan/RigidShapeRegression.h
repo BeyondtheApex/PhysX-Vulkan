@@ -1,5 +1,124 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
+
+static bool testScenePoses(vk::Context& ctx,vk::SceneShapeCache& cache,vk::DirectRigid& upload)
+{
+    Inputs data(ctx);
+    vk::ScenePoses poses(ctx);
+    if(!data.v.create(ctx,128,true) || !data.r.create(ctx,128,false) || !data.m.create(ctx,128,true)) return false;
+    const PxTransform identity(PxIdentity),rotated(PxQuat(0,1,0,0));
+    const PxTransform fixedPose(PxVec3(-2,3,4));
+    for(unsigned f=0;f<3;++f)
+    {
+        poses.begin();
+        // Pose 3 rotates in place on step 1, retaining the same bounds.
+        // Both dynamic IDs are repeated to model shared contact managers.
+        for(unsigned i=0;i<1024;++i)
+        {
+            if(!poses.collect(cache,3,f==1 ? rotated : identity,0.125f) ||
+               !poses.collect(cache,4097,fixedPose,0.25f) ||
+               !poses.collect(cache,1,identity,0.5f)) return false;
+        }
+        const unsigned resident=f==1 ? 1u : 2u;
+        if(poses.count()!=3 || poses.residentCount()!=resident || poses.bytes()!=96 ||
+           poses.uploadBytes()!=96-24*resident || !upload.begin() ||
+           !poses.record(upload.cmd,cache,data.v,data.r)) return false;
+        VkMemoryBarrier barrier={};
+        barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+        vkCmdPipelineBarrier(upload.cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
+        const VkBufferCopy copy={0,0,poses.bytes()};
+        vkCmdCopyBuffer(upload.cmd,data.r.handle,data.m.handle,1,&copy);
+        barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(upload.cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+            0,1,&barrier,0,nullptr,0,nullptr);
+        if(!upload.finish()) return false;
+        const auto* result=static_cast<const vk::PrimitiveTransform*>(data.m.mapped);
+        auto check=[&](unsigned id,vk::PrimitiveTransform expected) {
+            const auto slot=poses.transform(id);
+            return slot<poses.count() && !std::memcmp(&result[slot],&expected,sizeof(expected));
+        };
+        if(!check(1,{{0,0,0,1},{17,0,0,0.5f}}) || !check(4097,{{0,0,0,1},{-2,3,4,0.25f}})) return false;
+        if(f==1 ? !check(3,{{0,1,0,0},{0,0,0,0.125f}}) : !check(3,{{0,0,0,1},{16,0,0,0.125f}})) return false;
+    }
+    std::puts("Scene poses: 3072 references, three transforms, device gather and orientation edits passed");
+    return true;
+}
+
+// Deliberately separate the device results from the SDK snapshot. Only
+// the GPU packet can produce the first overlap. A host edit must override
+// it on the next update even while a second leaf still uses the cache.
+static bool testMixedShapeBounds(vk::Context& ctx)
+{
+    PxSceneDesc desc{PxTolerancesScale()};
+    desc.gpuDynamicsConfig.foundLostPairsCapacity=32;
+    auto release=[](Bp::BroadPhase* p){ p->release(); };
+    std::unique_ptr<Bp::BroadPhase,decltype(release)> bp(vk::createSceneBroadPhase(desc,ctx),release);
+    if(!bp) return false;
+    auto& cache=vk::shapeCache(*bp);
+    auto box=[](float x){ return PxBounds3::centerExtents(PxVec3(x,0,0),PxVec3(0.25f)); };
+    PxBounds3 bounds[]={box(0),box(10),box(20),box(30)};
+    unsigned ids[]={0,1,2,3},env[]={1,1,1,1};
+    float distances[]={0,0,0,0};
+    Bp::FilterGroup::Enum groups[4];
+    for(unsigned i=0;i<4;++i) groups[i]=Bp::FilterGroup::Enum(1+i*8);
+    Bp::BpFilter filter(false,false);
+    Bp::BroadPhaseUpdateData add(ids,4,nullptr,0,nullptr,0,bounds,groups,distances,env,4,filter,false,false);
+    bp->update(nullptr,add,nullptr);
+    vk::RigidShapeResult device[2]={};
+    if(vk::hasBroadPhaseError(*bp) || !cache.host.create(ctx,sizeof(device),true) ||
+       !cache.gpu.create(ctx,sizeof(device),false) || !cache.indices.resize(4,~0u)) return false;
+    auto* snapshot=static_cast<vk::RigidShapeResult*>(cache.host.mapped);
+    for(unsigned i=0;i<2;++i)
+    {
+        unsigned id=3-i*2;
+        cache.active.pushBack(id);
+        cache.indices[id]=i;
+        snapshot[i]={};
+        snapshot[i].rotation.w=device[i].rotation.w=1;
+        device[i].position[0]=float(i+16);
+        std::memcpy(snapshot[i].minimum,&bounds[id],sizeof(PxBounds3));
+        PxBounds3 b=box(i ? 0.625f : 20.f);
+        std::memcpy(device[i].minimum,&b,sizeof(b));
+    }
+    vk::DirectRigid upload(ctx);
+    if(!upload.init() || !upload.begin()) return false;
+    vkCmdUpdateBuffer(upload.cmd,cache.gpu.handle,0,sizeof(device),device);
+    VkMemoryBarrier barrier={};
+    barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(upload.cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         0,1,&barrier,0,nullptr,0,nullptr);
+    if(!upload.finish()) return false;
+    cache.published=true;
+    if(!testScenePoses(ctx,cache,upload)) return false;
+    Bp::BroadPhaseUpdateData update(nullptr,0,ids,4,nullptr,0,bounds,groups,distances,env,4,filter,false,false);
+    auto check=[&](int created,int deleted) {
+        bp->update(nullptr,update,nullptr);
+        unsigned count=0;
+        auto match=[](const Bp::BroadPhasePair* pairs,unsigned n,int expected) {
+            return expected<0 ? n==0 : n==1 && pairs[0].mVolA==unsigned(expected) && pairs[0].mVolB==unsigned(expected+1);
+        };
+        const auto* found=bp->getCreatedPairs(count);
+        if(vk::hasBroadPhaseError(*bp) || !match(found,count,created)) return false;
+        const auto* lost=bp->getDeletedPairs(count);
+        return match(lost,count,deleted);
+    };
+    distances[1]=0.25f;
+    env[3]=2;
+    if(!check(0,-1)) return false;
+    bounds[1]=box(12.f);
+    env[3]=1;
+    if(!check(2,0)) return false;
+    cache.invalidate(3);
+    if(!check(-1,2)) return false;
+    std::puts("Mixed scene bounds: resident geometry, distance, environment, host edit and invalidation passed");
+    return true;
+}
 struct ShapeFixture
 {
     using C=regression::ShapeCase;
@@ -235,5 +354,5 @@ static bool testRigidShapes(vk::Context& ctx,std::istream& ref)
     if(!f.begin(B::count) || !f.pass.finish() || *f.status ||
        !std::memcmp(before.data(),f.sims,sizeof(b->bodies)) ||
        !std::memcmp(saved.data(),f.cache,C::count*sizeof(C::Result))) return false;
-    return testShapeBroadPhase(ctx);
+    return testShapeBroadPhase(ctx) && testMixedShapeBounds(ctx);
 }

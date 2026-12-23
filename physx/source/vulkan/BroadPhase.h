@@ -6,6 +6,8 @@ namespace physx {
 namespace Bp { class BroadPhase; }
 namespace vk {
     class Context;
+    struct SceneShapeCache;
+    SceneShapeCache& shapeCache(Bp::BroadPhase&);
     Context& sceneDevice(Bp::BroadPhase&);
     void failScene(Bp::BroadPhase&);
     Bp::BroadPhase* createBroadPhase(const PxBroadPhaseDesc&, PxVulkanContext&);

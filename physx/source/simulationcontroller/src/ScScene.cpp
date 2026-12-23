@@ -153,8 +153,12 @@ namespace
 				{
 					nbBpUpdates++;
 
-					// PT: TODO: this one does not reach the GPU code. This is only an issue when Direct GPU is enabled.
-					bodySim->updateCached(mParams, &changedAABBMgrHandles, true, true);
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+					if(mScene.isUsingVulkanDynamics())
+						vk::publishShapes(*mScene.getDynamicsContext(), *bodySim, mParams, changedAABBMgrHandles);
+					else
+#endif
+						bodySim->updateCached(mParams, &changedAABBMgrHandles, true, true);
 				}
 
 				if(llBody.isFreezeThisFrame() && isFrozen)
@@ -2416,6 +2420,10 @@ void Sc::Scene::registerShapeInNphase(Sc::RigidCore* rigidCore, const ShapeCore&
 
 void Sc::Scene::unregisterShapeFromNphase(const ShapeCore& shape, const PxU32 transformCacheID)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(isUsingVulkanDynamics())
+		vk::invalidateShape(*getDynamicsContext(), transformCacheID);
+#endif
 	mLLContext->getNphaseImplementationContext()->unregisterShape(shape, transformCacheID);
 }
 

@@ -303,6 +303,7 @@ static PxConvexMesh* cookHull(PxPhysics& physics,const PxVec3* vertices,PxU32 co
 }
 
 #include "HullRegression.h"
+#include "IntegratedShapeRegression.h"
 
 static PxShape* triangleSurface(PxPhysics& physics,PxMaterial& material,unsigned faces,bool gpu=true)
 {
@@ -959,6 +960,8 @@ int main(int argc,char** argv)
     }
     for(unsigned mode=0;mode<pgsscene::Count;mode++)
         ok &= pgsscene::test(*physics,*context,dynamics,pgsscene::Mode(mode));
+    for(auto solver : {PxSolverType::eTGS,PxSolverType::ePGS})
+        ok &= integratedQueries(*physics,*context,dynamics,solver);
     ok &= std::fclose(dynamics)==0;
     ok &= testManagerChurn(*physics,*context,BoxChurn);
     ok &= testManagerChurn(*physics,*context,PlaneChurn);

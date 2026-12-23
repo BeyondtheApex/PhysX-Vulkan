@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "ScShapeSimBase.h"
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	#include "vulkan/SceneDynamics.h"
+	#include "vulkan/RigidShapeData.h"
+#endif
 #include "ScSqBoundsManager.h"
 #include "ScTriggerInteraction.h"
 #include "ScSimulationController.h"
@@ -401,6 +405,35 @@ void ShapeSimBase::updateCached(const UpdateCachedParams& params, PinnableBitMap
 	}
 }
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+void physx::vk::publishShapes(const Dy::Context& dynamics, const BodySim& body, const UpdateCachedParams& params,
+                             PinnableBitMap& changed)
+{
+	// Same ownership as updateCached from ScAfterIntegrationTask. Frozen
+	// bodies are filtered by the caller. Only the bitmap is shared.
+	for(PxU32 i=0; i<body.getNbElements(); ++i)
+	{
+		const ShapeSim& shape = *static_cast<const ShapeSim*>(body.getElements()[i]);
+		if(!needsBounds(shape.getCore().getFlags()))
+			continue;
+		const PxU32 id = shape.getElementID();
+		const RigidShapeResult* result = integratedShape(dynamics, id);
+		if(!result)
+			continue; // Scene failure has already cancelled publication.
+		PxsCachedTransform& ct = params.mTransformCache.getTransformCache(id);
+		PxMemCopy(&ct.transform.q, &result->rotation, sizeof(PxQuat));
+		PxMemCopy(&ct.transform.p, result->position, sizeof(PxVec3));
+		ct.flags = params.mTransformFlags;
+		PxMemCopy(params.mBoundsArray.begin()+id, result->minimum, sizeof(PxBounds3));
+		if(shape.isInBroadPhase())
+		{
+			PX_ASSERT(id < changed.getWordCount()*32);
+			PxAtomicOr(reinterpret_cast<volatile PxI32*>(&changed.getWords()[id >> 5]), 1u << (id & 31));
+		}
+	}
+}
+#endif
+
 void BodySim::updateCached(const UpdateCachedParams& params, PinnableBitMap* shapeChangedMap, bool fromTask, bool useAtomics)
 {
 	if(!(mLLBody.mInternalFlags & PxsRigidBody::eFROZEN))
@@ -556,6 +589,10 @@ static PX_FORCE_INLINE void updateInteraction(Scene& scene, Interaction* i, cons
 void ShapeSimBase::onVolumeOrTransformChange()
 {
 	Scene& scene = getScene();
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(scene.isUsingVulkanDynamics())
+		vk::invalidateShape(*scene.getDynamicsContext(), getElementID());
+#endif
 	BodySim* body = getBodySim();
 	const bool isDynamic = (body != NULL);
 	const bool isAsleep = body ? !body->isActive() : true;

@@ -254,6 +254,25 @@ def compare_pgs(expected, actual):
     print(f"{index} PGS samples match, max abs pose/velocity/impulse {worst}")
 
 
+def compare_integrated_shapes(expected, actual):
+    if len(expected) != 240 or len(actual) != 240:
+        raise ValueError("Missing integrated shape queries")
+    worst = 0.0
+    for row, (left, right) in enumerate(zip(expected, actual)):
+        solver, within = divmod(row, 120)
+        frame, shape = divmod(within, 6)
+        visible = not (shape == 2 and 15 <= frame < 17)
+        key = ["q", str(1 - solver), str(frame), str(shape), str(int(visible))]
+        a, b = left.split(), right.split()
+        if len(a) != 6 or len(b) != 6 or a[:5] != key or b[:5] != key:
+            raise ValueError(f"Shape query identity or visibility mismatch {a} vs {b}")
+        x, y = float(a[5]), float(b[5])
+        if not all(0 < v <= 4 if visible else v == 0 for v in (x, y)) or abs(x-y) > 1e-5:
+            raise ValueError(f"Shape query distance mismatch {a} vs {b}")
+        worst = max(worst, abs(x-y))
+    print(f"240 integrated shape queries match, max distance difference {worst:.9g}")
+
+
 def compare_scenes(reference: Path, candidate: Path):
     # Event timing and multiplicity are exact. The remaining columns are
     # unrounded FP32 output printed with nine significant digits.
@@ -326,7 +345,8 @@ def compare_scenes(reference: Path, candidate: Path):
         print(f"Scene joints {solver}")
         compare_joints(expected[joints:stop], actual[joints:stop])
         joints = stop
-    compare_pgs(expected[joints:], actual[joints:])
+    compare_pgs(expected[joints:-240], actual[joints:-240])
+    compare_integrated_shapes(expected[-240:], actual[-240:])
 
 
 if __name__ == "__main__":

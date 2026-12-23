@@ -13,7 +13,7 @@ ComputePass::~ComputePass()
     ctx.release();
 }
 
-bool ComputePass::create(const PxU32* shaderCode, size_t bytes, PxU32 paramsSize, PxU32 numBuffers)
+bool ComputePass::create(const PxU32* shaderCode, size_t bytes, PxU32 paramsSize, PxU32 numBuffers,VkDescriptorSet* alternate)
 {
     if(!numBuffers || numBuffers>4 || paramsSize>ctx.properties.limits.maxPushConstantsSize) return false;
     VkCommandPoolCreateInfo cp = {};
@@ -37,10 +37,12 @@ bool ComputePass::create(const PxU32* shaderCode, size_t bytes, PxU32 paramsSize
     li.bindingCount = numBuffers;
     li.pBindings = bindings;
     if(!check(vkCreateDescriptorSetLayout(device,&li,NULL,&layout), "create descriptor layout")) return false;
-    VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,numBuffers};
+    const PxU32 sets=alternate ? 2u : 1u;
+    VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,numBuffers*sets};
     VkDescriptorPoolCreateInfo pi = {};
     pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    pi.poolSizeCount = pi.maxSets = 1;
+    pi.poolSizeCount = 1;
+    pi.maxSets = sets;
     pi.pPoolSizes = &size;
     if(!check(vkCreateDescriptorPool(device,&pi,NULL,&descriptors), "create descriptor pool")) return false;
     VkDescriptorSetAllocateInfo ai = {};
@@ -49,6 +51,7 @@ bool ComputePass::create(const PxU32* shaderCode, size_t bytes, PxU32 paramsSize
     ai.descriptorSetCount = 1;
     ai.pSetLayouts = &layout;
     if(!check(vkAllocateDescriptorSets(device,&ai,&set), "allocate descriptor set")) return false;
+    if(alternate && !check(vkAllocateDescriptorSets(device,&ai,alternate), "allocate alternate descriptor set")) return false;
     VkPushConstantRange push = {VK_SHADER_STAGE_COMPUTE_BIT,0,paramsSize};
     VkPipelineLayoutCreateInfo pl = {};
     pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -91,7 +94,7 @@ bool ComputePass::finish()
 }
 
 
-void ComputePass::updateBindings(const Buffer* const* buffers, PxU32 numBuffers)
+void ComputePass::updateBindings(const Buffer* const* buffers, PxU32 numBuffers,VkDescriptorSet destination)
 {
     PX_ASSERT(numBuffers <= 4);
     VkDescriptorBufferInfo infos[4] = {};
@@ -100,7 +103,7 @@ void ComputePass::updateBindings(const Buffer* const* buffers, PxU32 numBuffers)
     {
         infos[i] = {buffers[i]->handle,0,buffers[i]->size};
         writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[i].dstSet = set;
+        writes[i].dstSet = destination ? destination : set;
         writes[i].dstBinding = i;
         writes[i].descriptorCount = 1;
         writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -109,9 +112,9 @@ void ComputePass::updateBindings(const Buffer* const* buffers, PxU32 numBuffers)
     vkUpdateDescriptorSets(device,numBuffers,writes,0,NULL);
 }
 
-void ComputePass::bind(VkCommandBuffer target)
+void ComputePass::bind(VkCommandBuffer target,VkDescriptorSet selected)
 {
     vkCmdBindPipeline(target,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline);
-    vkCmdBindDescriptorSets(target,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,1,&set,0,NULL);
+    vkCmdBindDescriptorSets(target,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,1,selected ? &selected : &set,0,NULL);
 }
 } }

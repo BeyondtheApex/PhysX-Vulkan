@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneDynamics.h"
 #include "SceneBodies.h"
+#include "SceneShapes.h"
+#include "ScenePoses.h"
 #include "BroadPhase.h"
 #include "PrimitiveNphase.h"
 #include "ConvexHull.h"
@@ -130,6 +132,8 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     ComputePass meshForces;
     TgsBodies solver;
     SceneBodies sceneBodies;
+    SceneShapes sceneShapes;
+    ScenePoses scenePoses;
     RigidPartition partition;
     SceneJoints joints;
     TgsPartitionPlan plan;
@@ -141,7 +145,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     const bool reportAccelerations;
     bool reportsReady=false;
     bool ready=false;
-    enum Index { Input,Poses,Contacts,Changes,Reports,NpStatus,Source,Velocities,Refs,
+    enum Index { Input,PoseUpload,Poses,Contacts,Changes,Reports,NpStatus,Source,Velocities,Refs,
                  Active,Bodies,Status,Rows,Cache,OldCache,Impulses,ThresholdWork,ThresholdPacket,
                  MeshGeometry,MeshUpload,MeshQueries,MeshMaterials,MeshScratch,MeshReadback,MeshOutput,OldMesh,MeshChanges,
                  JointInput,Count };
@@ -192,7 +196,8 @@ public:
                   Bp::BroadPhase& broad,const PxSceneDesc& desc,PxU64 id)
         : Dy::Context(islands,allocator,allocator,low.getSimStats(),desc.maxBiasCoefficient,
                       desc.getTolerancesScale().length,id,desc.flags),
-          ll(low),bp(broad),np(sceneDevice(bp)),modify(np.ctx),thresholds(np.ctx),mesh(np.ctx),meshForces(np.ctx),solver(np.ctx),sceneBodies(np.ctx),partition(islands),
+          ll(low),bp(broad),np(sceneDevice(bp)),modify(np.ctx),thresholds(np.ctx),mesh(np.ctx),meshForces(np.ctx),solver(np.ctx),sceneBodies(np.ctx),
+          sceneShapes(np.ctx,shapeCache(bp)),scenePoses(np.ctx),partition(islands),
           maxPartitions(desc.gpuMaxNumPartitions),staticWidth(desc.gpuMaxNumStaticPartitions),
           substeps(desc.flags & PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS),
           pgs(desc.solverType==PxSolverType::ePGS),
@@ -211,6 +216,18 @@ public:
     PxSolverType::Enum getSolverType() const override { return pgs ? PxSolverType::ePGS : PxSolverType::eTGS; }
     void mergeResults() override {}
     void retire(PxU32 node) { sceneBodies.retire(node); }
+    void invalidate(PxU32 id) { sceneShapes.invalidate(id); }
+    const RigidShapeResult* integrated(PxU32 id) const
+    {
+        if(hasBroadPhaseError(bp)) return nullptr;
+        const auto& cache=sceneShapes.output();
+        const PxU32 index=cache.find(id);
+        if(index!=PX_MAX_U32) return &cache.result(index);
+        failScene(bp);
+        PxGetFoundation().error(PxErrorCode::eINTERNAL_ERROR,PX_FL,
+            "Vulkan integration produced no shape result for element %u",id);
+        return nullptr;
+    }
     void readAcceleration(PxU32 node,PxU32& lastNode,PxVec3& linear,PxVec3& angular) const
     {
         // A frame with no dynamic solve keeps the last published values.
@@ -513,10 +530,17 @@ bool SceneDynamics::collide()
         n,n*2,materials,n*2,0,&buffers[Changes],&buffers[Reports],true,previousPairs};
     static_assert(PxGeometryType::eCONVEXMESH==5,"convex shader type");
     hulls.clear();
+    scenePoses.begin();
     PxU64 instances=0;
     for(PxU32 i=0;i<n;++i)
     {
         const PxcNpWorkUnit& u=primitives.managers[i]->getWorkUnit();
+        for(PxU32 side=0;side<2;++side)
+        {
+            const PxU32 id=side ? u.mTransformCache1 : u.mTransformCache0;
+            const PxTransform& pose=ll.getTransformCache().getTransformCache(id).transform;
+            if(!scenePoses.collect(sceneShapes.output(),id,pose,ll.getContactDistances()[id])) return false;
+        }
         const PxU32 a=u.getGeomType0(),b=u.getGeomType1();
         if(a!=PxGeometryType::eCONVEXMESH && b!=PxGeometryType::eCONVEXMESH) continue;
         const PxU32 other=a==PxGeometryType::eCONVEXMESH ? b : a;
@@ -545,7 +569,8 @@ bool SceneDynamics::collide()
     if(inputBytes>np.ctx.properties.limits.maxStorageBufferRange) return false;
     stream.hullRecords=PxU32(records);
     stream.pcmPairs=stream.hullPairs;
-    if(!reserve(Input,inputBytes,true) || !reserve(Poses,PxU64(n)*2*sizeof(PrimitiveTransform),true) ||
+    stream.transforms=scenePoses.count();
+    if(!reserve(Input,inputBytes,true) || !reserve(Poses,scenePoses.bytes()) || !reserve(PoseUpload,scenePoses.uploadBytes(),true) ||
        !reserve(Changes,ContactChanges::bytes(n),true)) return false;
     pointLimit=stream.pcmPairs || meshes.size() ? 6 : 2;
     HullRecord* geometry=reinterpret_cast<HullRecord*>(static_cast<PxU8*>(buffers[Input].mapped)+bytes);
@@ -555,7 +580,6 @@ bool SceneDynamics::collide()
     PrimitiveShape* shapes=reinterpret_cast<PrimitiveShape*>(pairs+n);
     PrimitiveMaterial* mats=reinterpret_cast<PrimitiveMaterial*>(shapes+2*n);
     PrimitiveRemap* remap=reinterpret_cast<PrimitiveRemap*>(mats+materials);
-    PrimitiveTransform* transforms=static_cast<PrimitiveTransform*>(buffers[Poses].mapped);
     for(PxU32 i=0;i<n;++i)
     {
         const PxsContactManager& cm=*primitives.managers[i];
@@ -567,17 +591,15 @@ bool SceneDynamics::collide()
             ++stream.pcmPairs;
             pointLimit=6;
         }
-        pairs[i]={2*i,2*i+1,2*i,2*i+1};
+        pairs[i]={2*i,2*i+1,scenePoses.transform(u.mTransformCache0),scenePoses.transform(u.mTransformCache1)};
         for(PxU32 j=0;j<2;++j)
         {
-            const PxU32 idx=2*i+j,t=j ? u.mTransformCache1 : u.mTransformCache0;
+            const PxU32 idx=2*i+j;
             const PxsShapeCore& core=*(j ? u.getShapeCore1() : u.getShapeCore0());
             if(!packShape(shapes[idx],core) || core.mMaterialIndex>=materials) return false;
             if(shapes[idx].type==PxGeometryType::eCONVEXMESH &&
                !hulls.instance(shapes[idx],static_cast<const PxConvexMeshGeometry&>(core.mGeometry.getGeometry()),
                                geometry,rotation++)) return false;
-            const PxTransform& pose=ll.getTransformCache().getTransformCache(t).transform;
-            transforms[idx]={pack(pose.q),pack(pose.p,ll.getContactDistances()[t])};
             const PxsMaterialCore& m=*ll.getMaterialManager()->getMaterial(core.mMaterialIndex);
             mats[core.mMaterialIndex]={m.dynamicFriction,m.staticFriction,m.restitution,m.damping,
                 PxU32(m.flags),m.fricCombineMode,m.restCombineMode,m.dampingCombineMode};
@@ -607,7 +629,7 @@ bool SceneDynamics::collide()
         const VkBufferCopy copy={0,0,keep};
         vkCmdCopyBuffer(np.cmd,old.handle,buffers[Contacts].handle,1,&copy);
     }
-    ok=ok && np.record(np.cmd,stream);
+    ok=ok && scenePoses.record(np.cmd,sceneShapes.output(),buffers[PoseUpload],buffers[Poses]) && np.record(np.cmd,stream);
     if(ok && meshes.size())
     {
         makeVisible(np.cmd);
@@ -753,6 +775,7 @@ void makeVisible(VkCommandBuffer cmd)
 
 bool SceneDynamics::solve()
 {
+    sceneShapes.begin();
     const IG::IslandSim& sim=mIslandManager.getAccurateIslandSim();
     for(PxU32 t=IG::Node::eARTICULATION_TYPE;t<IG::Node::eTYPE_COUNT;++t)
         if(sim.getNbActiveNodes(IG::Node::NodeType(t))) { fail("unsupported node",t); return false; }
@@ -850,7 +873,7 @@ bool SceneDynamics::solve()
             TgsBodySim current;
             packBody(current,b,node<mRigidExternalAccelerations.mArraySize ?
                      mRigidExternalAccelerations.get(node) : PxsRigidBodyExternalAcceleration());
-            if(!sceneBodies.stage(i,current)) return false;
+            if(!sceneBodies.stage(i,current) || !sceneShapes.collect(b,node)) return false;
         }
     }
     if(!pos) return false;
@@ -1036,9 +1059,11 @@ bool SceneDynamics::solve()
         }
     }
     sceneBodies.download(solver.cmd,mDt);
+    if(!sceneShapes.record(solver.cmd,frame.scene,capacity,start,total)) return false;
     if(!solver.finish()) return false;
     const PxU32* status=static_cast<PxU32*>(buffers[Status].mapped);
     if(*status) { fail("rigid device validation",*status); return false; }
+    if(const PxU32 error=sceneShapes.publish()) { fail("integrated shape validation",error); return false; }
     // The device assigns padded lane IDs. Keep the cache itself on device,
     // and use the returned permutation for next frame's history references.
 
@@ -1125,6 +1150,16 @@ bool SceneDynamics::solve()
     for(PxU32 i=start;i<total;++i) commitBody(bodyAt(sim,slots[i].node),sceneBodies.body(slots[i].node));
     return true;
 }
+}
+
+void invalidateShape(Dy::Context& dynamics,PxU32 id)
+{
+    static_cast<SceneDynamics&>(dynamics).invalidate(id);
+}
+
+const RigidShapeResult* integratedShape(const Dy::Context& dynamics,PxU32 id)
+{
+    return static_cast<const SceneDynamics&>(dynamics).integrated(id);
 }
 
 void retireBody(Dy::Context& dynamics,PxU32 node)

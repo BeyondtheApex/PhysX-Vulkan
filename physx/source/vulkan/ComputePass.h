@@ -22,10 +22,10 @@ public:
 
     explicit ComputePass(Context& context) : ctx(context), device(ctx.device) { ctx.acquireReference(); }
     ~ComputePass();
-    bool create(const PxU32* code, size_t bytes, PxU32 paramsSize, PxU32 numBuffers);
-    void updateBindings(const Buffer* const* buffers, PxU32 numBuffers);
+    bool create(const PxU32* code, size_t bytes, PxU32 paramsSize, PxU32 numBuffers,VkDescriptorSet* alternate=nullptr);
+    void updateBindings(const Buffer* const* buffers, PxU32 numBuffers,VkDescriptorSet destination=VK_NULL_HANDLE);
     bool begin();
-    void bind(VkCommandBuffer target);
+    void bind(VkCommandBuffer target,VkDescriptorSet selected=VK_NULL_HANDLE);
     void bind() { bind(cmd); }
     bool finish();
 };

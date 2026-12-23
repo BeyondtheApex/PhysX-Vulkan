@@ -7,11 +7,16 @@ namespace physx {
 class PxSceneDesc;
 class PxsContext;
 class PxvNphaseImplementationFallback;
-namespace Cm { class VirtualAllocatorCallback; }
+namespace Cm { class VirtualAllocatorCallback; class PinnableBitMap; }
+namespace Sc { class BodySim; struct UpdateCachedParams; }
 namespace IG { class SimpleIslandManager; }
 namespace Bp { class BroadPhase; }
 namespace Dy { class Context; }
 namespace vk {
+struct RigidShapeResult;
+void publishShapes(const Dy::Context&,const Sc::BodySim&,const Sc::UpdateCachedParams&,Cm::PinnableBitMap&);
+void invalidateShape(Dy::Context& dynamics,PxU32 id);
+const RigidShapeResult* integratedShape(const Dy::Context& dynamics,PxU32 id);
 // Called before returning an island node to the allocation pool.
 void retireBody(Dy::Context&,PxU32 node);
 // Valid between the solver fence and the next simulation step.

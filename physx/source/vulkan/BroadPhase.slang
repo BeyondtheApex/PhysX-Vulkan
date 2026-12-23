@@ -3,7 +3,7 @@
 struct Box { uint4 lo; uint4 hi; }; // lo.w = filter group, hi.w = inactive/unchanged/changed
 struct History { Box previous; Box current; uint4 environments; };
 struct Delta { uint id; uint group; float distance; uint environment; float lx, ly, lz, hx, hy, hz; };
-struct Params { uint pass, capacity, shifts, pairLimit, width, src, count, stride, envBits, fromShapes; };
+struct Params { uint pass, capacity, shifts, pairLimit, width, src, count, stride, envBits, fromShapes, hostCount; };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<uint> updates;
 [[vk::binding(1,0)]] RWStructuredBuffer<History> state;
@@ -124,11 +124,18 @@ void query(uint id)
     }
 }
 
-// Host deltas retain the original ten-word ABI. GPU shape updates use
-// RigidShapeResult slots and cannot change membership or filter metadata.
+// Ordinary scene packets grow from both ends. Ten-word entries at the
+// front include host bounds. Five-word entries at the back reference
+// the dense shape output, bound in place of the tree only in pass 0.
+uint deltaOffset(uint i)
+{
+    return i<p.hostCount ? i*10 : p.capacity*10-(i-p.hostCount+1)*5;
+}
+
+// Direct GPU shape updates use the registered leaf's filter metadata.
 Delta loadDelta(uint i)
 {
-    uint k=i*10;
+    uint k=deltaOffset(i);
     Delta d;
     if(p.fromShapes!=0)
     {
@@ -144,6 +151,15 @@ Delta loadDelta(uint i)
         d.group=updates[k+1];
         d.distance=asfloat(updates[k+2]);
         d.environment=updates[k+3];
+        if(i>=p.hostCount)
+        {
+            uint base=updates[k+4]*4;
+            float4 a=asfloat(tree[base+2]);
+            float2 b=asfloat(tree[base+3].xy);
+            d.lx=a.x; d.ly=a.y; d.lz=a.z;
+            d.hx=a.w; d.hy=b.x; d.hz=b.y;
+            return d;
+        }
         k+=4;
     }
     d.lx=asfloat(updates[k]); d.ly=asfloat(updates[k+1]); d.lz=asfloat(updates[k+2]);
@@ -209,11 +225,11 @@ void main(uint id : SV_DispatchThreadID)
             break;
         }
         case 5:
-            query(p.fromShapes!=0 ? i : updates[i*10]);
+            query(p.fromShapes!=0 ? i : updates[deltaOffset(i)]);
             break;
         case 6: {
             // Overflow rolls back every changed leaf. No partial frame becomes visible.
-            uint handle = p.fromShapes!=0 ? i : updates[i*10];
+            uint handle = p.fromShapes!=0 ? i : updates[deltaOffset(i)];
             Box next = state[handle].previous;
             if (outputData[2] == 0) next = state[handle].current;
             next.hi.w = min(next.hi.w,1u);
