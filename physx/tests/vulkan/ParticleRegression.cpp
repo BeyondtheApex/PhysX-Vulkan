@@ -5,6 +5,8 @@
 #include "ParticleSimulation.h"
 #include "ParticleBindings.h"
 #include "ParticleParameters.h"
+#include "ParticleBounds.h"
+#include "ParticleBoundsCases.h"
 #include "PxPhysics.h"
 #include "common/PxTolerancesScale.h"
 #include "ParticleTransferCases.h"
@@ -33,6 +35,7 @@ struct Errors : PxErrorCallback
 #include "ParticleDensityRegression.h"
 #include "ParticleFrameRegression.h"
 #include "ParticleTransferRegression.h"
+#include "ParticleBoundsRegression.h"
 
 struct FluidChecks
 {
@@ -437,6 +440,7 @@ bool test(vk::Context& ctx,std::ifstream& input)
     std::puts("Particle residency: 12 multi-frame systems, cancellation, GPU rejection, recovery and empty layout passed");
     const bool fluidOK=fluid.report();
     if(!TransferChecks(ctx).run(pass,input)) { std::puts("Particle transfers failed"); return false; }
+    if(!BoundsChecks(pass).run(input)) { std::puts("Particle bounds failed"); return false; }
     if(input.peek()!=std::ifstream::traits_type::eof()) return false;
     std::printf("Particle prediction: 56 cases, %u/%u differences, max %.9g, %u outliers, %u work differences\n",
                 differ,compared,peak,above,gridErrors);

@@ -68,6 +68,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]ParticleSolve.inl') -or
                 !($dependencies -match 'vulkan[/\\]ParticleFrame.inl') -or
                 !($dependencies -match 'vulkan[/\\]ParticleTransfer.inl') -or
+                !($dependencies -match 'vulkan[/\\]ParticleBounds.inl') -or
                 !($dependencies -match 'vulkan[/\\]ParticleVorticity.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneBodies.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneRead.inl') -or
@@ -256,12 +257,18 @@ function Invoke-ParticleRegression {
         !($grid -match 'OpAtomicOr') -or ($grid -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
         throw 'Particle order lost stable bucket ranking or subgroup independence'
     }
+    $bounds = spirv-dis "$build/vulkan/ParticleBounds.spv"
+    if ($LASTEXITCODE -or !($bounds -match 'OpControlBarrier') -or !($bounds -match ' Fma ') -or
+        !($bounds -match 'OpAtomicOr') -or !($bounds -match 'NoContraction') -or
+        ($bounds -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
+        throw 'Particle bounds lost FP32 projection, validation or portable workgroup reduction'
+    }
     $predict = spirv-dis "$build/vulkan/ParticlePredict.spv"
     if ($LASTEXITCODE -or !($predict -match 'NoContraction') -or !($predict -match ' Fma ') -or
         !($predict -match 'OpAtomicOr') -or ($predict -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
         throw 'Particle prediction lost FP32 projection, validation or subgroup independence'
     }
-    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/ParticlePredict.cpp.obj" "$objects/ParticleDensity.cpp.obj" "$objects/ParticleFrame.cpp.obj" "$objects/ParticleTransfer.cpp.obj" "$objects/ParticleSimulation.cpp.obj" "$objects/ParticleBindings.cpp.obj" "$objects/ParticleParameters.cpp.obj" PhysX_64.lib PhysXCommon_64.lib "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
+    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/ParticlePredict.cpp.obj" "$objects/ParticleDensity.cpp.obj" "$objects/ParticleFrame.cpp.obj" "$objects/ParticleTransfer.cpp.obj" "$objects/ParticleSimulation.cpp.obj" "$objects/ParticleBindings.cpp.obj" "$objects/ParticleParameters.cpp.obj" "$objects/ParticleBounds.cpp.obj" PhysX_64.lib PhysXCommon_64.lib "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan particle regression compilation failed' }
     & "$bin/particles.exe" $ParticleReference 2>&1 | Tee-Object -FilePath "$build/particles.log"
     if ($LASTEXITCODE -or (Select-String -Path "$build/particles.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
