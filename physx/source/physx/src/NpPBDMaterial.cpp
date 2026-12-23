@@ -6,8 +6,9 @@
 #include "NpPBDMaterial.h"
 #include "NpPhysics.h"
 #include "CmUtils.h"
+#include "omnipvd/NpOmniPvdSetData.h"
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 using namespace physx;
 using namespace Cm;
 

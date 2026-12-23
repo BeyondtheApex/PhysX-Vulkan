@@ -61,6 +61,12 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
         if (!$cuda) {
             $dependencies = ninja -C $build -t deps
             if ($LASTEXITCODE -or !($dependencies -match 'vulkan[/\\]BroadPhase.inl') -or
+                !($dependencies -match 'vulkan[/\\]ParticlePredict.inl') -or
+                !($dependencies -match 'vulkan[/\\]ParticleOrder.inl') -or
+                !($dependencies -match 'vulkan[/\\]ParticleNeighbors.inl') -or
+                !($dependencies -match 'vulkan[/\\]ParticleDensity.inl') -or
+                !($dependencies -match 'vulkan[/\\]ParticleSolve.inl') -or
+                !($dependencies -match 'vulkan[/\\]ParticleFrame.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneBodies.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneRead.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneD6Read.inl') -or

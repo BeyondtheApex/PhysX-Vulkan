@@ -48,6 +48,7 @@ def main():
         gpu = re.findall(r"^Regression GPU .+$", text, re.M)
         if (log.stat().st_mtime_ns < files[f"bin/{program}.exe"].stat().st_mtime_ns or
                 len(gpu) != 1 or marker not in text or
+                (program == "bp" and "Public PBD materials: 257 entries" not in text) or
                 re.search(r"VUID-|SYNC-HAZARD|Validation Error", text, re.I)):
             raise SystemExit(f"Missing or invalid {program} run. Run Run-Windows.ps1 first.")
         devices.add(gpu[0])

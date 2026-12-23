@@ -66,6 +66,8 @@ class NpDeformableElementFilter;
 
 class NpDeformableSurfaceMaterial;
 class NpDeformableVolumeMaterial;
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 class NpPBDMaterial;
 #endif
 
@@ -221,6 +223,8 @@ public:
 				PxDeformableVolumeMaterial*				createDeformableVolumeMaterial(PxReal youngs, PxReal poissons, PxReal dynamicFriction, PxReal elasticityDamping);
 				void									releaseDeformableVolumeMaterialToPool(PxDeformableVolumeMaterial& material);
 
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 				PxPBDMaterial*							createPBDMaterial(PxReal friction, PxReal damping, PxReal adhesion, PxReal viscosity, PxReal vorticityConfinement, PxReal surfaceTension, PxReal cohesion, PxReal lift, PxReal drag, PxReal cflCoefficient, PxReal gravityScale);
 				void									releasePBDMaterialToPool(PxPBDMaterial& material);
 #endif
@@ -317,6 +321,8 @@ private:
 				PxPool2<NpDeformableVolumeMaterial, 1024>	mDeformableVolumeMaterialPool;
 				PxMutex										mDeformableVolumeMaterialPoolLock;
 
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 				PxPool2<NpPBDMaterial, 1024>			mPBDMaterialPool;
 				PxMutex									mPBDMaterialPoolLock;
 #endif

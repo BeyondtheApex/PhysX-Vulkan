@@ -684,6 +684,8 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,ChurnCase
     return ok;
 }
 
+#include "ParticleMaterialRegression.h"
+
 // Exercise standalone GPU broadphase and both rigid solvers.
 static bool testScene(PxPhysics& physics, DeviceContext& context, bool packIDs,bool dynamics=false,
                       PxSolverType::Enum solver=PxSolverType::eTGS)
@@ -930,6 +932,7 @@ int main(int argc,char** argv)
     if(!manager) return 8;
     bool ok=replay(*manager,trace);
     manager->release();
+    ok &= testPBDMaterials(*physics,*context);
     ok &= testScene(*physics,*context,false);
     ok &= testScene(*physics,*context,true);
     ok &= testScene(*physics,*context,false,true);

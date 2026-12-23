@@ -688,11 +688,11 @@ void NpFactory::releaseDeformableVolumeMaterialToPool(PxDeformableVolumeMaterial
 
 ///////////////////////////////////////////////////////////////////////////////
 
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 PxPBDMaterial* NpFactory::createPBDMaterial(PxReal friction, PxReal damping, PxReal adhesion, PxReal viscosity, PxReal vorticityConfinement, 
 	PxReal surfaceTension, PxReal cohesion, PxReal lift, PxReal drag, PxReal cflCoefficient, PxReal gravityScale)
 {
-#if PX_SUPPORT_GPU_PHYSX
-
 	PxsPBDMaterialData materialData;
 	materialData.friction = friction;
 	materialData.damping = damping;
@@ -715,36 +715,17 @@ PxPBDMaterial* NpFactory::createPBDMaterial(PxReal friction, PxReal damping, PxR
 		npMaterial = mPBDMaterialPool.construct(materialData);
 	}
 	return npMaterial;
-#else
-	PX_UNUSED(friction);
-	PX_UNUSED(damping);
-	PX_UNUSED(adhesion);
-	PX_UNUSED(viscosity);
-	PX_UNUSED(vorticityConfinement);
-	PX_UNUSED(surfaceTension);
-	PX_UNUSED(cohesion);
-	PX_UNUSED(lift);
-	PX_UNUSED(drag);
-	PX_UNUSED(cflCoefficient);
-	PX_UNUSED(gravityScale);
-	PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION, PX_FL, "PxPBDMaterial is not supported on this platform.");
-	return NULL;
-#endif
 }
 
 void NpFactory::releasePBDMaterialToPool(PxPBDMaterial& material_)
 {
-#if PX_SUPPORT_GPU_PHYSX
 	NpPBDMaterial& material = static_cast<NpPBDMaterial&>(material_);
 	PX_ASSERT(material.getBaseFlags() & PxBaseFlag::eOWNS_MEMORY);
 	PxMutex::ScopedLock lock(mPBDMaterialPoolLock);
 	mPBDMaterialPool.destroy(&material);
-#else
-	PX_UNUSED(material_);
-#endif
 }
 
-#endif // PX_SUPPORT_GPU_PHYSX
+#endif
 
 ///////////////////////////////////////////////////////////////////////////////
 

@@ -176,6 +176,8 @@ NpPhysics::~NpPhysics()
 #if PX_SUPPORT_GPU_PHYSX
 	mMasterDeformableSurfaceMaterialManager.releaseMaterials();
 	mMasterDeformableVolumeMaterialManager.releaseMaterials();
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	mMasterPBDMaterialManager.releaseMaterials();
 #endif
 
@@ -778,6 +780,8 @@ bool NpPhysics::sendMaterialTable(NpScene& scene)
 #if PX_SUPPORT_GPU_PHYSX
 	::sendMaterialTable(scene, mMasterDeformableSurfaceMaterialManager);
 	::sendMaterialTable(scene, mMasterDeformableVolumeMaterialManager);
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	::sendMaterialTable(scene, mMasterPBDMaterialManager);
 #endif
 
@@ -865,7 +869,7 @@ PxU32 NpPhysics::getDeformableSurfaceMaterials(PxDeformableSurfaceMaterial**, Px
 
 ///////////////////////////////////////////////////////////////////////////////
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	PxPBDMaterial* NpPhysics::createPBDMaterial(PxReal friction, PxReal damping, PxReal adhesion, PxReal viscosity, PxReal vorticityConfinement, PxReal surfaceTension, 
 		PxReal cohesion, PxReal lift, PxReal drag, PxReal cflCoefficient, PxReal gravityScale)
 	{
