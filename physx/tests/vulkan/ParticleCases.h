@@ -7,7 +7,7 @@
 namespace particleFixture
 {
 using U=uint32_t;
-constexpr char version[]="PhysX-4f5f4773/Particles/3";
+constexpr char version[]="PhysX-4f5f4773/Particles/4";
 constexpr U groups=17,materials=5,stride=15;
 constexpr U sizes[]={1,31,128,129,1025,65539,8193,4095};
 struct V { float x,y,z,w; };
@@ -19,16 +19,19 @@ struct Case
     U y() const { return n==8193?1:n==4095?8:64; }
     U z() const { return n==8193?1:n==4095?8:128; }
     U cells() const { return x()*y()*z(); }
+    U limit() const { return n==8193?96:n==4095?33:n==65539?8:48; }
+    U restBase() const { return 1+n+groups+materials*stride; }
+    bool hasRest() const { return mode>0 && mode<4; }
     float dt,cell;
     V gravity;
     std::vector<V> state;
     std::vector<U> meta,aux;
-    std::vector<U> sorted;
+    std::vector<U> sorted,neighbors;
     bool diffuse() const { return mode>=4; }
     Case(U size,U flags) : n(size),live(flags==6?0:flags==5?n*2/3:n),mode(flags),
         dt(n%2?1.f/60.f:1.f/128.f),cell(n%2?.375f:.125f),gravity{.172f,-9.81f,1.37f,0},
-        state(4*n+1,V{9,8,7,6}),meta(1+n+groups+materials*stride),aux(4+(flags>=4?3:27)*n+1,0xbaadf00d),
-        sorted(20*n+2*cells()+4,0xffffffff)
+        state(4*n+1,V{9,8,7,6}),meta(restBase()+(hasRest()?4*n:0)),aux(4+(flags>=4?3:27)*n+1,0xbaadf00d),
+        sorted(20*n+2*cells()+4,0xffffffff),neighbors(diffuse()?4:n*(3*limit()+1)+4,0xabcdef01)
     {
         meta[0]=live;
         aux[0]=0;
@@ -47,6 +50,21 @@ struct Case
             state[i]={sample(),sample(),sample(),diffuse()?float(i%19)*.001f:i%7?.5f:0.f};
             if(i%13==0) state[i].x=float(int(i%97)-67)*cell;
             state[n+i]={sample(),sample(),sample(),-2};
+            if(!diffuse() && (n==8193 || n==4095))
+            {
+                meta[1+i]=(i%3)|((i%8)<<20);
+                float scale=n==8193?.001f:.021f;
+                for(V* v:{&state[i],&state[n+i]})
+                {
+                    v->x*=scale; v->y*=scale; v->z*=scale;
+                }
+            }
+            if(!hasRest()) meta[1+i]&=~0x200000u;
+            if(hasRest())
+            {
+                V rest={float(i%11)*.03125f,float(i%3)*.04f,0,1};
+                std::memcpy(meta.data()+restBase()+4*i,&rest,16);
+            }
         }
     }
 };

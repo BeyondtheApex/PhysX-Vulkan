@@ -5,7 +5,7 @@ struct Push
     uint x,y,z,flags;
     float gx,gy,gz,dt;
     float cell;
-    uint row,stage;
+    uint row,stage,rest;
 };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<float4> state;
@@ -42,7 +42,21 @@ void main(uint3 tid : SV_DispatchThreadID)
     float scale=1.0f,damping=1.0f;
     if(!diffuse)
     {
-        uint group=metadata[1+i]&0xfffff;
+        uint phase=metadata[1+i];
+        uint group=phase&0xfffff;
+        if(p.rest!=0)
+        {
+            if(p.rest==0xffffffff)
+            {
+                if((phase&0x200000)!=0) { reject(128); return; }
+            }
+            else
+            {
+                uint r=p.rest+4*i;
+                float3 rp=asfloat(uint3(metadata[r],metadata[r+1],metadata[r+2]));
+                if(!all(isfinite(rp))) { reject(256); return; }
+            }
+        }
         if(group>=p.groups) { reject(4); return; }
         uint material=metadata[1+n+group];
         if(material>=p.materials) { reject(8); return; }

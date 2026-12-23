@@ -44,6 +44,7 @@ struct Device
 
 extern "C" __global__ void radixSortMultiBlockLaunchWithoutCount(PxgRadixSortDesc*,PxU32);
 extern "C" __global__ void radixSortMultiCalculateRanksLaunchWithoutCount(PxgRadixSortDesc*,PxU32);
+extern "C" __global__ void ps_selfCollisionLaunch(const PxgParticleSystem*,PxU32);
 extern "C" __global__ void ps_reorderDataAndFindCellStartLaunch(const PxgParticleSystem*,PxU32);
 
 static void order(Case& c,PxgParticleSystem& ps,std::ofstream& out)
@@ -89,6 +90,21 @@ static void order(Case& c,PxgParticleSystem& ps,std::ofstream& out)
     check(cudaMemcpy(dst.data+18*n,keys,4*n,cudaMemcpyDeviceToDevice));
     check(cudaMemcpy(dst.data+19*n,ranks,4*n,cudaMemcpyDeviceToDevice));
     dst.save(words,out);
+    if(!c.diffuse())
+    {
+        Device<U> contacts(c.neighbors.data(),c.neighbors.size());
+        Device<U> rest(c.hasRest()?c.meta.data()+c.restBase():c.meta.data(),c.hasRest()?4*n:1);
+        ps.mCommonData.mMaxNeighborhood=c.limit();
+        ps.mData.mSolidRestOffset=.0625f;
+        ps.mDensityCollisionImpulses=reinterpret_cast<float2*>(contacts.data);
+        ps.mCollisionIndex=contacts.data+2*n*c.limit();
+        ps.mParticleSelfCollisionCount=contacts.data+3*n*c.limit();
+        ps.mRestArray=c.hasRest()?reinterpret_cast<float4*>(rest.data):nullptr;
+        Device<PxgParticleSystem> self(&ps,1);
+        ps_selfCollisionLaunch<<<(n+63)/64,64>>>(self.data,0);
+        check(cudaGetLastError());
+        contacts.save(c.neighbors,out);
+    }
 }
 
 static void run(Case& c,std::ofstream& out)
@@ -159,6 +175,6 @@ int main(int argc,char** argv)
     }
     out.close();
     if(!out) return 3;
-    std::puts("Particle CUDA reference: pre-integrate, hash, sort and reorder, 56 cases");
+    std::puts("Particle CUDA reference: pre-integrate, hash, sort, reorder and self collision, 56 cases");
     return 0;
 }

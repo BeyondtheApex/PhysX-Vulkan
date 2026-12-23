@@ -5,8 +5,9 @@
 namespace physx { namespace vk {
 
 struct OrderPush { PxU32 n,hash,cells,tiles,width,stage,pass,diffuse; };
-struct ParticlePush { ParticleGrid grid; PxU32 row,stage; };
-static_assert(sizeof(ParticlePush)==60,"Particle push layout");
+struct NeighborPush { PxU32 n,width,x,y,z,limit,rest; float cell,solid; };
+struct ParticlePush { ParticleGrid grid; PxU32 row,stage,rest; };
+static_assert(sizeof(ParticlePush)==64 && sizeof(NeighborPush)==36,"Particle push layout");
 
 bool ParticlePredict::init()
 {
@@ -17,7 +18,8 @@ bool ParticlePredict::init()
 }
 
 bool ParticlePredict::record(VkCommandBuffer target,const ParticleGrid& g,const Buffer& state,
-                             const Buffer& metadata,const Buffer& work,const Buffer* ordered)
+                             const Buffer& metadata,const Buffer& work,const Buffer* ordered,
+                             const Neighborhood* neighborhood)
 {
     using G=ParticleGrid;
     const PxU64 n=g.capacity;
@@ -51,9 +53,27 @@ bool ParticlePredict::record(VkCommandBuffer target,const ParticleGrid& g,const 
         };
         if(!order.pipeline && !order.create(code,sizeof(code),sizeof(OrderPush),4)) return false;
     }
+    PxU32 rest=0;
+    if(neighborhood)
+    {
+        const Neighborhood& job=*neighborhood;
+        if(!ordered || diffuse || !job.limit || !job.result.handle || !std::isfinite(job.solidRestOffset) ||
+           job.solidRestOffset<0 || job.result.size>limit || n*job.limit>limit/12 ||
+           job.result.size<4*n*(1+3ull*job.limit)) return false;
+        const Buffer* all[]={&state,&metadata,&work,ordered};
+        for(auto* other:all)
+            if(job.result.handle==other->handle || (other->memory && other->memory==job.result.memory)) return false;
+        const PxU64 base=1+n+g.groups+PxU64(g.materialStride)*g.materials;
+        if(job.rest && metadata.size<4*(base+4*n)) return false;
+        rest=job.rest?PxU32(base):PX_MAX_U32;
+        static const PxU32 code[]={
+#include "ParticleNeighbors.inl"
+        };
+        if(!neighbors.pipeline && !neighbors.create(code,sizeof(code),sizeof(NeighborPush),4)) return false;
+    }
     if(!init()) return false;
     const PxU32 blocks=(g.capacity+127)/128,rows=(blocks+65534)/65535,width=(blocks+rows-1)/rows;
-    ParticlePush p={g,width*128,0};
+    ParticlePush p={g,width*128,0,rest};
     updateBindings(streams,3);
     bind(target);
     for(;p.stage<2;++p.stage)
@@ -102,6 +122,22 @@ bool ParticlePredict::record(VkCommandBuffer target,const ParticleGrid& g,const 
         }
         dispatch(3,PxMax(blocks,(q.cells+127)/128));
         dispatch(4,blocks);
+        if(neighborhood)
+        {
+            const auto& job=*neighborhood;
+            const Buffer* inputs[]={ordered,&metadata,&work,&job.result};
+            neighbors.updateBindings(inputs,4);
+            neighbors.bind(target);
+            const NeighborPush args={g.capacity,width*128,g.x,g.y,g.z,job.limit,rest,g.cell,job.solidRestOffset};
+            VkMemoryBarrier b={};
+            b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+            b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+            vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0,1,&b,0,nullptr,0,nullptr);
+            vkCmdPushConstants(target,neighbors.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(args),&args);
+            vkCmdDispatch(target,width,rows,1);
+        }
     }
     return true;
 }

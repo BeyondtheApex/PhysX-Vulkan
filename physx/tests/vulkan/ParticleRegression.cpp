@@ -25,7 +25,7 @@ struct Errors : PxErrorCallback
 struct Batch
 {
     vk::ParticlePredict& pass;
-    vk::Buffer host[4],gpu[4];
+    vk::Buffer host[5],gpu[5];
     explicit Batch(vk::ParticlePredict& p):pass(p) {}
     ~Batch()
     {
@@ -37,17 +37,27 @@ struct Batch
         using G=vk::ParticleGrid;
         const U flags=c.diffuse() ? G::eDIFFUSE|(c.mode==4?0u:U(G::eDIFFUSE_CONTACTS)) : c.mode;
         G g={c.n,groups,materials,stride,c.x(),c.y(),c.z(),flags,c.gravity.x,c.gravity.y,c.gravity.z,c.dt,c.cell};
-        const size_t bytes[]={16*c.state.size(),4*c.meta.size(),4*c.aux.size(),4*c.sorted.size()};
-        void* streams[]={c.state.data(),c.meta.data(),c.aux.data(),c.sorted.data()};
+        const size_t bytes[]={16*c.state.size(),4*c.meta.size(),4*c.aux.size(),4*c.sorted.size(),4*c.neighbors.size()};
+        void* streams[]={c.state.data(),c.meta.data(),c.aux.data(),c.sorted.data(),c.neighbors.data()};
         if(!pass.begin()) return false;
-        for(U i=0;i<4;++i)
+        for(U i=0;i<5;++i)
         {
             if(!host[i].create(pass.ctx,bytes[i],true,false,true) || !gpu[i].create(pass.ctx,bytes[i],false)) return false;
             std::memcpy(host[i].mapped,streams[i],bytes[i]);
             const VkBufferCopy copy={0,0,bytes[i]};
             vkCmdCopyBuffer(pass.cmd,host[i].handle,gpu[i].handle,1,&copy);
         }
-        auto record=[&]() { return pass.record(pass.cmd,g,gpu[0],gpu[1],gpu[2],&gpu[3]); };
+        vk::ParticlePredict::Neighborhood job={gpu[4],c.limit(),.0625f,c.hasRest()};
+        auto record=[&]() { return pass.record(pass.cmd,g,gpu[0],gpu[1],gpu[2],&gpu[3],c.diffuse()?nullptr:&job); };
+        if(!c.diffuse())
+        {
+            gpu[4].size-=20;
+            if(record()) return false;
+            gpu[4].size+=20;
+            job.limit=0;
+            if(record()) return false;
+            job.limit=c.limit();
+        }
         const auto n=gpu[2].size;
         gpu[2].size=n-8;
         if(record()) return false;
@@ -68,7 +78,7 @@ struct Batch
         b.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
         vkCmdPipelineBarrier(pass.cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
                              0,1,&b,0,nullptr,0,nullptr);
-        for(U i=0;i<4;++i)
+        for(U i=0;i<5;++i)
         {
             const VkBufferCopy copy={0,0,bytes[i]};
             vkCmdCopyBuffer(pass.cmd,gpu[i].handle,host[i].handle,1,&copy);
@@ -78,7 +88,7 @@ struct Batch
         vkCmdPipelineBarrier(pass.cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
                              0,1,&b,0,nullptr,0,nullptr);
         if(!pass.finish() || std::memcmp(c.meta.data(),host[1].mapped,bytes[1])) return false;
-        for(U i=0;i<4;++i) std::memcpy(streams[i],host[i].mapped,bytes[i]);
+        for(U i=0;i<5;++i) std::memcpy(streams[i],host[i].mapped,bytes[i]);
         return true;
     }
 };
@@ -88,6 +98,7 @@ bool test(vk::Context& ctx,std::ifstream& input)
     vk::ParticlePredict pass(ctx);
     if(!pass.init()) return false;
     U byMode[7][2]={};
+    U entries=0,full=0,over32=0,neighborErrors=0;
     U checkedGrid=0,gridMismatch=0;
     U compared=0,differ=0,gridErrors=0,above=0;
     float peak=0;
@@ -97,9 +108,28 @@ bool test(vk::Context& ctx,std::ifstream& input)
         if(!input.read(reinterpret_cast<char*>(ref.state.data()),ref.state.size()*16) ||
            !input.read(reinterpret_cast<char*>(ref.aux.data()),ref.aux.size()*4) ||
            !input.read(reinterpret_cast<char*>(ref.sorted.data()),ref.sorted.size()*4)) return false;
+        if(!c.diffuse() && !input.read(reinterpret_cast<char*>(ref.neighbors.data()),ref.neighbors.size()*4)) return false;
         std::fill(c.sorted.begin(),c.sorted.end()-4,0xbadf00du);
         Batch batch(pass);
         if(!batch.execute(c)) return false;
+        for(U i=0;i<c.neighbors.size();++i)
+        {
+            if(c.neighbors[i]!=ref.neighbors[i] && neighborErrors++<6)
+                std::printf("Neighbor n=%u mode=%u word=%u got %08x expected %08x\n",n,m,i,c.neighbors[i],ref.neighbors[i]);
+        }
+        if(!c.diffuse()) for(U i=0;i<n;++i)
+        {
+            const U span=n*c.limit(),count=c.neighbors[3*span+i];
+            if(count>c.limit()) return false;
+            full+=(count==c.limit());
+            over32+=(count>32);
+            entries+=count;
+            for(U k=0;k<count;++k)
+            {
+                const U slot=k*n+i,other=c.neighbors[2*span+slot];
+                if(other>=n || other==i || c.neighbors[2*slot] || c.neighbors[2*slot+1]) return false;
+            }
+        }
         for(U i=0;i<c.aux.size();++i) if(c.aux[i]!=ref.aux[i])
         {
             if(gridErrors++<5) std::printf("Particle work n=%u mode=%u i=%u got %08x expected %08x\n",n,m,i,c.aux[i],ref.aux[i]);
@@ -154,9 +184,10 @@ bool test(vk::Context& ctx,std::ifstream& input)
     std::printf("Particle prediction: 56 cases, %u/%u differences, max %.9g, %u outliers, %u work differences\n",
                 differ,compared,peak,above,gridErrors);
     std::printf("Particle grid: %u/%u sorted words differ\n",gridMismatch,checkedGrid);
-    for(U error:{1u,2u,4u,8u,16u,32u,64u})
+    std::printf("Particle neighbors: %u entries, %u full, %u past 32, %u word differences\n",entries,full,over32,neighborErrors);
+    for(U error:{1u,2u,4u,8u,16u,32u,64u,128u,256u})
     {
-        Case c(1025,1);
+        Case c(1025,error==128?0:1);
         if(error==1) ++c.meta[0];
         if(error==2) c.state[1024].z=INFINITY;
         if(error==4) c.meta[1025]=groups;
@@ -164,13 +195,15 @@ bool test(vk::Context& ctx,std::ifstream& input)
         if(error==16) c.meta[1+c.n+groups+1]=word(-1.f);
         if(error==32) c.state[1024].x=FLT_MAX;
         if(error==64) c.aux[0]=error;
+        if(error==128) c.meta[37]|=0x200000;
+        if(error==256) c.meta[c.restBase()+13]=word(INFINITY);
         Case ref=c;
         ref.aux[0]=error;
         Batch batch(pass);
-        if(!batch.execute(c) || c.aux!=ref.aux || c.sorted!=ref.sorted || std::memcmp(c.state.data(),ref.state.data(),16*c.state.size())) return false;
+        if(!batch.execute(c) || c.aux!=ref.aux || c.sorted!=ref.sorted || c.neighbors!=ref.neighbors || std::memcmp(c.state.data(),ref.state.data(),16*c.state.size())) return false;
     }
-    std::puts("Particle validation: 7 rejected batches, previous state and work retained");
-    return !gridMismatch && !differ && !above && !gridErrors;
+    std::puts("Particle validation: 9 rejected batches, previous state and work retained");
+    return full && over32 && !neighborErrors && !gridMismatch && !differ && !above && !gridErrors;
 }
 }
 

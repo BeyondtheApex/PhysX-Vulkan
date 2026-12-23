@@ -203,6 +203,11 @@ function Invoke-ParticleRegression {
     $sdk = "$Workspace/engine/physx"
     $bin = (Get-ChildItem "$build/lib/bin/*/release/PhysX_64.dll").DirectoryName
     $objects = "$build/sdk_source_bin/CMakeFiles/PhysX.dir/__/__/vulkan"
+    $neighbors = spirv-dis "$build/vulkan/ParticleNeighbors.spv"
+    if ($LASTEXITCODE -or !($neighbors -match 'OpLoopMerge') -or !($neighbors -match ' Fma ') -or
+        ($neighbors -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform|OpAtomicIAdd')) {
+        throw 'Particle neighbors lost FP32 distances or ordered traversal'
+    }
     $grid = spirv-dis "$build/vulkan/ParticleOrder.spv"
     if ($LASTEXITCODE -or !($grid -match 'OpControlBarrier') -or !($grid -match 'OpBitCount') -or
         !($grid -match 'OpAtomicOr') -or ($grid -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {

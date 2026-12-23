@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 import json
+import re
 import subprocess
 import zipfile
 
@@ -38,16 +39,25 @@ def main():
                   "LICENSE-repo.md": ENGINE / "LICENSE.md"})
     if files.keys() != FILES:
         raise SystemExit("Validation kit file list mismatch")
-    for program in ("bp", "resources", "particles", "tgs"):
+    final_steps = {"bp": "Contact scan:", "resources": "Vulkan resource recovery:",
+                   "particles": "Particle validation:", "tgs": "Articulation publication:"}
+    devices = set()
+    for program, marker in final_steps.items():
         log = args.build / f"{program}.log"
+        text = log.read_text(encoding="utf-8", errors="replace")
+        gpu = re.findall(r"^Regression GPU .+$", text, re.M)
         if (log.stat().st_mtime_ns < files[f"bin/{program}.exe"].stat().st_mtime_ns or
-                "Regression GPU " not in log.read_text(encoding="utf-8", errors="replace")):
-            raise SystemExit(f"Missing current {program} run. Run Run-Windows.ps1 first.")
+                len(gpu) != 1 or marker not in text or
+                re.search(r"VUID-|SYNC-HAZARD|Validation Error", text, re.I)):
+            raise SystemExit(f"Missing or invalid {program} run. Run Run-Windows.ps1 first.")
+        devices.add(gpu[0])
+    if len(devices) != 1:
+        raise SystemExit("Regression logs report different adapters")
     with files["ref/tgs.ref"].open("rb") as f:
         if not f.read(32).startswith(b"PhysX-4f5f4773/TGS/68\0"):
             raise SystemExit("Unexpected TGS reference format")
     with files["ref/particles.ref"].open("rb") as f:
-        if not f.read(32).startswith(b"PhysX-4f5f4773/Particles/3\0"):
+        if not f.read(32).startswith(b"PhysX-4f5f4773/Particles/4\0"):
             raise SystemExit("Unexpected particle reference format")
     manifest = {"format": 2, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}

@@ -170,6 +170,7 @@ px_compile_compute(SceneShapes -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_
 px_compile_compute(SceneRead -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(SceneArticulationUpdate -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(SceneArticulationWrite -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
+px_compile_compute(ParticleNeighbors -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(ParticleOrder)
 px_compile_compute(ParticlePredict -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 target_sources(PhysX PRIVATE "${_vk_src}/ParticlePredict.cpp")
