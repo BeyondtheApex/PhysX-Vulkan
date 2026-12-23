@@ -177,7 +177,7 @@ void prepareHeader(uint m,uint h,uint c,uint route,bool invalidFrame)
         InterlockedOr(status[0],64u);
         return;
     }
-    if(span.y>p.indices || span.z>p.indices-span.y || span.z>255) {
+    if(span.y>p.indices || span.z>p.indices-span.y || span.z>896) {
         InterlockedOr(status[0],128u);
         return;
     }

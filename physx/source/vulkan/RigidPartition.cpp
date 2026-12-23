@@ -3,6 +3,7 @@
 #include "DyConstraint.h"
 #include "TgsJointData.h"
 #include "PxsContactManager.h"
+#include "PxsVulkanContactCount.h"
 #include "PxsSimpleIslandManager.h"
 #include "PxsNphaseCommon.h"
 #include "PxMaterial.h"
@@ -280,7 +281,7 @@ bool RigidPartition::update(ContactEvents& events,const PartitionBucket* buckets
                old.indices[head]==unit.mNpIndex &&
                bool(published->hasThreshold())==bool(unit.mFlags&PxcNpWorkUnitFlag::eFORCE_THRESHOLD) &&
                bool(published->hasInfiniteMass1())==(!published->mNode1.isValid() || sim.getNode(published->mNode1).isKinematic()))
-                retain=output->nbPatches;
+                retain=getVulkanPatchCount(*output);
         }
         if(!next.trim(id,retain)) return false;
     }
@@ -317,7 +318,7 @@ bool RigidPartition::update(ContactEvents& events,const PartitionBucket* buckets
            (b.isValid() && (b.index()>=sim.getNbNodes() || b.index()==a.index() || b.isArticulation() ||
                             sim.getNode(b).mType!=IG::Node::eRIGID_BODY_TYPE))) return false;
         const bool fixed=!b.isValid() || sim.getNode(b).isKinematic();
-        const PxU32 patches=lookup(buckets,bucketCount,*manager)->nbPatches;
+        const PxU32 patches=getVulkanPatchCount(*lookup(buckets,bucketCount,*manager));
         const PxU32 start=next.heads[id]==none ? 0 : next.slots[next.heads[id]].patch+1;
         for(PxU32 j=start;j<patches;++j)
             if(!next.add(id,j,a,b,fixed,unit.mNpIndex,(unit.mFlags&PxcNpWorkUnitFlag::eFORCE_THRESHOLD)!=0))

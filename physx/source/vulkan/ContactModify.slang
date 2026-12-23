@@ -109,6 +109,8 @@ void rebuild(uint id,uint4 a,uint4 b)
         }
     }
     if(cursor!=count) return;
+    // Store the full regenerated count in PxContactPatch::pad[0].
+    if(used>255) packet[a.w+3].y|=used<<16;
     // Compact 64-byte PxModifiableContact into 32-byte PxExtendedContact
     // in place. The SDK force and face region keeps its original address.
     for(uint j=0;j<count;j++) {

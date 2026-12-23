@@ -419,7 +419,10 @@ struct PxContactPairFlag
 		eINTERNAL_CONTACTS_ARE_FLIPPED	= (1<<5),
 
 		//! Vulkan mesh pairs with more than 255 points. Use PxContactPair::getContactCount().
-		eINTERNAL_EXTENDED_CONTACT_COUNT = (1<<6)
+		eINTERNAL_EXTENDED_CONTACT_COUNT = (1<<6),
+
+		//! Vulkan callbacks that regenerate more than 255 patches. See PxContactPair::getPatchCount().
+		eINTERNAL_EXTENDED_PATCH_COUNT = (1<<7)
 	};
 };
 
@@ -551,12 +554,12 @@ struct PxContactPair
 	PxU8					contactCount;
 
 	/**
-	\brief Number of contact patches stored in the contact stream
+	\brief Number of contact patches, saturated at 255. Use getPatchCount() for the full count.
 	*/
 	PxU8					patchCount;
 
 	/**
-	\brief Size of the contact stream [bytes] not including force buffer
+	\brief Contact stream size in bytes excluding forces, saturated at 65535. Use getContactStreamSize().
 	*/
 	PxU16					contactStreamSize;
 
@@ -593,19 +596,35 @@ struct PxContactPair
 
 	PxU32					internalData[2];	// For internal use only
 
+	//! An extended Vulkan report stores its patch count in the first patch's reserved space.
+	PX_INLINE PxU32 getPatchCount() const
+	{
+		if((flags & PxContactPairFlag::eINTERNAL_EXTENDED_PATCH_COUNT) && contactPatches)
+			return reinterpret_cast<const PxContactPatch*>(contactPatches)->pad[0];
+		return patchCount;
+	}
+
 	//! Full count, including large mesh manifolds. Preserves the public structure layout.
 	PX_INLINE PxU32 getContactCount() const
 	{
 		if(!(flags & PxContactPairFlag::eINTERNAL_EXTENDED_CONTACT_COUNT) || !patchCount || !contactPatches)
 			return contactCount;
-		const PxContactPatch& last = reinterpret_cast<const PxContactPatch*>(contactPatches)[patchCount-1];
+		const PxContactPatch& last = reinterpret_cast<const PxContactPatch*>(contactPatches)[getPatchCount()-1];
 		return PxU32(last.startContactIndex) + last.nbContacts;
+	}
+
+	//! Only compressed, modified mesh contacts can exceed the legacy byte count.
+	PX_INLINE PxU32 getContactStreamSize() const
+	{
+		if((flags & PxContactPairFlag::eINTERNAL_EXTENDED_PATCH_COUNT) && contactPatches)
+			return PxU32(sizeof(PxContactPatch))*getPatchCount() + PxU32(sizeof(PxExtendedContact))*getContactCount();
+		return contactStreamSize;
 	}
 
 	/**
 	\brief Extracts the contact points from the stream and stores them in a convenient format.
 	
-	\param[out] userBuffer Array of PxContactPairPoint structures to extract the contact points to. The number of contacts for a pair is defined by #contactCount
+	\param[out] userBuffer Array of PxContactPairPoint structures. Use getContactCount() for the full count.
 	\param[in] bufferSize Number of PxContactPairPoint structures the provided buffer can store.
 	\return Number of contact points written to the buffer.
 
@@ -645,7 +664,7 @@ PX_INLINE PxU32 PxContactPair::extractContacts(PxContactPairPoint* userBuffer, P
 
 	if(contactCount && bufferSize)
 	{
-		PxContactStreamIterator iter(contactPatches, contactPoints, getInternalFaceIndices(), patchCount, getContactCount());
+		PxContactStreamIterator iter(contactPatches, contactPoints, getInternalFaceIndices(), getPatchCount(), getContactCount());
 
 		const PxReal* impulses = contactImpulses;
 
@@ -696,7 +715,7 @@ PX_INLINE PxU32 PxContactPair::extractFrictionAnchors(PxContactPairFrictionAncho
 
 	if(bufferSize)
 	{
-		PxFrictionAnchorStreamIterator iter(contactPatches, frictionPatches, patchCount);
+		PxFrictionAnchorStreamIterator iter(contactPatches, frictionPatches, getPatchCount());
 
 		while(iter.hasNextPatch())
 		{
@@ -722,18 +741,20 @@ PX_INLINE PxU32 PxContactPair::extractFrictionAnchors(PxContactPairFrictionAncho
 
 PX_INLINE void PxContactPair::bufferContacts(PxContactPair* newPair, PxU8* bufferMemory) const
 {
+	const PxU32 patchBytes = getPatchCount() * PxU32(sizeof(PxContactPatch));
+	const PxU32 streamBytes = getContactStreamSize();
 	PxU8* patches = bufferMemory;
 	PxU8* contacts = NULL;
 	if(patches)
 	{
-		contacts = bufferMemory + patchCount * sizeof(PxContactPatch);
-		PxMemCopy(patches, contactPatches, sizeof(PxContactPatch)*patchCount);
-		PxMemCopy(contacts, contactPoints, contactStreamSize - (sizeof(PxContactPatch)*patchCount));
+		contacts = bufferMemory + patchBytes;
+		PxMemCopy(patches, contactPatches, patchBytes);
+		PxMemCopy(contacts, contactPoints, streamBytes - patchBytes);
 	}
 
 	if(contactImpulses && bufferMemory)
 	{
-		PxMemCopy(bufferMemory + ((contactStreamSize + 15) & (~15)), contactImpulses, sizeof(PxReal) * getContactCount());
+		PxMemCopy(bufferMemory + ((streamBytes + 15) & (~15)), contactImpulses, sizeof(PxReal) * getContactCount());
 	}
 
 	if (newPair)
@@ -742,7 +763,7 @@ PX_INLINE void PxContactPair::bufferContacts(PxContactPair* newPair, PxU8* buffe
 		newPair->contactPatches = patches;
 		newPair->contactPoints = contacts;
 		if(contactImpulses && bufferMemory && (flags & PxContactPairFlag::eINTERNAL_EXTENDED_CONTACT_COUNT))
-			newPair->contactImpulses = reinterpret_cast<const PxReal*>(bufferMemory + ((contactStreamSize + 15) & (~15)));
+			newPair->contactImpulses = reinterpret_cast<const PxReal*>(bufferMemory + ((streamBytes + 15) & (~15)));
 	}
 }
 

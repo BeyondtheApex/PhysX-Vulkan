@@ -5,6 +5,7 @@
 
            
 #include "ScShapeInteraction.h"
+#include "PxsVulkanContactCount.h"
 #if PX_SUPPORT_GPU_PHYSX
 #include "ScParticleSystemSim.h"
 #endif
@@ -450,7 +451,9 @@ void Sc::ShapeInteraction::processUserNotificationAsync(PxU32 contactEvent, PxU1
 				contactPointData = output->contactPoints;
 				const bool extended = getScene().isUsingVulkanDynamics() &&
 					(reinterpret_cast<const PxContactPatch*>(contactPatchData)->internalFlags & PxContactPatch::eCOMPRESSED_MODIFIED_CONTACT);
-				cDataSize = sizeof(PxContactPatch)*output->nbPatches + (extended ? sizeof(PxExtendedContact) : sizeof(PxContact))*output->nbContacts;
+				if(extended)
+					contactPatchCount = getVulkanPatchCount(*output);
+				cDataSize = sizeof(PxContactPatch)*contactPatchCount + (extended ? sizeof(PxExtendedContact) : sizeof(PxContact))*output->nbContacts;
 				alignedContactDataSize = (cDataSize + 0xf) & 0xfffffff0;
 				impulses = output->contactForces;
 			}
@@ -486,8 +489,17 @@ void Sc::ShapeInteraction::processUserNotificationAsync(PxU32 contactEvent, PxU1
 			}
 			else
 				cp->contactCount = PxTo8(nbPoints);
-			cp->patchCount = PxTo8(contactPatchCount);
-			cp->constraintStreamSize = PxTo16(cDataSize);
+			if(contactPatchCount>255)
+			{
+				infoFlags |= PxContactPairFlag::eINTERNAL_EXTENDED_PATCH_COUNT;
+				cp->patchCount = 255;
+				cp->constraintStreamSize = PxTo16(PxMin(cDataSize, 65535u));
+			}
+			else
+			{
+				cp->patchCount = PxTo8(contactPatchCount);
+				cp->constraintStreamSize = PxTo16(cDataSize);
+			}
 			cp->requiredBufferSize = alignedContactDataSize + impulseSize;
 			cp->contactForces = impulses;
 
@@ -588,9 +600,11 @@ PxU32 Sc::ShapeInteraction::getContactPointData(const void*& contactPatches, con
 				{
 					contactPatches = output->contactPatches;
 					contactPoints = output->contactPoints;
-					contactDataSize = sizeof(PxContactPatch) * output->nbPatches + sizeof(PxContact) * output->nbContacts;
+					const bool extended = getScene().isUsingVulkanDynamics() &&
+						(reinterpret_cast<const PxContactPatch*>(contactPatches)->internalFlags & PxContactPatch::eCOMPRESSED_MODIFIED_CONTACT);
+					numPatches = extended ? getVulkanPatchCount(*output) : output->nbPatches;
+					contactDataSize = sizeof(PxContactPatch) * numPatches + (extended ? sizeof(PxExtendedContact) : sizeof(PxContact)) * output->nbContacts;
 					contactPointCount = output->nbContacts;
-					numPatches = output->nbPatches;
 					impulses = output->contactForces;
 					frictionPatches = output->frictionPatches;
 

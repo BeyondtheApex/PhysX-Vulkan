@@ -4,6 +4,7 @@
 #include "RigidPartition.h"
 #include "PxsContext.h"
 #include "PxsContactManager.h"
+#include "PxsVulkanContactCount.h"
 #include "PxvGlobals.h"
 #include "PxvDynamics.h"
 #include "PxvGeometry.h"
@@ -17,6 +18,7 @@ struct ContactSet : PxContactSet
 static_assert(sizeof(PxContactPatch)==64 && sizeof(PxModifiableContact)==64 &&
               sizeof(PxExtendedContact)==sizeof(TgsPoint) && sizeof(PxContact)==16,"contact modification ABI");
 static_assert(offsetof(PxContactPatch,internalFlags)==48 && offsetof(PxContactPatch,startContactIndex)==44 &&
+              offsetof(PxContactPatch,pad)==54 &&
               PxContactPatch::eMODIFIABLE==2 && PxContactPatch::eREGENERATE_PATCHES==64 &&
               PxContactPatch::eCOMPRESSED_MODIFIED_CONTACT==128,"patch regeneration ABI");
 
@@ -166,10 +168,11 @@ bool ContactModify::run(PxsContext& ll,const PartitionBucket& bucket,const Buffe
         auto& out=bucket.outputs[i];
         if(!(u.mFlags&U::eMODIFIABLE_CONTACT) || !out.nbPatches) continue;
         const auto& job=jobs[id++];
-        if(job.result!=1 || job.patches>job.count || job.patches>255) return false;
-        out.nbPatches=PxU8(job.patches);
+        if(job.result!=1 || job.patches>job.count) return false;
+        out.nbPatches=PxU8(PxMin(job.patches,255u));
         out.nbContacts=job.patches ? PxU16(job.count) : 0;
         out.contactPatches=data+16*job.base;
+        if(getVulkanPatchCount(out)!=job.patches) return false;
         out.contactPoints=out.contactPatches+64*job.count;
         out.contactForces=reinterpret_cast<PxReal*>(out.contactPoints+64*job.count);
         if(!job.patches)

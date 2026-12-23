@@ -6,6 +6,7 @@
 #include "SceneDynamics.h"
 #include "RigidPartition.h"
 #include "PxsContactManager.h"
+#include "PxsVulkanContactCount.h"
 #include "PxvGlobals.h"
 #include "PxvGeometry.h"
 #include "PxContact.h"
@@ -46,14 +47,14 @@ bool SceneContactRead::capture(const PartitionBucket& bucket,PxU32 index,bool me
     j={};
     const auto& out=bucket.outputs[index];
     if(!out.nbContacts) return !out.nbPatches;
-    if(!out.nbPatches || out.nbPatches>out.nbContacts) return false;
+    const PxU32 n=out.nbContacts,k=getVulkanPatchCount(out);
+    if(!k || k>n) return false;
     auto address=[](const Buffer& b,const void* ptr,PxU32 bytes,PxU32& word) {
         const size_t offset=size_t(ptr)-size_t(b.mapped);
         if(!ptr || !b.mapped || (offset&3) || offset>b.size || bytes>b.size-offset) return false;
         word=PxU32(offset/4);
         return true;
     };
-    const PxU32 n=out.nbContacts,k=out.nbPatches;
     if(!address(reports,out.contactPatches,64*k,j.patches) ||
        !address(reports,out.contactPoints,(modified ? 32 : 16)*n,j.points) ||
        !address(mesh || modified ? reports : impulses,out.contactForces,(mesh ? 8 : 4)*n,j.forces) ||

@@ -24,9 +24,9 @@ uint4 gather(uint id)
 {
     uint slot=1+2*p.jobs+id;
     uint4 job=work[slot];
-    // PxsContactManagerOutput::nbPatches is an unsigned byte. SDF
-    // managers alone can have 128 unmodified patches.
-    if(job.x>=p.entries || job.y==0 || job.y>255 || job.y>p.entries-job.x ||
+    // 128 patches with six contacts and one optional average each can
+    // regenerate a distinct patch for every point.
+    if(job.x>=p.entries || job.y==0 || job.y>896 || job.y>p.entries-job.x ||
        job.z>=p.managers || job.w>1) return reject(1,id);
     uint first=p.bodies*8+7*job.x;
     uint2 ids=source[first].xy;

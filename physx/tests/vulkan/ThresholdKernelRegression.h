@@ -6,7 +6,7 @@
 static bool testThresholdKernel(vk::Context& ctx)
 {
     constexpr unsigned count=1027, groups=17, bodies=groups+2, patches=4, points=6;
-    constexpr unsigned entries=(count-2)*patches+128+255;
+    constexpr unsigned entries=(count-4)*patches+128+255+256+896;
     constexpr float dt=1.f/64;
     struct Scene
     {
@@ -30,7 +30,7 @@ static bool testThresholdKernel(vk::Context& ctx)
     for(unsigned i=0;i<count;i++)
     {
         unsigned g=i%groups;
-        const unsigned span=i==1 ? 128 : i==3 ? 255 : patches;
+        const unsigned span=i==1 ? 128 : i==3 ? 255 : i==5 ? 256 : i==7 ? 896 : patches;
         jobs[i]={first,span,count-i-1,i%2};
         for(unsigned j=0;j<span;j++)
         {
@@ -70,7 +70,7 @@ static bool testThresholdKernel(vk::Context& ctx)
         auto& last=source->data[entries-1];
         const auto saved=last;
         if(fault==1) jobs.back().patches=5;
-        if(fault==16) jobs[3].patches=256;
+        if(fault==16) jobs[7].patches=897;
         if(error==2) source->data[0].bodyA=bodies;
         if(error==4) last.writeback=stream.forceCount;
         const float end=forces.back();
@@ -86,7 +86,7 @@ static bool testThresholdKernel(vk::Context& ctx)
         last=saved;
         source->data[0].bodyA=2;
         jobs.back().patches=patches;
-        jobs[3].patches=255;
+        jobs[7].patches=896;
         forces.back()=end;
         const auto* header=static_cast<const vk::ThresholdHeader*>(packet.mapped);
         if(header->error!=error || header->count>count) return false;
@@ -113,7 +113,7 @@ static bool testThresholdKernel(vk::Context& ctx)
             if(seen[i]!=(above || jobs[i].previous)) return false;
         }
     }
-    std::printf("Force thresholds: %u interleaved jobs, %u keys, %u impulses, 128/255 patches and error recovery: PASS\n",
+    std::printf("Force thresholds: %u interleaved jobs, %u keys, %u impulses, 128/255/256/896 patches and error recovery: PASS\n",
                 count,groups,entries*points);
     return true;
 }

@@ -4,8 +4,60 @@
 
 namespace scenesdf {
 #ifndef TEST_CUDA
+static bool splitCount(unsigned count)
+{
+    std::vector<PxContactPatch> patches(count);
+    std::vector<PxExtendedContact> points(count);
+    std::vector<PxFrictionPatch> friction(count);
+    std::vector<float> impulses(count);
+    for(unsigned i=0;i<count;i++)
+    {
+        patches[i].normal=PxVec3(0,1,0);
+        patches[i].startContactIndex=PxU16(i);
+        patches[i].nbContacts=1;
+        patches[i].internalFlags=PxContactPatch::eCOMPRESSED_MODIFIED_CONTACT;
+        points[i].contact=PxVec3(float(i),0,0);
+        points[i].separation=-0.125f;
+        impulses[i]=float(i+1);
+        friction[i].anchorCount=1;
+        friction[i].anchorPositions[0]=points[i].contact;
+        friction[i].anchorImpulses[0]=PxVec3(0,0,impulses[i]);
+    }
+    PxContactPair pair={};
+    pair.contactPatches=reinterpret_cast<const PxU8*>(patches.data());
+    pair.contactPoints=reinterpret_cast<const PxU8*>(points.data());
+    pair.frictionPatches=reinterpret_cast<const PxU8*>(friction.data());
+    pair.contactImpulses=impulses.data();
+    pair.contactCount=pair.patchCount=255;
+    pair.flags=PxContactPairFlag::eINTERNAL_HAS_IMPULSES;
+    if(count>255)
+    {
+        pair.flags|=PxContactPairFlag::eINTERNAL_EXTENDED_CONTACT_COUNT;
+        pair.flags|=PxContactPairFlag::eINTERNAL_EXTENDED_PATCH_COUNT;
+        patches[0].pad[0]=PxU16(count);
+    }
+    pair.contactStreamSize=PxU16(PxMin(65535u,96*count));
+    pair.requiredBufferSize=100*count;
+    std::vector<PxContactPairFrictionAnchor> anchors(count);
+    if(pair.extractFrictionAnchors(anchors.data(),count)!=count || anchors.back().impulse.z!=float(count))
+        return false;
+    std::vector<PxU8> storage(pair.requiredBufferSize+16,0x5a);
+    PxContactPair copy;
+    pair.bufferContacts(&copy,storage.data());
+    std::vector<PxContactPairPoint> out(count);
+    if(copy.getContactStreamSize()!=96*count || copy.getPatchCount()!=count ||
+       copy.getContactCount()!=count || copy.extractContacts(out.data(),count)!=count ||
+       copy.contactPoints!=storage.data()+64*count ||
+       (count>255 && copy.contactImpulses!=reinterpret_cast<float*>(storage.data()+96*count))) return false;
+    for(unsigned i=0;i<count;i++)
+        if(out[i].position.x!=float(i) || out[i].impulse.y!=float(i+1)) return false;
+    for(unsigned i=0;i<16;i++) if(storage[pair.requiredBufferSize+i]!=0x5a) return false;
+    return true;
+}
+
 static bool extendedCount()
 {
+    for(unsigned n:{255u,256u,682u,683u,896u}) if(!splitCount(n)) return false;
     // Exercise the public ABI at the largest unmodified SDF manifold.
     constexpr unsigned count=768,patches=128;
     std::vector<PxContactPatch> h(patches);
@@ -85,7 +137,11 @@ struct Collision : ContactLog, PxContactModifyCallback
                 pair.contactPatches)->internalFlags&PxContactPatch::eHAS_FACE_INDICES);
             valid &= size>0 && size+(padded && faces ? pair.patchCount : 0)==pair.getContactCount() && pair.patchCount>0;
 #endif
+#ifdef TEST_CUDA
             patches+=pair.patchCount;
+#else
+            patches+=pair.getPatchCount();
+#endif
             points+=size;
             for(unsigned j=0;j<size;++j)
             {
@@ -561,8 +617,26 @@ static PxTriangleMesh* ring(PxPhysics& physics,bool field)
 struct LargeCollision : Collision
 {
     unsigned threshold=0;
+    bool split=false,mergeOne=false;
     std::vector<PxU8> storage;
     PxContactPair saved={};
+    void onContactModify(PxContactModifyPair* pairs,PxU32 n) override
+    {
+        Collision::onContactModify(pairs,n);
+        if(!split) return;
+        for(unsigned i=0;i<n;i++)
+        {
+            auto& set=pairs[i].contacts;
+            for(unsigned j=0;j<set.size();j++)
+            {
+                const auto axis=set.getNormal(j);
+                const PxVec3 radial=PxVec3(axis.x,axis.y,0).getNormalized();
+                const float sign=((j&1)!=0) != (mergeOne && j!=0) ? 0.25f : -0.25f;
+                set.setNormal(j,mergeOne && j==1 ? set.getNormal(0) :
+                              (radial+PxVec3(0,0,sign)).getNormalized());
+            }
+        }
+    }
     void onContact(const PxContactPairHeader& header,const PxContactPair* pairs,PxU32 n) override
     {
         Collision::onContact(header,pairs,n);
@@ -570,24 +644,26 @@ struct LargeCollision : Collision
         const auto& pair=*pairs;
         threshold=PxU32(pair.events)&thresholds::mask;
         if(pair.contactCount!=255 || !(pair.flags&PxContactPairFlag::eINTERNAL_EXTENDED_CONTACT_COUNT) ||
-           !pair.contactImpulses || pair.contactStreamSize!=64*patches+(edited ? 32 : 16)*points ||
-           pair.requiredBufferSize!=pair.contactStreamSize+4*points) { valid=false; return; }
+           !pair.contactImpulses || pair.getContactStreamSize()!=64*patches+(edited ? 32 : 16)*points ||
+           pair.patchCount!=PxMin(patches,255u) || (split && patches+unsigned(mergeOne)!=points) ||
+           bool(pair.flags&PxContactPairFlag::eINTERNAL_EXTENDED_PATCH_COUNT)!=split ||
+           pair.requiredBufferSize!=pair.getContactStreamSize()+4*points) { valid=false; return; }
         storage.resize(pair.requiredBufferSize+16,0x5a);
         pair.bufferContacts(&saved,storage.data());
         valid &= saved.contactPatches==storage.data() && saved.contactPoints==storage.data()+64*patches &&
-                 saved.contactImpulses==reinterpret_cast<float*>(storage.data()+pair.contactStreamSize);
+                 saved.contactImpulses==reinterpret_cast<float*>(storage.data()+pair.getContactStreamSize());
     }
 
     bool verify(const void* snapshot,PxU32 bytes) const
     {
         const auto& h=*static_cast<const PxVulkanContactHeader*>(snapshot);
         if(!valid || storage.empty() || h.status || h.pairCount!=1 || h.requiredBytes>bytes ||
-           saved.getContactCount()!=points || saved.patchCount!=patches) return false;
+           saved.getContactCount()!=points || saved.getPatchCount()!=patches) return false;
         const auto* data=static_cast<const PxU8*>(snapshot);
         const auto& p=*reinterpret_cast<const PxVulkanContactPair*>(data+16);
         if(p.nbContacts!=points || p.nbPatches!=patches || p.pointStride!=(edited ? 32u : 16u) ||
            p.contactPatches!=80 || p.contactPoints!=80+64*patches ||
-           p.contactForces!=80u+saved.contactStreamSize || p.frictionPatches!=80+saved.requiredBufferSize ||
+           p.contactForces!=80u+saved.getContactStreamSize() || p.frictionPatches!=80+saved.requiredBufferSize ||
            p.frictionPatches+52*patches>h.requiredBytes ||
            std::memcmp(storage.data(),data+80,saved.requiredBufferSize)) return false;
         for(unsigned i=0;i<16;i++) if(storage[saved.requiredBufferSize+i]!=0x5a) return false;
@@ -614,7 +690,7 @@ static PxFilterFlags thresholdEdit(PxFilterObjectAttributes a,PxFilterData x,PxF
     return result;
 }
 
-static bool largePair(PxPhysics& physics,DeviceContext& ctx,bool edit,PxSolverType::Enum solver)
+static bool largeRun(PxPhysics& physics,DeviceContext& ctx,bool edit,PxSolverType::Enum solver,bool split)
 {
     Dispatcher dispatcher;
     LargeCollision log;
@@ -646,15 +722,19 @@ static bool largePair(PxPhysics& physics,DeviceContext& ctx,bool edit,PxSolverTy
     read.data=host.buffer;
     read.dataBytes=bytes;
     constexpr float dt=1.f/128;
-    constexpr unsigned expected[]={0,thresholds::found,thresholds::persist,thresholds::lost};
+    constexpr unsigned expected[]={0,thresholds::found,thresholds::persist,thresholds::lost,0};
     float previous=0;
     bool ok=true;
-    for(unsigned step=0;step<4 && ok;step++)
+    for(unsigned step=0;step<(split ? 5u : 4u) && ok;step++)
     {
         // A threshold based on the full preceding manifold distinguishes
         // summing a single patch from summing the whole shape pair.
         log=LargeCollision();
-        const float limit=step==0 || step==3 ? 1.e7f : 0.75f*previous/dt;
+        log.split=split && step!=3;
+        // Both counts exceed the 8-bit event field. The partition and
+        // friction history nevertheless have to shrink by exactly one.
+        log.mergeOne=split && step==2;
+        const float limit=step==0 || step>=3 ? 1.e7f : 0.75f*previous/dt;
         body->setContactReportThreshold(limit);
         body->setGlobalPose(PxTransform(PxIdentity));
         body->setLinearVelocity(PxVec3(0));
@@ -673,6 +753,11 @@ static bool largePair(PxPhysics& physics,DeviceContext& ctx,bool edit,PxSolverTy
     body->release(); floor->release(); scene->release();
     // No address in the SDK-owned contact stream can be used at this point.
     return ok && log.verify(host.mapped,bytes);
+}
+
+static bool largePair(PxPhysics& physics,DeviceContext& ctx,bool edit,PxSolverType::Enum solver)
+{
+    return largeRun(physics,ctx,edit,solver,false) && (!edit || largeRun(physics,ctx,true,solver,true));
 }
 #endif
 }

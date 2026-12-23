@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneDynamics.h"
+#include "PxsVulkanContactCount.h"
 #include "SceneBodies.h"
 #include "SceneRead.h"
 #include "SceneD6Read.h"
@@ -758,7 +759,8 @@ bool SceneDynamics::collide()
     {
         PxsContactManagerOutput& out=bucket.outputs[i];
         const PxU32 slot=firstSolver[i];
-        thread->mMaxPatches=PxMax(PxU32(thread->mMaxPatches),PxU32(out.nbPatches));
+        const PxU32 patchCount=getVulkanPatchCount(out);
+        thread->mMaxPatches=PxMax(PxU32(thread->mMaxPatches),patchCount);
         const PxcNpWorkUnit& u=bucket.managers[i]->getWorkUnit();
         const bool modified=(u.mFlags&PxcNpWorkUnitFlag::eMODIFIABLE_CONTACT)!=0;
         if(!modified && slot<n && out.nbContacts) out.contactForces=forces+locations[slot].firstPoint;
@@ -776,7 +778,7 @@ bool SceneDynamics::collide()
         {
             const auto& prior=history[historyIndex];
             if(h.friction>prior.size()) { ok=false; break; }
-            if((h.friction ? prior[h.friction-1].count : 0u)!=out.nbPatches) refresh.pushBack(u.mEdgeIndex);
+            if((h.friction ? prior[h.friction-1].count : 0u)!=patchCount) refresh.pushBack(u.mEdgeIndex);
         }
         h.contact=field ? 0 : slot<n ? slot+1 : meshTag|((slot-n)/4+1);
         if(!out.nbPatches) h.friction=0;
@@ -900,7 +902,7 @@ bool SceneDynamics::solve()
     PxU32 gathered=contacts;
     for(PxU32 j=0;j<modify.owners.size();)
     {
-        const PxU32 i=modify.owners[j],count=bucket.outputs[i].nbPatches;
+        const PxU32 i=modify.owners[j],count=getVulkanPatchCount(bucket.outputs[i]);
         const auto& u=bucket.managers[i]->getWorkUnit();
         if(!count || count>modify.owners.size()-j) return false;
         j+=count;
@@ -991,14 +993,15 @@ bool SceneDynamics::solve()
         if(!modified && out.nbPatches>(field ? 128 : isMesh ? 4 : 1)) return false;
         // Keep the device-gathered records contiguous. Modification output
         // uses the same partition plan but owns the tail of the source.
-        if(out.nbPatches>(modified ? tail-gathered : sdfFirst-used)) return false;
-        if(modified) tail-=out.nbPatches;
-        else if(field) sdfFirst-=out.nbPatches;
+        const PxU32 patchCount=getVulkanPatchCount(out);
+        if(patchCount>(modified ? tail-gathered : sdfFirst-used)) return false;
+        if(modified) tail-=patchCount;
+        else if(field) sdfFirst-=patchCount;
         PxU32 at=modified ? tail : field ? sdfFirst : used;
-        if(!modified && !field) used+=out.nbPatches;
+        if(!modified && !field) used+=patchCount;
         next[i].first=laneCount;
-        next[i].count=out.nbPatches;
-        laneCount+=out.nbPatches;
+        next[i].count=patchCount;
+        laneCount+=patchCount;
         if(u.mFlags&PxcNpWorkUnitFlag::eFORCE_THRESHOLD)
         {
             if(!bucket.managers[i]->getShapeInteraction() ||
@@ -1007,10 +1010,10 @@ bool SceneDynamics::solve()
             // On reactivation a new manager can still own a previously
             // exceeded ShapeInteraction. Let Sc reconcile its existing flags.
             const bool prior=!h.friction || previous[h.friction-1].threshold==Above;
-            thresholdJobs.pushBack({at,out.nbPatches,i,PxU32(prior)});
+            thresholdJobs.pushBack({at,patchCount,i,PxU32(prior)});
         }
         // RigidPartition prepends each new patch to the edge list.
-        for(PxU32 k=out.nbPatches;k;--k)
+        for(PxU32 k=patchCount;k;--k)
         {
             TgsManifold m={};
             const auto* patch=modified ? reinterpret_cast<const PxContactPatch*>(out.contactPatches)+k-1 : NULL;
