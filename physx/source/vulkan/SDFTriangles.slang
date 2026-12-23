@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: Apache-2.0
+// One invocation owns a candidate and its refinement decision. No subgroup
+// allocation or global append order affects the contact reduction stream.
+#include "RigidMath.slangh"
+struct Params { uint count,pairs,slots,width; };
+struct Triangle { float3 a; uint face; float3 b; uint sub; float3 c; uint pair; };
+struct Pair
+{
+    float3 scale; float distance;
+    float4 rotation,toB;
+    float3 offset; uint slot;
+    uint mode,manager; uint2 pad;
+};
+struct Candidate { float3 point; float separation; float3 normal; uint flags; };
+[[vk::push_constant]] ConstantBuffer<Params> pc;
+[[vk::binding(0,0)]] RWStructuredBuffer<uint> atlas;
+[[vk::binding(1,0)]] StructuredBuffer<Triangle> jobs;
+[[vk::binding(2,0)]] StructuredBuffer<Pair> pairs;
+[[vk::binding(3,0)]] RWStructuredBuffer<Candidate> results;
+#include "SDF.slangh"
+
+float sq(float3 x) { return inner(x,x); }
+float3 unitOrZero(float3 x)
+{
+    float n=sq(x);
+    return n>0.0 ? x*rsqrt(n) : float3(0);
+}
+float3 vertex(float3 x,Pair p) { return rotateInv(p.rotation,rotate(p.rotation,x)/p.scale); }
+float3 shape(float3 x,Pair p) { return rotateInv(p.rotation,rotate(p.rotation,x)*p.scale); }
+
+float3 projectBary(float3 x)
+{
+    // Orthogonal projection onto u+v+w=1, followed by edge/vertex clamping.
+    x=mad(-(1.0/3.0),x.x+x.y+x.z-1.0,x);
+    if(x.y<0 && x.z<0) return float3(1,0,0);
+    if(x.x<0 && x.z<0) return float3(0,1,0);
+    if(x.x<0 && x.y<0) return float3(0,0,1);
+    if(any(x<0))
+    {
+        uint i=x.x<0 ? 0 : (x.y<0 ? 1 : 2);
+        x=mad(0.5,x[i],x);
+        x[i]=0;
+        if(x.x>1) return float3(1,0,0);
+        if(x.y>1) return float3(0,1,0);
+        if(x.z>1) return float3(0,0,1);
+    }
+    return x;
+}
+
+float3 search(SdfField s,float3 a,float3 b,float3 c)
+{
+    const float third=1.0/3.0;
+    float3 center=(a+b+c)*third;
+    float4 dist;
+    [loop] for(uint i=0;i<4;i++)
+        dist[i]=sdfDistance(s,i==0 ? a : (i==1 ? b : (i==2 ? c : center)));
+    float3 p=center,uvw=third;
+    if(dist.x<min(dist.y,min(dist.z,dist.w))) { p=a; uvw=float3(1,0,0); }
+    else if(dist.y<min(dist.z,dist.w)) { p=b; uvw=float3(0,1,0); }
+    else if(dist.z<dist.w) { p=c; uvw=float3(0,0,1); }
+    float r2=max(sq(a-p),max(sq(b-p),sq(c-p)));
+    if(r2==0) return p;
+    // Preserve the rounded length before taking its reciprocal, as in
+    // PxVec3::normalize. Direct rsqrt can move the next sample across a
+    // texture rounding boundary and change the search direction.
+    precise float diameter=2.0*sqrt(r2);
+    float stepSize=1.0/max(diameter,1.17549435e-38);
+    [loop] for(uint iter=0;iter<16;iter++)
+    {
+        float3 grad=sdfRaw(s,p,false).xyz;
+        float g2=sq(grad);
+        precise float magnitude=sqrt(g2);
+        grad=magnitude>0 ? grad*(1.0/max(magnitude,1.17549435e-38)) : float3(0.571846586,0.705545099,0.418566116);
+        float3 deriv=float3(inner(grad,a-p),inner(grad,b-p),inner(grad,c-p));
+        float3 updated=projectBary(mad(-stepSize,deriv,uvw));
+        p=mad(c,updated.z,mad(a,updated.x,b*updated.y));
+        if(sq(uvw-updated)<1.e-3*1.e-3) break;
+        uvw=updated;
+        stepSize*=0.8;
+    }
+    return p;
+}
+
+Candidate collide(SdfField s,Triangle t,Pair p)
+{
+    Candidate r=(Candidate)0;
+    float3 a=t.a,b=t.b,c=t.c;
+    uint depth=t.sub>>26;
+    [loop] for(uint j=depth;j>0;j--)
+    {
+        uint child=(t.sub>>(2*(j-1)))&3;
+        float3 ab=(a+b)*0.5,bc=(b+c)*0.5,ca=(c+a)*0.5;
+        if(child==0) { b=ab; c=ca; }
+        else if(child==1) { a=ab; c=bc; }
+        else if(child==2) { a=ca; b=bc; }
+        else { a=ab; b=bc; c=ca; }
+    }
+    float scale=min(p.scale.x,min(p.scale.y,p.scale.z));
+    float tolerance=p.distance/scale;
+    float3 center=(a+b+c)*(1.0/3.0);
+    float radius=sqrt(max(sq(a-center),max(sq(b-center),sq(c-center))))/scale;
+    if(sdfDistance(s,vertex(center,p))>=radius+tolerance) return r;
+    r.flags=1;
+    a=vertex(a,p);
+    b=vertex(b,p);
+    c=vertex(c,p);
+    if(p.mode==1 && depth<8 && 256.0*max(sq(b-a),max(sq(c-b),sq(a-c)))>sq(s.upper-s.lower))
+        r.flags|=4;
+    float3 point=search(s,a,b,c);
+    float3 boundary=clamp(point,s.lower,s.upper);
+    float3 diff=point-boundary;
+    float sep=sdfSample(s,(boundary-s.lower)*s.invDx);
+    if(sep>=tolerance) return r;
+    float3 grad=unitOrZero(sdfRaw(s,point,false).xyz);
+    float3 dir=unitOrZero(mad(grad,abs(sep),diff));
+    sep+=inner(dir,diff);
+    if(sep>=tolerance) return r;
+    dir=vertex(dir,p);
+    float n2=sq(dir);
+    if(p.mode==1)
+    {
+        // Single-SDF mesh against a floor. Change the direction but preserve
+        // the inverse-transpose length used to scale the separation.
+        float3 n=orderedCross(b-a,c-a);
+        float side=inner((s.upper+s.lower)*0.5-a,n);
+        float3 d=vertex(n,p)*(side<0 ? 1.0 : -1.0);
+        if(sq(d)>1.e-8) dir=unitOrZero(d)*sqrt(n2);
+    }
+    if(n2>0) { float inv=rsqrt(n2); sep*=inv; dir*=inv; }
+    if(sep>=p.distance) return r;
+    r.flags|=2;
+    r.point=shape(point,p);
+    if(p.mode==2) r.point=rotate(p.toB,r.point)+p.offset;
+    r.normal=p.mode==2 ? rotate(p.toB,dir) : -dir;
+    r.separation=sep;
+    return r;
+}
+
+[numthreads(128,1,1)]
+void main(uint3 tid:SV_DispatchThreadID)
+{
+    uint i=tid.x+tid.y*pc.width;
+    if(i>=pc.count) return;
+    Triangle t=jobs[i];
+    uint depth=t.sub>>26;
+    if(t.pair>=pc.pairs || depth>8 || (t.sub&0x3ffffffu)>=(1u<<(2*min(depth,8u))) ||
+       !all(isfinite(t.a)) || !all(isfinite(t.b)) || !all(isfinite(t.c)))
+    { InterlockedOr(atlas[0],1); return; }
+    Pair p=pairs[t.pair];
+    uint address=0;
+    if(p.slot<pc.slots) address=atlas[1+p.slot];
+    if(address==0 || p.mode>2 || (p.mode!=1 && depth!=0) || any(p.scale<=0) ||
+       !all(isfinite(p.scale)) || !isfinite(p.distance) || !all(isfinite(p.rotation)) ||
+       !all(isfinite(p.toB)) || !all(isfinite(p.offset)))
+    { InterlockedOr(atlas[0],2); return; }
+    Candidate r=collide(sdfLoad(address),t,p);
+    if(!all(isfinite(r.point)) || !all(isfinite(r.normal)) || !isfinite(r.separation))
+    { InterlockedOr(atlas[0],4); return; }
+    results[i]=r;
+}

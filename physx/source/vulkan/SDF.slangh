@@ -46,14 +46,30 @@ float sdfValue(uint base,uint i,uint bytes)
 // A 2x2x2 impulse probe on the CUDA reference measures eight integer
 // weights with a total of 256. Split each z slice along x, then y.
 // Half ties go to the two diagonal texels in the last split.
-float sdfSlice(uint base,uint bytes,uint i,uint2 stride,uint2 f,uint weight)
+uint4 sdfWeights(uint2 f,uint weight)
 {
     uint right=(weight*f.x+128)>>8,left=weight-right;
     uint a=(left*(256-f.y)+128)>>8,d=(right*f.y+128)>>8;
-    float s=sdfValue(base,i,bytes)*float(a);
-    s=mad(sdfValue(base,i+stride.x,bytes),float(right-d),s);
-    s=mad(sdfValue(base,i+stride.y,bytes),float(left-a),s);
-    return mad(sdfValue(base,i+stride.y+stride.x,bytes),float(d),s);
+    return uint4(a,right-d,left-a,d);
+}
+// Keep the discarded product and addition bits until the last rounding.
+// CUDA texture hardware rounds halfway cases away from zero. In particular,
+// equal distances on a flat face must stay equal for the search seed.
+void sdfAccumulate(float value,float weight,inout float sum,inout float error)
+{
+    precise float product=value*weight;
+    precise float total=sum+product;
+    precise float part=total-sum;
+    precise float tail=(sum-(total-part))+(product-part);
+    error+=mad(value,weight,-product)+tail;
+    sum=total;
+}
+float sdfFiltered(float sum,float error)
+{
+    precise float result=sum+error;
+    precise float residual=error-(result-sum);
+    float away=asfloat(asuint(result)+1u);
+    return residual!=0 && residual==(away-result)*0.5 ? away : result;
 }
 float sdfLinear(uint base,uint bytes,uint3 dims,float3 pos)
 {
@@ -61,14 +77,29 @@ float sdfLinear(uint base,uint bytes,uint3 dims,float3 pos)
     precise float3 centered=tex-0.5;
     float3 lo=floor(centered);
     uint3 f=uint3((centered-lo)*256.0+0.5);
-    uint3 a=min(uint3(lo),dims-1),b=min(a+1,dims-1);
+    // Round the whole coordinate before selecting diagonal tie breaks.
+    // A fraction of 256 uses the next cell's left column, not the current
+    // cell's right column (the two columns round half ties differently).
+    uint3 a=min(uint3(lo)+(f>>8),dims-1),b=min(a+1,dims-1);
+    f&=255u;
     uint i=sdfIndex(a,dims);
     uint3 stride=(b-a)*uint3(1,dims.x,dims.x*dims.y);
-    float x=sdfSlice(base,bytes,i,stride.xy,f.xy,256-f.z);
-    float y=sdfSlice(base,bytes,i+stride.z,stride.xy,f.xy,f.z);
-    float filtered=(x+y)*(1.0/256.0);
-    if(bytes==4) return filtered;
-    return float((uint(x+y)+128u)>>8)*(1.0/65535.0);
+    uint4 w0=sdfWeights(f.xy,256-f.z),w1=sdfWeights(f.xy,f.z);
+    float sum=0,error=0;
+    [unroll] for(uint j=0;j<8;j++)
+    {
+        uint index=i+(j&1)*stride.x+((j>>1)&1)*stride.y+(j>>2)*stride.z;
+        float v=sdfValue(base,index,bytes);
+        float w=float(j<4 ? w0[j&3] : w1[j&3]);
+        if(bytes==4) sdfAccumulate(v,w,sum,error);
+        else sum=mad(v,w,sum);
+    }
+    if(bytes==4) return sdfFiltered(sum,error)*(1.0/256.0);
+    // Multiplying by the rounded reciprocal alone misses 512 of the
+    // 65536 normalized codes. Recover the remainder before the last FMA.
+    float code=float((uint(sum)+128u)>>8);
+    precise float q=code*(1.0/65535.0);
+    return mad(mad(-65535.0,q,code),1.0/65535.0,q);
 }
 float sdfSample(SdfField s,float3 f)
 {
@@ -102,16 +133,21 @@ float sdfLength(float3 v)
     precise float xx=v.x*v.x;
     return sqrt(mad(v.z,v.z,mad(v.y,v.y,xx)));
 }
-float4 sdfEvaluate(SdfField s,float3 point)
+float sdfDistance(SdfField s,float3 point)
 {
     float3 edge=clamp(point,s.lower,s.upper);
-    float3 f=(edge-s.lower)*s.invDx;
+    return sdfSample(s,(edge-s.lower)*s.invDx)+sdfLength(point-edge);
+}
+float4 sdfRaw(SdfField s,float3 point,bool center)
+{
+    float3 edge=clamp(point,s.lower,s.upper);
+    precise float3 f=(edge-s.lower)*s.invDx;
     bool interior=all(f>=1.0) && all(f<=float3(s.dims)-2.0);
     float3 gradient=0;
     float distance=0,positive=0;
     // Near the support boundary use distances, including the length
     // of the extrapolated segment, rather than clamped texture differences.
-    [loop] for(uint tap=0;tap<7;tap++)
+    [loop] for(uint tap=0;tap<(center ? 7u : 6u);tap++)
     {
         uint axis=tap>>1;
         float3 v=0,q=f;
@@ -130,7 +166,12 @@ float4 sdfEvaluate(SdfField s,float3 point)
         else if((tap&1)==0) positive=value;
         else gradient[axis]=positive-value;
     }
-    float magnitude=sdfLength(gradient);
-    if(magnitude>=1.e-20) gradient*=1.0/magnitude;
     return float4(gradient,distance);
+}
+float4 sdfEvaluate(SdfField s,float3 point)
+{
+    float4 value=sdfRaw(s,point,true);
+    float magnitude=sdfLength(value.xyz);
+    if(magnitude>=1.e-20) value.xyz*=1.0/magnitude;
+    return value;
 }

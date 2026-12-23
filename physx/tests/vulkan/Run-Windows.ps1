@@ -60,6 +60,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]SceneD6Read.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneContactRead.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneSDF.inl') -or
+                !($dependencies -match 'vulkan[/\\]SDFTriangles.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneWrite.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneShapes.inl') -or
                 !($dependencies -match 'vulkan[/\\]ScenePoses.inl') -or
@@ -117,9 +118,21 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     }
     cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG $define "/I$sdk/include" @client "$PSScriptRoot/BroadPhaseRegression.cpp" "/Fo$build/bp.obj" "/Fe$bin/bp.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib PhysXExtensions_static_64.lib
     if ($LASTEXITCODE) { throw "$Backend test compile failed" }
-    & "$bin/bp.exe" "$build/bp.trace" "$build/scene.trace" 2>&1 | Tee-Object -FilePath "$build/bp.log"
-    if ($LASTEXITCODE -or (Select-String -Path "$build/bp.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
-        throw "See $build/bp.log"
+    # Avoid truncating or exclusively locking a trace used by offline replays.
+    $runId = [Guid]::NewGuid().ToString('N')
+    $bp = Join-Path $build "bp-$runId.partial"
+    $scene = Join-Path $build "scene-$runId.partial"
+    try {
+        & "$bin/bp.exe" $bp $scene 2>&1 | Tee-Object -FilePath "$build/bp.log"
+        if ($LASTEXITCODE -or (Select-String -Path "$build/bp.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
+            throw "See $build/bp.log"
+        }
+        [System.IO.File]::Move($bp, "$build/bp.trace", $true)
+        [System.IO.File]::Move($scene, "$build/scene.trace", $true)
+    } finally {
+        foreach ($path in $bp,$scene) {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+        }
     }
 }
 function New-TgsReference {
@@ -156,6 +169,11 @@ function New-TgsReference {
     $hull.Value | Set-Content "$build/ReferenceBoxHull.inl" -Encoding utf8NoBOM
     nvcc "-I$build" -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @flags "-I$Workspace/upstream/PhysX/physx/source/gpusolver/src/CUDA" -c "$PSScriptRoot/TgsReference.cu" -o "$build/tgs-driver.obj"
     if ($LASTEXITCODE) { throw 'TGS reference driver compilation failed' }
+    $mid = $db | Where-Object { $_.file.EndsWith('convexMeshMidphase.cu') } | Select-Object -First 1
+    if (!$mid) { throw 'CUDA SDF compile information missing' }
+    $sdfFlags = [regex]::Matches($mid.command,'(?:-I|-D)(?:"[^"]+"|[^ ]+)') | ForEach-Object { $_.Value.Replace('"','') }
+    nvcc -std=c++17 "-arch=sm_$CudaArch" -use_fast_math -Xcompiler=-MD @sdfFlags "-I$root/gpunarrowphase/src/CUDA" -c "$PSScriptRoot/SDFReference.cu" -o "$build/sdf-driver.obj"
+    if ($LASTEXITCODE) { throw 'SDF reference driver compilation failed' }
     # Keep the shipped fast-math kernel. Compile a second copy of the pinned
     # source with a correctly rounded friction-cone sqrt for mixed joint graphs.
     # Only solveBlockUnified is invoked from this copy, never integration.
@@ -165,7 +183,7 @@ function New-TgsReference {
                '-DsolveBlockPartitionTGSInternal=accurate_solveBlockPartitionTGSInternal'
     nvcc "-arch=sm_$CudaArch" -use_fast_math -ftz=true -prec-div=false -prec-sqrt=true -std=c++14 -Xcompiler=-MD @flags @rename -c $unit.file -o "$build/cone-control.obj"
     if ($LASTEXITCODE) { throw 'Friction cone control compilation failed' }
-    link /nologo "$build/tgs-driver.obj" "$build/cone-control.obj" $solver $direct $prep $d6 $pre $initStatic $post $primitive $box $changeKernels $meshKernels $narrowKernels $hfMid $hfNarrow $postMeshKernels $mergeMeshKernels $finishMeshKernels "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib "/out:$bin/tgs-reference.exe"
+    link /nologo "$build/tgs-driver.obj" "$build/sdf-driver.obj" "$build/cone-control.obj" $solver $direct $prep $d6 $pre $initStatic $post $primitive $box $changeKernels $meshKernels $narrowKernels $hfMid $hfNarrow $postMeshKernels $mergeMeshKernels $finishMeshKernels "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib "/out:$bin/tgs-reference.exe"
     if ($LASTEXITCODE) { throw 'TGS reference link failed' }
     # A concurrent replay must never see a truncated or partially written file.
     $pending = Join-Path $build ("tgs-" + [Guid]::NewGuid().ToString('N') + ".partial")
@@ -230,6 +248,12 @@ function Invoke-TgsRegression([string]$Reference) {
         !($sdf -match 'NoContraction') -or !($sdf -match ' Fma ') -or !($sdf -match 'LocalSize 128 1 1') -or
         ($sdf -match 'OpGroupNonUniform|OpTypeInt 64|OpTypeFloat 16')) {
         throw 'SDF query lost batch validation, explicit FP32 filtering or portable addressing'
+    }
+    $triangles = spirv-dis "$build/vulkan/SDFTriangles.spv"
+    if ($LASTEXITCODE -or !($triangles -match 'OpAtomicOr') -or !($triangles -match 'OpLoopMerge') -or
+        !($triangles -match 'NoContraction') -or !($triangles -match ' Fma ') -or !($triangles -match 'LocalSize 128 1 1') -or
+        ($triangles -match 'OpGroupNonUniform|OpTypeInt 64|OpTypeFloat (16|64)')) {
+        throw 'Triangle SDF collision lost validation, FP32 arithmetic or portable addressing'
     }
     $jointRead = spirv-dis "$build/vulkan/SceneD6Read.spv"
     if ($LASTEXITCODE -or !($jointRead -match 'OpAtomicCompareExchange') -or !($jointRead -match 'OpAtomicOr') -or
@@ -362,7 +386,7 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($changes -match 'OpControlBarrier') -or ($changes -match 'OpAtomicIAdd')) {
         throw 'Contact compaction lost workgroup barriers or stable indexing'
     }
-    $kernels = 'Context','ComputePass','SceneBodies','ScenePoses','SceneMeshQueries','SceneMeshes','BroadPhase','DirectRigid','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ForceThreshold','PrimitiveNphase','MeshMidphase','PrimitiveManagers','RigidPartition','ContactChanges','ContactEvents' | ForEach-Object { "$objects/$_.cpp.obj" }
+    $kernels = 'Context','ComputePass','SDFTriangles','SceneBodies','ScenePoses','SceneMeshQueries','SceneMeshes','BroadPhase','DirectRigid','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ForceThreshold','PrimitiveNphase','MeshMidphase','PrimitiveManagers','RigidPartition','ContactChanges','ContactEvents' | ForEach-Object { "$objects/$_.cpp.obj" }
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsContactManager.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsIslandSim.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsSimpleIslandManager.cpp.obj"

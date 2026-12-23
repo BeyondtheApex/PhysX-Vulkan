@@ -16,6 +16,7 @@
 #include <cstdlib>
 
 using namespace physx;
+bool writeSdfTriangles(FILE* file);
 extern "C" __global__ void computeAverageSolverBodyVelocityTGS(
     const PxgSolverCoreDesc*, const PxgSolverSharedDesc<IterativeSolveDataTGS>*);
 using Shared = PxgSolverSharedDesc<IterativeSolveDataTGS>;
@@ -523,5 +524,6 @@ int main(int argc,char** argv)
     std::printf("Upstream TGS pre/post integration: %u frames\n",cases);
     if(!writePrimitives(file)) return 5;
     if(!regression::mesh::writeMesh(file,false) || !regression::mesh::writeMesh(file,true)) return 7;
+    if(!writeSdfTriangles(file)) return 8;
     return std::fclose(file)!=0;
 }

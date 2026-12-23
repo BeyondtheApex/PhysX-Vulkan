@@ -17,6 +17,7 @@
 #include "MeshMidphase.h"
 #include "SceneMeshes.h"
 #include "MeshCases.h"
+#include "SDFRegression.h"
 #include "PrimitiveManagers.h"
 #include "PxContact.h"
 #include "ContactEvents.h"
@@ -1224,6 +1225,7 @@ bool runBodies(vk::TgsBodies& pass,std::istream& ref)
            runMeshes(pass.ctx,ref,Kind::Capsule) && runMeshes(pass.ctx,ref,Kind::Capsule,true) &&
            runMeshes(pass.ctx,ref,Kind::Box) && runMeshes(pass.ctx,ref,Kind::Box,true) &&
            runMeshes(pass.ctx,ref,Kind::Hull) && runMeshes(pass.ctx,ref,Kind::Hull,true) &&
+           regression::sdf::run(pass.ctx,ref) &&
            ref.peek()==std::char_traits<char>::eof();
 }
 }

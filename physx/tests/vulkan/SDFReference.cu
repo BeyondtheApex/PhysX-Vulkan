@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: Apache-2.0
+// Compile the pinned device routines with the SDK's fast math settings.
+// This driver captures candidates before CUDA warp-level patch reduction.
+#include <cuda.h>
+#include <cuda_runtime.h>
+#include "PxgCommonDefines.h"
+#include "PxgContactManager.h"
+#include "cudaNpCommon.h"
+#include "utils.cuh"
+using namespace physx;
+#include "sdfCollision.cuh"
+#include "SDFCases.h"
+#include "extensions/PxDefaultAllocator.h"
+#include "foundation/PxPhysicsVersion.h"
+#include "foundation/PxErrorCallback.h"
+#include <cstdio>
+#include <cstdlib>
+
+namespace regression { namespace sdf {
+#define SDF_CUDA(call) do { auto rc=(call); if(rc!=cudaSuccess) { \
+    std::fprintf(stderr,"%s: %s\n",#call,cudaGetErrorString(rc)); std::exit(8); } } while(0)
+__global__ void evaluate(PxgTriangleMesh mesh,const vk::SdfTriangle* jobs,const vk::SdfPair* pairs,vk::SdfCandidate* out)
+{
+    const unsigned i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i>=count) return;
+    vk::SdfTriangle t=jobs[i];
+    const auto& p=pairs[t.pair];
+    auto& r=out[i];
+    SparseSDFTexture s;
+    s.initialize(mesh);
+    if(t.sub) Gu::getSubTriangleEncoded(t.a,t.b,t.c,t.sub);
+    const float scale=PxMin(p.scale.x,PxMin(p.scale.y,p.scale.z));
+    const float tolerance=p.distance/scale;
+    const PxVec3 center=(t.a+t.b+t.c)*(1.f/3.f);
+    const float radius=PxSqrt(PxMax((t.a-center).magnitudeSquared(),PxMax((t.b-center).magnitudeSquared(),
+                               (t.c-center).magnitudeSquared())))/scale;
+    if(!(PxSdfDistance(s,shape2Vertex(center,p.scale,p.rotation))<radius+tolerance)) return;
+    r.flags=vk::SdfCandidate::eNEAR;
+    const PxVec3 a=shape2Vertex(t.a,p.scale,p.rotation);
+    const PxVec3 b=shape2Vertex(t.b,p.scale,p.rotation);
+    const PxVec3 c=shape2Vertex(t.c,p.scale,p.rotation);
+    if(p.mode==1 && (t.sub>>26)<8 && triangleRadiusSquared(a,b,c)*256.f>sdfRadiusSquared(s))
+        r.flags|=vk::SdfCandidate::eREFINE;
+    PxVec3 dir,point;
+    float sep=doTriangleSDFCollision(s,a,b,c,point,dir,tolerance);
+    if(!(sep<tolerance)) return;
+    dir=vertex2ShapeNormalVector(dir,p.scale,p.rotation);
+    float m=dir.magnitudeSquared();
+    if(p.mode==1)
+    {
+        const PxVec3 n=(b-a).cross(c-a);
+        const float sign=-PxSign((0.5f*(s.sdfBoxHigher+s.sdfBoxLower)-a).dot(n));
+        PxVec3 d=sign*vertex2ShapeNormalVector(n,p.scale,p.rotation);
+        if(d.magnitudeSquared()>1.e-8f) { d.normalize(); dir=d*PxSqrt(m); }
+    }
+    if(m>0) { m=1.f/PxSqrt(m); sep*=m; dir*=m; }
+    if(!(sep<p.distance)) return;
+    r.flags|=vk::SdfCandidate::eHIT;
+    r.point=vertex2Shape(point,p.scale,p.rotation);
+    if(p.mode==2) r.point=p.toB.rotate(r.point)+p.offset;
+    r.normal=p.mode==2 ? p.toB.rotate(dir) : -dir;
+    r.separation=sep;
+}
+
+struct Texture
+{
+    cudaArray_t data=nullptr;
+    cudaTextureObject_t id=0;
+    void init(const void* src,unsigned x,unsigned y,unsigned z,unsigned bytes)
+    {
+        auto desc=bytes==4 ? cudaCreateChannelDesc<float>() : bytes==2 ?
+            cudaCreateChannelDesc<unsigned short>() : cudaCreateChannelDesc<unsigned char>();
+        auto size=make_cudaExtent(x,y,z);
+        SDF_CUDA(cudaMalloc3DArray(&data,&desc,size));
+        cudaMemcpy3DParms cp={};
+        cp.srcPtr=make_cudaPitchedPtr(const_cast<void*>(src),size_t(x)*bytes,x,y);
+        cp.dstArray=data;
+        cp.extent=size;
+        cp.kind=cudaMemcpyHostToDevice;
+        SDF_CUDA(cudaMemcpy3D(&cp));
+        cudaResourceDesc resource={};
+        resource.resType=cudaResourceTypeArray;
+        resource.res.array.array=data;
+        cudaTextureDesc sampling={};
+        sampling.filterMode=cudaFilterModeLinear;
+        sampling.readMode=bytes==4 ? cudaReadModeElementType : cudaReadModeNormalizedFloat;
+        for(auto& mode:sampling.addressMode) mode=cudaAddressModeClamp;
+        SDF_CUDA(cudaCreateTextureObject(&id,&resource,&sampling,nullptr));
+    }
+    ~Texture()
+    {
+        if(id) SDF_CUDA(cudaDestroyTextureObject(id));
+        if(data) SDF_CUDA(cudaFreeArray(data));
+    }
+};
+template<typename T> T* copy(const T* src,unsigned n)
+{
+    T* result;
+    SDF_CUDA(cudaMalloc(&result,sizeof(T)*n));
+    SDF_CUDA(cudaMemcpy(result,src,sizeof(T)*n,cudaMemcpyHostToDevice));
+    return result;
+}
+static bool record(FILE* file,unsigned mode,bool skew)
+{
+    auto* cooked=static_cast<Gu::TriangleMesh*>(scenesdf::cook(mode,skew,*PxGetStandaloneInsertionCallback()));
+    if(!cooked || !cooked->getSDF()) return false;
+    const Gu::SDF& s=cooked->getSdfDataFast();
+    const auto& d=s.mDims;
+    const unsigned b=s.mSubgridSize;
+    Texture coarse,fine;
+    coarse.init(s.mSdf,b ? d.x/b+1 : d.x,b ? d.y/b+1 : d.y,b ? d.z/b+1 : d.z,4);
+    PxgTriangleMesh mesh={};
+    mesh.mTexObject=coarse.id;
+    mesh.meshLower=s.mMeshLower;
+    mesh.spacing=s.mSpacing;
+    mesh.subgridSize=b;
+    mesh.sdfDims=make_uint4(d.x,d.y,d.z,1);
+    PxU32* starts=nullptr;
+    if(b)
+    {
+        auto& t=s.mSdfSubgrids3DTexBlockDim;
+        fine.init(s.mSubgridSdf,t.x*(b+1),t.y*(b+1),t.z*(b+1),s.mBytesPerSparsePixel);
+        mesh.mTexObjectSparse=fine.id;
+        mesh.subgridsMinSdfValue=s.mSubgridsMinSdfValue;
+        mesh.subgridsMaxSdfValue=s.mSubgridsMaxSdfValue;
+        mesh.subgridStarts=starts=copy(s.mSubgridStartSlots,s.mNumStartSlots);
+    }
+    Cases cases(mode);
+    auto* jobs=copy(cases.jobs.data(),count);
+    auto* pairs=copy(cases.pairs,pairCount);
+    std::vector<vk::SdfCandidate> result(count);
+    auto* output=copy(result.data(),count);
+    evaluate<<<(count+127)/128,128>>>(mesh,jobs,pairs,output);
+    SDF_CUDA(cudaGetLastError());
+    SDF_CUDA(cudaMemcpy(result.data(),output,count*sizeof(*output),cudaMemcpyDeviceToHost));
+    SDF_CUDA(cudaFree(output));
+    SDF_CUDA(cudaFree(jobs));
+    SDF_CUDA(cudaFree(pairs));
+    if(starts) SDF_CUDA(cudaFree(starts));
+    cooked->release();
+    return std::fwrite(result.data(),sizeof(*output),count,file)==count;
+}
+struct Errors : PxErrorCallback
+{
+    void reportError(PxErrorCode::Enum,const char* message,const char*,int) override
+    {
+        std::fprintf(stderr,"%s\n",message);
+        std::exit(8);
+    }
+};
+#undef SDF_CUDA
+} }
+
+bool writeSdfTriangles(FILE* file)
+{
+    using namespace regression::sdf;
+    PxDefaultAllocator allocator;
+    Errors errors;
+    auto* foundation=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,errors);
+    if(!foundation) return false;
+    bool ok=true;
+    for(unsigned i=0;i<8 && ok;++i) ok=record(file,i%4,i>=4);
+    foundation->release();
+    std::printf("Upstream doTriangleSDFCollision: %u inputs\n",count*8);
+    return ok;
+}

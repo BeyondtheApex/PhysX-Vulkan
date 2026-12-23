@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "SDFTriangles.h"
+
+namespace physx { namespace vk {
+bool SDFTriangles::init()
+{
+    if(pipeline) return true;
+    static const PxU32 code[]={
+#include "SDFTriangles.inl"
+    };
+    return !pool && create(code,sizeof(code),sizeof(Params),4);
+}
+
+bool SDFTriangles::record(VkCommandBuffer target,const Buffer& atlas,PxU32 slots,
+                          const Buffer& jobs,PxU32 count,const Buffer& pairs,PxU32 pairCount,const Buffer& output)
+{
+    if(!target || !slots || !pairCount || !count || atlas.size<(VkDeviceSize(slots)+1)*4 ||
+       jobs.size<VkDeviceSize(count)*sizeof(SdfTriangle) || pairs.size<VkDeviceSize(pairCount)*sizeof(SdfPair) ||
+       output.size<VkDeviceSize(count)*sizeof(SdfCandidate)) return false;
+    const Buffer* buffers[]={&atlas,&jobs,&pairs,&output};
+    for(unsigned i=0;i<4;i++)
+    {
+        if(!buffers[i]->handle || buffers[i]->size>ctx.properties.limits.maxStorageBufferRange) return false;
+        for(unsigned j=0;j<i;j++) if(buffers[i]->handle==buffers[j]->handle) return false;
+    }
+    if(!init()) return false;
+    updateBindings(buffers,4);
+    const PxU32 groups=(count+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
+    Params params={count,pairCount,slots,width*128};
+    bind(target);
+    vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
+    vkCmdDispatch(target,width,height,1);
+    return true;
+}
+} }
