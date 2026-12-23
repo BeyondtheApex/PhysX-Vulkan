@@ -75,6 +75,59 @@ struct Replay
     }
 };
 
+// Reflection in the target's scale axes is an isometry. Reflecting both
+// the target and the scaled triangle preserves the vertex-space query.
+// Test all sign masks plus central inversion with rotated scale axes.
+inline bool reflections(Replay& replay,unsigned slot)
+{
+    Cases base(slot);
+    base.pairs[5].mode=vk::SdfPair::eREVERSE_LOCAL;
+    std::vector<vk::SdfCandidate> original(count);
+    for(unsigned mask=8;mask;--mask)
+    {
+        if(mask==7)
+            for(auto& p:base.pairs)
+            {
+                p.rotation=PxQuat(PxIdentity);
+                p.toB=PxQuat(PxIdentity);
+            }
+        if(mask>=7)
+        {
+            if(!replay.execute(base)) return false;
+            std::memcpy(original.data(),replay.output.mapped,count*sizeof(original[0]));
+        }
+        const unsigned bits=mask==8 ? 7 : mask;
+        const PxVec3 sign(bits&1 ? -1.f : 1.f,bits&2 ? -1.f : 1.f,bits&4 ? -1.f : 1.f);
+        Cases reflected=base;
+        for(auto& p:reflected.pairs)
+        {
+            p.scale=p.scale.multiply(sign);
+            p.offset=p.offset.multiply(sign);
+        }
+        for(auto& t:reflected.jobs)
+        {
+            t.a=t.a.multiply(sign);
+            t.b=t.b.multiply(sign);
+            t.c=t.c.multiply(sign);
+        }
+        if(!replay.execute(reflected)) return false;
+        const auto* result=static_cast<const vk::SdfCandidate*>(replay.output.mapped);
+        for(unsigned i=0;i<count;i++)
+        {
+            const auto& a=original[i];
+            const auto& b=result[i];
+            if(a.flags!=b.flags || a.separation!=b.separation ||
+               a.point.multiply(sign)!=b.point || a.normal.multiply(sign)!=b.normal)
+            {
+                std::fprintf(stderr,"SDF reflection slot %u mask %u triangle %u flags %u/%u\n",
+                             slot,mask,i,a.flags,b.flags);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 inline bool run(vk::Context& ctx,std::istream& ref,SolverCheck solve)
 {
     Replay replay(ctx);
@@ -85,6 +138,7 @@ inline bool run(vk::Context& ctx,std::istream& ref,SolverCheck solve)
     for(unsigned mode=0;mode<8;++mode)
     {
         if(mode%4==0 && !replay.load(mode>=4)) return false;
+        if(!reflections(replay,mode%4)) return false;
         Cases cases(mode%4);
         if(!ref.read(reinterpret_cast<char*>(expected.data()),count*sizeof(expected[0]))) return false;
         if(!replay.execute(cases)) return false;
@@ -132,6 +186,7 @@ inline bool run(vk::Context& ctx,std::istream& ref,SolverCheck solve)
         if(!patches.reports(ref,solve)) return false;
     }
     Cases fault(0);
+    std::printf("SDF mirrored scales: %u exact reflected candidates\n",count*8*8);
     fault.jobs[1].pair=pairCount;
     fault.jobs[2].sub=9u<<26;
     fault.pairs[3].slot=4;

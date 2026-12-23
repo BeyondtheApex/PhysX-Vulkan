@@ -105,7 +105,10 @@ Candidate collide(SdfField s,Triangle t,Pair p)
         else if(child==2) { a=ca; b=bc; }
         else { a=ab; b=bc; c=ca; }
     }
-    float scale=min(p.scale.x,min(p.scale.y,p.scale.z));
+    // Radii transform by the largest singular value of the inverse
+    // scale. Keep the signs in vertex(), shape() and normal transforms.
+    float3 extent=abs(p.scale);
+    float scale=min(extent.x,min(extent.y,extent.z));
     float tolerance=p.distance/scale;
     float3 center=(a+b+c)*(1.0/3.0);
     float radius=sqrt(max(sq(a-center),max(sq(b-center),sq(c-center))))/scale;
@@ -181,7 +184,7 @@ void main(uint3 tid:SV_DispatchThreadID)
     Pair p=pairs[t.pair];
     uint address=0;
     if(p.slot<pc.slots) address=atlas[1+p.slot];
-    if(address==0 || p.mode>3 || (p.mode!=1 && depth!=0) || any(p.scale<=0) ||
+    if(address==0 || p.mode>3 || (p.mode!=1 && depth!=0) || any(p.scale==0) ||
        !all(isfinite(p.scale)) || !isfinite(p.distance) || !all(isfinite(p.rotation)) ||
        !all(isfinite(p.toB)) || !all(isfinite(p.offset)))
     { InterlockedOr(atlas[0],2); return; }

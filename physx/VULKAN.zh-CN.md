@@ -12,7 +12,7 @@
 
 单独运行 Vulkan 粗筛和场景测试时可加 `-VulkanOnly`。重放 TGS 需要同时加 `-TgsReference D:\path\tgs.ref`，参考文件来自相同源码和测试版本的 `out/cuda/tgs.ref`。格式标记为 `PhysX-4f5f4773/TGS/44`，旧文件需重新生成。`bp.trace`、`scene.trace` 和 `tgs.ref` 都先写入独立临时文件，程序正常退出后逐个替换，避免离线重放读到正在写入的单个文件。三者不构成一次原子更新，跨版本重放应取同一次完整运行的文件。Windows 下离线重放读取 `tgs.ref` 时可能阻止替换同一路径。使用同一参考目录时应等生成结束后再重放，或从独立快照并行读取。`-SkipBuild` 仅在已确认库是最新构建时使用。CUDA 参考机的目标架构可通过 `-CudaArch` 指定，本机为 86。脚本要求验证层，启用同步校验。验证层报错、任何 Vulkan 重复对、逐帧集合不同、TGS 或 PGS 数值检查不通过或构建丢失着色器依赖均应导致失败。
 
-在第二台机器上使用相同测试版本生成的 `bp.trace`、`scene.trace` 和 `tgs.ref`，可以离线复核刚体、关节、事件和内核。把三个文件放入独立目录，场景轨迹需包含两个求解器的报告（含运动学切换模式 5）、关节记录、240 条形状查询记录、4,104 条 Direct GPU 刚体读取记录、6,939 条写入后记录、6,156 条 D6 力与力矩读取记录（含断裂场景）、3,072 条直接接触报告、8,462 条 SDF 查询记录和末尾 72 帧 SDF 碰撞记录，以下示例沿用本机 `out/cuda`。`-OfflineReference` 会跳过 CUDA 构建及执行，仍然运行逐字段对照。`-OutputRoot` 可单独指定构建目录，避免复用其他配置的 CMake 缓存。
+在第二台机器上使用相同测试版本生成的 `bp.trace`、`scene.trace` 和 `tgs.ref`，可以离线复核刚体、关节、事件和内核。把三个文件放入独立目录，场景轨迹需包含两个求解器的报告（含运动学切换模式 5）、关节记录、240 条形状查询记录、4,104 条 Direct GPU 刚体读取记录、6,939 条写入后记录、6,156 条 D6 力与力矩读取记录（含断裂场景）、3,072 条直接接触报告、8,462 条 SDF 查询记录、72 帧 SDF 碰撞记录和末尾 32 对 SDF 镜像记录，以下示例沿用本机 `out/cuda`。`-OfflineReference` 会跳过 CUDA 构建及执行，仍然运行逐字段对照。`-OutputRoot` 可单独指定构建目录，避免复用其他配置的 CMake 缓存。
 
 ```powershell
 & ./engine/physx/tests/vulkan/Run-Windows.ps1 -OutputRoot ./out/standalone -OfflineReference ./out/cuda
@@ -612,7 +612,7 @@ bool ok = PxEvaluateVulkanSDFDistances(scene, context, q);
 
 [PxContactPair](include/PxSimulationEventCallback.h) 保持结构布局。Vulkan 超过 255 点的接触对设置 `eINTERNAL_EXTENDED_CONTACT_COUNT`，原字段 `contactCount` 饱和为 255。应用应按 `pair.getContactCount()` 分配空间，再调用 `extractContacts`。已用合成的 128 片、768 点验证缓存复制、提取和逐点冲量。旧代码仅按 8 位字段分配会漏读后续点。修改回调重新分片超过 255 片仍会报错，需解决此处的表示上限。
 
-[场景回归](tests/vulkan/SceneSDFCollision.h) 使用原版 CUDA SDK 和 Vulkan，分别跑 PGS、TGS、单侧 SDF、双侧 SDF、斜切几何和接触修改。每组六帧含分离和重新接触。检查事件顺序、逐点有效性、冲量上限和 Vulkan 直接读取。RTX 3070 Laptop 实测 72 帧事件一致。[逐字段对照](tests/vulkan/CompareTraces.py) 对可比帧及所有未修改 PGS 帧的浮点误差限制为 `2e-6`。其余差异单列，未达到数值等价。
+[场景回归](tests/vulkan/SceneSDFCollision.h) 使用原版 CUDA SDK 和 Vulkan，分别跑 PGS、TGS、单侧 SDF、双侧 SDF、斜切几何和接触修改。每组六帧含分离和重新接触。检查事件顺序、逐点有效性、冲量上限和 Vulkan 直接读取。RTX 3070 Laptop 实测 72 帧事件一致。[逐字段对照](tests/vulkan/CompareTraces.py) 对可比帧及所有未修改 PGS 帧的浮点误差限制为 `2e-6`。其余差异单列，未达到数值等价。72 帧中有 46 帧至少一个浮点量超过上述误差，其中 10 帧受 CUDA 零法线影响，36 帧开启接触修改。分别在两个后端检查分离后重置位姿与速度的两帧重放，事件、接触计数和轨迹记录均与各自前两帧完全一致。
 
 | 帧类别 | 帧数 | 接触片或点数不同 | 最大冲量差 | 最大位置分量差 | 最大速度分量差 |
 |---|---:|---:|---:|---:|---:|
@@ -620,7 +620,17 @@ bool ok = PxEvaluateVulkanSDFDistances(scene, context, q);
 | CUDA 出现零法线至重置前 | 14 | 9 | 0.607112 | 0.000879 | 0.094960 |
 | 接触修改 | 36 | 30 | 0.196872 | 0.003615 | 0.129222 |
 
-当距离与投影位移同时为零，固定版 CUDA 在对齐网格上可将同一零法线候选反复选为新片，达到 128 片。[Vulkan 三角形内核](source/vulkan/SDFTriangles.slang) 此时使用归一化场梯度。[内核参考生成器](tests/vulkan/SDFReference.cu) 对该退化情形另取 CUDA 梯度作对照。上表的 CUDA 公开场景保留原版行为。接触修改在原版走主机窄相，在 Vulkan 仍由 GPU 生成。仍需分析这两类轨迹差异，并验证镜像缩放、长时运行、整帧性能和跨厂商行为。
+当距离与投影位移同时为零，固定版 CUDA 在对齐网格上可将同一零法线候选反复选为新片，达到 128 片。[Vulkan 三角形内核](source/vulkan/SDFTriangles.slang) 此时使用归一化场梯度。[内核参考生成器](tests/vulkan/SDFReference.cu) 对该退化情形另取 CUDA 梯度作对照。上表的 CUDA 公开场景保留原版行为。接触修改在原版走主机窄相，在 Vulkan 仍由 GPU 生成。仍需分析这两类轨迹差异，并验证长时运行、整帧性能和跨厂商行为。
+
+### SDF 的非均匀缩放与镜像
+
+[网格输入](source/vulkan/SDFMeshes.cpp) 使用 `PxMeshScale::isValidForTriangleMesh()` 校验缩放。[三角形内核](source/vulkan/SDFTriangles.slang) 对查询半径和接触距离使用三轴绝对值的最小值。位置、逆变换与法线的逆转置仍使用带符号缩放。[反射试验](tests/vulkan/SDFRegression.h) 同时变换三角形和目标几何，覆盖七种负号组合、旋转缩放轴下的中心反演、单向与双向投影、稠密与稀疏场。131,392 个候选的标志和距离完全相同，位置与法线按轴反射后也精确相同。零缩放仍会报错。
+
+[公开场景](tests/vulkan/SceneSDFCollision.h) 用相同原点和过滤数据隔离八组几何，非均匀缩放幅值为 (1.25, 0.875, 1.125)。分别测试单侧与双侧 SDF、PGS 和 TGS，共四个正缩放对照和 28 对含负缩放的输入。Vulkan 每组八对均产生接触，单侧每对 3 片 18 点，双侧每对 4 片 9 点。坐标、线速度和法线按轴反射，角速度和四元数虚部还乘以反射矩阵的行列式。
+
+[固定版 CUDA](source/gpunarrowphase/src/CUDA/convexMeshMidphase.cu) 使用有符号最小缩放量换算筛选距离。本机实测 28 对含负缩放的输入均未生成接触。对照脚本对每个未命中的 CUDA 样本检查自由运动状态，Vulkan 的全部 32 对均与同一几何的 CUDA 正缩放对照比较。冲量、位置、姿态和速度最大分量差为零。该场景使用无摩擦材质和轴对齐缩放，任意旋转缩放轴与摩擦耦合仍需场景验证。
+
+### 公开场景的接触容量与生命周期
 
 Vulkan 独立压力测试使用同一场景中的 131 对 SDF 网格、一对球体与网格及一对球体与方盒，跨越扫描工作组边界。包含共享形状、双动态刚体、重新过滤、移除再插入及帧间场查询。五帧接触对数为 133、68、133、2、133。完整帧有 1,181 片和 2,099 个有效点。开启平均点并对其中 44 对设置逐点冲量上限后，完整帧有 2,319 个有效点。普通球体网格的平均点预留槽另计。逐对检查演员指针、报告偏移、冲量上限及刚体响应。
 

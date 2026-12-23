@@ -388,6 +388,41 @@ def compare_sdf(expected, actual):
     print(f"{len(keys)} SDF query samples match, max abs gradient {gradient:.9g}, distance {distance:.9g}")
 
 
+def compare_sdf_mirrors(reference, candidate):
+    order = [(solver, dual, mask) for dual in (0, 1) for solver in (1, 0) for mask in range(8)]
+    if len(reference) != len(order) or len(candidate) != len(order):
+        raise ValueError("Missing mirrored SDF cases")
+    ballistic = [0, 0, -1, 0, 0, 0, 0, 0, 1.613*0.875-1/128, 0, 0, 0, 0, 1]
+    missed = 0
+    maximum = 0.0
+    for key, a, b in zip(order, reference, candidate):
+        left, right = a.split(), b.split()
+        if (len(left) != 20 or len(right) != 20 or left[0] != "SDF_MIRROR" or
+                left[:4] != right[:4] or tuple(map(int, left[1:4])) != key):
+            raise ValueError(f"SDF reflection identity mismatch: {a} / {b}")
+        ref, actual = list(map(float, left[6:])), list(map(float, right[6:]))
+        if not all(map(math.isfinite, ref+actual)):
+            raise ValueError(f"Nonfinite SDF reflection: {a} / {b}")
+        if key[2] == 0:
+            counts, baseline = left[4:6], ref
+            if min(map(int, counts)) <= 0 or baseline[0] <= 0 or baseline[2] <= -1:
+                raise ValueError(f"Missing positive-scale SDF control: {a}")
+        # The pinned CUDA cull uses the signed minimum scale. For negative
+        # scales verify the entire free-flight state if CUDA missed a pair.
+        # Vulkan must always match the positive control in reflected axes.
+        if key[2] and left[4:6] == ["0", "0"]:
+            missed += 1
+            if any(abs(x-y) > 2e-6 for x, y in zip(ref, ballistic)):
+                raise ValueError(f"Unexpected CUDA free-flight state: {a}")
+        elif left[4:6] != counts or any(abs(x-y) > 2e-6 for x, y in zip(ref, baseline)):
+            raise ValueError(f"Unexpected CUDA SDF contact response: {a}")
+        delta = max(abs(x-y) for x, y in zip(actual, baseline))
+        if right[4:6] != counts or delta > 2e-6:
+            raise ValueError(f"SDF reflection differs from positive control: {a} / {b}")
+        maximum = max(maximum, delta)
+    print(f"SDF reflection: {len(order)} pairs, {missed} CUDA misses, max abs vs positive control {maximum:.9g}")
+
+
 def compare_sdf_collisions(reference, candidate):
     order = [(solver, edit, mode, step) for solver in (1, 0) for mode in range(3)
              for edit in range(2) for step in range(6)]
@@ -396,6 +431,8 @@ def compare_sdf_collisions(reference, candidate):
     worst = [[0.0]*15 for _ in range(3)]
     counts = [0]*3
     differences = [0]*3
+    numeric = [0]*3
+    initial = {}
     singular = False
     for key, a, b in zip(order, reference, candidate):
         left, right = a.split(), b.split()
@@ -403,6 +440,21 @@ def compare_sdf_collisions(reference, candidate):
                 left[:8] != right[:8] or tuple(map(int, left[1:5])) != key):
             raise ValueError(f"SDF scene identity or event mismatch: {a} / {b}")
         solver, edit, _, step = key
+        for source, row in (("CUDA", left), ("Vulkan", right)):
+            patches, points, edited, zero = map(int, row[8:12])
+            impulse = float(row[13])
+            if (not 0 <= zero <= points or not 0 <= patches <= 128 or
+                    (step == 3 and (patches or points or impulse != 0)) or
+                    (step != 3 and not (0 < patches <= points <= 6*patches)) or
+                    edited != edit*points or impulse < 0 or (edit and impulse > 0.125001*points) or
+                    abs(sum(float(q)**2 for q in row[18:22])-1) > 2e-6):
+                raise ValueError(f"Invalid {source} SDF report: {row}")
+            # The same pose and velocities are restored after complete
+            # separation. A recycled manager must not retain solver state.
+            if step < 2:
+                initial[source, step] = row[5:]
+            if step >= 4 and initial[source, step-4] != row[5:]:
+                raise ValueError(f"{source} SDF replay after separation changed: {row}")
         if step in (0, 4):
             singular = False
         if int(right[11]):
@@ -420,14 +472,18 @@ def compare_sdf_collisions(reference, candidate):
             differences[category] += 1
             if category == 0:
                 raise ValueError(f"SDF manifold count mismatch: {a} / {b}")
+        outside = False
         for j, (x, y) in enumerate(zip(left[12:], right[12:])):
             diff = abs(float(x)-float(y))
+            outside |= diff > 2e-6
             if not math.isfinite(diff) or ((category == 0 or (solver == 0 and not edit)) and diff > 2e-6):
                 raise ValueError(f"SDF scene field {j} differs: {a} / {b}")
             worst[category][j] = max(worst[category][j], diff)
+        numeric[category] += int(outside)
     for i, name in enumerate(("regular GPU", "after CUDA zero normal", "modified")):
         w = worst[i]
         print(f"SDF scene {name}: {counts[i]} frames, {differences[i]} manifold count differences, "
+              f"{numeric[i]} frames above 2e-6, "
               f"max depth {w[0]:.9g} impulse {w[1]:.9g} position {max(w[2], w[4], w[5]):.9g} "
               f"rotation {max(w[6:10]):.9g} velocity {max(w[3], *w[10:]):.9g}")
 
@@ -504,7 +560,8 @@ def compare_scenes(reference: Path, candidate: Path):
         print(f"Scene joints {solver}")
         compare_joints(expected[joints:stop], actual[joints:stop])
         joints = stop
-    collision = len(expected)-72
+    mirrors = len(expected)-32
+    collision = mirrors-72
     sdf = collision-2*sum(SDF_LENGTHS)
     contacts = sdf-2*3*(320+192)
     d6 = contacts-2*6*513
@@ -517,7 +574,8 @@ def compare_scenes(reference: Path, candidate: Path):
     compare_d6_reads(expected[d6:contacts], actual[d6:contacts])
     compare_contact_reads(expected[contacts:sdf], actual[contacts:sdf])
     compare_sdf(expected[sdf:collision], actual[sdf:collision])
-    compare_sdf_collisions(expected[collision:], actual[collision:])
+    compare_sdf_collisions(expected[collision:mirrors], actual[collision:mirrors])
+    compare_sdf_mirrors(expected[mirrors:], actual[mirrors:])
 
 
 if __name__ == "__main__":

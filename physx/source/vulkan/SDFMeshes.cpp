@@ -75,7 +75,7 @@ bool SDFMeshes::add(const SceneMeshes& geometry,const SceneShapeCache& cache,
         s.vertices=mesh->getNbVertices();
         s.triangles=mesh->getNbTriangles();
         if(s.base==PX_MAX_U32 || !s.triangles || !s.vertices ||
-           (mesh->getSDF() && (s.slot==PX_MAX_U32 || s.scale.minElement()<=0))) return false;
+           (mesh->getSDF() && s.slot==PX_MAX_U32)) return false;
     }
     const auto& x=job.shapes[0];
     const auto& y=job.shapes[1];

@@ -990,6 +990,9 @@ int main(int argc,char** argv)
                     std::fprintf(stderr,"SDF collision failed solver %u mode %u edit %d\n",unsigned(solver),mode,edit);
                     ok=false;
                 }
+    for(bool dual:{false,true})
+        for(auto solver:{PxSolverType::eTGS,PxSolverType::ePGS})
+            if(!scenesdf::mirrored(*physics,*context,dual,solver,dynamics)) { std::puts("SDF reflection failed"); ok=false; }
     ok &= std::fclose(dynamics)==0;
     ok &= testManagerChurn(*physics,*context,BoxChurn);
     ok &= testManagerChurn(*physics,*context,PlaneChurn);

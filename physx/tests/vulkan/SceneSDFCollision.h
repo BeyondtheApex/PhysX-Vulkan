@@ -209,6 +209,134 @@ static bool collide(PxPhysics& physics,DeviceContext& ctx,PxSolverType::Enum sol
     body->release(); floor->release(); mat->release(); scene->release();
     return ok;
 }
+// Keep all copies at the origin, separated by filter data, to avoid
+// translating the reflected points through unequal floating-point offsets.
+static PxFilterFlags isolate(PxFilterObjectAttributes a,PxFilterData x,PxFilterObjectAttributes b,
+                             PxFilterData y,PxPairFlags& flags,const void* block,PxU32 bytes)
+{
+    if(x.word0!=y.word0) return PxFilterFlag::eKILL;
+    return notifyContacts(a,x,b,y,flags,block,bytes);
+}
+
+struct MirroredCollision : Collision
+{
+    std::vector<PxContactPairPoint> results[8];
+    unsigned patchesPerPair[8]={};
+    void onContact(const PxContactPairHeader& header,const PxContactPair* pairs,PxU32 n) override
+    {
+        Collision::onContact(header,pairs,n);
+        for(unsigned i=0;i<n;i++)
+        {
+            const auto& pair=pairs[i];
+            const auto k=size_t(pair.shapes[0]->userData);
+            if(k>=8 || pair.shapes[0]->userData!=pair.shapes[1]->userData || patchesPerPair[k])
+            { valid=false; return; }
+            patchesPerPair[k]=pair.patchCount;
+            results[k].resize(pair.contactCount);
+            valid &= pair.extractContacts(results[k].data(),pair.contactCount)==results[k].size();
+        }
+    }
+};
+
+static bool mirrored(PxPhysics& physics,DeviceContext& ctx,bool dual,PxSolverType::Enum solver,FILE* trace)
+{
+    Dispatcher dispatcher;
+    MirroredCollision log;
+    PxSceneDesc d(physics.getTolerancesScale());
+    d.cpuDispatcher=&dispatcher;
+    d.filterShader=isolate;
+    d.simulationEventCallback=&log;
+    d.broadPhaseType=PxBroadPhaseType::eGPU;
+    d.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS|PxSceneFlag::eDISABLE_SLEEPING;
+    d.solverType=solver;
+#ifdef TEST_CUDA
+    d.cudaContextManager=&ctx;
+    auto* scene=physics.createScene(d);
+#else
+    auto* scene=PxCreateVulkanScene(physics,d,ctx);
+#endif
+    auto* mat=physics.createMaterial(0.f,0.f,0);
+    auto* base=cook(0,false,physics.getPhysicsInsertionCallback(),dual);
+    auto* top=cook(2,true,physics.getPhysicsInsertionCallback());
+    if(!scene || !base || !top || !mat) return false;
+    auto signs=[](unsigned i) { return PxVec3(i&1 ? -1.f : 1.f,i&2 ? -1.f : 1.f,i&4 ? -1.f : 1.f); };
+    PxRigidStatic* floor[8];
+    PxRigidDynamic* body[8];
+    for(unsigned i=0;i<8;i++)
+    {
+        const PxVec3 s=signs(i);
+        PxMeshScale scale(s.multiply(PxVec3(1.25f,0.875f,1.125f)));
+        floor[i]=physics.createRigidStatic(PxTransform(PxIdentity));
+        body[i]=physics.createRigidDynamic(PxTransform(0,s.y*1.613f*0.875f,0));
+        auto* a=physics.createShape(PxTriangleMeshGeometry(base,scale),*mat,true);
+        auto* b=physics.createShape(PxTriangleMeshGeometry(top,scale),*mat,true);
+        if(!a || !b) return false;
+        for(auto* shape:{a,b})
+        {
+            shape->setSimulationFilterData(PxFilterData(i,0,0,0));
+            shape->userData=reinterpret_cast<void*>(size_t(i));
+        }
+        if(!floor[i]->attachShape(*a) || !body[i]->attachShape(*b)) return false;
+        body[i]->setLinearVelocity(PxVec3(0,-s.y,0));
+        a->release(); b->release();
+        scene->addActor(*floor[i]);
+        scene->addActor(*body[i]);
+    }
+    base->release(); top->release(); mat->release();
+    PxU32 errors=0;
+    bool ok=scene->simulate(1.f/128) && scene->fetchResults(true,&errors) && !errors &&
+            log.valid && !log.results[0].empty() && body[0]->getLinearVelocity().y>-1;
+    for(unsigned i=0;i<8;i++)
+    {
+        // Write state in the positive-scale frame. Angular velocity and
+        // quaternion vector parts transform as axial vectors.
+        const auto s=signs(i),axial=s*(s.x*s.y*s.z);
+        const auto v=body[i]->getLinearVelocity().multiply(s),w=body[i]->getAngularVelocity().multiply(axial);
+        const auto pose=body[i]->getGlobalPose();
+        const auto pos=pose.p.multiply(s),q=pose.q.getImaginaryPart().multiply(axial);
+        float impulse=0;
+        for(const auto& point:log.results[i]) impulse+=point.impulse.magnitude();
+        std::fprintf(trace,"SDF_MIRROR %u %u %u %u %zu %.9g %.9g %.9g %.9g %.9g %.9g %.9g"
+                           " %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n",
+                     unsigned(solver),unsigned(dual),i,log.patchesPerPair[i],log.results[i].size(),impulse,
+                     v.x,v.y,v.z,w.x,w.y,w.z,pos.x,pos.y,pos.z,q.x,q.y,q.z,pose.q.w);
+        ok &= pose.isValid() && v.isFinite() && w.isFinite();
+    }
+    float worst=0;
+#ifndef TEST_CUDA
+    ok &= log.found==8;
+    auto check=[&](PxVec3 v) {
+        ok &= v.isFinite();
+        worst=PxMax(worst,v.abs().maxElement());
+    };
+    for(unsigned i=1;i<8 && ok;i++)
+    {
+        const PxVec3 s=signs(i),axial=s*(s.x*s.y*s.z);
+        if(log.patchesPerPair[i]!=log.patchesPerPair[0] || log.results[i].size()!=log.results[0].size())
+        { ok=false; break; }
+        for(size_t j=0;j<log.results[0].size();j++)
+        {
+            const auto& x=log.results[0][j];
+            const auto& y=log.results[i][j];
+            ok &= x.position.multiply(s)==y.position && x.normal.multiply(s)==y.normal && x.separation==y.separation;
+            check(x.impulse.multiply(s)-y.impulse);
+        }
+        check(body[0]->getLinearVelocity().multiply(s)-body[i]->getLinearVelocity());
+        check(body[0]->getAngularVelocity().multiply(axial)-body[i]->getAngularVelocity());
+        check(body[0]->getGlobalPose().p.multiply(s)-body[i]->getGlobalPose().p);
+        const auto a=body[0]->getGlobalPose().q,b=body[i]->getGlobalPose().q;
+        check(a.getImaginaryPart().multiply(axial)-b.getImaginaryPart());
+        ok &= PxAbs(a.w-b.w)<2.e-6f;
+    }
+#endif
+    std::printf("SDF mirror %u dual %d: %u pairs, %u patches, %u points, valid %d\n",
+                unsigned(solver),dual,log.found,log.patches,log.points,ok);
+    for(auto* actor:body) actor->release();
+    for(auto* actor:floor) actor->release();
+    scene->release();
+    return ok && worst<2.e-6f;
+}
+
 #ifndef TEST_CUDA
 static PxFilterFlags editMarked(PxFilterObjectAttributes a,PxFilterData x,PxFilterObjectAttributes b,
                                 PxFilterData y,PxPairFlags& flags,const void* block,PxU32 bytes)
