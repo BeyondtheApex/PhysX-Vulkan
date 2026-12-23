@@ -408,12 +408,14 @@ static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velo
     CUDA_CALL(cudaFree(data.solverEncodedReferenceCount));
 }
 
+#include "TgsD6Reference.cuh"
 int main(int argc,char** argv)
 {
     if(argc!=2) return 2;
     FILE* file=std::fopen(argv[1],"wb");
     if(!file) return 3;
     if(std::fwrite(regression::referenceFormat,sizeof(regression::referenceFormat),1,file)!=1) return 5;
+    if(!writeD6(file)) return 5;
     unsigned cases=0;
     for(auto n:regression::sizes)
         for(auto s:regression::partitions)

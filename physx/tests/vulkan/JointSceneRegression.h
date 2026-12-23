@@ -2,7 +2,8 @@
 #pragma once
 
 namespace jointscene {
-enum Mode { WorldB, WorldA, Dynamic, Moving, Break, Loaded, Custom, Churn, MovingRow };
+enum Mode { WorldB, WorldA, Dynamic, Moving, Break, Loaded, Custom, Churn, MovingRow,
+            D6Dynamic, D6Moving, D6Loaded, D6Churn };
 
 struct Events final : ContactLog
 {
@@ -69,7 +70,11 @@ static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,Mode mode
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
     desc.solverType=PxSolverType::eTGS;
-    if(mode==Dynamic || mode==Churn) desc.flags|=PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS;
+    const bool dynamicPair=mode==Dynamic || mode==D6Dynamic;
+    const bool churn=mode==Churn || mode==D6Churn;
+    const bool movingPair=mode==Moving || mode==MovingRow || mode==D6Moving;
+    const bool loaded=mode==Loaded || mode==D6Loaded;
+    if(dynamicPair || churn) desc.flags|=PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS;
 #ifdef TEST_CUDA
     desc.cudaContextManager=&context;
     auto* scene=physics.createScene(desc);
@@ -91,23 +96,27 @@ static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,Mode mode
         return actor;
     };
     auto* a=add(0,0.5f);
-    auto* b=mode==Dynamic || mode==Moving || mode==MovingRow || mode==Loaded ? add(0,2.5f,mode==Moving || mode==MovingRow) : nullptr;
+    auto* b=dynamicPair || movingPair || loaded ? add(0,2.5f,movingPair) : nullptr;
     PxRigidStatic* ground=nullptr;
-    if(mode==Loaded) {
+    if(loaded) {
         ground=physics.createRigidStatic(PxTransform(PxVec3(0,-0.5f,0)));
         auto* slab=physics.createShape(PxBoxGeometry(5,0.5f,5),*material);
         ok &= ground->attachShape(*slab) && scene->addActor(*ground);
         slab->release();
     }
     const PxTransform origin(PxIdentity),world(PxVec3(0,0.5f,0));
-    PxFixedJoint* joint=nullptr;
+    PxJoint* joint=nullptr;
     PxConstraint* c=nullptr;
     auto make=[&](bool reverse) {
         if(mode==Custom || mode==MovingRow) {
             const PxConstraintShaderTable table={CustomRow::prepare,nullptr,PxConstraintFlag::eENABLE_EXTENDED_LIMITS};
             c=physics.createConstraint(a,b,custom,table,sizeof(custom.data));
         } else {
-            if(b) joint=PxFixedJointCreate(physics,a,PxTransform(PxVec3(0,1,0)),b,PxTransform(PxVec3(0,-1,0)));
+            if(mode>=D6Dynamic && !reverse) {
+                if(b) joint=PxD6JointCreate(physics,a,PxTransform(PxVec3(0,1,0)),b,PxTransform(PxVec3(0,-1,0)));
+                else joint=PxD6JointCreate(physics,a,origin,nullptr,world);
+            }
+            else if(b) joint=PxFixedJointCreate(physics,a,PxTransform(PxVec3(0,1,0)),b,PxTransform(PxVec3(0,-1,0)));
             else if(reverse) joint=PxFixedJointCreate(physics,nullptr,world,a,origin);
             else joint=PxFixedJointCreate(physics,a,origin,nullptr,world);
             c=joint ? joint->getConstraint() : nullptr;
@@ -120,18 +129,18 @@ static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,Mode mode
         events.expected=c; events.owner=joint;
         joint->setBreakForce(1.f,PX_MAX_F32);
     }
-    if(mode==Dynamic || mode==WorldA) a->setLinearVelocity(PxVec3(0.5f,0,0));
+    if(dynamicPair || mode==WorldA) a->setLinearVelocity(PxVec3(0.5f,0,0));
     if(mode==WorldB) a->setAngularVelocity(PxVec3(0,0,0.5f));
     float peak=0;
     for(unsigned f=0;ok && f<12;f++)
     {
         const float dt=f%3==1 ? 1.f/128 : 1.f/64;
-        if(mode==Moving || mode==MovingRow) b->setKinematicTarget(PxTransform(PxVec3(float(f+1)/128,2.5f,0)));
+        if(movingPair) b->setKinematicTarget(PxTransform(PxVec3(float(f+1)/128,2.5f,0)));
         if(mode==Custom) {
             if(f==3 || f==6) c->setFlag(PxConstraintFlag::eDISABLE_CONSTRAINT,f==3);
             if(f==7) { custom.data.target=-0.5f; c->markDirty(); }
         }
-        if(mode==Churn) {
+        if(churn) {
             if(f==2) a->putToSleep();
             if(f==4) a->wakeUp();
             if(f==6 || f==9) {
@@ -166,8 +175,8 @@ static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,Mode mode
         ok &= custom.released && (mode==MovingRow ? custom.calls==12 : custom.calls==9 && a->getLinearVelocity().x<0);
     }
     if(joint) joint->release();
-    if(mode==Loaded) ok &= events.found!=0;
-    if(mode==WorldB || mode==WorldA || mode==Moving || mode==Loaded || mode==Custom) ok &= peak>0;
+    if(loaded) ok &= events.found!=0;
+    if(mode==WorldB || mode==WorldA || movingPair || loaded || mode==Custom) ok &= peak>0;
     std::printf("Scene joints %u peak %.9g breaks %u prep %u: %s\n",unsigned(mode),double(peak),
                 events.breaks,custom.calls.load(),ok ? "PASS" : "FAIL");
     a->release();

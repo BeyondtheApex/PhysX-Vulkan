@@ -99,6 +99,7 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
         return false;
     }
     const TgsPartitionPlan* plan = raw ? raw->plan : NULL;
+    if(jointInput && jointInput->d6 && (!plan || !input || !stream->reportJoints)) return false;
     if(jointInput && !contacts.prepareJoints(*stream,status,gravityStepDt.w,invDt)) return false;
     const VkDeviceSize clearBytes = statusBytes(p,stream,raw)-(plan ? plan->tableBytes() : 0);
     const PxU32 routeBase = plan ? PxU32(rowCountOffset(p,*stream,*raw)/4)+1 : 0;
@@ -131,6 +132,11 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     dependency(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
     hasFrame=input!=NULL;
     if(hasFrame) frame.gather(cmd);
+    if(jointInput && jointInput->d6)
+    {
+        contacts.d6Prep.record(cmd,contacts.params.firstJoint);
+        dependency(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT);
+    }
     if(raw && raw->primitives) prep.gatherPrimitives(cmd);
     if(plan) routing.record(cmd,*plan);
     if(stream)

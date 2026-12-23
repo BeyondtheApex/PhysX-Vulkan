@@ -70,6 +70,7 @@ px_compile_compute(TgsBodies -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gp
 px_compile_compute(TgsContacts -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(TgsJointSolve -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(TgsJointPrep -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
+px_compile_compute(TgsD6 -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(TgsPrep -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(TgsPre -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(TgsPost -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)

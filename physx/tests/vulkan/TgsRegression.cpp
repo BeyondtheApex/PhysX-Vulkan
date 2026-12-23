@@ -49,6 +49,7 @@ struct Inputs
     ~Inputs() { v.destroy(ctx.device); r.destroy(ctx.device); m.destroy(ctx.device); }
 };
 
+#include "TgsD6Regression.h"
 static bool run(vk::TgsAverage& kernel,std::istream& reference)
 {
     if(!kernel.init()) return false;
@@ -1226,7 +1227,7 @@ int main(int argc,char** argv)
     {
         vk::TgsAverage kernel(*static_cast<vk::Context*>(context));
         vk::TgsBodies pipeline(*static_cast<vk::Context*>(context));
-        ok=testThresholdKernel(kernel.ctx) && testSleepingContacts() && testJointIslands() &&
+        ok=testD6(kernel.ctx,reference) && testThresholdKernel(kernel.ctx) && testSleepingContacts() && testJointIslands() &&
            run(kernel,reference) && runBodies(pipeline,reference);
     }
     context->release();

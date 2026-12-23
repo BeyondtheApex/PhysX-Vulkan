@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "TgsContacts.h"
 #include "TgsJointData.h"
+#include "TgsPrepData.h"
 #include "PxConstraintDesc.h"
 #include "PxConstraint.h"
 
@@ -60,6 +61,7 @@ bool TgsContacts::prepareJoints(const ContactStream& stream,const Buffer& status
     if(!j.joints || !params.patches || !PxIsFinite(j.dt) || j.dt<=0 || !PxIsFinite(j.invStep) || j.invStep<=0 ||
        !PxIsFinite(j.lengthScale) || j.lengthScale<=0 || !PxIsFinite(j.bias) || j.bias<0 ||
        PxU64(j.joints)*sizeof(TgsJointInput)+PxU64(j.rows)*sizeof(Px1DConstraint)>j.source.size) return false;
+    if(j.d6 && !d6Prep.prepare(j,status,params.total)) return false;
     if(!jointPrep.pipeline)
     {
         static const PxU32 code[] = {
@@ -71,6 +73,35 @@ bool TgsContacts::prepareJoints(const ContactStream& stream,const Buffer& status
     jointPrep.updateBindings(bindings,4);
     prepParams={params.patches,j.joints,j.rows,0,step,j.invStep,j.dt,invDt,j.lengthScale,j.bias,0,params.total,params.start};
     return true;
+}
+
+bool TgsD6::prepare(const JointStream& j,const Buffer& status,PxU32 bodies)
+{
+    if(!j.d6 || !bodies || j.d6>j.joints || PxU64(j.d6)*TgsJointHeader::MaxRows>j.rows ||
+       PxU64(j.joints)*sizeof(TgsJointInput)+PxU64(j.rows)*sizeof(Px1DConstraint)+
+       PxU64(j.d6)*sizeof(TgsD6Input)>j.source.size || status.size<4 ||
+       PxU64(bodies)*sizeof(TgsPrepBody)+PxU64(j.joints)*sizeof(TgsManifold)>j.frames.size) return false;
+    if(!pipeline)
+    {
+        static const PxU32 code[] = {
+#include "TgsD6.inl"
+        };
+        if(!create(code,sizeof(code),sizeof(Params),3)) return false;
+    }
+    const Buffer* inputs[]={&j.source,&j.frames,&status};
+    updateBindings(inputs,3);
+    params={j.d6,j.joints,j.rows,bodies,0,0};
+    return true;
+}
+
+void TgsD6::record(VkCommandBuffer target,PxU32 firstJoint)
+{
+    const PxU32 groups=(params.count+63)/64,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
+    params.firstJoint=firstJoint;
+    params.width=width*64;
+    bind(target);
+    vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
+    vkCmdDispatch(target,width,rows,1);
 }
 
 void TgsContacts::generateJoints(VkCommandBuffer target)

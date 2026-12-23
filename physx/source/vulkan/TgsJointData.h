@@ -3,6 +3,14 @@
 #include "TgsContactData.h"
 
 namespace physx { namespace vk {
+// After the raw row pool, each D6 packet names its (possibly interleaved)
+// joint descriptor and carries the unchanged SDK D6 constant block.
+struct alignas(16) TgsD6Input
+{
+    uint32_t job, reserved[3];
+    uint32_t data[112];
+};
+static_assert(sizeof(TgsD6Input)==464,"D6 packet stride");
 // Input storage consists of these descriptors followed by Px1DConstraint
 // rows. The routed joint header's broken word names its descriptor until
 // preprocessing resets the word. Body indices select TgsPrepBody frames.

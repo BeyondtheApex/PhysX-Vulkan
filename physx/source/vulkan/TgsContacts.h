@@ -9,6 +9,7 @@ struct JointStream
     const Buffer &source,&frames;
     PxU32 joints,rows;
     float dt,invStep,lengthScale,bias;
+    PxU32 d6=0;
 };
 
 struct ContactStream
@@ -52,6 +53,18 @@ struct ContactStream
     }
 };
 
+class TgsD6 final : public ComputePass
+{
+    struct Params
+    {
+        PxU32 count,jobs,rows,bodies,firstJoint,width;
+    } params = {};
+public:
+    explicit TgsD6(Context& context) : ComputePass(context) {}
+    bool prepare(const JointStream& j,const Buffer& status,PxU32 bodies);
+    void record(VkCommandBuffer target,PxU32 firstJoint);
+};
+
 class TgsContacts final : public ComputePass
 {
     // Owner checks storage sizes, clears the status buffer and claims the
@@ -70,6 +83,7 @@ class TgsContacts final : public ComputePass
     const PxU32* ends = NULL;
     ComputePass mixed;
     ComputePass jointPrep;
+    TgsD6 d6Prep;
     struct PrepParams
     {
         PxU32 patches,jobs,rows,width;
@@ -81,7 +95,7 @@ class TgsContacts final : public ComputePass
     bool joints=false;
     enum Stage { Claim, Check, Mark, Solve, ClaimStatic, SolveStatic, MergeStatic, Conclude, Reports };
     void dispatch(VkCommandBuffer target, Stage stage, PxU32 first, PxU32 end);
-    explicit TgsContacts(Context& context) : ComputePass(context),mixed(context),jointPrep(context) {}
+    explicit TgsContacts(Context& context) : ComputePass(context),mixed(context),jointPrep(context),d6Prep(context) {}
     bool init();
     bool prepare(const AverageParams& p, const ContactStream& stream, const Buffer& velocities,
                  const Buffer& active, const Buffer& status);

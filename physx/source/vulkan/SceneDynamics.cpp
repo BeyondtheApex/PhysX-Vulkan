@@ -969,7 +969,7 @@ bool SceneDynamics::solve()
             return buffers[JointInput].mapped;
         };
         if(!joints.prepare(mIslandManager,partition,start,n,manifolds+contacts,allocate,
-                           getConstraintWriteBackPool().size(),jointStream.rows,units) || units>PX_MAX_U32-stream.rows)
+                           getConstraintWriteBackPool().size(),jointStream.rows,units,jointStream.d6) || units>PX_MAX_U32-stream.rows)
         {
             fail("joint preparation",jointCount);
             return false;

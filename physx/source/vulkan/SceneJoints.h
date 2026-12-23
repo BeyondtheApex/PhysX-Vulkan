@@ -5,6 +5,7 @@
 #include "PxsSimpleIslandManager.h"
 #include "PxsRigidBody.h"
 #include "lowleveldynamics/src/DyConstraintPrep.h"
+#include "../physxextensions/src/ExtD6Joint.h"
 
 namespace physx { namespace vk {
 // As in PxgCpuJointPrePrepTask, user and extension callbacks produce raw
@@ -15,10 +16,23 @@ class SceneJoints
 public:
     template<typename Allocate>
     bool prepare(IG::SimpleIslandManager& graph,const RigidPartition& partition,PxU32 start,PxU32 bodies,
-                 TgsManifold* manifolds,Allocate allocate,PxU32 poolSize,PxU32& rowCount,PxU32& units)
+                 TgsManifold* manifolds,Allocate allocate,PxU32 poolSize,PxU32& rowCount,PxU32& units,PxU32& d6)
     {
         static_assert(TgsJointHeader::MaxRows==Dy::MAX_CONSTRAINT_ROWS,"1D row capacity");
+        using Data=Ext::D6JointData;
+        static_assert(sizeof(Data)==sizeof(TgsD6Input::data) && offsetof(Data,c2b)==16 &&
+                      offsetof(Data,distanceLimit)==104 && offsetof(Data,linearLimitX)==124 &&
+                      offsetof(Data,twistLimit)==196 && offsetof(Data,swingLimit)==220 &&
+                      offsetof(Data,pyramidSwingLimit)==244 && offsetof(Data,drive)==276 &&
+                      offsetof(Data,drivePosition)==372 && offsetof(Data,driveLinearVelocity)==400 &&
+                      offsetof(Data,driveAngularVelocity)==412 && offsetof(Data,locked)==424 &&
+                      offsetof(Data,mUseDistanceLimit)==440 && offsetof(Data,mUsePyramidLimits)==443 &&
+                      sizeof(PxD6JointDrive)==16 && PxD6Drive::eSLERP==6 && PxConstraintFlag::eGPU_COMPATIBLE==1024 &&
+                      PxConstraintSolveHint::eSLERP_SPRING==258 && PxConstraintSolveHint::eINEQUALITY==2049 &&
+                      PxConstraintFlag::eENABLE_EXTENDED_LIMITS==512 && PxConstraintFlag::eDISABLE_CONSTRAINT==4096,
+                      "D6 constant block ABI");
         const PxU32 count=partition.jointCount();
+        d6=0;
         if(!indices.resize(count)) return false;
         // Validate the entire batch before invoking application code.
         for(PxU32 i=0;i<count;++i)
@@ -30,9 +44,8 @@ public:
                 return false;
             if(c->flags&PxConstraintFlag::eGPU_COMPATIBLE)
             {
-                PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,
-                    "Vulkan: GPU joint row generation unavailable for constraint %u",c->index);
-                return false;
+                if(!c->constantBlock || c->constantBlockSize!=sizeof(Data)) return false;
+                ++d6;
             }
             indices[i]=c->index;
         }
@@ -44,6 +57,7 @@ public:
         for(PxU32 i=0;i<count;++i)
         {
             const auto& c=*graph.getConstraint(partition.jointEdge(i).getEdgeIndex());
+            if(c.flags&PxConstraintFlag::eGPU_COMPATIBLE) continue;
             const PxTransform pose0=c.body0 ? c.body0->getPose() : PxTransform(PxIdentity);
             const PxTransform pose1=c.body1 ? c.body1->getPose() : PxTransform(PxIdentity);
             PX_ALIGN(16,Px1DConstraint temp[Dy::MAX_CONSTRAINT_ROWS]);
@@ -74,6 +88,25 @@ public:
             manifolds[i].count=n;
             rowCount+=n;
             units+=TgsJointHeader::storage(n);
+        }
+        if(d6)
+        {
+            const PxU64 used=headers+PxU64(rowCount)*sizeof(Px1DConstraint);
+            const PxU64 tail=used+PxU64(d6)*Dy::MAX_CONSTRAINT_ROWS*sizeof(Px1DConstraint);
+            jobs=static_cast<TgsJointInput*>(allocate(tail+PxU64(d6)*sizeof(TgsD6Input),used));
+            if(!jobs) return false;
+            auto* packets=reinterpret_cast<TgsD6Input*>(reinterpret_cast<PxU8*>(jobs)+tail);
+            for(PxU32 i=0;i<count;++i)
+            {
+                const auto& c=*graph.getConstraint(partition.jointEdge(i).getEdgeIndex());
+                if(!(c.flags&PxConstraintFlag::eGPU_COMPATIBLE)) continue;
+                jobs[i]={{0,0,0,c.linBreakForce},{0,0,0,c.angBreakForce},{},rowCount,0,c.flags,0};
+                packets->job=i;
+                PxMemCopy(packets->data,c.constantBlock,sizeof(Data));
+                ++packets;
+                rowCount+=Dy::MAX_CONSTRAINT_ROWS;
+                units+=TgsJointHeader::storage(Dy::MAX_CONSTRAINT_ROWS);
+            }
         }
         return true;
     }

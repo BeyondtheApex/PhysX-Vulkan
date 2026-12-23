@@ -167,9 +167,11 @@ def compare_modifications(expected, actual):
 def compare_joints(expected, actual):
     index = 0
     worst = 0.0
+    d6_worst = [0.0] * 4
+    impulse_error = 0.0
 
-    def sample(key, prefix, size):
-        nonlocal index, worst
+    def sample(key, prefix, size, reports=None, inv_dt=0):
+        nonlocal index, worst, impulse_error
         if index >= min(len(expected), len(actual)):
             raise ValueError(f"Missing joint sample {key}")
         a, b = expected[index].split(), actual[index].split()
@@ -179,6 +181,22 @@ def compare_joints(expected, actual):
             raise ValueError(f"Joint event or identity mismatch {a} vs {b}")
         for k, (x, y) in enumerate(zip(a[prefix:], b[prefix:])):
             diff = abs(float(x) - float(y))
+            if reports is not None:
+                group = 0
+                if reports <= k < reports+6:
+                    group = 2 if k < reports+3 else 3
+                    # getForce multiplies the solver impulse by inv_dt.
+                    # Test in impulse units, relative above unit impulse.
+                    d6_worst[group] = max(d6_worst[group], diff)
+                    diff /= max(inv_dt, abs(float(x)))
+                    impulse_error = max(impulse_error, diff)
+                else:
+                    if reports-6 <= k < reports or (reports == 13 and k >= 22):
+                        group = 1
+                    d6_worst[group] = max(d6_worst[group], diff)
+                if not math.isfinite(diff) or diff > 8 * 2**-23:
+                    raise ValueError(f"D6 column {k}: {a} vs {b}")
+                continue
             if not math.isfinite(diff) or diff > 2e-6:
                 raise ValueError(f"Joint column {k}: {a} vs {b}")
             worst = max(worst, diff)
@@ -186,13 +204,21 @@ def compare_joints(expected, actual):
     for kind in range(9):
         for frame in range(12):
             sample(("j", kind, frame), 8, 33)
+    for kind in range(9, 13):
+        for frame in range(12):
+            sample(("j", kind, frame), 8, 33, 13, 128 if frame % 3 == 1 else 64)
     for count in (942, 943):
         for frame in range(12):
             for body in range(count):
                 sample(("k", count, frame, body), 7, 19)
+    print(f"{index-48} non-D6 scene joint samples match, max abs {worst:.9g}")
+    for frame in range(12):
+        for body in range(150):
+            sample(("d", frame, body), 5, 24, 12, 64)
     if index != len(expected) or index != len(actual):
         raise ValueError("Unexpected joint samples")
-    print(f"{index} joint samples match, max abs {worst:.9g}")
+    print(f"1848 D6 scene samples, max abs pose/velocity/force/torque {d6_worst}, "
+          f"max scaled impulse difference {impulse_error:.9g}")
 
 
 def compare_scenes(reference: Path, candidate: Path):
