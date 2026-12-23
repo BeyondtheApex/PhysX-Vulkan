@@ -21,10 +21,14 @@ struct ParticleGrid
 // then count, grid hash and source index arrays at capacity stride.
 class ParticlePredict : public ComputePass
 {
+    ComputePass order;
 public:
-    explicit ParticlePredict(Context& context) : ComputePass(context) {}
+    explicit ParticlePredict(Context& context) : ComputePass(context),order(context) {}
     bool init();
+    // Optional sorted output: 4 arrays of float4, phases, reverse map,
+    // sorted key and index, then dense cell start and exclusive end.
+    // Temporary sorting space aliases only unpublished sorted attributes.
     bool record(VkCommandBuffer target,const ParticleGrid&,const Buffer& state,
-                const Buffer& metadata,const Buffer& work);
+                const Buffer& metadata,const Buffer& work,const Buffer* ordered=nullptr);
 };
 } }

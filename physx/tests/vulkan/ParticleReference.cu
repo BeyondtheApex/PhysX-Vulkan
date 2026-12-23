@@ -3,6 +3,7 @@
 #include "foundation/PxVec3.h"
 #include "foundation/PxBounds3.h"
 #include "PxgParticleSystem.h"
+#include "PxgRadixSortDesc.h"
 #include "PxsPBDMaterialCore.h"
 #include "ParticleCases.h"
 #include <fstream>
@@ -41,6 +42,55 @@ struct Device
     }
 };
 
+extern "C" __global__ void radixSortMultiBlockLaunchWithoutCount(PxgRadixSortDesc*,PxU32);
+extern "C" __global__ void radixSortMultiCalculateRanksLaunchWithoutCount(PxgRadixSortDesc*,PxU32);
+extern "C" __global__ void ps_reorderDataAndFindCellStartLaunch(const PxgParticleSystem*,PxU32);
+
+static void order(Case& c,PxgParticleSystem& ps,std::ofstream& out)
+{
+    const U n=c.n,padded=(n+3)&~3u,cells=c.cells();
+    std::vector<U> init(4*padded+16*32,0xffffffff);
+    Device<U> temp(init.data(),init.size());
+    auto* keys=temp.data;
+    auto* ranks=keys+padded;
+    auto* scratch=ranks+padded;
+    auto* scratchRanks=scratch+padded;
+    auto* sums=scratchRanks+padded;
+    check(cudaMemcpy(keys,ps.mGridParticleHash,4*n,cudaMemcpyDeviceToDevice));
+    check(cudaMemcpy(ranks,ps.mSortedToUnsortedMapping,4*n,cudaMemcpyDeviceToDevice));
+    PxgRadixSortDesc desc[2]={{keys,ranks,scratch,scratchRanks,sums,n},{scratch,scratchRanks,keys,ranks,sums,n}};
+    Device<PxgRadixSortDesc> rs(desc,2);
+    for(U pass=0;pass<8;++pass)
+    {
+        auto* d=rs.data+(pass&1);
+        radixSortMultiBlockLaunchWithoutCount<<<32,1024>>>(d,pass*4);
+        check(cudaGetLastError());
+        radixSortMultiCalculateRanksLaunchWithoutCount<<<32,1024>>>(d,pass*4);
+        check(cudaGetLastError());
+    }
+    auto& words=c.sorted;
+    Device<U> dst(words.data(),words.size());
+    auto* sorted=reinterpret_cast<float4*>(dst.data);
+    ps.mGridParticleHash=ps.mDiffuseGridParticleHash=keys;
+    ps.mSortedToUnsortedMapping=ps.mDiffuseSortedToUnsortedMapping=ranks;
+    ps.mSortedPositions_InvMass=ps.mDiffuseSortedPos_LifeTime=sorted;
+    ps.mSortedVelocities=ps.mDiffuseSortedVel=sorted+n;
+    ps.mSortedOriginPos_InvMass=ps.mDiffuseSortedOriginPos_LifeTime=sorted+2*n;
+    ps.mSortedDeltaP=sorted+3*n;
+    ps.mSortedPhaseArray=dst.data+16*n;
+    ps.mUnsortedToSortedMapping=ps.mDiffuseUnsortedToSortedMapping=dst.data+17*n;
+    ps.mCellStart=ps.mDiffuseCellStart=dst.data+20*n;
+    ps.mCellEnd=ps.mDiffuseCellEnd=ps.mCellStart+cells;
+    ps.mCommonData.mNumParticles=c.diffuse()?0:c.live;
+    ps.mCommonData.mMaxDiffuseParticles=c.diffuse()?n:0;
+    Device<PxgParticleSystem> instance(&ps,1);
+    ps_reorderDataAndFindCellStartLaunch<<<dim3((n+1023)/1024,1,c.diffuse()?2:1),1024>>>(instance.data,0);
+    check(cudaGetLastError());
+    check(cudaMemcpy(dst.data+18*n,keys,4*n,cudaMemcpyDeviceToDevice));
+    check(cudaMemcpy(dst.data+19*n,ranks,4*n,cudaMemcpyDeviceToDevice));
+    dst.save(words,out);
+}
+
 static void run(Case& c,std::ofstream& out)
 {
     static_assert(sizeof(PxsPBDMaterialData)==stride*4 && PxgParticleContactInfo::MaxStaticContactsPerParticle==12);
@@ -56,9 +106,9 @@ static void run(Case& c,std::ofstream& out)
     d.mMaxParticles=n;
     d.mMaxDiffuseParticles=n;
     d.mGridCellWidth=c.cell;
-    d.mGridSizeX=32;
-    d.mGridSizeY=64;
-    d.mGridSizeZ=128;
+    d.mGridSizeX=c.x();
+    d.mGridSizeY=c.y();
+    d.mGridSizeZ=c.z();
     auto* pos=reinterpret_cast<float4*>(state.data);
     system.mUnsortedPositions_InvMass=system.mDiffusePosition_LifeTime=pos;
     system.mUnsortedVelocities=system.mDiffuseVelocity=pos+n;
@@ -94,6 +144,7 @@ static void run(Case& c,std::ofstream& out)
     check(cudaGetLastError());
     state.save(c.state,out);
     aux.save(c.aux,out);
+    order(c,system,out);
 }
 
 int main(int argc,char** argv)
@@ -108,6 +159,6 @@ int main(int argc,char** argv)
     }
     out.close();
     if(!out) return 3;
-    std::puts("Particle CUDA reference: pre-integrate and hash, 42 cases");
+    std::puts("Particle CUDA reference: pre-integrate, hash, sort and reorder, 56 cases");
     return 0;
 }

@@ -183,10 +183,11 @@ function New-ParticleReference {
     if (!$unit) { throw 'CUDA particle compile information missing' }
     $flags = [regex]::Matches($unit.command,'(?:-I|-D)(?:"[^"]+"|[^ ]+)') | ForEach-Object { $_.Value.Replace('"','') }
     $objects = (Get-ChildItem $build -Recurse -Filter 'particlesystem.cu.obj').FullName
+    $radix = (Get-ChildItem $build -Recurse -Filter 'radixSortImpl.cu.obj').FullName
     $bin = (Get-ChildItem "$build/lib/bin/*/release/PhysXCommon_64.dll").DirectoryName
     nvcc -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @flags -c "$PSScriptRoot/ParticleReference.cu" -o "$build/particle-driver.obj"
     if ($LASTEXITCODE) { throw 'CUDA particle driver compilation failed' }
-    link /nologo "$build/particle-driver.obj" $objects "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib "/out:$bin/particle-reference.exe"
+    link /nologo "$build/particle-driver.obj" $objects $radix "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib "/out:$bin/particle-reference.exe"
     if ($LASTEXITCODE) { throw 'Particle reference link failed' }
     $pending = Join-Path $build ("particles-" + [Guid]::NewGuid().ToString('N') + ".partial")
     try {
@@ -202,6 +203,11 @@ function Invoke-ParticleRegression {
     $sdk = "$Workspace/engine/physx"
     $bin = (Get-ChildItem "$build/lib/bin/*/release/PhysX_64.dll").DirectoryName
     $objects = "$build/sdk_source_bin/CMakeFiles/PhysX.dir/__/__/vulkan"
+    $grid = spirv-dis "$build/vulkan/ParticleOrder.spv"
+    if ($LASTEXITCODE -or !($grid -match 'OpControlBarrier') -or !($grid -match 'OpBitCount') -or
+        !($grid -match 'OpAtomicOr') -or ($grid -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
+        throw 'Particle order lost stable bucket ranking or subgroup independence'
+    }
     $predict = spirv-dis "$build/vulkan/ParticlePredict.spv"
     if ($LASTEXITCODE -or !($predict -match 'NoContraction') -or !($predict -match ' Fma ') -or
         !($predict -match 'OpAtomicOr') -or ($predict -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
