@@ -35,6 +35,9 @@ public:
     }
     // Reuse this system's pipeline to merge a later solve error into
     // the batch-wide status, before publishing any participating system.
+    // Repeat with the same bindings after a callback. The original set
+    // must remain immutable until its command buffer has finished.
+    void repeatMerge(VkCommandBuffer);
     void merge(VkCommandBuffer,const Buffer& state,const Buffer& fluid,const Buffer& shared,const Buffer& scratch);
     bool record(VkCommandBuffer,const Input&,const Input* diffuse,bool tgs,bool speculative,
                 float contactDistance,const Buffer& result,const Leaf* leaf=nullptr);

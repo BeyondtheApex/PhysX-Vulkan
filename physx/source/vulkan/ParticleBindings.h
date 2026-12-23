@@ -37,6 +37,7 @@ class ParticleBindings
 {
     PX_NOCOPY(ParticleBindings)
     Context& ctx;
+    friend class ParticleBatch;
     ParticleSimulation simulation;
     PxArray<ParticleLink*> regular,diffuse;
     PxArray<ParticleSlice> slices;
@@ -51,7 +52,7 @@ public:
     explicit ParticleBindings(Context& context) : ctx(context),simulation(context) {}
     ~ParticleBindings();
     Context& context() const { return ctx; }
-    bool sceneCapacity(PxU32& capacity) const;
+    bool sceneCapacity(PxU32& capacity,PxU32* active=nullptr) const;
     bool add(PxParticleBuffer&);
     bool remove(PxParticleBuffer&);
     PxU32 size() const { return regular.size()+diffuse.size(); }

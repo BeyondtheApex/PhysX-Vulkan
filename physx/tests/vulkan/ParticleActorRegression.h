@@ -53,6 +53,100 @@ struct ParticleActors
         std::printf("Actor %u pos %g %g vx %g expected %g %g %g\n",i,data[0].x,data[0].y,data[1].x,x,y,speed);
         return false;
     }
+    struct Events final : PxVulkanParticleSystemCallback
+    {
+        using View=PxVulkanParticleSystemViews;
+        VkBuffer staging=VK_NULL_HANDLE;
+        PxPBDParticleSystem* first=nullptr;
+        U frame=0,begins=0,advances=0,posts=0;
+        bool onBegin(const View& v,VkCommandBuffer cmd) override
+        {
+            if(advances || posts || !v.hasState || v.nbParticles!=(frame>=4?0u:1u)) return false;
+            ++begins;
+            if(v.system!=first) return true;
+            if(frame==1)
+            {
+                // The next gather grows both scratch allocations.
+                if(v.maxParticles!=4) return false;
+                auto read=[&](PxVulkanParticleRange r,VkDeviceSize offset) {
+                    VkBufferCopy region={r.offset,offset,4};
+                    vkCmdCopyBuffer(cmd,r.buffer,staging,1,&region);
+                };
+                read(v.sortedPositionInvMass,0);
+                read(v.neighborCount,4);
+            }
+            if(frame==2)
+            {
+                const float x=32;
+                vkCmdUpdateBuffer(cmd,v.positionInvMass.buffer,v.positionInvMass.offset,4,&x);
+            }
+            return true;
+        }
+        bool onAdvance(const View& v,VkCommandBuffer cmd) override
+        {
+            if(begins!=2 || posts || v.nbParticles!=1) return false;
+            ++advances;
+            if(frame==1)
+            {
+                if(v.maxParticles!=(v.system==first?12u:4u)) return false;
+                const float x=10,speed=7;
+                vkCmdUpdateBuffer(cmd,v.sortedPositionInvMass.buffer,v.sortedPositionInvMass.offset,4,&x);
+                vkCmdUpdateBuffer(cmd,v.sortedVelocity.buffer,v.sortedVelocity.offset,4,&speed);
+            }
+            return true;
+        }
+        bool onPostSolve(const View& v,VkCommandBuffer) override
+        {
+            ++posts;
+            return frame!=5 && begins==2 && advances==(frame>=3?0u:2u) &&
+                   v.nbParticles==(frame>=3?0u:1u) && (frame<3 || !v.nbParticleBuffers);
+        }
+    } events;
+
+    bool callbacks(PxScene& scene)
+    {
+        auto& errors=static_cast<Errors&>(PxGetFoundation().getErrorCallback());
+        events.staging=host.handle;
+        events.first=actors[0];
+        for(auto* actor:actors) if(!PxSetVulkanParticleSystemCallback(*actor,&events)) return fail(__LINE__);
+        auto* extra=PxCreateVulkanParticleBuffer(PxGetPhysics(),8,ctx);
+        if(!extra) return fail(__LINE__);
+        actors[0]->addParticleBuffer(extra);
+        auto tick=[&](U frame) {
+            events.frame=frame;
+            events.begins=events.advances=events.posts=0;
+            U error=0;
+            if(!scene.simulate(1)) return false;
+            if(frame==1)
+            {
+                errors.expected="running Vulkan particle callback";
+                if(PxSetVulkanParticleSystemCallback(*actors[0],nullptr) || errors.expected) return false;
+            }
+            if(!scene.fetchResults(true,&error)) return false;
+            if(frame==5) return error==U(PxErrorCode::eINTERNAL_ERROR) && events.posts==1;
+            return !error && events.posts==2;
+        };
+        const bool ok=tick(1);
+        const auto* read=static_cast<const float*>(host.mapped);
+        if(!ok || read[0]!=6 || read[1]!=0 || !check(0,10,0,7) || !check(1,10,0,7) ||
+           !tick(2) || !check(0,39,0,7) || !check(1,17,0,7))
+        {
+            extra->release();
+            return fail(__LINE__);
+        }
+        extra->release();
+        for(U i=0;i<2;++i) actors[i]->removeParticleBuffer(buffers[i]);
+        if(!tick(3) || !tick(4)) return fail(__LINE__);
+        for(U i=0;i<2;++i) actors[i]->addParticleBuffer(buffers[i]);
+        errors.expectedCode=PxErrorCode::eINTERNAL_ERROR;
+        errors.expected="particle solve";
+        if(!tick(5) || errors.expected || !check(0,39,0,7) || !check(1,17,0,7)) return fail(__LINE__);
+        errors.expectedCode=PxErrorCode::eINVALID_OPERATION;
+        for(auto* actor:actors) if(!PxSetVulkanParticleSystemCallback(*actor,nullptr)) return fail(__LINE__);
+        std::puts("Particle callbacks: previous state, growth, GPU writes, cross-system order, empty scene and cancellation passed");
+        return true;
+    }
+
     bool run()
     {
         auto& sdk=PxGetPhysics();
@@ -118,7 +212,7 @@ struct ParticleActors
         }
         material->setDamping(0);
         if(!a.collide(1) || !a.fetchCollision(true) || !a.advance() || !a.fetchResults(true,&error) ||
-           error || !check(0,6,0,3)) return fail(__LINE__);
+           error || !check(0,6,0,3) || !callbacks(a)) return fail(__LINE__);
         for(auto* actor:actors)
         {
             a.removeActor(*actor);

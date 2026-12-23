@@ -54,6 +54,10 @@ public:
     bool solve(VkCommandBuffer target,const ParticleGrid&,const ParticleFluid&,const ParticleIteration&,
                const Buffer& ordered,const Buffer& metadata,const Buffer& upstream,
                const ParticlePredict::Neighborhood&,
-               const Buffer& result,const Buffer& state,const ParticleMotion* motion=nullptr);
+               const Buffer& result,const Buffer& state,const ParticleMotion* motion=nullptr,
+               bool deferIntegration=false);
+    bool finishMotion(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,
+                      const Buffer& ordered,const Buffer& metadata,const ParticlePredict::Neighborhood&,
+                      const Buffer& result);
 };
 } }

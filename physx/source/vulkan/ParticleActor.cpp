@@ -14,6 +14,27 @@ NpPBDParticleSystem::NpPBDParticleSystem(PxU32 neighbors,PxReal scale,vk::Contex
     mCore.getShapeCore().initializeLLCoreData(neighbors,scale);
 }
 
+bool PxSetVulkanParticleSystemCallback(PxPBDParticleSystem& system,PxVulkanParticleSystemCallback* callback)
+{
+    auto& actor=static_cast<NpPBDParticleSystem&>(system);
+    NP_WRITE_CHECK(actor.getNpScene());
+    auto& state=actor.vulkan();
+    if(state.bindings.sceneGuard && *state.bindings.sceneGuard)
+    {
+        PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"Cannot change a running Vulkan particle callback.");
+        return false;
+    }
+    state.callback=callback;
+    return true;
+}
+
+PxVulkanParticleSystemCallback* PxGetVulkanParticleSystemCallback(PxPBDParticleSystem& system)
+{
+    auto& actor=static_cast<NpPBDParticleSystem&>(system);
+    NP_READ_CHECK(actor.getNpScene());
+    return actor.vulkan().callback;
+}
+
 PxPBDParticleSystem* PxCreateVulkanPBDParticleSystem(PxPhysics& sdk,PxVulkanContext& ctx,
                                                     PxU32 neighbors,PxReal scale)
 {

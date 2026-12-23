@@ -13,6 +13,66 @@ class PxPBDParticleSystem;
 PX_C_EXPORT PX_PHYSX_CORE_API PxPBDParticleSystem* PxCreateVulkanPBDParticleSystem(
     PxPhysics& physics, PxVulkanContext& context, PxU32 maxNeighborhood=96, PxReal neighborhoodScale=1.01f);
 
+// Byte subrange. Bind the whole storage buffer at zero and use offset/4
+// as a word index if offset is not descriptor-aligned. Only active entries
+// are exposed. Empty ranges must not be used in Vulkan copy commands.
+struct PxVulkanParticleRange
+{
+    VkBuffer buffer;
+    VkDeviceSize offset,bytes;
+};
+
+struct PxVulkanParticleSystemViews
+{
+    PxPBDParticleSystem* system;
+    PxVulkanContext* context;
+    VkBuffer status; // read-only scene error word at byte zero. Zero means success so far.
+    PxU32 nbParticles,maxParticles,maxNeighborhood,nbParticleBuffers;
+    PxU32 neighborStride,gridSizeX,gridSizeY,gridSizeZ;
+    PxReal gridCellWidth,particleContactOffset,solidRestOffset,fluidRestOffset;
+    PxU32 nbGroups,nbMaterials,materialStride; // material stride in 32-bit words
+    bool hasState;
+    PxVulkanParticleRange positionInvMass,velocity,phase; // float4, float4, uint
+    PxVulkanParticleRange sortedPositionInvMass,sortedVelocity,sortedPhase;
+    PxVulkanParticleRange unsortedToSorted,sortedToUnsorted; // uint
+    // For sorted particle i read only k < neighborCount[i] entries,
+    // at neighborIndices[i + k * neighborStride]. Both arrays contain uint.
+    PxVulkanParticleRange neighborCount,neighborIndices;
+    PxVulkanParticleRange groupMaterials,materials; // uint indices and read-only material records
+};
+
+// Record commands on the simulation worker. All begin calls precede gather,
+// all advance calls precede velocity correction and all post calls follow
+// writeback. The SDK inserts memory barriers around each call. Synchronize
+// commands within each call yourself. Do not submit, end or retain cmd,
+// reenter the scene, or retain borrowed ranges. Keep callback, descriptor
+// contents and application resources alive through fetchResults. Returning
+// false cancels the particle submission and fails simulation. Ignore all
+// output on a failed frame. All ranges are read-only except the explicitly
+// writable attributes below. Preserve w (inverse mass or velocity metadata).
+// Do not change topology or indices. Check status on device before indirect access.
+class PxVulkanParticleSystemCallback
+{
+public:
+    // Last completed state, before applying dirty buffer flags. Without
+    // history only input metadata is valid and hasState is false.
+    // May update unsorted positions and velocities. A dirty upload or
+    // change to buffer membership takes precedence during gather.
+    virtual bool onBegin(const PxVulkanParticleSystemViews&, VkCommandBuffer cmd)=0;
+    // Live systems only. May update sorted positions and velocities here.
+    virtual bool onAdvance(const PxVulkanParticleSystemViews&, VkCommandBuffer cmd)=0;
+    // Read completed state, including systems with zero active particles.
+    virtual bool onPostSolve(const PxVulkanParticleSystemViews&, VkCommandBuffer cmd)=0;
+protected:
+    virtual ~PxVulkanParticleSystemCallback() {}
+};
+
+// Register on an idle Vulkan system. Pass nullptr to unregister.
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxSetVulkanParticleSystemCallback(
+    PxPBDParticleSystem&, PxVulkanParticleSystemCallback*);
+PX_C_EXPORT PX_PHYSX_CORE_API PxVulkanParticleSystemCallback* PxGetVulkanParticleSystemCallback(
+    PxPBDParticleSystem&);
+
 // Borrowed device-local arrays with STORAGE_BUFFER, TRANSFER_SRC and
 // TRANSFER_DST usage. Use PxSubmitVulkan on context. Complete application
 // submissions before releasing the buffer or its owning PxPhysics. No

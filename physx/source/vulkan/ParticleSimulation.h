@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "ParticleTransfer.h"
+#include "PxVulkanParticleBuffer.h"
 #include "ParticleDensity.h"
 #include "ParticleBounds.h"
 
@@ -19,7 +20,13 @@ struct ParticleStep
     const Buffer* boundary;   // optional capacity floats in sorted order
     float contactDistance=0.f; // shape contact distance, separate from particle contact radius
     bool speculative=false;
+    PxVulkanParticleSystemViews* views=nullptr;
+    PxVulkanParticleSystemCallback* callback=nullptr;
+    bool reportConstraints=false; // all systems publish status before any advance callback
 };
+
+using ParticleEvent=bool (PxVulkanParticleSystemCallback::*)(const PxVulkanParticleSystemViews&,VkCommandBuffer);
+bool recordParticleEvent(VkCommandBuffer,PxVulkanParticleSystemCallback&,ParticleEvent,const PxVulkanParticleSystemViews&);
 
 // Resident self-contact chain. The caller owns the submission and fence.
 // Flat attributes and bounds use two generations. Scratch and pipelines can
@@ -37,8 +44,9 @@ class ParticleSimulation : public PxUserAllocated
     ParticleTransfer transfers[2];
     Buffer state[2],metadata[2],work,ordered,contacts,fluid,readback;
     PxU32 next=0;
-    bool valid=false,pending=false,solved=false;
-    bool ensure(Buffer&,PxU64 words,bool host=false);
+    Buffer retiredOrdered,retiredContacts;
+    bool valid=false,pending=false,constrained=false,advanced=false,solved=false;
+    bool ensure(Buffer&,PxU64 words,bool host=false,Buffer* retired=nullptr);
 public:
     explicit ParticleSimulation(Context& ctx);
     ~ParticleSimulation();
@@ -51,6 +59,9 @@ public:
     bool prepare(VkCommandBuffer,const ParticleStep&,const ParticleSlice*,PxU32,
                  const ParticleBounds::Leaf*,const ParticleBounds::Input* diffuse=nullptr);
     bool solve(VkCommandBuffer);
+    bool constrain(VkCommandBuffer);
+    bool advance(VkCommandBuffer);
+    bool integrate(VkCommandBuffer);
     bool publish(VkCommandBuffer);
     const Buffer* committedBounds() const
     {

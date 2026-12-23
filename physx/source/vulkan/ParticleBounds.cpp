@@ -13,6 +13,11 @@ void ParticleBounds::merge(VkCommandBuffer target,const Buffer& state,const Buff
 {
     const Buffer* buffers[]={&state,&fluid,&shared,&scratch};
     updateBindings(buffers,4,alternate[2]);
+    repeatMerge(target);
+}
+
+void ParticleBounds::repeatMerge(VkCommandBuffer target)
+{
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;

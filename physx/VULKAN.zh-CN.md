@@ -85,7 +85,7 @@ python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validatio
 
 [常驻执行器](source/vulkan/ParticleSimulation.cpp)将自碰撞链录入调用方的命令缓冲区。每系统允许一个未完成帧，双份扁平状态和元数据，共用临时空间与计算管线。TGS 首个子步前合并预测错误。提交完成后只读回四字节状态，成功才切换数据。失败后复用上一帧，设备丢失仍需重建。带静止姿态的内部用例要求所有活跃段都提供该数组，公开的主粒子缓冲区没有这个字段。
 
-[跨帧测试](tests/vulkan/ParticleSimulationRegression.h)的 12 个系统覆盖取消、错误相位、丢弃未标记的修改、恢复和清空布局。首帧参与原版 CUDA 逐字对照，下一帧与独立重建的 Vulkan 执行比较。[绑定测试](tests/vulkan/ParticleBindingRegression.h)对 128、4,095 和 8,193 个粒子使用真实 SDK 对象，检查反序绑定、回写、重试、偏移和释放。测试直接调用内部调度，公开 `PxPBDParticleSystem`、场景生命周期、回调、刚体与 FEM 耦合和弥散生成尚未接通。
+[跨帧测试](tests/vulkan/ParticleSimulationRegression.h)的 12 个系统覆盖取消、错误相位、丢弃未标记的修改、恢复和清空布局。首帧参与原版 CUDA 逐字对照，下一帧与独立重建的 Vulkan 执行比较。[绑定测试](tests/vulkan/ParticleBindingRegression.h)对 128、4,095 和 8,193 个粒子使用真实 SDK 对象，检查反序绑定、回写、重试、偏移和释放。这两组测试直接调用内部调度。公开场景、生命周期和回调另见下文。
 
 [粒子包围盒](source/vulkan/ParticleBounds.slang)使用 128 线程组，每线程最多处理 8 个粒子。主粒子和弥散粒子各使用自己的活跃数，在设备上合并。普通模式包含预测位置。推测式 CCD 按上游全程运动的中点和半程长度构造球体，主粒子 TGS 的预测为半步，PGS 和弥散预测为整步。系统包围盒按形状接触距离扩展，中心使用扩展后的端点。随后粗筛投影按注册的接触距离再次扩展，与上游两个独立阶段一致。主粒子为空时跳过边界发布。
 
@@ -115,11 +115,21 @@ $env:Path = "D:\physx\out\install-vk-pbd\bin;$env:Path"
 
 [生命周期回归](tests/vulkan/ParticleActorRegression.h)验证 PGS、拆分的 `collide/fetchCollision/advance`、TGS、材料更新、重复绑定、运行中写保护、系统和场景释放顺序及迁移。两个系统分别指定 2/3 和 8/0 次位置与速度迭代。每子步施加重力 -8 时，单位时间内两者的纵向位移均为 -4.5。第二个系统的相位越界时，两侧的用户数据都保留上一帧结果。
 
-[同源外部客户端](tests/vulkan/InstalledClient/main.cpp)在原版 CUDA 和 Vulkan 上分别运行自由运动、成对固体自碰撞、稀疏流体及高密度流体，每种场景各跑 PGS、TGS，启用两个 CPU 任务调度线程。每帧使用 `simulate/fetchResults`，随后调用 `fetchResultsParticleSystem` 并读取用户缓冲区。Vulkan 已在动力学任务结束前完成设备写回。每场 1,024 个粒子，固体运行 8 帧，流体运行 32 帧，比较全部位置与逆质量、速度四个分量和相位。RTX 3070 Laptop 上 160 帧、1,474,560 个字逐位一致。离线包格式 4 使用 `particle-scene-v2.trace`，要求逐字节一致。格式 3 的固体轨迹为新版文件的前 1,179,648 字节。
+[同源外部客户端](tests/vulkan/InstalledClient/main.cpp)在原版 CUDA 和 Vulkan 上分别运行自由运动、成对固体自碰撞、稀疏流体及高密度流体，每种场景各跑 PGS、TGS，启用两个 CPU 任务调度线程。每帧使用 `simulate/fetchResults`，随后调用 `fetchResultsParticleSystem` 并读取用户缓冲区。Vulkan 已在动力学任务结束前完成设备写回。每场 1,024 个粒子，固体运行 8 帧，流体运行 32 帧，比较全部位置与逆质量、速度四个分量和相位。RTX 3070 Laptop 上 160 帧、1,474,560 个字逐位一致。格式 5 的离线包使用 `particle-scene-v3.trace`。前 5,898,240 字节保留格式 4 的全部场景，前 1,179,648 字节保留格式 3 的固体轨迹。其后追加 1,111,200 字节回调轨迹，全文件逐字节对照。
 
 流体时间步为 1/60 秒，同时启用阻尼、黏度、涡量、表面张力和内聚力。高密度 TGS 第 26 帧曾出现 65 个速度分量差异，位置仍一致，最大绝对差为 0.000267267。定位到粒子 323 与 353 的预测距离正好位于邻域半径边缘。半径平方为 `0x3d2a7e19`。先计算 x 平方，再融合 y 和 z，结果与半径平方相等。原版 sm_86 的 `ps_selfCollisionLaunch` 先计算 y 平方，再融合 x 和 z，得到 `0x3d2a7e1a`，超出邻域。调整[邻域判断](source/vulkan/ParticleNeighbors.slang)后八组公开轨迹一致，保留原有包含等号的边界条件。若其他设备有差异，[离线校验](tests/vulkan/Validate.py)会报告首个不同的字段及其原始位模式。
 
-公开场景暂未注册粒子与刚体的交互形状。混合场景要求应用已明确设置 `eDISABLE_RIGID_COLLISION`，否则拒绝启动该帧。非零弥散容量及 CUDA 回调同样明确拒绝。内部粗筛候选测试没有覆盖公开耦合响应。刚柔体及单向接触、弥散粒子生成与回写、Vulkan 回调、Direct GPU 粒子索引和跨厂商验证仍待完成。
+### 粒子回调与 CUDA 迁移
+
+[公开接口](include/PxVulkanParticleBuffer.h)用 `PxSetVulkanParticleSystemCallback` 和 `PxGetVulkanParticleSystemCallback` 配置 Vulkan 系统。保留三个阶段，借用当前命令缓冲区和按字节描述的 `VkBuffer` 子区间。CPU 在模拟工作线程录制命令，GPU 按阶段执行。SDK 在回调前后插入内存屏障，不在阶段间提交、等待或读取粒子。应用自己同步一次回调内部的命令。在 `fetchResults` 完成前保持资源和描述符内容有效，不能保留命令缓冲区供以后使用。禁止重入场景或单独提交。录制失败应返回 false，整批粒子命令取消，场景报告损坏。GPU 数据错误仍可能执行应用命令，间接访问前应在设备端检查状态字，场景失败时丢弃结果。
+
+- `onBegin` 位于所有系统收集输入之前。首次无历史时仅有输入参数，此后可访问上一帧状态，包含当时的活动数。允许更新原序位置和速度，脏属性上传和缓冲区增删优先。容量增长时，旧排序及邻域存储保持到本次提交结束。
+- `onAdvance` 在所有系统完成约束和 TGS 速度修正之后、涡量与最终积分之前调用。活动数为零时跳过。允许改写排序后的位置和速度，保留第四分量。只读映射和邻域。粒子 i 的第 k 个邻居为 `neighborIndices[i+k*neighborStride]`，其中 `k<neighborCount[i]`。矩阵列步长等于活动数。实测 1,024 个活动粒子、容量 1,025 时，按上游主机迭代器的容量寻址会产生 254 个错误自引用，按设备写入步长读取的 10,828 项均无自引用。
+- `onPostSolve` 在所有系统录制用户缓冲区写回后调用。空系统也运行开始与结束阶段。通过 `PxScene::fetchResults` 等待整个提交完成。
+
+[同源回调测试](tests/vulkan/InstalledClient/ParticleCallbacks.h)在 PGS 和 TGS 下各运行五帧，活动数为 1,024、1,024、0、64、64。第 2 和 5 帧只标记位置更新。对照 28 次调用的顺序、计数、原序和排序后属性、双向映射、邻居数与有效索引。RTX 3070 Laptop 上 277,800 个字与固定提交 CUDA 一致。结合公开场景共 1,752,360 个字，SHA-256 为 `883e5989da7fa35419aab8fb2adc5e2845a6a556c95d38b0c1b47fbbbe355c3f`。另用双系统测试迟注册、运行中注册保护、扩容、空系统、命令改写与取消。回调没有模拟 CUDA 指针和流。上游私有结构的所有字段、组合回调和弥散数据仍需分别核对。
+
+公开场景暂未注册粒子与刚体的交互形状。混合场景要求应用已明确设置 `eDISABLE_RIGID_COLLISION`，否则拒绝启动该帧。非零弥散容量及 CUDA 回调同样明确拒绝。内部粗筛候选测试没有覆盖公开耦合响应。刚柔体及单向接触、弥散粒子生成与回写、Direct GPU 粒子索引和跨厂商验证仍待完成。
 
 ## 复现
 

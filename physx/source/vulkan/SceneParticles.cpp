@@ -28,12 +28,17 @@ bool SceneParticles::capture(NpScene& scene,PxPBDParticleSystem* const* list,PxU
             return reject("particle-rigid contact response is not yet connected");
         positions=PxMax(positions,PxU32(data.solverIterationCounts)&255u);
         velocities=PxMax(velocities,PxU32(data.solverIterationCounts)>>8);
-        if(!state.bindings.size()) continue;
+        if(!state.bindings.size() && !state.callback && !state.previous.hasState) continue;
+        auto& view=state.current;
+        view={};
+        view.system=&actor;
+        view.context=&state.bindings.context();
+        view.nbParticleBuffers=state.bindings.size();
         auto& step=state.step;
         step={};
-        if(!state.bindings.sceneCapacity(step.grid.capacity))
+        if(!state.bindings.sceneCapacity(step.grid.capacity,&view.nbParticles))
             return reject("unsupported diffuse generation or invalid total capacity");
-        if(!state.materials.snapshot(scene,state.bindings.context(),step))
+        if(view.nbParticleBuffers && !state.materials.snapshot(scene,state.bindings.context(),step))
             return reject("missing particle material or phase");
         auto& p=state.params;
         p.x=data.gridSizeX;
@@ -60,6 +65,8 @@ bool SceneParticles::run(ComputePass& owner,const Buffer& leaves,const Buffer& s
 {
     PxArray<ParticleBatch::Entry> entries;
     if(!entries.reserve(systems.size())) return false;
+    bool callbacks=false;
+    for(auto* s:systems) if(s->callback) callbacks=true;
     for(auto* s:systems)
     {
         auto& step=s->step;
@@ -67,22 +74,66 @@ bool SceneParticles::run(ComputePass& owner,const Buffer& leaves,const Buffer& s
         step.grid.gy=gravity.y;
         step.grid.gz=gravity.z;
         if(!s->calibration.configure(step,s->params,dt,positions,velocities,tgs,substeps)) return false;
+        auto& v=s->current;
+        v.status=status.handle;
+        v.neighborStride=v.nbParticles;
+        v.maxParticles=step.grid.capacity;
+        v.maxNeighborhood=step.maxNeighbors;
+        v.gridSizeX=step.grid.x;
+        v.gridSizeY=step.grid.y;
+        v.gridSizeZ=step.grid.z;
+        v.gridCellWidth=step.grid.cell;
+        v.particleContactOffset=s->params.contact;
+        v.solidRestOffset=s->params.solid;
+        v.fluidRestOffset=s->params.rest;
+        v.nbGroups=step.grid.groups;
+        v.nbMaterials=step.grid.materials;
+        v.materialStride=step.grid.materialStride;
+        step.views=&v;
+        step.callback=s->callback;
+        step.reportConstraints=callbacks;
+        if(!v.nbParticleBuffers) continue;
         entries.pushBack(ParticleBatch::Entry{s->bindings,step,entries.size()});
     }
     if(!owner.begin()) return false;
     vkCmdFillBuffer(owner.cmd,status.handle,0,4,0);
-    if(!batch.recordIndependent(owner.cmd,owner.ctx,leaves,status,entries.begin(),entries.size())) return false;
+    for(auto* s:systems)
+    {
+        if(!s->callback) continue;
+        auto before=s->previous.hasState?s->previous:s->current;
+        before.status=status.handle;
+        if(!recordParticleEvent(owner.cmd,*s->callback,&PxVulkanParticleSystemCallback::onBegin,before)) return false;
+    }
+    const bool populated=entries.size()!=0;
+    if(populated && !batch.recordIndependent(owner.cmd,owner.ctx,leaves,status,entries.begin(),entries.size())) return false;
+    for(auto* s:systems)
+    {
+        s->current.hasState=true;
+        if(s->callback && !recordParticleEvent(owner.cmd,*s->callback,&PxVulkanParticleSystemCallback::onPostSolve,s->current))
+        {
+            if(populated) batch.complete(false,error);
+            return false;
+        }
+    }
     VkMemoryBarrier barrier={};
     barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+    barrier.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
     barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
-    vkCmdPipelineBarrier(owner.cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+    vkCmdPipelineBarrier(owner.cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_HOST_BIT,
                          0,1,&barrier,0,nullptr,0,nullptr);
-    if(!batch.complete(owner.finish(),error)) return false;
+    const bool submitted=owner.finish();
+    if(populated ? !batch.complete(submitted,error) : !submitted) return false;
     // Only the published shape bounds cross the host boundary for PxActor.
     const auto* words=static_cast<const PxU32*>(leaves.mapped);
     for(auto* s:systems)
     {
+        s->previous=s->current;
+        if(!s->callback && !s->current.nbParticleBuffers) s->previous={};
+        if(!s->current.nbParticleBuffers)
+        {
+            s->bounds=PxBounds3::empty();
+            continue;
+        }
         if(words[15]) PxMemCopy(&s->bounds,words+8,sizeof(PxBounds3));
         else s->bounds=PxBounds3::empty();
         words+=16;

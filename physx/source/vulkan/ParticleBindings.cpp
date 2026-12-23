@@ -56,17 +56,19 @@ bool ParticleBindings::attach(ParticleLink& link,PxParticleBuffer& buffer,const 
     return true;
 }
 
-bool ParticleBindings::sceneCapacity(PxU32& capacity) const
+bool ParticleBindings::sceneCapacity(PxU32& capacity,PxU32* active) const
 {
-    PxU64 total=0;
+    PxU64 total=0,live=0;
     for(PxU32 i=0;i<size();++i)
     {
         const PxParticleBuffer& user=*at(i).buffer;
         if(i>=regular.size() && static_cast<const DiffuseStorage&>(user).getMaxDiffuseParticles()) return false;
         total+=user.getMaxParticles();
+        live+=user.getNbActiveParticles();
     }
     if(total>PX_MAX_U32) return false;
     capacity=PxU32(total);
+    if(active) *active=PxU32(live);
     return true;
 }
 
@@ -198,7 +200,9 @@ bool ParticleBatch::recordImpl(VkCommandBuffer cmd,Context& ctx,Bp::BroadPhase* 
         querying=beginShapeQueries(*bp,cmd,cache,leafCount,status);
         if(!querying) return abort();
     }
-    for(auto* system:systems) if(!system->solve(cmd)) return abort();
+    for(auto* system:systems) if(!system->simulation.constrain(cmd)) return abort();
+    for(auto* system:systems) if(!system->simulation.advance(cmd)) return abort();
+    for(auto* system:systems) if(!system->simulation.integrate(cmd)) return abort();
     if(bp && !finishShapeQueries(*bp,cmd)) return abort();
     for(auto* system:systems) if(!system->publish(cmd)) return abort();
     target=cmd;

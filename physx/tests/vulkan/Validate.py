@@ -15,8 +15,8 @@ import time
 ROOT = Path(__file__).resolve().parent
 PROGRAMS = ("particle_client.exe", "bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
             "PhysXFoundation_64.dll", "PhysXCooking_64.dll")
-REFERENCES = ("particle-scene-v2.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref")
-PARTICLE_CHECKS = ("Particle actors:", "Particle calibration:", "Resident twin systems:", "Particle SDK:", "Particle residency:",
+REFERENCES = ("particle-scene-v3.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref")
+PARTICLE_CHECKS = ("Particle callbacks:", "Particle actors:", "Particle calibration:", "Resident twin systems:", "Particle SDK:", "Particle residency:",
                    "Particle transfers:", "Particle bounds:", "Particle broad phase:", "Particle scene materials:",
                    "Particle chain:", "Particle vorticity:")
 BASE = "4f5f47733d72bc0966af6b1e469eb76acbae7d69"
@@ -32,11 +32,41 @@ def digest(path):
     return h.hexdigest()
 
 
+def callback_difference(a, b, word):
+    # Walk only the trusted reference. Candidate headers and counts may be corrupt.
+    fields = (("position", 4), ("velocity", 4), ("phase", 1), ("sorted_position", 4),
+              ("sorted_velocity", 4), ("sorted_phase", 1), ("unsorted_to_sorted", 1),
+              ("sorted_to_unsorted", 1), ("neighbor_count", 1))
+    result = {"cuda": hex(a[word]), "vulkan": hex(b[word]), "callback_word": word}
+    start = 0
+    for solver in ("PGS", "TGS"):
+        for _ in range(14):
+            frame, stage, live = a[start:start+3]
+            result.update(solver=solver, frame=frame, stage=("begin", "advance", "post_solve")[stage])
+            if word < start + 6:
+                return dict(result, field=("frame", "stage", "live", "capacity",
+                                           "max_neighbors", "buffers")[word-start])
+            start += 6
+            if not live or (frame == 1 and stage == 0):
+                continue
+            for field, width in fields:
+                if word < start + live * width:
+                    particle, component = divmod(word-start, width)
+                    return dict(result, field=field, particle=particle, component=component)
+                start += live * width
+            for particle, neighbors in enumerate(a[start-live:start]):
+                if word < start + neighbors:
+                    return dict(result, field="neighbor", particle=particle, neighbor=word-start)
+                start += neighbors
+    raise ValueError("Unexpected callback trace layout")
+
+
 def particle_difference(reference, candidate):
     """The client writes four 8-frame solid cases then four 32-frame fluid cases."""
     count = 1024
     frame_bytes = count * 9 * 4
-    expected = 160 * frame_bytes
+    scenes = 160 * frame_bytes
+    expected = scenes + 277800 * 4
     for path in (reference, candidate):
         if not path.is_file() or path.stat().st_size != expected:
             return {"invalid_size": str(path), "expected_bytes": expected}
@@ -44,6 +74,9 @@ def particle_difference(reference, candidate):
     if a == b:
         return None
     offset = next(i for i, (x, y) in enumerate(zip(a, b)) if x != y) & ~3
+    if offset >= scenes:
+        return callback_difference(memoryview(a)[scenes:].cast("I"), memoryview(b)[scenes:].cast("I"),
+                                   (offset - scenes) // 4)
     frame, byte = divmod(offset, frame_bytes)
     case, local = divmod(frame, 8) if frame < 32 else divmod(frame - 32, 32)
     if frame >= 32:
@@ -60,7 +93,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 4 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 5 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     for name, expected in data["sha256"].items():
         if digest(ROOT / name) != expected:
@@ -92,7 +125,7 @@ def main():
         ("compare", [sys.executable, "-I", ROOT / "CompareTraces.py", "../ref/bp.trace",
                      "bp.trace", "--scenes", "../ref/scene.trace", "scene.trace"]),
         ("resources", [ROOT / "bin/resources.exe", *device]),
-        ("particle_client", [ROOT / "bin/particle_client.exe", "particle-scene-v2.trace", *device]),
+        ("particle_client", [ROOT / "bin/particle_client.exe", "particle-scene-v3.trace", *device]),
         ("particles", [ROOT / "bin/particles.exe", "../ref/particles.ref", *device]),
         ("tgs", [ROOT / "bin/tgs.exe", "../ref/tgs.ref", *device]),
     ]
@@ -115,8 +148,8 @@ def main():
         gpu = re.findall(r"^Regression GPU .+$", text, re.M)
         passed = status == 0 and not issues
         if label == "particle_client":
-            trace = out / "particle-scene-v2.trace"
-            diff = particle_difference(ROOT / "ref/particle-scene-v2.trace", trace)
+            trace = out / "particle-scene-v3.trace"
+            diff = particle_difference(ROOT / "ref/particle-scene-v3.trace", trace)
             if diff:
                 report["first_particle_difference"] = diff
                 print("Particle trace mismatch", diff, flush=True)

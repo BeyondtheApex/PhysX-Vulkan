@@ -13,6 +13,8 @@ struct ParticleActor
     ParticleParameters params;
     ParticleMaterials materials;
     ParticleStep step={};
+    PxVulkanParticleSystemCallback* callback=nullptr;
+    PxVulkanParticleSystemViews previous={},current={};
     PxBounds3 bounds=PxBounds3::empty();
     explicit ParticleActor(Context& ctx):bindings(ctx) {}
 };

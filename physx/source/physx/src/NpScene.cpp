@@ -1710,6 +1710,7 @@ bool NpScene::addParticleSystem(PxPBDParticleSystem& particleSystem)
 	if(!mPBDParticleSystems.insert(&particleSystem)) return false;
 	actor.setNpScene(this);
 	state.bindings.sceneGuard = &mIsAPIWriteForbidden;
+	state.previous = {};
 	state.bounds = PxBounds3::empty();
 	return true;
 #else

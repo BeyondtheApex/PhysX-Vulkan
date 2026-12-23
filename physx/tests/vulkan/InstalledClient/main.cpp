@@ -58,6 +58,34 @@ struct Transfer
     }
 };
 
+static bool allocateReadback(Context& ctx,Transfer& temp,VkDeviceSize bytes)
+{
+    const auto gpu=PxGetVulkanDevice(ctx);
+    const VkDevice device=gpu.device;
+    VkBufferCreateInfo buf={};
+    buf.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    buf.size=bytes;
+    buf.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if(vkCreateBuffer(device,&buf,nullptr,&temp.staging)!=VK_SUCCESS) return false;
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(device,temp.staging,&req);
+    VkPhysicalDeviceMemoryProperties props;
+    vkGetPhysicalDeviceMemoryProperties(gpu.physicalDevice,&props);
+    const VkMemoryPropertyFlags flags=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    VkMemoryAllocateInfo info={};
+    info.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    info.allocationSize=req.size;
+    for(;info.memoryTypeIndex<props.memoryTypeCount;++info.memoryTypeIndex)
+    {
+        const auto i=info.memoryTypeIndex;
+        if((req.memoryTypeBits&(1u<<i)) && (props.memoryTypes[i].propertyFlags&flags)==flags) break;
+    }
+    if(info.memoryTypeIndex==props.memoryTypeCount ||
+       vkAllocateMemory(device,&info,nullptr,&temp.memory)!=VK_SUCCESS ||
+       vkBindBufferMemory(device,temp.staging,temp.memory,0)!=VK_SUCCESS) return false;
+    return true;
+}
+
 static bool transfer(Context& ctx,PxVulkanParticleBuffer& user,Particles& data,bool upload)
 {
     const auto views=user.getVulkanViews();
@@ -83,30 +111,7 @@ static bool transfer(Context& ctx,PxVulkanParticleBuffer& user,Particles& data,b
     VkCommandBufferBeginInfo begin={};
     begin.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     if(vkAllocateCommandBuffers(device,&alloc,&cmd)!=VK_SUCCESS || vkBeginCommandBuffer(cmd,&begin)!=VK_SUCCESS) return false;
-    if(!upload)
-    {
-        VkBufferCreateInfo buf={};
-        buf.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        buf.size=sizeof(data);
-        buf.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        if(vkCreateBuffer(device,&buf,nullptr,&temp.staging)!=VK_SUCCESS) return false;
-        VkMemoryRequirements req;
-        vkGetBufferMemoryRequirements(device,temp.staging,&req);
-        VkPhysicalDeviceMemoryProperties props;
-        vkGetPhysicalDeviceMemoryProperties(gpu.physicalDevice,&props);
-        const VkMemoryPropertyFlags flags=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        VkMemoryAllocateInfo info={};
-        info.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        info.allocationSize=req.size;
-        for(;info.memoryTypeIndex<props.memoryTypeCount;++info.memoryTypeIndex)
-        {
-            const auto i=info.memoryTypeIndex;
-            if((req.memoryTypeBits&(1u<<i)) && (props.memoryTypes[i].propertyFlags&flags)==flags) break;
-        }
-        if(info.memoryTypeIndex==props.memoryTypeCount ||
-           vkAllocateMemory(device,&info,nullptr,&temp.memory)!=VK_SUCCESS ||
-           vkBindBufferMemory(device,temp.staging,temp.memory,0)!=VK_SUCCESS) return false;
-    }
+    if(!upload && !allocateReadback(ctx,temp,sizeof(data))) return false;
     auto copy=[&](VkBuffer buffer,const void* values,VkDeviceSize size,VkDeviceSize offset) {
         if(upload) vkCmdUpdateBuffer(cmd,buffer,0,size,values);
         else
@@ -140,6 +145,8 @@ static bool transfer(Context& ctx,PxVulkanParticleBuffer& user,Particles& data,b
     return true;
 }
 #endif
+
+#include "ParticleCallbacks.h"
 
 static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool pairs,bool fluid,FILE* trace)
 {
@@ -266,6 +273,8 @@ int main(int argc,char** argv)
     {
         for(int i=0;i<8;++i)
             ok&=run(*physics,*context,*cpu,(i&1)!=0,(i&2)!=0,i>=4,trace);
+        for(int i=0;i<2;++i)
+            ok&=runCallbacks(*physics,*context,*cpu,i!=0,true,trace);
     }
     if(trace && std::fclose(trace)!=0) ok=false;
 #ifndef TEST_CUDA

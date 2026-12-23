@@ -98,7 +98,8 @@ void ParticleDensity::dispatchDensity(VkCommandBuffer target,const ParticleGrid&
 
 bool ParticleDensity::solve(VkCommandBuffer target,const ParticleGrid& g,const ParticleFluid& f,
     const ParticleIteration& it,const Buffer& ordered,const Buffer& metadata,const Buffer& upstream,
-    const ParticlePredict::Neighborhood& neighborhood,const Buffer& result,const Buffer& state,const ParticleMotion* motion)
+    const ParticlePredict::Neighborhood& neighborhood,const Buffer& result,const Buffer& state,const ParticleMotion* motion,
+    bool deferIntegration)
 {
     struct SolvePush
     {
@@ -170,9 +171,15 @@ bool ParticleDensity::solve(VkCommandBuffer target,const ParticleGrid& g,const P
     if(motion)
     {
         if((g.flags&ParticleGrid::eTGS) && !frame.finalizeVelocity()) return false;
-        if(!velocity(target,g,f,ordered,metadata,neighborhood,result) || !frame.integrate()) return false;
+        if(!deferIntegration) return finishMotion(target,g,f,ordered,metadata,neighborhood,result);
     }
     return true;
+}
+
+bool ParticleDensity::finishMotion(VkCommandBuffer target,const ParticleGrid& g,const ParticleFluid& f,
+    const Buffer& ordered,const Buffer& metadata,const ParticlePredict::Neighborhood& neighborhood,const Buffer& result)
+{
+    return velocity(target,g,f,ordered,metadata,neighborhood,result) && frame.integrate();
 }
 
 bool ParticleDensity::velocity(VkCommandBuffer target,const ParticleGrid& g,const ParticleFluid& f,

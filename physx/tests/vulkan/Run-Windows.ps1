@@ -178,11 +178,11 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     $clientTrace = Join-Path $build "particle-scene-$runId.partial"
     try {
         & "$bin/particle_client.exe" $clientTrace 2>&1 | Tee-Object -FilePath "$build/particle_client.log"
-        if ($LASTEXITCODE -or (Get-Item $clientTrace).Length -ne 5898240 -or
+        if ($LASTEXITCODE -or (Get-Item $clientTrace).Length -ne 7009440 -or
             (Select-String -Path "$build/particle_client.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
             throw "See $build/particle_client.log"
         }
-        [System.IO.File]::Move($clientTrace, "$build/particle-scene-v2.trace", $true)
+        [System.IO.File]::Move($clientTrace, "$build/particle-scene-v3.trace", $true)
         & "$bin/bp.exe" $bp $scene 2>&1 | Tee-Object -FilePath "$build/bp.log"
         if ($LASTEXITCODE -or (Select-String -Path "$build/bp.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
             throw "See $build/bp.log"
@@ -702,13 +702,22 @@ if (!$VulkanOnly) {
 Invoke-BroadPhaseTest vk engine
 if (!$VulkanOnly -or $OfflineReference) {
     $baseline = if ($OfflineReference) { $OfflineReference } else { "$OutputRoot/cuda" }
-    if (!$OfflineReference -or (Test-Path "$baseline/particle-scene-v2.trace")) {
-        if ((Get-FileHash "$baseline/particle-scene-v2.trace").Hash -ne (Get-FileHash "$OutputRoot/vk/particle-scene-v2.trace").Hash) {
+    if (!$OfflineReference -or (Test-Path "$baseline/particle-scene-v3.trace")) {
+        if ((Get-FileHash "$baseline/particle-scene-v3.trace").Hash -ne (Get-FileHash "$OutputRoot/vk/particle-scene-v3.trace").Hash) {
             throw 'Public particle scene traces differ'
         }
-        Write-Host 'Public particle scenes: 1474560 words identical'
+        Write-Host 'Public particle scenes and callbacks: 1752360 words identical'
+    } elseif (Test-Path "$baseline/particle-scene-v2.trace") {
+        $bytes = [IO.File]::ReadAllBytes("$OutputRoot/vk/particle-scene-v3.trace")
+        $prefix = [IO.MemoryStream]::new($bytes, 0, 5898240, $false)
+        try {
+            if ((Get-FileHash "$baseline/particle-scene-v2.trace").Hash -ne (Get-FileHash -InputStream $prefix).Hash) {
+                throw 'Public particle scene traces differ'
+            }
+        } finally { $prefix.Dispose() }
+        Write-Warning 'V2 particle trace verified. No callback reference available.'
     } elseif (Test-Path "$baseline/particle-scene.trace") {
-        $bytes = [IO.File]::ReadAllBytes("$OutputRoot/vk/particle-scene-v2.trace")
+        $bytes = [IO.File]::ReadAllBytes("$OutputRoot/vk/particle-scene-v3.trace")
         $prefix = [IO.MemoryStream]::new($bytes, 0, 1179648, $false)
         try {
             if ((Get-FileHash "$baseline/particle-scene.trace").Hash -ne (Get-FileHash -InputStream $prefix).Hash) {
