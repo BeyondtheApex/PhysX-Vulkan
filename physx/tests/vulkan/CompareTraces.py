@@ -597,6 +597,8 @@ def compare_articulation_reads(expected, actual):
                               for tree in ((frame+1) % 2, frame % 2))
                 layout.extend(("artgrav", mode, frame, tree, (4 if mode >= 8 else 2) if tree else 7)
                               for tree in ((frame+1) % 2, frame % 2))
+                layout.extend(("artdyn", mode, frame, tree, part, (4 if mode >= 8 else 2) if tree else 7)
+                              for tree in ((frame+1) % 2, frame % 2) for part in range(4))
                 layout.extend(("artcom", mode, frame, space, tree)
                               for space in range(2) for tree in ((frame+1) % 2, frame % 2))
             for field in range(19):
@@ -610,17 +612,24 @@ def compare_articulation_reads(expected, actual):
     if min(len(expected), len(actual)) < n:
         raise ValueError("Missing device articulation reads")
     worst = center = 0.0
-    operations = {"artjac": [0, 0.0], "artgrav": [0, 0.0]}
+    dynamics = ("mass", "Coriolis", "momentum", "bias")
+    operations = {name: [0, 0.0] for name in ("artjac", "artgrav") + dynamics}
     count = 0
     for key, a, b in zip(layout, expected[-n:], actual[-n:]):
         left, right = a.split(), b.split()
-        if key[0] in operations:
-            stats = operations[key[0]]
-            rows = 12 if key[0] == "artjac" else 1
-            if (len(left) != 5+rows*key[4] or len(right) != len(left) or left[:5] != right[:5]
-                    or left[:5] != list(map(str, key))):
+        if key[0] in operations or key[0] == "artdyn":
+            if key[0] == "artdyn":
+                _, _, _, tree, part, cols = key
+                stats = operations[dynamics[part]]
+                length = (cols*cols, cols, 0 if tree else 6*cols, 0 if tree else 6)[part]
+            else:
+                stats = operations[key[0]]
+                length = (12 if key[0] == "artjac" else 1)*key[4]
+            start = len(key)
+            if (len(left) != start+length or len(right) != len(left) or left[:start] != right[:start]
+                    or left[:start] != list(map(str, key))):
                 raise ValueError(f"Articulation compute layout differs at {key}: {a} / {b}")
-            for x, y in zip(left[5:], right[5:]):
+            for x, y in zip(left[start:], right[start:]):
                 delta = abs(float(x)-float(y))
                 if not math.isfinite(delta) or delta > 2e-6:
                     raise ValueError(f"Articulation compute differs at {key}: {a} / {b}")

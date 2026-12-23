@@ -77,6 +77,7 @@ bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneSh
             PxMemCopy(out+16,&c.angularVelocity,12);
             PxMemCopy(out+20,&c.linearVelocity,12);
             if(p.operation) PxMemCopy(out+24,&c.inverseMass,4);
+            if(p.operation==2 || p.operation==3) PxMemCopy(out+28,&c.inverseInertia,12);
             if(!j)
             {
                 out[25]=(e.owner->getCore().getCore().flags & PxArticulationFlag::eFIX_BASE)?0:6;
@@ -101,6 +102,8 @@ bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneSh
             {
                 if(core.dofIds[k]>=6) return false;
                 src[20+k]=core.dofIds[k];
+                // 5.9.1 inverse dynamics indexes this array by local DOF.
+                if(p.operation==3) PxMemCopy(src+7+8*k,&core.maxJointVelocity[k],4);
                 PxMemCopy(src+24+k,d.getJointPositions()+joint.jointOffset+k,4);
                 PxMemCopy(src+28+k,d.getJointVelocities()+joint.jointOffset+k,4);
             }
@@ -118,7 +121,7 @@ void SceneArticulationUpdate::publish(NpScene& scene,SceneArticulationRead& regi
     {
         auto& e=registry.objects[id];
         const auto* head=words+4*(p.trees+id);
-        if(!head[2] || !head[3])
+        if(!head[2] || (!head[3] && p.operation!=3))
         {
             if(e.kinematic) registry.needsUpdate=true;
             continue;
@@ -146,12 +149,13 @@ void SceneArticulationUpdate::publish(NpScene& scene,SceneArticulationRead& regi
                 PxMemCopy(&c.angularVelocity,out+16,12);
                 PxMemCopy(&c.linearVelocity,out+20,12);
                 d.getMotionVelocity(j)=Cm::SpatialVectorF(c.angularVelocity,c.linearVelocity);
+                if(!head[3]) continue;
                 const Cm::SpatialVectorF zero{PxVec3(PxZero),PxVec3(PxZero)};
                 d.getMotionAcceleration(j)=zero;
                 d.getLinkIncomingJointForces()[j]=zero;
             }
         }
-        if(!p.automatic && d.getDofs()) PxMemZero(d.getJointAccelerations(),4*d.getDofs());
+        if(!p.automatic && head[3] && d.getDofs()) PxMemZero(d.getJointAccelerations(),4*d.getDofs());
         d.setDataDirty(true);
     }
 }
@@ -167,33 +171,46 @@ bool SceneArticulationUpdate::submit(NpScene& scene,SceneArticulationRead& regis
     p.automatic=request?0u:1u;
     VkSemaphore before=VK_NULL_HANDLE,after=VK_NULL_HANDLE;
     Buffer indices,data;
+    bool columns=false;
     if(request)
     {
         const auto& r=*request;
         p.operation=PxU32(r.type);
-        if((p.operation>1 && p.operation!=4 && p.operation!=5 && p.operation!=6) || !r.count || !r.indices ||
+        if(p.operation>7 || !r.count || !r.indices ||
            r.indexBytes>limit || (r.indexOffset&3) || r.indexOffset>r.indexBytes ||
            r.count>(r.indexBytes-r.indexOffset)/4 ||
            (r.signal && (r.wait==r.signal || r.statusOffset==VK_WHOLE_SIZE))) return false;
         if(p.operation)
         {
+            columns=p.operation<=4 || p.operation==7;
             const auto& limits=registry.counts();
             const PxU64 cols=PxU64(limits.maxDofs)+6;
-            if(p.operation==1 && limits.maxLinks>limit/4/6/cols/r.count) return false;
-            if(p.operation==4)
+            const PxU64 available=limit/4/r.count;
+            PxU64 span=3;
+            if(p.operation==1)
             {
-                if(cols>limit/4/r.count) return false;
+                if(limits.maxLinks>available/6/cols) return false;
+                span=6*PxU64(limits.maxLinks)*cols;
+            }
+            else if(p.operation==2 || p.operation==7)
+            {
+                if(cols>available/cols) return false;
+                span=cols*cols+(p.operation==7?7*cols+6:0);
+            }
+            else if(p.operation==3 || p.operation==4)
+            {
+                span=cols;
                 const auto& gravity=scene.getScScene().getGravity();
                 p.gx=gravity.x;
                 p.gy=gravity.y;
                 p.gz=gravity.z;
             }
-            const PxU64 span=p.operation==1?6*PxU64(limits.maxLinks)*cols:p.operation==4?cols:3;
+            if(span>available) return false;
             const PxU64 bytes=PxU64(r.count)*span*4;
             if(!r.data || r.data==r.indices || r.dataBytes>limit || (r.dataOffset&3) ||
                r.dataOffset>r.dataBytes || bytes>r.dataBytes-r.dataOffset ||
                (r.statusOffset>=r.dataOffset && r.statusOffset<r.dataOffset+bytes)) return false;
-            if(p.operation==1 || p.operation==4) p.results=PxU32(span);
+            if(columns) p.results=PxU32(p.operation==7?cols:span);
             p.destination=PxU32(r.dataOffset/4);
             data.handle=r.data;
             data.size=r.dataBytes;
@@ -218,14 +235,15 @@ bool SceneArticulationUpdate::submit(NpScene& scene,SceneArticulationRead& regis
     for(const auto& e:registry.objects)
         if(e.owner && (!p.automatic || e.kinematic)) links+=e.owner->getNbBodies();
     if(!request && !links) { registry.needsUpdate=false; return true; }
-    const PxU64 rows=1+17*links+p.capacity+(p.operation>=5?p.count:0);
+    const PxU64 rows=1+17*links+p.capacity+(p.operation && !columns?p.count:0);
     if(rows>limit/16 || !wait() || (!pipeline && !init()) || !reserve(PxU32(rows*4),0)) return false;
     p.trees=1+PxU32(links);
     p.output=p.trees+p.capacity;
     p.input=p.output+8*PxU32(links);
-    if(p.operation==1 || p.operation==4)
+    if(columns)
     {
-        const VkDeviceSize bytes=VkDeviceSize(p.count)*p.results*4;
+        const VkDeviceSize stride=p.operation==7?6*(p.results+1):p.results;
+        const VkDeviceSize bytes=VkDeviceSize(p.count)*stride*4;
         if(bytes>matrices.size)
         {
             Buffer next;
@@ -257,6 +275,12 @@ bool SceneArticulationUpdate::submit(NpScene& scene,SceneArticulationRead& regis
         if(!shapes.record(cmd,packet,PxU32(links),0,p.output,packet.handle)) return false;
         updateBarrier(cmd);
     }
+    if(p.operation==2)
+    {
+        // Pairs of unrelated branches have no mass coupling.
+        vkCmdFillBuffer(cmd,matrices.handle,0,VkDeviceSize(p.count)*p.results*4,0);
+        updateBarrier(cmd);
+    }
     if(p.operation)
     {
         p.stage=1;
@@ -272,7 +296,7 @@ bool SceneArticulationUpdate::submit(NpScene& scene,SceneArticulationRead& regis
         p.stage=2;
         bind();
         vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
-        if(p.operation==1 || p.operation==4) vkCmdDispatch(cmd,p.groups,(p.count+65534)/65535,1);
+        if(columns) vkCmdDispatch(cmd,p.groups,(p.count+65534)/65535,1);
         else vkCmdDispatch(cmd,p.operation?width:1,p.operation?height:1,1);
         updateBarrier(cmd);
     }
@@ -282,11 +306,8 @@ bool SceneArticulationUpdate::submit(NpScene& scene,SceneArticulationRead& regis
     const PxU32 status=words[0] | words[2] | (words[1]?1u<<27:0u);
     if(request && request->completionStatus) *request->completionStatus=status;
     if(status) return false;
-    if(registry.needsUpdate)
-    {
-        shapes.finishWrite(true,true);
-        publish(scene,registry,p);
-    }
+    if(registry.needsUpdate) shapes.finishWrite(true,true);
+    if(registry.needsUpdate || p.operation==3) publish(scene,registry,p);
     return true;
 }
 } }

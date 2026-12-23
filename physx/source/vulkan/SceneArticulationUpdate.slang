@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "RigidMath.slangh"
+#include "RigidInertia.slangh"
 struct Params
 {
     uint count,capacity,indices,status;
@@ -78,6 +79,9 @@ void gravityWrenches(uint first,uint count)
         packet[dst+6]=uint4(asuint(f),0);
         packet[dst+7]=0;
     }
+}
+void reduceWrenches(uint first,uint count)
+{
     for(uint i=first+count-1;i>first;--i)
     {
         uint src=p.input+8*i;
@@ -103,7 +107,20 @@ void worldAxis(uint i,uint localDof,out float3 v,out float3 w)
     w=axis<3?rotate(q,u):float3(0);
     v=rotate(q,axis<3?orderedCross(u,-asfloat(packet[src+3].xyz)):u);
 }
-void projectGravity(uint first,uint count,uint base,uint start,uint lane)
+#include "SceneArticulationDynamics.slangh"
+
+void prepareDynamics(uint first,uint count)
+{
+    if(p.operation==2) compositeInertias(first,count);
+    if(p.operation==3 || p.operation==4)
+    {
+        if(p.operation==3) coriolisWrenches(first,count);
+        else gravityWrenches(first,count);
+        reduceWrenches(first,count);
+    }
+}
+
+void projectWrenches(uint first,uint count,uint base,uint start,uint lane)
 {
     for(uint i=first+lane;i<first+count;i+=64)
     {
@@ -151,16 +168,26 @@ void computeColumns(uint job,uint lane)
     uint id=indices[p.indices+job],first=packet[p.trees+id].x;
     uint count=packet[p.trees+id].y,root=p.output+8*first;
     uint base=packet[root+6].y,cols=base+packet[root+6].z;
+    if(p.operation==7)
+    {
+        if(base!=0) centroidal(job,lane,cols);
+        return;
+    }
     uint start=p.results*job;
     if(p.stage==2)
     {
-        uint entries=p.operation==4?cols:cols*(base+6*(count-1));
+        uint entries=p.operation==1?cols*(base+6*(count-1)):p.operation==2?cols*cols:cols;
         for(uint k=lane;k<entries;k+=64) data[p.destination+start+k]=workspace[start+k];
         return;
     }
-    if(p.operation==4)
+    if(p.operation==2)
     {
-        projectGravity(first,count,base,start,lane);
+        massMatrix(first,count,base,cols,start,lane);
+        return;
+    }
+    if(p.operation==3 || p.operation==4)
+    {
+        projectWrenches(first,count,base,start,lane);
         return;
     }
     for(uint col=lane;col<cols;col+=64)
@@ -200,7 +227,7 @@ void computeColumns(uint job,uint lane)
 void main(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
     uint k=tid.x+tid.y*p.width;
-    if(p.stage!=0 && (p.operation==1 || p.operation==4))
+    if(p.stage!=0 && ((p.operation>=1 && p.operation<=4) || p.operation==7))
     {
         computeColumns(group.x+p.groups*group.y,lane);
         return;
@@ -239,7 +266,7 @@ void main(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_Grou
     }
     if(packet[head].w==0)
     {
-        if(p.operation==4) gravityWrenches(first,count);
+        prepareDynamics(first,count);
         return;
     }
     bool pose=p.automatic==0 || (packet[head].w&1)!=0;
@@ -306,5 +333,5 @@ void main(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_Grou
             packet[dst+5]=uint4(asuint(linear),0);
         }
     }
-    if(p.operation==4) gravityWrenches(first,count);
+    prepareDynamics(first,count);
 }

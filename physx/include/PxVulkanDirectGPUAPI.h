@@ -127,6 +127,12 @@ PX_C_EXPORT PX_PHYSX_CORE_API bool PxSetVulkanArticulationData(
 // for a floating root. Padding is preserved. Repeated IDs are allowed.
 // eGRAVITY_COMPENSATION has maxDofs+6 floats per ID. The first six
 // components for a floating base are the root force and torque.
+// eMASS_MATRICES uses (maxDofs+6)^2 floats per ID in compact row-major
+// order. eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION uses maxDofs+6 floats.
+// eCENTROIDAL_MOMENTUM_MATRICES uses four consecutive arrays starting at
+// dataOffset. With M=maxDofs+6 their per-ID strides in floats are M*M
+// (input mass), M (input velocity bias), 6*M (output momentum matrix)
+// and 6 (output bias). Fixed-base output blocks remain untouched.
 // The optional status word uses the same conventions
 // as PxVulkanArticulationWrite, with bit 27 for invalid shape bounds.
 struct PxVulkanArticulationCompute

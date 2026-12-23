@@ -363,6 +363,73 @@ static bool artReads(PxPhysics& physics,DeviceContext& context,FILE* trace,unsig
 #endif
                 }
             }
+            {
+                using Op=PxArticulationGPUAPIComputeType;
+                const unsigned pitch=6+maxDofs;
+                const unsigned forces=2*pitch*pitch,momenta=forces+2*pitch,bias=momenta+12*pitch,end=bias+12;
+                float* values=result.data+4;
+#ifdef TEST_CUDA
+                if(!scene->getDirectGPUAPI().computeArticulationData(output,indices,Op::eMASS_MATRICES,2) ||
+                   !scene->getDirectGPUAPI().computeArticulationData(output+forces,indices,Op::eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION,2) ||
+                   !scene->getDirectGPUAPI().computeArticulationData(output,indices,Op::eCENTROIDAL_MOMENTUM_MATRICES,2)) return false;
+                C::copyDToH(context,values,output,end);
+#else
+                sceneread::Allocation selectedIds,block;
+                const auto dev=PxGetVulkanDevice(context);
+                if(!selectedIds.init(dev,8,true) || !block.init(dev,4*(end+3),true)) return false;
+                std::memcpy(selectedIds.mapped,result.nodes,8);
+                auto* raw=static_cast<PxU32*>(block.mapped);
+                std::memset(raw,0xcd,4*(end+3));
+                PxVulkanArticulationCompute req;
+                req.indices=selectedIds.buffer;
+                req.indexBytes=8;
+                req.count=2;
+                req.data=block.buffer;
+                req.dataBytes=4*(end+3);
+                req.dataOffset=8;
+                req.statusOffset=0;
+                req.type=Op::eMASS_MATRICES;
+                if(!PxComputeVulkanArticulationData(*scene,context,req) || raw[0]) return false;
+                req.type=Op::eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION;
+                req.dataOffset+=4*forces;
+                if(!PxComputeVulkanArticulationData(*scene,context,req) || raw[0]) return false;
+                std::memcpy(values,raw+2,4*momenta);
+                req.type=Op::eCENTROIDAL_MOMENTUM_MATRICES;
+                req.dataOffset=8;
+                // Reject a zero total mass before writing either output block.
+                const unsigned floating=frame%2?0:1;
+                const unsigned totalMass=2+floating*pitch*pitch+2*7+2;
+                const unsigned saved=raw[totalMass];
+                raw[totalMass]=0;
+                if(PxComputeVulkanArticulationData(*scene,context,req) || raw[0]!=(1u<<26)) return false;
+                for(unsigned k=2+momenta;k<end+3;++k) if(raw[k]!=ArtClient::guard) return false;
+                raw[totalMass]=saved;
+                if(!PxComputeVulkanArticulationData(*scene,context,req) || raw[0] || raw[1]!=ArtClient::guard ||
+                   raw[end+2]!=ArtClient::guard || std::memcmp(values,raw+2,4*momenta)) return false;
+                std::memcpy(values+momenta,raw+2+momenta,4*(end-momenta));
+#endif
+                for(unsigned i=0;i<2;++i)
+                {
+                    const unsigned u=(i+frame+1)%2;
+                    const unsigned cols=u?maxDofs:7;
+                    const unsigned start[]={i*pitch*pitch,forces+i*pitch,momenta+i*6*pitch,bias+i*6};
+                    const unsigned size[]={cols*cols,cols,u?0:6*cols,u?0u:6u};
+#ifndef TEST_CUDA
+                    const unsigned span[]={pitch*pitch,pitch,6*pitch,6};
+#endif
+                    for(unsigned part=0;part<4;++part)
+                    {
+                        const auto* v=values+start[part];
+                        std::fprintf(trace,"artdyn %u %u %u %u %u",mode,frame,u,part,cols);
+                        for(unsigned k=0;k<size[part];++k) std::fprintf(trace," %.9g",double(v[k]));
+                        std::fprintf(trace,"\n");
+#ifndef TEST_CUDA
+                        for(unsigned k=size[part];k<span[part];++k)
+                            if(std::memcmp(v+k,&ArtClient::guard,4)) return false;
+#endif
+                    }
+                }
+            }
             for(unsigned space=0;space<2;++space)
             {
                 const auto op=space?PxArticulationGPUAPIComputeType::eARTICULATION_COMS_ROOT_FRAME:
@@ -517,6 +584,7 @@ static bool jacobianWide(PxPhysics& physics,DeviceContext& context)
     // Y velocity. Siblings are independent, including across lane 63.
     const auto* matrix=static_cast<const float*>(out.mapped)+2;
     unsigned descendants[dofs]={};
+    std::vector<unsigned> expectedMass(dofs*dofs,0);
     for(unsigned i=1;i<n;++i)
     {
         const unsigned row=links[i]->getLinkIndex()-1;
@@ -529,6 +597,8 @@ static bool jacobianWide(PxPhysics& physics,DeviceContext& context)
             ancestor[col]=true;
             ++descendants[col];
         }
+        for(unsigned a=0;a<dofs;++a) if(ancestor[a])
+            for(unsigned b=0;b<dofs;++b) if(ancestor[b]) ++expectedMass[a*dofs+b];
         for(unsigned k=0;k<6;++k)
             for(unsigned col=0;col<dofs;++col)
                 if(matrix[(row*6+k)*dofs+col]!=(k==1 && ancestor[col]?1.f:0.f)) return false;
@@ -540,6 +610,14 @@ static bool jacobianWide(PxPhysics& physics,DeviceContext& context)
     if(!PxComputeVulkanArticulationData(*scene,context,r) || raw[0] || raw[1]!=ArtClient::guard) return false;
     for(unsigned i=0;i<dofs;++i) if(matrix[i]!=2.f*descendants[i]) return false;
     for(unsigned i=2+dofs;i<span+3;++i) if(raw[i]!=ArtClient::guard) return false;
+    // With unit masses and parallel slides, each matrix element counts
+    // the links for which both of the corresponding joints are ancestors.
+    std::memset(raw,0xcd,4*(span+3));
+    r.type=PxArticulationGPUAPIComputeType::eMASS_MATRICES;
+    r.dataBytes=4*((dofs+6)*(dofs+6)+2);
+    if(!PxComputeVulkanArticulationData(*scene,context,r) || raw[0] || raw[1]!=ArtClient::guard) return false;
+    for(unsigned i=0;i<dofs*dofs;++i) if(matrix[i]!=float(expectedMass[i])) return false;
+    for(unsigned i=2+dofs*dofs;i<span+3;++i) if(raw[i]!=ArtClient::guard) return false;
     tree->release();
     scene->release();
     return true;

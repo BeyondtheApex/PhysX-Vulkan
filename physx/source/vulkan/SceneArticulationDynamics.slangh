@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: Apache-2.0
+float invOrZero(float x) { return x==0?0:1.0/x; }
+Tensor linkInertia(uint outRow)
+{
+    float3 im=asfloat(packet[outRow+7].xyz);
+    return inertia(asfloat(packet[outRow]),float3(invOrZero(im.x),invOrZero(im.y),invOrZero(im.z)));
+}
+
+// After pose propagation, parent frames and joint state can be recycled.
+// A subtree has mass m, first moment h about the current COM, and
+// rotational inertia I. Its force blocks are m*v + w x h, I*w + h x v.
+struct Composite
+{
+    float3 h;
+    float mass;
+    Tensor I;
+};
+Composite readComposite(uint at)
+{
+    Composite c;
+    float4 hm=asfloat(packet[at+1]);
+    c.h=hm.xyz;
+    c.mass=hm.w;
+    c.I.x=asfloat(packet[at+2].xyz);
+    c.I.y=asfloat(packet[at+6].xyz);
+    c.I.z=asfloat(packet[at+7].xyz);
+    return c;
+}
+void saveComposite(uint at,Composite c)
+{
+    packet[at+1]=asuint(float4(c.h,c.mass));
+    packet[at+2]=uint4(asuint(c.I.x),0);
+    packet[at+6]=uint4(asuint(c.I.y),0);
+    packet[at+7]=uint4(asuint(c.I.z),0);
+}
+float3 translatedColumn(Composite c,float3 r,float3 e,float3 inertiaColumn)
+{
+    float3 v=orderedCross(e,r);
+    precise float3 f=orderedCross(e,c.h)+c.mass*v;
+    precise float3 moment=orderedCross(c.h,v)+inertiaColumn;
+    return moment+orderedCross(r,f);
+}
+void compositeInertias(uint first,uint count)
+{
+    for(uint i=first;i<first+count;++i)
+    {
+        uint outRow=p.output+8*i;
+        Composite c;
+        c.h=0;
+        c.mass=invOrZero(asfloat(packet[outRow+6].x));
+        c.I=linkInertia(outRow);
+        saveComposite(p.input+8*i,c);
+    }
+    for(uint i=first+count-1;i>first;--i)
+    {
+        uint src=p.input+8*i,parent=packet[src].x,dst=p.input+8*parent;
+        float3 r=asfloat(packet[p.output+8*i+1].xyz)-asfloat(packet[p.output+8*parent+1].xyz);
+        Composite c=readComposite(src),a=readComposite(dst);
+        float3 x=translatedColumn(c,r,float3(1,0,0),c.I.x);
+        float3 y=translatedColumn(c,r,float3(0,1,0),c.I.y);
+        float3 z=translatedColumn(c,r,float3(0,0,1),c.I.z);
+        float3 off=.5*(float3(x.y,x.z,y.z)+float3(y.x,z.x,z.y));
+        a.I.x+=float3(x.x,off.xy);
+        a.I.y+=float3(off.x,y.y,off.z);
+        a.I.z+=float3(off.yz,z.z);
+        a.h+=mad(r,c.mass,c.h);
+        a.mass+=c.mass;
+        saveComposite(dst,a);
+    }
+}
+void response(Composite c,float3 v,float3 w,out float3 f,out float3 moment)
+{
+    f=orderedCross(w,c.h)+v*c.mass;
+    moment=transform(c.I.x,c.I.y,c.I.z,w)+orderedCross(c.h,v);
+}
+void element(uint start,uint cols,uint row,uint col,float value,bool symmetric)
+{
+    if(!isfinite(value)) InterlockedOr(packet[0].z,1u<<26);
+    workspace[start+cols*row+col]=asuint(value);
+    if(symmetric) workspace[start+cols*col+row]=asuint(value);
+}
+void massMatrix(uint first,uint count,uint base,uint cols,uint start,uint lane)
+{
+    if(lane<base)
+    {
+        float3 u=0;
+        u[lane%3]=1;
+        float3 f,m;
+        response(readComposite(p.input+8*first),lane<3?u:float3(0),lane<3?float3(0):u,f,m);
+        for(uint k=0;k<3;++k)
+        {
+            element(start,cols,lane,k,f[k],false);
+            element(start,cols,lane,k+3,m[k],false);
+        }
+    }
+    for(uint i=first+1+lane;i<first+count;i+=64)
+    {
+        uint src=p.input+8*i;
+        uint4 info=packet[src];
+        Composite c=readComposite(src);
+        for(uint j=0;j<info.y;++j)
+        {
+            uint row=base+info.w+j;
+            float3 v,w,f,m;
+            worldAxis(i,j,v,w);
+            response(c,v,w,f,m);
+            for(uint link=i;link!=first;)
+            {
+                uint4 joint=packet[p.input+8*link];
+                for(uint k=0;k<joint.y;++k)
+                {
+                    float3 a,b;
+                    worldAxis(link,k,a,b);
+                    element(start,cols,row,base+joint.w+k,inner(a,f)+inner(b,m),link!=i);
+                }
+                float3 r=asfloat(packet[p.output+8*link+1].xyz)-asfloat(packet[p.output+8*joint.x+1].xyz);
+                m+=orderedCross(r,f);
+                link=joint.x;
+            }
+            if(base!=0)
+            {
+                for(uint k=0;k<3;++k)
+                {
+                    element(start,cols,row,k,f[k],true);
+                    element(start,cols,row,k+3,m[k],true);
+                }
+            }
+        }
+    }
+}
+// Propagate angular velocity and bias acceleration from parent to child.
+// Translational velocity is absent from the bias terms. The root bias is
+// zero even for a floating root; its gyroscopic torque is still included.
+void coriolisWrenches(uint first,uint count)
+{
+    uint root=p.input+8*first;
+    packet[root+1]=packet[p.output+8*first+4];
+    packet[root+6]=0;
+    packet[root+7]=0;
+    for(uint i=first+1;i<first+count;++i)
+    {
+        uint src=p.input+8*i;
+        uint4 info=packet[src];
+        uint parent=p.input+8*info.x;
+        float3 omega=asfloat(packet[parent+1].xyz);
+        float3 angular=asfloat(packet[parent+6].xyz);
+        float3 linear=asfloat(packet[parent+7].xyz);
+        float3 r=asfloat(packet[p.output+8*i+1].xyz)-asfloat(packet[p.output+8*info.x+1].xyz);
+        float3 vel=asfloat(packet[src+7].xyz);
+        float3 maximum=asfloat(uint3(packet[src+1].w,packet[src+3].w,packet[src+5].w));
+        float3 dw=0,dv=0;
+        for(uint j=0;j<info.y;++j)
+        {
+            float3 v,w;
+            worldAxis(i,j,v,w);
+            float speed=min(vel[j],maximum[j]);
+            dw=mad(w,speed,dw);
+            dv=mad(v,speed,dv);
+        }
+        float3 ca=orderedCross(omega,dw);
+        float3 cl=orderedCross(omega,orderedCross(omega,r))+2*orderedCross(omega,dv)+orderedCross(dw,dv);
+        // The 5.9.1 compensation kernel also publishes recomputed link
+        // velocities. This is observable through the direct read API.
+        precise float3 parentLinear=asfloat(packet[p.output+8*info.x+5].xyz)+orderedCross(omega,r);
+        precise float3 velocity=parentLinear+dv;
+        if(!all(isfinite(velocity)) || !all(isfinite(omega+dw))) InterlockedOr(packet[0].x,1u<<26);
+        packet[p.output+8*i+4]=uint4(asuint(omega+dw),0);
+        packet[p.output+8*i+5]=uint4(asuint(velocity),0);
+        packet[src+1]=uint4(asuint(omega+dw),0);
+        packet[src+6]=uint4(asuint(angular+ca),0);
+        packet[src+7]=uint4(asuint((linear+orderedCross(angular,r))+cl),0);
+    }
+    for(uint i=first;i<first+count;++i)
+    {
+        uint src=p.input+8*i,outRow=p.output+8*i;
+        Tensor I=linkInertia(outRow);
+        float3 omega=asfloat(packet[src+1].xyz);
+        float3 momentum=transform(I.x,I.y,I.z,omega);
+        float3 m=orderedCross(omega,momentum)+transform(I.x,I.y,I.z,asfloat(packet[src+6].xyz));
+        float3 f=asfloat(packet[src+7].xyz)*invOrZero(asfloat(packet[outRow+6].x));
+        packet[src+6]=uint4(asuint(f),0);
+        packet[src+7]=uint4(asuint(m),0);
+    }
+}
+// The SDK groups all mass matrices first, followed by all bias vectors,
+// all centroidal matrices and finally all six-component bias outputs.
+// Centroidal momentum is only defined here for a floating base.
+void centroidal(uint job,uint lane,uint cols)
+{
+    uint stride=p.results;
+    uint mass=p.destination+job*stride*stride;
+    uint forces=p.destination+p.count*stride*stride;
+    uint bias=forces+job*stride;
+    uint matrices=forces+p.count*stride;
+    uint outMatrix=matrices+job*6*stride;
+    uint outBias=matrices+p.count*6*stride+job*6;
+    uint tmp=job*6*(stride+1);
+    if(p.stage==2)
+    {
+        for(uint k=lane;k<6*cols;k+=64) data[outMatrix+k]=workspace[tmp+k];
+        if(lane<6) data[outBias+lane]=workspace[tmp+6*stride+lane];
+        return;
+    }
+    float total=asfloat(data[mass+2*cols+2]);
+    float3 shift=asfloat(uint3(data[mass+2*cols+4],data[mass+5],data[mass+cols+3]))*(1.0/total);
+    if(total<=0 || !isfinite(total) || !all(isfinite(shift))) InterlockedOr(packet[0].z,1u<<26);
+    for(uint col=lane;col<=cols;col+=64)
+    {
+        bool extra=col==cols;
+        uint src=extra?bias:mass+col;
+        uint dst=extra?tmp+6*stride:tmp+col;
+        uint step=extra?1:cols;
+        float3 v=asfloat(uint3(data[src],data[src+step],data[src+2*step]));
+        float3 w=asfloat(uint3(data[src+3*step],data[src+4*step],data[src+5*step]));
+        w+=orderedCross(shift,v);
+        if(!all(isfinite(v)) || !all(isfinite(w))) InterlockedOr(packet[0].z,1u<<26);
+        for(uint j=0;j<3;++j)
+        {
+            workspace[dst+j*step]=asuint(v[j]);
+            workspace[dst+(j+3)*step]=asuint(w[j]);
+        }
+    }
+}
