@@ -22,8 +22,10 @@ struct ContactBlock
     PxgTGSBlockSolverContactPoint tPoints[ContactCases::maximum];
     PxgTGSBlockSolverContactFriction tRows[4];
     float2 torsion[32];
+    uint2 references[32];
+    Cm::UnAlignedSpatialVector v0[32],v1[32],delta0[32],delta1[32];
     ContactBlock():input(),points(),patch(),anchors(),a(),b(),response(),pHeader(),pFriction(),
-                   pPoints(),pRows(),tHeader(),tFriction(),tPoints(),tRows(),torsion() {}
+                   pPoints(),pRows(),tHeader(),tFriction(),tPoints(),tRows(),torsion(),references(),v0(),v1(),delta0(),delta1() {}
 };
 __global__ void prepContacts(ContactBlock* blocks,unsigned count,float dt,float step,bool tgs)
 {
@@ -49,6 +51,42 @@ __global__ void prepContacts(ContactBlock* blocks,unsigned count,float dt,float 
             d.response,data,PX_MAX_F32,slop,d.torsion[lane],dt);
     }
 }
+
+using regression::articulation::ContactSample;
+__global__ void solveContacts(ContactBlock* blocks,unsigned count,float elapsed,unsigned pass,bool tgs,PxgBlockConstraintBatch* batch,
+                              ContactSample* result)
+{
+    const unsigned lane=threadIdx.x,i=blockIdx.x*32+lane;
+    if(i>=count) return;
+    ContactBlock& d=blocks[blockIdx.x];
+    const auto n=d.input.contactData[lane].mNumContacts;
+    if(!n) return;
+    Cm::UnAlignedSpatialVector v0=d.v0[lane],v1=d.v1[lane];
+    Cm::UnAlignedSpatialVector imp0,imp1;
+    const auto m=tgs?d.tFriction.numFrictionConstr[lane]:d.pFriction.numFrictionConstr[lane];
+    const uint2 refs=pass==3?d.references[lane]:make_uint2(1+i%3,1+i%4);
+    const float ref0=float(refs.x),ref1=float(refs.y);
+    const auto& delta0=d.delta0[lane];
+    const auto& delta1=d.delta1[lane];
+    if(pass==2)
+    {
+        if(tgs) concludeContactBlockTGS(*batch,lane,&d.tHeader,&d.tFriction,d.tPoints,d.tRows);
+        else concludeContactBlock(*batch,lane,&d.pHeader,&d.pFriction,d.pPoints,d.pRows);
+    }
+    if(tgs)
+        solveExtContactBlockTGS(*batch,v0,v1,delta0,delta1,lane,&d.tHeader,&d.tFriction,d.tPoints,d.tRows,d.response,
+                                elapsed,pass>=2?0.f:-PX_MAX_F32,imp0,imp1,ref0,ref1);
+    else
+        solveExtContactsBlock(*batch,v0,v1,pass!=0,&d.pHeader,&d.pFriction,d.pPoints,d.pRows,d.response,
+                              imp0,imp1,lane,ContactCases::bias,ref0,ref1);
+    ContactSample& sample=result[i];
+    ContactResult& out=sample.result;
+    out.velocity0=pack(v0); out.velocity1=pack(v1); out.impulse0=pack(imp0); out.impulse1=pack(imp1);
+    for(PxU32 j=0;j<n;++j) sample.forces[j]=tgs?d.tPoints[j].appliedForce[lane]:d.pPoints[j].appliedForce[lane];
+    for(PxU32 j=0;j<m;++j) sample.forces[n+j]=tgs?d.tRows[j].appliedForce[lane]:d.pRows[j].appliedForce[lane];
+    if(m) sample.broken=tgs?d.tFriction.broken[lane]:d.pFriction.broken[lane];
+}
+struct ContactBatch { PxgBlockConstraintBatch batch; ContactBatch():batch(){} };
 
 bool writeContacts(FILE* file,const regression::articulation::Batch& batch,const PxSpatialMatrix* matrices,
                    const Cm::UnAlignedSpatialVector* flat,const float* cfm,bool oblique)
@@ -91,6 +129,21 @@ bool writeContacts(FILE* file,const regression::articulation::Batch& batch,const
             else std::memset(dst.mSpatialResponse.column,0,sizeof(dst.mSpatialResponse.column));
         }
     };
+    auto motion=[&](PxU32 id,Cm::UnAlignedSpatialVector& v,Cm::UnAlignedSpatialVector& d)
+    {
+        auto unpack=[](Spatial s){return Cm::UnAlignedSpatialVector(xyz(s.top),xyz(s.bottom));};
+        if(id>=cases.rigid.size())
+        {
+            PxU32 link=id-PxU32(cases.rigid.size());
+            v=flat[link];
+            d=unpack(batch.frames[link].deltaMotion);
+        }
+        else
+        {
+            v=unpack(cases.rigid[id].velocity);
+            d=unpack(cases.rigid[id].displacement);
+        }
+    };
     auto f4=[](TgsVector v){return make_float4(v.x,v.y,v.z,v.w);};
     for(PxU32 i=0;i<count;++i)
     {
@@ -100,6 +153,9 @@ bool writeContacts(FILE* file,const regression::articulation::Batch& batch,const
         const unsigned k=i%32;
         populate(d.a[k],m.bodyA);
         populate(d.b[k],m.bodyB);
+        motion(m.bodyA,d.v0[k],d.delta0[k]);
+        motion(m.bodyB,d.v1[k],d.delta1[k]);
+        d.references[k]=make_uint2(cases.tasks[i].references0,cases.tasks[i].references1);
         d.torsion[k]=make_float2(m.torsionRadius,m.minRadius);
         d.input.mInvMassScale[k].lin0X_ang0Y_lin1Z_ang1W=f4(m.scales);
         d.input.normal_restitutionW[k]=f4(m.normalRestitution);
@@ -180,6 +236,16 @@ bool writeContacts(FILE* file,const regression::articulation::Batch& batch,const
             }
         }
     }
-    return writeArray(file,patches) && writeArray(file,rows);
+    if(!writeArray(file,patches) || !writeArray(file,rows)) return false;
+    Array<ContactSample> result(count);
+    Array<ContactBatch> descriptors;
+    for(unsigned iter=0;iter<ContactCases::iterations;++iter)
+    {
+        solveContacts<<<groups,32>>>(storage.p,count,iter*batch.stepDt,iter,batch.tgs,&descriptors.p->batch,result.p);
+        checkCuda(cudaGetLastError());
+        checkCuda(cudaDeviceSynchronize());
+        if(std::fwrite(result.p,sizeof(ContactSample),count,file)!=count) return false;
+    }
+    return true;
 }
 } // namespace cudaArticulation

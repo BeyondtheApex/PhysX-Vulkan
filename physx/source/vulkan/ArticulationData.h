@@ -155,6 +155,18 @@ struct ContactPatch
     uint32_t reserved[2];
 };
 struct ContactRow { TgsContactRow data; SelfDelta delta; };
+// Solver work buffer: ContactRigid[bodies], ContactTask[patches],
+// ContactResult[patches], then one reserved uint4 per external slab.
+// Rigid motion is solver-space (delta velocity for PGS, full for TGS).
+// Link motion always comes from the published velocity planes.
+struct ContactRigid { Spatial velocity,displacement; };
+struct ContactTask
+{
+    uint32_t references0,references1; // positive mass-splitting factors
+    uint32_t slot0,slot1; // global slab indices, UINT32_MAX for non-link endpoints
+};
+struct ContactResult { Spatial velocity0,velocity1,impulse0,impulse1; };
+static_assert(sizeof(ContactRigid)==64 && sizeof(ContactTask)==16 && sizeof(ContactResult)==128,"Contact solver ABI");
 static_assert(sizeof(LinkContact)==16 && sizeof(ContactPatch)==144 && sizeof(ContactRow)==128,"Extended contact ABI");
 static_assert(sizeof(SelfImpulse)==80 && sizeof(SelfDelta)==64,"Link pair ABI");
 static_assert(sizeof(Response)==160,"Impulse response ABI");

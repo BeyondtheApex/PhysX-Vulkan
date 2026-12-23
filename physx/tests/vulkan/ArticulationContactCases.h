@@ -8,6 +8,11 @@ struct ContactCases
     static constexpr uint32_t maximum=7;
     static constexpr float bounce=-.5f,bias=.75f;
     std::vector<physx::vk::TgsPrepBody> bodies;
+    std::vector<ContactRigid> rigid;
+    std::vector<ImpulseRange> ranges;
+    std::vector<ContactTask> tasks;
+    uint32_t slabs=0;
+    static constexpr unsigned iterations=4;
     std::vector<LinkContact> properties;
     std::vector<physx::vk::TgsManifold> patches;
     std::vector<physx::vk::TgsFrictionCache> anchors;
@@ -15,6 +20,11 @@ struct ContactCases
     ContactCases(const Batch& b,bool oblique)
     {
         bodies.resize(3);
+        rigid.resize(3);
+        // Solver-space test inputs. Static and kinematic velocities
+        // have already been included in the prepared target.
+        rigid[1].velocity={{.25f,.375f,-.0625f,0},{-.5f,.125f,.875f,0}};
+        rigid[1].displacement={{-.001f,.025f,.003f,0},{.005f,-.006f,.002f,0}};
         for(unsigned i=0;i<3;++i)
         {
             auto& body=bodies[i];
@@ -77,6 +87,41 @@ struct ContactCases
                 f.localB[k]={-arm,.25f,.5f,0};
             }
         }
+        ranges.resize(b.trees.size());
+        tasks.resize(links);
+        auto tree=[&](uint32_t id){return id<rigid.size()?UINT32_MAX:b.links[id-rigid.size()].tree;};
+        uint32_t dynamicCount=0;
+        for(const auto& m:patches)
+        {
+            if(!m.count) continue;
+            const uint32_t x=tree(m.bodyA),y=tree(m.bodyB);
+            if(x!=UINT32_MAX) ++ranges[x].count;
+            if(y!=UINT32_MAX && x!=y) ++ranges[y].count;
+            if(m.bodyA==1 || m.bodyB==1) ++dynamicCount;
+        }
+        for(auto& span:ranges)
+        {
+            span.first=slabs;
+            slabs+=span.count;
+        }
+        std::vector<uint32_t> used(ranges.size());
+        for(uint32_t i=0;i<links;++i)
+        {
+            const auto& m=patches[i];
+            if(!m.count) continue;
+            const uint32_t x=tree(m.bodyA),y=tree(m.bodyB);
+            auto refs=[&](uint32_t id,uint32_t t){return t!=UINT32_MAX?ranges[t].count:id==1?dynamicCount:1u;};
+            auto next=[&](uint32_t t){return t==UINT32_MAX?UINT32_MAX:ranges[t].first+used[t]++;};
+            const uint32_t slot=next(x);
+            tasks[i]={refs(m.bodyA,x),refs(m.bodyB,y),slot,x==y?slot:next(y)};
+        }
     }
 };
+struct ContactSample
+{
+    ContactResult result;
+    float forces[ContactCases::maximum+4];
+    uint32_t broken;
+};
+static_assert(sizeof(ContactSample)==176,"Contact solve trace ABI");
 } }

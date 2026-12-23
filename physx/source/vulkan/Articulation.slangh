@@ -12,6 +12,7 @@ struct Params
     uint flags,mimics,tendons,attachments,slabs;
     uint bodies,patches,points;
     float bounce,contactBias;
+    uint firstPatch,patchCount;
 };
 struct Tree { uint first,count,dof,dofs; };
 struct Link
@@ -28,7 +29,9 @@ struct Dof { float4 angularSpeed,linear,armatureEffort; };
 [[vk::binding(1,0)]] RWStructuredBuffer<Link> links;
 [[vk::binding(2,0)]] RWStructuredBuffer<Dof> motion;
 #else
-#ifdef ARTICULATION_CONTACT_PREP
+#ifdef ARTICULATION_CONTACT_SOLVE
+[[vk::binding(0,0)]] RWStructuredBuffer<uint4> work;
+#elif defined(ARTICULATION_CONTACT_PREP)
 [[vk::binding(0,0)]] StructuredBuffer<uint4> source;
 #elif defined(ARTICULATION_IMPULSES)
 [[vk::binding(0,0)]] RWStructuredBuffer<uint4> impulses;
@@ -41,7 +44,9 @@ struct Request { uint4 ids; float4 linear0,angular0,linear1,angular1; };
 [[vk::binding(0,0)]] StructuredBuffer<Tree> trees;
 #endif
 [[vk::binding(1,0)]] StructuredBuffer<Link> links;
-#ifdef ARTICULATION_PUBLISH
+#ifdef ARTICULATION_CONTACT_SOLVE
+[[vk::binding(2,0)]] RWStructuredBuffer<uint4> slots;
+#elif defined(ARTICULATION_PUBLISH)
 [[vk::binding(2,0)]] RWStructuredBuffer<uint4> banks;
 #else
 [[vk::binding(2,0)]] StructuredBuffer<Dof> motion;

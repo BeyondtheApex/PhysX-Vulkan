@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: Apache-2.0
+#define ARTICULATION_CONTACT_SOLVE
+#include "ArticulationMath.slangh"
+
+// Serial within each patch. Different patches share only read-only
+// velocities. The contact owner later reduces the outgoing impulses.
+struct ContactState
+{
+    Pair v0,v1,imp0,imp1;
+};
+struct ContactAxis
+{
+    float4 a,b,response;
+    float2 limits;
+};
+ContactAxis axisAt(uint r)
+{
+    ContactAxis row;
+    row.a=asfloat(scratch[r]);
+    row.b=asfloat(scratch[r+1]);
+    row.response=asfloat(scratch[r+2]);
+    row.limits=asfloat(scratch[r+3].xy);
+    return row;
+}
+float unitResponse(ContactAxis row,float2 refs)
+{
+    return mad(row.response.x,refs.x,row.response.y*refs.y);
+}
+float contactSpeed(ContactState s,ContactAxis row,float3 n)
+{
+    float a=inner(s.v0.top,row.a.xyz)+inner(s.v0.bottom,n);
+    float b=inner(s.v1.top,row.b.xyz)+inner(s.v1.bottom,n);
+    return a-b;
+}
+void applyAxis(uint r,ContactAxis row,float3 n,float force,float2 refs,inout ContactState s)
+{
+    float change=force-row.response.z;
+    if(!isfinite(force)) fail(8);
+    scratch[r+2].z=asuint(force);
+    Pair dv0=readPair(r+4),dv1=readPair(r+6);
+    s.v0=accumulate(s.v0,pairOf(dv0.top*refs.x,dv0.bottom*refs.x),change);
+    s.v1=accumulate(s.v1,pairOf(dv1.top*refs.y,dv1.bottom*refs.y),change);
+    s.imp0=accumulate(s.imp0,pairOf(n,row.a.xyz),-change);
+    s.imp1=accumulate(s.imp1,pairOf(n,row.b.xyz),change);
+}
+float trialFriction(ContactAxis row,ContactState s,float3 n,Pair d0,Pair d1,float2 refs,
+                    float4 bias,float cfm,bool velocity,bool twist)
+{
+    bool tgs=p.tgs!=0;
+    float unit=unitResponse(row,refs);
+    float vm=unit>(twist?0:1.192092896e-7)?bias.z*(1.0/(unit+(tgs?cfm:0))):0;
+    float b=velocity?0:row.a.w;
+    if(tgs && !twist)
+    {
+        float motion=inner(row.a.xyz,d0.top)-inner(row.b.xyz,d1.top)+inner(n,d0.bottom-d1.bottom);
+        float error=mad(-row.b.w,p.elapsed,row.a.w)+motion;
+        float target=mad(-error,bias.w,row.b.w);
+        return mad(-contactSpeed(s,row,n),vm,mad(target,vm,row.response.z));
+    }
+    return mad(-contactSpeed(s,row,n),vm,mad(row.b.w-b,vm,row.response.z));
+}
+ContactState solveContact(uint i,Pair a,Pair b,Pair d0,Pair d1,float2 refs,bool velocity,bool friction)
+{
+    ContactState s=(ContactState)0;
+    s.v0=a;
+    s.v1=b;
+    uint h=contactBase(i);
+    uint4 ids=scratch[h],span=scratch[h+1];
+    if(span.w==0) return s;
+    bool tgs=p.tgs!=0,accel=(ids.w&16)!=0;
+    uint r=contactRow(span.z);
+    float4 normal=asfloat(scratch[h+4]),bias=asfloat(scratch[h+7]);
+    float2 soft=asfloat(scratch[h+8].xy);
+    float motion=inner(normal.xyz,d0.bottom-d1.bottom);
+    float sum=0;
+    for(uint j=0;j<span.w;++j,r+=8)
+    {
+        ContactAxis row=axisAt(r);
+        float unit=unitResponse(row,refs);
+        float inv=unit>0?1.0/(unit+soft.x):0;
+        float speed=contactSpeed(s,row,normal.xyz);
+        float old=row.response.z;
+        float vm=inv,im=1,change,limit;
+        if(tgs)
+        {
+            limit=row.limits.x;
+            float coefficient=row.limits.y;
+            if(bias.y<0)
+            {
+                float scale=accel?1:unit;
+                float x=1.0/mad(row.a.w,scale,1.0);
+                vm=x*row.a.w*(accel?inv:1);
+                coefficient=bias.y*x*scale;
+            }
+            float delta=motion+inner(d0.top,row.a.xyz)-inner(d1.top,row.b.xyz);
+            float sep=row.response.w+mad(-row.b.w,p.elapsed,delta);
+            if(velocity) sep=max(0.0,sep);
+            precise float term=(speed-row.b.w)*vm;
+            change=mad(inv,min(-bias.x,coefficient*sep),-term);
+        }
+        else
+        {
+            limit=row.b.w;
+            float c0=row.response.w,c1=row.limits.x;
+            float err=(velocity?c1:c0)*inv;
+            if(bias.y<0)
+            {
+                float scale=accel?inv:1;
+                float x=1.0/mad(c0,accel?1:unit,1.0);
+                vm=x*c0*scale;
+                im=1-x;
+                err=mad(row.a.w,vm,-x*(c1*scale));
+            }
+            change=mad(-speed,vm,err);
+        }
+        float force=min(limit,mad(old,im,max(change,-old)));
+        applyAxis(r,row,normal.xyz,force,refs,s);
+        sum+=force;
+    }
+    uint count=scratch[h+2].x;
+    if(count!=0 && friction)
+    {
+        sum=max(sum,soft.y);
+        float4 tx=asfloat(scratch[h+5]),ty=asfloat(scratch[h+6]);
+        float stick=normal.w*sum,slide=tx.w*sum;
+        uint broken=0;
+        if(tgs)
+        {
+            for(uint j=0;j+1<count;j+=2,r+=16)
+            {
+                ContactAxis x=axisAt(r),y=axisAt(r+8);
+                float fx=trialFriction(x,s,tx.xyz,d0,d1,refs,bias,soft.x,velocity,false);
+                float fy=trialFriction(y,s,ty.xyz,d0,d1,refs,bias,soft.x,velocity,false);
+                precise float square=mad(fx,fx,fy*fy);
+                // Keep the rounded length before taking its reciprocal.
+                precise float len=sqrt(square);
+                if(len>stick)
+                {
+                    float ratio=min(slide,len)*(1.0/max(len,1.17549435e-38));
+                    fx*=ratio;
+                    fy*=ratio;
+                    broken=1;
+                }
+                applyAxis(r,x,tx.xyz,fx,refs,s);
+                applyAxis(r+8,y,ty.xyz,fy,refs,s);
+            }
+        }
+        for(uint j=tgs?(count&~1u):0;j<count;++j,r+=8)
+        {
+            ContactAxis row=axisAt(r);
+            float3 n=tgs?float3(0):((j&1)==0?tx.xyz:ty.xyz);
+            float f=trialFriction(row,s,n,d0,d1,refs,bias,soft.x,velocity,tgs);
+            float scale=tgs?ty.w:1;
+            if(abs(f)>stick*scale)
+            {
+                broken=1;
+                f=clamp(f,-slide*scale,slide*scale);
+            }
+            applyAxis(r,row,n,f,refs,s);
+        }
+        scratch[h+2].y=broken;
+    }
+    float4 mass=asfloat(scratch[h+3]);
+    // PGS swaps A's two scales in solveExtContactsBlock.
+    float2 scale0=(tgs?mass.xz:mass.zx)*refs.x,scale1=mass.yw*refs.y;
+    s.imp0=pairOf(s.imp0.top*scale0.x,s.imp0.bottom*scale0.y);
+    s.imp1=pairOf(s.imp1.top*scale1.x,s.imp1.bottom*scale1.y);
+    return s;
+}
+
+// A work item owns exactly one result. A routed link also owns one
+// slot in the tree's impulse span. Two ends of self contact share it.
+static const uint unused=0xffffffffu;
+uint taskBase(uint i) { return 4*p.bodies+i; }
+uint resultBase(uint i) { return taskBase(p.patches)+8*i; }
+uint ownerBase(uint i) { return resultBase(p.patches)+i; }
+uint slotBase(uint i) { return p.trees+5*i; }
+Pair contactMotion(uint id,bool delta)
+{
+    if(id==0 || (delta && p.tgs==0)) return (Pair)0;
+    if(id<p.bodies)
+    {
+        uint at=4*id+(delta?2:0);
+        return pairOf(asfloat(work[at].xyz),asfloat(work[at+1].xyz));
+    }
+    uint at=outputBase(id-p.bodies)+(delta?2*p.links:0);
+    return pairOf(read3(at+p.links),read3(at));
+}
+bool finitePair(Pair v) { return all(isfinite(v.top)) && all(isfinite(v.bottom)); }
+bool claim(uint i,uint id,uint slot)
+{
+    if(id<p.bodies) return slot==unused;
+    if(slot>=p.slabs) return false;
+    uint a=links[id-p.bodies].tree;
+    uint4 span=slots[a];
+    if(span.x>slot || slot-span.x>=span.y || span.y>p.slabs-span.x ||
+       any(slots[slotBase(slot)].xy!=unused)) return false;
+    uint old;
+    InterlockedCompareExchange(work[ownerBase(slot)].x,unused,i,old);
+    return old==unused;
+}
+uint localLink(uint id)
+{
+    uint index=id-p.bodies;
+    return index-scratch[treeBase(links[index].tree)].x;
+}
+void emit(uint slot,uint id,uint side,Pair z)
+{
+    uint at=slotBase(slot);
+    slots[at][side]=localLink(id);
+    slots[at+1+2*side]=asuint(float4(z.top,0));
+    slots[at+2+2*side]=asuint(float4(z.bottom,0));
+}
+
+[numthreads(64,1,1)]
+void main(uint3 tid:SV_DispatchThreadID)
+{
+    uint index=tid.x+tid.y*p.rowSize;
+    if(p.phase==32)
+    {
+        if(index<p.slabs) work[ownerBase(index)]=uint4(unused);
+        return;
+    }
+    if(index>=p.patchCount) return;
+    uint status;
+    InterlockedOr(scratch[0].x,0,status);
+    if(status!=0) return;
+    uint i=p.firstPatch+index,h=contactBase(i),dst=resultBase(i);
+    if(scratch[h+1].w==0)
+    {
+        if(p.phase==34) for(uint j=0;j<8;++j) work[dst+j]=0;
+        return;
+    }
+    uint2 ids=scratch[h].xy;
+    uint4 task=work[taskBase(i)];
+    bool route=(p.flags&4)!=0;
+    Pair a=contactMotion(ids.x,false),b=contactMotion(ids.y,false);
+    Pair da=contactMotion(ids.x,true),db=contactMotion(ids.y,true);
+    if(p.phase==33)
+    {
+        if(any(task.xy==0) || !finitePair(a) || !finitePair(b) || !finitePair(da) || !finitePair(db))
+        { fail(16384); return; }
+        if(!route) return;
+        bool self=false;
+        if(min(ids.x,ids.y)>=p.bodies) self=links[ids.x-p.bodies].tree==links[ids.y-p.bodies].tree;
+        if(!claim(i,ids.x,task.z)) { fail(8192); return; }
+        if(self)
+        {
+            if(task.z!=task.w || task.x!=task.y) fail(8192);
+        }
+        else if(!claim(i,ids.y,task.w)) fail(8192);
+        return;
+    }
+    ContactState s=solveContact(i,a,b,da,db,float2(task.xy),(p.flags&1)!=0,(p.flags&2)!=0);
+    if(!finitePair(s.v0) || !finitePair(s.v1) || !finitePair(s.imp0) || !finitePair(s.imp1))
+    { fail(8); return; }
+    work[dst]=asuint(float4(s.v0.top,0));
+    work[dst+1]=asuint(float4(s.v0.bottom,0));
+    work[dst+2]=asuint(float4(s.v1.top,0));
+    work[dst+3]=asuint(float4(s.v1.bottom,0));
+    work[dst+4]=asuint(float4(s.imp0.top,0));
+    work[dst+5]=asuint(float4(s.imp0.bottom,0));
+    work[dst+6]=asuint(float4(s.imp1.top,0));
+    work[dst+7]=asuint(float4(s.imp1.bottom,0));
+    if(!route) return;
+    if(ids.x>=p.bodies) emit(task.z,ids.x,0,s.imp0);
+    if(ids.y>=p.bodies) emit(task.w,ids.y,task.z==task.w?1:0,s.imp1);
+}

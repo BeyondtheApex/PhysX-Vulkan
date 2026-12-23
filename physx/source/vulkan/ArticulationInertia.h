@@ -17,9 +17,10 @@ class ArticulationInertia final : public ComputePass
         PxU32 flags,mimics,tendons,attachments,slabs;
         PxU32 bodies,patches,points;
         float bounce,contactBias;
+        PxU32 firstPatch,patchCount;
     } p={};
-    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish,advance,mimic,tendon,external,contactPrep;
-    bool hasState=false;
+    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish,advance,mimic,tendon,external,contactPrep,contactSolve;
+    bool hasState=false,hasContactWork=false,velocityPublished=false;
     VkBuffer output=VK_NULL_HANDLE;
     void recordPreparation(VkCommandBuffer target,bool continuing);
     bool recordSolver(VkCommandBuffer target,ComputePass& stage,PxU32 phase,PxU32 flags);
@@ -29,6 +30,7 @@ public:
         const Buffer& input;
         PxU32 bodies,patches,points;
         float bounce,bias;
+        const Buffer* work=nullptr;
     };
     struct JointSetup
     {
@@ -44,7 +46,7 @@ public:
         PxU32 slabs=0;
         const ContactSetup* contacts=nullptr;
     };
-    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner),mimic(owner),tendon(owner),external(owner),contactPrep(owner) {}
+    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner),mimic(owner),tendon(owner),external(owner),contactPrep(owner),contactSolve(owner) {}
     bool init();
     // Scratch layout. Check status before consuming COM or link results. Bindings must
     // remain unchanged until all recorded commands complete.
@@ -90,6 +92,12 @@ public:
         return PxU64(patches)*sizeof(articulation::ContactPatch)+
                (PxU64(points)+4*PxU64(patches))*sizeof(articulation::ContactRow);
     }
+    static PxU64 contactWorkBytes(PxU32 bodies,PxU32 patches,PxU32 slabs)
+    {
+        return PxU64(bodies)*sizeof(articulation::ContactRigid)+
+               PxU64(patches)*(sizeof(articulation::ContactTask)+sizeof(articulation::ContactResult))+
+               PxU64(slabs)*sizeof(articulation::Vec);
+    }
     static PxU64 inputBytes(PxU32 trees,PxU32 links,PxU32 dofs,PxU32 mimics,PxU32 tendons=0,PxU32 attachments=0)
     {
         return PxU64(links)*sizeof(articulation::Frame)+PxU64(dofs)*sizeof(articulation::Control)+
@@ -113,6 +121,12 @@ public:
     // After record(), issue one pass per solver phase. This keeps contact
     // coupling and integration points explicit to the caller.
     bool recordIteration(VkCommandBuffer target,const articulation::Iteration& iteration);
+    // Solve one contiguous partition of extended contacts, retaining the
+    // applied forces for subsequent iterations. Publish velocities first.
+    // When route is set, link impulses also populate the bound external
+    // slabs. Follow with recordPartitionVelocities or recordExternalImpulses.
+    bool recordContactIteration(VkCommandBuffer target,PxU32 first,PxU32 count,float elapsed,
+                                bool velocityPass,bool friction,bool route);
     // With per-substep forces, record once before each TGS position
     // iteration, including when that iteration has two constraint passes.
     bool recordSubstepForces(VkCommandBuffer target);

@@ -1143,6 +1143,6 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
 bool writeArticulations(FILE* file)
 {
     for(unsigned i=0;i<regression::articulation::batchCount;++i) if(!cudaArticulation::writeBatch(file,regression::articulation::Batch(i))) return false;
-    std::printf("Upstream forwardDynamics: 16 articulation batches, 12 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, external solver slabs, partition dependencies and velocity previews, extended contact preparation, internal rows, PGS/TGS sweeps, velocity output, PGS position velocity save, TGS substep forces pose integration, eight consecutive frame updates, link forces and sleep\n");
+    std::printf("Upstream forwardDynamics: 16 articulation batches, 12 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, external solver slabs, partition dependencies and velocity previews, extended contact preparation and solving, internal rows, PGS/TGS sweeps, velocity output, PGS position velocity save, TGS substep forces pose integration, eight consecutive frame updates, link forces and sleep\n");
     return true;
 }

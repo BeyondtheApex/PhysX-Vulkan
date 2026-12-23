@@ -718,6 +718,8 @@ struct ContactTrace
 {
     size_t patches=0,points=0,friction=0,torsion=0,values=0,different=0;
     float peak=0.f;
+    size_t routed=0,selfSlots=0,solves=0,broken=0,solvedValues=0,solveDifferences=0;
+    float solvePeak=0;
     bool run(unsigned mode,DeviceBatch& gpu,const Batch& b,std::istream& ref,bool oblique)
     {
         auto& pass=gpu.pass;
@@ -730,6 +732,19 @@ struct ContactTrace
         DeviceBatch extra(pass);
         if(!extra.joints.create(pass.ctx,pass.contactInputBytes(nl,nb,nc,n),true) ||
            !extra.scratch.create(pass.ctx,head+tail,true)) return false;
+        const uint32_t ns=cases.slabs;
+        if(!extra.banks.create(pass.ctx,pass.contactWorkBytes(nb,nc,ns),true) ||
+           !extra.ranges.create(pass.ctx,nt*sizeof(ImpulseRange)+ns*sizeof(ImpulseSlab),true)) return false;
+        auto* rigid=static_cast<ContactRigid*>(extra.banks.mapped);
+        auto* task=reinterpret_cast<ContactTask*>(rigid+nb);
+        auto* solved=reinterpret_cast<ContactResult*>(task+nc);
+        std::memcpy(rigid,cases.rigid.data(),nb*sizeof(ContactRigid));
+        for(uint32_t i=0;i<nc;++i) task[i]={1+i%3,1+i%4,UINT32_MAX,UINT32_MAX};
+        auto* ranges=static_cast<ImpulseRange*>(extra.ranges.mapped);
+        auto* slabs=reinterpret_cast<ImpulseSlab*>(ranges+nt);
+        std::memcpy(ranges,cases.ranges.data(),nt*sizeof(ImpulseRange));
+        for(uint32_t i=0;i<ns;++i)
+            slabs[i]={UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX,{},{}};
         auto* input=static_cast<unsigned char*>(extra.joints.mapped);
         size_t cursor=0;
         auto append=[&](const auto& items)
@@ -744,18 +759,22 @@ struct ContactTrace
         append(cases.points);
         append(cases.anchors);
         if(cursor!=extra.joints.size) return false;
-        auto prepare=[&](const physx::vk::Buffer& src,const physx::vk::Buffer& dst)
+        auto prepare=[&](const physx::vk::Buffer& src,const physx::vk::Buffer& dst,const physx::vk::Buffer* work=nullptr)
         {
-            physx::vk::ArticulationInertia::ContactSetup contacts={src,nb,nc,n,cases.bounce,cases.bias};
+            physx::vk::ArticulationInertia::ContactSetup contacts={src,nb,nc,n,cases.bounce,cases.bias,work?work:&extra.banks};
             physx::vk::ArticulationInertia::JointSetup setup={gpu.joints,b.stepDt,b.tgs,true};
             setup.contacts=&contacts;
+            setup.externalImpulses=&extra.ranges;
+            setup.slabs=ns;
             return pass.prepare(nt,nl,nd,b.gravityDt,b.substeps,b.local,gpu.ranges,gpu.links,gpu.dofs,
                                 dst,&gpu.queries,np,b.pathCells,&setup);
         };
-        auto smallIn=extra.joints,smallOut=extra.scratch;
+        auto smallIn=extra.joints,smallOut=extra.scratch,smallWork=extra.banks;
+        --smallWork.size;
         --smallIn.size;
         --smallOut.size;
         if(prepare(smallIn,extra.scratch) || prepare(extra.joints,smallOut) ||
+           prepare(extra.joints,extra.scratch,&smallWork) || prepare(extra.joints,extra.scratch,&extra.scratch) ||
            prepare(extra.scratch,extra.scratch) || !prepare(extra.joints,extra.scratch)) return false;
         const auto* result=static_cast<const unsigned char*>(extra.scratch.mapped)+head;
         if(mode==0 || mode==11)
@@ -824,13 +843,155 @@ struct ContactTrace
             for(uint32_t j=h.firstRow;j<h.firstRow+h.normalCount+h.frictionCount;++j)
                 if(!check(data+j,rows.data()+j,sizeof(ContactRow),false,j)) return false;
         }
+        std::vector<ContactSample> samples(nc);
+        for(unsigned iter=0;iter<ContactCases::iterations;++iter)
+        {
+            if(!ref.read(reinterpret_cast<char*>(samples.data()),nc*sizeof(ContactSample)) || !pass.begin()) return false;
+            if(iter==0)
+            {
+                if(pass.recordContactIteration(pass.cmd,0,nc,0,false,true,false) ||
+                   !pass.recordOutputVelocity(pass.cmd) ||
+                   pass.recordContactIteration(pass.cmd,1,nc,0,false,true,false) ||
+                   pass.recordContactIteration(pass.cmd,0,0,0,false,true,false) ||
+                   pass.recordContactIteration(pass.cmd,0,nc,-1,false,true,false) ||
+                   (b.tgs && pass.recordContactIteration(pass.cmd,0,nc,0,false,false,false))) return false;
+            }
+            if(iter==3) std::memcpy(task,cases.tasks.data(),nc*sizeof(ContactTask));
+            const uint32_t split=nc/2;
+            const auto solve=[&](uint32_t first,uint32_t count)
+            {
+                return pass.recordContactIteration(pass.cmd,first,count,b.stepDt*iter,iter>=2,b.tgs || iter!=0,iter==3);
+            };
+            if(!solve(split,nc-split) || !solve(0,split) || !pass.finish() ||
+               *static_cast<const uint32_t*>(extra.scratch.mapped)) return false;
+            auto compare=[&](float x,float y,uint32_t i,unsigned j)
+            {
+                if(!std::isfinite(x) || !std::isfinite(y)) return false;
+                ++solvedValues;
+                if(x==y) return true;
+                if(++solveDifferences<=10)
+                    std::fprintf(stderr,"Contact solve %u oblique %d iter %u patch %u slot %u: %.9g vs CUDA %.9g\n",
+                                 mode,int(oblique),iter,i,j,double(x),double(y));
+                solvePeak=std::max(solvePeak,std::abs(x-y));
+                return true;
+            };
+            for(uint32_t i=0;i<nc;++i)
+            {
+                const auto& h=headers[i].data;
+                if(actual[i].data.broken!=samples[i].broken) return false;
+                broken+=samples[i].broken;
+                ++solves;
+                float x[32],y[32];
+                std::memcpy(x,solved+i,sizeof(x));
+                std::memcpy(y,&samples[i].result,sizeof(y));
+                for(unsigned j=0;j<32;++j) if(!compare(x[j],y[j],i,j)) return false;
+                for(unsigned j=0;j<h.normalCount+h.frictionCount;++j)
+                    if(!compare(data[h.firstRow+j].data.impulse,samples[i].forces[j],i,j+32)) return false;
+            }
+        }
+        // Compare every live external slot with the CUDA result before
+        // the tree sweep consumes and clears it.
+        std::vector<ImpulseSlab> expected(ns,{UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX,{},{}});
+        for(uint32_t i=0;i<nc;++i)
+        {
+            const auto& m=cases.patches[i];
+            if(!m.count) continue;
+            auto assign=[&](uint32_t id,uint32_t slot,bool second,Spatial z)
+            {
+                if(id<nb) return;
+                uint32_t link=id-nb;
+                uint32_t local=link-b.trees[b.links[link].tree].first;
+                if(second) {expected[slot].link1=local; expected[slot].z1=z; ++selfSlots;}
+                else {expected[slot].link0=local; expected[slot].z0=z; ++routed;}
+            };
+            assign(m.bodyA,task[i].slot0,false,samples[i].result.impulse0);
+            assign(m.bodyB,task[i].slot1,task[i].slot0==task[i].slot1,samples[i].result.impulse1);
+        }
+        // Signed zero is immaterial in both force and torque.
+        auto same=[](Spatial x,Spatial y)
+        {
+            return x.top.x==y.top.x && x.top.y==y.top.y && x.top.z==y.top.z &&
+                   x.bottom.x==y.bottom.x && x.bottom.y==y.bottom.y && x.bottom.z==y.bottom.z;
+        };
+        for(uint32_t i=0;i<ns;++i)
+        {
+            const auto& x=slabs[i];
+            const auto& y=expected[i];
+            if(x.link0!=y.link0 || x.link1!=y.link1 || x.next0!=UINT32_MAX || x.next1!=UINT32_MAX ||
+               !same(x.z0,y.z0) || !same(x.z1,y.z1)) return false;
+        }
+        const auto consume=[&]()
+        {
+            if(!pass.recordExternalImpulses(pass.cmd) || !pass.recordOutputVelocity(pass.cmd) ||
+               !pass.finish() || *static_cast<const uint32_t*>(extra.scratch.mapped)) return false;
+            for(uint32_t i=0;i<ns;++i)
+                if(slabs[i].link0!=UINT32_MAX || slabs[i].link1!=UINT32_MAX ||
+                   !same(slabs[i].z0,{}) || !same(slabs[i].z1,{})) return false;
+            return true;
+        };
+        if(!pass.begin() || !consume()) return false;
+        if(mode==0 || mode==1)
+        {
+            const auto plane=pass.bytes(nt,nl,nd,b.local,np,0,true)+nl*(sizeof(SolverLink)+sizeof(SolverFeedback))+nd*sizeof(Vec);
+            const auto* published=static_cast<const unsigned char*>(extra.scratch.mapped)+plane;
+            // Feed the same reducer from CUDA's impulses. Confirm the solver's
+            // output reaches the identical set of published link velocities.
+            std::vector<unsigned char> snapshot(published,published+2*nl*sizeof(Vec));
+            std::memcpy(slabs,expected.data(),ns*sizeof(ImpulseSlab));
+            if(!pass.begin()) return false;
+            pass.record(pass.cmd);
+            if(!pass.recordOutputVelocity(pass.cmd) || !consume() ||
+               std::memcmp(snapshot.data(),published,snapshot.size())) return false;
+            if(!pass.begin()) return false;
+            pass.record(pass.cmd);
+            if(!pass.recordOutputVelocity(pass.cmd) ||
+               !pass.recordContactIteration(pass.cmd,0,nc,b.stepDt*3,true,true,true) ||
+               !consume()) return false;
+            // Compare single submission with a split at the solver/reducer boundary.
+            snapshot.assign(published,published+2*nl*sizeof(Vec));
+            if(!pass.begin()) return false;
+            pass.record(pass.cmd);
+            if(!pass.recordOutputVelocity(pass.cmd) ||
+               !pass.recordContactIteration(pass.cmd,0,nc,b.stepDt*3,true,true,true) ||
+               !pass.finish() || !pass.begin() || !consume() ||
+               std::memcmp(snapshot.data(),published,snapshot.size())) return false;
+            auto reject=[&](uint32_t status)
+            {
+                if(!pass.begin()) return false;
+                pass.record(pass.cmd);
+                std::memset(solved,0xfe,nc*sizeof(ContactResult));
+                if(!pass.recordOutputVelocity(pass.cmd) ||
+                   !pass.recordContactIteration(pass.cmd,0,nc,0,false,true,true) || !pass.finish() ||
+                   *static_cast<const uint32_t*>(extra.scratch.mapped)!=status) return false;
+                const auto* dst=reinterpret_cast<const unsigned char*>(solved);
+                if(!std::all_of(dst,dst+nc*sizeof(ContactResult),[](unsigned char x){return x==0xfe;})) return false;
+                for(uint32_t i=0;i<ns;++i)
+                    if(slabs[i].link0!=UINT32_MAX || slabs[i].link1!=UINT32_MAX) return false;
+                return true;
+            };
+            task[1].references0=0;
+            if(!reject(BadContact)) return false;
+            task[1]=cases.tasks[1];
+            task[1].slot1=ns;
+            if(!reject(BadImpulse)) return false;
+            task[1]=cases.tasks[1];
+            // Patches 1 and 2 address different links on the same tree.
+            task[2].slot0=task[1].slot1;
+            if(!reject(BadImpulse)) return false;
+            task[2]=cases.tasks[2];
+        }
         return gpu.bind(b,gpu.scratch);
     }
     bool report() const
     {
+        std::printf("Articulation contact routing: %zu slots, %zu self pairs\n",routed,selfSlots);
+        std::printf("Articulation contact solve: %zu patches, %zu broken, %zu/%zu differences, max %.9g\n",
+                    solves,broken,solveDifferences,solvedValues,double(solvePeak));
         std::printf("Articulation contact prep: %zu patches, %zu points, %zu friction, %zu torsion, %zu/%zu differences, max %.9g\n",
                     patches,points,friction,torsion,different,values,double(peak));
-        return patches==77076 && points==300584 && friction==154108 && torsion==3732 && values==16399968 && !different;
+        return routed==91176 && selfSlots==14076 && solves==308304 && broken==128118 &&
+               solvedValues==11684496 && !solveDifferences && patches==77076 && points==300584 &&
+               friction==154108 && torsion==3732 && values==16399968 && !different;
     }
 };
 
