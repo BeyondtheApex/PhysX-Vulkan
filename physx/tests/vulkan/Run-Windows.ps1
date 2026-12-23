@@ -67,6 +67,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]ParticleDensity.inl') -or
                 !($dependencies -match 'vulkan[/\\]ParticleSolve.inl') -or
                 !($dependencies -match 'vulkan[/\\]ParticleFrame.inl') -or
+                !($dependencies -match 'vulkan[/\\]ParticleVorticity.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneBodies.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneRead.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneD6Read.inl') -or
@@ -226,6 +227,12 @@ function Invoke-ParticleRegression {
         !($density -match 'OpAtomicOr') -or !($density -match 'NoContraction') -or
         ($density -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
         throw 'Particle density lost validation, FP32 arithmetic or ordered traversal'
+    }
+    $curl = spirv-dis "$build/vulkan/ParticleVorticity.spv"
+    if ($LASTEXITCODE -or !($curl -match 'OpLoopMerge') -or !($curl -match ' Fma ') -or
+        !($curl -match 'OpAtomicOr') -or !($curl -match 'NoContraction') -or
+        ($curl -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
+        throw 'Particle vorticity lost ordered traversal, validation or FP32 arithmetic'
     }
     $frame = spirv-dis "$build/vulkan/ParticleFrame.spv"
     if ($LASTEXITCODE -or !($frame -match ' Fma ') -or !($frame -match 'OpAtomicOr') -or

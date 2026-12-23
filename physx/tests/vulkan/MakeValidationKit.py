@@ -40,7 +40,7 @@ def main():
     if files.keys() != FILES:
         raise SystemExit("Validation kit file list mismatch")
     final_steps = {"bp": "Contact scan:", "resources": "Vulkan resource recovery:",
-                   "particles": "Particle frame: 32 cases", "tgs": "Articulation publication:"}
+                   "particles": "Particle vorticity:", "tgs": "Articulation publication:"}
     devices = set()
     for program, marker in final_steps.items():
         log = args.build / f"{program}.log"
@@ -60,7 +60,7 @@ def main():
         if not f.read(32).startswith(b"PhysX-4f5f4773/TGS/68\0"):
             raise SystemExit("Unexpected TGS reference format")
     with files["ref/particles.ref"].open("rb") as f:
-        if not f.read(32).startswith(b"PhysX-4f5f4773/Particles/8\0"):
+        if not f.read(32).startswith(b"PhysX-4f5f4773/Particles/9\0"):
             raise SystemExit("Unexpected particle reference format")
     manifest = {"format": 2, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}

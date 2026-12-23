@@ -128,6 +128,15 @@ static void fluidReference(Case& c,PxgParticleSystem& ps,std::ofstream& out)
         ps_finalizeParticlesLaunch<<<blocks,256>>>(instance.data,0,1.f/c.dt,c.mixing());
         check(cudaGetLastError());
     }
+    std::vector<U> curlWords(4*n);
+    Device<U> curl(curlWords.data(),4*n);
+    ps.mCurl=reinterpret_cast<float4*>(curl.data);
+    check(cudaMemcpy(instance.data,&ps,sizeof(ps),cudaMemcpyHostToDevice));
+    ps_vorticityConfinementLaunch<<<blocks,256>>>(instance.data,active.data);
+    check(cudaGetLastError());
+    ps_solveVelocityLaunch<<<blocks,256>>>(instance.data,active.data,c.dt);
+    check(cudaGetLastError());
+    curl.save(curlWords,out);
     ps_integrateLaunch<<<blocks,256>>>(instance.data,active.data,c.dt,c.epsilon());
     check(cudaGetLastError());
     std::vector<U> frame(32*n+2*n*c.limit());

@@ -2,12 +2,13 @@
 struct FrameChecks
 {
     vk::ParticleFrame pass;
+    U spinErrors[2]={},spinChecks[2]={},moving[2]={};
     U differences[3]={},checks[3]={},cases=0;
     explicit FrameChecks(vk::Context& ctx):pass(ctx) {}
     struct Fixture
     {
         VkDevice device;
-        vk::Buffer buffers[5];
+        vk::Buffer buffers[7];
         explicit Fixture(VkDevice d):device(d) {}
         ~Fixture() { for(auto& b:buffers) b.destroy(device); }
     };
@@ -67,7 +68,7 @@ struct FrameChecks
         std::puts("Particle frame guards: 9 rejected inputs and recovery passed");
         return true;
     }
-    bool run(const Case& c,std::istream& input)
+    bool run(const Case& c,std::istream& input,vk::ParticleDensity& density)
     {
         if(c.diffuse()) return true;
         ++cases;
@@ -85,6 +86,10 @@ struct FrameChecks
             if(!buffers[i].create(pass.ctx,sizesInBytes[i],true,false,true)) return false;
             if(i<4) std::memcpy(buffers[i].mapped,initial[i],sizesInBytes[i]);
         }
+        if(!buffers[5].create(pass.ctx,4*c.neighbors.size(),true,false,true) ||
+           !buffers[6].create(pass.ctx,4*c.fluid.size(),true,false,true)) return false;
+        std::memcpy(buffers[5].mapped,c.neighbors.data(),4*c.neighbors.size());
+        std::memset(buffers[6].mapped,0,4*c.fluid.size());
         auto prepare=[&]() { return pass.prepare(pass.cmd,g,m,buffers[0],buffers[1],buffers[2],buffers[3]); };
         if(!pass.init() || !pass.begin()) return false;
         if(pass.prepare(pass.cmd,g,m,buffers[0],buffers[1],buffers[0],buffers[3])) return false;
@@ -92,6 +97,10 @@ struct FrameChecks
         if(prepare()) return false;
         buffers[3].size+=20;
         if(!prepare()) return false;
+        const vk::ParticleFluid f={c.radius(),c.restOffset(),c.restDensity(),c.surfaceScale(),
+            c.spiky1(),c.spiky2(),c.lambda(),c.boundary(),c.potentials(),c.disabled()};
+        vk::ParticlePredict::Neighborhood job={buffers[5],c.limit(),.0625f,c.hasRest()};
+        if(!density.velocity(pass.cmd,g,f,buffers[0],buffers[1],job,buffers[6])) return false;
         VkMemoryBarrier b={};
         b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
         b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
@@ -118,6 +127,18 @@ struct FrameChecks
         vkCmdPipelineBarrier(pass.cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_HOST_BIT,
                              0,1,&b,0,nullptr,0,nullptr);
         if(!pass.finish() || offset!=bytes) return false;
+        std::vector<U> curl(8*n);
+        if(!input.read(reinterpret_cast<char*>(curl.data()),32*n)) return false;
+        const auto* spin=static_cast<const U*>(buffers[6].mapped);
+        if(spin[0]) return false;
+        for(U j=0;j<8*n;++j)
+        {
+            const U k=j/(4*n),actual=spin[4+4*groups+8*n+j];
+            ++spinChecks[k];
+            moving[k]+=j%4!=3 && (actual&0x7fffffffu)!=0;
+            if(actual!=curl[j] && spinErrors[k]++<5)
+                std::printf("Curl n=%u m=%u i=%u %08x vs %08x\n",n,c.mode,j,actual,curl[j]);
+        }
         const auto* result=static_cast<const U*>(buffers[4].mapped);
         std::vector<U> ref(bytes/4);
         if(!input.read(reinterpret_cast<char*>(ref.data()),bytes)) return false;
@@ -138,6 +159,8 @@ struct FrameChecks
     {
         std::printf("Particle frame: %u cases, step %u/%u, finalize %u/%u, integration %u/%u differ\n",
             cases,differences[0],checks[0],differences[1],checks[1],differences[2],checks[2]);
-        return cases==32 && !differences[0] && !differences[1] && !differences[2];
+        std::printf("Particle vorticity: %u/%u curls, %u/%u impulses differ, %u and %u nonzero xyz\n",
+            spinErrors[0],spinChecks[0],spinErrors[1],spinChecks[1],moving[0],moving[1]);
+        return moving[0] && moving[1] && !spinErrors[0] && !spinErrors[1] && cases==32 && !differences[0] && !differences[1] && !differences[2];
     }
 };

@@ -26,25 +26,30 @@ struct ParticleIteration
 // Temporary derived values and particle results follow the published region.
 class ParticleDensity : public ComputePass
 {
-    ComputePass solver;
+    ComputePass solver,spin;
     ParticleFrame frame;
     VkDescriptorSet alternate[2]={};
     void dispatchDensity(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,PxU32);
     bool prepareDensity(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,const Buffer&,const Buffer&,
                         const Buffer&,const ParticlePredict::Neighborhood&,const Buffer&);
     bool validate(const ParticleGrid&,const ParticleFluid&,const Buffer&,const Buffer&,
-                  const ParticlePredict::Neighborhood&,const Buffer&,const Buffer&) const;
+                  const ParticlePredict::Neighborhood&,const Buffer&,const Buffer*) const;
 public:
-    explicit ParticleDensity(Context& ctx_) : ComputePass(ctx_),solver(ctx_),frame(ctx_) {}
+    explicit ParticleDensity(Context& ctx_) : ComputePass(ctx_),solver(ctx_),spin(ctx_),frame(ctx_) {}
     bool init();
     bool record(VkCommandBuffer target,const ParticleGrid&,const ParticleFluid&,
                 const Buffer& ordered,const Buffer& metadata,const Buffer& upstream,
                 const ParticlePredict::Neighborhood&,const Buffer& result);
+    // Velocity post-pass. Write 4*n curl and 4*n velocity correction
+    // words after the boundary bank. Caller clears status words 0 and 2.
+    bool velocity(VkCommandBuffer target,const ParticleGrid&,const ParticleFluid&,
+                  const Buffer& ordered,const Buffer& metadata,const ParticlePredict::Neighborhood&,
+                  const Buffer& result);
     // Includes record. Stage raw deltas, new accumulators and impulses in
     // 8*n + 2*n*limit scratch words following boundary densities. Reuse
     // density scratch. State's fourth float4 bank holds sorted accumulators.
     // Optional motion runs a self-contained particle frame. Its final
-    // integration reuses dead Jacobi scratch for zero velocity corrections.
+    // integration consumes vorticity impulses in dead Jacobi scratch.
     // Use separate passes when external constraints contribute corrections.
     bool solve(VkCommandBuffer target,const ParticleGrid&,const ParticleFluid&,const ParticleIteration&,
                const Buffer& ordered,const Buffer& metadata,const Buffer& upstream,

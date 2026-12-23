@@ -310,6 +310,15 @@ bool test(vk::Context& ctx,std::ifstream& input)
             Case integrated(n,m);
             Batch chain(pass,density);
             if(!chain.execute(integrated,Batch::Frame)) return false;
+            std::vector<U> curl(4*n);
+            if(!input.read(reinterpret_cast<char*>(curl.data()),16*n)) return false;
+            for(U i=0;i<4*n;++i)
+            {
+                const U actualCurl=integrated.fluid[4+4*groups+8*n+i];
+                if(actualCurl!=curl[i] && frameErrors++<6)
+                    std::printf("Particle chain curl n=%u m=%u i=%u %08x vs %08x\n",n,m,i,actualCurl,curl[i]);
+            }
+            frameWords+=4*n;
             const U count=32*n+2*n*c.limit();
             std::vector<U> expected(count),actual(count);
             if(!input.read(reinterpret_cast<char*>(expected.data()),4*count)) return false;
@@ -321,7 +330,7 @@ bool test(vk::Context& ctx,std::ifstream& input)
                 if(actual[i]!=expected[i] && frameErrors++<6)
                     std::printf("Particle chain n=%u m=%u i=%u %08x vs %08x\n",n,m,i,actual[i],expected[i]);
         }
-        if(!frames.run(c,input)) return false;
+        if(!frames.run(c,input,density)) return false;
         for(U i=0;i<c.neighbors.size();++i)
         {
             if(c.neighbors[i]!=ref.neighbors[i] && neighborErrors++<6)

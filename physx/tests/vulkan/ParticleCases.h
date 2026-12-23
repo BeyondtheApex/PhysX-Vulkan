@@ -7,7 +7,7 @@
 namespace particleFixture
 {
 using U=uint32_t;
-constexpr char version[]="PhysX-4f5f4773/Particles/8";
+constexpr char version[]="PhysX-4f5f4773/Particles/9";
 constexpr U groups=17,materials=5,stride=15;
 constexpr U sizes[]={1,31,128,129,1025,65539,8193,4095};
 struct V { float x,y,z,w; };
@@ -92,6 +92,7 @@ struct Case
             material[13]=word(.89f);
             material[14]=word(.94f);
             material[1]=word(i==4?256.f:.176f*float(i));
+            material[7]=word(i==4?0.f:.024f*float(i+1));
             material[8]=word(i%2?.64f:0.f);
             material[9]=word(.03f*float(i));
             material[3]=word(.67f*(float(i)-1.f));

@@ -53,9 +53,15 @@ python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validatio
 
 [子步、速度混合和回写](source/vulkan/ParticleFrame.slang)对照原版 `ps_stepParticlesLaunch`、`ps_finalizeParticlesLaunch` 和 `ps_integrateLaunch`。TGS 第一次从排序后的原始位置推进，此后从当前位置推进。只有位置迭代调用 step，速度迭代结束后才按位移推断的速度做混合，开启逐轮外力时跳过混合。限速时先得到舍入后的单位向量，再乘速度上限。位置和累计位移分别用融合乘加。回写时按位移阈值、锁轴和逆质量选择输出，检查两张索引表互为逆映射，避免两个线程写到同一槽。独立回写允许传入非零速度修正，按权重平均后清零动态粒子的修正。
 
-当前对照格式 `PhysX-4f5f4773/Particles/8`。32 组[独立测试](tests/vulkan/ParticleFrameRegression.h)逐步比较 10,130,048 个子步状态字、5,065,024 个帧末混合状态字和 6,331,536 个积分结果及工作区字，本机均与[原版 CUDA](tests/vulkan/ParticleFrameReference.cuh)逐位一致。另有 9 种异常及恢复测试。为分离运算误差，独立测试也直接调用混合内核验证非 TGS 输入，并为积分传入专门构造的非零速度修正。
+格式 `PhysX-4f5f4773/Particles/8`。32 组[独立测试](tests/vulkan/ParticleFrameRegression.h)逐步比较 10,130,048 个子步状态字、5,065,024 个帧末混合状态字和 6,331,536 个积分结果及工作区字，本机均与[原版 CUDA](tests/vulkan/ParticleFrameReference.cuh)逐位一致。另有 9 种异常及恢复测试。为分离运算误差，独立测试也直接调用混合内核验证非 TGS 输入，并为积分传入专门构造的非零速度修正。
 
 [组合测试](tests/vulkan/ParticleRegression.cpp)在同一命令缓冲区串联预积分、排序、邻域、子步、密度求解、更新、速度混合和无外部速度修正的回写。12 组输入的排序状态、原始顺序状态和冲量共 9,011,704 个字逐位一致。比较对象仅为粒子间接触。TGS 样本取 4 个位置子步，其余迭代仅求解和更新。普通样本直接在预积分结果上求解。固定测试系数由调用方传入。此路径未执行粒子与刚体、可变形体或单向接触的约束，也没有引入涡量修正。组合测试不比较原始速度散度，该差异仍由独立测试跟踪。
+
+当前对照格式 `PhysX-4f5f4773/Particles/9`。[涡量约束](source/vulkan/ParticleVorticity.slang)在帧末速度混合后、原始顺序回写前执行。第一轮按相邻流体的位置和速度计算旋度及大小。第二轮只累加相同相位的旋度大小梯度，归一化后与当前旋度做叉积，乘以帧步长、静止密度倒数及材料涡量系数。旋度和速度修正复用 Jacobi 临时区。积分读取修正和权重，完成后清零可动粒子的修正。独立调用时检查工作区状态字 0，失败时暂存结果不可用。
+
+5.9.1 的 `ps_vorticityConfinementLaunch` 在预取下一个位置时仍通过旧索引读取速度。邻居序列 A、B、C 对应速度序列 A、A、B。这里全部索引有效，Vulkan 保留原版配对。两邻居诊断用例的旋度 z 分量为 0.5，若同索引配对则为零。另测 4 种无效输入和恢复。速度修正从正零开始累加，保留 CUDA 结果的零符号。
+
+原版 `ps_vorticityConfinementLaunch` 和 `ps_solveVelocityLaunch` 对照中，旋度与大小、速度修正与权重各 1,266,256 个分量逐位一致，含 130,041 个非零旋度坐标分量和 28,887 个非零速度修正坐标分量。组合测试增加帧末旋度和涡量约束，9,210,360 个字逐位一致。此测试不覆盖弥散粒子的生成、耦合约束或公开粒子系统调度。
 
 [PBD 材料公开接口](source/physx/src/NpPhysics.cpp)在 Vulkan 无 CUDA 构建中复用 SDK 的 `NpPBDMaterial`、材料池、主表和事件队列。保持 `PxPhysics::createPBDMaterial`、分页枚举、引用计数及属性访问方式不变。每个场景在 `syncMaterialEvents` 时将事件应用到自己的低层材料表。未启用 CUDA 或 Vulkan 时仍保留原有行为。[公开接口测试](tests/vulkan/ParticleMaterialRegression.h)在原版 CUDA 和 Vulkan 各运行一次，创建 257 个材料，中途和全部创建后分别建一个 GPU 场景，核对 12 个属性的修改，交替推进两个场景，在事件尚未全部处理时释放并重建 129 个材料，最后释放全部材料并检查主表为空。此测试检查公开行为及两场景的事件处理能否完成，未对低层副本做逐字段读回。
 

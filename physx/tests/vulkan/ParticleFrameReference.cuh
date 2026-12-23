@@ -3,6 +3,9 @@ extern "C" __global__ void ps_stepParticlesLaunch(const PxgParticleSystem*,const
 extern "C" __global__ void ps_finalizeParticlesLaunch(const PxgParticleSystem*,PxU32,PxReal,PxReal);
 extern "C" __global__ void ps_integrateLaunch(PxgParticleSystem*,const PxU32*,PxReal,PxReal);
 
+extern "C" __global__ void ps_vorticityConfinementLaunch(PxgParticleSystem*,const PxU32*);
+extern "C" __global__ void ps_solveVelocityLaunch(PxgParticleSystem*,const PxU32*,PxReal);
+
 static void frameReference(Case& c,PxgParticleSystem ps,std::ofstream& out)
 {
     const U n=c.n,index=0,blocks=(n+127)/128;
@@ -11,6 +14,17 @@ static void frameReference(Case& c,PxgParticleSystem ps,std::ofstream& out)
     // corrections exercise the averaging path independently of contacts.
     check(cudaMemcpy(ps.mSortedPositions_InvMass,c.sorted.data(),64*n,cudaMemcpyHostToDevice));
     check(cudaMemcpy(ps.mUnsortedPositions_InvMass,c.state.data(),64*n,cudaMemcpyHostToDevice));
+    std::vector<U> spin(8*n);
+    Device<U> curl(spin.data(),8*n);
+    ps.mCurl=reinterpret_cast<float4*>(curl.data);
+    ps.mDelta=ps.mCurl+n;
+    ps.mCollisionIndex=reinterpret_cast<PxU32*>(ps.mDensityCollisionImpulses)+2*n*c.limit();
+    Device<PxgParticleSystem> velocity(&ps,1);
+    ps_vorticityConfinementLaunch<<<blocks,128>>>(velocity.data,active.data);
+    check(cudaGetLastError());
+    ps_solveVelocityLaunch<<<blocks,128>>>(velocity.data,active.data,c.dt);
+    check(cudaGetLastError());
+    curl.save(spin,out);
     auto initial=c.corrections();
     Device<U> work(initial.data(),initial.size());
     ps.mDelta=reinterpret_cast<float4*>(work.data+4);

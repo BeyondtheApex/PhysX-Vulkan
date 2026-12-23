@@ -31,8 +31,9 @@ struct FluidFixture
         vk::ParticleFluid f={1,.25f,.125f,1,1,1,1,0,true,false};
         vk::ParticlePredict::Neighborhood job={buffers[3],2,.0625f,false};
         vk::ParticleIteration it={.25f,1.f,1.f,2,false};
-        bool solving=false;
+        bool solving=false,spin=false;
         const auto record=[&]() {
+            if(spin) return density.velocity(density.cmd,g,f,buffers[0],buffers[1],job,buffers[4]);
             if(solving) return density.solve(density.cmd,g,f,it,buffers[0],buffers[1],buffers[2],job,buffers[4],buffers[5]);
             return density.record(density.cmd,g,f,buffers[0],buffers[1],buffers[2],job,buffers[4]);
         };
@@ -117,6 +118,31 @@ struct FluidFixture
         }
         if(grid[0]!=word(-.046875f) || grid[12]!=word(-.1875f) || state[36]!=0) return false;
         std::puts("Particle solve guards: 8 rejected stages, publication boundaries and recovery passed");
+        // A two-neighbor diagnostic distinguishes 5.9.1's lagged velocity
+        // from a same-index velocity: only the former has nonzero curl.
+        spin=true;
+        std::fill(grid,grid+51,0);
+        std::fill(grid+48,grid+51,0x400000u);
+        grid[4]=grid[9]=word(.5f);
+        grid[16]=grid[21]=word(1.f);
+        contacts[12]=1;
+        contacts[15]=2;
+        contacts[18]=2;
+        for(U code:{67108864u,2097152u,524288u,134217728u,0u})
+        {
+            result[0]=result[2]=0;
+            meta[5+7]=code==67108864?word(INFINITY):word(1.f);
+            contacts[15]=code==2097152?3:2;
+            contacts[18]=code==524288?3:2;
+            grid[16]=code==134217728?word(INFINITY):word(1.f);
+            std::fill(result+extent+12,result+extent+24,marker);
+            if(!execute() || result[0]!=code) return false;
+            if(code)
+                for(U i=extent+12;i<extent+24;++i) if(result[i]!=marker) return false;
+        }
+        if(result[extent+2]!=word(.5f) || result[extent+3]!=word(.5f) ||
+           result[extent+15]!=word(2.f)) return false;
+        std::puts("Particle vorticity guards: velocity order, 4 rejections and recovery passed");
         return true;
     }
 };
