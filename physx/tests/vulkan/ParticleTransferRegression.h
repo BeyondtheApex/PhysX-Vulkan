@@ -26,7 +26,7 @@ struct ParticleUsers
         return upload(s.positions,pos,16*n) && upload(s.velocities,vel,16*n) &&
                upload(s.phases,phase,4*n) && (!rest || upload(s.rest,rest,16*n));
     }
-    bool frame(VkCommandBuffer cmd,const Case& c,const vk::ParticleGrid& grid,vk::Buffer* gpu)
+    bool setup(const Case& c)
     {
         const U cuts[]={0,1,1,c.live/2,c.live};
         for(U i=0;i<4;++i)
@@ -35,20 +35,25 @@ struct ParticleUsers
             if(!init(i,m?m:1,m,0,c.state.data()+at,c.state.data()+c.n+at,c.meta.data()+1+at,
                      c.hasRest()?c.meta.data()+c.restBase()+4*at:nullptr)) return false;
         }
-        return transfer.gather(cmd,grid,gpu[0],gpu[1],gpu[5],slices,4);
+        return true;
     }
-    bool published(const Case& c) const
+    bool frame(VkCommandBuffer cmd,const Case& c,const vk::ParticleGrid& grid,vk::Buffer* gpu)
     {
+        return setup(c) && transfer.gather(cmd,grid,gpu[0],gpu[1],gpu[5],slices,4);
+    }
+    bool published(const Case& c,const vk::ParticleTransfer* layout=nullptr) const
+    {
+        if(!layout) layout=&transfer;
         for(U i=0;i<4;++i)
         {
             const auto& s=slices[i];
-            const U at=transfer.offset(i);
+            const U at=layout->offset(i);
             if(std::memcmp(s.positions.mapped,c.state.data()+at,16*s.count) ||
                std::memcmp(s.velocities.mapped,c.state.data()+c.n+at,16*s.count) ||
                std::memcmp(s.phases.mapped,c.meta.data()+1+at,4*s.count) ||
                (s.rest.handle && std::memcmp(s.rest.mapped,c.meta.data()+c.restBase()+4*at,16*s.count))) return false;
         }
-        return transfer.count()==c.live;
+        return layout->count()==c.live;
     }
 };
 

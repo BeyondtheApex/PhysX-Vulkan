@@ -2,6 +2,7 @@
 #include "ParticleDensity.h"
 #include "ParticleFrame.h"
 #include "ParticleTransfer.h"
+#include "ParticleSimulation.h"
 #include "ParticleTransferCases.h"
 #include "RegressionDevice.h"
 #include "ParticleCases.h"
@@ -272,6 +273,8 @@ struct Batch
     }
 };
 
+#include "ParticleSimulationRegression.h"
+
 bool test(vk::Context& ctx,std::ifstream& input)
 {
     vk::ParticlePredict pass(ctx);
@@ -325,6 +328,11 @@ bool test(vk::Context& ctx,std::ifstream& input)
             Case integrated(n,m);
             Batch chain(pass,density);
             if(!chain.execute(integrated,Batch::Frame) || integrated.aux[0] || integrated.fluid[0]) return false;
+            if(!ResidentChecks(ctx).run(pass,density,integrated))
+            {
+                std::printf("Resident chain failed n=%u mode=%u\n",n,m);
+                return false;
+            }
             std::vector<U> curl(4*n);
             if(!input.read(reinterpret_cast<char*>(curl.data()),16*n)) return false;
             for(U i=0;i<4*n;++i)
@@ -417,6 +425,7 @@ bool test(vk::Context& ctx,std::ifstream& input)
     for(U m=0;m<7;++m) std::printf("Particle mode %u position %u velocity %u\n",m,byMode[m][0],byMode[m][1]);
     std::printf("Particle iterations: %u, %u/%u differ, %u position changes, %u friction impulses\n",
                 iterations,changed,updated,positionChanges,friction);
+    std::puts("Particle residency: 12 multi-frame systems, cancellation, GPU rejection, recovery and empty layout passed");
     const bool fluidOK=fluid.report();
     if(!TransferChecks(ctx).run(pass,input)) { std::puts("Particle transfers failed"); return false; }
     if(input.peek()!=std::ifstream::traits_type::eof()) return false;
