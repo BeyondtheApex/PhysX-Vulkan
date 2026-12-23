@@ -2,6 +2,9 @@
 #include "TgsFrameCases.h"
 #include "DirectRigid.h"
 #include "DirectRigidCases.h"
+#include "RigidShapeCases.h"
+#include "RigidShapeBroadPhase.h"
+#include "BpBroadPhase.h"
 #include "TgsBodies.h"
 #include "ForceThreshold.h"
 #include "PrimitiveCases.h"
@@ -52,6 +55,7 @@ struct Inputs
 };
 
 #include "DirectRigidRegression.h"
+#include "RigidShapeRegression.h"
 #include "TgsD6Regression.h"
 static bool run(vk::TgsAverage& kernel,std::istream& reference)
 {
@@ -1240,7 +1244,8 @@ int main(int argc,char** argv)
     {
         vk::TgsAverage kernel(*static_cast<vk::Context*>(context));
         vk::TgsBodies pipeline(*static_cast<vk::Context*>(context));
-        ok=testDirectRigid(kernel.ctx,reference) && testD6(kernel.ctx,reference) && testThresholdKernel(kernel.ctx) && testSleepingContacts() && testJointIslands() &&
+        ok=testDirectRigid(kernel.ctx,reference) && testRigidShapes(kernel.ctx,reference) &&
+           testD6(kernel.ctx,reference) && testThresholdKernel(kernel.ctx) && testSleepingContacts() && testJointIslands() &&
            run(kernel,reference) && runBodies(pipeline,reference);
     }
     context->release();

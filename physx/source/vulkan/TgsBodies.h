@@ -38,7 +38,7 @@ public:
     // 16384 invalid or duplicate node, 32768 invalid rigid body input,
     // 65536 failed primitive generation or stale/incompatible manager,
     // 131072 invalid or unexpected joint lane, 262144 invalid raw joint input).
-    // Bits 24-26 propagate DirectRigid validation errors when chained.
+    // Bits 24-28 propagate DirectRigid validation errors when chained.
     // FrameStream also treats the solver bodies, generated prep frames and
     // node-to-solver map as scratch. Scene body state commits in finishFrame.
     // Generated references, headers and current cache

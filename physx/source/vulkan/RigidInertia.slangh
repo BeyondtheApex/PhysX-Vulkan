@@ -2,16 +2,8 @@
 struct Tensor { float3 x,y,z; };
 Tensor inertia(float4 q,float3 diagonal)
 {
-    float3 d=2.0*q.xyz;
-    // Match PxMat33(q), keeping the two diagonal subtractions in order.
-    // Form each signed cross term with the same rounded w product.
-    float3 oneMinus=mad(-d,q.xyz,float3(1));
-    precise float3 scaled=d.zyx*q.www;
-    float3 plus=mad(d.xxy,q.yzz,scaled);
-    float3 minus=mad(d.xxy,q.yzz,-scaled);
-    float3 rx=float3(mad(-d.z,q.z,oneMinus.y),minus.x,plus.y);
-    float3 ry=float3(plus.x,mad(-d.z,q.z,oneMinus.x),minus.z);
-    float3 rz=float3(minus.y,plus.z,mad(-d.y,q.y,oneMinus.x));
+    float3 rx,ry,rz;
+    rotationRows(q,rx,ry,rz);
     precise float3 dx=diagonal*rx,dy=diagonal*ry,dz=diagonal*rz;
     Tensor t;
     t.x=float3(inner(dx,rx),inner(dx,ry),inner(dx,rz));

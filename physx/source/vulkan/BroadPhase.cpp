@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ComputePass.h"
-#include "BroadPhase.h"
+#include "RigidShapeBroadPhase.h"
+#include "RigidShapeData.h"
 #include "BpBroadPhase.h"
 #include "PxSceneDesc.h"
 
@@ -17,8 +18,8 @@ struct Delta
     PxU32 environment;
     PxBounds3 bounds;
 };
-struct Params { PxU32 pass, capacity, shifts, pairLimit, width, src, count, stride, envBits; };
-static_assert(sizeof(Delta)==40 && sizeof(Params)==36 && sizeof(Bp::BroadPhasePair)==8, "SPIR-V layout mismatch");
+struct Params { PxU32 pass, capacity, shifts, pairLimit, width, src, count, stride, envBits, fromShapes; };
+static_assert(sizeof(Delta)==40 && sizeof(Params)==40 && sizeof(Bp::BroadPhasePair)==8, "SPIR-V layout mismatch");
 
 void sync(VkCommandBuffer cmd, VkPipelineStageFlags from, VkAccessFlags writes,
           VkPipelineStageFlags to, VkAccessFlags reads)
@@ -42,7 +43,8 @@ class GpuBroadPhase final : public Bp::BroadPhase, private ComputePass
     const PxU32 limit;
     const PxU32 shifts, envBits;
     const bool sceneOwned;
-    bool failed = false;
+    bool failed = false, pending = false;
+    void recordPasses(VkCommandBuffer target,PxU32 changes,bool rebase,bool fromShapes);
 
     bool grow(PxU32 requested);
     bool execute(PxU32 changes, bool rebase = false);
@@ -71,7 +73,8 @@ public:
     void release() override { PX_DELETE_THIS; }
     void preBroadPhase(const Bp::BroadPhaseUpdateData&) override {}
     void update(PxcScratchAllocator*, const Bp::BroadPhaseUpdateData&, PxBaseTask*) override;
-    void fetchBroadPhaseResults() override {}
+    void fetchBroadPhaseResults() override;
+    bool recordShapes(VkCommandBuffer target,const Buffer& cache,PxU32 count,const Buffer& status);
     const Bp::BroadPhasePair* getCreatedPairs(PxU32& n) const override
     {
         n = created;
@@ -147,24 +150,31 @@ bool GpuBroadPhase::execute(PxU32 changes, bool rebase)
 {
     if(!begin()) return false;
     PxMemZero(output.mapped,16);
-    bind();
-    Params p = {0,capacity,shifts,limit,0,0,0,0,envBits};
+    recordPasses(cmd,changes,rebase,false);
+    return finish();
+}
+
+void GpuBroadPhase::recordPasses(VkCommandBuffer target,PxU32 changes,bool rebase,bool fromShapes)
+{
+    bind(target);
+    Params p = {0,capacity,shifts,limit,0,0,0,0,envBits,PxU32(fromShapes)};
     auto dispatch = [&](PxU32 pass, PxU32 count, PxU32 width)
     {
-        sync(cmd,compute,VK_ACCESS_SHADER_WRITE_BIT,compute,accessRW);
+        sync(target,compute,VK_ACCESS_SHADER_WRITE_BIT,compute,accessRW);
         PxU32 blocks = PxMin((count+127)/128, ctx.properties.limits.maxComputeWorkGroupCount[0]);
         p.pass = pass;
         p.count = count;
         p.stride = blocks*128;
         p.width = width;
-        vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
-        vkCmdDispatch(cmd,blocks,1,1);
+        vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        vkCmdDispatch(target,blocks,1,1);
     };
+    if(fromShapes) dispatch(8,changes,0);
     dispatch(0,changes,0);
     if(rebase)
     {
         dispatch(6,changes,0);
-        return finish();
+        return;
     }
     dispatch(1,capacity,0);
     for(PxU32 width=1; width<capacity; width*=2)
@@ -177,9 +187,49 @@ bool GpuBroadPhase::execute(PxU32 changes, bool rebase)
         dispatch(4,width,width);
     dispatch(5,changes,0);
     dispatch(6,changes,0);
-    sync(cmd,compute,VK_ACCESS_SHADER_WRITE_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
-    return finish();
+    if(fromShapes) dispatch(7,1,0);
+    sync(target,compute,VK_ACCESS_SHADER_WRITE_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
 }
+
+bool GpuBroadPhase::recordShapes(VkCommandBuffer target,const Buffer& cache,PxU32 n,const Buffer& status)
+{
+    if(failed || pending || !target || !n || n>capacity || !cache.handle || !status.handle ||
+       cache.size<VkDeviceSize(n)*sizeof(RigidShapeResult) || status.size<4 ||
+       cache.size>ctx.properties.limits.maxStorageBufferRange || cache.handle==status.handle ||
+       (cache.memory && cache.memory==status.memory)) return false;
+    const Buffer* buffers[]={&cache,&history,&tree,&output};
+    updateBindings(buffers,4);
+    created=deleted=0;
+    pending=true;
+    sync(target,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_MEMORY_WRITE_BIT,
+         transfer|compute,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT);
+    vkCmdFillBuffer(target,output.handle,0,12,0);
+    const VkBufferCopy in={0,12,4};
+    vkCmdCopyBuffer(target,status.handle,output.handle,1,&in);
+    sync(target,transfer,VK_ACCESS_TRANSFER_WRITE_BIT,compute,accessRW);
+    recordPasses(target,n,false,true);
+    sync(target,compute,VK_ACCESS_SHADER_WRITE_BIT,transfer,VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT);
+    const VkBufferCopy out={12,0,4};
+    vkCmdCopyBuffer(target,output.handle,status.handle,1,&out);
+    sync(target,compute|transfer,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,
+         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT);
+    return true;
+}
+
+void GpuBroadPhase::fetchBroadPhaseResults()
+{
+    if(!pending) return;
+    const PxU32* counters=static_cast<const PxU32*>(output.mapped);
+    if(counters[3]==0)
+    {
+        created=counters[0];
+        deleted=counters[1];
+    }
+    const Buffer* buffers[]={&input,&history,&tree,&output};
+    updateBindings(buffers,4);
+    pending=false;
+}
+
 
 Bp::BroadPhaseUpdateError::Enum GpuBroadPhase::validate(const Bp::BroadPhaseUpdateData& d) const
 {
@@ -218,6 +268,11 @@ Bp::BroadPhaseUpdateError::Enum GpuBroadPhase::validate(const Bp::BroadPhaseUpda
 void GpuBroadPhase::update(PxcScratchAllocator*, const Bp::BroadPhaseUpdateData& d, PxBaseTask*)
 {
     created = deleted = 0;
+    if(pending)
+    {
+        PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"Fetch pending Vulkan shape update before modifying leaves");
+        return;
+    }
     if(failed)
     {
         PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"Vulkan broadphase requires recreation after device failure");
@@ -286,6 +341,11 @@ void GpuBroadPhase::update(PxcScratchAllocator*, const Bp::BroadPhaseUpdateData&
 
 void GpuBroadPhase::shiftOrigin(const PxVec3&, const PxBounds3* bounds, const PxReal* distances)
 {
+    if(pending)
+    {
+        PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"Fetch pending Vulkan shape update before rebasing");
+        return;
+    }
     if(!capacity || failed) return;
     Delta* entries = static_cast<Delta*>(input.mapped);
     PxU32 n = 0;
@@ -295,6 +355,12 @@ void GpuBroadPhase::shiftOrigin(const PxVec3&, const PxBounds3* bounds, const Px
     if(n && !execute(n,true)) failed = true;
 }
 } // anonymous namespace
+
+bool recordShapeBroadPhase(Bp::BroadPhase& bp,VkCommandBuffer target,const Buffer& cache,
+                           PxU32 count,const Buffer& directState)
+{
+    return static_cast<GpuBroadPhase&>(bp).recordShapes(target,cache,count,directState);
+}
 
 bool hasBroadPhaseError(const Bp::BroadPhase& bp)
 {

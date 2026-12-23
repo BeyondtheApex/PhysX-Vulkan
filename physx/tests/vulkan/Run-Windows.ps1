@@ -55,6 +55,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
         if (!$cuda) {
             $dependencies = ninja -C $build -t deps
             if ($LASTEXITCODE -or !($dependencies -match 'vulkan[/\\]BroadPhase.inl') -or
+                !($dependencies -match 'vulkan[/\\]RigidShapes.inl') -or
                 !($dependencies -match 'vulkan[/\\]DirectRigid.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsAverage.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsBodies.inl') -or
@@ -170,6 +171,11 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($bodyModule -match 'NoContraction') -or !($bodyModule -match ' Fma ') -or
         !($bodyModule -match 'ArrayStride 192$')) {
         throw 'TGS body shader lost FP32 arithmetic or storage layout requirements'
+    }
+    $shapes = spirv-dis "$build/vulkan/RigidShapes.spv"
+    if ($LASTEXITCODE -or !($shapes -match 'OpAtomicOr') -or !($shapes -match ' Fma ') -or
+        !($shapes -match 'NoContraction') -or ($shapes -match 'OpGroupNonUniform|OpTypeFloat 16')) {
+        throw 'Rigid shape validation, FP32 arithmetic or subgroup independence lost'
     }
     $direct = spirv-dis "$build/vulkan/DirectRigid.spv"
     if ($LASTEXITCODE -or !($direct -match 'OpAtomicOr') -or !($direct -match ' Fma ') -or
@@ -296,12 +302,13 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($changes -match 'OpControlBarrier') -or ($changes -match 'OpAtomicIAdd')) {
         throw 'Contact compaction lost workgroup barriers or stable indexing'
     }
-    $kernels = 'Context','ComputePass','DirectRigid','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ForceThreshold','PrimitiveNphase','MeshMidphase','PrimitiveManagers','RigidPartition','ContactChanges','ContactEvents' | ForEach-Object { "$objects/$_.cpp.obj" }
+    $kernels = 'Context','ComputePass','BroadPhase','DirectRigid','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ForceThreshold','PrimitiveNphase','MeshMidphase','PrimitiveManagers','RigidPartition','ContactChanges','ContactEvents' | ForEach-Object { "$objects/$_.cpp.obj" }
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsContactManager.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsIslandSim.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsSimpleIslandManager.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/PhysXTask.dir/__/__/task/src/TaskManager.cpp.obj"
-    $internal = 'lowlevel/software/include','lowlevel/common/include/pipeline','lowlevel/api/include','lowleveldynamics/include','common/src','geomutils/src','geomutils/include' | ForEach-Object { "/I$sdk/source/$_" }
+    $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevelAABB.dir/__/__/lowlevelaabb/src/BpFiltering.cpp.obj"
+    $internal = 'lowlevelaabb/include','lowlevel/software/include','lowlevel/common/include/pipeline','lowlevel/api/include','lowleveldynamics/include','common/src','geomutils/src','geomutils/include' | ForEach-Object { "/I$sdk/source/$_" }
     cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" @internal "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/TgsRegression.cpp" "/Fo$build/tgs.obj" "/Fe$bin/tgs.exe" /link @kernels "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan TGS test compilation failed' }
     & "$bin/tgs.exe" $Reference 2>&1 | Tee-Object -FilePath "$build/tgs.log"

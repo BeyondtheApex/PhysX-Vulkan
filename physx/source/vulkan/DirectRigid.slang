@@ -4,7 +4,7 @@
 struct Params {
     uint capacity,count,indexOffset,dataOffset;
     uint flagsBase,historyBase,field,write;
-    uint rowSize,commit;
+    uint rowSize,commit,stagedBase;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<uint4> scene;
@@ -12,14 +12,6 @@ struct Params {
 [[vk::binding(2,0)]] RWStructuredBuffer<uint> data;
 [[vk::binding(3,0)]] RWStructuredBuffer<uint> tracking;
 
-float4 product(float4 a,float4 b)
-{
-    precise float3 v=mad(a.www,b.xyz,b.www*a.xyz);
-    v=mad(a.yzx,b.zxy,v);
-    v=mad(-b.yzx,a.zxy,v);
-    precise float w=mad(-a.z,b.z,mad(-a.y,b.y,mad(-a.x,b.x,a.w*b.w)));
-    return float4(v,w);
-}
 float3 load3(uint k) { return asfloat(uint3(data[k],data[k+1],data[k+2])); }
 void store3(uint k,float3 v)
 {
@@ -38,6 +30,7 @@ void main(uint3 tid:SV_DispatchThreadID)
     if(i>=p.count) return;
     uint node=indices[p.indexOffset+i];
     bool commit=p.commit!=0;
+    bool owner=false;
     if(!commit)
     {
         if(node>=p.capacity) { InterlockedOr(tracking[0],1u<<24); return; }
@@ -46,7 +39,8 @@ void main(uint3 tid:SV_DispatchThreadID)
         {
             uint bit=1u<<(node&31),old;
             InterlockedOr(tracking[1+(node>>5)],bit,old);
-            if((old&bit)!=0) InterlockedOr(tracking[0],1u<<25);
+            owner=(old&bit)==0;
+            if(!owner) InterlockedOr(tracking[0],1u<<25);
         }
     }
     else if(tracking[0]!=0) return;
@@ -64,6 +58,12 @@ void main(uint3 tid:SV_DispatchThreadID)
             if(!commit && !(abs(length(actor)-1.0)<0.001)) InterlockedOr(tracking[0],1u<<26);
             q=product(actor,localQ);
             v=rotate(actor,localP)+load3(k+4);
+            if(owner && p.stagedBase!=0)
+            {
+                uint offset=p.stagedBase+node*8;
+                storeHistory(offset,q);
+                storeHistory(offset+4,float4(v,0));
+            }
         }
         else
         {

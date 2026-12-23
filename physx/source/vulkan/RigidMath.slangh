@@ -19,3 +19,24 @@ float3 transform(float3 x,float3 y,float3 z,float3 v)
     precise float3 middle=y*v.y;
     return mad(z,v.z,mad(x,v.x,middle));
 }
+float4 product(float4 a,float4 b)
+{
+    precise float3 v=mad(a.www,b.xyz,b.www*a.xyz);
+    v=mad(a.yzx,b.zxy,v);
+    v=mad(-b.yzx,a.zxy,v);
+    precise float w=mad(-a.z,b.z,mad(-a.y,b.y,mad(-a.x,b.x,a.w*b.w)));
+    return float4(v,w);
+}
+void rotationRows(float4 q,out float3 rx,out float3 ry,out float3 rz)
+{
+    float3 d=2.0*q.xyz;
+    // Match PxMat33(q), keeping the two diagonal subtractions in order.
+    // Form each signed cross term with the same rounded w product.
+    float3 oneMinus=mad(-d,q.xyz,float3(1));
+    precise float3 scaled=d.zyx*q.www;
+    float3 plus=mad(d.xxy,q.yzz,scaled);
+    float3 minus=mad(d.xxy,q.yzz,-scaled);
+    rx=float3(mad(-d.z,q.z,oneMinus.y),minus.x,plus.y);
+    ry=float3(plus.x,mad(-d.z,q.z,oneMinus.x),minus.z);
+    rz=float3(minus.y,plus.z,mad(-d.y,q.y,oneMinus.x));
+}

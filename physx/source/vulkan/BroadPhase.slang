@@ -3,9 +3,9 @@
 struct Box { uint4 lo; uint4 hi; }; // lo.w = filter group, hi.w = inactive/unchanged/changed
 struct History { Box previous; Box current; uint4 environments; };
 struct Delta { uint id; uint group; float distance; uint environment; float lx, ly, lz, hx, hy, hz; };
-struct Params { uint pass, capacity, shifts, pairLimit, width, src, count, stride, envBits; };
+struct Params { uint pass, capacity, shifts, pairLimit, width, src, count, stride, envBits, fromShapes; };
 [[vk::push_constant]] ConstantBuffer<Params> p;
-[[vk::binding(0,0)]] StructuredBuffer<Delta> updates;
+[[vk::binding(0,0)]] RWStructuredBuffer<uint> updates;
 [[vk::binding(1,0)]] RWStructuredBuffer<History> state;
 // A complete binary tree. Internal nodes double as temporary merge buffers before refit.
 [[vk::binding(2,0)]] RWStructuredBuffer<uint4> tree;
@@ -124,15 +124,70 @@ void query(uint id)
     }
 }
 
+// Host deltas retain the original ten-word ABI. GPU shape updates use
+// RigidShapeResult slots and cannot change membership or filter metadata.
+Delta loadDelta(uint i)
+{
+    uint k=i*10;
+    Delta d;
+    if(p.fromShapes!=0)
+    {
+        d.id=i;
+        d.group=state[i].previous.lo.w;
+        d.environment=state[i].environments.x;
+        d.distance=asfloat(state[i].environments.z);
+        k=i*16+8;
+    }
+    else
+    {
+        d.id=updates[k];
+        d.group=updates[k+1];
+        d.distance=asfloat(updates[k+2]);
+        d.environment=updates[k+3];
+        k+=4;
+    }
+    d.lx=asfloat(updates[k]); d.ly=asfloat(updates[k+1]); d.lz=asfloat(updates[k+2]);
+    d.hx=asfloat(updates[k+3]); d.hy=asfloat(updates[k+4]); d.hz=asfloat(updates[k+5]);
+    return d;
+}
+
 [numthreads(128,1,1)]
 void main(uint id : SV_DispatchThreadID)
 {
+    if(p.pass==8)
+    {
+        // Validate the entire resident stream before touching any leaf.
+        // A cache can outlive the dispatch that originally populated it.
+        for(uint i=id;i<p.count;i+=p.stride)
+        {
+            if(updates[i*16+15]==0 || state[i].previous.hi.w==0) continue;
+            Delta d=loadDelta(i);
+            float3 lo=float3(d.lx,d.ly,d.lz),hi=float3(d.hx,d.hy,d.hz);
+            if(!all(isfinite(lo-d.distance)) || !all(isfinite(hi+d.distance)) || any(lo>hi))
+                InterlockedOr(outputData[3],1u<<27);
+        }
+        return;
+    }
+    if(p.pass==7)
+    {
+        if(id==0 && outputData[2]!=0) outputData[3]|=1u<<28;
+        return;
+    }
+    if(p.fromShapes!=0 && outputData[3]!=0) return;
     for (uint i = id; i < p.count; i += p.stride) {
+        if(p.fromShapes!=0 && (p.pass==0 || p.pass==5 || p.pass==6))
+        {
+            if(updates[i*16+15]==0) continue;
+            // Cache-only shapes do not have a broadphase leaf.
+            if(p.pass==6 && outputData[2]==0) updates[i*16+15]=0;
+            if(state[i].previous.hi.w==0) continue;
+        }
         switch (p.pass) {
         case 0: {
-            Delta d = updates[i];
+            Delta d = loadDelta(i);
             state[d.id].current = decode(d);
             state[d.id].environments.y = d.environment;
+            state[d.id].environments.w = asuint(d.distance);
             break;
         }
         case 1:
@@ -154,18 +209,19 @@ void main(uint id : SV_DispatchThreadID)
             break;
         }
         case 5:
-            query(updates[i].id);
+            query(p.fromShapes!=0 ? i : updates[i*10]);
             break;
         case 6: {
             // Overflow rolls back every changed leaf. No partial frame becomes visible.
-            uint handle = updates[i].id;
+            uint handle = p.fromShapes!=0 ? i : updates[i*10];
             Box next = state[handle].previous;
             if (outputData[2] == 0) next = state[handle].current;
             next.hi.w = min(next.hi.w,1u);
             state[handle].previous = next;
             state[handle].current = next;
             uint env = outputData[2] == 0 ? state[handle].environments.y : state[handle].environments.x;
-            state[handle].environments = uint4(env,env,0,0);
+            uint distance = outputData[2] == 0 ? state[handle].environments.w : state[handle].environments.z;
+            state[handle].environments = uint4(env,env,distance,distance);
             break;
         }
         }

@@ -94,9 +94,12 @@ struct IslandPlatform
 struct FrameDirectIO
 {
     using C=regression::DirectCase;
-    Inputs buffers;
+    Inputs buffers,geometry;
+    Bp::BroadPhase* bp=nullptr;
+    static constexpr float radius=0.263f;
     vk::DirectRigid api;
-    explicit FrameDirectIO(vk::Context& ctx) : buffers(ctx),api(ctx) {}
+    explicit FrameDirectIO(vk::Context& ctx) : buffers(ctx),geometry(ctx),api(ctx) {}
+    ~FrameDirectIO() { if(bp) bp->release(); }
 
     bool begin(VkCommandBuffer cmd,const vk::Buffer& scene,const regression::FrameCase& c,unsigned fault)
     {
@@ -104,7 +107,14 @@ struct FrameDirectIO
         const auto input=std::make_unique<C>();
         if(!api.init() || !buffers.v.create(api.ctx,n*4,true) ||
            !buffers.r.create(api.ctx,sizeof(C::Data),true) ||
-           !buffers.m.create(api.ctx,api.bytes(cap,true),true)) return false;
+           !buffers.m.create(api.ctx,api.bytes(cap,true,true),true) ||
+           !geometry.v.create(api.ctx,n*sizeof(vk::RigidShape),true) ||
+           !geometry.r.create(api.ctx,n*2*sizeof(vk::RigidShapeResult),true)) return false;
+        std::memset(geometry.r.mapped,0,size_t(geometry.r.size));
+        auto* shapes=static_cast<vk::RigidShape*>(geometry.v.mapped);
+        std::vector<PxBounds3> bounds(n);
+        std::vector<Bp::FilterGroup::Enum> groups(n);
+        std::vector<unsigned> handles(n);
         std::memcpy(buffers.r.mapped,&input->writes,sizeof(C::Data));
         std::memset(buffers.m.mapped,0,size_t(buffers.m.size));
         auto* ids=static_cast<unsigned*>(buffers.v.mapped);
@@ -113,15 +123,40 @@ struct FrameDirectIO
         {
             ids[i]=c.slots[i+c.p.start].node;
             flags[ids[i]]=api.live;
+            shapes[i]={};
+            shapes[i].node=ids[i];
+            shapes[i].rotation={0,0,0,1};
+            for(unsigned j=0;j<3;++j) { shapes[i].minimum[j]=-radius; shapes[i].maximum[j]=radius; }
+            bounds[i]=PxBounds3::centerExtents(PxVec3(float(i),0,0),PxVec3(radius));
+            handles[i]=i;
+            groups[i]=Bp::FilterGroup::Enum(1+8*i);
         }
         if(fault==api.duplicate) ids[n-1]=ids[0];
-        return api.prepare(scene,buffers.v,buffers.r,buffers.m,cap,true) &&
+        PxBroadPhaseDesc desc(PxBroadPhaseType::eGPU);
+        desc.mFoundLostPairsCapacity=n*n;
+        bp=vk::createBroadPhase(desc,api.ctx);
+        if(!bp) return false;
+        Bp::BpFilter filter(false,false);
+        Bp::BroadPhaseUpdateData add(handles.data(),n,nullptr,0,nullptr,0,bounds.data(),groups.data(),nullptr,n,filter,false,false);
+        bp->update(nullptr,add,nullptr);
+        const vk::RigidShapeStream stream={geometry.v,geometry.r,n,0};
+        return api.prepare(scene,buffers.v,buffers.r,buffers.m,cap,true,&stream) &&
                api.resetStatus(cmd) && (fault==32768 || transfer(cmd,n,true));
+    }
+    bool finish(VkCommandBuffer cmd,const regression::FrameCase& c)
+    {
+        return api.refreshIntegrated(cmd,c.p.start) &&
+               vk::recordShapeBroadPhase(*bp,cmd,geometry.r,c.p.bodies,buffers.m) && transfer(cmd,c.p.bodies,false);
     }
     bool failed(unsigned error)
     {
         const auto input=std::make_unique<C>();
-        return *static_cast<unsigned*>(buffers.m.mapped)==error &&
+        unsigned found=0,lost=0;
+        bp->getCreatedPairs(found); bp->getDeletedPairs(lost);
+        const auto* cache=static_cast<const vk::RigidShapeResult*>(geometry.r.mapped);
+        for(size_t i=0;i<geometry.v.size/sizeof(vk::RigidShape);++i)
+            if(cache[i].updated || cache[i].pendingBroadPhase) return false;
+        return !found && !lost && *static_cast<unsigned*>(buffers.m.mapped)==error &&
                !std::memcmp(buffers.r.mapped,&input->writes,sizeof(C::Data));
     }
     bool transfer(VkCommandBuffer cmd,unsigned n,bool write)
@@ -139,12 +174,35 @@ struct FrameDirectIO
     {
         if(*static_cast<unsigned*>(buffers.m.mapped)) return false;
         const auto& out=*static_cast<const C::Data*>(buffers.r.mapped);
+        const auto* cache=static_cast<const vk::RigidShapeResult*>(geometry.r.mapped);
+        const unsigned n=c.p.bodies;
+        unsigned found=0,lost=0;
+        const auto* pairs=bp->getCreatedPairs(found);
+        bp->getDeletedPairs(lost);
+        if(!found || lost) return false;
+        std::vector<unsigned char> seen(n*n);
+        for(unsigned i=0;i<found;++i)
+        {
+            const unsigned a=pairs[i].mVolA,b=pairs[i].mVolB;
+            if(a>=b || b>=n || seen[a*n+b]++) return false;
+        }
         // The COM frame is identity here. Check every packed getter against
         // the exact GPU results, then the full frame against CUDA below.
         for(unsigned i=0;i<c.p.bodies;++i)
         {
             const unsigned id=c.slots[i+c.p.start].node;
             const auto& s=sims[id];
+            if(cache[i].updated!=1 || cache[i].pendingBroadPhase ||
+               std::memcmp(&cache[i].rotation,&s.rotation,16) || std::memcmp(cache[i].position,&s.position,12)) return false;
+            auto box=[&](unsigned index)
+            {
+                const auto& p=sims[c.slots[index+c.p.start].node].position;
+                return PxBounds3::centerExtents(PxVec3(p.x,p.y,p.z),PxVec3(radius));
+            };
+            const PxBounds3 expected=box(i);
+            if(std::memcmp(cache[i].minimum,&expected,24)) return false;
+            for(unsigned j=i+1;j<n;++j)
+                if(bool(seen[i*n+j])!=expected.intersects(box(j))) return false;
             if(std::memcmp(out.pose[i],&s.rotation,16) || std::memcmp(out.pose[i]+4,&s.position,12) ||
                std::memcmp(out.vectors[0][i],&s.linearMass,12) || std::memcmp(out.vectors[1][i],&s.angularClamp,12) ||
                std::memcmp(out.vectors[2][i],&nodes[id].linearAcceleration,12) ||
@@ -252,13 +310,14 @@ bool runFrame(vk::TgsBodies& pass,std::istream& ref,regression::FrameCase& c,Con
                   (c.historyStep<=1 && !buf.upload(cmd,7,cache.data(),cache.size())))) ||
        !pass.initialize(layout,d[0],d[1],d[2],d[3],d[4],c.accelerationStep,c.invDt,input,source,&frame) ||
        !pass.solveContactIsland(c.positions,c.velocitiesCount,c.substepForces)) return false;
-    if(direct && !direct->transfer(cmd,c.p.bodies,false)) return false;
+    if(direct && !direct->finish(cmd,c)) return false;
     barrier(cmd,compute|copy,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,copy,VK_ACCESS_TRANSFER_READ_BIT);
     for(unsigned i:{3u,4u,6u,8u}) buf.download(cmd,i,i);
     if(input) buf.download(cmd,7,7);
     if(c.historyStep) for(unsigned i:{1u,3u,4u}) storage.download(cmd,i,i);
     barrier(cmd,copy,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
     if(!pass.finish()) return false;
+    if(direct) direct->bp->fetchBroadPhaseResults();
     if(c.step) std::swap(d[8],persistent);
     if(c.historyStep) std::swap(d[7],history);
     const auto status=*static_cast<const uint32_t*>(h[4].mapped);
