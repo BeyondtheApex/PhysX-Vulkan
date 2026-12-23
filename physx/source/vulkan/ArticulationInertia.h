@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "ArticulationData.h"
-#include "ComputePass.h"
+#include "TgsAverage.h"
 
 namespace physx { namespace vk {
 class ArticulationInertia final : public ComputePass
@@ -20,12 +20,36 @@ class ArticulationInertia final : public ComputePass
         PxU32 firstPatch,patchCount,groups;
     } p={};
     ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish,advance,mimic,tendon,external,contactPrep,contactSolve;
-    bool hasState=false,hasContactWork=false,velocityPublished=false;
+    ComputePass rigid;
+    TgsAverage rigidAverage;
+    struct RigidParams
+    {
+        PxU32 bodies,start,groups,patches,headers,routes,averageBase,outputBase;
+        PxU32 first,count,stage,rowSize,ring,tgs;
+    } rp={};
+    PxArray<PxU32> ends;
+    enum RigidStage { Clear,Link,Close,Snapshot,Scatter,Gather,Forward };
+    void recordRigid(VkCommandBuffer target,RigidStage stage,PxU32 first,PxU32 count);
+    bool solvePartition(VkCommandBuffer target,PxU32 first,PxU32 count,float elapsed,
+                        bool velocityPass,bool friction,bool route,bool packed);
+    bool routesPrepared=false,hasState=false,hasContactWork=false,velocityPublished=false;
     VkDescriptorSet activitySet=VK_NULL_HANDLE;
     VkBuffer output=VK_NULL_HANDLE;
     void recordPreparation(VkCommandBuffer target,bool continuing);
     bool recordSolver(VkCommandBuffer target,ComputePass& stage,PxU32 phase,PxU32 flags);
 public:
+    // A compact stream of extended patches in solve order. The prefix
+    // of the velocity pool holds two 32-lane endpoints per batch, followed
+    // by the standard TgsAverage slots and three accumulated body planes.
+    struct RigidPool
+    {
+        const Buffer& velocities;
+        const Buffer& references;
+        AverageParams layout;
+        const PxU32* ends; // exclusive patch counts, copied at prepare
+        PxU32 partitions;
+        PxU32 ring=1; // 32 / gpuMaxNumPartitions for incremental remapping
+    };
     struct ContactSetup
     {
         const Buffer& input;
@@ -36,6 +60,7 @@ public:
         // externalImpulses. The bit mask may be shared with TgsContacts.
         const Buffer* active=nullptr;
         PxU32 groups=0;
+        const RigidPool* pool=nullptr;
     };
     struct JointSetup
     {
@@ -51,7 +76,7 @@ public:
         PxU32 slabs=0;
         const ContactSetup* contacts=nullptr;
     };
-    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner),mimic(owner),tendon(owner),external(owner),contactPrep(owner),contactSolve(owner) {}
+    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner),mimic(owner),tendon(owner),external(owner),contactPrep(owner),contactSolve(owner),rigid(owner),rigidAverage(owner) {}
     bool init();
     // Scratch layout. Check status before consuming COM or link results. Bindings must
     // remain unchanged until all recorded commands complete.
@@ -101,11 +126,11 @@ public:
     {
         return (PxU64(bodies)+trees)*((PxU64(groups)+31)/32)*sizeof(PxU32);
     }
-    static PxU64 contactWorkBytes(PxU32 bodies,PxU32 patches,PxU32 slabs,PxU32 countedTrees=0)
+    static PxU64 contactWorkBytes(PxU32 bodies,PxU32 patches,PxU32 slabs,PxU32 countedTrees=0,bool packed=false)
     {
         return PxU64(bodies)*sizeof(articulation::ContactRigid)+
                PxU64(patches)*(sizeof(articulation::ContactTask)+sizeof(articulation::ContactResult))+
-               (PxU64(slabs)+(countedTrees?PxU64(bodies)+countedTrees:0))*sizeof(articulation::Vec);
+               (PxU64(slabs)+(packed?patches:0)+(countedTrees?PxU64(bodies)+countedTrees:0))*sizeof(articulation::Vec);
     }
     static PxU64 inputBytes(PxU32 trees,PxU32 links,PxU32 dofs,PxU32 mimics,PxU32 tendons=0,PxU32 attachments=0)
     {
@@ -134,6 +159,9 @@ public:
     // partition solves. If clear is false, preserve contributions from
     // other constraints (for example rigid contacts) in the active mask.
     bool recordContactReferences(VkCommandBuffer target,float elapsed,bool velocityPass,bool clear);
+    // Run every partition from the prepared pool, then average the rigid
+    // endpoints. Tree impulses, when routed, remain pending for the caller.
+    bool recordRigidContacts(VkCommandBuffer target,float elapsed,bool velocityPass,bool friction,bool route);
     // Solve one contiguous partition of extended contacts, retaining the
     // applied forces for subsequent iterations. Publish velocities first.
     // When route is set, link impulses also populate the bound external

@@ -322,6 +322,20 @@ void main(uint3 tid:SV_DispatchThreadID)
     bool route=(p.flags&4)!=0;
     Pair a=contactMotion(ids.x,false),b=contactMotion(ids.y,false);
     Pair da=contactMotion(ids.x,true),db=contactMotion(ids.y,true);
+    if((p.flags&8)!=0)
+    {
+        uint mask=scratch[h+2].w;
+        uint side=uint(ids.x>=p.bodies);
+        uint id=ids[side];
+        if(id!=0 && id<p.bodies && (mask&(1u<<side))==0)
+        {
+            uint at=dst+side*2;
+            Pair v=pairOf(asfloat(work[at].xyz),asfloat(work[at+1].xyz));
+            Pair d=pairOf(asfloat(work[at+4].xyz),asfloat(work[at+5].xyz));
+            if(side==0) { a=v; da=d; }
+            else { b=v; db=d; }
+        }
+    }
     if(p.phase==33)
     {
         if(any(task.xy==0) || !finitePair(a) || !finitePair(b) || !finitePair(da) || !finitePair(db))

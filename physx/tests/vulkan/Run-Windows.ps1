@@ -82,6 +82,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]ArticulationJoints.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationMimic.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationContactPrep.inl') -or
+                !($dependencies -match 'vulkan[/\\]ArticulationRigid.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationContactSolve.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationImpulses.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationTendon.inl') -or
@@ -169,6 +170,7 @@ function New-TgsReference {
     # Use the upstream descriptor types and build defines, and link its actual kernel.
     $flags = [regex]::Matches($unit.command,'(?:-I|-D)(?:"[^"]+"|[^ ]+)') | ForEach-Object { $_.Value.Replace('"','') }
     $direct = (Get-ChildItem $build -Recurse -Filter 'updateBodiesAndShapes.cu.obj').FullName
+    $pgsSolver = (Get-ChildItem $build -Recurse -Filter 'solverMultiBlock.cu.obj').FullName
     $solver = (Get-ChildItem $build -Recurse -Filter 'solverMultiBlockTGS.cu.obj').FullName
     $prep = (Get-ChildItem $build -Recurse -Filter 'constraintBlockPrepTGS.cu.obj').FullName
     $d6 = (Get-ChildItem $build -Recurse -Filter 'constraintBlockPrePrep.cu.obj').FullName
@@ -215,7 +217,7 @@ function New-TgsReference {
                '-DsolveBlockPartitionTGSInternal=accurate_solveBlockPartitionTGSInternal'
     nvcc "-arch=sm_$CudaArch" -use_fast_math -ftz=true -prec-div=false -prec-sqrt=true -std=c++14 -Xcompiler=-MD @flags @rename -c $unit.file -o "$build/cone-control.obj"
     if ($LASTEXITCODE) { throw 'Friction cone control compilation failed' }
-    link /nologo "$build/tgs-driver.obj" "$build/sdf-driver.obj" "$build/art-driver.obj" $artKernel "$build/cone-control.obj" $solver $direct $prep $d6 $pre $initStatic $post $primitive $box $changeKernels $meshKernels $narrowKernels $hfMid $hfNarrow $postMeshKernels $mergeMeshKernels $finishMeshKernels "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib "/out:$bin/tgs-reference.exe"
+    link /nologo "$build/tgs-driver.obj" "$build/sdf-driver.obj" "$build/art-driver.obj" $artKernel "$build/cone-control.obj" $solver $pgsSolver $direct $prep $d6 $pre $initStatic $post $primitive $box $changeKernels $meshKernels $narrowKernels $hfMid $hfNarrow $postMeshKernels $mergeMeshKernels $finishMeshKernels "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib "/out:$bin/tgs-reference.exe"
     if ($LASTEXITCODE) { throw 'TGS reference link failed' }
     # A concurrent replay must never see a truncated or partially written file.
     $pending = Join-Path $build ("tgs-" + [Guid]::NewGuid().ToString('N') + ".partial")
@@ -235,6 +237,11 @@ function Invoke-TgsRegression([string]$Reference) {
     $module = spirv-dis "$build/vulkan/TgsAverage.spv"
     if ($LASTEXITCODE -or !($module -match 'NoContraction')) {
         throw 'TGS shader lost NoContraction decorations'
+    }
+    $rigidBridge = spirv-dis "$build/vulkan/ArticulationRigid.spv"
+    if ($LASTEXITCODE -or !($rigidBridge -match 'OpAtomicExchange') -or !($rigidBridge -match 'OpAtomicOr') -or
+        !($rigidBridge -match 'OpLoopMerge') -or ($rigidBridge -match 'OpGroupNonUniform|OpTypeFloat 16|OpTypeInt 64')) {
+        throw 'Extended rigid endpoints lost chain ownership, remapping or status checks'
     }
     $advance = spirv-dis "$build/vulkan/ArticulationAdvance.spv"
     if ($LASTEXITCODE -or !($advance -match 'OpAtomicOr') -or !($advance -match 'OpLoopMerge') -or

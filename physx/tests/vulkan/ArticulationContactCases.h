@@ -13,14 +13,17 @@ struct ContactCases
     std::vector<ContactTask> tasks;
     uint32_t slabs=0;
     uint32_t groups=0;
-    static constexpr unsigned iterations=6;
+    static constexpr unsigned iterations=8;
+    static constexpr uint32_t dynamicId=2;
+    std::vector<uint32_t> ends,firstLane,successor;
+    uint32_t ring=1;
     // Simulate rigid constraints already marked in a shared mask.
     void seed(uint32_t* mask,uint32_t stride) const
     {
-        mask[1]=1;
-        if(groups>=32) mask[1]|=1u<<31;
-        if(groups>=64) mask[1+stride]=1u<<31;
-        if(groups>=65) mask[1+2*stride]=1;
+        mask[dynamicId]=1;
+        if(groups>=32) mask[dynamicId]|=1u<<31;
+        if(groups>=64) mask[dynamicId+stride]=1u<<31;
+        if(groups>=65) mask[dynamicId+2*stride]=1;
     }
     std::vector<LinkContact> properties;
     std::vector<physx::vk::TgsManifold> patches;
@@ -124,6 +127,31 @@ struct ContactCases
             auto next=[&](uint32_t t){return t==UINT32_MAX?UINT32_MAX:ranges[t].first+used[t]++;};
             const uint32_t slot=next(x);
             tasks[i]={refs(m.bodyA,x),refs(m.bodyB,y),slot,x==y?slot:next(y)};
+        }
+        // Match the scene layout: world, prescribed bodies, dynamic bodies.
+        std::swap(rigid[1],rigid[2]);
+        std::swap(bodies[1],bodies[2]);
+        ring=oblique?8u:1u;
+        firstLane.assign(groups,UINT32_MAX);
+        successor.resize(groups);
+        std::vector<uint32_t> seen(groups,UINT32_MAX);
+        for(uint32_t i=0;i<links;++i)
+        {
+            auto& m=patches[i];
+            if(m.bodyA==1 || m.bodyA==2) m.bodyA=3-m.bodyA;
+            if(m.bodyB==1 || m.bodyB==2) m.bodyB=3-m.bodyB;
+            if(!m.count || (m.bodyA!=dynamicId && m.bodyB!=dynamicId)) continue;
+            if(seen[m.slab]==ends.size()) ends.push_back(i);
+            seen[m.slab]=uint32_t(ends.size());
+            if(firstLane[m.slab]==UINT32_MAX)
+                firstLane[m.slab]=192*(i/32)+i%32+(m.bodyA==dynamicId?0:96);
+        }
+        ends.push_back(links);
+        for(uint32_t i=0;i<groups;++i)
+        {
+            uint32_t begin=i/ring*ring,end=begin+ring<groups?begin+ring:groups,next=i;
+            do {next=next+1==end?begin:next+1;} while(next!=i && firstLane[next]==UINT32_MAX);
+            successor[i]=next;
         }
     }
 };
