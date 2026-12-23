@@ -76,6 +76,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]RigidShapes.inl') -or
                 !($dependencies -match 'vulkan[/\\]DirectRigid.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsAverage.inl') -or
+                !($dependencies -match 'vulkan[/\\]ArticulationInertia.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsBodies.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsContacts.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsJointSolve.inl') -or
@@ -183,6 +184,12 @@ function New-TgsReference {
     $sdfFlags = [regex]::Matches($mid.command,'(?:-I|-D)(?:"[^"]+"|[^ ]+)') | ForEach-Object { $_.Value.Replace('"','') }
     nvcc -std=c++17 "-arch=sm_$CudaArch" -use_fast_math -Xcompiler=-MD @sdfFlags "-I$root/gpunarrowphase/src/CUDA" -c "$PSScriptRoot/SDFReference.cu" -o "$build/sdf-driver.obj"
     if ($LASTEXITCODE) { throw 'SDF reference driver compilation failed' }
+    $art = $db | Where-Object { $_.file.EndsWith('forwardDynamic2.cu') } | Select-Object -First 1
+    if (!$art) { throw 'CUDA articulation compile information missing' }
+    $artKernel = (Get-ChildItem $build -Recurse -Filter 'forwardDynamic2.cu.obj').FullName
+    $artFlags = [regex]::Matches($art.command,'(?:-I|-D)(?:"[^"]+"|[^ ]+)') | ForEach-Object { $_.Value.Replace('"','') }
+    nvcc -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @artFlags -c "$PSScriptRoot/ArticulationReference.cu" -o "$build/art-driver.obj"
+    if ($LASTEXITCODE) { throw 'Articulation reference driver compilation failed' }
     # Keep the shipped fast-math kernel. Compile a second copy of the pinned
     # source with a correctly rounded friction-cone sqrt for mixed joint graphs.
     # Only solveBlockUnified is invoked from this copy, never integration.
@@ -192,7 +199,7 @@ function New-TgsReference {
                '-DsolveBlockPartitionTGSInternal=accurate_solveBlockPartitionTGSInternal'
     nvcc "-arch=sm_$CudaArch" -use_fast_math -ftz=true -prec-div=false -prec-sqrt=true -std=c++14 -Xcompiler=-MD @flags @rename -c $unit.file -o "$build/cone-control.obj"
     if ($LASTEXITCODE) { throw 'Friction cone control compilation failed' }
-    link /nologo "$build/tgs-driver.obj" "$build/sdf-driver.obj" "$build/cone-control.obj" $solver $direct $prep $d6 $pre $initStatic $post $primitive $box $changeKernels $meshKernels $narrowKernels $hfMid $hfNarrow $postMeshKernels $mergeMeshKernels $finishMeshKernels "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib "/out:$bin/tgs-reference.exe"
+    link /nologo "$build/tgs-driver.obj" "$build/sdf-driver.obj" "$build/art-driver.obj" $artKernel "$build/cone-control.obj" $solver $direct $prep $d6 $pre $initStatic $post $primitive $box $changeKernels $meshKernels $narrowKernels $hfMid $hfNarrow $postMeshKernels $mergeMeshKernels $finishMeshKernels "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib "/out:$bin/tgs-reference.exe"
     if ($LASTEXITCODE) { throw 'TGS reference link failed' }
     # A concurrent replay must never see a truncated or partially written file.
     $pending = Join-Path $build ("tgs-" + [Guid]::NewGuid().ToString('N') + ".partial")
@@ -212,6 +219,12 @@ function Invoke-TgsRegression([string]$Reference) {
     $module = spirv-dis "$build/vulkan/TgsAverage.spv"
     if ($LASTEXITCODE -or !($module -match 'NoContraction')) {
         throw 'TGS shader lost NoContraction decorations'
+    }
+    $inertia = spirv-dis "$build/vulkan/ArticulationInertia.spv"
+    if ($LASTEXITCODE -or !($inertia -match 'NoContraction') -or !($inertia -match ' Fma ') -or
+        !($inertia -match 'ArrayStride 176$') -or !($inertia -match 'ArrayStride 32$') -or
+        !($inertia -match 'OpAtomicOr') -or ($inertia -match 'OpGroupNonUniform|OpTypeFloat 16')) {
+        throw 'Articulation link layout, FP32 arithmetic, status or subgroup independence lost'
     }
     $bodyModule = spirv-dis "$build/vulkan/TgsBodies.spv"
     if ($LASTEXITCODE -or !($bodyModule -match 'NoContraction') -or !($bodyModule -match ' Fma ') -or
@@ -438,7 +451,7 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($changes -match 'OpControlBarrier') -or ($changes -match 'OpAtomicIAdd')) {
         throw 'Contact compaction lost workgroup barriers or stable indexing'
     }
-    $kernels = 'Context','ComputePass','SDFTriangles','SDFQueue','SDFMeshes','SDFPatches','SDFContacts','SceneBodies','ScenePoses','SceneMeshQueries','SceneMeshes','BroadPhase','DirectRigid','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ForceThreshold','PrimitiveNphase','MeshMidphase','PrimitiveManagers','RigidPartition','ContactChanges','ContactEvents' | ForEach-Object { "$objects/$_.cpp.obj" }
+    $kernels = 'Context','ComputePass','ArticulationInertia','SDFTriangles','SDFQueue','SDFMeshes','SDFPatches','SDFContacts','SceneBodies','ScenePoses','SceneMeshQueries','SceneMeshes','BroadPhase','DirectRigid','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ForceThreshold','PrimitiveNphase','MeshMidphase','PrimitiveManagers','RigidPartition','ContactChanges','ContactEvents' | ForEach-Object { "$objects/$_.cpp.obj" }
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsContactManager.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsIslandSim.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsSimpleIslandManager.cpp.obj"

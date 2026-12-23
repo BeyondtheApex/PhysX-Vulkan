@@ -18,6 +18,7 @@
 #include "SceneMeshes.h"
 #include "MeshCases.h"
 #include "SDFRegression.h"
+#include "ArticulationRegression.h"
 #include "PrimitiveManagers.h"
 #include "PxContact.h"
 #include "ContactEvents.h"
@@ -1227,6 +1228,7 @@ bool runBodies(vk::TgsBodies& pass,std::istream& ref)
            runMeshes(pass.ctx,ref,Kind::Box) && runMeshes(pass.ctx,ref,Kind::Box,true) &&
            runMeshes(pass.ctx,ref,Kind::Hull) && runMeshes(pass.ctx,ref,Kind::Hull,true) &&
            regression::sdf::run(pass.ctx,ref,checkSdfSolver) &&
+           regression::articulation::run(pass.ctx,ref) &&
            ref.peek()==std::char_traits<char>::eof();
 }
 }

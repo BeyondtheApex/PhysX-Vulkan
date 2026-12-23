@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "ArticulationInertia.h"
+
+namespace physx { namespace vk {
+bool ArticulationInertia::init()
+{
+    static_assert(sizeof(Params)==44,"Inertia constants");
+    static const PxU32 code[]={
+#include "ArticulationInertia.inl"
+    };
+    return create(code,sizeof(code),sizeof(Params),4);
+}
+
+bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulation::Vec g,bool substeps,bool local,
+                                  const Buffer& ranges,const Buffer& input,const Buffer& motion,const Buffer& scratch)
+{
+    output=VK_NULL_HANDLE;
+    if(!trees || links<trees || !(g.w>0) || !PxIsFinite(g.w) || !PxIsFinite(1.f/g.w) ||
+       !PxIsFinite(g.x) || !PxIsFinite(g.y) || !PxIsFinite(g.z)) return false;
+    const Buffer* buffers[]={&ranges,&input,&motion,&scratch};
+    const PxU64 sizes[]={PxU64(trees)*sizeof(articulation::Tree),PxU64(links)*sizeof(articulation::Link),
+        PxU64(PxMax(1u,dofs))*sizeof(articulation::Dof),bytes(trees,links,dofs,local)};
+    for(PxU32 i=0;i<4;++i)
+    {
+        if(!buffers[i]->handle || buffers[i]->size<sizes[i] ||
+           buffers[i]->size>ctx.properties.limits.maxStorageBufferRange) return false;
+        for(PxU32 j=0;j<i;++j) if(buffers[j]->handle==buffers[i]->handle) return false;
+    }
+    updateBindings(buffers,4);
+    p={g,trees,links,dofs,substeps?1u:0u,0,0,local?1u:0u};
+    output=scratch.handle;
+    return true;
+}
+
+void ArticulationInertia::record(VkCommandBuffer target)
+{
+    PX_ASSERT(output);
+    vkCmdFillBuffer(target,output,0,16,0);
+    bind(target);
+    VkMemoryBarrier b={};
+    b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+    for(p.phase=p.local?0u:2u;p.phase<4;++p.phase)
+    {
+        b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&b,0,NULL,0,NULL);
+        const PxU32 groups=((p.phase==2?p.links:p.trees)+127)/128;
+        const PxU32 rows=(groups+65534)/65535;
+        const PxU32 width=(groups+rows-1)/rows;
+        p.rowSize=width*128;
+        vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        vkCmdDispatch(target,width,rows,1);
+    }
+}
+} }

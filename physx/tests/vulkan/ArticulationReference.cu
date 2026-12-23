@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "CmSpatialVector.h"
+#include "PxgArticulation.h"
+#include "PxgArticulationCoreDesc.h"
+#include "PxgBodySim.h"
+#include "ArticulationCases.h"
+#include <cstdio>
+#include <cstdlib>
+#include <new>
+
+using namespace physx;
+extern "C" __global__ void computeUnconstrainedSpatialInertiaLaunchPartial1T(const PxgArticulationCoreDesc*);
+
+extern "C" __global__ void computeUnconstrainedVelocities1TLaunch(const PxgArticulationCoreDesc*,bool,bool);
+
+namespace {
+using namespace physx::vk::articulation;
+void checkCuda(cudaError_t rc)
+{
+    if(rc!=cudaSuccess) { std::fprintf(stderr,"CUDA articulation: %s\n",cudaGetErrorString(rc)); std::exit(4); }
+}
+template<class T> struct Array
+{
+    T* p=nullptr;
+    explicit Array(size_t n=1)
+    {
+        checkCuda(cudaMallocManaged(&p,sizeof(T)*n));
+        for(size_t i=0;i<n;++i) new(p+i) T{};
+    }
+    ~Array(){ checkCuda(cudaFree(p)); }
+    T& operator[](size_t i){return p[i];}
+};
+PxVec3 xyz(Vec v) {return PxVec3(v.x,v.y,v.z);}
+float4 xyzw(Vec v) {return make_float4(v.x,v.y,v.z,v.w);}
+Vec pack(PxVec3 v,float w=0){return {v.x,v.y,v.z,w};}
+Spatial pack(Cm::UnAlignedSpatialVector v){return {pack(v.top),pack(v.bottom)};}
+
+bool writeBatch(FILE* file,const regression::articulation::Batch& b)
+{
+    const PxU32 n=PxU32(b.trees.size()),blocks=(n+31)/32;
+    PxU32 nl=1,nd=1;
+    for(auto t:b.trees) { nl=PxMax(nl,t.count); nd=PxMax(nd,t.dofs); }
+    Array<PxgArticulationCoreDesc> core;
+    Array<PxgArticulation> arts(n);
+    Array<PxgBodySim> bodies(n);
+    Array<PxU32> solver(n);
+    Array<PxNodeIndex> nodes(n+2);
+    Array<PxgArticulationBlockData> trees(blocks);
+    Array<PxgArticulationBlockLinkData> links(blocks*nl);
+    Array<PxgArticulationBlockDofData> dofs(blocks*nd);
+    Array<PxgArticulationLinkProp> props(b.links.size());
+    Array<Cm::UnAlignedSpatialVector> acc(b.links.size()),isolated(b.links.size());
+    auto& c=core[0];
+    c.nbArticulations=n;
+    c.articulationOffset=2;
+    c.islandNodeIndices=nodes.p;
+    c.mBodySimBufferDeviceData=bodies.p;
+    c.articulations=arts.p;
+    c.solverBodyIndices=solver.p;
+    c.invLengthScale=1.f;
+    c.mMaxLinksPerArticulation=nl;
+    c.mMaxDofsPerArticulation=nd;
+    c.mArticulationBlocks=trees.p;
+    c.mArticulationLinkBlocks=links.p;
+    c.mArticulationDofBlocks=dofs.p;
+    c.gravity=xyz(b.gravityDt);
+    c.dt=b.gravityDt.w;
+    c.isExternalForcesEveryTgsIterationEnabled=b.substeps;
+    for(PxU32 a=0;a<n;++a)
+    {
+        const Tree t=b.trees[a];
+        const PxU32 lane=a%32;
+        nodes[a+2]=PxNodeIndex(n-1-a);
+        bodies[n-1-a].articulationRemapId=a;
+        auto& art=arts[a];
+        art.data.numLinks=PxU16(t.count);
+        art.data.numJointDofs=PxU16(t.dofs);
+        art.data.confiDirty=false;
+        art.data.gpuDirtyFlag=art.data.updateDirty=0;
+        trees[a/32].mNumLinks[lane]=t.count;
+        trees[a/32].mTotalDofs[lane]=t.dofs;
+        trees[a/32].mArticulationIndex[lane]=a;
+        art.linkProps=props.p+t.first;
+        art.externalAccelerations=(b.links[t.first].flags&HasAcceleration)?acc.p+t.first:nullptr;
+        art.zAForces=isolated.p+t.first;
+        for(PxU32 i=0;i<t.count;++i)
+        {
+            auto& l=links[a/32*nl+i];
+            const Link& s=b.links[t.first+i];
+            art.linkProps[i].invInertiaXYZ_invMass=xyzw(s.inverseInertiaMass);
+            l.mAccumulatedPose.p[lane]=xyzw(s.position);
+            l.mAccumulatedPose.q[lane]=xyzw(s.rotation);
+            l.mParents[lane]=s.parent-t.first;
+            l.mJointOffset[lane]=s.dof-t.dof;
+            l.mDofs[lane]=PxU8(s.dofs);
+            l.mRw_x[lane]=s.rw.x;
+            l.mRw_y[lane]=s.rw.y;
+            l.mRw_z[lane]=s.rw.z;
+            l.mDisableGravity[lane]=(s.flags&DisableGravity)!=0;
+            l.mRetainsAcceleration[lane]=(s.flags&RetainAcceleration)!=0;
+            l.mLinDampingX_AngDampingY_maxLinVelSqZ_maxAngVelSqW[lane]=xyzw(s.dampingLimits);
+            storeSpatialVector(l.mMotionVelocity,{xyz(s.angular),xyz(s.linear)},lane);
+            if(art.externalAccelerations)
+                art.externalAccelerations[i]=Cm::UnAlignedSpatialVector(xyz(s.externalLinear),xyz(s.externalAngular));
+        }
+        for(PxU32 i=0;i<t.dofs;++i)
+        {
+            auto& d=dofs[a/32*nd+i];
+            const Dof& s=b.dofs[t.dof+i];
+            d.mJointVelocities[lane]=s.angularSpeed.w;
+            d.mConstraintData.mMaxJointVelocity[lane]=s.linear.w;
+            storeSpatialVector(b.local?d.mLocalMotionMatrix:d.mWorldMotionMatrix,{xyz(s.angularSpeed),xyz(s.linear)},lane);
+        }
+    }
+    // Exercise the cached (unchanged configuration) forward velocity path.
+    if(b.local)
+    {
+        computeUnconstrainedVelocities1TLaunch<<<(blocks+3)/4,dim3(32,4)>>>(core.p,false,false);
+        checkCuda(cudaGetLastError());
+    }
+    computeUnconstrainedSpatialInertiaLaunchPartial1T<<<(blocks+3)/4,dim3(32,4)>>>(core.p);
+    checkCuda(cudaGetLastError());
+    checkCuda(cudaDeviceSynchronize());
+    std::vector<Inertia> result(b.links.size());
+    std::vector<Motion> velocities(b.links.size());
+    std::vector<Dof> world(b.dofs.size());
+    for(PxU32 a=0;a<n;++a)
+    {
+        const Tree t=b.trees[a];
+        const PxU32 lane=a%32;
+        if(std::fwrite(&trees[a/32].mCOM_TotalInvMassW[lane],16,1,file)!=1) return false;
+        for(PxU32 i=0;i<t.count;++i)
+        {
+            const auto& l=links[a/32*nl+i];
+            Inertia& r=result[t.first+i];
+            if(b.local)
+            {
+                auto v=pack(loadSpatialVector(l.mMotionVelocity,lane));
+                velocities[t.first+i]={v.top,v.bottom,i?Vec{l.mRw_x[lane],l.mRw_y[lane],l.mRw_z[lane],0}:Vec{}};
+            }
+            PxMat33 m;
+            loadPxMat33(l.mIsolatedInertia,lane,m);
+            r.column0Mass=pack(m.column0,l.mMass[lane]);
+            r.column1=pack(m.column1);
+            r.column2=pack(m.column2);
+            r.coriolis=pack(loadSpatialVector(l.mCoriolis,lane));
+            r.externalZ=pack(loadSpatialVector(l.mZAVector,lane));
+            r.internalZ=pack(loadSpatialVector(l.mZAIntVector,lane));
+            r.bias=pack(loadSpatialVector(l.mBiasForce,lane));
+            if(b.substeps) r.isolatedZ=pack(isolated[t.first+i]);
+            if(arts[a].externalAccelerations) r.nextAcceleration=pack(acc[t.first+i]);
+        }
+    }
+    if(std::fwrite(result.data(),sizeof(Inertia),result.size(),file)!=result.size()) return false;
+    if(!b.local) return true;
+    for(PxU32 a=0;a<n;++a)
+    {
+        const Tree t=b.trees[a];
+        for(PxU32 i=0;i<t.dofs;++i)
+        {
+            const auto& d=dofs[a/32*nd+i];
+            const auto col=loadSpatialVector(d.mWorldMotionMatrix,a%32);
+            world[t.dof+i]={pack(col.top,d.mJointVelocities[a%32]),pack(col.bottom)};
+        }
+    }
+    return std::fwrite(velocities.data(),sizeof(Motion),velocities.size(),file)==velocities.size() &&
+           (world.empty() || std::fwrite(world.data(),sizeof(Dof),world.size(),file)==world.size());
+}
+}
+bool writeArticulations(FILE* file)
+{
+    for(unsigned i=0;i<8;++i) if(!writeBatch(file,regression::articulation::Batch(i))) return false;
+    std::printf("Upstream forwardDynamics: 8 articulation batches, 4 with joint velocity propagation\n");
+    return true;
+}
