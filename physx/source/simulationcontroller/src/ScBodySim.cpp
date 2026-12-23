@@ -4,6 +4,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "ScBodySim.h"
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "vulkan/SceneDynamics.h"
+#endif
 #include "ScShapeSim.h"
 #include "ScArticulationSim.h"
 #include "ScArticulationCore.h"
@@ -129,7 +132,13 @@ BodySim::~BodySim()
 
 	//Articulations are represented by a single node, so they must only be removed by the articulation and not the links!
 	if(mArticulation == NULL && mNodeIndex.articulationLinkId() == 0) //If it wasn't an articulation link, then we can remove it
+	{
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		if(scene.isUsingVulkanDynamics())
+			vk::retireBody(*scene.getDynamicsContext(),mNodeIndex.index());
+#endif
 		scene.getSimpleIslandManager()->removeNode(mNodeIndex);
+	}
 
 	PX_ASSERT(mActiveListIndex != SC_NOT_IN_SCENE_INDEX);
 

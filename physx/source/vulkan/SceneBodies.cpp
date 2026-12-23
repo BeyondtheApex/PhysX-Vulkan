@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "SceneBodies.h"
+#include <cstring>
+
+namespace physx { namespace vk {
+namespace {
+constexpr VkPipelineStageFlags gpu=VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+constexpr VkAccessFlags writes=VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+void order(VkCommandBuffer target,bool toHost=false)
+{
+    VkMemoryBarrier barrier={};
+    barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    barrier.srcAccessMask=writes;
+    barrier.dstAccessMask=toHost ? VK_ACCESS_HOST_READ_BIT :
+        writes|VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(target,gpu,toHost ? VK_PIPELINE_STAGE_HOST_BIT : gpu,0,1,&barrier,0,NULL,0,NULL);
+}
+}
+
+SceneBodies::~SceneBodies()
+{
+    previous.destroy(exchange.device);
+    resident.destroy(exchange.device);
+    packet.destroy(exchange.device);
+}
+
+bool SceneBodies::init()
+{
+    static_assert(sizeof(Result)==112 && sizeof(Params)==36,"scene exchange layout");
+    static const PxU32 code[]={
+#include "SceneBodies.inl"
+    };
+    return exchange.create(code,sizeof(code),sizeof(Params),2);
+}
+
+VkDeviceSize SceneBodies::resultsEnd() const
+{
+    return VkDeviceSize(slots.size()-start)*sizeof(Result);
+}
+
+bool SceneBodies::grow(Buffer& dst,VkDeviceSize bytes,bool host)
+{
+    if(dst.size>=bytes) return true;
+    const VkDeviceSize limit=exchange.ctx.properties.limits.maxStorageBufferRange;
+    if(bytes>limit) return false;
+    const VkDeviceSize size=PxMin(limit,PxMax<VkDeviceSize>(256,bytes+bytes/2));
+    Buffer next;
+    if(!next.create(exchange.ctx,size,host))
+    {
+        next.destroy(exchange.device);
+        return false;
+    }
+    if(host) dst.destroy(exchange.device);
+    else previous=dst; // Retain source through the migration fence.
+    dst=next;
+    return true;
+}
+
+bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accelerations)
+{
+    if(!exchange.pipeline || !firstDynamic || firstDynamic>=total || total-1>nodes) return false;
+    const VkDeviceSize sceneBytes=FrameStream::bytes(nodes,total);
+    if(sceneBytes>exchange.ctx.properties.limits.maxStorageBufferRange) return false;
+    previous.destroy(exchange.device);
+    retained=PxMin(capacity,nodes);
+    capacity=nodes;
+    start=firstDynamic;
+    rows=staged=0;
+    reportAccelerations=accelerations;
+    reportCount=inactiveBase=0;
+    if(!accelerations)
+    {
+        reportOwners.clear();
+        reportMap.clear();
+        priorActive=0;
+    }
+    if(!slots.resize(total) || !mirror.resize(nodes) || !known.resize(nodes,Empty) || !retired.reserve(nodes)) return false;
+    PxMemZero(slots.begin(),size_t(total)*sizeof(TgsBodySlot));
+    const VkDeviceSize uploadBytes=VkDeviceSize(total)*sizeof(TgsBodySlot)+VkDeviceSize(total-start)*sizeof(TgsBodySim)+
+                                   ((VkDeviceSize(retired.size())+3)/4)*16;
+    const PxU32 activeCount=total-start;
+    const PxU32 maxReports=accelerations ? PxMin(capacity,activeCount+priorActive) : 0;
+    if(accelerations && (!reportMap.resize(nodes,PX_MAX_U32) || !reportOwners.reserve(maxReports))) return false;
+    const VkDeviceSize downloadBytes=resultsEnd()+VkDeviceSize(maxReports)*32;
+    // IDs of bodies leaving the active set must survive both halves of
+    // the exchange, so place them after the overlapping input/output area.
+    inactiveBase=PxU32(PxMax(uploadBytes,downloadBytes)/16);
+    const PxU32 maxInactive=maxReports ? maxReports-activeCount : 0;
+    const VkDeviceSize packetBytes=(VkDeviceSize(inactiveBase)+(maxInactive+3)/4)*16;
+    if(!grow(resident,sceneBytes,false) || !grow(packet,packetBytes,true)) return false;
+    const Buffer* bindings[]={&resident,&packet};
+    exchange.updateBindings(bindings,2);
+    return true;
+}
+
+void SceneBodies::retire(PxU32 node)
+{
+    // Removal is independent of whether the actor participated in the last
+    // solve. Node IDs and even the PxsRigidBody allocation can both be reused.
+    if(!hasBody(node)) return;
+    known[node]=Empty;
+    retired.pushBack(node);
+}
+
+bool SceneBodies::stage(PxU32 slot,const TgsBodySim& body)
+{
+    if(slot!=start+staged || slot>=slots.size()) return false;
+    auto& header=slots[slot];
+    const PxU32 node=header.node;
+    if(node>=capacity || known[node]==Staged) return false;
+    // Use the two scratch words only in transit. The compute pass restores
+    // the normal solver slot layout and applies the payload in row order.
+    header.reserved=2*slots.size()+rows;
+    header.bodyFlags=0;
+    auto* dst=static_cast<PxU8*>(packet.mapped);
+    auto* shadow=reinterpret_cast<PxU8*>(&mirror[node]);
+    const auto* src=reinterpret_cast<const PxU8*>(&body);
+    for(PxU32 j=0;j<14;++j)
+    {
+        if(known[node] && !std::memcmp(shadow+16*j,src+16*j,16)) continue;
+        header.bodyFlags|=1u<<j;
+        PxMemCopy(dst+16*(2*slots.size()+rows),src+16*j,16);
+        PxMemCopy(shadow+16*j,src+16*j,16);
+        ++rows;
+    }
+    known[node]=Staged;
+    ++staged;
+    return true;
+}
+
+void SceneBodies::dispatch(VkCommandBuffer target,PxU32 stageIndex,PxU32 count)
+{
+    const PxU32 groups=(count+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
+    const Params p={capacity,start,slots.size(),retired.size(),2*slots.size()+rows,stageIndex,width*128,reportCount,inactiveBase};
+    vkCmdPushConstants(target,exchange.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+    vkCmdDispatch(target,width,height,1);
+}
+
+bool SceneBodies::upload(VkCommandBuffer target)
+{
+    if(!target || !capacity || staged!=slots.size()-start) return false;
+    PxMemCopy(packet.mapped,slots.begin(),size_t(slots.size())*sizeof(TgsBodySlot));
+    if(retired.size())
+    {
+        auto* tail=static_cast<PxU8*>(packet.mapped)+16*(2*slots.size()+rows);
+        PxMemCopy(tail,retired.begin(),size_t(retired.size())*4);
+    }
+    if(reportAccelerations)
+    {
+        for(PxU32 node:reportOwners)
+            if(node<capacity) reportMap[node]=PX_MAX_U32;
+        PxU32 leaving=0;
+        for(PxU32 i=0;i<priorActive;++i)
+        {
+            const PxU32 node=reportOwners[i];
+            if(node<capacity && known[node]==Resident) reportOwners[leaving++]=node;
+        }
+        reportCount=staged+leaving;
+        if(!reportOwners.resize(reportCount)) return false;
+        if(leaving)
+        {
+            const size_t bytes=size_t(leaving)*sizeof(PxU32);
+            PxMemCopy(static_cast<PxU32*>(packet.mapped)+4*inactiveBase,reportOwners.begin(),bytes);
+            PxMemMove(reportOwners.begin()+staged,reportOwners.begin(),bytes);
+        }
+        for(PxU32 i=0;i<staged;++i) reportOwners[i]=slots[start+i].node;
+        for(PxU32 i=0;i<reportCount;++i) reportMap[reportOwners[i]]=i;
+        priorActive=staged;
+    }
+    order(target);
+    const VkDeviceSize prefix=VkDeviceSize(retained)*sizeof(TgsBodySim);
+    if(previous.handle && prefix)
+    {
+        const VkBufferCopy copy={0,0,prefix};
+        vkCmdCopyBuffer(target,previous.handle,resident.handle,1,&copy);
+    }
+    if(retained<capacity)
+        vkCmdFillBuffer(target,resident.handle,prefix,VkDeviceSize(capacity-retained)*sizeof(TgsBodySim),0);
+    if(previous.handle || retained<capacity) order(target);
+    exchange.bind(target);
+    if(retired.size())
+    {
+        dispatch(target,0,retired.size());
+        order(target);
+    }
+    dispatch(target,1,slots.size());
+    order(target);
+    return true;
+}
+
+void SceneBodies::download(VkCommandBuffer target)
+{
+    order(target);
+    exchange.bind(target);
+    dispatch(target,2,PxMax(staged,reportCount));
+    order(target,true);
+}
+
+void SceneBodies::publish()
+{
+    const auto* results=static_cast<const Result*>(packet.mapped);
+    for(PxU32 i=start;i<slots.size();++i)
+    {
+        const PxU32 node=slots[i].node;
+        auto& body=mirror[node];
+        const auto& result=results[i-start];
+        body.linearMass=result.linearMass;
+        body.angularClamp=result.angularClamp;
+        body.sleepLinearFreeze=result.sleepLinearFreeze;
+        body.sleepAngularScale=result.sleepAngularScale;
+        body.rotation=result.rotation;
+        body.position=result.position;
+        body.thresholds.y=result.wake;
+        body.flags=result.flags;
+        constexpr PxU32 retainAccelerations=1u<<8;
+        if(!(result.flags&retainAccelerations)) body.externalLinear=body.externalAngular={};
+        known[node]=Resident;
+    }
+    retired.clear();
+    previous.destroy(exchange.device);
+}
+
+const TgsVector* SceneBodies::acceleration(PxU32 node,PxU32& lastNode) const
+{
+    const PxU32 index=reportAccelerations && hasBody(node) ? reportMap[node] : PX_MAX_U32;
+    const bool activeNode=index<staged;
+    const bool present=activeNode || (node==lastNode && index<reportCount);
+    lastNode=activeNode ? node : PX_MAX_U32;
+    const auto* base=static_cast<const PxU8*>(packet.mapped)+resultsEnd();
+    return present ? reinterpret_cast<const TgsVector*>(base)+2*index : NULL;
+}
+} }

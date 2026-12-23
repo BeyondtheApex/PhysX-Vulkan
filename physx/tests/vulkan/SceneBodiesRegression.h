@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+// Inspect the complete device array in the test only. The public solver
+// reads compact results, so an untouched stale row would escape that check.
+static bool testSceneBodies(vk::Context& ctx)
+{
+    using Body=vk::TgsBodySim;
+    using Node=vk::TgsNode;
+    constexpr unsigned small=521,large=2053,initial=257;
+    vk::SceneBodies storage(ctx);
+    Inputs scratch(ctx),commands(ctx);
+    vk::DirectRigid direct(ctx);
+    if(!storage.init() || !direct.init() ||
+       !scratch.v.create(ctx,large*sizeof(Body),true) || !scratch.r.create(ctx,large*sizeof(Node),true) ||
+       !commands.v.create(ctx,4,true) || !commands.r.create(ctx,12,true) ||
+       !commands.m.create(ctx,direct.bytes(large,false),true)) return false;
+    const auto source=std::make_unique<regression::DirectCase>();
+    std::vector<Body> expected(large);
+    std::vector<unsigned> order;
+    std::vector<unsigned> last(large,~0u);
+    for(unsigned i=0;i<initial;++i)
+    {
+        unsigned node=(i*29+17)%small;
+        order.push_back(node);
+        expected[node]=source->bodies[i];
+        // No integration is run in this storage test. Keep the force
+        // rows as-is, as the solver would for eRETAIN_ACCELERATIONS.
+        expected[node].flags|=256;
+    }
+    unsigned frame=0;
+    auto run=[&](unsigned nodes,unsigned rows,unsigned reports,bool write=false)
+    {
+        const auto count=unsigned(order.size());
+        if(!storage.prepare(nodes,1,count+1,reports!=0) || storage.scene().mapped) return false;
+        const auto& scene=storage.scene();
+        auto* slots=storage.active();
+        slots[0].node=~0u;
+        auto* accel=static_cast<Node*>(scratch.r.mapped);
+        std::vector<unsigned char> active(nodes);
+        for(unsigned i=0;i<nodes;++i)
+        {
+            accel[i]={};
+            accel[i].solverIndex=~0u;
+            accel[i].linearAcceleration={float(i),float(frame),3,0};
+            accel[i].angularAcceleration={-float(i),-float(frame),2,0};
+        }
+        for(unsigned i=0;i<count;++i)
+        {
+            const unsigned id=order[i];
+            active[id]=1;
+            slots[i+1].node=id;
+            accel[id].solverIndex=i+1;
+            if(!storage.stage(i+1,expected[id])) return false;
+        }
+        if(storage.uploadedRows()!=rows)
+        {
+            std::fprintf(stderr,"Resident frame %u: uploaded %u rows instead of %u\n",frame,storage.uploadedRows(),rows);
+            return false;
+        }
+        if(!direct.begin() || !storage.upload(direct.cmd)) return false;
+        const VkBufferCopy nodeCopy={0,nodes*sizeof(Body),nodes*sizeof(Node)};
+        vkCmdCopyBuffer(direct.cmd,scratch.r.handle,scene.handle,1,&nodeCopy);
+        if(write)
+        {
+            const unsigned id=order[0];
+            *static_cast<unsigned*>(commands.v.mapped)=id;
+            static_cast<unsigned*>(commands.m.mapped)[direct.flagsOffset(nodes)/4+id]=direct.live;
+            const float v[3]={-3.75f,2.f,7.25f};
+            std::memcpy(commands.r.mapped,v,sizeof(v));
+            if(!direct.prepare(scene,commands.v,commands.r,commands.m,nodes,false) ||
+               !direct.resetStatus(direct.cmd) ||
+               !direct.write(direct.cmd,PxRigidDynamicGPUAPIWriteType::eLINEAR_VELOCITY,1,0,0)) return false;
+            std::memcpy(&expected[id].linearMass,v,sizeof(v));
+        }
+        const VkBufferCopy inspect={0,0,nodes*sizeof(Body)};
+        vkCmdCopyBuffer(direct.cmd,scene.handle,scratch.v.handle,1,&inspect);
+        storage.download(direct.cmd);
+        if(!direct.finish() || (write && *static_cast<unsigned*>(commands.m.mapped))) return false;
+        storage.publish();
+        if(storage.reportedBodies()!=reports || std::memcmp(expected.data(),scratch.v.mapped,nodes*sizeof(Body)))
+        {
+            std::fprintf(stderr,"Resident frame %u: state mismatch or report count %u/%u\n",
+                         frame,storage.reportedBodies(),reports);
+            return false;
+        }
+        for(unsigned i=0;i<nodes;++i)
+        {
+            if(active[i] && std::memcmp(&expected[i],&storage.body(i),sizeof(Body))) return false;
+            const bool shouldReport=reports && (active[i] || (last[i]==i && storage.hasBody(i)));
+            const auto* a=storage.acceleration(i,last[i]);
+            if(bool(a)!=shouldReport || (a && std::memcmp(a,&accel[i].linearAcceleration,32)) ||
+               last[i]!=(active[i] && reports ? i : ~0u)) return false;
+        }
+        ++frame;
+        return true;
+    };
+    if(!run(small,14*initial,initial,true)) return false;
+    const auto before=storage.scene().handle;
+    std::reverse(order.begin(),order.end());
+    if(!run(small,0,initial)) return false;
+    expected[order[17]].inverseInertiaThreshold.w=42;
+    if(!run(small,1,initial)) return false;
+    const unsigned reused=order[2],removed=order[3];
+    storage.retire(reused);
+    storage.retire(removed);
+    storage.retire(removed);
+    if(storage.hasBody(reused) || storage.hasBody(removed)) return false;
+    expected[removed]={};
+    order.erase(order.begin()+3);
+    // Recycle the same ID with identical bytes. It still needs a full
+    // initialization, even across a migration to a larger device buffer.
+    if(!run(large,14,initial-1) || before==storage.scene().handle) return false;
+    const auto awake=order;
+    order.resize(1);
+    if(!run(large,0,initial-1) || !run(large,0,1)) return false;
+    order=awake;
+    if(!run(large,0,initial-1) || !run(large,0,0)) return false;
+    std::printf("Resident scene: %u frames, %u bodies, unchanged 0 rows, edit 1 row, recycled 14 rows, migration and sparse reports passed\n",
+                frame,initial);
+    return true;
+}

@@ -55,6 +55,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
         if (!$cuda) {
             $dependencies = ninja -C $build -t deps
             if ($LASTEXITCODE -or !($dependencies -match 'vulkan[/\\]BroadPhase.inl') -or
+                !($dependencies -match 'vulkan[/\\]SceneBodies.inl') -or
                 !($dependencies -match 'vulkan[/\\]RigidShapes.inl') -or
                 !($dependencies -match 'vulkan[/\\]DirectRigid.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsAverage.inl') -or
@@ -171,6 +172,10 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($bodyModule -match 'NoContraction') -or !($bodyModule -match ' Fma ') -or
         !($bodyModule -match 'ArrayStride 192$')) {
         throw 'TGS body shader lost FP32 arithmetic or storage layout requirements'
+    }
+    $exchange = spirv-dis "$build/vulkan/SceneBodies.spv"
+    if ($LASTEXITCODE -or !($exchange -match 'FindILsb') -or ($exchange -match 'OpGroupNonUniform|OpTypeFloat 16')) {
+        throw 'Resident rigid body updates lost their per-row mask or subgroup independence'
     }
     $shapes = spirv-dis "$build/vulkan/RigidShapes.spv"
     if ($LASTEXITCODE -or !($shapes -match 'OpAtomicOr') -or !($shapes -match ' Fma ') -or
@@ -302,7 +307,7 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($changes -match 'OpControlBarrier') -or ($changes -match 'OpAtomicIAdd')) {
         throw 'Contact compaction lost workgroup barriers or stable indexing'
     }
-    $kernels = 'Context','ComputePass','BroadPhase','DirectRigid','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ForceThreshold','PrimitiveNphase','MeshMidphase','PrimitiveManagers','RigidPartition','ContactChanges','ContactEvents' | ForEach-Object { "$objects/$_.cpp.obj" }
+    $kernels = 'Context','ComputePass','SceneBodies','BroadPhase','DirectRigid','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ForceThreshold','PrimitiveNphase','MeshMidphase','PrimitiveManagers','RigidPartition','ContactChanges','ContactEvents' | ForEach-Object { "$objects/$_.cpp.obj" }
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsContactManager.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsIslandSim.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsSimpleIslandManager.cpp.obj"
