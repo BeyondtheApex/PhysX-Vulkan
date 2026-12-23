@@ -83,6 +83,8 @@ python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validatio
 
 [跨帧测试](tests/vulkan/ParticleSimulationRegression.h)的 12 个系统覆盖取消、错误相位、丢弃未标记的修改、恢复和清空布局。首帧参与原版 CUDA 逐字对照，下一帧与独立重建的 Vulkan 执行比较。[绑定测试](tests/vulkan/ParticleBindingRegression.h)对 128、4,095 和 8,193 个粒子使用真实 SDK 对象，检查反序绑定、回写、重试、偏移和释放。测试直接调用内部调度，公开 `PxPBDParticleSystem`、场景生命周期、回调、刚体与 FEM 耦合和弥散生成尚未接通。
 
+[双系统恢复测试](tests/vulkan/ParticleStressRegression.h)在同一个命令缓冲区内推进两个独立系统，每个系统 128 个粒子，连续 512 帧交替使用 PGS 和 TGS，轮换每个子步是否应用外力。其中一侧额外提交 31 次无效相位，要求拒绝并在修正后继续。每帧检查用户缓冲区，累计 524,288 个 32 位字一致，并确认位置变化。这个测试比较两个 Vulkan 系统，验证失败不会额外推进一帧。它不测量 CUDA 的多帧数值误差。
+
 [开发包生成脚本](tests/vulkan/MakeSdkKit.py)与离线回归包用途不同。在干净提交上完成回归后，从工作区根目录的 MSVC x64 开发环境执行 `python -B engine/physx/tests/vulkan/MakeSdkKit.py out/PhysX-Vulkan-SDK.zip`，输出名必须尚不存在。默认使用 `out/vk`。脚本检查源码和构建选项，构建及安装 SDK，检查运行库依赖，附带示例和许可证，解压核对文件后重新构建并运行外部客户端。通过后才发布目标文件。客户端验证不替代完整回归。包内的 SHA-256 清单用于检查文件完整性，不能认证发布者。
 
 [安装后客户端](tests/vulkan/InstalledClient)不依赖 PhysX 源码路径。Windows 的 MSVC 开发环境中，在工作区根目录运行以下命令。使用 Release 动态库，CMake 通过导入目标传递 Vulkan 后端和无 CUDA 编译选项，应用另外查找 Vulkan 开发包。默认错误回调需链接 PhysXExtensions。

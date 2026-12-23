@@ -278,12 +278,13 @@ struct Batch
 };
 
 #include "ParticleParameterRegression.h"
+#include "ParticleStressRegression.h"
 #include "ParticleBindingRegression.h"
 #include "ParticleSimulationRegression.h"
 
 bool test(vk::Context& ctx,std::ifstream& input)
 {
-    if(!checkParticleParameters()) return false;
+    if(!checkParticleParameters() || !stressParticles(ctx,PxGetPhysics())) return false;
     vk::ParticlePredict pass(ctx);
     vk::ParticleDensity density(ctx);
     FluidChecks fluid;

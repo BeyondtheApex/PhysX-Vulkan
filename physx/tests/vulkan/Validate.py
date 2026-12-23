@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent
 PROGRAMS = ("bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
             "PhysXFoundation_64.dll", "PhysXCooking_64.dll")
 REFERENCES = ("bp.trace", "scene.trace", "tgs.ref", "particles.ref")
-PARTICLE_CHECKS = ("Particle calibration:", "Particle SDK:", "Particle residency:", "Particle transfers:",
+PARTICLE_CHECKS = ("Particle calibration:", "Resident twin systems:", "Particle SDK:", "Particle residency:", "Particle transfers:",
                    "Particle chain:", "Particle vorticity:")
 BASE = "4f5f47733d72bc0966af6b1e469eb76acbae7d69"
 FILES = ({f"bin/{name}" for name in PROGRAMS} | {f"ref/{name}" for name in REFERENCES} |
