@@ -12,6 +12,7 @@ struct ParticleLink
     PxParticleBuffer* buffer=nullptr;
     PxU32 flags=0,start=0,index=0;
     bool busy=false;
+    bool sceneLocked() const;
     bool writable() const;
     bool detach();
 };
@@ -24,7 +25,7 @@ protected:
 public:
     ParticleLink link;
     PxU32 getFlatListStartIndex() const override { return link.start; }
-    void raiseFlags(PxParticleBufferFlag::Enum value) override { link.flags|=value; }
+    void raiseFlags(PxParticleBufferFlag::Enum value) override { if(!link.sceneLocked()) link.flags|=value; }
 };
 
 using RegularStorage=BoundStorage<PxVulkanParticleBuffer>;
@@ -46,9 +47,11 @@ class ParticleBindings
         return *(i<regular.size()?regular[i]:diffuse[i-regular.size()]);
     }
 public:
+    const bool* sceneGuard=nullptr;
     explicit ParticleBindings(Context& context) : ctx(context),simulation(context) {}
     ~ParticleBindings();
     Context& context() const { return ctx; }
+    bool sceneCapacity(PxU32& capacity) const;
     bool add(PxParticleBuffer&);
     bool remove(PxParticleBuffer&);
     PxU32 size() const { return regular.size()+diffuse.size(); }
@@ -78,10 +81,13 @@ public:
         const ParticleBounds::Input* diffuse=nullptr;
     };
     ParticleBatch()=default;
-    ~ParticleBatch() { PX_ASSERT(!active); }
+    ~ParticleBatch() { PX_ASSERT(!target); }
     bool record(VkCommandBuffer,Bp::BroadPhase&,const Buffer& cache,PxU32 leafCount,
                 const Buffer& status,const Entry*,PxU32 count);
+    bool recordIndependent(VkCommandBuffer,Context&,const Buffer& cache,const Buffer& status,const Entry*,PxU32);
     bool complete(bool submitted,PxU32& error);
+private:
+    bool recordImpl(VkCommandBuffer,Context&,Bp::BroadPhase*,const Buffer&,PxU32,const Buffer&,const Entry*,PxU32);
 };
 }
 

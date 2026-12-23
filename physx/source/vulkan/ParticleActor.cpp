@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "NpPBDParticleSystem.h"
+#include "NpPhysics.h"
+#include "NpFactory.h"
+#include "NpPBDMaterial.h"
+#include <cmath>
+
+namespace physx {
+NpPBDParticleSystem::NpPBDParticleSystem(PxU32 neighbors,PxReal scale,vk::Context& ctx)
+    :NpActorTemplate<PxPBDParticleSystem>(PxConcreteType::ePBD_PARTICLESYSTEM,
+        PxBaseFlag::eOWNS_MEMORY|PxBaseFlag::eIS_RELEASABLE,NpType::ePBD_PARTICLESYSTEM),
+     mCore(PxActorType::ePBD_PARTICLESYSTEM),mCudaContextManager(nullptr),mVulkan(ctx)
+{
+    mCore.getShapeCore().initializeLLCoreData(neighbors,scale);
+}
+
+PxPBDParticleSystem* PxCreateVulkanPBDParticleSystem(PxPhysics& sdk,PxVulkanContext& ctx,
+                                                    PxU32 neighbors,PxReal scale)
+{
+    if(&sdk!=&PxGetPhysics() || !neighbors || !std::isfinite(scale) || scale<1.f)
+    {
+        PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Invalid Vulkan PBD system parameters.");
+        return nullptr;
+    }
+    auto* actor=PX_NEW(NpPBDParticleSystem)(neighbors,scale,static_cast<vk::Context&>(ctx));
+    if(actor) NpFactory::getInstance().trackParticleSystem(actor);
+    return actor;
+}
+
+void NpPBDParticleSystem::release()
+{
+    NpScene* scene=getNpScene();
+    NP_WRITE_CHECK(scene);
+    if(isAPIWriteForbidden())
+    {
+        PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"Cannot release a running particle system.");
+        return;
+    }
+    if(scene) scene->removeActor(*this,false);
+    NpFactory::getInstance().onActorRelease(this);
+    PX_DELETE_THIS;
+}
+
+PxU32 NpPBDParticleSystem::createPhase(PxParticleMaterial* material,PxParticlePhaseFlags flags)
+{
+    NP_WRITE_CHECK(getNpScene());
+    if(!isAPIWriteForbidden() && material && material->getConcreteType()==PxConcreteType::ePBD_MATERIAL)
+    {
+        auto& pbd=*static_cast<NpPBDMaterial*>(material);
+        const PxU16 handle=pbd.mMaterial.mMaterialIndex;
+        auto& unique=mCore.getShapeCore().getLLCore().mUniqueMaterialHandles;
+        const bool add=unique.find(handle)==unique.end();
+        PxU32 phase;
+        if((!add || unique.reserve(unique.size()+1)) && mVulkan.materials.createPhase(pbd,flags,phase))
+        {
+            if(add) unique.pushBack(handle);
+            return phase;
+        }
+    }
+    PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"Cannot create Vulkan PBD phase.");
+    return 0;
+}
+
+void NpPBDParticleSystem::addParticleBuffer(PxParticleBuffer* buffer)
+{
+    NP_WRITE_CHECK(getNpScene());
+    if(!getNpScene() || isAPIWriteForbidden() || !buffer || !mVulkan.bindings.add(*buffer))
+        PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,
+            "Attachment requires an idle particle system in a scene and an unbound buffer on the same Vulkan context.");
+}
+
+void NpPBDParticleSystem::removeParticleBuffer(PxParticleBuffer* buffer)
+{
+    NP_WRITE_CHECK(getNpScene());
+    if(isAPIWriteForbidden() || !buffer || !mVulkan.bindings.remove(*buffer))
+        PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,
+            "Removal requires an idle particle system and one of its buffers.");
+}
+
+PxBounds3 NpPBDParticleSystem::getWorldBounds(PxReal inflation) const
+{
+    NP_READ_CHECK(getNpScene());
+    if(!getNpScene() || getNpScene()->isAPIReadForbidden())
+    {
+        PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"Particle bounds require a readable scene.");
+        return PxBounds3::empty();
+    }
+    const auto& b=mVulkan.bounds;
+    return b.isEmpty()?b:PxBounds3::centerExtents(b.getCenter(),b.getExtents()*inflation);
+}
+
+PxU32 NpPBDParticleSystem::getGpuParticleSystemIndex()
+{
+    NP_READ_CHECK(getNpScene());
+    if(!getNpScene() || (getNpScene()->getFlags()&PxSceneFlag::eENABLE_DIRECT_GPU_API))
+        PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"No Direct GPU particle index available.");
+    return PX_MAX_U32;
+}
+}

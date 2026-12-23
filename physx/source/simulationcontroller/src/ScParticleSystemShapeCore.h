@@ -5,7 +5,7 @@
 #define SC_PARTICLESYSTEM_SHAPECORE_H
 
 #include "foundation/PxPreprocessor.h"
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "foundation/PxUserAllocated.h"
 #include "PxvGeometry.h"
 #include "foundation/PxUtilities.h"

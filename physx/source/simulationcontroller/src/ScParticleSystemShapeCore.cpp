@@ -3,14 +3,16 @@
 
 #include "foundation/PxPreprocessor.h"
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "foundation/PxErrorCallback.h"
 #include "ScParticleSystemShapeCore.h"
 #include "ScPhysics.h"
+#if PX_SUPPORT_GPU_PHYSX
 #include "PxvGlobals.h"
 #include "PxPhysXGpu.h"
 #include "cudamanager/PxCudaContextManager.h"
 #include "CmVisualization.h"
+#endif
 
 using namespace physx;
 using namespace Sc;

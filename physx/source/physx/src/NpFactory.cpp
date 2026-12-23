@@ -151,6 +151,13 @@ void NpFactory::addShape(PxShape* shape, bool lock)
 	OMNI_PVD_NOTIFY_ADD(shape);
 }
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+void NpFactory::trackParticleSystem(PxActor* actor)
+{
+	addToTracking(mActorTracking, actor, mTrackingMutex, true);
+}
+#endif
+
 void NpFactory::onActorRelease(PxActor* a)
 {
 	OMNI_PVD_NOTIFY_REMOVE(a);

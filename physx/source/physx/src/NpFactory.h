@@ -233,6 +233,9 @@ public:
 #endif
 				// It's easiest to track these uninvasively, so it's OK to use the Px pointers
 				void									onActorRelease(PxActor*);
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+				void									trackParticleSystem(PxActor*);
+#endif
 				void									onConstraintRelease(PxConstraint*);
 				void									onAggregateRelease(PxAggregate*);
 				void									onArticulationRelease(PxArticulationReducedCoordinate*);

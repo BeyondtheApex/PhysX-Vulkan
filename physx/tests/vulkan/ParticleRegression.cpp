@@ -7,6 +7,7 @@
 #include "ParticleParameters.h"
 #include "ParticleMaterials.h"
 #include "PxPBDMaterial.h"
+#include "PxPBDParticleSystem.h"
 #include "PxScene.h"
 #include "task/PxCpuDispatcher.h"
 #include "task/PxTask.h"
@@ -33,8 +34,15 @@ namespace {
 struct Errors : PxErrorCallback
 {
     bool failed=false;
-    void reportError(PxErrorCode::Enum,const char* msg,const char*,int) override
+    const char* expected=nullptr;
+    PxErrorCode::Enum expectedCode=PxErrorCode::eINVALID_OPERATION;
+    void reportError(PxErrorCode::Enum code,const char* msg,const char*,int) override
     {
+        if(expected && code==expectedCode && std::strstr(msg,expected))
+        {
+            expected=nullptr;
+            return;
+        }
         failed=true;
         std::fprintf(stderr,"%s\n",msg);
     }
@@ -46,6 +54,7 @@ struct Errors : PxErrorCallback
 #include "ParticleBoundsRegression.h"
 #include "ParticleBroadPhaseRegression.h"
 #include "ParticleSceneMaterialRegression.h"
+#include "ParticleActorRegression.h"
 
 struct FluidChecks
 {
@@ -297,6 +306,7 @@ struct Batch
 
 bool test(vk::Context& ctx,std::ifstream& input)
 {
+    if(!ParticleActors(ctx).run()) return false;
     if(!ParticleSceneMaterials(ctx).run()) { std::puts("Particle scene materials failed"); return false; }
     if(!ParticlePairs(ctx).run()) { std::puts("Particle broad phase failed"); return false; }
     if(!checkParticleParameters() || !stressParticles(ctx,PxGetPhysics())) return false;

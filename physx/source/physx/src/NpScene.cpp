@@ -7,6 +7,7 @@
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "vulkan/BroadPhase.h"
 #include "vulkan/SceneDynamics.h"
+#include "NpPBDParticleSystem.h"
 #endif
 #include "NpRigidStatic.h"
 #include "NpRigidDynamic.h"
@@ -236,11 +237,12 @@ NpScene::~NpScene()
 	while(articCount--)
 		removeArticulation(*mArticulations.getEntries()[articCount], false);
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	PxU32 particleCount = mPBDParticleSystems.size();
 	while(particleCount--)
 		removeParticleSystem(*mPBDParticleSystems.getEntries()[particleCount], false);
-
+#endif
+#if PX_SUPPORT_GPU_PHYSX
 	PxU32 deformableSurfaceCount = mDeformableSurfaces.size();
 	while (deformableSurfaceCount--)
 		removeDeformableSurface(*mDeformableSurfaces.getEntries()[deformableSurfaceCount], false);
@@ -550,6 +552,8 @@ bool NpScene::addActorInternal(PxActor& actor, const PxBVH* bvh)
 		{
 			return addDeformableVolume(static_cast<PxDeformableVolume&>(actor));
 		}
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 		case (PxConcreteType::ePBD_PARTICLESYSTEM):
 		{
 			return addParticleSystem(static_cast<PxPBDParticleSystem&>(actor));
@@ -874,6 +878,8 @@ void NpScene::removeActorInternal(PxActor& actor, bool wakeOnLostTouch, bool rem
 			removeDeformableVolume(npDeformableVolume, wakeOnLostTouch);
 		}
 		break;
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 		case PxActorType::ePBD_PARTICLESYSTEM:
 		{
 			PxPBDParticleSystem& npParticleSystem = static_cast<PxPBDParticleSystem&>(actor);
@@ -1696,6 +1702,17 @@ PxU32 NpScene::getDeformableVolumes(PxDeformableVolume** userBuffer, PxU32 buffe
 
 bool NpScene::addParticleSystem(PxPBDParticleSystem& particleSystem)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	auto& actor = static_cast<NpPBDParticleSystem&>(particleSystem);
+	auto& state = actor.vulkan();
+	if(!mScene.isUsingVulkanDynamics() || &vk::dynamicsDevice(*mScene.getDynamicsContext()) != &state.bindings.context())
+		return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Particle system requires the same Vulkan dynamics device.");
+	if(!mPBDParticleSystems.insert(&particleSystem)) return false;
+	actor.setNpScene(this);
+	state.bindings.sceneGuard = &mIsAPIWriteForbidden;
+	state.bounds = PxBounds3::empty();
+	return true;
+#else
 	if (!mScene.isUsingGpuDynamicsAndBp())
 		return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "PxScene::addActor(): Particle systems only currently supported with GPU-accelerated scenes!");
 
@@ -1719,11 +1736,17 @@ bool NpScene::addParticleSystem(PxPBDParticleSystem& particleSystem)
 	PX_UNUSED(particleSystem);
 	return false;
 #endif
+#endif
 }
 
 void NpScene::removeParticleSystem(PxPBDParticleSystem& particleSystem, bool /*wakeOnLostTouch*/)
 {
-#if PX_SUPPORT_GPU_PHYSX
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	auto& actor = static_cast<NpPBDParticleSystem&>(particleSystem);
+	actor.vulkan().bindings.sceneGuard = nullptr;
+	actor.setNpScene(nullptr);
+	removeFromParticleSystemList(particleSystem);
+#elif PX_SUPPORT_GPU_PHYSX
 	// Remove particle system
 	NpPBDParticleSystem& npPS = reinterpret_cast<NpPBDParticleSystem&>(particleSystem);
 	scRemoveParticleSystem(npPS);
@@ -1737,7 +1760,7 @@ void NpScene::removeParticleSystem(PxPBDParticleSystem& particleSystem, bool /*w
 PxU32 NpScene::getNbPBDParticleSystems() const
 {
 	NP_READ_CHECK(this);
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	return mPBDParticleSystems.size();
 #else
 	return 0;
@@ -1748,7 +1771,7 @@ PxU32 NpScene::getPBDParticleSystems(PxPBDParticleSystem** userBuffer, PxU32 buf
 {
 	NP_READ_CHECK(this);
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	return Cm::getArrayOfPointers(userBuffer, bufferSize, startIndex, mPBDParticleSystems.getEntries(), mPBDParticleSystems.size());
 #else
 	PX_UNUSED(userBuffer);
@@ -2917,8 +2940,17 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 		PX_CHECK_AND_RETURN_VAL((scratchBlockSize&16383) == 0, "PxScene::simulate: scratch block size must be a multiple of 16K", false);
 
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
-		if(mScene.isUsingVulkanDynamics() && !vk::updateArticulations(*mScene.getDynamicsContext(),*this,NULL,NULL))
-			return outputError<PxErrorCode::eINTERNAL_ERROR>(__LINE__, "Vulkan articulation pre-simulation update failed.");
+		if(mScene.isUsingVulkanDynamics())
+		{
+			// Reject incompatible bindings before mutating scratch, frame state or task dependencies.
+			syncMaterialEvents();
+			if(!vk::captureParticles(*mScene.getDynamicsContext(),*this,
+				mPBDParticleSystems.getEntries(),mPBDParticleSystems.size(),
+				mRigidStatics.size() || mRigidDynamics.size() || mArticulations.size()))
+				return false;
+			if(!vk::updateArticulations(*mScene.getDynamicsContext(),*this,NULL,NULL))
+				return outputError<PxErrorCode::eINTERNAL_ERROR>(__LINE__, "Vulkan articulation pre-simulation update failed.");
+		}
 #endif
 	
 #if PX_SUPPORT_PVD		
@@ -2961,7 +2993,10 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 
 		mControllingSimulation = controlSimulation;
 
-		syncMaterialEvents();
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		if(!mScene.isUsingVulkanDynamics())
+#endif
+			syncMaterialEvents();
 
 		setSimulationStage(simStage);
 		setAPIWriteToForbidden();

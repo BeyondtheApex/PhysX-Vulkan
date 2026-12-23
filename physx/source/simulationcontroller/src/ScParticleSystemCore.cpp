@@ -3,15 +3,17 @@
 
 #include "foundation/PxPreprocessor.h"
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 
 #include "ScParticleSystemCore.h"
 
 #include "ScPhysics.h"
+#if PX_SUPPORT_GPU_PHYSX
 #include "ScParticleSystemSim.h"
 #include "DyParticleSystem.h"
 #include "PxvGlobals.h"
 #include "PxPhysXGpu.h"
+#endif
 
 using namespace physx;
 
@@ -24,10 +26,12 @@ Sc::ParticleSystemCore::~ParticleSystemCore()
 {
 }
 
+#if PX_SUPPORT_GPU_PHYSX
 Sc::ParticleSystemSim* Sc::ParticleSystemCore::getSim()	const 
 { 
 	return static_cast<ParticleSystemSim*>(ActorCore::getSim()); 
 }
+#endif
 
 PxReal Sc::ParticleSystemCore::getSleepThreshold() const
 {
@@ -58,11 +62,13 @@ void Sc::ParticleSystemCore::setContactOffset(const PxReal v)
 {
 	mShapeCore.setContactOffset(v);
 
+#if PX_SUPPORT_GPU_PHYSX
 	Sc::ParticleSystemSim* sim = getSim();
 	if (sim)
 	{
 		sim->getScene().updateContactDistance(sim->getShapeSim().getElementID(), v);
 	}
+#endif
 }
 
 PxReal Sc::ParticleSystemCore::getParticleContactOffset() const
@@ -188,8 +194,12 @@ void Sc::ParticleSystemCore::setWakeCounterInternal(const PxReal v)
 
 bool Sc::ParticleSystemCore::isSleeping() const
 {
+#if PX_SUPPORT_GPU_PHYSX
 	Sc::ParticleSystemSim* sim = getSim();
 	return sim ? sim->isSleeping() : (mShapeCore.getLLCore().wakeCounter == 0.0f);
+#else
+	return mShapeCore.getLLCore().wakeCounter == 0.0f;
+#endif
 }
 
 void Sc::ParticleSystemCore::wakeUp(PxReal wakeCounter)
@@ -209,6 +219,7 @@ PxActor* Sc::ParticleSystemCore::getPxActor() const
 
 void Sc::ParticleSystemCore::setFlags(PxParticleFlags flags)
 {
+#if PX_SUPPORT_GPU_PHYSX
 	Sc::ParticleSystemSim* sim = getSim();
 	PxParticleFlags oldFlags = mShapeCore.getLLCore().mFlags;
 	mShapeCore.getLLCore().mFlags = flags;
@@ -226,6 +237,9 @@ void Sc::ParticleSystemCore::setFlags(PxParticleFlags flags)
 				sim->destroyLowLevelVolume();
 		}
 	}
+#else
+	mShapeCore.getLLCore().mFlags = flags;
+#endif
 }
 
 #endif //PX_SUPPORT_GPU_PHYSX

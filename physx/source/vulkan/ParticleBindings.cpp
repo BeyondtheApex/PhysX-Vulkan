@@ -17,8 +17,16 @@ void clear(ParticleLink& link)
 }
 }
 
+bool ParticleLink::sceneLocked() const
+{
+    if(!owner || !owner->sceneGuard || !*owner->sceneGuard) return false;
+    PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"Particle buffer belongs to a running scene.");
+    return true;
+}
+
 bool ParticleLink::writable() const
 {
+    if(sceneLocked()) return false;
     if(!busy) return true;
     PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,
         "Particle buffer has an outstanding Vulkan simulation submission.");
@@ -45,6 +53,20 @@ bool ParticleBindings::attach(ParticleLink& link,PxParticleBuffer& buffer,const 
     link.owner=this;
     link.buffer=&buffer;
     link.flags|=mainFlags;
+    return true;
+}
+
+bool ParticleBindings::sceneCapacity(PxU32& capacity) const
+{
+    PxU64 total=0;
+    for(PxU32 i=0;i<size();++i)
+    {
+        const PxParticleBuffer& user=*at(i).buffer;
+        if(i>=regular.size() && static_cast<const DiffuseStorage&>(user).getMaxDiffuseParticles()) return false;
+        total+=user.getMaxParticles();
+    }
+    if(total>PX_MAX_U32) return false;
+    capacity=PxU32(total);
     return true;
 }
 
@@ -133,9 +155,20 @@ bool ParticleBindings::complete(bool submitted,PxU32& status)
 bool ParticleBatch::record(VkCommandBuffer cmd,Bp::BroadPhase& bp,const Buffer& cache,PxU32 leafCount,
     const Buffer& status,const Entry* entries,PxU32 count)
 {
-    if(active || !cmd || !entries || !count || count>leafCount || !cache.handle || !status.handle ||
+    return recordImpl(cmd,sceneDevice(bp),&bp,cache,leafCount,status,entries,count);
+}
+
+bool ParticleBatch::recordIndependent(VkCommandBuffer cmd,Context& ctx,const Buffer& cache,
+    const Buffer& status,const Entry* entries,PxU32 count)
+{
+    return recordImpl(cmd,ctx,nullptr,cache,count,status,entries,count);
+}
+
+bool ParticleBatch::recordImpl(VkCommandBuffer cmd,Context& ctx,Bp::BroadPhase* bp,const Buffer& cache,
+    PxU32 leafCount,const Buffer& status,const Entry* entries,PxU32 count)
+{
+    if(target || !cmd || !entries || !count || count>leafCount || !cache.handle || !status.handle ||
        cache.size<64ull*leafCount || status.size<4 || cache.handle==status.handle) return false;
-    Context& ctx=sceneDevice(bp);
     PxArray<PxU32> ids;
     if(!ids.resize(count) || !systems.resize(count)) return false;
     for(PxU32 i=0;i<count;++i)
@@ -149,7 +182,7 @@ bool ParticleBatch::record(VkCommandBuffer cmd,Bp::BroadPhase& bp,const Buffer& 
     PxU32 prepared=0;
     bool querying=false;
     auto abort=[&]() {
-        if(querying) discardShapeQueries(bp,cmd);
+        if(querying) discardShapeQueries(*bp,cmd);
         PxU32 ignored;
         for(PxU32 i=0;i<prepared;++i) systems[i]->complete(false,ignored);
         return false;
@@ -160,21 +193,28 @@ bool ParticleBatch::record(VkCommandBuffer cmd,Bp::BroadPhase& bp,const Buffer& 
         const ParticleBounds::Leaf leaf={cache,status,entry.leaf};
         if(!entry.system.prepare(cmd,entry.step,&leaf,entry.diffuse)) return abort();
     }
-    querying=beginShapeQueries(bp,cmd,cache,leafCount,status);
-    if(!querying) return abort();
+    if(bp)
+    {
+        querying=beginShapeQueries(*bp,cmd,cache,leafCount,status);
+        if(!querying) return abort();
+    }
     for(auto* system:systems) if(!system->solve(cmd)) return abort();
-    if(!finishShapeQueries(bp,cmd)) return abort();
+    if(bp && !finishShapeQueries(*bp,cmd)) return abort();
     for(auto* system:systems) if(!system->publish(cmd)) return abort();
     target=cmd;
-    active=&bp;
+    active=bp;
     return true;
 }
 
 bool ParticleBatch::complete(bool submitted,PxU32& error)
 {
-    if(!active) return false;
-    if(submitted) active->fetchBroadPhaseResults();
-    else discardShapeQueries(*active,target);
+    if(!target) return false;
+    if(active)
+    {
+        if(submitted) active->fetchBroadPhaseResults();
+        else discardShapeQueries(*active,target);
+    }
+    target=VK_NULL_HANDLE;
     active=nullptr;
     bool success=true;
     error=0;

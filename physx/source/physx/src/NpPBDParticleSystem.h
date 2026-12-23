@@ -6,13 +6,18 @@
 #ifndef NP_PBD_PARTICLE_SYSTEM_H
 #define NP_PBD_PARTICLE_SYSTEM_H
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 
 #include "PxPBDParticleSystem.h"
 #include "PxParticleMaterial.h"
 #include "PxSparseGridParams.h"
 #include "NpActorTemplate.h"
+#if PX_SUPPORT_GPU_PHYSX
 #include "ScParticleSystemSim.h"
+#else
+#include "ScParticleSystemCore.h"
+#include "vulkan/ParticleActor.h"
+#endif
 
 namespace physx
 {
@@ -26,8 +31,13 @@ namespace physx
 	class NpPBDParticleSystem : public NpActorTemplate<PxPBDParticleSystem>
 	{
 	public:
+#if PX_SUPPORT_GPU_PHYSX
 		NpPBDParticleSystem(PxU32 maxNeighborhood, PxReal neighborhoodScale, PxCudaContextManager& contextManager);
 		NpPBDParticleSystem(PxBaseFlags baseFlags);
+#else
+		NpPBDParticleSystem(PxU32 maxNeighborhood, PxReal neighborhoodScale, vk::Context& context);
+		vk::ParticleActor& vulkan() { return mVulkan; }
+#endif
 	
 		virtual						~NpPBDParticleSystem(){}
 
@@ -126,11 +136,13 @@ namespace physx
 		PX_INLINE void scSetDirtyFlag()
 		{
 			NP_READ_CHECK(NpBase::getNpScene());
+#if PX_SUPPORT_GPU_PHYSX
 			NpScene* scene = NpBase::getNpScene();
 			if (scene)
 			{
 				mCore.getSim()->getLowLevelParticleSystem()->mFlag |= Dy::ParticleSystemFlag::eUPDATE_PARAMS;
 			}
+#endif
 		}
 
 		PX_INLINE void scSetSleepThreshold(const PxReal v)
@@ -283,13 +295,19 @@ namespace physx
 		}
 
 	public:
+#if PX_SUPPORT_GPU_PHYSX
 		PxArray<NpParticleBuffer*>				mParticleBuffers;
 		PxArray<NpParticleAndDiffuseBuffer*>	mParticleDiffuseBuffers;
+#endif
 
 	private:
 		Sc::ParticleSystemCore mCore;
 		PxCudaContextManager* mCudaContextManager;
+#if PX_SUPPORT_GPU_PHYSX
 		PxU32 mNextPhaseGroupID;
+#else
+		vk::ParticleActor mVulkan;
+#endif
 	};
 
 }

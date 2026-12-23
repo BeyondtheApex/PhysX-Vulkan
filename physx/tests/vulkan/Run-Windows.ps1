@@ -168,11 +168,21 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     }
     cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG $define "/I$sdk/include" @client "$PSScriptRoot/BroadPhaseRegression.cpp" "/Fo$build/bp.obj" "/Fe$bin/bp.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib PhysXExtensions_static_64.lib
     if ($LASTEXITCODE) { throw "$Backend test compile failed" }
+    [string[]]$clientFlags = if ($cuda) { @('/DTEST_CUDA') } else { @('/DDISABLE_CUDA_PHYSX','/DPX_SUPPORT_VULKAN_PHYSX=1','/DPX_TEST_PARTICLE_CLIENT',"/I$PSScriptRoot","/I$env:VULKAN_SDK/Include","$env:VULKAN_SDK/Lib/vulkan-1.lib") }
+    cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG "/I$sdk/include" @clientFlags "$PSScriptRoot/InstalledClient/main.cpp" "/Fo$build/particle_client.obj" "/Fe$bin/particle_client.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXExtensions_static_64.lib
+    if ($LASTEXITCODE) { throw 'Particle client build failed' }
     # Avoid truncating or exclusively locking a trace used by offline replays.
     $runId = [Guid]::NewGuid().ToString('N')
     $bp = Join-Path $build "bp-$runId.partial"
     $scene = Join-Path $build "scene-$runId.partial"
+    $clientTrace = Join-Path $build "particle-scene-$runId.partial"
     try {
+        & "$bin/particle_client.exe" $clientTrace 2>&1 | Tee-Object -FilePath "$build/particle_client.log"
+        if ($LASTEXITCODE -or (Get-Item $clientTrace).Length -ne 1179648 -or
+            (Select-String -Path "$build/particle_client.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
+            throw "See $build/particle_client.log"
+        }
+        [System.IO.File]::Move($clientTrace, "$build/particle-scene.trace", $true)
         & "$bin/bp.exe" $bp $scene 2>&1 | Tee-Object -FilePath "$build/bp.log"
         if ($LASTEXITCODE -or (Select-String -Path "$build/bp.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
             throw "See $build/bp.log"
@@ -180,7 +190,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
         [System.IO.File]::Move($bp, "$build/bp.trace", $true)
         [System.IO.File]::Move($scene, "$build/scene.trace", $true)
     } finally {
-        foreach ($path in $bp,$scene) {
+        foreach ($path in $bp,$scene,$clientTrace) {
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
         }
     }
@@ -692,6 +702,12 @@ if (!$VulkanOnly) {
 Invoke-BroadPhaseTest vk engine
 if (!$VulkanOnly -or $OfflineReference) {
     $baseline = if ($OfflineReference) { $OfflineReference } else { "$OutputRoot/cuda" }
+    if (!$OfflineReference -or (Test-Path "$baseline/particle-scene.trace")) {
+        if ((Get-FileHash "$baseline/particle-scene.trace").Hash -ne (Get-FileHash "$OutputRoot/vk/particle-scene.trace").Hash) {
+            throw 'Public particle scene traces differ'
+        }
+        Write-Host 'Public particle scenes: 294912 words identical'
+    } else { Write-Warning 'Legacy offline input without particle-scene.trace. Public scene binary comparison unavailable.' }
     python "$PSScriptRoot/CompareTraces.py" "$baseline/bp.trace" "$OutputRoot/vk/bp.trace" --scenes "$baseline/scene.trace" "$OutputRoot/vk/scene.trace"
     if ($LASTEXITCODE) { throw 'Broadphase or scene traces differ' }
 }

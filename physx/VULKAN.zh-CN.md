@@ -77,7 +77,7 @@ python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validatio
 
 [场景材料快照](source/vulkan/ParticleMaterials.cpp)从对应场景同步后的 `PxsPBDMaterialManager` 读取，沿用 20 位相位组、标记位和原始材料句柄。只上传被引用材料的 15 个数据字，稀疏表空位补零，避免复制主机指针。加入 Vulkan 构建下材料保留标志的零初始化。缺失句柄、不同设备或非 Vulkan 动力学场景会拒绝生成快照。
 
-[双场景验证](tests/vulkan/ParticleSceneMaterialRegression.h)创建两个公开场景，再创建 257 个材料，其中两个相位组使用同一材料。检查稀疏表的全部字。在无重力的单位时间步内，初速为 4 的粒子以阻尼 0.25 得到速度 3，以 0.75 得到速度 1。只推进一个场景时两个场景的结果保持不同。移除材料后，尚未同步的场景仍可读取旧值，同步后拒绝引用已移除的句柄。这里由公开场景推进材料事件，再单独录制粒子计算，尚未让公开场景自动调度粒子。
+[双场景验证](tests/vulkan/ParticleSceneMaterialRegression.h)创建两个公开场景，再创建 257 个材料，其中两个相位组使用同一材料。检查稀疏表的全部字。在无重力的单位时间步内，初速为 4 的粒子以阻尼 0.25 得到速度 3，以 0.75 得到速度 1。只推进一个场景时两个场景的结果保持不同。移除材料后，尚未同步的场景仍可读取旧值，同步后拒绝引用已移除的句柄。此测试隔离材料同步。公开场景调度另由粒子系统回归覆盖。
 
 [粒子缓冲区绑定](source/vulkan/ParticleBindings.cpp)接收 SDK 创建的常规和弥散缓冲区，按类别分别维护，上游同类列表的末项填补移除位置。成员增删触发全部主粒子属性刷新。提交期间拒绝解绑、释放和改活跃数，允许再次标记属性。失败恢复被消费的更新位，成功后更新 `getFlatListStartIndex()`。解绑时偏移归零。这里只处理主粒子，弥散参数有独立更新位。
 
@@ -107,7 +107,17 @@ $env:Path = "D:\physx\out\install-vk-pbd\bin;$env:Path"
 & .\out\installed-pbd-client\ParticleClient.exe
 ```
 
-这些内核尚未接入公开粒子场景。无 CUDA 构建仍未提供公开 PBD 粒子系统。仍需实现其余 GPU 约束、刚柔体耦合、弥散粒子生成和回写，将场景材料表上传至设备，并接入缓冲区、回调和场景生命周期。不得将独立内核通过记为粒子系统已可用。
+### 公开 PBD 粒子系统
+
+[创建入口](include/PxVulkanParticleBuffer.h)为 `PxCreateVulkanPBDParticleSystem(physics, context, maxNeighborhood, neighborhoodScale)`，后两项默认值为 96 和 1.01。返回标准 `PxPBDParticleSystem*`。场景、系统和缓冲区必须共享同一个 Vulkan 上下文。先用 `PxScene::addActor` 加入系统，再用 `createPhase`、`addParticleBuffer` 及原有更新标记配置粒子。使用 `getVulkanViews()` 和 `PxSubmitVulkan` 上传。只在用户提交已完成、场景允许写入时修改或释放缓冲区。
+
+[对象适配](source/vulkan/ParticleActor.cpp)复用上游 Np 对象、Sc 参数和形状核心。SDK 跟踪对象，系统借用用户缓冲区。释放场景解除场景关联，释放系统解除缓冲区关联，主动释放缓冲区会自动解绑。[场景调度](source/vulkan/SceneParticles.cpp)在材料事件同步后捕获参数和相位，在场景动力学任务中复用 Vulkan 求解命令池。位置和速度迭代数分别取最大值，与活动刚体、多关节体共享。独立粒子批次在刚体提交完成后运行。系统共用设备错误字，全部求解完成后才允许写回。主机只读取状态和公开查询所需的包围盒，不读取求解粒子。发生设备数据错误时 `fetchResults` 报告内部错误并将场景标为损坏，应用须重建场景。
+
+[生命周期回归](tests/vulkan/ParticleActorRegression.h)验证 PGS、拆分的 `collide/fetchCollision/advance`、TGS、材料更新、重复绑定、运行中写保护、系统和场景释放顺序及迁移。两个系统分别指定 2/3 和 8/0 次位置与速度迭代。每子步施加重力 -8 时，单位时间内两者的纵向位移均为 -4.5。第二个系统的相位越界时，两侧的用户数据都保留上一帧结果。
+
+[同源外部客户端](tests/vulkan/InstalledClient/main.cpp)在原版 CUDA 和 Vulkan 上分别运行自由运动及成对固体自碰撞，每种场景各跑 PGS、TGS，启用两个 CPU 任务调度线程。每帧使用 `simulate/fetchResults`，随后调用 `fetchResultsParticleSystem` 并读取用户缓冲区。Vulkan 已在动力学任务结束前完成设备写回。每场 1,024 个粒子、8 帧，比较全部位置与逆质量、速度四个分量和相位。RTX 3070 Laptop 上 294,912 个字逐位一致。离线包格式 3 新增此程序和 `particle-scene.trace`，要求结果逐字节一致。
+
+公开场景暂未注册粒子与刚体的交互形状。混合场景要求应用已明确设置 `eDISABLE_RIGID_COLLISION`，否则拒绝启动该帧。非零弥散容量及 CUDA 回调同样明确拒绝。内部粗筛候选测试没有覆盖公开耦合响应。刚柔体及单向接触、弥散粒子生成与回写、Vulkan 回调、Direct GPU 粒子索引和跨厂商验证仍待完成。
 
 ## 复现
 

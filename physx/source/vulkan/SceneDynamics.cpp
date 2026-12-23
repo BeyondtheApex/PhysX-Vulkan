@@ -2,6 +2,7 @@
 #include "SceneDynamics.h"
 #include "PxsVulkanContactCount.h"
 #include "SceneBodies.h"
+#include "SceneParticles.h"
 #include "SceneArticulations.h"
 #include "SceneRead.h"
 #include "SceneD6Read.h"
@@ -173,7 +174,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     enum Index { Input,PoseUpload,Poses,Contacts,Changes,Reports,NpStatus,Source,Velocities,Refs,
                  Active,Bodies,Status,Rows,Cache,OldCache,Impulses,ThresholdWork,ThresholdPacket,
                  MeshMaterials,MeshScratch,MeshReadback,MeshOutput,OldMesh,MeshChanges,
-                 JointInput,LinkJointInput,LinkInput,LinkRefs,ThresholdSlots,ThresholdSource,Count };
+                 JointInput,LinkJointInput,LinkInput,LinkRefs,ThresholdSlots,ThresholdSource,ParticleLeaves,ParticleStatus,Count };
     Buffer buffers[Count];
     VkDeviceSize impulseBytes(PxU32 extraPoints,PxU32 extraPatches) const
     {
@@ -250,6 +251,7 @@ public:
         return &context==&np.ctx && !hasBroadPhaseError(bp) &&
                reader.submit(scene,sceneBodies,request,reportsReady,mIslandManager.getAccurateIslandSim().getNbNodes());
     }
+    SceneParticles particles;
     vk::Context& deviceContext() { return np.ctx; }
     void trackShape(const PxsShapeCore& shape,bool added) override
     {
@@ -343,7 +345,14 @@ public:
         mDt=dt;
         mInvDt=1.f/dt;
         mGravity=gravity;
-        if(!ready || !solve()) fail("rigid island");
+        if(!ready || !solve()) { fail("rigid island"); return; }
+        if(particles.systems.size())
+        {
+            PxU32 error=0;
+            if(!reserve(ParticleLeaves,64ull*particles.systems.size(),true) || !reserve(ParticleStatus,4) ||
+               !particles.run(solver,buffers[ParticleLeaves],buffers[ParticleStatus],gravity,dt,!pgs,substeps,error))
+                fail("particle solve",error);
+        }
     }
 };
 
@@ -907,7 +916,8 @@ bool SceneDynamics::solve()
     const PxU32 solverCount=solverSlots()+modify.owners.size();
     const PxU32 forceCount=forceSlots()+modify.points;
     // CUDA shares the largest iteration counts across all active objects.
-    PxU32 pos=0,vel=0;
+    PxU32& pos=particles.positions;
+    PxU32& vel=particles.velocities;
     if(sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE))
     {
         const auto* nodes=sim.getActiveNodes(IG::Node::eRIGID_BODY_TYPE);
@@ -1488,6 +1498,11 @@ bool evaluateSDF(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanSD
 bool readContacts(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanContactRead& request)
 {
     return static_cast<SceneDynamics&>(dynamics).getContacts(context,request);
+}
+
+bool captureParticles(Dy::Context& dynamics,NpScene& scene,PxPBDParticleSystem* const* systems,PxU32 count,bool rigid)
+{
+    return static_cast<SceneDynamics&>(dynamics).particles.capture(scene,systems,count,rigid);
 }
 
 void trackArticulation(Dy::Context& dynamics,Sc::ArticulationSim& tree,bool added)

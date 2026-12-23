@@ -7,13 +7,15 @@
 #define SC_PARTICLESYSTEM_CORE_H
 
 #include "foundation/PxPreprocessor.h"
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "PxParticleSystem.h"
 #include "foundation/PxAssert.h"
 #include "ScActorCore.h"
 #include "ScShapeCore.h"
 #include "PxFiltering.h"
+#if PX_SUPPORT_GPU_PHYSX
 #include "DyParticleSystem.h"
+#endif
 #include "ScParticleSystemShapeCore.h"
 
 namespace physx
@@ -108,7 +110,9 @@ namespace physx
 			// Internal API
 			//---------------------------------------------------------------------------------
 		public:
+#if PX_SUPPORT_GPU_PHYSX
 			ParticleSystemSim*			getSim()			const;
+#endif
 
 			PX_FORCE_INLINE	const ParticleSystemShapeCore&	getShapeCore() const	{ return mShapeCore; }
 			PX_FORCE_INLINE	ParticleSystemShapeCore&	getShapeCore() { return mShapeCore; }

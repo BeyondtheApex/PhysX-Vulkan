@@ -17,7 +17,8 @@ $env:Path = "$PWD\bin;$env:Path"
 
 ## 接入范围
 
-- 可用原有 PxPhysics 接口创建和更新 PBD 材料。示例使用 PxCreateVulkanContext 和 PxCreateVulkanParticleBuffer 创建独立粒子缓冲区。弥散缓冲区工厂为 PxCreateVulkanParticleAndDiffuseBuffer。
+- 可用原有 PxPhysics 接口创建和更新 PBD 材料。示例用 PxCreateVulkanContext 创建共享上下文，以 PxCreateVulkanScene、PxCreateVulkanPBDParticleSystem 和 PxCreateVulkanParticleBuffer 创建场景、系统和缓冲区。弥散缓冲区工厂为 PxCreateVulkanParticleAndDiffuseBuffer。
 - 设备数据使用 getVulkanViews() 借用 VkBuffer。使用同一上下文和 PxSubmitVulkan，录制访问屏障，在对象或 SDK 释放前完成应用提交。CUDA 设备指针访问器会显式报错。
-- 示例验证应用链接、资源创建和设备访问。公开粒子系统仿真、刚柔体耦合、弥散粒子生成和粒子回调尚未接通。独立内核的 CUDA 对照结果不能推断公开场景已实现这些功能。
+- 示例直接使用 PxPBDParticleSystem 和 PxScene 接口，验证 PGS 和 TGS 下的自由运动与成对自碰撞。每场 1,024 个粒子，连续运行 8 帧。测试为逐帧核对结果执行读回，应用可将粒子保留在设备上。
+- 系统先加入场景再绑定缓冲区。必须在场景空闲时修改或释放缓冲区。粒子与刚体碰撞响应、刚柔体耦合、弥散粒子生成、粒子回调与 Direct GPU 粒子索引还未接通。含刚体的场景若要求粒子与刚体碰撞，模拟将明确报错。
 - 其他已知差距及复现命令见对应提交的 physx/VULKAN.zh-CN.md。包含弥散势散度索引修正、SDF 零法线和部分 TGS 与多关节体对照差异。跨厂商结果待验证。

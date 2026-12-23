@@ -5,19 +5,24 @@
 
 #include "foundation/PxPreprocessor.h"
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 
 #include "NpPBDParticleSystem.h"
+#if PX_SUPPORT_GPU_PHYSX
 #include "NpParticleBuffer.h"
+#endif
 #include "NpPhysics.h"
 
+#if PX_SUPPORT_GPU_PHYSX
 #include "ScParticleSystemSim.h"
+#endif
 #include "CmVisualization.h"
 
 using namespace physx;
 
 namespace physx
 {
+#if PX_SUPPORT_GPU_PHYSX
 #if PX_ENABLE_DEBUG_VISUALIZATION
 	static void visualizeParticleSystem(PxRenderOutput& out, NpScene& npScene, const Sc::ParticleSystemCore& core)
 	{
@@ -87,6 +92,7 @@ namespace physx
 		return PxBounds3::centerExtents(center, inflatedExtents);
 	}
 
+#endif
 	void NpPBDParticleSystem::setSolverIterationCounts(PxU32 minPositionIters, PxU32 minVelocityIters)
 	{
 		NpScene* npScene = NpBase::getNpScene();
@@ -111,6 +117,7 @@ namespace physx
 		minPositionIters = PxU32(x & 0xff);
 	}
 
+#if PX_SUPPORT_GPU_PHYSX
 	PxU32 NpPBDParticleSystem::createPhase(PxParticleMaterial* material, const PxParticlePhaseFlags flags)
 	{
 		if (material->getConcreteType() == PxConcreteType::ePBD_MATERIAL)
@@ -170,6 +177,7 @@ namespace physx
 		PX_ASSERT(!isAPIWriteForbidden());
 		NpDestroyParticleSystem(this);
 	}
+#endif
 
 	PxU32 NpPBDParticleSystem::getParticleMaterials(PxParticleMaterial** userBuffer, PxU32 bufferSize, PxU32 startIndex) const
 	{
@@ -179,7 +187,7 @@ namespace physx
 		NpMaterialManager<NpPBDMaterial>& matManager = NpMaterialAccessor<NpPBDMaterial>::getMaterialManager(NpPhysics::getInstance());
 
 		PxU32 size = core.mUniqueMaterialHandles.size();
-		const PxU32 remainder = PxU32(PxMax<PxI32>(PxI32(size - startIndex), 0));
+		const PxU32 remainder = startIndex < size ? size - startIndex : 0;
 		const PxU32 writeCount = PxMin(remainder, bufferSize);
 		for (PxU32 i = 0; i < writeCount; i++)
 		{
@@ -188,6 +196,7 @@ namespace physx
 		return writeCount;
 	}
 
+#if PX_SUPPORT_GPU_PHYSX
 	PxU32 NpPBDParticleSystem::getGpuParticleSystemIndex()
 	{
 		NP_READ_CHECK(NpBase::getNpScene());
@@ -325,6 +334,7 @@ namespace physx
 	}
 #else
 	PX_CATCH_UNDEFINED_ENABLE_DEBUG_VISUALIZATION
+#endif
 #endif
 
 }

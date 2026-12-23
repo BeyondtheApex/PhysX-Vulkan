@@ -6,6 +6,7 @@
 namespace physx {
 class PxSceneDesc;
 class NpScene;
+class PxPBDParticleSystem;
 class PxVulkanContext;
 struct PxVulkanRigidRead;
 struct PxVulkanD6Read;
@@ -29,6 +30,7 @@ namespace vk {
 struct RigidShapeResult;
 PxVulkanContext& dynamicsDevice(Dy::Context&);
 bool readDynamics(Dy::Context&,const NpScene&,PxVulkanContext&,const PxVulkanRigidRead&);
+bool captureParticles(Dy::Context&,NpScene&,PxPBDParticleSystem* const*,PxU32,bool rigid);
 void trackArticulation(Dy::Context&,Sc::ArticulationSim&,bool added);
 const PxArticulationGPUAPIMaxCounts& articulationMaxCounts(Dy::Context&);
 bool updateArticulations(Dy::Context&,NpScene&,PxVulkanContext*,const PxVulkanArticulationCompute*);

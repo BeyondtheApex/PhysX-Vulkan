@@ -6,6 +6,13 @@
 
 namespace physx
 {
+class PxPBDParticleSystem;
+
+// Keep the standard PxPBDParticleSystem API. Use Vulkan buffers created
+// on the same context and insert the system into a Vulkan dynamics scene.
+PX_C_EXPORT PX_PHYSX_CORE_API PxPBDParticleSystem* PxCreateVulkanPBDParticleSystem(
+    PxPhysics& physics, PxVulkanContext& context, PxU32 maxNeighborhood=96, PxReal neighborhoodScale=1.01f);
+
 // Borrowed device-local arrays with STORAGE_BUFFER, TRANSFER_SRC and
 // TRANSFER_DST usage. Use PxSubmitVulkan on context. Complete application
 // submissions before releasing the buffer or its owning PxPhysics. No
