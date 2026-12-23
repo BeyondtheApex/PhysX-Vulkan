@@ -25,7 +25,7 @@ bool TgsBodies::init()
     static const PxU32 mixedCode[] = {
 #include "TgsMixed.inl"
     };
-    return merge.create(mixedCode,sizeof(mixedCode),sizeof(MergeParams),4) &&
+    return merge.create(mixedCode,sizeof(mixedCode),sizeof(MergeParams),4,&rotationSet) &&
            create(code,sizeof(code),sizeof(Params),4) && average.init() && contacts.init() && routing.init() && prep.init() && frame.init();
 }
 
@@ -221,6 +221,11 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     {
         const Buffer* bindings[]={stream?&stream->data:&input->frames,&shared->sharedScratch,&shared->sharedRefs,&status};
         merge.updateBindings(bindings,4);
+        if(shared->linkJobs && shared->p.tgs)
+        {
+            bindings[0]=&bodies;
+            merge.updateBindings(bindings,4,rotationSet);
+        }
         coupled=shared;
         routeGeneration=shared->routeGeneration;
         mp={PxU32(total),p.start,p.slabs,shared->rp.headers,p.averageBase,shared->rp.ring,0,0,0,0,0,0,0};
@@ -239,7 +244,7 @@ void TgsBodies::mergeStage(MergeStage phase,PxU32 count)
     mp.phase=phase;
     mp.rowSize=width*64;
     dependency(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT);
-    merge.bind(cmd);
+    merge.bind(cmd,phase==Rotations?rotationSet:VK_NULL_HANDLE);
     vkCmdPushConstants(cmd,merge.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(mp),&mp);
     vkCmdDispatch(cmd,width,rows,1);
     dependency(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT);
@@ -273,6 +278,7 @@ bool TgsBodies::solveMixedContacts(float elapsed,bool velocityIteration,bool fri
 {
     if(!coupled || !coupled->sharedPool || !coupled->velocityPublished || routeGeneration!=coupled->routeGeneration) return false;
     contacts.params.skipFriction=PxU32(!friction);
+    if(coupled->linkJobs && coupled->p.tgs) mergeStage(Rotations,coupled->dynamicCount);
     if(!coupled->recordPool(cmd,elapsed,velocityIteration,friction,true,true,this)) return false;
     if(hasContacts) contacts.solveStatic(cmd);
     return true;

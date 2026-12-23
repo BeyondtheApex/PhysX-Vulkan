@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ArticulationInertia.h"
 #include "TgsBodies.h"
+#include "TgsJointData.h"
 
 namespace physx { namespace vk {
 // Expose independent trees to multiple compute units even in small
@@ -108,6 +109,20 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
     hasReports=reports!=nullptr;
     const ContactHistory* history=contacts?contacts->history:nullptr;
     hasHistory=history!=nullptr;
+    const JointStream* ext=contacts?contacts->joints:nullptr;
+    linkJobs=linkRows=0;
+    d6p={};
+    if(ext)
+    {
+        if(!hasHistory || !setup->integrate || !contacts->pointStride || !ext->joints || ext->joints>patches ||
+           ext->frames.handle!=contacts->input.handle || ext->dt!=g.w || ext->invStep!=1.f/setup->stepDt ||
+           !PxIsFinite(ext->bias) || ext->bias<0 || !PxIsFinite(ext->lengthScale) || ext->lengthScale<=0 ||
+           ext->d6>ext->joints || PxU64(ext->d6)*20>ext->rows || ext->rows>PxU64(ext->joints)*20) return false;
+        linkJobs=ext->joints;
+        linkRows=ext->rows;
+        jointBias=ext->bias;
+        lengthScale=ext->lengthScale;
+    }
     const PxU64 reportClaims=reports?reports->claimBytes():0;
     const PxU64 claims=reportClaims+(history?history->claimBytes():0);
     fixedPointSlots=contacts && contacts->pointStride!=0;
@@ -158,10 +173,10 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
     const Buffer* buffers[]={&ranges,&input,&motion,&scratch,requests,setup?&setup->input:NULL,setup?setup->state:NULL,
                             setup?setup->externalImpulses:NULL,contacts?&contacts->input:NULL,contacts?contacts->work:NULL,
                             contacts?contacts->active:NULL,packed?&packed->velocities:NULL,packed?&packed->references:NULL,
-                            history?&history->cache:NULL};
+                            history?&history->cache:NULL,ext?&ext->source:NULL};
     const PxU64 sizes[]={PxU64(trees)*sizeof(articulation::Tree),PxU64(links)*sizeof(articulation::Link),
         PxU64(PxMax(1u,dofs))*sizeof(articulation::Dof),bytes(trees,links,dofs,local,pairs,pathCapacity,setup!=NULL,setup && setup->solve,setup && setup->integrate,mimics,attachments)
-            +contactBytes(patches,points,staticCount?links:0,selfCount?trees:0)+claims,
+            +contactBytes(patches,points,staticCount?links:0,selfCount?trees:0,linkRows)+claims,
         PxU64(pairs)*sizeof(articulation::SelfImpulse),
         inputBytes(trees,links,dofs,mimics,tendons,attachments),stateBytes(trees,links),
         PxU64(trees)*sizeof(articulation::ImpulseRange)+PxU64(slabs)*sizeof(articulation::ImpulseSlab),
@@ -170,15 +185,16 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
         contactWorkBytes(bodies,patches,slabs,groups?trees:0,packed!=nullptr),
         contactActiveBytes(bodies,trees,groups),
         packed?(PxU64(packed->layout.outputBase)+3*PxU64(bodies))*16:0,
-        packed?PxU64(packed->layout.bodies)*groups*4:0,history?history->bytes(patches):0};
-    for(PxU32 i=0;i<14;++i)
+        packed?PxU64(packed->layout.bodies)*groups*4:0,history?history->bytes(patches):0,
+        PxU64(linkJobs)*sizeof(TgsJointInput)+PxU64(linkRows)*80+(ext?PxU64(ext->d6)*sizeof(TgsD6Input):0)};
+    for(PxU32 i=0;i<15;++i)
     {
         if(!buffers[i]) continue;
         if(!buffers[i]->handle || buffers[i]->size<sizes[i] ||
            buffers[i]->size>ctx.properties.limits.maxStorageBufferRange) return false;
         for(PxU32 j=0;j<i;++j) if(buffers[j] && buffers[j]->handle==buffers[i]->handle) return false;
     }
-    const PxU32 headerBase=PxU32((sizes[3]-claims-contactBytes(patches,points,staticCount?links:0,selfCount?trees:0))/16);
+    const PxU32 headerBase=PxU32((sizes[3]-claims-contactBytes(patches,points,staticCount?links:0,selfCount?trees:0,linkRows))/16);
     if(history)
     {
         static_assert(sizeof(articulation::Link)==176 && offsetof(articulation::Link,position)==32 &&
@@ -202,7 +218,7 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
             PxU32((sizes[3]-claims)/16),headerBase,0,0,h.offset,h.correlation};
     }
     if(reports && !gather.prepareLinks(*reports,contacts->input,scratch,bodies,links,patches,
-                                       contacts->pointStride,sizes[3]-reportClaims,buffers,14,history?&history->cache:nullptr,fp.reportBase)) return false;
+                                       contacts->pointStride,sizes[3]-reportClaims,buffers,15,history?&history->cache:nullptr,fp.reportBase)) return false;
     if(packed)
     {
         const AverageParams& poolLayout=packed->layout;
@@ -211,7 +227,7 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
             sharedPool=true;
             sharedScratch=scratch;
             sharedRefs=packed->references;
-            for(PxU32 i=0;i<14;++i) sharedHandles[i]=buffers[i]?buffers[i]->handle:VK_NULL_HANDLE;
+            for(PxU32 i=0;i<15;++i) sharedHandles[i]=buffers[i]?buffers[i]->handle:VK_NULL_HANDLE;
         }
         if(!rigidAverage.prepare(packed->velocities,packed->references,*contacts->active,poolLayout,&scratch)) return false;
         rp={bodies,poolLayout.start,groups,patches,headerBase,
@@ -238,7 +254,19 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
             if(contacts)
             {
                 buffers[0]=&contacts->input;
+                if(ext && ext->d6)
+                {
+                    static const PxU32 code[]={
+#include "LinkD6.inl"
+                    };
+                    if(!linkD6.pipeline && !linkD6.create(code,sizeof(code),sizeof(D6Params),4)) return false;
+                    const Buffer* d6Buffers[]={&ext->source,&contacts->input,&scratch,&input};
+                    linkD6.updateBindings(d6Buffers,4);
+                    d6p={ext->d6,linkJobs,linkRows,bodies,links,0,patches};
+                }
+                if(ext) buffers[2]=&ext->source;
                 contactPrep.updateBindings(buffers,4);
+                buffers[2]=&motion;
                 if(contacts->work)
                 {
                     const Buffer* solveBuffers[]={contacts->work,&input,slabs?setup->externalImpulses:&contacts->input,&scratch};
@@ -308,6 +336,7 @@ bool ArticulationInertia::recordScene(VkCommandBuffer target)
     return true;
 }
 
+static void contactDependency(VkCommandBuffer target);
 void ArticulationInertia::record(VkCommandBuffer target)
 {
     PX_ASSERT(output);
@@ -373,6 +402,22 @@ void ArticulationInertia::recordPreparation(VkCommandBuffer target,bool continui
     if(p.patches)
     {
         if(hasReports) gather.gatherLinks(target);
+        if(d6p.count)
+        {
+            const PxU32 n=(d6p.count+63)/64,y=(n+65534)/65535,x=(n+y-1)/y;
+            d6p.width=x*64;
+            contactDependency(target);
+            linkD6.bind(target);
+            vkCmdPushConstants(target,linkD6.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(d6p),&d6p);
+            vkCmdDispatch(target,x,y,1);
+        }
+        // Keep the shared push block within Vulkan's 128 byte minimum.
+        // During preparation no solver slab or elapsed-time state is live.
+        const Params saved=p;
+        p.substeps=linkJobs;
+        p.slabs=linkRows;
+        p.bias=jointBias;
+        p.elapsed=lengthScale;
         // The push block is shared by preparation and partition kernels.
         // Count the static suffix for validation and the dynamic prefix
         // for external ownership and mass splitting.
@@ -395,6 +440,7 @@ void ArticulationInertia::recordPreparation(VkCommandBuffer target,bool continui
         }
         recordSolver(target,contactPrep,31,0);
         if(staticCount || selfCount) recordSolver(target,contactPrep,43,0);
+        p=saved;
         p.patchCount=dynamicCount;
         if(generateSlots) recordSolver(target,contactSolve,42,0);
         if(sharedPool)

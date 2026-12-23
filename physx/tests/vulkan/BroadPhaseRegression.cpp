@@ -344,6 +344,7 @@ static PxShape* triangleSurface(PxPhysics& physics,PxMaterial& material,unsigned
 #include "SceneContactReadRegression.h"
 #include "SceneSDFRegression.h"
 #include "SceneArticulationRegression.h"
+#include "SceneLinkJointRegression.h"
 #include "SceneSDFCollision.h"
 
 enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest, HullRest, CapsuleRest, CapsuleImpact,
@@ -996,6 +997,7 @@ int main(int argc,char** argv)
             if(!scenesdf::mirrored(*physics,*context,dual,solver,dynamics)) { std::puts("SDF reflection failed"); ok=false; }
     ok &= sceneart::test(*physics,*context,dynamics);
     ok &= sceneart::linkScenes(*physics,*context,dynamics);
+    ok &= sceneart::externalJoints(*physics,*context,dynamics);
     ok &= std::fclose(dynamics)==0;
     ok &= testManagerChurn(*physics,*context,BoxChurn);
     ok &= testManagerChurn(*physics,*context,PlaneChurn);

@@ -5,6 +5,7 @@ struct Params
     uint reports,count,indices,force;
     uint torque,status,width,stage;
     float invDt;
+    uint linked,lanes;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint> source;
@@ -42,8 +43,11 @@ void main(uint3 tid:SV_DispatchThreadID)
         // A removed joint, rebound actor or reused pool slot cannot
         // acquire an old impulse, even if the same index is live again.
         if(any(owner(id)!=tag)) return;
+        uint lane=job;
+        if(p.linked!=0) lane=source[16*job+15];
+        if(lane>=p.lanes) { InterlockedOr(packet[1],badMap); return; }
         uint prior;
-        InterlockedCompareExchange(packet[base+id],0,job+1,prior);
+        InterlockedCompareExchange(packet[base+id],0,(lane+1)|(p.linked<<31),prior);
         if(prior!=0) InterlockedOr(packet[1],badMap);
         return;
     }
@@ -51,7 +55,7 @@ void main(uint3 tid:SV_DispatchThreadID)
     if(p.stage==2)
     {
         uint status=packet[0];
-        if(i==0 && p.status!=none) data[p.status]=status;
+        if(i==0 && p.linked==0 && p.status!=none) data[p.status]=status;
         if(status!=0) return;
     }
     else if(packet[1]!=0) { InterlockedOr(packet[0],badMap); return; }
@@ -59,11 +63,13 @@ void main(uint3 tid:SV_DispatchThreadID)
     if(id>=p.capacity) { InterlockedOr(packet[0],invalid); return; }
     if(all(owner(id)==0)) { InterlockedOr(packet[0],invalid); return; }
     uint job=packet[base+id];
-    if(job>p.jobs) { InterlockedOr(packet[0],badMap); return; }
+    if((job>>31)!=p.linked) return;
+    job&=0x7fffffffu;
+    if(job>p.lanes) { InterlockedOr(packet[0],badMap); return; }
     float3 force=0,torque=0;
     if(job!=0)
     {
-        uint row=p.reports+8*(job-1);
+        uint row=p.reports+(p.linked!=0?40:8)*(job-1);
         if(p.force!=none) force=impulse(row)*p.invDt;
         if(p.torque!=none) torque=impulse(row+4)*p.invDt;
     }

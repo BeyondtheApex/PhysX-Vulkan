@@ -6,6 +6,7 @@
 #include "SceneDynamics.h"
 #include "TgsJointData.h"
 #include "TgsContacts.h"
+#include "TgsPrepData.h"
 
 namespace physx { namespace vk {
 namespace {
@@ -24,13 +25,13 @@ void order(VkCommandBuffer target,VkPipelineStageFlags before,VkPipelineStageFla
 
 bool SceneD6Read::init()
 {
-    static_assert(sizeof(Params)==52 && sizeof(PxD6JointGPUIndex)==4 &&
+    static_assert(sizeof(Params)==60 && sizeof(PxD6JointGPUIndex)==4 &&
                   PxD6JointGPUAPIReadType::eJOINT_FORCE==0 && PxD6JointGPUAPIReadType::eJOINT_TORQUE==1,
                   "D6 gather layout");
     static const PxU32 code[]={
 #include "SceneD6Read.inl"
     };
-    return create(code,sizeof(code),sizeof(Params),4,&mapSet);
+    return create(code,sizeof(code),sizeof(Params),4,extra,3);
 }
 
 bool SceneD6Read::setOwner(PxU32 id,bool live)
@@ -51,13 +52,16 @@ bool SceneD6Read::setOwner(PxU32 id,bool live)
 bool SceneD6Read::nextFrame()
 {
     if(!wait()) return false;
-    frame={};
+    frames[0]=frames[1]={};
     rebuild=true;
     return true;
 }
 
-void SceneD6Read::publish(const JointStream& stream,PxU64 reportBase,float invDt)
+void SceneD6Read::publish(const JointStream& stream,PxU64 reportBase,float invDt,PxU32 linkLanes)
 {
+    Params& frame=frames[linkLanes!=0];
+    frame.linked=PxU32(linkLanes!=0);
+    frame.lanes=linkLanes?linkLanes:stream.joints;
     // Offsets are uint32 words. Reports are not necessarily float4 aligned.
     frame.d6=stream.d6;
     frame.jobs=stream.joints;
@@ -66,36 +70,46 @@ void SceneD6Read::publish(const JointStream& stream,PxU64 reportBase,float invDt
     frame.invDt=invDt;
 }
 
-bool SceneD6Read::submit(const PxVulkanD6Read& r,const Buffer& jobs,const Buffer& reports)
+bool SceneD6Read::submit(const PxVulkanD6Read& r,const Buffer& jobs,const Buffer& reports,
+                         const Buffer& linkJobs,const Buffer& linkReports)
 {
     const VkDeviceSize limit=ctx.properties.limits.maxStorageBufferRange;
     const VkDeviceSize words=2+VkDeviceSize(tags.size())*3;
-    if(!validRequest(r,limit,true) || words>limit/4 ||
-       (frame.d6 && (!jobs.handle || !reports.handle ||
-        4*VkDeviceSize(frame.input)+VkDeviceSize(frame.d6)*sizeof(TgsD6Input)>jobs.size ||
-        4*VkDeviceSize(frame.reports)+VkDeviceSize(frame.jobs)*32>reports.size))) return false;
+    if(!validRequest(r,limit,true) || words>limit/4) return false;
+    const Buffer* sources[]={&jobs,&linkJobs};
+    const Buffer* results[]={&reports,&linkReports};
+    const PxU32 streams=frames[1].d6?2u:1u;
+    for(PxU32 i=0;i<streams;++i)
+    {
+        const Params& f=frames[i];
+        if(f.d6 && (!sources[i]->handle || !results[i]->handle ||
+            4*VkDeviceSize(f.input)+VkDeviceSize(f.d6)*sizeof(TgsD6Input)>sources[i]->size ||
+            4*VkDeviceSize(f.reports)+VkDeviceSize(f.lanes)*(i?sizeof(TgsFrictionCache):32)>results[i]->size)) return false;
+    }
     if(!wait() || (!pipeline && !init()) || !reserve(PxU32(words),0) || !begin()) return false;
 
-    Params p=frame;
-    p.capacity=tags.size();
-    p.count=r.count;
-    p.indices=PxU32(r.indexOffset/4);
-    auto offset=[](VkDeviceSize bytes) { return bytes==VK_WHOLE_SIZE ? PX_MAX_U32 : PxU32(bytes/4); };
-    p.force=offset(r.offsets[0]);
-    p.torque=offset(r.offsets[1]);
-    p.status=offset(r.statusOffset);
+    Params p={};
+    const auto request=[&](Params& query) {
+        query.capacity=tags.size();
+        query.count=r.count;
+        query.indices=PxU32(r.indexOffset/4);
+        auto offset=[](VkDeviceSize bytes) { return bytes==VK_WHOLE_SIZE ? PX_MAX_U32 : PxU32(bytes/4); };
+        query.force=offset(r.offsets[0]);
+        query.torque=offset(r.offsets[1]);
+        query.status=offset(r.statusOffset);
+    };
     Buffer indices,data;
     indices.handle=r.indices;
     indices.size=r.indexBytes;
     data.handle=r.data;
     data.size=r.dataBytes;
-    if(edited && p.capacity)
-        PxMemCopy(static_cast<PxU32*>(packet.mapped)+2,tags.begin(),size_t(p.capacity)*8);
+    if(edited && tags.size())
+        PxMemCopy(static_cast<PxU32*>(packet.mapped)+2,tags.begin(),size_t(tags.size())*8);
     const bool build=edited || rebuild;
     order(cmd,all,transfer|compute);
     vkCmdFillBuffer(cmd,packet.handle,0,build ? 8 : 4,0);
-    if(build && p.capacity)
-        vkCmdFillBuffer(cmd,packet.handle,8+VkDeviceSize(p.capacity)*8,VkDeviceSize(p.capacity)*4,0);
+    if(build && tags.size())
+        vkCmdFillBuffer(cmd,packet.handle,8+VkDeviceSize(tags.size())*8,VkDeviceSize(tags.size())*4,0);
     order(cmd,transfer,compute);
     auto dispatch=[&](PxU32 stage,PxU32 count) {
         const PxU32 groups=(count+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
@@ -105,18 +119,31 @@ bool SceneD6Read::submit(const PxVulkanD6Read& r,const Buffer& jobs,const Buffer
         vkCmdDispatch(cmd,width,height,1);
         order(cmd,compute,stage==2 ? all : compute);
     };
-    if(build && p.d6)
+    // Validate every source before either stream writes user memory.
+    // The high bit of a map entry selects the link cache stride.
+    const VkDescriptorSet readSets[]={set,extra[2]};
+    for(PxU32 i=0;i<streams;++i)
     {
-        const Buffer* streams[]={&jobs,&indices,&data,&packet};
-        updateBindings(streams,4,mapSet);
-        bind(cmd,mapSet);
-        dispatch(0,p.d6);
+        p=frames[i];
+        p.capacity=tags.size();
+        if(build && p.d6)
+        {
+            const Buffer* map[]={sources[i],&indices,&data,&packet};
+            updateBindings(map,4,extra[i]);
+            bind(cmd,extra[i]);
+            dispatch(0,p.d6);
+        }
+        const Buffer* read[]={p.d6?results[i]:&indices,&indices,&data,&packet};
+        updateBindings(read,4,readSets[i]);
     }
-    const Buffer* streams[]={p.d6 ? &reports : &indices,&indices,&data,&packet};
-    updateBindings(streams,4);
-    bind();
-    dispatch(1,p.count);
-    dispatch(2,p.count);
+    for(PxU32 stage=1;stage<=2;++stage)
+        for(PxU32 i=0;i<streams;++i)
+        {
+            p=frames[i];
+            request(p);
+            bind(cmd,readSets[i]);
+            dispatch(stage,p.count);
+        }
     if(!finishRead(r.wait,r.signal)) return false;
     edited=rebuild=false;
     return true;

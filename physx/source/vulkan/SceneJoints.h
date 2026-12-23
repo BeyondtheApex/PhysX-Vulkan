@@ -17,7 +17,8 @@ public:
     template<typename Allocate>
     bool prepare(IG::SimpleIslandManager& graph,const RigidPartition& partition,PxU32 start,PxU32 bodies,
                  TgsManifold* manifolds,Allocate allocate,PxU32 poolSize,PxU32& rowCount,PxU32& units,PxU32& d6,
-                 const PxArray<PxU64>& owners)
+                 const PxArray<PxU64>& owners,const RigidPartition::LinkPlan* plan=nullptr,
+                 const RigidPartition::LinkRange* ranges=nullptr)
     {
         static_assert(TgsJointHeader::MaxRows==Dy::MAX_CONSTRAINT_ROWS,"1D row capacity");
         using Data=Ext::D6JointData;
@@ -32,16 +33,22 @@ public:
                       PxConstraintSolveHint::eSLERP_SPRING==258 && PxConstraintSolveHint::eINEQUALITY==2049 &&
                       PxConstraintFlag::eENABLE_EXTENDED_LIMITS==512 && PxConstraintFlag::eDISABLE_CONSTRAINT==4096,
                       "D6 constant block ABI");
-        const PxU32 count=partition.jointCount();
+        const PxU32 count=plan?plan->jointLanes.size():partition.jointCount();
+        const auto lane=[&](PxU32 i) { return plan?plan->jointLanes[i]:i; };
+        const auto getEdge=[&](PxU32 i) {
+            return plan?partition.linkEdge(plan->ids[lane(i)]):&partition.jointEdge(i);
+        };
         d6=0;
         if(!indices.resize(count)) return false;
         // Validate the entire batch before invoking application code.
         for(PxU32 i=0;i<count;++i)
         {
-            const PartitionEdge& edge=partition.jointEdge(i);
-            const Dy::Constraint* c=graph.getConstraint(edge.getEdgeIndex());
+            const auto* edge=getEdge(i);
+            if(!edge) return false;
+            const Dy::Constraint* c=graph.getConstraint(edge->getEdgeIndex());
             if(!c || c->index>=poolSize || !c->solverPrep ||
-               !partition.routeJoint(edge,partition.solverIndices(),partition.nodeCount(),start,bodies,i,0,manifolds[i]))
+               !partition.routeJoint(*edge,partition.solverIndices(),partition.nodeCount(),start,bodies,i,0,manifolds[lane(i)],
+                                     ranges,plan?plan->width:0))
                 return false;
             if(c->flags&PxConstraintFlag::eGPU_COMPATIBLE)
             {
@@ -58,7 +65,7 @@ public:
         rowCount=units=0;
         for(PxU32 i=0;i<count;++i)
         {
-            const auto& c=*graph.getConstraint(partition.jointEdge(i).getEdgeIndex());
+            const auto& c=*graph.getConstraint(getEdge(i)->getEdgeIndex());
             if(c.flags&PxConstraintFlag::eGPU_COMPATIBLE) continue;
             const PxTransform pose0=c.body0 ? c.body0->getPose() : PxTransform(PxIdentity);
             const PxTransform pose1=c.body1 ? c.body1->getPose() : PxTransform(PxIdentity);
@@ -87,7 +94,7 @@ public:
             }
             jobs[i]={{ra.x,ra.y,ra.z,c.linBreakForce},{rb.x,rb.y,rb.z,c.angBreakForce},
                      {scales.linear0,scales.angular0,scales.linear1,scales.angular1},rowCount,n,c.flags,0};
-            manifolds[i].count=n;
+            manifolds[lane(i)].count=n;
             rowCount+=n;
             units+=TgsJointHeader::storage(n);
         }
@@ -100,7 +107,7 @@ public:
             auto* packets=reinterpret_cast<TgsD6Input*>(reinterpret_cast<PxU8*>(jobs)+tail);
             for(PxU32 i=0;i<count;++i)
             {
-                const auto& c=*graph.getConstraint(partition.jointEdge(i).getEdgeIndex());
+                const auto& c=*graph.getConstraint(getEdge(i)->getEdgeIndex());
                 if(!(c.flags&PxConstraintFlag::eGPU_COMPATIBLE)) continue;
                 jobs[i]={{0,0,0,c.linBreakForce},{0,0,0,c.angBreakForce},{},rowCount,0,c.flags,0};
                 packets->job=i;
@@ -113,6 +120,11 @@ public:
                 units+=TgsJointHeader::storage(Dy::MAX_CONSTRAINT_ROWS);
             }
         }
+        if(plan)
+        {
+            // Keep the inverse map on device for interleaved D6 jobs.
+            for(PxU32 i=0;i<count;++i) jobs[i].reserved=lane(i);
+        }
         return true;
     }
 
@@ -123,14 +135,15 @@ public:
         return report.pad==lane+1 && report.broken<=1 && report.linearImpulse.isFinite() && report.angularImpulse.isFinite();
     }
 
-    void publish(const PxU32* records,Dy::ConstraintWriteback* pool) const
+    void publish(const PxU32* records,Dy::ConstraintWriteback* pool,const PxArray<PxU32>* lanes=nullptr) const
     {
         static_assert(sizeof(Dy::ConstraintWriteback)==32 && offsetof(Dy::ConstraintWriteback,broken)==12 &&
                       offsetof(Dy::ConstraintWriteback,angularImpulse)==16,"joint report layout");
         for(PxU32 i=0;i<indices.size();++i)
         {
             auto& dst=pool[indices[i]];
-            PxMemCopy(&dst,records+8*i,sizeof(dst));
+            const PxU32* src=lanes ? records+(*lanes)[i]*(sizeof(TgsFrictionCache)/4) : records+8*i;
+            PxMemCopy(&dst,src,sizeof(dst));
             dst.pad=0;
         }
     }

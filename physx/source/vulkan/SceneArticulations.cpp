@@ -292,7 +292,7 @@ bool SceneArticulations::configure(ArticulationInertia::ContactSetup* contacts)
     {
         auto& c=*contacts;
         setup.contacts=&c;
-        bytes+=pass.contactBytes(c.patches,c.points,c.staticCount?links:0,c.selfCount?count:0)+
+        bytes+=pass.contactBytes(c.patches,c.points,c.staticCount?links:0,c.selfCount?count:0,c.joints?c.joints->rows:0)+
                c.history->claimBytes()+(c.reports?c.reports->claimBytes():0);
         if(c.groups)
         {

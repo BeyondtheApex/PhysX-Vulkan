@@ -512,6 +512,34 @@ def compare_sdf_collisions(reference, candidate):
               f"rotation {max(w[6:10]):.9g} velocity {max(w[3], *w[10:]):.9g}")
 
 
+def compare_link_joints(expected, actual):
+    layout = [("extjoint", tgs, mode, frame) for tgs in range(2) for mode in range(48)
+              if mode < 16 or mode & 2 or mode >= 32 for frame in range(12)]
+    n = len(layout)
+    if min(len(expected), len(actual)) < n:
+        raise ValueError("Missing external articulation joint records")
+    state = force = 0.0
+    for key, a, b in zip(layout, expected[-n:], actual[-n:]):
+        left, right = a.split(), b.split()
+        if (len(left) != 41 or len(right) != 41 or left[:9] != right[:9]
+                or left[:4] != list(map(str, key))):
+            raise ValueError(f"External joint state or callbacks differ at {key}: {a} / {b}")
+        for field, (x, y) in enumerate(zip(left[9:], right[9:])):
+            diff = abs(float(x)-float(y))
+            # The public API scales impulse by 1/dt. Compare in solver
+            # units and retain the full force/torque delta for diagnostics.
+            report = 9 <= field < 15
+            if not math.isfinite(diff) or (diff/64 if report else diff) > 2e-6:
+                raise ValueError(f"External joint field {field} differs at {key}: {a} / {b}")
+            if report:
+                force = max(force, diff)
+            else:
+                state = max(state, diff)
+    print(f"Public link joints {n} frames, max state {state:.9g} impulse {force/64:.9g} force/torque {force:.9g}")
+    del expected[-n:]
+    del actual[-n:]
+
+
 def compare_link_contacts(expected, actual):
     modes = (0, 1, 2, 3, 5, 7)
     layout = [(("coupled", mode, kind, frame), 10, 8)
@@ -647,6 +675,7 @@ def compare_scenes(reference: Path, candidate: Path):
              "face 0 impulse", "face 1 impulse", "face 2 impulse", "face 3 impulse")
     expected = reference.read_text(encoding="ascii").splitlines()
     actual = candidate.read_text(encoding="ascii").splitlines()
+    compare_link_joints(expected, actual)
     compare_link_contacts(expected, actual)
     compare_articulations(expected, actual)
     frames = 31*160

@@ -4,6 +4,7 @@ struct ContactState
 {
     Pair v0,v1,imp0,imp1;
 };
+#include "LinkJointSolve.slangh"
 struct ContactAxis
 {
     float4 a,b,response;
@@ -77,6 +78,7 @@ ContactState solveContact(uint i,Pair a,Pair b,Pair d0,Pair d1,float2 refs,bool 
     uint h=contactBase(i);
     uint4 ids=scratch[h],span=scratch[h+1];
     if(span.w==0) return s;
+    if((ids.w&0x80000000u)!=0) return solveLinkJoint(h,s,d0,d1,refs,velocity,marking);
     bool tgs=p.tgs!=0,accel=(ids.w&16)!=0;
     uint r=contactRow(span.z);
     float4 normal=asfloat(scratch[h+4]),bias=asfloat(scratch[h+7]);

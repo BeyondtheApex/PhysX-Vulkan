@@ -154,6 +154,8 @@ float2 prepareResponse(Endpoint a,Endpoint b,float3 n,inout float3 ra,inout floa
     return float2(x,y);
 }
 
+#include "LinkJointPrep.slangh"
+
 void prepare(uint i,uint m,uint c,uint4 ids,uint first,uint n,uint anchors)
 {
     uint h=contactBase(i),begin=first+4*i;
@@ -329,6 +331,16 @@ void main(uint3 tid:SV_DispatchThreadID)
     uint m=manifold(i),c=cache(i);
     uint4 ids=source[m];
     uint first=source[m+2].x,n=source[m+1].w,anchors=source[c+8].x;
+    if(ids.w==0x80000000u)
+    {
+        if(p.phase==30)
+        {
+            ids.w=0;
+            if(p.substeps==0 || !validate(i,m,c,ids,first,0,0) || !validJoint(i,m,n)) fail(16384);
+        }
+        else prepareJoint(i,m,ids,n);
+        return;
+    }
     if(p.phase==30)
     {
         if(!validate(i,m,c,ids,first,n,(p.flags&2)!=0?0:anchors)) fail(16384);

@@ -22,7 +22,8 @@ public:
 
     explicit ComputePass(Context& context) : ctx(context), device(ctx.device) { ctx.acquireReference(); }
     ~ComputePass();
-    bool create(const PxU32* code, size_t bytes, PxU32 paramsSize, PxU32 numBuffers,VkDescriptorSet* alternate=nullptr);
+    bool create(const PxU32* code, size_t bytes, PxU32 paramsSize, PxU32 numBuffers,VkDescriptorSet* alternate=nullptr,
+                PxU32 alternateCount=1);
     void updateBindings(const Buffer* const* buffers, PxU32 numBuffers,VkDescriptorSet destination=VK_NULL_HANDLE);
     bool begin();
     void bind(VkCommandBuffer target,VkDescriptorSet selected=VK_NULL_HANDLE);

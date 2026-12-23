@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: Apache-2.0
+// Only a dynamic pair can contain a moving rigid frame. Static and self
+// traversal use the link delta rotations and identity for the other end.
+float3 jointMotion(uint h,uint id,float3 arm,float3 delta)
+{
+    float4 q=asfloat(scratch[h+7]);
+    if(id>=p.bodies) q=asfloat(scratch[stepBase(id-p.bodies)+2]);
+    precise float3 d=(rotate(q,arm)+delta)-arm;
+    return d;
+}
+
+ContactState solveLinkJoint(uint h,ContactState s,Pair d0,Pair d1,float2 refs,bool velocity,bool marking)
+{
+    // Upstream marks every joint slab, including zero-row jobs.
+    if(marking) { scratch[h+2].z=1; return s; }
+    uint4 span=scratch[h+1];
+    bool tgs=p.tgs!=0;
+    float3 ma=0,mb=0;
+    if(tgs)
+    {
+        ma=jointMotion(h,scratch[h].x,read3(h+4),d0.bottom);
+        mb=jointMotion(h,scratch[h].y,read3(h+5),d1.bottom);
+    }
+    float cfm=asfloat(scratch[h+6].x);
+    uint r=span.z;
+    for(uint k=0;k<span.y;++k,r+=11)
+    {
+        float4 la=asfloat(scratch[r]),lb=asfloat(scratch[r+1]);
+        float4 aa=asfloat(scratch[r+2]),ab=asfloat(scratch[r+3]);
+        float4 limits=asfloat(scratch[r+4]);
+        uint4 state=scratch[r+5];
+        uint tag=state.x;
+        bool spring=(tag&1)!=0,accel=(tag&2)!=0;
+        if(tgs && velocity && spring) continue;
+        float2 resp=asfloat(state.zw);
+        float unit=mad(resp.x,refs.x,resp.y*refs.y)+cfm;
+        float inv=unit>1e-12?1.0/unit:0;
+        float vm=-inv,im=1,target;
+        if(tgs)
+        {
+            float scale=velocity && (tag&8)==0?0:lb.w;
+            float speed=(aa.w!=0?aa.w:ab.w)+la.w;
+            if(spring)
+            {
+                float x=1.0/mad(aa.w,accel?1:unit,1.0);
+                scale*=accel?inv:x;
+                vm=(-x*aa.w)*(accel?inv:1);
+                speed=mad(-vm,la.w,(x*ab.w)*(accel?inv:1));
+            }
+            float motion=inner(la.xyz,ma)-inner(lb.xyz,mb);
+            if((tag&64)!=0) motion+=inner(aa.xyz,d0.top)-inner(ab.xyz,d1.top);
+            float resolved=spring?motion:mad(-speed,p.elapsed,motion);
+            float bias=clamp(mad(resolved,scale,scale*limits.w),
+                (tag&65536)!=0?-3.402823466e38:-limits.z,limits.z);
+            target=(bias+speed)*(spring?1:inv);
+        }
+        else
+        {
+            target=(velocity?lb.w:la.w)*inv;
+            if(spring)
+            {
+                float x=1.0/mad(la.w,accel?1:unit,1.0);
+                float y=accel?x*inv:x;
+                vm=-y*la.w;
+                target=y*lb.w;
+                im=1-x;
+            }
+            target=mad(aa.w,vm,target);
+        }
+        float va=inner(la.xyz,s.v0.bottom)+inner(aa.xyz,s.v0.top);
+        float vb=inner(lb.xyz,s.v1.bottom)+inner(ab.xyz,s.v1.top);
+        float old=asfloat(state.y);
+        float force=clamp(mad(im,old,mad(vm,va-vb,target)),limits.x,limits.y);
+        if(!isfinite(force)) fail(8);
+        scratch[r+5].y=asuint(force);
+        float delta=force-old;
+        Pair da=readPair(r+7),db=readPair(r+9);
+        s.v0=accumulate(s.v0,pairOf(da.top*refs.x,da.bottom*refs.x),delta);
+        s.v1=accumulate(s.v1,pairOf(db.top*refs.y,db.bottom*refs.y),delta);
+        s.imp0=accumulate(s.imp0,pairOf(la.xyz,aa.xyz),-delta);
+        s.imp1=accumulate(s.imp1,pairOf(lb.xyz,ab.xyz),delta);
+    }
+    float4 mass=asfloat(scratch[h+3])*refs.xxyy;
+    s.imp0=pairOf(s.imp0.top*mass.x,s.imp0.bottom*mass.y);
+    s.imp1=pairOf(s.imp1.top*mass.z,s.imp1.bottom*mass.w);
+    return s;
+}

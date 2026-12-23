@@ -24,7 +24,10 @@ class ArticulationInertia final : public ComputePass
     ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish,advance,mimic,tendon,external,contactPrep,contactSolve,staticSolver,selfSolver;
     PxU32 staticCount=0,selfCount=0,dynamicCount=0;
     ContactGather gather;
-    ComputePass frictionPass;
+    ComputePass frictionPass,linkD6;
+    PxU32 linkJobs=0,linkRows=0;
+    float jointBias=0,lengthScale=0;
+    struct D6Params { PxU32 count,jobs,rows,bodies,links,width,patches; } d6p={};
     struct FrictionParams
     {
         PxU32 bodies,links,patches,points;
@@ -48,7 +51,7 @@ class ArticulationInertia final : public ComputePass
     bool sharedPool=false,generateSlots=false;
     PxU64 routeGeneration=0;
     Buffer sharedScratch,sharedRefs;
-    VkBuffer sharedHandles[14]={};
+    VkBuffer sharedHandles[15]={};
     void recordRigid(VkCommandBuffer target,RigidStage stage,PxU32 first,PxU32 count);
     bool recordPool(VkCommandBuffer target,float elapsed,bool velocityPass,bool friction,bool route,bool coupled,TgsBodies* scene=nullptr);
     bool solvePartition(VkCommandBuffer target,PxU32 first,PxU32 count,float elapsed,
@@ -131,6 +134,7 @@ public:
         // Generate anchors into the input cache area. Reserve an
         // additional history->claimBytes() before any report claims.
         const ContactHistory* history=nullptr;
+        const JointStream* joints=nullptr;
     };
     struct JointSetup
     {
@@ -146,7 +150,7 @@ public:
         PxU32 slabs=0;
         const ContactSetup* contacts=nullptr;
     };
-    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner),mimic(owner),tendon(owner),external(owner),contactPrep(owner),contactSolve(owner),staticSolver(owner),selfSolver(owner),gather(owner),frictionPass(owner),rigid(owner),rigidAverage(owner) {}
+    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner),mimic(owner),tendon(owner),external(owner),contactPrep(owner),contactSolve(owner),staticSolver(owner),selfSolver(owner),gather(owner),frictionPass(owner),linkD6(owner),rigid(owner),rigidAverage(owner) {}
     bool init();
     // Scratch layout. Check status before consuming COM or link results. Bindings must
     // remain unchanged until all recorded commands complete.
@@ -187,9 +191,9 @@ public:
         return PxU64(bodies)*sizeof(TgsPrepBody)+PxU64(links)*sizeof(articulation::LinkContact)+
                PxU64(patches)*(sizeof(TgsManifold)+sizeof(TgsFrictionCache))+PxU64(points)*sizeof(TgsPoint);
     }
-    static PxU64 contactBytes(PxU32 patches,PxU32 points,PxU32 indexedLinks=0,PxU32 indexedTrees=0)
+    static PxU64 contactBytes(PxU32 patches,PxU32 points,PxU32 indexedLinks=0,PxU32 indexedTrees=0,PxU32 jointRows=0)
     {
-        return (PxU64(indexedLinks)+indexedTrees)*sizeof(articulation::Vec)+PxU64(patches)*sizeof(articulation::ContactPatch)+
+        return (PxU64(indexedLinks)+indexedTrees+11ull*jointRows)*sizeof(articulation::Vec)+PxU64(patches)*sizeof(articulation::ContactPatch)+
                (PxU64(points)+4*PxU64(patches))*sizeof(articulation::ContactRow);
     }
     static PxU64 contactActiveBytes(PxU32 bodies,PxU32 trees,PxU32 groups)

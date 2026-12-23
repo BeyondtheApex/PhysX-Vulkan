@@ -78,6 +78,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]TgsAverage.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationInertia.inl') -or
                 !($dependencies -match 'vulkan[/\\]LinkFriction.inl') -or
+                !($dependencies -match 'vulkan[/\\]LinkD6.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationResponse.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationSelfResponse.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationJoints.inl') -or
@@ -424,6 +425,12 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($d6 -match 'LocalSize 64 1 1') -or !($d6 -match 'NoContraction') -or
         !($d6 -match ' Fma ') -or !($d6 -match 'OpAtomicOr') -or ($d6 -match 'OpGroupNonUniform') -or
         ($d6 -match ' Binding ([3-9]|[1-9][0-9]+)\b')) { throw 'D6 row generation lost guards or portable layout' }
+    $linkD6 = spirv-dis "$build/vulkan/LinkD6.spv"
+    if ($LASTEXITCODE -or !($linkD6 -match 'LocalSize 64 1 1') -or !($linkD6 -match 'NoContraction') -or
+        !($linkD6 -match ' Fma ') -or !($linkD6 -match 'OpAtomicOr') -or !($linkD6 -match ' Binding 3\b') -or
+        ($linkD6 -match 'OpGroupNonUniform|OpTypeFloat 16|OpTypeInt 64| Binding ([4-9]|[1-9][0-9]+)\b')) {
+        throw 'Link D6 row generation lost guards, link poses or portable layout'
+    }
     $jointPrep = spirv-dis "$build/vulkan/TgsJointPrep.spv"
     if ($LASTEXITCODE -or !($jointPrep -match 'LocalSize 32 1 1') -or !($jointPrep -match 'NoContraction') -or
         !($jointPrep -match ' Fma ') -or !($jointPrep -match 'OpAtomicOr') -or !($jointPrep -match 'OpIsNan') -or

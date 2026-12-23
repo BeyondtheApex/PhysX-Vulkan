@@ -37,7 +37,7 @@ class RigidPartition
     };
     struct Node
     {
-        PxArray<PxU32> mask,statics,staticJoints,selfContacts;
+        PxArray<PxU32> mask,statics,staticJoints,selfContacts,selfJoints;
         PxU32 interactions=0;
     };
     struct State
@@ -71,7 +71,7 @@ public:
     {
         // Indices into the current graph, valid until its next update.
         // Dynamic partitions folded by width, then self, then static.
-        PxArray<PxU32> ids,ends;
+        PxArray<PxU32> ids,ends,jointLanes;
         PxU32 width=0,slabs=0,selfCount=0,staticCount=0;
     };
     const PartitionEdge* linkEdge(PxU32 id) const;
@@ -109,6 +109,7 @@ public:
     // Keep actor order even when the first endpoint is the world. The
     // caller supplies the immutable row span and job index for this step.
     bool routeJoint(const PartitionEdge& edge,const PxU32* solverByNode,PxU32 nodeCount,
-                    PxU32 start,PxU32 bodies,PxU32 job,PxU32 rows,TgsManifold& result) const;
+                    PxU32 start,PxU32 bodies,PxU32 job,PxU32 rows,TgsManifold& result,
+                    const LinkRange* links=nullptr,PxU32 width=0) const;
 };
 } }

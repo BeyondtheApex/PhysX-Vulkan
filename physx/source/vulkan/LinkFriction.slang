@@ -76,6 +76,32 @@ void validate(uint m)
     }
 }
 
+// The source cache belongs to this lane until the next frame. Return
+// Dy::ConstraintWriteback there and keep the device history slot empty.
+void reportJoint(uint i)
+{
+    uint h=p.headers+9*i;
+    uint4 span=stream[h+1];
+    float3 linear=0,angular=0;
+    for(uint k=0;k<span.y;++k)
+    {
+        uint r=span.z+11*k;
+        if((stream[r+5].x&16)==0) continue;
+        float impulse=asfloat(stream[r+5].y);
+        linear=mad(asfloat(stream[r].xyz),impulse,linear);
+        angular=mad(asfloat(stream[r+6].xyz),impulse,angular);
+    }
+    float4 a=asfloat(stream[h+4]);
+    angular-=cross(a.xyz,linear);
+    bool broken=stream[h+6].z!=0 &&
+        (sqrt(inner(linear,linear))>a.w || sqrt(inner(angular,angular))>asfloat(stream[h+5].w));
+    if(!all(isfinite(linear)) || !all(isfinite(angular))) { fail(); return; }
+    uint at=pointBase()+2*p.points+10*i;
+    source[at]=uint4(asuint(linear),uint(broken));
+    source[at+1]=uint4(asuint(angular),i+1);
+    cache[(p.currentBase+i)*10+8]=0;
+}
+
 [numthreads(128,1,1)]
 void main(uint3 tid:SV_DispatchThreadID)
 {
@@ -85,6 +111,11 @@ void main(uint3 tid:SV_DispatchThreadID)
     InterlockedOr(stream[0].x,0,status);
     if(status!=0) return;
     uint m=manifold(i);
+    if(source[m].w==0x80000000u)
+    {
+        if(p.stage==2) reportJoint(i);
+        return;
+    }
     if(p.stage==0) { validate(m); return; }
     uint c=pointBase()+2*p.points+10*i;
     if(p.stage==1)

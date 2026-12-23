@@ -11,6 +11,7 @@ class TgsBodies final : public ComputePass
     friend class ArticulationInertia;
     TgsAverage average;
     ComputePass merge;
+    VkDescriptorSet rotationSet=VK_NULL_HANDLE;
     ArticulationInertia* coupled=nullptr;
     PxU64 routeGeneration=0;
     struct MergeParams
@@ -18,7 +19,7 @@ class TgsBodies final : public ComputePass
         PxU32 total,start,slabs,headers,averageBase,ring,phase,partition;
         PxU32 rigidFirst,rigidCount,extFirst,extCount,rowSize;
     } mp={};
-    enum MergeStage { Reset,Claim,Remap,Publish,Sync };
+    enum MergeStage { Reset,Claim,Remap,Publish,Sync,Rotations };
     void mergeStage(MergeStage phase,PxU32 count);
     void mergeRoutes();
     void solveRigidPartition(PxU32 partition);

@@ -13,9 +13,10 @@ ComputePass::~ComputePass()
     ctx.release();
 }
 
-bool ComputePass::create(const PxU32* shaderCode, size_t bytes, PxU32 paramsSize, PxU32 numBuffers,VkDescriptorSet* alternate)
+bool ComputePass::create(const PxU32* shaderCode, size_t bytes, PxU32 paramsSize, PxU32 numBuffers,VkDescriptorSet* alternate,
+                         PxU32 alternateCount)
 {
-    if(!numBuffers || numBuffers>4 || paramsSize>ctx.properties.limits.maxPushConstantsSize) return false;
+    if((alternate && alternateCount>=PX_MAX_U32/4) || !numBuffers || numBuffers>4 || paramsSize>ctx.properties.limits.maxPushConstantsSize) return false;
     VkCommandPoolCreateInfo cp = {};
     cp.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
     cp.queueFamilyIndex = ctx.family;
@@ -37,7 +38,7 @@ bool ComputePass::create(const PxU32* shaderCode, size_t bytes, PxU32 paramsSize
     li.bindingCount = numBuffers;
     li.pBindings = bindings;
     if(!check(vkCreateDescriptorSetLayout(device,&li,NULL,&layout), "create descriptor layout")) return false;
-    const PxU32 sets=alternate ? 2u : 1u;
+    const PxU32 sets=alternate ? 1u+alternateCount : 1u;
     VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,numBuffers*sets};
     VkDescriptorPoolCreateInfo pi = {};
     pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -51,7 +52,8 @@ bool ComputePass::create(const PxU32* shaderCode, size_t bytes, PxU32 paramsSize
     ai.descriptorSetCount = 1;
     ai.pSetLayouts = &layout;
     if(!check(vkAllocateDescriptorSets(device,&ai,&set), "allocate descriptor set")) return false;
-    if(alternate && !check(vkAllocateDescriptorSets(device,&ai,alternate), "allocate alternate descriptor set")) return false;
+    for(PxU32 i=1;i<sets;++i)
+        if(!check(vkAllocateDescriptorSets(device,&ai,alternate+i-1), "allocate alternate descriptor set")) return false;
     VkPushConstantRange push = {VK_SHADER_STAGE_COMPUTE_BIT,0,paramsSize};
     VkPipelineLayoutCreateInfo pl = {};
     pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;

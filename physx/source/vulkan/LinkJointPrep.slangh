@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: Apache-2.0
+// Extended 1D constraints share the patch schedule. Their rows follow
+// both lookup tables in an independent arena of 11 float4s per raw row.
+// Preparation reuses substeps/slabs for job/row counts, elapsed for scale.
+bool validJoint(uint i,uint m,uint n)
+{
+    uint j=source[m+2].w;
+    if(j>=p.substeps || n>20) return false;
+    uint4 d=rawJoint[4*j+3];
+    if(d.w!=i || d.y!=n || d.x>p.slabs || n>p.slabs-d.x) return false;
+    float4 scale=asfloat(rawJoint[4*j+2]);
+    if(!all(isfinite(scale)) || any(scale<0) || !all(isfinite(asfloat(rawJoint[4*j]))) ||
+       !all(isfinite(asfloat(rawJoint[4*j+1])))) return false;
+    for(uint k=0;k<n;++k)
+    {
+        uint at=4*p.substeps+5*(d.x+k);
+        float4 l=asfloat(rawJoint[at+2]),a=asfloat(rawJoint[at+3]);
+        if(!all(isfinite(asfloat(rawJoint[at]))) || !all(isfinite(asfloat(rawJoint[at+1]))) ||
+           !all(isfinite(l)) || !all(isfinite(a)) || l.w>a.w ||
+           ((rawJoint[at+4].z&5)!=0 && !all(isfinite(asfloat(rawJoint[at+4].xy))))) return false;
+    }
+    return true;
+}
+
+void prepareJoint(uint i,uint m,uint4 ids,uint n)
+{
+    uint h=contactBase(i),job=4*source[m+2].w;
+    uint4 d=rawJoint[job+3];
+    uint table=(p.patchCount!=0?p.links:0)+(p.firstPatch<p.patches-p.patchCount?p.trees:0);
+    uint begin=staticRange(table)+11*d.x;
+    Endpoint a=endpoint(ids.x),b=endpoint(ids.y);
+    float4 scales=asfloat(rawJoint[job+2]);
+    float4 ra=asfloat(rawJoint[job]),rb=asfloat(rawJoint[job+1]);
+    float dt=p.gravityDt.w,step=p.stepDt;
+    bool tgs=p.tgs!=0;
+    scratch[h]=ids;
+    scratch[h+2]=uint4(0,0,0,uint(a.kinematic)|(uint(b.kinematic)<<1));
+    put(h+3,scales);
+    put(h+4,float4(ra.xyz,ra.w*step));
+    put(h+5,float4(rb.xyz,rb.w*step));
+    scratch[h+6]=uint4(asuint(max(a.cfm,b.cfm)),0,uint(min(ra.w,rb.w)!=3.402823466e38),0);
+    put(h+7,float4(0,0,0,1));
+    scratch[h+8]=0;
+
+    // Stable insertion by unmodified solve hint, including mixed angular
+    // and translation equalities. Extended rows are not orthogonalized.
+    uint order[20];
+    uint first=4*p.substeps+5*d.x;
+    for(uint k=0;k<n;++k)
+    {
+        uint at=first+5*k,j=k;
+        uint hint=rawJoint[at+4].z>>16;
+        while(j>0)
+        {
+            uint prev=order[j-1];
+            if((rawJoint[prev+4].z>>16)<=hint) break;
+            order[j--]=prev;
+        }
+        order[j]=at;
+    }
+    uint count=0;
+    for(uint k=0;k<n;++k)
+    {
+        uint at=order[k],r=begin+11*count;
+        float4 la=asfloat(rawJoint[at]),aa=asfloat(rawJoint[at+1]);
+        float4 lb=asfloat(rawJoint[at+2]),ab=asfloat(rawJoint[at+3]);
+        float2 mods=asfloat(rawJoint[at+4].xy);
+        uint tag=rawJoint[at+4].z;
+        float3 ja=aa.xyz,jb=ab.xyz;
+        float x=response(a,la.xyz,ja,scales.xy,1,r+7);
+        float y=response(b,lb.xyz,jb,scales.zw,-1,r+9);
+        if(x+y<=1e-12) continue;
+        float va=inner(a.v.top,aa.xyz)+inner(a.v.bottom,la.xyz);
+        float vb=inner(b.v.top,ab.xyz)+inner(b.v.bottom,lb.xyz);
+        float initial=tgs?((b.kinematic?vb:0)-(a.kinematic?va:0)):(!a.link?va:(!b.link?-vb:0));
+        float closing=vb-va;
+        float rebound=(tag&4)!=0 && closing>mods.y && closing*mods.x*la.w<=0?closing*mods.x:0;
+        float error=la.w,target=aa.w;
+        float4 coeff=float4(initial,0,0,0);
+        float maxBias=3.402823466e38;
+        if(tgs)
+        {
+            if((tag&1)!=0)
+            {
+                coeff.z=step*mad(step,mods.x,mods.y);
+                coeff.w=step*(mods.y*target);
+                coeff.y=((tag&2)!=0?(-1.0/(1+coeff.z))*mods.x:-mods.x)*step;
+            }
+            else
+            {
+                coeff.y=rebound!=0?0:-p.invDt*p.bias;
+                coeff.z=rebound;
+                coeff.w=target;
+                float inv=1.0/dt;
+                maxBias=rebound!=0?0:((tag&64)!=0?inv*.75:inv*1.5*p.elapsed);
+            }
+        }
+        else
+        {
+            coeff.z=initial;
+            if((tag&1)!=0)
+            {
+                coeff.x=mad(dt*dt,mods.x,dt*mods.y);
+                coeff.y=dt*mad(mods.y,target,-mods.x*error);
+            }
+            else if(rebound!=0) coeff.xy=rebound.xx;
+            else
+            {
+                coeff.x=mad(-error*p.bias,p.invDt,target);
+                coeff.y=(tag&8)!=0?coeff.x:target;
+            }
+        }
+        float limit=(tag&d.z&32)!=0?(tgs?dt:min(dt,1.0)):1.0;
+        put(r,float4(la.xyz,coeff.x));
+        put(r+1,float4(lb.xyz,coeff.y));
+        put(r+2,float4(ja,coeff.z));
+        put(r+3,float4(jb,coeff.w));
+        put(r+4,float4(lb.w*limit,ab.w*limit,maxBias,error));
+        if(!all(isfinite(float2(x,y)))) fail(8);
+        scratch[r+5]=uint4(tag,0,asuint(float2(x,y)));
+        put(r+6,float4(tgs?ja:aa.xyz,0));
+        ++count;
+    }
+    scratch[h+1]=uint4(0,count,begin,1);
+}

@@ -3,7 +3,12 @@
 // D6 constraints from the PhysX 5.9.1 extension block. One invocation owns
 // its descriptor, raw row slice and compact manifold. The following device
 // prefix sum uses the actual row count, including soft limits and zero rows.
+#ifdef LINK_D6
+struct Params { uint count,jobs,rows,bodies,links,width,patches; };
+[[vk::binding(3,0)]] StructuredBuffer<uint4> linkFrames;
+#else
 struct Params { uint count,jobs,rows,bodies,firstJoint,width; };
+#endif
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<uint> data;
 [[vk::binding(1,0)]] RWStructuredBuffer<uint4> frames;
@@ -285,6 +290,14 @@ void emitLocks(inout Writer w,uint locked,float4 qa,float4 qb,float4 q,float3 of
     for(uint i=0;i<3;i++) if((spin&(8u<<i))!=0) lockAxis(w,jacobian(qa,qb,i),-q[i],angular);
 }
 
+float4 pose(uint id,uint field)
+{
+#ifdef LINK_D6
+    if(id>=p.bodies) return asfloat(linkFrames[11*(id-p.bodies)+2+field]);
+#endif
+    return asfloat(frames[id*8+field]);
+}
+
 [numthreads(64,1,1)]
 void main(uint3 tid:SV_DispatchThreadID)
 {
@@ -294,11 +307,18 @@ void main(uint3 tid:SV_DispatchThreadID)
     uint packet=pool+p.rows*20+index*116;
     uint job=data[packet];
     if(job>=p.jobs) { InterlockedOr(status[0],fault); return; }
-    uint j=job*16,d=packet+4,m=p.bodies*8+(p.firstJoint+job)*7;
+    uint j=job*16,d=packet+4;
+#ifdef LINK_D6
+    uint lane=data[j+15];
+    if(lane>=p.patches) { InterlockedOr(status[0],fault); return; }
+    uint m=p.bodies*8+p.links+lane*7,total=p.bodies+p.links;
+#else
+    uint m=p.bodies*8+(p.firstJoint+job)*7,total=p.bodies;
+#endif
     uint4 ids=frames[m];
     uint flags=data[j+14];
     uint first=p.rows-(p.count-index)*20;
-    if(data[j+12]!=first || (flags&1024)==0 || ids.x>=p.bodies || ids.y>=p.bodies ||
+    if(data[j+12]!=first || (flags&1024)==0 || ids.x>=total || ids.y>=total ||
        frames[m+2].w!=job || (ids.w&0x80000000u)==0) {
         InterlockedOr(status[0],fault);
         return;
@@ -306,8 +326,8 @@ void main(uint3 tid:SV_DispatchThreadID)
     Writer w=(Writer)0;
     w.first=pool+first*20;
     if((flags&4096)==0) {
-        float3 a=asfloat(frames[ids.x*8].xyz),b=asfloat(frames[ids.y*8].xyz);
-        float4 u=asfloat(frames[ids.x*8+1]),v=asfloat(frames[ids.y*8+1]);
+        float3 a=pose(ids.x,0).xyz,b=pose(ids.y,0).xyz;
+        float4 u=pose(ids.x,1),v=pose(ids.y,1);
         float3 ca=rotateQ(u,read3(d+8))+a,cb=rotateQ(v,read3(d+16))+b;
         float4 qa=frameProduct(u,read4(d+4)),qb=frameProduct(v,read4(d+12));
         if((flags&512)==0 && dot(qa,qb)<0) qb=-qb;

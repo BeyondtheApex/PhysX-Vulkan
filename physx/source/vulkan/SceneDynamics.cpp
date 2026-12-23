@@ -151,7 +151,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     SceneWrite writer;
     ScenePoses scenePoses;
     RigidPartition partition;
-    SceneJoints joints;
+    SceneJoints joints,linkJoints;
     SceneD6Read d6Reader;
     SceneContactRead contactReader;
     SceneSDF sdf;
@@ -173,7 +173,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     enum Index { Input,PoseUpload,Poses,Contacts,Changes,Reports,NpStatus,Source,Velocities,Refs,
                  Active,Bodies,Status,Rows,Cache,OldCache,Impulses,ThresholdWork,ThresholdPacket,
                  MeshMaterials,MeshScratch,MeshReadback,MeshOutput,OldMesh,MeshChanges,
-                 JointInput,LinkInput,LinkRefs,ThresholdSlots,ThresholdSource,Count };
+                 JointInput,LinkJointInput,LinkInput,LinkRefs,ThresholdSlots,ThresholdSource,Count };
     Buffer buffers[Count];
     VkDeviceSize impulseBytes(PxU32 extraPoints,PxU32 extraPatches) const
     {
@@ -272,7 +272,7 @@ public:
     bool getD6(PxVulkanContext& context,const PxVulkanD6Read& request)
     {
         return &context==&np.ctx && !hasBroadPhaseError(bp) &&
-               d6Reader.submit(request,buffers[JointInput],buffers[Status]);
+               d6Reader.submit(request,buffers[JointInput],buffers[Status],buffers[LinkJointInput],buffers[LinkInput]);
     }
     bool write(NpScene& scene,PxVulkanContext& context,const PxVulkanRigidWrite& request)
     {
@@ -882,7 +882,8 @@ bool SceneDynamics::solve()
     const PxU32 n=sim.getNbActiveNodes(IG::Node::eRIGID_BODY_TYPE),start=1+sim.getNbActiveKinematics();
     const PxU32 total=n+start,capacity=sim.getNbNodes(),entries=plan.count()+partition.staticCount();
     const PxU32 jointCount=partition.jointCount();
-    if(jointCount!=sim.getNbActiveEdges(IG::Edge::eCONSTRAINT) || jointCount>entries) return false;
+    const PxU32 linkJointCount=linked.jointLanes.size();
+    if(jointCount+linkJointCount!=sim.getNbActiveEdges(IG::Edge::eCONSTRAINT) || jointCount>entries) return false;
     const PxU32 contacts=entries-jointCount;
     const PxU32 solverCount=solverSlots()+modify.owners.size();
     const PxU32 forceCount=forceSlots()+modify.points;
@@ -922,7 +923,7 @@ bool SceneDynamics::solve()
     }
     const PxU64 spans=PxU64(n)*plan.slabs();
     const PxU64 base=PxU64(plan.batches())*192,output=base+96*((spans+31)/32);
-    if(output>PX_MAX_U32 || contacts>solverCount || linkCount>solverCount-contacts || contacts>(PX_MAX_U32-modify.points)/(pointLimit+5)) return false;
+    if(output>PX_MAX_U32 || contacts>solverCount || linkCount-linkJointCount>solverCount-contacts || contacts>(PX_MAX_U32-modify.points)/(pointLimit+5)) return false;
     PxU32 lanes=1;
     while(lanes<plan.slabs() && lanes<32) lanes*=2;
     const AverageParams p={n,start,mixed?trees:0,plan.slabs(),PxU32(base),PxU32(output),lanes};
@@ -1005,7 +1006,7 @@ bool SceneDynamics::solve()
     auto* indices=reinterpret_cast<PxU32*>(points+pointCount);
     if(indexCount) PxMemCopy(indices,laneIds[historyIndex].begin(),indexCount*sizeof(PxU32));
     auto& nextIds=laneIds[historyIndex^1];
-    if(!nextIds.resize(contacts+linkCount)) return false;
+    if(!nextIds.resize(contacts+linkCount-linkJointCount)) return false;
     for(PxU32 i=0;i<nextIds.size();i++) nextIds[i]=PX_MAX_U32;
     const PxU32 stride=modify.points?7u:pointLimit;
     if(linkCount>PX_MAX_U32/stride) return false;
@@ -1209,6 +1210,25 @@ bool SceneDynamics::solve()
         // Match PxgTGSCudaSolverCore::solvePartitions for rigid islands.
         stream.wholeIsland=!pgs && !sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE) && PxU64(total)*p.slabs<=944;
     }
+    JointStream linkStream={buffers[LinkJointInput],buffers[LinkInput],linkJointCount,0,mDt,1.f/step,getLengthScale(),bias.joint};
+    auto* linkRecords=linkJointCount?reinterpret_cast<PxU32*>(reinterpret_cast<TgsPoint*>(extended+linkCount)+linkPoints):nullptr;
+    if(linkJointCount)
+    {
+        PxU32 units=0;
+        const auto allocate=[&](PxU64 bytes,PxU64 preserve)->void* {
+            if(bytes>limit || !reserve(LinkJointInput,bytes,true,preserve)) return nullptr;
+            return buffers[LinkJointInput].mapped;
+        };
+        if(!linkJoints.prepare(mIslandManager,partition,start,n,extended,allocate,getConstraintWriteBackPool().size(),
+                               linkStream.rows,units,linkStream.d6,d6Reader.owners(),&linked,treeRanges.begin())) return false;
+        for(PxU32 lane:linked.jointLanes)
+        {
+            extended[lane].firstPoint=lane*stride;
+            origins[lane]={LinkContactOrigin::Provided,extended[lane]};
+            // Invalidate the report cookie before submitting this frame.
+            linkRecords[lane*(sizeof(TgsFrictionCache)/4)+7]=0;
+        }
+    }
     if(entries && !reserve(Rows,PxU64(patches)*sizeof(TgsContactPatch)+PxU64(stream.rows)*sizeof(TgsContactRow)))
         return false;
     const PrimitiveRange range={buffers[meshes.size() ? Reports : Contacts],buffers[Changes],regularSlots(),
@@ -1231,7 +1251,7 @@ bool SceneDynamics::solve()
                                               linked.ends.size(),32/linked.width,n!=0,true};
     ArticulationInertia::ContactSetup ext={buffers[LinkInput],total,linkCount,linkPoints,getBounceThreshold(),
         bias.rigidContact,nullptr,mixed?&buffers[Active]:nullptr,mixed?p.slabs:0,mixed?&pool:nullptr,
-        linked.staticCount,linked.selfCount,stride,gatherLinks?&linkReports:nullptr,&anchors};
+        linked.staticCount,linked.selfCount,stride,gatherLinks?&linkReports:nullptr,&anchors,linkJointCount?&linkStream:nullptr};
     if(!articulations.configure(linkCount?&ext:nullptr)) { fail("link configuration",linkCount); return false; }
     const PxU64 statusBytes=TgsBodies::statusBytes(p,cs,raw);
     if(!reserve(Status,mixed?PxMax(statusBytes,TgsBodies::mixedBytes(p)):statusBytes,true) || !solver.begin()) return false;
@@ -1320,6 +1340,8 @@ bool SceneDynamics::solve()
     const PxU32* status=static_cast<PxU32*>(buffers[Status].mapped);
     if(n && *status) { fail("rigid device validation",*status); return false; }
     if(!articulations.validate()) { fail("articulation",articulations.status()); return false; }
+    for(PxU32 lane:linked.jointLanes)
+        if(!SceneJoints::valid(linkRecords+lane*(sizeof(TgsFrictionCache)/4),0,lane)) return false;
     if(const PxU32 error=sceneShapes.publish()) { fail("integrated shape validation",error); return false; }
     // The device assigns padded lane IDs. Keep the cache itself on device,
     // and use the returned permutation for next frame's history references.
@@ -1405,7 +1427,9 @@ bool SceneDynamics::solve()
         History{History::read(out).contact,next[i].count ? i+1 : 0}.write(out);
     }
     historyIndex^=1;
+    if(linkJointCount) linkJoints.publish(linkRecords,getConstraintWriteBackPool().begin(),&linked.jointLanes);
     if(jointCount) joints.publish(status+stream.reportBase(p),getConstraintWriteBackPool().begin());
+    if(linkStream.d6) d6Reader.publish(linkStream,PxU64(linkRecords-static_cast<PxU32*>(buffers[LinkInput].mapped)),mInvDt,linkCount);
     if(jointStream.d6) d6Reader.publish(jointStream,stream.reportBase(p),mInvDt);
     previousBase=previousPatches;
     previousPatches=patches+linkCount;

@@ -29,6 +29,19 @@ void claim(uint id,uint slab)
 void main(uint3 tid:SV_DispatchThreadID)
 {
     uint i=tid.x+tid.y*p.rowSize;
+    if(p.phase==5)
+    {
+        // This descriptor reads TgsBodyData instead of rigid rows.
+        // A dynamic joint has at most one rigid end. Each lane owns
+        // its snapshot, so link-only partitions need no extra storage.
+        if(i>=p.extFirst || scratch[0].x!=0) return;
+        uint h=p.headers+i*9;
+        uint4 ids=scratch[h];
+        uint rigid=min(ids.x,ids.y);
+        if((ids.w&0x80000000u)!=0 && rigid!=0 && rigid<p.total)
+            scratch[h+7]=stream[12*rigid+2];
+        return;
+    }
     if(p.phase==4)
     {
         // Latch errors in both owners before either publishes results.
