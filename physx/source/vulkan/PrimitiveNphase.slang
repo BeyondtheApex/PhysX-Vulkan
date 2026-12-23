@@ -170,7 +170,9 @@ void sphere(inout Patch h,Shape a,Shape b,float margin)
             float3 n=rotate(b.q,local);
             addPoint(h,n,mad(n,slack[k],a.pos),-slack[k]-r);
         } else {
-            float inv=rsqrt(d2);
+            // Keep the rounded reciprocal as an FP32 intermediate. Folding
+            // 1/rsqrt(d2) to sqrt(d2) changes the separation before PGS bias.
+            precise float inv=max(rsqrt(d2),1.17549435e-38);
             addPoint(h,rotate(b.q,v*inv),rotate(b.q,closest)+b.pos,1.0/inv-r);
         }
     }

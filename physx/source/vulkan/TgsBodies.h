@@ -12,6 +12,7 @@ class TgsBodies final : public ComputePass
     TgsPrep prep;
     TgsFrame frame;
     bool hasFrame = false;
+    bool frictionEveryIteration = false;
     bool hasPrep = false;
     bool hasContacts = false;
     struct Params
@@ -20,7 +21,7 @@ class TgsBodies final : public ComputePass
         PxU32 averageBase, op, rowSize;
         float invDt;
         TgsVector gravityDt;
-        PxU32 ringSize,jointBase;
+        PxU32 ringSize,jointBase,pgs;
     } params = {};
     enum Stage { Validate, Initialize, Accelerate, Integrate, Scatter, WriteBack, ClaimInputs, CheckOutputs };
     void dispatch(Stage stage);
@@ -78,6 +79,6 @@ public:
     void accelerate() { dispatch(Accelerate); }
     void reduce();
     void propagate(bool velocityIteration);
-    void writeBack() { dispatch(WriteBack); if(hasContacts) contacts.conclude(cmd); }
+    void writeBack() { dispatch(WriteBack); if(hasContacts && !params.pgs) contacts.conclude(cmd); }
 };
 } }

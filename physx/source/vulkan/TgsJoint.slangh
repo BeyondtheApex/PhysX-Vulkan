@@ -25,8 +25,49 @@ float3 jointInertia(uint body,float3 v)
     return mad(jointVector(body,10),v.z,mad(jointVector(body,4),v.x,jointVector(body,7)*v.y));
 }
 
+void solvePgsJoint(uint h,inout State a,inout State b,float2 refs)
+{
+    uint row=p.patches*8+stream[h+1].z*4+8;
+    float2 inertia=asfloat(stream[h+5].xy)*refs;
+    float2 mass=asfloat(uint2(stream[h+3].w,stream[h+4].w))*refs;
+    uint n=stream[h+2].y;
+    for(uint i=0;i<n;i++,row+=6) {
+        float4 la=asfloat(stream[row]),lb=asfloat(stream[row+1]);
+        float4 aa=asfloat(stream[row+2]),ab=asfloat(stream[row+3]);
+        float4 limits=asfloat(stream[row+4]);
+        uint flags=stream[row+5].x;
+        float unit=mad(aa.w,refs.x,ab.w*refs.y);
+        float inv=unit>1e-12 ? 1.0/unit : 0.0;
+        float vm=-inv,im=1.0,target=(p.minPen==0.0 ? lb.w : la.w)*inv;
+        if((flags&isSpring)!=0) {
+            bool accel=(flags&128)!=0;
+            float x=1.0/mad(la.w,accel ? 1.0 : unit,1.0);
+            float y=accel ? x*inv : x;
+            target=y*lb.w;
+            vm=-y*la.w;
+            im=1.0-x;
+        }
+        target=mad(limits.z,vm,target);
+        float va=inner(la.xyz,a.linear)+inner(aa.xyz,a.angular);
+        float vb=inner(lb.xyz,b.linear)+inner(ab.xyz,b.angular);
+        float old=asfloat(stream[row+5].y);
+        float force=clamp(mad(im,old,mad(vm,va-vb,target)),limits.x,limits.y);
+        stream[row+5].y=asuint(force);
+        float delta=force-old;
+        a.linear=mad(la.xyz,delta*mass.x,a.linear);
+        b.linear=mad(lb.xyz,-delta*mass.y,b.linear);
+        precise float3 da=aa.xyz*delta,db=ab.xyz*delta;
+        a.angular=mad(da,inertia.x,a.angular);
+        b.angular=mad(db,-inertia.y,b.angular);
+    }
+}
+
 void solveJoint(uint h,inout State a,inout State b,float2 refs)
 {
+    if(p.pgs!=0) {
+        solvePgsJoint(h,a,b,refs);
+        return;
+    }
     uint4 ids=stream[h];
     uint n=stream[h+2].y;
     uint basis=p.patches*8+stream[h+1].z*4;
@@ -113,7 +154,8 @@ void finishJoint(uint h,bool conclude)
         } else if((flags&outputForce)!=0) {
             float impulse=asfloat(stream[row+5].y);
             linear=mad(asfloat(stream[row].xyz),impulse,linear);
-            angular=mad(asfloat(stream[row+2].xyz),impulse,angular);
+            float3 axis=p.pgs!=0 ? asfloat(uint3(stream[row+4].w,stream[row+5].zw)) : asfloat(stream[row+2].xyz);
+            angular=mad(axis,impulse,angular);
         }
     }
     if(!conclude) {

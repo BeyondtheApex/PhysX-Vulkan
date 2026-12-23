@@ -64,7 +64,7 @@ float3 jacobian(float4 a,float4 b,uint i)
 }
 
 struct Writer { uint first,n; float3 ra,rb; };
-void writeRow(inout Writer w,float3 axis,float error,uint flags,uint hint,float speed,float lo,float hi,float2 mods)
+void writeRow(inout Writer w,float3 axis,float error,uint flags,uint hint,float speed,float lo,float hi,float2 mods,bool lower=false)
 {
     if(w.n>=20) { InterlockedOr(status[0],fault); return; }
     uint r=w.first+20*w.n++;
@@ -72,11 +72,13 @@ void writeRow(inout Writer w,float3 axis,float error,uint flags,uint hint,float 
     float3 l=spin ? float3(0) : axis;
     put3(r,l);
     data[r+3]=asuint(error);
-    put3(r+4,spin ? axis : cross3(w.ra,axis));
+    // The SDK's negative linear axis rounds the other product in each
+    // cross component. Preserve the same fused term on lower limits.
+    put3(r+4,spin ? axis : (lower ? -cross3(axis,w.ra) : cross3(w.ra,axis)));
     data[r+7]=asuint(speed);
     put3(r+8,l);
     data[r+11]=asuint(lo);
-    put3(r+12,spin ? axis : cross3(w.rb,axis));
+    put3(r+12,spin ? axis : (lower ? -cross3(axis,w.rb) : cross3(w.rb,axis)));
     data[r+15]=asuint(hi);
     data[r+16]=asuint(mods.x);
     data[r+17]=asuint(mods.y);
@@ -93,14 +95,14 @@ void drive(inout Writer w,uint addr,float3 axis,float error,float speed,uint fla
     flags|=spring|driveLimit|((mode&1)!=0 ? accel : 0)|((mode&2)!=0 ? report : 0);
     writeRow(w,axis,error,flags,hint,speed,-value(addr+2),value(addr+2),read3(addr).xy);
 }
-void limitRow(inout Writer w,uint addr,float3 axis,float error,uint flags,bool cone)
+void limitRow(inout Writer w,uint addr,float3 axis,float error,uint flags,bool cone,bool lower=false)
 {
     float4 params=read4(addr);
     if(any(params.zw>0)) {
-        if(error<0 || cone) writeRow(w,axis,error,flags|report|spring,0,0,-largest,largest,params.zw);
+        if(error<0 || cone) writeRow(w,axis,error,flags|report|spring,0,0,-largest,largest,params.zw,lower);
     } else {
         flags|=report|(error>0 ? keep : 0)|(params.x>0 ? bounce : 0);
-        writeRow(w,axis,error,flags,inequality,0,0,largest,params.xy);
+        writeRow(w,axis,error,flags,inequality,0,0,largest,params.xy,lower);
     }
 }
 void pair(inout Writer w,uint addr,float3 axis,float angle,float lo,float hi)
@@ -121,11 +123,11 @@ float2 ellipse(float2 v,float2 radii)
     float2 inv=0;
     for(uint i=0;i<20;++i) {
         inv=1/(t+e);
-        float2 f=h*inv;
+        precise float2 f=h*inv;
         f*=f;
         float err=f.x+f.y-1;
         if(err<1e-4) return e*v*inv;
-        t-=err/(-2*dot(f,inv));
+        t=mad(-err,1.0/(-2.0*mad(f.y,inv.y,f.x*inv.x)),t);
     }
     float2 r=e*v*inv;
     return r*rsqrt(dot(r/radii,r/radii));
@@ -134,14 +136,17 @@ void coneLimit(inout Writer w,uint addr,float4 swing,float4 qa,float2 angles)
 {
     float2 radii=float2(value(addr+4),value(addr+5));
     float2 clamped=ellipse(angles,radii);
-    float2 r=tan(clamped*0.25),d=clamped/(radii*radii);
-    float r2=dot(r,r),a=1-r2,b=1/(1+r2),b2=b*b;
-    float v1=2*a*b2,rd=dot(r,d);
+    // Match the separate sine and cosine evaluations of the CUDA path.
+    // A single native tan can move a coupled cone across its limit.
+    float2 angle=clamped*0.25;
+    float2 r=sin(angle)/cos(angle),d=clamped/(radii*radii);
+    float r2=mad(r.y,r.y,r.x*r.x),a=1-r2,b=1/(1+r2),b2=b*b;
+    float v1=2*a*b2,rd=mad(r.y,d.y,r.x*d.x);
     float3 v2=float3(a,2*r.y,-2*r.x);
-    float3 line=v1*v2-float3(1,0,0);
-    float3 normal=v1*float3(-2*rd,2*d.y,-2*d.x)+(-4*rd*(3-r2)*b2*b)*v2;
-    float3 axis=cross(line,normal)/length(normal);
-    float error=inner(cross(line,axis),rotateQ(swing,float3(1,0,0)));
+    float3 line=mad(v1,v2,float3(-1,0,0));
+    float3 normal=mad(v1,float3(-2*rd,2*d.y,-2*d.x),(-4*rd*(3-r2)*b2*b)*v2);
+    float3 axis=cross3(line,normal)*rsqrt(inner(normal,normal));
+    float error=inner(cross3(line,axis),rotateQ(swing,float3(1,0,0)));
     limitRow(w,addr,rotateQ(qa,axis),error,angular,true);
 }
 
@@ -246,9 +251,11 @@ void emitLimits(inout Writer w,uint d,uint limited,uint locked,float4 qa,float4 
     if((modes&255)!=0) {
         float3 v=0;
         for(uint i=0;i<3;++i) if((limited&(1u<<i))!=0) v=mad(col(qa,i),offset[i],v);
-        precise float dist=magnitude(inner(v,v));
+        // Evaluate the accumulated direction in component order, then
+        // preserve the rounded magnitude before computing its reciprocal.
+        precise float dist=sqrt(mad(v.z,v.z,mad(v.y,v.y,v.x*v.x)));
         if(dist>value(d+109)) {
-            precise float inv=1.0/dist;
+            precise float inv=1.0/max(dist,1.17549435e-38);
             limitRow(w,d+26,v*inv,value(d+30)-dist,0,false);
         }
     }
@@ -258,7 +265,7 @@ void emitLimits(inout Writer w,uint d,uint limited,uint locked,float4 qa,float4 
         if((limited&(1u<<i))!=0 && lo<=hi) {
             float3 axis=col(qa,i);
             limitRow(w,limit,axis,hi-offset[i],0,false);
-            limitRow(w,limit,-axis,offset[i]-lo,0,false);
+            limitRow(w,limit,-axis,offset[i]-lo,0,false,true);
         }
     }
 }
@@ -305,7 +312,9 @@ void main(uint3 tid:SV_DispatchThreadID)
         float4 qa=frameProduct(u,read4(d+4)),qb=frameProduct(v,read4(d+12));
         if((flags&512)==0 && dot(qa,qb)<0) qb=-qb;
         float4 q=frameProduct(conjQ(qa),qb);
-        float3 offset=rotateQ(conjQ(qa),cb-ca);
+        float3 delta=(cb-ca)*2;
+        float3 offset=mad(qa.xyz,inner(qa.xyz,delta),
+                          mad(delta,mad(qa.w,qa.w,-0.5),cross3(delta,qa.xyz)*qa.w));
         if(!all(isfinite(q)) || !all(isfinite(offset))) { InterlockedOr(status[0],fault); return; }
         w.ra=cb-a;
         w.rb=cb-b;

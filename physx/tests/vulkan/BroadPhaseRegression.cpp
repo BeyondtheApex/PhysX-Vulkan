@@ -333,6 +333,7 @@ static PxShape* triangleSurface(PxPhysics& physics,PxMaterial& material,unsigned
 #include "ModifyRegression.h"
 #include "JointSceneRegression.h"
 #include "D6SceneRegression.h"
+#include "PgsSceneRegression.h"
 
 enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest, HullRest, CapsuleRest, CapsuleImpact,
                  SphereOnHull, CapsuleOnHull, BoxOnHull, HullOnHull, SphereOnMesh, MeshCorner, MeshWake, MeshPocket, CapsuleOnMesh,
@@ -652,8 +653,9 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,ChurnCase
     return ok;
 }
 
-// Exercise both independent GPU broadphase and the full rigid TGS path.
-static bool testScene(PxPhysics& physics, DeviceContext& context, bool packIDs,bool dynamics=false)
+// Exercise standalone GPU broadphase and both rigid solvers.
+static bool testScene(PxPhysics& physics, DeviceContext& context, bool packIDs,bool dynamics=false,
+                      PxSolverType::Enum solver=PxSolverType::eTGS)
 {
     Dispatcher dispatcher;
     PxSceneDesc desc(physics.getTolerancesScale());
@@ -661,7 +663,7 @@ static bool testScene(PxPhysics& physics, DeviceContext& context, bool packIDs,b
     if(dynamics)
     {
         desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
-        desc.solverType=PxSolverType::eTGS;
+        if(solver==PxSolverType::eTGS) desc.solverType=solver;
     }
     desc.cpuDispatcher=&dispatcher;
     desc.filterShader=filter;
@@ -673,7 +675,9 @@ static bool testScene(PxPhysics& physics, DeviceContext& context, bool packIDs,b
     desc.cudaContextManager=&context;
     PxScene* scene=physics.createScene(desc);
 #else
-    PxScene* scene=PxCreateVulkanScene(physics,desc,context);
+    // Exercise the original API with its default solver and device selection.
+    PxScene* scene=dynamics && solver==PxSolverType::ePGS && !packIDs ?
+        physics.createScene(desc) : PxCreateVulkanScene(physics,desc,context);
 #endif
     if(!scene || scene->getBroadPhaseType()!=PxBroadPhaseType::eGPU) return false;
     PxMaterial* material=physics.createMaterial(0.5f,0.5f,0.0f);
@@ -685,7 +689,7 @@ static bool testScene(PxPhysics& physics, DeviceContext& context, bool packIDs,b
     auto* shape=physics.createShape(PxSphereGeometry(0.5f),*material);
     PxRigidDynamic* bodies[2]={};
     bool ok=!dynamics || ((scene->getFlags()&PxSceneFlag::eENABLE_GPU_DYNAMICS) &&
-                           scene->getSolverType()==PxSolverType::eTGS);
+                           scene->getSolverType()==solver);
     for(unsigned i=0;i<2;++i)
     {
         auto* body=physics.createRigidDynamic(PxTransform(PxVec3(0,3,0)));
@@ -708,8 +712,9 @@ static bool testScene(PxPhysics& physics, DeviceContext& context, bool packIDs,b
     const float height=bodies[0]->getGlobalPose().p.y;
     ok &= height>0.48f && height<0.52f;
     if(dynamics) ok &= bodies[0]->isSleeping() && bodies[1]->isSleeping();
-    std::printf("PxScene GPU broadphase, TGS=%d, packed=%d, height=%.8f, sleeping=%d: %s\n",
-                int(dynamics),int(packIDs),double(height),int(bodies[0]->isSleeping()),ok ? "PASS" : "FAIL");
+    const char* mode=!dynamics ? "CPU" : solver==PxSolverType::ePGS ? "PGS" : "TGS";
+    std::printf("PxScene GPU broadphase, dynamics=%s, packed=%d, height=%.8f, sleeping=%d: %s\n",
+                mode,int(packIDs),double(height),int(bodies[0]->isSleeping()),ok ? "PASS" : "FAIL");
     for(auto* body:bodies) body->release();
     ground->release();
     material->release();
@@ -884,6 +889,8 @@ int main(int argc,char** argv)
     ok &= testScene(*physics,*context,true);
     ok &= testScene(*physics,*context,false,true);
     ok &= testScene(*physics,*context,true,true);
+    ok &= testScene(*physics,*context,false,true,PxSolverType::ePGS);
+    ok &= testScene(*physics,*context,true,true,PxSolverType::ePGS);
 #ifdef _MSC_VER
     FILE* dynamics=nullptr;
     if(fopen_s(&dynamics,argv[2],"wb")!=0) return 3;
@@ -935,12 +942,17 @@ int main(int argc,char** argv)
     for(auto kind : {modification::Churn,modification::AverageSplit,modification::Invalid})
         ok &= modification::test(*physics,*context,nullptr,kind,baseline,errors);
 #endif
-    for(auto kind : {jointscene::WorldB,jointscene::WorldA,jointscene::Dynamic,jointscene::Moving,
-                     jointscene::Break,jointscene::Loaded,jointscene::Custom,jointscene::Churn,jointscene::MovingRow,
-                     jointscene::D6Dynamic,jointscene::D6Moving,jointscene::D6Loaded,jointscene::D6Churn})
-        ok &= jointscene::test(*physics,*context,dynamics,kind);
-    for(unsigned count : {942u,943u}) ok &= jointscene::batch(*physics,*context,dynamics,count);
-    ok &= d6scene::test(*physics,*context,dynamics);
+    for(auto solver : {PxSolverType::eTGS,PxSolverType::ePGS}) {
+        std::printf("Scene solver %s\n",solver==PxSolverType::ePGS ? "PGS" : "TGS");
+        for(auto kind : {jointscene::WorldB,jointscene::WorldA,jointscene::Dynamic,jointscene::Moving,
+                         jointscene::Break,jointscene::Loaded,jointscene::Custom,jointscene::Churn,jointscene::MovingRow,
+                         jointscene::D6Dynamic,jointscene::D6Moving,jointscene::D6Loaded,jointscene::D6Churn})
+            ok &= jointscene::test(*physics,*context,dynamics,kind,solver);
+        for(unsigned count : {942u,943u}) ok &= jointscene::batch(*physics,*context,dynamics,count,solver);
+        ok &= d6scene::test(*physics,*context,dynamics,solver);
+    }
+    for(unsigned mode=0;mode<pgsscene::Count;mode++)
+        ok &= pgsscene::test(*physics,*context,dynamics,pgsscene::Mode(mode));
     ok &= std::fclose(dynamics)==0;
     ok &= testManagerChurn(*physics,*context,BoxChurn);
     ok &= testManagerChurn(*physics,*context,PlaneChurn);

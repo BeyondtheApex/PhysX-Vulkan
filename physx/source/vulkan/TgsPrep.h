@@ -42,6 +42,7 @@ struct PrepStream
     // The references buffer is then GPU scratch/output, never an input.
     const TgsPartitionPlan* plan = NULL;
     const PrimitiveRange* primitives = NULL;
+    float ccdMaxSeparation=PX_MAX_F32;
 };
 
 class TgsPrep final : public ComputePass
@@ -61,7 +62,8 @@ class TgsPrep final : public ComputePass
         float bounce, offset, correlation, bias;
         PxU32 rowSize;
         PxU32 forceCount, reportCount, reportBase, claimBase;
-        PxU32 entries, routeBase, width;
+        PxU32 entries, routeBase, width, pgs;
+        float ccdMaxSeparation;
     } params = {};
     enum Stage { Headers, Rows, Reports };
     explicit TgsPrep(Context& context) : ComputePass(context),primitive(context) {}

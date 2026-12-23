@@ -96,17 +96,33 @@ void main(uint3 tid:SV_DispatchThreadID)
     uint locks=scene[k+11].z&65535;
     float3 x=asfloat(bodies[b+4].xyz),y=asfloat(bodies[b+5].xyz),z=asfloat(bodies[b+6].xyz);
     float4 a=velocities[p.outputBase+id],v=velocities[p.outputBase+id+p.total];
-    float3 linear=locked(a.xyz,locks);
-    float3 angular=locked(transform(x,y,z,float3(a.w,v.xy)),locks>>3);
-    float3 motion=locked(asfloat(bodies[b+10].xyz),locks);
-    float3 spin=transform(x,y,z,locked(asfloat(bodies[b+11].xyz),locks>>3));
+    float3 initialLin=p.pgs!=0 ? asfloat(bodies[b].xyz) : float3(0);
+    float3 initialAng=p.pgs!=0 ? asfloat(bodies[b+1].xyz) : float3(0);
+    float3 linear=locked(initialLin+a.xyz,locks);
+    float3 angular=locked(initialAng+transform(x,y,z,float3(a.w,v.xy)),locks>>3);
+    float3 motion=initialLin+locked(asfloat(bodies[b+10].xyz),locks);
+    float3 spin=initialAng+transform(x,y,z,locked(asfloat(bodies[b+11].xyz),locks>>3));
     float speed=length(spin);
-    if(speed>1e7) spin=normalize(spin)*1e7;
+    if(speed>1e7) { spin=normalize(spin)*1e7; speed=1e7; }
     // Commit only after frame validation and solve. The sparse history
     // stays resident even if active slots have changed since last step.
     if(p.islandCounts!=0) scene[node].yz=scene[slot+1].zw;
     bool frozen=sleepCheck(k,slot,node,motion,spin,linear,angular);
-    if(!frozen) {
+    if(!frozen && p.pgs!=0) {
+        // Advance once using the snapshot taken before velocity iterations.
+        float dt=p.gravityDt.w;
+        scene[k+8].xyz=asuint(mad(motion,dt,asfloat(scene[k+8].xyz)));
+        if(speed!=0) {
+            float angle=dt*speed*0.5;
+            float3 u=spin*(sin(angle)/speed);
+            float4 q=asfloat(scene[k+7]);
+            float4 product=float4(mad(-q.yzx,u.zxy,mad(u.yzx,q.zxy,u*q.w)),
+                                  mad(-u.z,q.z,mad(-u.y,q.y,-u.x*q.x)));
+            float4 next=mad(q,cos(angle),product);
+            float norm2=mad(next.w,next.w,inner(next.xyz,next.xyz));
+            scene[k+7]=asuint(next*rsqrt(norm2));
+        }
+    } else if(!frozen) {
         float4 q=asfloat(scene[k+7]),d=asfloat(bodies[b+2]);
         // Compose the delta in world space, retaining the multiply-add
         // order of each component through normalization.

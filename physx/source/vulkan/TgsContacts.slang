@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Rigid-rigid TGS contact patches. Batch width is a data layout convention,
+// Rigid-rigid TGS and PGS patches. Batch width is a data layout convention,
 // independent of the number of lanes executed together by the GPU.
 struct Params {
     uint start, total, stride, slabs;
@@ -7,7 +7,7 @@ struct Params {
     uint stage, rowSize;
     float elapsed, minPen;
     uint staticCount, staticWidth, staticBase, patches;
-    uint jobs,jointBase,routeBase,firstJoint,reportJoints,wholeIsland;
+    uint jobs,jointBase,routeBase,firstJoint,reportJoints,wholeIsland,pgs,skipFriction;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<float4> velocities;
@@ -182,6 +182,8 @@ float frictionLength(float squared)
 #include "TgsJoint.slangh"
 #endif
 
+#include "PgsContacts.slangh"
+
 void solvePatch(uint h,inout State a,inout State b,float2 refs,bool marking)
 {
     uint4 ids=stream[h],routing=stream[h+1];
@@ -195,6 +197,10 @@ void solvePatch(uint h,inout State a,inout State b,float2 refs,bool marking)
         return;
     }
 #endif
+    if(p.pgs!=0) {
+        solvePgsPatch(h,a,b,refs,marking);
+        return;
+    }
     uint frictionCount=stream[h+2].x;
     float4 axis = asfloat(stream[h+4]);
     float4 bias = asfloat(stream[h+7]);

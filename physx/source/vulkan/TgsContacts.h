@@ -77,7 +77,7 @@ class TgsContacts final : public ComputePass
         PxU32 stage, rowSize;
         float elapsed, minPen;
         PxU32 staticCount, staticWidth, staticBase, patches;
-        PxU32 jobs,jointBase,routeBase,firstJoint,reportJoints,wholeIsland;
+        PxU32 jobs,jointBase,routeBase,firstJoint,reportJoints,wholeIsland,pgs,skipFriction;
     } params = {};
     PxU32 partitions = 0;
     const PxU32* ends = NULL;
@@ -88,7 +88,7 @@ class TgsContacts final : public ComputePass
     {
         PxU32 patches,jobs,rows,width;
         float step,invStep,dt,invDt,lengthScale,bias;
-        PxU32 stage,bodies,start;
+        PxU32 stage,bodies,start,pgs;
     } prepParams = {};
     bool prepareJoints(const ContactStream& stream,const Buffer& status,float step,float invDt);
     void generateJoints(VkCommandBuffer target);

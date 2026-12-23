@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// Generate TGS rows directly from Px1DConstraint. Each invocation traverses
+// Generate TGS or PGS rows from Px1DConstraint. Each invocation traverses
 // its own sorted dependencies. The workgroup is not a hardware subgroup.
 struct Params {
     uint patches,jobs,rows,width;
     float step,invStep,dt,invDt,lengthScale,bias;
-    uint stage,bodies,start;
+    uint stage,bodies,start,pgs;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> src;
@@ -34,7 +34,7 @@ float project(uint id,float3 l,float3 a)
 uint hintOf(uint tag)
 {
     uint hint=tag>>16;
-    if((tag&angular)!=0 && (hint==linEq || hint==linEq+1)) hint-=1024;
+    if(p.pgs==0 && (tag&angular)!=0 && (hint==linEq || hint==linEq+1)) hint-=1024;
     return hint;
 }
 
@@ -68,7 +68,7 @@ bool validateInput(uint job,uint n)
            !all(isfinite(l)) || !all(isfinite(a)) || l.w>a.w ||
            ((tag&(spring|bounce))!=0 && !all(isfinite(asfloat(src[r+4].xy))))) return false;
     }
-    return (desc.z&noPrep)!=0 || (rotations<=3 && translations<=6);
+    return (desc.z&noPrep)!=0 || (rotations<=(p.pgs!=0 ? 6u : 3u) && translations<=6);
 }
 
 struct Jac {
@@ -116,7 +116,7 @@ void generate(uint h,uint job,uint lane)
     uint base=p.patches*8+arena[h+1].z*4;
     uint first=p.jobs*4+desc.x*5;
     uint order[20];
-    // Normalise angular hints before stable insertion sorting. Sorting is
+    // Only TGS normalises angular hints before stable insertion sorting. Sorting is
     // still required when preprocessing has been disabled by the caller.
     for(uint i=0;i<desc.y;i++) {
         uint key=(hintOf(src[first+5*i+4].z)<<16)|i;
@@ -158,6 +158,31 @@ void generate(uint h,uint job,uint lane)
         float unit=respA+respB;
         float recip=unit>1e-12 ? 1.0/unit : 0.0;
         float vel0=project(ia,v.l0.xyz,v.a0.xyz),vel1=project(ib,v.l1,v.a1);
+        if(p.pgs!=0) {
+            float c0,c1;
+            float closing=vel1-vel0,rebound=closing*mods.x;
+            if((flags&spring)!=0) {
+                c0=mad(p.dt*p.dt,mods.x,p.dt*mods.y);
+                c1=p.dt*mad(mods.y,v.a0.w,-mods.x*v.l0.w);
+            } else if((flags&bounce)!=0 && closing>mods.y && rebound*v.l0.w<=0 && rebound!=0) {
+                c0=c1=rebound;
+            } else {
+                c0=mad(-v.l0.w*p.bias,p.invDt,v.a0.w);
+                c1=(flags&keep)!=0 ? c0 : v.a0.w;
+            }
+            float scale=(flags&limit)!=0 && (desc.z&forces)!=0 ? p.dt : 1.0;
+            uint dst=base+8+row*6;
+            uint bits=((flags&spring)<<5)|((flags&accel)<<6)|((flags&report)>>3);
+            // Preserve the raw world angular axis for force reports even
+            // for singular inertia. The solve consumes only transformed axes.
+            arena[dst]=asuint(float4(v.l0.xyz,c0));
+            arena[dst+1]=asuint(float4(v.l1,c1));
+            arena[dst+2]=asuint(float4(v.i0,respA));
+            arena[dst+3]=asuint(float4(v.i1,respB));
+            arena[dst+4]=asuint(float4(b.w*scale,d.w*scale,vel0-vel1,v.a0.x));
+            arena[dst+5]=uint4(bits,0,asuint(v.a0.yz));
+            continue;
+        }
         float initial=(asuint(frames[ib+7].z)!=0 ? vel1 : 0)-(asuint(frames[ia+7].z)!=0 ? vel0 : 0);
         float error=v.l0.w,target=v.a0.w;
         bool spin=(flags&angular)!=0;

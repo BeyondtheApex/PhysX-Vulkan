@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0
+// PGS uses the shared partition and row layout. The normal row packs
+// target speed and impulse cap into the angular Jacobian w components,
+// with the two reduced coefficients in response.w and limitBias.x.
+float pgsSpeed(State a,State b,Row r,float3 axis)
+{
+    float va=inner(a.linear,axis)+inner(a.angular,r.ra.xyz);
+    float vb=inner(b.linear,axis)+inner(b.angular,r.rb.xyz);
+    return va-vb;
+}
+
+void solvePgsPatch(uint h,inout State a,inout State b,float2 refs,bool marking)
+{
+    uint4 ids=stream[h],routing=stream[h+1];
+    uint row=p.patches*8+4*routing.z;
+    float4 mass=asfloat(stream[h+3])*refs.xyxy;
+    float4 normal=asfloat(stream[h+4]),params=asfloat(stream[h+7]);
+    bool velocity=p.minPen==0.0;
+    float sum=0;
+    for(uint i=0;i<routing.w;i++,row+=4) {
+        Row r=loadRow(row);
+        float unit=response(r,refs);
+        float inv=unit>0 ? 1.0/unit : 0.0;
+        float c0=r.response.w,c1=r.limitBias.x;
+        float vm=inv,im=1.0,err=(velocity ? c1 : c0)*inv;
+        if(params.y<0.0) {
+            bool accel=(ids.w&16)!=0;
+            float scale=accel ? inv : 1.0;
+            float x=1.0/mad(c0,accel ? 1.0 : unit,1.0);
+            vm=x*c0*scale;
+            im=1.0-x;
+            err=mad(r.ra.w,vm,-x*(c1*scale));
+        }
+        float old=r.response.z;
+        float change=max(mad(-pgsSpeed(a,b,r,normal.xyz),vm,err),-old);
+        float force=min(r.rb.w,mad(old,im,change));
+        float delta=force-old;
+        if(marking) {
+            if(abs(delta)>1e-8) {
+                uint offset=(ids.z/32)*p.stride,bit=1u<<(ids.z%32);
+                InterlockedOr(active[offset+ids.x],bit);
+                InterlockedOr(active[offset+ids.y],bit);
+                return;
+            }
+        } else {
+            applyLinear(a,b,normal.xyz,delta,mass);
+            applyAngular(a,b,r,delta,mass);
+            stream[row+2].z=asuint(force);
+            sum+=force;
+        }
+    }
+    if(marking || p.skipFriction!=0) return;
+    uint count=stream[h+2].x,broken=0;
+    float staticLimit=normal.w*sum,dynamicLimit=asfloat(stream[h+5].w)*sum;
+    // Each tangent consumes the velocities updated by the previous axis.
+    for(uint j=0;j<count;j++,row+=4) {
+        Row r=loadRow(row);
+        float3 t=asfloat(stream[h+5+(j&1)].xyz);
+        float unit=response(r,refs);
+        float vm=unit>0 ? params.z/unit : 0.0;
+        float bias=velocity ? 0 : r.ra.w;
+        float tmp=mad(r.rb.w-bias,vm,r.response.z);
+        float force=mad(-pgsSpeed(a,b,r,t),vm,tmp);
+        if(abs(force)>staticLimit) {
+            force=min(dynamicLimit,max(-dynamicLimit,force));
+            broken=1;
+        }
+        float delta=force-r.response.z;
+        applyLinear(a,b,t,delta,mass);
+        applyAngular(a,b,r,delta,mass);
+        stream[row+2].z=asuint(force);
+    }
+    stream[h+2].y=broken;
+}

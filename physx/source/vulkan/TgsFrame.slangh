@@ -5,6 +5,7 @@ struct Params {
     float4 gravityDt;
     uint frameStatus,islandCounts;
     float accelerationInvDt;
+    uint pgs;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<uint4> scene;

@@ -8,7 +8,7 @@
 namespace physx { namespace vk {
 bool TgsContacts::init()
 {
-    static_assert(sizeof(Params)==88, "TGS contact constants");
+    static_assert(sizeof(Params)==96, "TGS contact constants");
     static const PxU32 code[] = {
 #include "TgsContacts.inl"
     };
@@ -31,7 +31,7 @@ bool TgsContacts::prepare(const AverageParams& p, const ContactStream& stream, c
     const PxU32 total = p.start+p.bodies;
     params = {p.start,total,total+p.articulations,p.slabs,count,stream.rows,0,0,0,0,0,0,
               stream.staticCount,stream.staticWidth,PxU32(stream.staticBase(p)),PxU32(stream.patches(p)),stream.staticJobs(p),
-              stream.joints ? PxU32(stream.jointBase(p)) : 0u,0,0,stream.reportJoints,PxU32(stream.wholeIsland)};
+              stream.joints ? PxU32(stream.jointBase(p)) : 0u,0,0,stream.reportJoints,PxU32(stream.wholeIsland),0,0};
     partitions = stream.partitions;
     ends = stream.ends;
     joints=stream.joints;
@@ -56,7 +56,7 @@ bool TgsContacts::prepareJoints(const ContactStream& stream,const Buffer& status
     static_assert(sizeof(Px1DConstraint)==80 && offsetof(Px1DConstraint,mods)==64 &&
                   offsetof(Px1DConstraint,flags)==72 && offsetof(Px1DConstraint,solveHint)==74 &&
                   Px1DConstraintFlag::eANGULAR_CONSTRAINT==64 && PxConstraintSolveHint::eEQUALITY==2048 &&
-                  PxConstraintFlag::eDISABLE_PREPROCESSING==256 && sizeof(PrepParams)==52,"1D shader ABI");
+                  PxConstraintFlag::eDISABLE_PREPROCESSING==256 && sizeof(PrepParams)==56,"1D shader ABI");
     const JointStream& j=*stream.jointInput;
     if(!j.joints || !params.patches || !PxIsFinite(j.dt) || j.dt<=0 || !PxIsFinite(j.invStep) || j.invStep<=0 ||
        !PxIsFinite(j.lengthScale) || j.lengthScale<=0 || !PxIsFinite(j.bias) || j.bias<0 ||
@@ -71,7 +71,7 @@ bool TgsContacts::prepareJoints(const ContactStream& stream,const Buffer& status
     }
     const Buffer* bindings[]={&j.source,&j.frames,&stream.data,&status};
     jointPrep.updateBindings(bindings,4);
-    prepParams={params.patches,j.joints,j.rows,0,step,j.invStep,j.dt,invDt,j.lengthScale,j.bias,0,params.total,params.start};
+    prepParams={params.patches,j.joints,j.rows,0,step,j.invStep,j.dt,invDt,j.lengthScale,j.bias,0,params.total,params.start,0};
     return true;
 }
 

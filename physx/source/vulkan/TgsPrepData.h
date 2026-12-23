@@ -7,7 +7,7 @@ namespace physx { namespace vk {
 // are in world space, not the scaled velocity and delta pose used by TgsBodies.
 struct alignas(16) TgsPrepBody
 {
-    TgsVector position, rotation;
+    TgsVector position, rotation; // position.w indicates speculative CCD
     TgsVector linearMass, angularClamp;
     TgsVector inertia0, inertia1, inertia2;
     float maxImpulse, slop;

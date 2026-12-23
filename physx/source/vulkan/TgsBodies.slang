@@ -10,7 +10,7 @@ struct Params {
     uint averageBase, op, rowSize;
     float invDt;
     float4 gravityDt;
-    uint ringSize,jointBase;
+    uint ringSize,jointBase,pgs;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<float4> v;
@@ -160,8 +160,10 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (i >= p.total) return;
     uint outIdx = p.outputBase+i;
     if (p.op == 1) {
-        float3 angular = bodies[i].angularVelocity.xyz;
-        v[outIdx] = float4(bodies[i].linearVelocity.xyz,angular.x);
+        // PGS iterates velocity increments. Prescribed endpoint motion is
+        // already projected into the constraint targets during preparation.
+        float3 angular = p.pgs!=0 ? float3(0) : bodies[i].angularVelocity.xyz;
+        v[outIdx] = p.pgs!=0 ? float4(0) : float4(bodies[i].linearVelocity.xyz,angular.x);
         v[outIdx+p.total] = float4(angular.yz,0.0,0.0);
         v[outIdx+2*p.total] = 0.0;
     }
@@ -169,7 +171,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (p.op == 3 && i != 0) integrate(i,outIdx);
     // Coalesced snapshots for joint lanes keep the descriptor count at four.
     // Inertia is immutable throughout a solve, delta rotation is not.
-    if(p.jointBase!=0 && (p.op==1 || p.op==3)) {
+    if(p.pgs==0 && p.jointBase!=0 && (p.op==1 || p.op==3)) {
         if(i<p.start) {
             uint kin=p.jointBase+13*(p.total-p.start)+4*i;
             [unroll] for(uint k=0;k<4;k++) status[kin+k]=asuint(bodies[i].rotation[k]);
@@ -187,6 +189,12 @@ void main(uint3 tid : SV_DispatchThreadID)
     }
     if (p.op == 5 && i >= p.start) {
         float4 b = v[outIdx+p.total], c = v[outIdx+2*p.total];
+        if(p.pgs!=0) {
+            float4 a=v[outIdx];
+            bodies[i].motionLinear=float4(a.xyz,0);
+            bodies[i].motionAngular=float4(a.w,b.xy,0);
+            return;
+        }
         bodies[i].motionLinear = float4(b.zw,c.x,0.0)*p.invDt;
         bodies[i].motionAngular = float4(c.yzw,0.0)*p.invDt;
     }

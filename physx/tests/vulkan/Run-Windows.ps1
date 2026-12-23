@@ -7,9 +7,23 @@ param(
     [string]$CudaArch = '86',
     [string]$TgsReference,
     [switch]$VulkanOnly,
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [string]$OutputRoot = "$Workspace/out",
+    [string]$OfflineReference
 )
 $ErrorActionPreference = 'Stop'
+$OutputRoot = [IO.Path]::GetFullPath($OutputRoot, $PWD.Path)
+if ($OfflineReference) {
+    $OfflineReference = (Resolve-Path -LiteralPath $OfflineReference).Path
+    $VulkanOnly = $true
+    if (!$TgsReference) { $TgsReference = "$OfflineReference/tgs.ref" }
+    foreach ($file in "$OfflineReference/bp.trace","$OfflineReference/scene.trace",$TgsReference) {
+        if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing offline reference $file" }
+    }
+    if ([IO.Path]::TrimEndingDirectorySeparator($OfflineReference) -eq [IO.Path]::GetFullPath("$OutputRoot/vk")) {
+        throw 'The Vulkan output directory would overwrite the reference traces'
+    }
+}
 $locator = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
 $vsPath = & $locator -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (!$vsPath) { throw 'Visual C++ tools unavailable' }
@@ -20,7 +34,7 @@ $env:CL = '/utf-8'
 $env:VK_LAYER_VALIDATE_SYNC = '1'
 function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     $cuda = $Backend -eq 'cuda'
-    $build = "$Workspace/out/$Backend"
+    $build = "$OutputRoot/$Backend"
     $sdk = "$Workspace/$Source/physx"
     if (!$SkipBuild) {
         $options = @('-G','Ninja','-DCMAKE_BUILD_TYPE=release','-DCMAKE_TRY_COMPILE_CONFIGURATION=Release',
@@ -88,7 +102,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     }
 }
 function New-TgsReference {
-    $build = "$Workspace/out/cuda"
+    $build = "$OutputRoot/cuda"
     $db = Get-Content "$build/compile_commands.json" -Raw | ConvertFrom-Json
     $unit = $db | Where-Object { $_.file.EndsWith('solverMultiBlockTGS.cu') } | Select-Object -First 1
     if (!$unit) { throw 'CUDA solver compile information missing' }
@@ -142,7 +156,7 @@ function New-TgsReference {
     }
 }
 function Invoke-TgsRegression([string]$Reference) {
-    $build = "$Workspace/out/vk"
+    $build = "$OutputRoot/vk"
     $sdk = "$Workspace/engine/physx"
     $bin = (Get-ChildItem "$build/lib/bin/*/release/PhysX_64.dll").DirectoryName
     $objects = "$build/sdk_source_bin/CMakeFiles/PhysX.dir/__/__/vulkan"
@@ -294,10 +308,13 @@ if (!$VulkanOnly) {
     Invoke-BroadPhaseTest cuda upstream/PhysX
 }
 Invoke-BroadPhaseTest vk engine
-if (!$VulkanOnly) {
-    python "$PSScriptRoot/CompareTraces.py" "$Workspace/out/cuda/bp.trace" "$Workspace/out/vk/bp.trace" --scenes "$Workspace/out/cuda/scene.trace" "$Workspace/out/vk/scene.trace"
+if (!$VulkanOnly -or $OfflineReference) {
+    $baseline = if ($OfflineReference) { $OfflineReference } else { "$OutputRoot/cuda" }
+    python "$PSScriptRoot/CompareTraces.py" "$baseline/bp.trace" "$OutputRoot/vk/bp.trace" --scenes "$baseline/scene.trace" "$OutputRoot/vk/scene.trace"
     if ($LASTEXITCODE) { throw 'Broadphase or scene traces differ' }
+}
+if (!$VulkanOnly) {
     New-TgsReference
-    $TgsReference = "$Workspace/out/cuda/tgs.ref"
+    $TgsReference = "$OutputRoot/cuda/tgs.ref"
 }
 if ($TgsReference) { Invoke-TgsRegression $TgsReference }

@@ -57,7 +57,7 @@ struct CustomRow final : PxConstraintConnector
     const void* getConstantBlock() const override { return &data; }
 };
 
-static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,Mode mode)
+static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,Mode mode,PxSolverType::Enum solver)
 {
     Dispatcher dispatcher;
     Events events;
@@ -69,12 +69,13 @@ static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,Mode mode
     desc.simulationEventCallback=&events;
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
-    desc.solverType=PxSolverType::eTGS;
+    desc.solverType=solver;
     const bool dynamicPair=mode==Dynamic || mode==D6Dynamic;
     const bool churn=mode==Churn || mode==D6Churn;
     const bool movingPair=mode==Moving || mode==MovingRow || mode==D6Moving;
     const bool loaded=mode==Loaded || mode==D6Loaded;
-    if(dynamicPair || churn) desc.flags|=PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS;
+    if(solver==PxSolverType::eTGS && (dynamicPair || churn))
+        desc.flags|=PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS;
 #ifdef TEST_CUDA
     desc.cudaContextManager=&context;
     auto* scene=physics.createScene(desc);
@@ -83,7 +84,7 @@ static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,Mode mode
 #endif
     if(!scene) return false;
     auto* material=physics.createMaterial(0,0,0);
-    bool ok=true;
+    bool ok=scene->getSolverType()==solver;
     auto add=[&](float x,float y,bool moving=false) {
         auto* actor=physics.createRigidDynamic(PxTransform(PxVec3(x,y,0)));
         auto* shape=physics.createShape(PxSphereGeometry(0.5f),*material);
@@ -205,7 +206,7 @@ struct BatchEvents final : ContactLog
 
 // Add a kinematic endpoint and the static sentinel to reach either side
 // of the 944-slot whole-island threshold, with a single dynamic slab.
-static bool batch(PxPhysics& physics,DeviceContext& context,FILE* trace,unsigned count)
+static bool batch(PxPhysics& physics,DeviceContext& context,FILE* trace,unsigned count,PxSolverType::Enum solver)
 {
     Dispatcher dispatcher;
     BatchEvents events;
@@ -216,7 +217,7 @@ static bool batch(PxPhysics& physics,DeviceContext& context,FILE* trace,unsigned
     desc.simulationEventCallback=&events;
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
-    desc.solverType=PxSolverType::eTGS;
+    desc.solverType=solver;
 #ifdef TEST_CUDA
     desc.cudaContextManager=&context;
     auto* scene=physics.createScene(desc);

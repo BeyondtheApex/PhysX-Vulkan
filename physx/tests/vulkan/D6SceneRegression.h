@@ -80,7 +80,7 @@ struct Events final : ContactLog
     }
 };
 
-static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace)
+static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,PxSolverType::Enum solver)
 {
     Dispatcher dispatcher;
     Events events;
@@ -91,7 +91,7 @@ static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace)
     desc.simulationEventCallback=&events;
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
-    desc.solverType=PxSolverType::eTGS;
+    desc.solverType=solver;
 #ifdef TEST_CUDA
     desc.cudaContextManager=&context;
     auto* scene=physics.createScene(desc);

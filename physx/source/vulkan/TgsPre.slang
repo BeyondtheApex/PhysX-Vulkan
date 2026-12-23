@@ -133,7 +133,7 @@ void main(uint3 tid:SV_DispatchThreadID)
     float3 nonzero=max(root,1.17549435e-38);
     Tensor mass=inertia(q,select(root==0,float3(0),1.0/nonzero));
     if((meta.y&128)!=0) ang.xyz=gyroscopic(q,ang.xyz,inv.xyz,dt);
-    frames[f]=uint4(scene[k+8].xyz,0);
+    frames[f]=uint4(scene[k+8].xyz,asuint(float(p.pgs!=0 && (meta.y&64)!=0)));
     frames[f+1]=scene[k+7];
     frames[f+2]=asuint(lin);
     frames[f+3]=asuint(ang);
@@ -142,7 +142,7 @@ void main(uint3 tid:SV_DispatchThreadID)
     frames[f+6]=asuint(float4(tx.z,0));
     frames[f+7]=uint4(scene[k+10].w,meta.w,0,0);
     bodies[b]=asuint(lin);
-    bodies[b+1]=asuint(float4(transform(mass.x,mass.y,mass.z,ang.xyz),ang.w));
+    bodies[b+1]=p.pgs!=0 ? asuint(ang) : asuint(float4(transform(mass.x,mass.y,mass.z,ang.xyz),ang.w));
     bodies[b+3].w=asuint(scale);
     bodies[b+4]=frames[f+4];
     bodies[b+5]=frames[f+5];

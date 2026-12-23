@@ -21,6 +21,7 @@ struct FrameStream
     bool islandCounts=false;
     // In-place node acceleration reports consume the velocity snapshots.
     bool reportAccelerations=false;
+    bool pgs=false,frictionEveryIteration=false;
 
     static VkDeviceSize bytes(PxU32 capacity,PxU32 total)
     {
@@ -39,6 +40,7 @@ class TgsFrame
         TgsVector gravityDt;
         PxU32 frameStatus,islandCounts;
         float accelerationInvDt;
+        PxU32 pgs;
     } params = {};
     explicit TgsFrame(Context& ctx) : pre(ctx),post(ctx) {}
     bool init();

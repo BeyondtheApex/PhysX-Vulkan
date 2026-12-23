@@ -7,7 +7,7 @@ extern "C" __global__ void constraint1DPrePrepLaunch(PxgPrePrepDesc*,PxgSolverSh
 // Record inputs as well as outputs so replay needs no CUDA headers or trig.
 static bool writeD6(FILE* file)
 {
-    constexpr unsigned count=729*4;
+    constexpr unsigned count=729*4+4;
     static_assert(sizeof(PxgD6JointData)==sizeof(vk::TgsD6Input::data),"D6 reference ABI");
     std::vector<PxgD6JointData> constants(count);
     std::vector<PxgConstraintPrePrep> pre(count);
@@ -55,6 +55,34 @@ static bool writeD6(FILE* file)
             if(variant==2) { lim->stiffness=8; lim->damping=1; }
             else { lim->restitution=0.25f; lim->bounceThreshold=0.5f; }
         }
+        // Mirror the coupled six-drive, cone, pyramid and distance scene
+        // with the moving endpoint on each side of the constraint.
+        if(variant==4) {
+            for(unsigned k=0;k<2;k++) c.c2b[k]=PxTransform32(PxVec3(0),PxQuat(PxIdentity));
+            c.locked=0;
+            c.limited=c.driving=63;
+            c.drivePosition=PxTransform(PxVec3(0.25f,-0.125f,0.0625f),PxQuat(0.25f,PxVec3(0,1,0)));
+            c.driveLinearVelocity=PxVec3(0.5f,0.125f,0);
+            c.driveAngularVelocity=PxVec3(0.25f,-0.5f,0.125f);
+            for(unsigned k=0;k<6;k++) {
+                c.drive[k]=PxgD6JointDrive(16,4,1,true);
+                c.drive[k].flags|=PxgD6JointDriveFlag::eOUTPUT_FORCE;
+            }
+            for(auto* lim:limits) lim->restitution=lim->bounceThreshold=0;
+            for(auto* lim:{&c.linearLimitX,&c.linearLimitY,&c.linearLimitZ}) {
+                lim->upper=0.0625f;
+                lim->restitution=0.25f;
+                lim->bounceThreshold=0.125f;
+            }
+            c.mUsePyramidLimits=true;
+            c.distanceLimit.value=0.25f;
+            c.twistLimit.lower=-0.375f;
+            c.twistLimit.upper=0.25f;
+            c.swingLimit.yAngle=0.25f;
+            c.swingLimit.zAngle=0.375f;
+            c.pyramidSwingLimit.yAngleMin=-0.5f;
+            c.pyramidSwingLimit.zAngleMin=-0.1875f;
+        }
         for(unsigned k=0;k<2;k++) {
             unsigned id=i*2+k;
             auto& f=frames[id];
@@ -63,6 +91,18 @@ static bool writeD6(FILE* file)
             if(k && variant==3) q=-q;
             f.rotation={q.x,q.y,q.z,q.w};
             f.position=k ? vk::TgsVector{t,-0.25f,t*2,0} : vk::TgsVector{0.125f,t,-0.5f,0};
+            if(variant==4) {
+                const bool moving=k==(i%2);
+                q=moving ? PxQuat(0.5f,PxVec3(0,0.6f,0.8f)) : PxQuat(PxIdentity);
+                f.rotation={q.x,q.y,q.z,q.w};
+                f.position=moving ? vk::TgsVector{0.375f,-0.25f,0,0} : vk::TgsVector{};
+                // Also test non-axial frames from the CUDA scene after one
+                // frame of motion, relative to the world attachment.
+                if(moving && i>=729*4+2) {
+                    f.position={0.10841924f,-0.0834238231f,196.069611f-196.f,0};
+                    f.rotation={0.0183607414f,0.117880583f,0.0955951512f,0.988245249f};
+                }
+            }
             bodies[id].body2World=PxAlignedTransform(vec(f.position),PxAlignedQuat(vec(f.rotation)));
             indices[id]=id;
         }

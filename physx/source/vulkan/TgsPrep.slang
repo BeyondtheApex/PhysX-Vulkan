@@ -8,7 +8,8 @@ struct Params {
     float bounce, offset, correlation, bias;
     uint rowSize;
     uint forceCount, reportCount, reportBase, claimBase;
-    uint entries, routeBase, width;
+    uint entries, routeBase, width, pgs;
+    float ccdMaxSeparation;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> source;
@@ -217,7 +218,7 @@ void prepareHeader(uint m,uint h,uint c,uint route,bool invalidFrame)
     stream[h]=ids;
     stream[h+1]=routing;
     if(count==0) return;
-    bool twist=f.count==1 && any(torsion>0.0);
+    bool twist=p.pgs==0 && f.count==1 && any(torsion>0.0);
     stream[h+2].x=f.count*2+(twist ? 1u : 0u);
     stream[h+3]=asuint(float4(a.lin.w*scale.x,b.lin.w*scale.z,scale.y,scale.w));
     float factor=f.count==2 ? 0.5 : 1.0;
@@ -245,7 +246,7 @@ void prepareHeader(uint m,uint h,uint c,uint route,bool invalidFrame)
     stream[h+5]=asuint(float4(t0,material.z*factor));
     stream[h+6]=asuint(float4(t1,0));
     float frictionBias=f.count!=0 && (ids.w&4u)==0 ? p.invStep : 0.0;
-    stream[h+7]=asuint(float4(max(a.ang.w,b.ang.w),normal.w*p.step,p.bias,frictionBias));
+    stream[h+7]=asuint(float4(max(a.ang.w,b.ang.w),p.pgs!=0 ? normal.w : normal.w*p.step,p.bias,frictionBias));
 }
 
 void putRow(uint r,float4 ra,float4 rb,float2 response,float separation,float limit,float bias)
@@ -283,6 +284,26 @@ void prepareRows(uint m,uint h,uint c)
         float wa=inner(ra,a.ang.xyz),wb=inner(rb,b.ang.xyz);
         float speed=linearSpeed+(wa-wb);
         float pen=pt.w-material.x;
+        if(p.pgs!=0) {
+            bool separated=pen>=0.0,colliding=-speed>pen*p.invDt;
+            bool bounce=normal.w>0.0 && p.bounce>speed && colliding;
+            float tv=mad(bounce ? -speed : 0.0,normal.w,inner(n,target.xyz))-speed;
+            float c0,c1;
+            if(normal.w<0.0) {
+                float damping=separated && !colliding ? 0.0 : material.w;
+                float nrdt=p.dt*normal.w;
+                c0=p.dt*(damping-nrdt);
+                c1=-nrdt*pen;
+            } else {
+                float scaled=separated ? pen*p.invDt : max(max(a.ang.w,b.ang.w),pen*(p.invDt*p.bias));
+                bool speculative=(source[ids.x*8].w|source[ids.y*8].w)!=0;
+                if(bounce && (!speculative || p.ccdMaxSeparation>=pen)) scaled=0;
+                c0=tv-scaled;
+                c1=tv-(bounce ? 0 : max(0.0,scaled));
+            }
+            putRow(r,float4(ia,tv),float4(ib,min(min(a.limit,b.limit),target.w)),resp,c0,c1,0);
+            continue;
+        }
         deepest=min(deepest,pen);
         float coeff=0;
         float bias=pen>0.0 ? -p.invStep : -p.invStep*p.bias;
@@ -309,12 +330,19 @@ void prepareRows(uint m,uint h,uint c)
         float3 error=(armA+a.pos)-(armB+b.pos);
         uint id=(ids.w&2u)!=0 ? (j==0 ? info.z : info.w) : 0;
         float3 target=targetAt(span.x+id).xyz;
-        if(a.kinematic) target-=a.lin.xyz+cross(a.ang.xyz,armA);
-        if(b.kinematic) target+=b.lin.xyz+cross(b.ang.xyz,armB);
+        if(p.pgs==0 && a.kinematic) target-=a.lin.xyz+cross(a.ang.xyz,armA);
+        if(p.pgs==0 && b.kinematic) target+=b.lin.xyz+cross(b.ang.xyz,armB);
         for(uint axis=0;axis<2;++axis,r+=4) {
             float3 t=asfloat(stream[h+5+axis].xyz);
-            float3 ia=inertia(a,filterSlop(cross(armA,t),slop));
-            float3 ib=inertia(b,filterSlop(cross(armB,t),slop));
+            float3 ra=filterSlop(cross(armA,t),slop),rb=filterSlop(cross(armB,t),slop);
+            float3 ia=inertia(a,ra),ib=inertia(b,rb);
+            if(p.pgs!=0) {
+                float v0=inner(t,a.lin.xyz)+inner(ra,a.ang.xyz);
+                float v1=inner(t,b.lin.xyz)+inner(rb,b.ang.xyz);
+                putRow(r,float4(ia,inner(t,error)*p.invDt),float4(ib,inner(target,t)-(v0-v1)),
+                       response(ia,ib,mass,1.0),0,0,0);
+                continue;
+            }
             putRow(r,float4(ia,inner(t,error)),float4(ib,inner(target,t)),response(ia,ib,mass,1.0),0,0,0);
         }
     }

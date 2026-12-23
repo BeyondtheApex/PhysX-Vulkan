@@ -7,7 +7,7 @@
 namespace physx { namespace vk {
 bool TgsPrep::init()
 {
-    static_assert(sizeof(Params)==96, "TGS preparation constants");
+    static_assert(sizeof(Params)==104, "TGS preparation constants");
     static const PxU32 code[] = {
 #include "TgsPrep.inl"
     };
@@ -57,7 +57,7 @@ bool TgsPrep::prepare(const PrepStream& s, const ContactStream& stream, const Av
     }
     params = {PxU32(total),PxU32(patches),s.points,s.indices,s.previousBase,s.previousCount,s.currentBase,0,
               step,s.invStep,s.dt,invDt,s.bounceThreshold,s.frictionOffset,s.correlationDistance,s.bias,0,
-              s.forceCount,s.reportCount,PxU32(reportBase),claimBase,entries,routeBase,s.plan ? s.plan->maxPartitions() : 0};
+              s.forceCount,s.reportCount,PxU32(reportBase),claimBase,entries,routeBase,s.plan ? s.plan->maxPartitions() : 0,0,s.ccdMaxSeparation};
     const Buffer* buffers[] = {&s.source,&s.cache,&stream.data,&status};
     updateBindings(buffers,4);
     return true;

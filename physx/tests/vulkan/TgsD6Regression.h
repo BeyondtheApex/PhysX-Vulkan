@@ -2,7 +2,7 @@
 #pragma once
 static bool testD6(vk::Context& ctx,std::istream& reference)
 {
-    constexpr unsigned count=729*4,capacity=count*20;
+    constexpr unsigned count=729*4+4,capacity=count*20;
     Inputs buffers(ctx);
     vk::TgsD6 pass(ctx);
     if(!buffers.v.create(ctx,count*(sizeof(vk::TgsJointInput)+sizeof(vk::TgsD6Input))+capacity*sizeof(Px1DConstraint),true) ||

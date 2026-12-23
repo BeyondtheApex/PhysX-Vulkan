@@ -15,7 +15,7 @@ void dependency(VkCommandBuffer cmd, VkPipelineStageFlags stage, VkAccessFlags w
 
 bool TgsBodies::init()
 {
-    static_assert(sizeof(Params)==56, "TGS body constants");
+    static_assert(sizeof(Params)==60, "TGS body constants");
     static const PxU32 code[] = {
 #include "TgsBodies.inl"
     };
@@ -46,6 +46,7 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     }
     if(input)
     {
+        if(input->pgs && (input->substepForces || input->dt!=gravityStepDt.w || (stream && !raw))) return false;
         if(raw && (input->frames.handle!=raw->source.handle || input->dt!=raw->dt)) return false;
         if(!stream && p.averageBase!=0) return false;
         all[count++]=&input->scene;
@@ -120,7 +121,9 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     if(useRing && (!width || width>32 || (width&(width-1)))) return false;
     const PxU32 ring = useRing ? 32/width : 1;
     params = {PxU32(total),p.start,p.slabs,p.outputBase,p.averageBase,0,0,invDt,gravityStepDt,ring,
-              stream && stream->joints ? PxU32(stream->jointBase(p)) : 0u};
+              stream && stream->joints ? PxU32(stream->jointBase(p)) : 0u,PxU32(input && input->pgs)};
+    frictionEveryIteration=input && input->frictionEveryIteration;
+    contacts.params.pgs=contacts.prepParams.pgs=prep.params.pgs=params.pgs;
     const Buffer* buffers[] = {&velocities,&refs,&bodies,&status};
     updateBindings(buffers,4);
     if(plan && !routing.prepare(cmd,*plan,p,*stream,raw->source,refs,status,routeBase))
@@ -188,7 +191,7 @@ void TgsBodies::reduce()
 
 void TgsBodies::propagate(bool velocityIteration)
 {
-    if(!velocityIteration) dispatch(Integrate);
+    if(!velocityIteration && !params.pgs) dispatch(Integrate);
     dispatch(Scatter);
 }
 
@@ -203,11 +206,12 @@ bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityItera
     for(PxU32 i=0;i<positionIterations;++i)
     {
         if(substepForces) accelerate();
+        contacts.params.skipFriction=params.pgs && !frictionEveryIteration && positionIterations-i>3;
         markContacts(elapsed,-PX_MAX_F32);
         solveContacts();
         reduce();
         propagate(false);
-        elapsed += params.gravityDt.w;
+        if(!params.pgs) elapsed += params.gravityDt.w;
     }
     // Motion for CCD must be saved before the velocity-only iterations.
     writeBack();

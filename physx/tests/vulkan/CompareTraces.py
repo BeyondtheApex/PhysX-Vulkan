@@ -221,6 +221,30 @@ def compare_joints(expected, actual):
           f"max scaled impulse difference {impulse_error:.9g}")
 
 
+def compare_pgs(expected, actual):
+    index = 0
+    worst = [0.0] * 3
+    for mode in range(10):
+        for frame in range(24):
+            for actor in range(5 if mode in (4, 8) else 1):
+                if index >= min(len(expected), len(actual)):
+                    raise ValueError(f"Missing PGS sample {mode}/{frame}/{actor}")
+                a, b = expected[index].split(), actual[index].split()
+                index += 1
+                key = ["p", str(mode), str(frame), str(actor)]
+                if len(a) != 26 or len(b) != 26 or a[:4] != key or a[:10] != b[:10]:
+                    raise ValueError(f"PGS event or identity mismatch {a} vs {b}")
+                for k, (x, y) in enumerate(zip(a[10:], b[10:])):
+                    diff = abs(float(x) - float(y))
+                    group = 2 if k >= 13 else int(6 <= k < 12)
+                    worst[group] = max(worst[group], diff)
+                    if not math.isfinite(diff) or diff > 2e-6:
+                        raise ValueError(f"PGS column {k}: {a} vs {b}")
+    if index != len(expected) or index != len(actual):
+        raise ValueError("Unexpected PGS samples")
+    print(f"{index} PGS samples match, max abs pose/velocity/impulse {worst}")
+
+
 def compare_scenes(reference: Path, candidate: Path):
     # Event timing and multiplicity are exact. The remaining columns are
     # unrounded FP32 output printed with nine significant digits.
@@ -284,7 +308,12 @@ def compare_scenes(reference: Path, candidate: Path):
     compare_accelerations(expected[start:end], actual[start:end])
     joints = next((i for i in range(end, len(expected)) if expected[i].startswith("j ")), len(expected))
     compare_modifications(expected[end:joints], actual[end:joints])
-    compare_joints(expected[joints:], actual[joints:])
+    for solver in ("TGS", "PGS"):
+        stop = joints + 12 * (13 + 942 + 943 + 150)
+        print(f"Scene joints {solver}")
+        compare_joints(expected[joints:stop], actual[joints:stop])
+        joints = stop
+    compare_pgs(expected[joints:], actual[joints:])
 
 
 if __name__ == "__main__":

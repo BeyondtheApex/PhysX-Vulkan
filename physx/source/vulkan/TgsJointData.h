@@ -43,7 +43,12 @@ struct alignas(16) TgsJointBasis
 struct alignas(16) TgsJointRow
 {
     enum : uint32_t { OutputForce=2, KeepBias=4, RotEq=8, OrthoTarget=16, Spring=32, Inequality=64, AccelerationSpring=128 };
-    TgsVector linearA,linearB,angularA,angularB; // w: initial bias, bias scale, velocity multiplier, target
+    // TGS uses the four w fields for initial bias, bias scale, velocity
+    // multiplier and target. PGS uses them for the reduced coefficients and
+    // endpoint responses. In PGS the angular axes include sqrtInvInertia,
+    // maxBias holds the initial relative speed and angularErrorScale plus
+    // reserved[0..1] store the original A angular axis for force reporting.
+    TgsVector linearA,linearB,angularA,angularB;
     float lower,upper,maxBias,angularErrorScale;
     uint32_t flags;
     float impulse;

@@ -135,7 +135,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     PartitionBucket bucket={};
     PxU32 pointLimit=2,previousPcmPairs=0;
     const PxU32 maxPartitions,staticWidth;
-    const bool substeps;
+    const bool substeps,pgs,frictionEveryIteration;
     const bool reportAccelerations;
     const TgsNode* reportNodes=nullptr;
     PxU32 reportCapacity=0,reportStart=0,reportEnd=0;
@@ -199,6 +199,8 @@ public:
           ll(low),bp(broad),np(sceneDevice(bp)),modify(np.ctx),thresholds(np.ctx),mesh(np.ctx),meshForces(np.ctx),solver(np.ctx),partition(islands),
           maxPartitions(desc.gpuMaxNumPartitions),staticWidth(desc.gpuMaxNumStaticPartitions),
           substeps(desc.flags & PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS),
+          pgs(desc.solverType==PxSolverType::ePGS),
+          frictionEveryIteration(desc.flags & PxSceneFlag::eENABLE_FRICTION_EVERY_ITERATION),
           reportAccelerations(desc.flags & PxSceneFlag::eENABLE_BODY_ACCELERATIONS)
     {
         mMaxSolverConstraintSize=0;
@@ -210,7 +212,7 @@ public:
     }
     void destroy() override { PX_DELETE_THIS; }
     void setSimulationController(PxsSimulationController* c) override { mSimulationController=c; }
-    PxSolverType::Enum getSolverType() const override { return PxSolverType::eTGS; }
+    PxSolverType::Enum getSolverType() const override { return pgs ? PxSolverType::ePGS : PxSolverType::eTGS; }
     void mergeResults() override {}
     void readAcceleration(PxU32 node,PxU32& lastNode,PxVec3& linear,PxVec3& angular) const
     {
@@ -247,7 +249,7 @@ public:
         mDt=dt;
         mInvDt=1.f/dt;
         mGravity=gravity;
-        if(!ready || !solve()) fail("TGS island");
+        if(!ready || !solve()) fail("rigid island");
     }
 };
 
@@ -819,7 +821,7 @@ bool SceneDynamics::solve()
        !reserve(Velocities,(output+3*PxU64(total))*16) || !reserve(Refs,spans*4) ||
        !reserve(Active,PxU64(total)*((p.slabs+31)/32)*4) || !reserve(Bodies,PxU64(total)*sizeof(TgsBodyData)) ||
        (entries && !reserve(Cache,forceOffset+forceBytes))) return false;
-    const FrameStream frame={buffers[Scene],buffers[Source],capacity,mDt,substeps,mEnableStabilization,true,reportAccelerations};
+    const FrameStream frame={buffers[Scene],buffers[Source],capacity,mDt,substeps,mEnableStabilization,true,reportAccelerations,pgs,frictionEveryIteration};
     TgsBodySim* sims=static_cast<TgsBodySim*>(frame.scene.mapped);
     if(reportAccelerations && capacity>reportCapacity)
         PxMemZero(sims+reportCapacity,(capacity-reportCapacity)*sizeof(TgsBodySim));
@@ -841,7 +843,7 @@ bool SceneDynamics::solve()
         if(i<start)
         {
             slots[i].reportThreshold=c.contactReportThreshold;
-            frames[i].position=pack(c.body2World.p);
+            frames[i].position=pack(c.body2World.p,pgs && (c.mFlags&PxRigidBodyFlag::eENABLE_SPECULATIVE_CCD) ? 1.f : 0.f);
             frames[i].rotation=pack(c.body2World.q);
             frames[i].linearMass=pack(c.linearVelocity);
             frames[i].angularClamp=pack(c.angularVelocity,c.maxPenBias);
@@ -957,8 +959,8 @@ bool SceneDynamics::solve()
         PxMemCopy(limits.packet.mapped,thresholdJobs.begin(),sizeof(ThresholdJob)*jobs);
     }
     Dy::BiasCoefficientCollection bias;
-    bias.set(true,true,pos);
-    const float step=mDt/float(pos);
+    bias.set(true,!pgs,pos);
+    const float step=pgs ? mDt : mDt/float(pos);
     JointStream jointStream={buffers[JointInput],buffers[Source],jointCount,0,mDt,1.f/step,getLengthScale(),bias.joint};
     if(jointCount)
     {
@@ -979,7 +981,7 @@ bool SceneDynamics::solve()
         stream.jointInput=&jointStream;
         stream.reportJoints=jointCount;
         // Match PxgTGSCudaSolverCore::solvePartitions for rigid islands.
-        stream.wholeIsland=PxU64(total)*p.slabs<=944;
+        stream.wholeIsland=!pgs && PxU64(total)*p.slabs<=944;
     }
     if(entries && !reserve(Rows,PxU64(patches)*sizeof(TgsContactPatch)+PxU64(stream.rows)*sizeof(TgsContactRow)))
         return false;
@@ -987,7 +989,7 @@ bool SceneDynamics::solve()
         0,used,0,true,0,pointLimit,meshes.size(),ll.getCreateAveragePoint()};
     const PrepStream prep={buffers[Source],buffers[Cache],pointCount,indexCount,0,previousPatches,previousPatches,
         forceCount,solverCount,mDt,1.f/step,getBounceThreshold(),getFrictionOffsetThreshold(),getCorrelationDistance(),
-        bias.rigidContact,&plan,used ? &range : NULL};
+        bias.rigidContact,&plan,used ? &range : NULL,getCCDSeparationThreshold()};
     const ContactStream* cs=entries ? &stream : NULL;
     const PrepStream* raw=entries ? &prep : NULL;
     if(!reserve(Status,TgsBodies::statusBytes(p,cs,raw),true) || !solver.begin()) return false;
@@ -1041,7 +1043,7 @@ bool SceneDynamics::solve()
     }
     if(!solver.finish()) return false;
     const PxU32* status=static_cast<PxU32*>(buffers[Status].mapped);
-    if(*status) { fail("TGS device validation",*status); return false; }
+    if(*status) { fail("rigid device validation",*status); return false; }
     // The device assigns padded lane IDs. Keep the cache itself on device,
     // and use the returned permutation for next frame's history references.
 
