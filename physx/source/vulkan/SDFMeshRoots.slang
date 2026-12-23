@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "RigidMath.slangh"
+struct Params { uint count,width,directions,limit; };
+[[vk::push_constant]] ConstantBuffer<Params> pc;
+[[vk::binding(3,0)]] RWStructuredBuffer<uint> atlas;
+[[vk::binding(0,0)]] StructuredBuffer<uint4> meshes;
+[[vk::binding(1,0)]] StructuredBuffer<uint4> descriptors;
+[[vk::binding(2,0)]] RWStructuredBuffer<uint4> roots;
+
+[numthreads(128,1,1)]
+void main(uint3 tid:SV_DispatchThreadID)
+{
+    uint i=tid.x+tid.y*pc.width;
+    if(i>=pc.count) return;
+    // Sorted ranges avoid an uploaded job record for every triangle.
+    uint lo=0,hi=pc.directions;
+    while(lo+1<hi)
+    {
+        uint mid=(lo+hi)/2;
+        if(descriptors[5*mid+4].z<=i) lo=mid;
+        else hi=mid;
+    }
+    uint4 range=descriptors[5*lo+4];
+    uint local=i-range.z;
+    uint src=5*pc.directions+2*lo;
+    uint4 s=descriptors[src];
+    if(local>=range.w || s.w>=pc.limit) { InterlockedOr(atlas[0],128u); return; }
+    uint4 h=meshes[s.w];
+    if(h.w>pc.limit-s.w || h.z!=range.w) { InterlockedOr(atlas[0],128u); return; }
+    uint pos=s.w+h.w;
+    if(h.y>pc.limit-pos || h.z>(pc.limit-pos-h.y)/3) { InterlockedOr(atlas[0],128u); return; }
+    uint4 ids=meshes[pos+h.y+3*local];
+    if(any(ids.xyz>=h.y) || ids.w>=h.z) { InterlockedOr(atlas[0],128u); return; }
+
+    float4 r=asfloat(descriptors[src+1]),q=asfloat(descriptors[5*lo+2]);
+    float3 t=asfloat(descriptors[5*lo+3].xyz);
+    uint3 tags=uint3(ids.w,0,lo);
+    [unroll] for(uint k=0;k<3;k++)
+    {
+        float3 p=asfloat(meshes[pos+ids[k]].xyz);
+        float3 v=rotateInv(r,rotate(r,p)*asfloat(s.xyz));
+        float3 point=range.x==3 ? v : rotate(q,v)+t;
+        if(!all(isfinite(point))) InterlockedOr(atlas[0],128u);
+        roots[3*i+k]=uint4(asuint(point),tags[k]);
+    }
+}

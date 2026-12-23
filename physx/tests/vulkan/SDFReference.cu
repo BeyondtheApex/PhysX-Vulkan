@@ -9,7 +9,7 @@
 #include "utils.cuh"
 using namespace physx;
 #include "sdfCollision.cuh"
-#include "SDFCases.h"
+#include "SDFMeshCases.h"
 #include "extensions/PxDefaultAllocator.h"
 #include "foundation/PxPhysicsVersion.h"
 #include "foundation/PxErrorCallback.h"
@@ -19,7 +19,8 @@ using namespace physx;
 namespace regression { namespace sdf {
 #define SDF_CUDA(call) do { auto rc=(call); if(rc!=cudaSuccess) { \
     std::fprintf(stderr,"%s: %s\n",#call,cudaGetErrorString(rc)); std::exit(8); } } while(0)
-__global__ void evaluate(PxgTriangleMesh mesh,const vk::SdfTriangle* jobs,const vk::SdfPair* pairs,vk::SdfCandidate* out,unsigned n)
+__global__ void evaluate(PxgTriangleMesh mesh,const vk::SdfTriangle* jobs,const vk::SdfPair* pairs,vk::SdfCandidate* out,unsigned n,
+                         const PxgTriangleMesh* table)
 {
     const unsigned i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i>=n) return;
@@ -27,7 +28,14 @@ __global__ void evaluate(PxgTriangleMesh mesh,const vk::SdfTriangle* jobs,const 
     const auto& p=pairs[t.pair];
     auto& r=out[i];
     SparseSDFTexture s;
-    s.initialize(mesh);
+    s.initialize(table ? table[p.slot] : mesh);
+    if(p.mode==vk::SdfPair::eREVERSE_LOCAL)
+    {
+        auto inverse=PxTransform(p.offset,p.toB).getInverse();
+        t.a=inverse.transform(t.a);
+        t.b=inverse.transform(t.b);
+        t.c=inverse.transform(t.c);
+    }
     if(t.sub) Gu::getSubTriangleEncoded(t.a,t.b,t.c,t.sub);
     const float scale=PxMin(p.scale.x,PxMin(p.scale.y,p.scale.z));
     const float tolerance=p.distance/scale;
@@ -36,6 +44,13 @@ __global__ void evaluate(PxgTriangleMesh mesh,const vk::SdfTriangle* jobs,const 
                                (t.c-center).magnitudeSquared())))/scale;
     if(!(PxSdfDistance(s,shape2Vertex(center,p.scale,p.rotation))<radius+tolerance)) return;
     r.flags=vk::SdfCandidate::eNEAR;
+    if(p.mode==vk::SdfPair::eREVERSE_LOCAL)
+    {
+        PxTransform frame(p.offset,p.toB);
+        t.a=frame.transformInv(jobs[i].a);
+        t.b=frame.transformInv(jobs[i].b);
+        t.c=frame.transformInv(jobs[i].c);
+    }
     const PxVec3 a=shape2Vertex(t.a,p.scale,p.rotation);
     const PxVec3 b=shape2Vertex(t.b,p.scale,p.rotation);
     const PxVec3 c=shape2Vertex(t.c,p.scale,p.rotation);
@@ -57,8 +72,8 @@ __global__ void evaluate(PxgTriangleMesh mesh,const vk::SdfTriangle* jobs,const 
     if(!(sep<p.distance)) return;
     r.flags|=vk::SdfCandidate::eHIT;
     r.point=vertex2Shape(point,p.scale,p.rotation);
-    if(p.mode==2) r.point=p.toB.rotate(r.point)+p.offset;
-    r.normal=p.mode==2 ? p.toB.rotate(dir) : -dir;
+    if(p.mode>=2) r.point=p.toB.rotate(r.point)+p.offset;
+    r.normal=p.mode>=2 ? p.toB.rotate(dir) : -dir;
     r.separation=sep;
 }
 
@@ -102,10 +117,9 @@ template<typename T> T* copy(const T* src,unsigned n)
 }
 // The replay oracle enumerates every child with the pinned subdivision
 // helpers. It does not inherit the fixed size of CUDA's shared work list.
-static bool recordTree(FILE* file,PxgTriangleMesh mesh,const vk::SdfPair* pairs,Cases& cases,unsigned mode)
+static bool recordTree(FILE* file,PxgTriangleMesh mesh,const vk::SdfPair* pairs,std::vector<vk::SdfTriangle>& input,
+                       unsigned mode,const PxgTriangleMesh* table=nullptr)
 {
-    queueCases(cases,mode);
-    auto& input=cases.jobs;
     std::vector<unsigned> roots(input.size());
     for(unsigned i=0;i<roots.size();++i) roots[i]=i;
     unsigned total=0,hits=0,peak=0;
@@ -117,7 +131,7 @@ static bool recordTree(FILE* file,PxgTriangleMesh mesh,const vk::SdfPair* pairs,
         {
             auto* jobs=copy(input.data(),n);
             auto* output=copy(candidates.data(),n);
-            evaluate<<<(n+127)/128,128>>>(mesh,jobs,pairs,output,n);
+            evaluate<<<(n+127)/128,128>>>(mesh,jobs,pairs,output,n,table);
             SDF_CUDA(cudaGetLastError());
             SDF_CUDA(cudaMemcpy(candidates.data(),output,sizeof(*output)*n,cudaMemcpyDeviceToHost));
             SDF_CUDA(cudaFree(output));
@@ -157,48 +171,59 @@ static bool recordTree(FILE* file,PxgTriangleMesh mesh,const vk::SdfPair* pairs,
     std::printf("SDF tree %u: %u jobs, %u hits, peak %u\n",mode,total,hits,peak);
     return input.empty();
 }
+struct Field
+{
+    Texture coarse,fine;
+    PxgTriangleMesh mesh={};
+    PxU32* starts=nullptr;
+    void init(const Gu::SDF& s)
+    {
+        const auto& d=s.mDims;
+        const unsigned b=s.mSubgridSize;
+        coarse.init(s.mSdf,b ? d.x/b+1 : d.x,b ? d.y/b+1 : d.y,b ? d.z/b+1 : d.z,4);
+        mesh.mTexObject=coarse.id;
+        mesh.meshLower=s.mMeshLower;
+        mesh.spacing=s.mSpacing;
+        mesh.subgridSize=b;
+        mesh.sdfDims=make_uint4(d.x,d.y,d.z,1);
+        if(b)
+        {
+            auto& t=s.mSdfSubgrids3DTexBlockDim;
+            fine.init(s.mSubgridSdf,t.x*(b+1),t.y*(b+1),t.z*(b+1),s.mBytesPerSparsePixel);
+            mesh.mTexObjectSparse=fine.id;
+            mesh.subgridsMinSdfValue=s.mSubgridsMinSdfValue;
+            mesh.subgridsMaxSdfValue=s.mSubgridsMaxSdfValue;
+            mesh.subgridStarts=starts=copy(s.mSubgridStartSlots,s.mNumStartSlots);
+        }
+    }
+    ~Field() { if(starts) SDF_CUDA(cudaFree(starts)); }
+};
 static bool record(FILE* file,unsigned mode,bool skew)
 {
     auto* cooked=static_cast<Gu::TriangleMesh*>(scenesdf::cook(mode,skew,*PxGetStandaloneInsertionCallback()));
     if(!cooked || !cooked->getSDF()) return false;
     const Gu::SDF& s=cooked->getSdfDataFast();
-    const auto& d=s.mDims;
-    const unsigned b=s.mSubgridSize;
-    Texture coarse,fine;
-    coarse.init(s.mSdf,b ? d.x/b+1 : d.x,b ? d.y/b+1 : d.y,b ? d.z/b+1 : d.z,4);
-    PxgTriangleMesh mesh={};
-    mesh.mTexObject=coarse.id;
-    mesh.meshLower=s.mMeshLower;
-    mesh.spacing=s.mSpacing;
-    mesh.subgridSize=b;
-    mesh.sdfDims=make_uint4(d.x,d.y,d.z,1);
-    PxU32* starts=nullptr;
-    if(b)
-    {
-        auto& t=s.mSdfSubgrids3DTexBlockDim;
-        fine.init(s.mSubgridSdf,t.x*(b+1),t.y*(b+1),t.z*(b+1),s.mBytesPerSparsePixel);
-        mesh.mTexObjectSparse=fine.id;
-        mesh.subgridsMinSdfValue=s.mSubgridsMinSdfValue;
-        mesh.subgridsMaxSdfValue=s.mSubgridsMaxSdfValue;
-        mesh.subgridStarts=starts=copy(s.mSubgridStartSlots,s.mNumStartSlots);
-    }
+    Field field;
+    field.init(s);
+    const auto& mesh=field.mesh;
     Cases cases(mode);
     auto* jobs=copy(cases.jobs.data(),count);
     auto* pairs=copy(cases.pairs,pairCount);
     std::vector<vk::SdfCandidate> result(count);
     auto* output=copy(result.data(),count);
-    evaluate<<<(count+127)/128,128>>>(mesh,jobs,pairs,output,count);
+    evaluate<<<(count+127)/128,128>>>(mesh,jobs,pairs,output,count,nullptr);
     SDF_CUDA(cudaGetLastError());
     SDF_CUDA(cudaMemcpy(result.data(),output,count*sizeof(*output),cudaMemcpyDeviceToHost));
     SDF_CUDA(cudaFree(output));
     SDF_CUDA(cudaFree(jobs));
+    queueCases(cases,mode+4*unsigned(skew));
     const bool ok=std::fwrite(result.data(),sizeof(*output),count,file)==count &&
-                  recordTree(file,mesh,pairs,cases,mode+4*unsigned(skew));
+                  recordTree(file,mesh,pairs,cases.jobs,mode+4*unsigned(skew));
     SDF_CUDA(cudaFree(pairs));
-    if(starts) SDF_CUDA(cudaFree(starts));
     cooked->release();
     return ok;
 }
+#include "SDFMeshReference.cuh"
 struct Errors : PxErrorCallback
 {
     void reportError(PxErrorCode::Enum,const char* message,const char*,int) override
@@ -219,6 +244,7 @@ bool writeSdfTriangles(FILE* file)
     if(!foundation) return false;
     bool ok=true;
     for(unsigned i=0;i<8 && ok;++i) ok=record(file,i%4,i>=4);
+    if(ok) ok=meshReference(file);
     foundation->release();
     std::printf("Upstream doTriangleSDFCollision: %u inputs\n",count*8);
     return ok;

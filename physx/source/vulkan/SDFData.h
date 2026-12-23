@@ -3,7 +3,8 @@
 #include "foundation/PxTransform.h"
 
 namespace physx { namespace vk {
-// Vertices have been scaled and transformed into the SDF shape frame.
+// Scaled vertices in the SDF shape frame, except eREVERSE_LOCAL where
+// the two inverse transforms need the original scaled source vertices.
 // sub encodes the four-way subdivision path using GuTriangleRefinement.
 struct SdfTriangle
 {
@@ -11,15 +12,32 @@ struct SdfTriangle
     PxVec3 b; PxU32 sub;
     PxVec3 c; PxU32 pair;
 };
+struct SdfRange { PxU32 first,count; };
 struct SdfPair
 {
     PxVec3 scale; float distance;
     PxQuat rotation;
     PxQuat toB;
     PxVec3 offset; PxU32 slot;
-    PxU32 mode,manager,pad[2];
-    enum { eDUAL=0, eFLOOR=1, eREVERSE=2 };
+    PxU32 mode,manager;
+    SdfRange roots;
+    enum { eDUAL=0, eFLOOR=1, eREVERSE=2, eREVERSE_LOCAL=3 };
 };
+// The direction descriptors occupy the first part of the GPU job buffer.
+// They are followed by one source per direction, then a frame per manager.
+struct SdfSource
+{
+    PxVec3 scale; PxU32 base;
+    PxQuat rotation;
+};
+struct SdfFrame
+{
+    PxQuat rotation;
+    PxVec3 position; PxU32 flip;
+    PxU32 manager,material0,material1,seed;
+    SdfRange directions,roots;
+};
+static_assert(sizeof(SdfSource)==32 && sizeof(SdfFrame)==64,"SDF mesh assembly ABI");
 struct SdfCandidate
 {
     PxVec3 point; float separation;
@@ -41,7 +59,7 @@ struct SdfLevel
 };
 struct SdfQueueStatus
 {
-    enum { eWORK_OVERFLOW=8,eHIT_OVERFLOW=16,eLEVEL_OVERFLOW=32,eLEVELS=9 };
+    enum { eWORK_OVERFLOW=8,eHIT_OVERFLOW=16,eLEVEL_OVERFLOW=32,eINVALID_PAIR=64,eINVALID_MESH=128,eLEVELS=9 };
     PxU32 error,published,requiredWork,requiredHits;
     SdfLevel levels[eLEVELS];
 };

@@ -9,7 +9,7 @@ struct Pair
     float3 scale; float distance;
     float4 rotation,toB;
     float3 offset; uint slot;
-    uint mode,manager; uint2 pad;
+    uint mode,manager; uint2 roots;
 };
 struct Candidate { float3 point; float separation; float3 normal; uint flags; };
 [[vk::push_constant]] ConstantBuffer<Params> pc;
@@ -85,6 +85,16 @@ Candidate collide(SdfField s,Triangle t,Pair p)
 {
     Candidate r=(Candidate)0;
     float3 a=t.a,b=t.b,c=t.c;
+    // The reverse centroid test uses getInverse().transform(v). The
+    // closest-point search instead uses transformInv(v), which rounds
+    // differently when the offset nearly cancels a vertex coordinate.
+    if(p.mode==3)
+    {
+        float3 offset=rotateInv(p.toB,-p.offset);
+        a=rotateInv(p.toB,a)+offset;
+        b=rotateInv(p.toB,b)+offset;
+        c=rotateInv(p.toB,c)+offset;
+    }
     uint depth=t.sub>>26;
     [loop] for(uint j=depth;j>0;j--)
     {
@@ -101,6 +111,12 @@ Candidate collide(SdfField s,Triangle t,Pair p)
     float radius=sqrt(max(sq(a-center),max(sq(b-center),sq(c-center))))/scale;
     if(sdfDistance(s,vertex(center,p))>=radius+tolerance) return r;
     r.flags=1;
+    if(p.mode==3)
+    {
+        a=rotateInv(p.toB,t.a-p.offset);
+        b=rotateInv(p.toB,t.b-p.offset);
+        c=rotateInv(p.toB,t.c-p.offset);
+    }
     a=vertex(a,p);
     b=vertex(b,p);
     c=vertex(c,p);
@@ -130,8 +146,8 @@ Candidate collide(SdfField s,Triangle t,Pair p)
     if(sep>=p.distance) return r;
     r.flags|=2;
     r.point=shape(point,p);
-    if(p.mode==2) r.point=rotate(p.toB,r.point)+p.offset;
-    r.normal=p.mode==2 ? rotate(p.toB,dir) : -dir;
+    if(p.mode>=2) r.point=rotate(p.toB,r.point)+p.offset;
+    r.normal=p.mode>=2 ? rotate(p.toB,dir) : -dir;
     r.separation=sep;
     return r;
 }
@@ -161,7 +177,7 @@ void main(uint3 tid:SV_DispatchThreadID)
     Pair p=pairs[t.pair];
     uint address=0;
     if(p.slot<pc.slots) address=atlas[1+p.slot];
-    if(address==0 || p.mode>2 || (p.mode!=1 && depth!=0) || any(p.scale<=0) ||
+    if(address==0 || p.mode>3 || (p.mode!=1 && depth!=0) || any(p.scale<=0) ||
        !all(isfinite(p.scale)) || !isfinite(p.distance) || !all(isfinite(p.rotation)) ||
        !all(isfinite(p.toB)) || !all(isfinite(p.offset)))
     { InterlockedOr(atlas[0],2); return; }

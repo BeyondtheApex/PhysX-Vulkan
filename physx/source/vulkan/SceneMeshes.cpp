@@ -158,6 +158,7 @@ bool SceneMeshes::prepare()
             if(dirty[i]->saveCells(dst,PxU32(copy.size))!=copy.size) return false;
         }
     }
+    ++generation;
     planned=true;
     return true;
 }
