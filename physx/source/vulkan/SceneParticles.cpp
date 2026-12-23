@@ -32,6 +32,7 @@ bool SceneParticles::capture(NpScene& scene,PxPBDParticleSystem* const* list,PxU
         auto& view=state.current;
         view={};
         view.system=&actor;
+        view.gpuIndex=state.gpuIndex;
         view.context=&state.bindings.context();
         view.nbParticleBuffers=state.bindings.size();
         auto& step=state.step;

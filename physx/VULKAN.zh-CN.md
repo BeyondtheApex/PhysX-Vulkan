@@ -131,7 +131,13 @@ $env:Path = "D:\physx\out\install-vk-pbd\bin;$env:Path"
 
 两端另查网格尺寸、单元宽度、接触距离及其倒数和平方、弥散容量和 GPU 材料。Vulkan 用相位组到材料索引表寻址 `PxVulkanPBDMaterialData`。材料步长为 15 个 32 位字。固定提交的 `NpFactory::createPBDMaterial` 对其中 14 个浮点数赋值，保留字 `flags` 未初始化。本机 CUDA 读得 9，不能当作 API 规定的值。测试记录 CUDA 的原始保留字，双端严格核验 14 个已定义字段，另查 Vulkan 保留字为零。此检查独立于上述轨迹。
 
-公开场景暂未注册粒子与刚体的交互形状。混合场景要求应用已明确设置 `eDISABLE_RIGID_COLLISION`，否则拒绝启动该帧。非零弥散容量及 CUDA 回调同样明确拒绝。内部粗筛候选测试没有覆盖公开耦合响应。刚柔体及单向接触、弥散粒子生成与回写、Direct GPU 粒子索引和跨厂商验证仍待完成。
+### 场景粒子系统索引
+
+CUDA 应用通过启用 `eENABLE_DIRECT_GPU_API` 后的 `getGpuParticleSystemIndex()` 取得编号。Vulkan 应用在插入场景后调用 `PxGetVulkanParticleSystemIndex(system)`，回调直接使用 `views.gpuIndex`。没有场景时返回 `PX_MAX_U32`。保留原方法在未启用 CUDA Direct GPU 标志时的无效值。Vulkan 场景继续拒绝 CUDA 直连接口，避免误用 CUDA 指针或事件。此编号用于应用按系统寻址，与当前场景的遍历顺序和 GPU 求解内部的紧排数组无关。
+
+沿用上游 `Cm::DeferredIDPool`。编号在单个场景内唯一，移除时立即失效，在该场景下一次 `endSimulation` 之后可以复用。重新插入必须重新查询编号。同源用例分别创建两个场景、五个系统。场景 A 最初交付 0、1、2。将编号 1 的系统移到 B 后，它在 B 的编号为 0。A 在步进前后分别发出 3、1，再移除并重新加入两项后，仍按上游顺序分配。双系统回调测试同时验证应用记录命令时拿到的编号。
+
+公开场景暂未注册粒子与刚体的交互形状。混合场景要求应用已明确设置 `eDISABLE_RIGID_COLLISION`，否则拒绝启动该帧。非零弥散容量及 CUDA 回调同样明确拒绝。内部粗筛候选测试没有覆盖公开耦合响应。刚柔体及单向接触、弥散粒子生成与回写和跨厂商验证仍待完成。
 
 ## 复现
 

@@ -14,6 +14,13 @@ NpPBDParticleSystem::NpPBDParticleSystem(PxU32 neighbors,PxReal scale,vk::Contex
     mCore.getShapeCore().initializeLLCoreData(neighbors,scale);
 }
 
+PxU32 PxGetVulkanParticleSystemIndex(PxPBDParticleSystem& system)
+{
+    auto& actor=static_cast<NpPBDParticleSystem&>(system);
+    NP_READ_CHECK(actor.getNpScene());
+    return actor.vulkan().gpuIndex;
+}
+
 namespace {
 bool recordChildren(const PxArray<PxVulkanParticleSystemCallback*>& children,vk::ParticleEvent event,
                     const PxVulkanParticleSystemViews& views,VkCommandBuffer cmd)

@@ -1709,6 +1709,7 @@ bool NpScene::addParticleSystem(PxPBDParticleSystem& particleSystem)
 		return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Particle system requires the same Vulkan dynamics device.");
 	if(!mPBDParticleSystems.insert(&particleSystem)) return false;
 	actor.setNpScene(this);
+	state.gpuIndex = mVulkanParticleIds.getNewID();
 	state.bindings.sceneGuard = &mIsAPIWriteForbidden;
 	state.previous = {};
 	state.bounds = PxBounds3::empty();
@@ -1744,6 +1745,8 @@ void NpScene::removeParticleSystem(PxPBDParticleSystem& particleSystem, bool /*w
 {
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 	auto& actor = static_cast<NpPBDParticleSystem&>(particleSystem);
+	mVulkanParticleIds.deferredFreeID(actor.vulkan().gpuIndex);
+	actor.vulkan().gpuIndex = PX_MAX_U32;
 	actor.vulkan().bindings.sceneGuard = nullptr;
 	actor.setNpScene(nullptr);
 	removeFromParticleSystemList(particleSystem);

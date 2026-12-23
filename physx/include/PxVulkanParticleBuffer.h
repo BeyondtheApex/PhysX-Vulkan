@@ -37,6 +37,7 @@ struct PxVulkanParticleSystemViews
 {
     PxPBDParticleSystem* system;
     PxVulkanContext* context;
+    PxU32 gpuIndex; // scene-local PxGetVulkanParticleSystemIndex, independent of traversal order
     VkBuffer status; // read-only scene error word at byte zero. Zero means success so far.
     PxU32 nbParticles,maxParticles,maxNeighborhood,nbParticleBuffers;
     PxU32 maxDiffuseParticles;
@@ -122,6 +123,11 @@ public:
     PX_PHYSX_CORE_API bool onAdvance(const PxVulkanParticleSystemViews&,VkCommandBuffer) override;
     PX_PHYSX_CORE_API bool onPostSolve(const PxVulkanParticleSystemViews&,VkCommandBuffer) override;
 };
+
+// Vulkan equivalent of the CUDA Direct GPU particle index. Valid while
+// attached to a scene, PX_MAX_U32 otherwise. Refresh on every insertion.
+// Removed indices become reusable after the scene ends a simulation step.
+PX_C_EXPORT PX_PHYSX_CORE_API PxU32 PxGetVulkanParticleSystemIndex(PxPBDParticleSystem&);
 
 // Register on an idle Vulkan system. Pass nullptr to unregister.
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxSetVulkanParticleSystemCallback(

@@ -103,6 +103,10 @@ void NpScene::fetchResultsPreContactCallbacks()
 #endif
 
 	mScene.endSimulation();
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	// Match the CUDA controller's remap lifetime in Sc::Scene::endSimulation.
+	mVulkanParticleIds.processDeferredIds();
+#endif
 
 	setAPIReadToAllowed();
 

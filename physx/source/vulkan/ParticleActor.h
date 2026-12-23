@@ -13,6 +13,7 @@ struct ParticleActor
     ParticleParameters params;
     ParticleMaterials materials;
     ParticleStep step={};
+    PxU32 gpuIndex=PX_MAX_U32;
     PxVulkanParticleSystemCallback* callback=nullptr;
     PxVulkanParticleSystemViews previous={},current={};
     PxBounds3 bounds=PxBounds3::empty();

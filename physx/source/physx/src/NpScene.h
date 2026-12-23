@@ -658,6 +658,9 @@ private:
 					PxCoalescedHashSet<PxDeformableSurface*>				mDeformableSurfaces;
 					PxCoalescedHashSet<PxDeformableVolume*>					mDeformableVolumes;
 					PxCoalescedHashSet<PxPBDParticleSystem*>				mPBDParticleSystems;
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+					Cm::DeferredIDPool				mVulkanParticleIds;
+#endif
 					PxCoalescedHashSet<PxAggregate*>						mAggregates;
 #ifdef NEW_DIRTY_SHADERS_CODE
 					PxArray<NpConstraint*>									mAlwaysUpdatedConstraints;

@@ -61,7 +61,7 @@ struct ParticleActors
         U frame=0,begins=0,advances=0,posts=0;
         bool onBegin(const View& v,VkCommandBuffer cmd) override
         {
-            if(advances || posts || !v.hasState || v.nbParticles!=(frame>=4?0u:1u)) return false;
+            if(v.gpuIndex!=(v.system==first?0u:1u) || advances || posts || !v.hasState || v.nbParticles!=(frame>=4?0u:1u)) return false;
             ++begins;
             if(v.system!=first) return true;
             if(frame==1)

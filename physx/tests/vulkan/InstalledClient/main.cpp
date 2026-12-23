@@ -271,6 +271,7 @@ int main(int argc,char** argv)
     }
     if(ok)
     {
+        ok=indexTest(*physics,*context,*cpu);
         for(int i=0;i<8;++i)
             ok&=run(*physics,*context,*cpu,(i&1)!=0,(i&2)!=0,i>=4,trace);
         for(int i=0;i<2;++i)
