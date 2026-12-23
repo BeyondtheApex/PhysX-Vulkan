@@ -274,5 +274,6 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     if(status!=0) return;
     uint4 t=scratch[treeBase(a)];
     if(p.phase==10) initialize(t);
+    else if(scratch[traversalBase(t.x)].w>=2) fail(512);
     else solve(a,t);
 }

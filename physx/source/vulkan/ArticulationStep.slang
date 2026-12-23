@@ -31,7 +31,10 @@ float4 turn(float3 unit,float angle)
 }
 float3 rotationVector(float4 q)
 {
-    float s2=inner(q.xyz,q.xyz);
+    // The frame-end projection rounds x squared first. The substep
+    // integration path rounds y squared first.
+    precise float x2=q.x*q.x;
+    float s2=p.phase==17 && p.tgs!=0?mad(q.z,q.z,mad(q.y,q.y,x2)):inner(q.xyz,q.xyz);
     if(s2<1e-16) return 0;
     // Keep the reciprocal square root for both products. Contracting
     // s2*rsqrt(s2) to sqrt(s2) perturbs the angle near identity.
@@ -42,12 +45,52 @@ float3 rotationVector(float4 q)
     precise float3 result=unit*angle;
     return result;
 }
+float4 relativeRotation(uint i)
+{
+    float4 frameA=asfloat(controls[6*i+1]),frameB=asfloat(controls[6*i+3]);
+    return normalizedQ(product(frameB,conjugateQ(frameA)));
+}
+float wrapAngle(float q)
+{
+    const float twoPi=6.283185307179586;
+    if(q>twoPi) q-=2*twoPi;
+    else if(q< -twoPi) q+=2*twoPi;
+    q=clamp(q,-2*twoPi,2*twoPi);
+    return q;
+}
+float4 spherical(Link l,float4 world,float4 pq,float4 relative)
+{
+    float4 local=shortest(normalizedQ(compose(conjugateQ(world),pq)));
+    float3 r=rotationVector(shortest(compose(local,conjugateQ(relative))));
+    for(uint j=l.dof;j<l.dof+l.dofs;++j)
+    {
+        float4 joint=asfloat(scratch[jointBase(j)]);
+        joint.w=-inner(motion[j].angularSpeed.xyz,r);
+        put(jointBase(j),joint);
+    }
+    return local;
+}
+// Reconstruct from the accumulated orientations, retaining the full
+// joint index even on trees whose local DOF offset exceeds 255.
+void enforce(uint4 t)
+{
+    for(uint i=t.x+1;i<t.x+t.y;++i)
+    {
+        Link l=links[i];
+        if(l.flags.y==2)
+        {
+            uint at=jointBase(l.dof);
+            scratch[at].w=asuint(wrapAngle(asfloat(scratch[at].w)));
+        }
+        else if(l.flags.y==4)
+            spherical(l,asfloat(scratch[stepBase(i)+1]),asfloat(scratch[stepBase(l.parent)+1]),relativeRotation(i));
+    }
+}
 void childPose(uint i,Link l,Pair v,inout float3 pos,inout float4 rot)
 {
     uint parent=stepBase(l.parent);
     float4 pq=asfloat(scratch[parent+1]);
-    float4 frameA=asfloat(controls[6*i+1]),frameB=asfloat(controls[6*i+3]);
-    float4 relative=normalizedQ(product(frameB,conjugateQ(frameA)));
+    float4 relative=relativeRotation(i);
     float4 local=relative;
     float3 offset=0;
     if(l.flags.y==4)
@@ -60,30 +103,18 @@ void childPose(uint i,Link l,Pair v,inout float3 pos,inout float4 rot)
             precise float3 direction=v.top*(1.0/max(speed,1.17549435e-38));
             world=compose(turn(direction,angle),world);
         }
-        local=shortest(normalizedQ(compose(conjugateQ(world),pq)));
-        float3 r=rotationVector(shortest(compose(local,conjugateQ(relative))));
-        for(uint j=l.dof;j<l.dof+l.dofs;++j)
-        {
-            float4 joint=asfloat(scratch[jointBase(j)]);
-            joint.w=-inner(motion[j].angularSpeed.xyz,r);
-            put(jointBase(j),joint);
-        }
+        local=spherical(l,world,pq,relative);
     }
     else if(l.flags.y!=0)
     {
         uint j=l.dof;
         float4 joint=asfloat(scratch[jointBase(j)]);
-        float q=mad(joint.y,p.stepDt,joint.w);
+        float q=p.tgs!=0?mad(joint.y,p.stepDt,joint.w):
+                         mad(joint.w,p.stepDt,asfloat(controls[6*p.links+5*j+1].x));
         if(l.flags.y==1) offset=motion[j].linear.xyz*q;
         else
         {
-            if(l.flags.y==2)
-            {
-                const float twoPi=6.283185307179586;
-                if(q>twoPi) q-=2*twoPi;
-                else if(q< -twoPi) q+=2*twoPi;
-                q=clamp(q,-2*twoPi,2*twoPi);
-            }
+            if(l.flags.y==2) q=wrapAngle(q);
             local=normalizedQ(composePose(shortest(turn(motion[j].angularSpeed.xyz,-q)),relative));
         }
         joint.w=q;
@@ -100,8 +131,15 @@ void step(uint4 t)
     {
         uint at=stepBase(i);
         Link l=links[i];
+        Pair v;
+        if(p.tgs==0)
+        {
+            uint saved=outputBase(i)+2*p.links;
+            v=pairOf(read3(saved+p.links),read3(saved));
+            storePair(at+5,v);
+        }
+        else v=readPair(accelBase(i)+4);
         if(l.flags.z!=0) continue;
-        Pair v=readPair(accelBase(i)+4);
         float3 pos=read3(at);
         float4 rot=asfloat(scratch[at+1]);
         if(i==t.x)
@@ -120,6 +158,7 @@ void step(uint4 t)
         else childPose(i,l,v,pos,rot);
         put(at,float4(pos,0));
         put(at+1,rot);
+        if(p.tgs==0) continue;
         put(at+2,shortest(composePose(rot,conjugateQ(l.rotation))));
         Pair dm=readPair(at+3),pm=readPair(at+5);
         Pair delta=accumulate(dm,v,p.stepDt),position=accumulate(pm,v,p.stepDt);
@@ -146,5 +185,12 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     uint status;
     InterlockedOr(scratch[0].x,0,status);
     if(status!=0) return;
-    step(scratch[treeBase(a)]);
+    uint4 t=scratch[treeBase(a)];
+    uint root=traversalBase(t.x);
+    uint state=scratch[root].w;
+    // 0 initial, 1 position solution exists, 2 poses frozen, 3 complete.
+    if(state>=2 || (p.phase==17 && state!=1)) { fail(512); return; }
+    if(p.phase==17 && p.tgs!=0) enforce(t);
+    else step(t);
+    scratch[root].w=p.phase==17?2:1;
 }

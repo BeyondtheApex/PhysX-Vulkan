@@ -12,6 +12,7 @@
 #include <new>
 
 using namespace physx;
+extern "C" __global__ void updateBodiesLaunch1T(const PxgArticulationCoreDesc*,PxReal,bool);
 extern "C" __global__ void stepArticulation1TTGS(const PxgArticulationCoreDesc*,float);
 extern "C" __global__ void artiSaveVelocity1TPGS(PxgArticulationCoreDesc*);
 extern "C" __global__ void artiApplyTgsSubstepForces(PxgArticulationCoreDesc*,float);
@@ -128,6 +129,79 @@ Blocks readBlocks(const PxgSpatialMatrixBlock& src,PxU32 lane)
 template<class T> bool writeArray(FILE* file,const std::vector<T>& values)
 {
     return values.empty() || std::fwrite(values.data(),sizeof(T),values.size(),file)==values.size();
+}
+
+// updateBodiesLaunch1T narrows mJointOffset to PxU8 during TGS position
+// enforcement. Preserve the original output AND run the unchanged kernel on
+// individual parent/child pairs with a zero offset. Only pose and local axes
+// enter the enforcement math. A fixed root excludes unrelated momentum work.
+bool isolatedPositions(const regression::articulation::Batch& b,PxU32 nl,PxU32 nd,
+                       Array<PxgArticulationBlockLinkData>& links,Array<PxgArticulationBlockDofData>& dofs,
+                       std::vector<float>& positions)
+{
+    std::vector<PxU32> ids;
+    for(PxU32 i=0;i<b.links.size();++i)
+    {
+        const auto& l=b.links[i];
+        if(b.trees[l.tree].dofs>256 && l.dofs) ids.push_back(i);
+    }
+    if(ids.empty()) return true;
+    const PxU32 n=PxU32(ids.size()),blocks=(n+31)/32;
+    Array<PxgArticulationCoreDesc> core;
+    Array<PxgArticulation> arts(n);
+    Array<PxgArticulationBlockData> trees(blocks);
+    Array<PxgArticulationBlockLinkData> pairs(2*blocks);
+    Array<PxgArticulationBlockDofData> axes(3*blocks);
+    Array<float> p(3*n),v(3*n),acc(3*n);
+    auto& c=core[0];
+    c.nbArticulations=n;
+    c.isExternalForcesEveryTgsIterationEnabled=false;
+    c.articulations=arts.p;
+    c.mMaxLinksPerArticulation=2;
+    c.mMaxDofsPerArticulation=3;
+    c.mArticulationBlocks=trees.p;
+    c.mArticulationLinkBlocks=pairs.p;
+    c.mArticulationDofBlocks=axes.p;
+    for(PxU32 k=0;k<n;++k)
+    {
+        const auto& l=b.links[ids[k]];
+        const auto t=b.trees[l.tree];
+        const PxU32 lane=l.tree%32,index=l.tree/32,src=index*nl+(ids[k]-t.first);
+        const PxU32 bidx=k/32,dst=k%32;
+        auto& tree=trees[bidx];
+        tree.mNumLinks[dst]=2;
+        tree.mTotalDofs[dst]=l.dofs;
+        tree.mStateDirty[dst]=0;
+        tree.mFlags[dst]=PxArticulationFlag::eFIX_BASE;
+        tree.mArticulationIndex[dst]=k;
+        arts[k].jointPositions=p.p+3*k;
+        arts[k].jointVelocities=v.p+3*k;
+        arts[k].jointAccelerations=acc.p+3*k;
+        pairs[bidx*2].mAccumulatedPose.q[dst]=links[index*nl+(l.parent-t.first)].mAccumulatedPose.q[lane];
+        auto& child=pairs[bidx*2+1];
+        child.mAccumulatedPose.q[dst]=links[src].mAccumulatedPose.q[lane];
+        child.mRelativeQuat[dst]=links[src].mRelativeQuat[lane];
+        child.mParents[dst]=child.mJointOffset[dst]=0;
+        child.mJointType[dst]=PxU8(l.jointType);
+        child.mDofs[dst]=PxU8(l.dofs);
+        for(PxU32 j=0;j<l.dofs;++j)
+        {
+            auto& d=axes[bidx*3+j];
+            const auto& original=dofs[index*nd+(l.dof-t.dof)+j];
+            d.mJointPositions[dst]=original.mJointPositions[lane];
+            d.mJointVelocities[dst]=d.mJointUnconstrainedVelocities[dst]=d.mJointAccel[dst]=0;
+            storeSpatialVector(d.mLocalMotionMatrix,loadSpatialVector(original.mLocalMotionMatrix,lane),dst);
+        }
+    }
+    updateBodiesLaunch1T<<<(blocks+3)/4,dim3(32,4)>>>(core.p,b.gravityDt.w,false);
+    checkCuda(cudaGetLastError());
+    checkCuda(cudaDeviceSynchronize());
+    for(PxU32 k=0;k<n;++k)
+    {
+        const auto& l=b.links[ids[k]];
+        for(PxU32 j=0;j<l.dofs;++j) positions[l.dof+j]=p[3*k+j];
+    }
+    return true;
 }
 
 bool writeBatch(FILE* file,const regression::articulation::Batch& b)
@@ -415,10 +489,12 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
     // set to zero after setup, using the same unmodified solve kernels.
     const unsigned controlRuns=b.guarded?2u:1u;
     const unsigned fixedRuns=controlRuns+unsigned(b.substeps || !b.tgs);
-    for(unsigned run=0;run<fixedRuns+unsigned(b.integrate);++run)
+    const unsigned traceRuns=fixedRuns+unsigned(b.integrate);
+    for(unsigned run=0;run<traceRuns+unsigned(b.finalize);++run)
     {
         const bool sequence=run>=controlRuns;
-        const bool integrate=run==fixedRuns;
+        const bool finalize=run==traceRuns;
+        const bool integrate=run>=fixedRuns;
         for(PxU32 a=0;a<n;++a)
         {
             const auto t=b.trees[a];
@@ -431,6 +507,8 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
                 auto& l=links[a/32*nl+i];
                 if(integrate)
                 {
+                    l.mAccumulatedPose.p[lane]=xyzw(b.links[t.first+i].position);
+                    l.mAccumulatedPose.q[lane]=xyzw(b.links[t.first+i].rotation);
                     const Frame& f=b.frames[t.first+i];
                     auto quat=[](Vec q){return PxQuat(q.x,q.y,q.z,q.w);};
                     const PxQuat relative=(quat(f.childQ)*quat(f.parentQ).getConjugate()).getNormalized();
@@ -463,6 +541,7 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
             for(PxU32 j=0;j<t.dofs;++j)
             {
                 auto& d=dofs[a/32*nd+j];
+                if(finalize) d.mJointPositions[lane]=b.controls[t.dof+j].state.x;
                 if(sequence) d.mJointVelocities[lane]=d.mJointUnconstrainedVelocities[lane];
                 d.mDeferredQstZ[lane]=0.f;
                 auto& row=d.mConstraintData;
@@ -595,7 +674,7 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
                     checkCuda(cudaGetLastError());
                     checkCuda(cudaDeviceSynchronize());
                     for(PxU32 a=0;a<n;++a) if(trees[a/32].mStateDirty[a%32]) return false;
-                    if(!writeOutput()) return false;
+                    if(!finalize && !writeOutput()) return false;
                     saved=true;
                 }
                 if(b.substeps && !it.velocity && it.order!=AfterContacts)
@@ -603,10 +682,10 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
                     artiApplyTgsSubstepForces<<<(n+127)/128,128>>>(core.p,b.stepDt);
                     checkCuda(cudaGetLastError());
                     checkCuda(cudaDeviceSynchronize());
-                    if(!writeState()) return false;
+                    if(!finalize && !writeState()) return false;
                 }
                 iterate(it);
-                if(!writeState()) return false;
+                if(!finalize && !writeState()) return false;
                 if(b.tgs && !it.velocity && it.order!=BeforeContacts)
                 {
                     if(integrate)
@@ -616,10 +695,10 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
                         checkCuda(cudaDeviceSynchronize());
                         for(PxU32 a=0;a<n;++a) if(trees[a/32].mStateDirty[a%32]) return false;
                     }
-                    if(!writeOutput()) return false;
+                    if(!finalize && !writeOutput()) return false;
                 }
             }
-            if(saved!=save || !writeOutput()) return false;
+            if(saved!=save || (!finalize && !writeOutput())) return false;
         }
         else
         {
@@ -630,6 +709,47 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
                 if(!writeOutput()) return false;
             }
         }
+        if(finalize)
+        {
+            // Exercise the dirty path: no output kernel between the final
+            // velocity iteration and the SDK's frame update.
+            const size_t count=b.dofs.size();
+            Array<float> jp(count+1),jv(count+1),ja(count+1);
+            for(PxU32 a=0;a<n;++a)
+            {
+                const auto& t=b.trees[a];
+                arts[a].jointPositions=jp.p+t.dof;
+                arts[a].jointVelocities=jv.p+t.dof;
+                arts[a].jointAccelerations=ja.p+t.dof;
+                if(!trees[a/32].mStateDirty[a%32]) return false;
+            }
+            std::vector<float> corrected(count);
+            if(b.tgs && !isolatedPositions(b,nl,nd,links,dofs,corrected)) return false;
+            updateBodiesLaunch1T<<<(blocks+3)/4,dim3(32,4)>>>(core.p,b.gravityDt.w,!b.tgs);
+            checkCuda(cudaGetLastError());
+            checkCuda(cudaDeviceSynchronize());
+            std::vector<regression::articulation::FrameSample> samples(b.links.size());
+            std::vector<Vec> results(count);
+            for(PxU32 a=0;a<n;++a)
+            {
+                const auto t=b.trees[a];
+                const PxU32 lane=a%32;
+                if(trees[a/32].mStateDirty[lane]) return false;
+                for(PxU32 i=0;i<t.count;++i)
+                {
+                    const auto& l=links[a/32*nl+i];
+                    const auto p=l.mAccumulatedPose.p[lane],q=l.mAccumulatedPose.q[lane];
+                    samples[t.first+i]={{p.x,p.y,p.z,0},{q.x,q.y,q.z,q.w},
+                        pack(loadSpatialVector(l.mMotionVelocity,lane)),
+                        pack(loadSpatialVector(l.mSolverSpatialDeltaVel,lane)),
+                        pack(loadSpatialVector(l.mConstraintForces,lane)),
+                        b.substeps?pack(isolated[t.first+i]):Spatial{}};
+                }
+                for(PxU32 i=t.dof;i<t.dof+t.dofs;++i)
+                    results[i]={b.tgs && t.dofs>256?corrected[i]:jp[i],jv[i],ja[i],jp[i]};
+            }
+            if(!writeArray(file,samples) || !writeArray(file,results)) return false;
+        }
     }
     return true;
 }
@@ -637,6 +757,6 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
 bool writeArticulations(FILE* file)
 {
     for(unsigned i=0;i<regression::articulation::batchCount;++i) if(!cudaArticulation::writeBatch(file,regression::articulation::Batch(i))) return false;
-    std::printf("Upstream forwardDynamics: 16 articulation batches, 12 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, internal rows, PGS/TGS sweeps, velocity output, PGS position velocity save, TGS substep forces and pose integration\n");
+    std::printf("Upstream forwardDynamics: 16 articulation batches, 12 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, internal rows, PGS/TGS sweeps, velocity output, PGS position velocity save, TGS substep forces pose integration and frame update\n");
     return true;
 }

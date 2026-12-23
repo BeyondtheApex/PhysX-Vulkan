@@ -16,12 +16,12 @@ class ArticulationInertia final : public ComputePass
         float elapsed,bias,invDt;
         PxU32 flags;
     } p={};
-    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step;
+    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame;
     VkBuffer output=VK_NULL_HANDLE;
     bool recordSolver(VkCommandBuffer target,ComputePass& stage,PxU32 phase,PxU32 flags);
 public:
     struct JointSetup { const Buffer& input; float stepDt; bool tgs; bool solve=false; bool integrate=false; };
-    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner) {}
+    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner) {}
     bool init();
     // Scratch only. Check status before consuming COM or link results. Bindings must
     // remain unchanged until all recorded commands complete.
@@ -36,7 +36,7 @@ public:
     // planes. The first two hold linear and angular output velocities.
     // The last two store TGS linear and angular displacement on output,
     // or PGS position-iteration velocities after recordSaveVelocity.
-    // Optional TGS StepState[links] stores accumulated poses and deltas.
+    // Optional StepState[links] stores accumulated poses and deltas.
     // Tree[trees] and five Vec per link for DFS follow.
     // The final pathCapacity Vec entries are shared
     // by ordered, disjoint [pathBegin,pathBegin+pathCount) slices. Reserve
@@ -71,6 +71,10 @@ public:
     // End a TGS position iteration. Consume pending impulses and advance
     // joint coordinates, poses and accumulated motion by the configured dt.
     bool recordStep(VkCommandBuffer target);
+    // Once after PGS save or the last TGS substep and velocity iterations.
+    // Replaces joint .x/.w with total acceleration/position and, when
+    // using substep forces, isolated Z with its projection up the tree.
+    bool recordFinalize(VkCommandBuffer target);
     // Consume pending impulses once, update joint and link speeds in place
     // and export solver planes. Can also be called on a clean tree.
     bool recordOutputVelocity(VkCommandBuffer target);

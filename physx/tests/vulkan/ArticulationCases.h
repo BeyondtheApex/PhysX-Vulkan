@@ -8,6 +8,12 @@ namespace regression { namespace articulation {
 using namespace physx::vk::articulation;
 using physx::vk::articulation::Vec;
 constexpr unsigned batchCount=16;
+struct FrameSample
+{
+    Vec position,rotation;
+    Spatial velocity,solverDelta,constraintForces,externalChain;
+};
+static_assert(sizeof(FrameSample)==160,"Frame sample ABI");
 struct Batch
 {
     std::vector<Tree> trees;
@@ -16,7 +22,7 @@ struct Batch
     std::vector<Frame> frames;
     std::vector<Control> controls;
     float stepDt;
-    bool tgs,guarded,integrate;
+    bool tgs,guarded,integrate,finalize;
     unsigned velocityReads;
     std::vector<Iteration> iterations;
     std::vector<SelfImpulse> requests;
@@ -27,6 +33,7 @@ struct Batch
     explicit Batch(uint32_t mode) : gravityDt{0.75f,-9.81f,-1.25f,mode<2?1.f/60.f:1.f/120.f},substeps((mode&1)!=0),local(mode>=4)
     {
         tgs=mode%2!=0;
+        finalize=mode>=10;
         integrate=mode==11 || mode==13 || mode==15;
         velocityReads=mode>=10?3:2;
         guarded=mode==8 || mode==9;

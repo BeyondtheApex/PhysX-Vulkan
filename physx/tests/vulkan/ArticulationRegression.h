@@ -33,7 +33,7 @@ struct DeviceBatch
            !joints.create(pass.ctx,b.frames.size()*sizeof(Frame)+b.controls.size()*sizeof(Control),true) ||
            !queries.create(pass.ctx,b.requests.size()*sizeof(SelfImpulse),true) ||
            !scratch.create(pass.ctx,pass.bytes(uint32_t(b.trees.size()),uint32_t(b.links.size()),uint32_t(b.dofs.size()),
-                                              b.local,uint32_t(b.requests.size()),b.pathCells,true,true,b.integrate),true)) return false;
+                                              b.local,uint32_t(b.requests.size()),b.pathCells,true,true,b.integrate || b.finalize),true)) return false;
         std::memcpy(joints.mapped,b.frames.data(),b.frames.size()*sizeof(Frame));
         if(!b.controls.empty()) std::memcpy(static_cast<Frame*>(joints.mapped)+b.frames.size(),b.controls.data(),b.controls.size()*sizeof(Control));
         std::memcpy(queries.mapped,b.requests.data(),size_t(queries.size));
@@ -58,7 +58,7 @@ struct DeviceBatch
         if(status!=expected) std::fprintf(stderr,"Inertia status %u expected %u\n",status,expected);
         return status==expected;
     }
-    template<typename Check> bool solverSequence(const Batch& b,bool integrate,Check check)
+    template<typename Check> bool solverSequence(const Batch& b,bool integrate,Check check,bool finalize=false)
     {
         pass.record(pass.cmd);
         bool saved=false;
@@ -66,19 +66,22 @@ struct DeviceBatch
         {
             if(!b.tgs && it.velocity && !saved)
             {
-                if(!pass.recordSaveVelocity(pass.cmd) || !pass.recordOutputVelocity(pass.cmd) ||
-                   !check("save",true,false)) return false;
+                if(!pass.recordSaveVelocity(pass.cmd) ||
+                   (!finalize && (!pass.recordOutputVelocity(pass.cmd) || !check("save",true,false)))) return false;
                 saved=true;
             }
             if(b.substeps && !it.velocity && it.order!=AfterContacts &&
                (!pass.recordSubstepForces(pass.cmd) || !check("force",false,false))) return false;
             if(!pass.recordIteration(pass.cmd,it) || !check("iteration",false,false)) return false;
             if(b.tgs && !it.velocity && it.order!=BeforeContacts &&
-               ((integrate && !pass.recordStep(pass.cmd)) || !pass.recordOutputVelocity(pass.cmd) || !check("velocity",true,false))) return false;
+               ((integrate && !pass.recordStep(pass.cmd)) ||
+                (!finalize && (!pass.recordOutputVelocity(pass.cmd) || !check("velocity",true,false))))) return false;
         }
+        if(finalize && !pass.recordFinalize(pass.cmd)) return false;
         return pass.recordOutputVelocity(pass.cmd) && check("final",true,true);
     }
-    bool resident(const Batch& b,const DeviceBatch& staging,const std::vector<unsigned char>& prior,bool sequence=false,bool integrate=false)
+    bool resident(const Batch& b,const DeviceBatch& staging,const std::vector<unsigned char>& prior,
+                  bool sequence=false,bool integrate=false,bool finalize=false)
     {
         using physx::vk::Buffer;
         if(!ranges.create(pass.ctx,staging.ranges.size,false) || !links.create(pass.ctx,staging.links.size,false) ||
@@ -123,7 +126,7 @@ struct DeviceBatch
         };
         if(sequence)
         {
-            if(!solverSequence(b,integrate,[](const char*,bool,bool){return true;})) return false;
+            if(!solverSequence(b,integrate,[](const char*,bool,bool){return true;},finalize)) return false;
             download();
             return pass.finish() && !std::memcmp(prior.data(),staging.scratch.mapped,prior.size());
         }
@@ -197,7 +200,7 @@ struct DeviceBatch
                                 b.gravityDt,tgs && b.substeps,local,ranges,links,dofs,scratch,
                                 &queries,uint32_t(b.requests.size()),b.pathCells,&setup);
         };
-        if(verify(false,true,true) || verify(true,false,true) || verify(true,true,false) ||
+        if(verify(false,true,true) || !verify(true,false,true) || pass.recordStep(pass.cmd) || verify(true,true,false) ||
            bind(b,small,true) || pass.recordStep(pass.cmd) || !bind(b,scratch,true)) return false;
         // A fixed joint has no constraint rows. Its frames still determine its pose.
         auto& frame=static_cast<Frame*>(joints.mapped)[1];
@@ -329,6 +332,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     uint32_t exported=0,outputBad=0,reads=0;
     uint32_t tracePhases=0,traceValues=0,traceBad=0;
     uint32_t stepPhases=0,stepValues=0,stepBad=0;
+    uint32_t frames=0,frameValues=0,frameBad=0,aliases=0;
     uint32_t wrapped=0,unwrapped=0;
     float peakRest=0;
     for(unsigned mode=0;mode<batchCount;++mode)
@@ -514,6 +518,79 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
             DeviceBatch device(pass);
             if(!device.resident(b,gpu,finalState,true,integrate)) return false;
         }
+        if(b.finalize)
+        {
+            if(!gpu.bind(b,gpu.scratch,true)) return false;
+            auto rejectFinalize=[&]()
+            {
+                return pass.begin() && pass.recordFinalize(pass.cmd) && pass.finish() &&
+                       *static_cast<const uint32_t*>(gpu.scratch.mapped)==BadSequence;
+            };
+            if(mode<=11 && (!gpu.dispatch(0) || !rejectFinalize())) return false;
+            if(!pass.begin() || !gpu.solverSequence(b,true,[](const char*,bool,bool){return true;},true) ||
+               !pass.finish() || *static_cast<const uint32_t*>(gpu.scratch.mapped)) return false;
+            const size_t poseOffset=resultBytes+feedbackBytes+4*linkCount*sizeof(Vec);
+            const auto* data=static_cast<const unsigned char*>(gpu.scratch.mapped);
+            const auto* pose=reinterpret_cast<const StepState*>(data+poseOffset);
+            const auto* feedback=reinterpret_cast<const SolverFeedback*>(data+resultBytes);
+            const auto* motion=reinterpret_cast<const Acceleration*>(data+motionOffset);
+            const auto* joint=reinterpret_cast<const Vec*>(motion+linkCount);
+            const auto* inertia=reinterpret_cast<const Inertia*>(data+(1+b.trees.size())*sizeof(Vec));
+            std::vector<FrameSample> samples(linkCount);
+            std::vector<Vec> results(dofCount);
+            if(!ref.read(reinterpret_cast<char*>(samples.data()),linkCount*sizeof(FrameSample)) ||
+               !ref.read(reinterpret_cast<char*>(results.data()),dofCount*sizeof(Vec))) return false;
+            auto compare=[&](const char* kind,size_t i,size_t slot,float x,float y)
+            {
+                ++frameValues;
+                if(!std::isfinite(x) || !std::isfinite(y) || x!=y)
+                {
+                    if(++frameBad<=16) std::fprintf(stderr,"Frame mode %u %s %zu slot %zu: %.9g vs CUDA %.9g\n",
+                                                    mode,kind,i,slot,double(x),double(y));
+                }
+            };
+            std::vector<bool> alias(dofCount);
+            for(size_t i=0;i<linkCount;++i)
+            {
+                const FrameSample actual={pose[i].position,pose[i].rotation,motion[i].velocity,feedback[i].deltaVelocity,
+                                          feedback[i].constraintForces,inertia[i].isolatedZ};
+                float x[sizeof(FrameSample)/4],y[sizeof(FrameSample)/4];
+                std::memcpy(x,&actual,sizeof(actual));
+                std::memcpy(y,&samples[i],sizeof(actual));
+                for(size_t k=0;k<sizeof(actual)/4;++k) compare("link",i,k,x[k],y[k]);
+                const Link& l=b.links[i];
+                const uint32_t offset=l.dof-b.trees[l.tree].dof;
+                if(b.tgs && offset>=256 && (l.jointType==2 || l.jointType==4))
+                    for(uint32_t k=0;k<l.dofs;++k)
+                        alias[l.dof+k]=alias[l.dof-(offset&~255u)+k]=true;
+            }
+            for(size_t j=0;j<dofCount;++j)
+            {
+                const Vec r=results[j];
+                compare("joint",j,0,joint[j].w,r.x);
+                compare("joint",j,1,joint[j].y,r.y);
+                compare("joint",j,2,joint[j].x,r.z);
+                // The only permitted raw vs isolated CUDA discrepancy is
+                // in the source or destination of an 8-bit offset alias.
+                if(!std::isfinite(r.w)) return false;
+                if(r.x!=r.w)
+                {
+                    if(!alias[j]) return false;
+                    ++aliases;
+                }
+            }
+            ++frames;
+            std::vector<unsigned char> finalState(data,data+poseOffset+linkCount*sizeof(StepState));
+            if(mode<=11 && !rejectFinalize()) return false;
+            if(mode==12 || mode==13)
+            {
+                if(!pass.begin() || !pass.recordIteration(pass.cmd,b.iterations.back()) || !pass.finish() ||
+                   *static_cast<const uint32_t*>(gpu.scratch.mapped)!=BadSequence) return false;
+            }
+            std::memset(gpu.scratch.mapped,0xff,finalState.size());
+            DeviceBatch device(pass);
+            if(!device.resident(b,gpu,finalState,true,true,true)) return false;
+        }
         compared+=uint32_t(n);
         links+=uint32_t(b.links.size());
         trees+=uint32_t(b.trees.size());
@@ -536,6 +613,9 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     std::printf("Articulation PGS save and TGS forces: %u phases, %u/%u differences\n",tracePhases,traceBad,traceValues);
     std::printf("Articulation TGS integration: %u phases, %u/%u differences\n",stepPhases,stepBad,stepValues);
     std::printf("Articulation revolute: %u wrapped, %u continued beyond two pi\n",wrapped,unwrapped);
-    return wrapped && unwrapped && stepPhases==47 && !stepBad && tracePhases==187 && !traceBad && reads==38 && !outputBad && bad==0 && singular==2 && solveBad==0 && nonfinite==250 && peakRest>0;
+    std::printf("Articulation frame: %u batches, %u/%u differences, %u raw CUDA offset aliases\n",frames,frameBad,frameValues,aliases);
+    return frames==6 && frameValues==896033 && !frameBad && aliases &&
+           wrapped && unwrapped && stepPhases==47 && !stepBad && tracePhases==187 && !traceBad &&
+           reads==38 && !outputBad && bad==0 && singular==2 && solveBad==0 && nonfinite==250 && peakRest>0;
 }
 } }

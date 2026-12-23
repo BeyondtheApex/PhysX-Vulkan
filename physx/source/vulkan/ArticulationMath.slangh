@@ -60,6 +60,27 @@ Pair pairOf(float3 top,float3 bottom)
     Pair v={top,bottom};
     return v;
 }
+
+float mass(uint i) { return asfloat(scratch[base(i)].w); }
+float3 momentum(Mat inertia,Pair v,float3 r,float3 origin,float m)
+{
+    return mad(orderedCross(r,v.bottom-origin),m.xxx,apply(inertia,v.top));
+}
+Mat translate(Mat inertia,float3 r,float m)
+{
+    // [r]x^T [r]x reuses both rounded x^2 and z^2 on the middle diagonal.
+    precise float x2=r.x*r.x,z2=r.z*r.z;
+    precise float3 off=-r.xxy*r.yzz;
+    Mat s=columns(float3(mad(r.y,r.y,z2),off.x,off.y),
+                  float3(off.x,x2+z2,off.z),float3(off.y,off.z,mad(r.y,r.y,x2)));
+    return columns(mad(s.x,m.xxx,inertia.x),mad(s.y,m.xxx,inertia.y),mad(s.z,m.xxx,inertia.z));
+}
+float3 angularCorrection(Mat compound,float3 preAngular,float3 postAngular)
+{
+    precise float len=sqrt(inner(postAngular,postAngular));
+    float ratioDelta=len==0?0:mad(sqrt(inner(preAngular,preAngular)),1.0/max(len,1.17549435e-38),-1.0);
+    return apply(inverseJoint(compound),postAngular*ratioDelta);
+}
 #ifdef ARTICULATION_JOINTS
 Pair neg(Pair a) { return pairOf(-a.top,-a.bottom); }
 void storePair(uint at,Pair a) { spatial(at,a.top,a.bottom); }

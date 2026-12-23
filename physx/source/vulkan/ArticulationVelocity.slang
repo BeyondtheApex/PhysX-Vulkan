@@ -117,6 +117,7 @@ void flushVelocity(uint a,uint4 t,bool save)
     }
     if(save)
     {
+        scratch[traversalBase(root)].w=1;
         for(uint j=t.z;j<t.z+t.w;++j)
         {
             uint at=jointBase(j);
@@ -137,6 +138,11 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     InterlockedOr(scratch[0].x,0,status);
     if(status!=0) return;
     uint4 t=scratch[treeBase(a)];
-    if(p.phase==13) applySubstepForces(t);
+    uint state=scratch[traversalBase(t.x)].w;
+    // Frozen poses allow only the final flush. A completed frame may
+    // still publish its velocity planes, but cannot accept new impulses.
+    if((state==2 && p.phase!=15) || (state==3 && p.phase!=12) ||
+       (state!=0 && p.phase==14)) fail(512);
+    else if(p.phase==13) applySubstepForces(t);
     else flushVelocity(a,t,p.phase==14);
 }

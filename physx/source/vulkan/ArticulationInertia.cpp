@@ -28,6 +28,9 @@ bool ArticulationInertia::init()
     static const PxU32 stepCode[]={
 #include "ArticulationStep.inl"
     };
+    static const PxU32 frameCode[]={
+#include "ArticulationFrame.inl"
+    };
     static const PxU32 velocityCode[]={
 #include "ArticulationVelocity.inl"
     };
@@ -45,6 +48,7 @@ bool ArticulationInertia::init()
            response.create(responseCode,sizeof(responseCode),sizeof(Params),4) &&
            selfResponse.create(selfCode,sizeof(selfCode),sizeof(Params),4) &&
            step.create(stepCode,sizeof(stepCode),sizeof(Params),4) &&
+           frame.create(frameCode,sizeof(frameCode),sizeof(Params),4) &&
            velocity.create(velocityCode,sizeof(velocityCode),sizeof(Params),4) &&
            solver.create(solveCode,sizeof(solveCode),sizeof(Params),4) &&
            joints.create(jointCode,sizeof(jointCode),sizeof(Params),4) &&
@@ -59,7 +63,7 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
     if(!trees || links<trees || !(g.w>0) || !PxIsFinite(g.w) || !PxIsFinite(1.f/g.w) ||
        !PxIsFinite(g.x) || !PxIsFinite(g.y) || !PxIsFinite(g.z)) return false;
     if((requests!=NULL)!=(pairs!=0) || (!pairs && pathCapacity)) return false;
-    if(setup && setup->integrate && (!local || !setup->solve || !setup->tgs)) return false;
+    if(setup && setup->integrate && (!local || !setup->solve)) return false;
     if(setup && (!PxIsFinite(setup->stepDt) || !(setup->stepDt>0) || !PxIsFinite(1.f/setup->stepDt) || setup->stepDt>g.w ||
                  (!setup->tgs && setup->stepDt!=g.w))) return false;
     const Buffer* buffers[]={&ranges,&input,&motion,&scratch,requests,setup?&setup->input:NULL};
@@ -91,7 +95,11 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
         {
             solver.updateBindings(buffers,4);
             velocity.updateBindings(buffers,4);
-            if(setup->integrate) step.updateBindings(buffers,4);
+            if(setup->integrate)
+            {
+                step.updateBindings(buffers,4);
+                frame.updateBindings(buffers,4);
+            }
         }
     }
     p={g,trees,links,dofs,substeps?1u:0u,0,0,local?1u:0u,pairs,pathCapacity,
@@ -169,8 +177,15 @@ bool ArticulationInertia::recordSaveVelocity(VkCommandBuffer target)
 }
 bool ArticulationInertia::recordStep(VkCommandBuffer target)
 {
-    if(!target || !output || p.setup!=3) return false;
+    if(!target || !output || p.setup!=3 || !p.tgs) return false;
     return recordSolver(target,velocity,15,0) && recordSolver(target,step,16,0);
+}
+bool ArticulationInertia::recordFinalize(VkCommandBuffer target)
+{
+    if(!target || !output || p.setup!=3) return false;
+    // Freeze the position solution before applying deferred velocity impulses.
+    return recordSolver(target,step,17,0) && recordSolver(target,velocity,15,0) &&
+           recordSolver(target,frame,18,0);
 }
 bool ArticulationInertia::recordOutputVelocity(VkCommandBuffer target)
 {

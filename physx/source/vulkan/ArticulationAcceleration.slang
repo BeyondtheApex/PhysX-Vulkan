@@ -16,7 +16,6 @@ float jointSpeed(uint j)
     if(p.local!=0) return asfloat(scratch[worldBase(j)].w);
     return motion[j].angularSpeed.w;
 }
-float mass(uint i) { return asfloat(scratch[base(i)].w); }
 void savePair(uint dst,Pair v) { spatial(dst,v.top,v.bottom); }
 Pair rootAcceleration(uint a,uint i,bool internal)
 {
@@ -61,19 +60,6 @@ Pair childAcceleration(uint i,bool internal)
     return acc;
 }
 
-float3 momentum(Mat inertia,Pair v,float3 r,float3 origin,float m)
-{
-    return mad(orderedCross(r,v.bottom-origin),m.xxx,apply(inertia,v.top));
-}
-Mat translate(Mat inertia,float3 r,float m)
-{
-    // [r]x^T [r]x reuses both rounded x^2 and z^2 on the middle diagonal.
-    precise float x2=r.x*r.x,z2=r.z*r.z;
-    precise float3 off=-r.xxy*r.yzz;
-    Mat s=columns(float3(mad(r.y,r.y,z2),off.x,off.y),
-                  float3(off.x,x2+z2,off.z),float3(off.y,off.z,mad(r.y,r.y,x2)));
-    return columns(mad(s.x,m.xxx,inertia.x),mad(s.y,m.xxx,inertia.y),mad(s.z,m.xxx,inertia.z));
-}
 void correctMomentum(Tree t,float4 center,Mat compound,float3 preLinear,float3 postLinear,float3 preAngular)
 {
     float3 origin=postLinear*center.w;
@@ -84,9 +70,7 @@ void correctMomentum(Tree t,float4 center,Mat compound,float3 preLinear,float3 p
         float3 r=links[i].position.xyz-center.xyz;
         postAngular+=momentum(readMat(base(i)),readPair(accelBase(i)+4),r,origin,mass(i));
     }
-    precise float len=sqrt(inner(postAngular,postAngular));
-    float ratioDelta=len==0?0:mad(sqrt(inner(preAngular,preAngular)),1.0/max(len,1.17549435e-38),-1.0);
-    float3 delta=apply(inverseJoint(compound),postAngular*ratioDelta);
+    float3 delta=angularCorrection(compound,preAngular,postAngular);
     for(uint i=t.first;i<end;++i)
     {
         float3 d=orderedCross(links[i].position.xyz-center.xyz,delta);
