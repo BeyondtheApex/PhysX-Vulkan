@@ -37,6 +37,8 @@ python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validatio
 
 当前格式为 `PhysX-4f5f4773/Particles/4`，调整了密集样本的初始状态，并加入 `ps_selfCollisionLaunch` 对照。普通粒子覆盖 8、33、48、96 四种邻域上限。3,793,100 个邻居条目中，49,152 个粒子的邻域超过 32 条，逐项比较计数、顺序、冲量清零和未用槽位均一致。整个批次同时复查上述位置、速度与排序输出，九种失败输入均验证除状态字外原值不变。原版会在达到指定邻域上限时停止搜索。设备缓冲区不够容纳指定上限时 Vulkan 拒绝录制，不会缩小上限。
 
+[CUDA 弥散势单邻居实验](tests/vulkan/ParticlePotentialProbe.cuh)在同一粒子仅有一个有效邻居时，将第二个未使用的槽设成 1 和 2。两个索引始终指向有效粒子。原版 [calculateDensityAndPotential](source/gpusimulationcontroller/src/CUDA/particlesystem.cu) 在读入首邻居位置后先增加偏移量，再使用新偏移读入首个速度。实验中密度均为 0.25，第二个势分量均为 0.5，速度散度从 2 变为 4。该实验仅记录原始行为，不将未使用槽位的内容设为 Vulkan 合约，不改变邻域对照文件。Vulkan 计算需按有效邻居读取匹配的位置和速度并另测此差异。
+
 这些内核尚未接入公开粒子场景。5.9.1 的 `NpPhysics` 在无 CUDA 构建时不创建 PBD 粒子系统、材料和粒子缓冲区。仍需实现 GPU 密度、约束求解、刚柔体耦合、弥散粒子生成和回写，接入材料、缓冲区、回调和场景生命周期。不得将独立内核通过记为粒子系统已可用。
 
 ## 复现

@@ -47,6 +47,8 @@ extern "C" __global__ void radixSortMultiCalculateRanksLaunchWithoutCount(PxgRad
 extern "C" __global__ void ps_selfCollisionLaunch(const PxgParticleSystem*,PxU32);
 extern "C" __global__ void ps_reorderDataAndFindCellStartLaunch(const PxgParticleSystem*,PxU32);
 
+#include "ParticlePotentialProbe.cuh"
+
 static void order(Case& c,PxgParticleSystem& ps,std::ofstream& out)
 {
     const U n=c.n,padded=(n+3)&~3u,cells=c.cells();
@@ -166,6 +168,7 @@ static void run(Case& c,std::ofstream& out)
 int main(int argc,char** argv)
 {
     if(argc!=2) return 2;
+    if(!probePotential()) return 5;
     std::ofstream out(argv[1],std::ios::binary);
     out.write(version,sizeof(version));
     for(U n:sizes) for(U flags=0;flags<7;++flags)
