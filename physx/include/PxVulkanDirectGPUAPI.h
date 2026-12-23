@@ -85,6 +85,49 @@ struct PxVulkanD6Read
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxGetVulkanD6JointData(
     PxScene& scene, PxVulkanContext& context, const PxVulkanD6Read& request);
 
+// Self-contained snapshot of the most recent discrete contact stream.
+// The header at byteOffset is followed by pairCount pairs and their payloads.
+// Status is zero on success. Bits 0 (maxPairs), 1 (dataBytes) and 2 (32-bit
+// offset overflow) mean only the header was written. Counts and requiredBytes
+// include every pair even on rejection. requiredBytes saturates at PX_MAX_U32.
+struct PxVulkanContactHeader
+{
+    PxU32 status, pairCount, requiredBytes, reserved;
+};
+
+// Byte offsets relative to the header, replacing PxGpuContactPair device
+// pointers. Points use PxContact or compressed PxExtendedContact. When the
+// first patch has eHAS_FACE_INDICES the PxU32 face indices follow the forces.
+// Actor values are opaque host identities, valid only while the actors live.
+struct PxVulkanContactPair
+{
+    PxU32 contactPatches, contactPoints, contactForces, frictionPatches;
+    PxU32 transformCacheRef0, transformCacheRef1;
+    PxU16 nbContacts, nbPatches;
+    PxU32 pointStride;
+    PxU64 nodeIndex0, nodeIndex1; // PxNodeIndex::getInd()
+    PxU64 actor0, actor1;
+};
+
+struct PxVulkanContactRead
+{
+    VkBuffer data = VK_NULL_HANDLE;
+    VkDeviceSize dataBytes = 0; // total accessible bytes, including byteOffset
+    VkDeviceSize byteOffset = 0; // multiple of 16
+    PxU32 maxPairs = PX_MAX_U32;
+    // PhysX 5.9.1 CUDA excludes eMODIFY_CONTACTS from its GPU narrow
+    // phase. Set false to reproduce that exclusion for mixed scenes.
+    bool includeModified = true;
+    VkSemaphore wait = VK_NULL_HANDLE;
+    VkSemaphore signal = VK_NULL_HANDLE;
+};
+
+// Same access, queue and semaphore rules as PxGetVulkanRigidDynamicData.
+// With signal, check header.status after waiting. Without signal, a device
+// capacity rejection returns false and still publishes the header.
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxCopyVulkanContactData(
+    PxScene& scene, PxVulkanContext& context, const PxVulkanContactRead& request);
+
 // Same buffers, sizes, byte offsets and index lifetime as PxVulkanRigidRead.
 // Use PxRigidDynamicGPUAPIWriteType as indices into offsets. A batch applies
 // pose, velocities, force and torque in that order. Force and torque replace

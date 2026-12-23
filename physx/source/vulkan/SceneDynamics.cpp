@@ -3,6 +3,7 @@
 #include "SceneBodies.h"
 #include "SceneRead.h"
 #include "SceneD6Read.h"
+#include "SceneContactRead.h"
 #include "SceneWrite.h"
 #include "SceneShapes.h"
 #include "ScenePoses.h"
@@ -144,6 +145,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     RigidPartition partition;
     SceneJoints joints;
     SceneD6Read d6Reader;
+    SceneContactRead contactReader;
     TgsPartitionPlan plan;
     ContactEvents events;
     PartitionBucket bucket={};
@@ -207,6 +209,7 @@ public:
           ll(low),bp(broad),bounds(shapeBounds),np(sceneDevice(bp)),modify(np.ctx),thresholds(np.ctx),
           mesh(np.ctx),geometryCache(np.ctx),meshQueries(np.ctx),meshForces(np.ctx),solver(np.ctx),sceneBodies(np.ctx),reader(np.ctx),
           sceneShapes(np.ctx,shapeCache(bp)),writer(np.ctx),scenePoses(np.ctx),partition(islands),d6Reader(np.ctx),
+          contactReader(np.ctx),
           maxPartitions(desc.gpuMaxNumPartitions),staticWidth(desc.gpuMaxNumStaticPartitions),
           substeps(desc.flags & PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS),
           pgs(desc.solverType==PxSolverType::ePGS),
@@ -219,6 +222,7 @@ public:
     ~SceneDynamics() override
     {
         d6Reader.wait();
+        contactReader.wait();
         for(PxU32 i=0;i<Count;++i) buffers[i].destroy(np.device);
     }
     void destroy() override { PX_DELETE_THIS; }
@@ -234,6 +238,11 @@ public:
     void setD6(PxU32 id,bool live)
     {
         if(!d6Reader.setOwner(id,live)) fail("D6 identity table",id);
+    }
+    bool getContacts(PxVulkanContext& context,const PxVulkanContactRead& request)
+    {
+        return &context==&np.ctx && !hasBroadPhaseError(bp) &&
+               contactReader.submit(request,buffers[Reports],buffers[Impulses],modify.reports());
     }
     bool getD6(PxVulkanContext& context,const PxVulkanD6Read& request)
     {
@@ -472,6 +481,7 @@ bool SceneDynamics::bindMeshes()
 
 bool SceneDynamics::collide()
 {
+    if(!contactReader.nextFrame(bucket.count)) return false;
     if(!primitives.reset(bucket.count) || !meshes.reset(bucket.count) || !firstSolver.resize(bucket.count)) return false;
     geometryCache.begin();
     PxU32 candidates=0;
@@ -675,6 +685,8 @@ bool SceneDynamics::collide()
         if(!modified && slot<n && out.nbContacts) out.contactForces=forces+locations[slot].firstPoint;
         const PxU32 friction=modified && out.nbPatches ? solverSlots()+modify.ranges[i].firstPatch : slot;
         out.frictionPatches=out.nbPatches ? reinterpret_cast<PxU8*>(forces+forceCount+13*friction) : NULL;
+        if(!contactReader.capture(bucket,i,slot>=n,modified,modified ? modify.reports() : buffers[Reports],
+                                  buffers[Impulses])) { ok=false; break; }
         History h=History::read(out);
         // An edited normal can split a persistent manifold without a raw
         // narrow-phase event. Leave unchanged partition lists in place.
@@ -1157,6 +1169,11 @@ const RigidShapeResult* integratedShape(const Dy::Context& dynamics,PxU32 id)
 PxVulkanContext& dynamicsDevice(Dy::Context& dynamics)
 {
     return static_cast<SceneDynamics&>(dynamics).deviceContext();
+}
+
+bool readContacts(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanContactRead& request)
+{
+    return static_cast<SceneDynamics&>(dynamics).getContacts(context,request);
 }
 
 bool readD6(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanD6Read& request)

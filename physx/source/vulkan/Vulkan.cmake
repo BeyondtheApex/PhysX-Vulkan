@@ -91,6 +91,8 @@ px_compile_compute(RigidShapes -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_
 px_compile_compute(SceneShapes -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(SceneRead -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(SceneD6Read)
+px_compile_compute(SceneContactRead)
+target_sources(PhysX PRIVATE "${_vk_src}/SceneContactRead.cpp")
 target_sources(PhysX PRIVATE "${_vk_src}/SceneD6Read.cpp")
 px_compile_compute(SceneWrite -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 target_sources(PhysX PRIVATE "${_vk_src}/SceneWrite.cpp")

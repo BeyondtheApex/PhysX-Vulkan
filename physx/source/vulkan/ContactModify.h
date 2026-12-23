@@ -26,6 +26,7 @@ public:
     PxArray<PxU32> owners,zeroThresholds;
     PxU32 points=0;
     explicit ContactModify(Context& ctx) : ComputePass(ctx) {}
+    const Buffer& reports() const { return packet; }
     ~ContactModify() { packet.destroy(device); }
     bool run(PxsContext& ll,const PartitionBucket& bucket,const Buffer& reports,PxU32 candidates);
     void gather(VkCommandBuffer target,const Buffer& source,VkDeviceSize pointOffset);

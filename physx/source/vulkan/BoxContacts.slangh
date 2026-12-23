@@ -20,7 +20,15 @@ BoxBasis basis(float4 q)
 }
 float3 columnOf(BoxBasis b,uint i) { return i==0 ? b.x : (i==1 ? b.y : b.z); }
 float3 inFrame(BoxBasis b,float3 v) { return float3(inner(b.x,v),inner(b.y,v),inner(b.z,v)); }
-float3 fromFrame(BoxBasis b,float3 v) { return mad(b.z,v.z,mad(b.x,v.x,b.y*v.y)); }
+float3 fromFrame(BoxBasis b,float3 v)
+{
+    // Near parallel edges amplify one ULP of endpoint error when the
+    // clipping interval divides by a small component of the direction.
+    precise float3 y=b.y*v.y;
+    precise float3 xy=mad(b.x,v.x,y);
+    precise float3 xyz=mad(b.z,v.z,xy);
+    return xyz;
+}
 BoxBasis relativeBasis(BoxBasis a,BoxBasis b)
 {
     BoxBasis c={inFrame(a,b.x),inFrame(a,b.y),inFrame(a,b.z)};
@@ -137,7 +145,8 @@ void boxContacts(inout Patch h,Shape a,Shape b,uint id)
     for(uint i=0;i<4;i++) {
         float2 uv=boxSigns(i);
         float3 vertex=k==0 ? float3(side,uv) : (k==1 ? float3(uv.x,side,uv.y) : float3(uv,side));
-        q[i]=fromFrame(C,vertex*inc.size)+offset;
+        precise float3 incident=fromFrame(C,vertex*inc.size)+offset;
+        q[i]=incident;
         inside[i]=margin>-q[i].z && all(abs(q[i].xy)<=ext);
         allInside=allInside && inside[i];
     }
@@ -155,7 +164,7 @@ void boxContacts(inout Patch h,Shape a,Shape b,uint id)
         if(inside[i]) pts[count++]=q[i];
         if(corner[i]) pts[count++]=r[i];
         if(allCorners || (inside[i] && inside[j]) || margin<=-max(q[i].z,q[j].z)) continue;
-        float3 dir=q[j]-q[i];
+        precise float3 dir=q[j]-q[i];
         float enter,leave;
         if(boxInterval(q[i],dir,ext,margin,enter,leave)) {
             if(!inside[i]) pts[count++]=mad(dir,enter,q[i]);

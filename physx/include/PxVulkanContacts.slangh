@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: Apache-2.0
+#ifndef PX_VULKAN_CONTACTS_SLANGH
+#define PX_VULKAN_CONTACTS_SLANGH
+// Device reader for PxCopyVulkanContactData. All offsets are in bytes.
+// Check the header after waiting for the signal. Node and actor identities
+// use low/high words so that shaderInt64 and buffer addresses are optional.
+namespace PxVk
+{
+struct ContactPair
+{
+    uint patches,points,forces,friction;
+    uint2 transformCache;
+    uint count,patchCount,pointStride;
+    uint2 node0,node1,actor0,actor1;
+};
+struct ContactPatch
+{
+    float4 massModification;
+    float3 normal;
+    float restitution,dynamicFriction,staticFriction,damping;
+    uint first,count,materialFlags,flags,material0,material1;
+};
+struct ContactPoint
+{
+    float3 position;
+    float separation;
+    float3 targetVelocity;
+    float maxImpulse,normalImpulse;
+    uint face;
+};
+struct FrictionAnchor
+{
+    float3 position,impulse;
+};
+
+// x = status, y = pair count, z = required byte count.
+uint3 header(ByteAddressBuffer data,uint base) { return data.Load3(base); }
+ContactPair pairAt(ByteAddressBuffer data,uint base,uint index)
+{
+    uint at=base+16+64*index;
+    uint4 offsets=data.Load4(at)+base;
+    uint4 info=data.Load4(at+16);
+    ContactPair p;
+    p.patches=offsets.x;
+    p.points=offsets.y;
+    p.forces=offsets.z;
+    p.friction=offsets.w;
+    p.transformCache=info.xy;
+    p.count=info.z&65535;
+    p.patchCount=info.z>>16;
+    p.pointStride=info.w;
+    p.node0=data.Load2(at+32);
+    p.node1=data.Load2(at+40);
+    p.actor0=data.Load2(at+48);
+    p.actor1=data.Load2(at+56);
+    return p;
+}
+ContactPatch patchAt(ByteAddressBuffer data,ContactPair p,uint index)
+{
+    uint at=p.patches+64*index;
+    ContactPatch h;
+    h.massModification=asfloat(data.Load4(at));
+    float4 n=asfloat(data.Load4(at+16));
+    h.normal=n.xyz;
+    h.restitution=n.w;
+    float3 m=asfloat(data.Load3(at+32));
+    h.dynamicFriction=m.x;
+    h.staticFriction=m.y;
+    h.damping=m.z;
+    uint3 info=data.Load3(at+44);
+    h.first=info.x&65535;
+    h.count=(info.x>>16)&255;
+    h.materialFlags=info.x>>24;
+    h.flags=info.y&65535;
+    h.material0=info.y>>16;
+    h.material1=info.z&65535;
+    return h;
+}
+// index is relative to the pair. Iterate [h.first, h.first+h.count).
+ContactPoint pointAt(ByteAddressBuffer data,ContactPair p,ContactPatch h,uint index)
+{
+    uint at=p.points+index*p.pointStride;
+    float4 v=asfloat(data.Load4(at));
+    float4 edit=float4(0,0,0,3.402823466e+38);
+    if(p.pointStride==32) edit=asfloat(data.Load4(at+16));
+    ContactPoint c;
+    c.position=v.xyz;
+    c.separation=v.w;
+    c.targetVelocity=edit.xyz;
+    c.maxImpulse=edit.w;
+    c.normalImpulse=asfloat(data.Load(p.forces+4*index));
+    c.face=0xffffffffu;
+    if((h.flags&1)!=0) c.face=data.Load(p.forces+4*(p.count+index));
+    return c;
+}
+uint anchorCount(ByteAddressBuffer data,ContactPair p,uint patchIndex)
+{
+    return data.Load(p.friction+52*patchIndex+48);
+}
+FrictionAnchor anchorAt(ByteAddressBuffer data,ContactPair p,uint patchIndex,uint anchorIndex)
+{
+    uint at=p.friction+52*patchIndex+12*anchorIndex;
+    FrictionAnchor a;
+    a.position=asfloat(data.Load3(at));
+    a.impulse=asfloat(data.Load3(at+24));
+    return a;
+}
+}
+#endif

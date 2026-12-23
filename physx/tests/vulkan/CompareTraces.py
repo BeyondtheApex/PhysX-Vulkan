@@ -320,6 +320,42 @@ def compare_d6_reads(expected, actual):
     print(f"{len(actual)} public D6 reads, max abs force/torque {worst}, max scaled impulse difference {scaled:.9g}")
 
 
+def compare_contact_reads(expected, actual):
+    keys = [(s, mixed, f, i) for s in (1, 0) for mixed in (0, 1)
+            for f in (1, 2, 3) for i in range(320) if not mixed or i // 64 not in (2, 4)]
+    if len(expected) != len(keys) or len(actual) != len(keys):
+        raise ValueError("Incomplete direct contact trace")
+    maxima = [0.0]*4
+    points = anchors = 0
+    for key, a, b in zip(keys, expected, actual):
+        left, right = a.split(), b.split()
+        if left[:5] != ["dc", *map(str, key)] or left[:14] != right[:14]:
+            raise ValueError(f"Direct contact identity or patch mismatch: {a} / {b}")
+        n, m = map(int, left[8:10])
+        if not 1 <= n <= 6 or not 0 <= m <= 2 or len(left) != 21+10*n+6*m or len(left) != len(right):
+            raise ValueError(f"Contact payload length mismatch: {a} / {b}")
+        points += n
+        anchors += m
+        for k in range(14, len(left)):
+            if k < 21:
+                field = 0
+            elif k < 21+10*n:
+                component = (k-21) % 10
+                if component == 0:
+                    if left[k] != right[k]:
+                        raise ValueError(f"Contact face mismatch: {a} / {b}")
+                    continue
+                field = 2 if component == 5 else 1
+            else:
+                field = 3
+            diff = abs(float(left[k])-float(right[k]))
+            if not math.isfinite(diff) or diff > 2**-20:
+                raise ValueError(f"Direct contact column {k}: {a} / {b}")
+            maxima[field] = max(maxima[field], diff)
+    print(f"{len(keys)} direct contact pairs, {points} points and {anchors} anchors, "
+          f"max abs patch/point/impulse/friction {maxima}")
+
+
 def compare_scenes(reference: Path, candidate: Path):
     # Event timing and multiplicity are exact. The remaining columns are
     # unrounded FP32 output printed with nine significant digits.
@@ -392,14 +428,16 @@ def compare_scenes(reference: Path, candidate: Path):
         print(f"Scene joints {solver}")
         compare_joints(expected[joints:stop], actual[joints:stop])
         joints = stop
-    d6 = len(expected)-2*6*513
+    contacts = len(expected)-2*3*(320+192)
+    d6 = contacts-2*6*513
     writes = d6-3*9*257
     end = writes-2*4*513
     compare_pgs(expected[joints:end-240], actual[joints:end-240])
     compare_integrated_shapes(expected[end-240:end], actual[end-240:end])
     compare_direct(expected[end:writes], actual[end:writes], 'dr', (1, 0), 4, 513)
     compare_direct(expected[writes:d6], actual[writes:d6], 'dw', (0, 1, 2), 9, 257)
-    compare_d6_reads(expected[d6:], actual[d6:])
+    compare_d6_reads(expected[d6:contacts], actual[d6:contacts])
+    compare_contact_reads(expected[contacts:], actual[contacts:])
 
 
 if __name__ == "__main__":

@@ -58,6 +58,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]SceneBodies.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneRead.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneD6Read.inl') -or
+                !($dependencies -match 'vulkan[/\\]SceneContactRead.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneWrite.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneShapes.inl') -or
                 !($dependencies -match 'vulkan[/\\]ScenePoses.inl') -or
@@ -104,6 +105,15 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
         if ($LASTEXITCODE -or ($deps -match '(nvcuda|cudart|PhysXGpu)')) { throw 'Unexpected CUDA dependency' }
     }
     $client = if (!$cuda) { @("/I$env:VULKAN_SDK/Include","$env:VULKAN_SDK/Lib/vulkan-1.lib") } else { @() }
+    if (!$cuda) {
+        slangc "$PSScriptRoot/ReadContacts.slang" -I "$sdk/include" -entry main -stage compute -target spirv -profile spirv_1_5 -o "$build/ReadContacts.spv"
+        if ($LASTEXITCODE) { throw 'Application contact shader failed to compile' }
+        spirv-val --target-env vulkan1.2 "$build/ReadContacts.spv"
+        if ($LASTEXITCODE) { throw 'Invalid application contact shader' }
+        cmake "-DINPUT=$build/ReadContacts.spv" "-DOUTPUT=$build/ReadContacts.inl" -P "$sdk/source/vulkan/Embed.cmake"
+        if ($LASTEXITCODE) { throw 'Application contact shader embedding failed' }
+        $client += "/I$build"
+    }
     cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG $define "/I$sdk/include" @client "$PSScriptRoot/BroadPhaseRegression.cpp" "/Fo$build/bp.obj" "/Fe$bin/bp.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib PhysXExtensions_static_64.lib
     if ($LASTEXITCODE) { throw "$Backend test compile failed" }
     & "$bin/bp.exe" "$build/bp.trace" "$build/scene.trace" 2>&1 | Tee-Object -FilePath "$build/bp.log"
@@ -208,6 +218,11 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($read -match 'OpAtomicOr') -or !($read -match ' Fma ') -or
         !($read -match 'NoContraction') -or ($read -match 'OpGroupNonUniform|OpTypeFloat 16')) {
         throw 'Public rigid read validation, FP32 arithmetic or subgroup independence lost'
+    }
+    $contactRead = spirv-dis "$build/vulkan/SceneContactRead.spv"
+    if ($LASTEXITCODE -or !($contactRead -match 'OpControlBarrier') -or
+        !($contactRead -match 'LocalSize 128 1 1') -or ($contactRead -match 'OpGroupNonUniform|OpTypeInt 64|OpTypeFloat')) {
+        throw 'Contact scan lost workgroup ordering or integer payload copies'
     }
     $jointRead = spirv-dis "$build/vulkan/SceneD6Read.spv"
     if ($LASTEXITCODE -or !($jointRead -match 'OpAtomicCompareExchange') -or !($jointRead -match 'OpAtomicOr') -or

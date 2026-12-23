@@ -137,8 +137,11 @@ void sphere(inout Patch h,Shape a,Shape b,float margin)
     if(b.type==0) {
         float rr=r+b.size.x,m=rr+margin,d2=sq(delta);
         if(m*m>d2) {
-            float d=sqrt(d2);
-            float3 n=d<=1e-4 ? float3(1,0,0) : delta*(1.0/d);
+            // CUDA divides by the rounded distance. Do not fold 1/sqrt
+            // into rsqrt, which can move a world-space point by an ULP.
+            precise float d=sqrt(d2);
+            precise float inv=1.0/max(d,1e-4);
+            float3 n=d<=1e-4 ? float3(1,0,0) : delta*inv;
             addPoint(h,n,mad(n,b.size.x,b.pos),d-rr);
         }
     } else if(b.type==1) {
