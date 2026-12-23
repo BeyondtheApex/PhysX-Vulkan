@@ -6,6 +6,9 @@
 #include "ParticleBindings.h"
 #include "ParticleParameters.h"
 #include "ParticleBounds.h"
+#include "RigidShapeBroadPhase.h"
+#include "BpBroadPhase.h"
+#include <memory>
 #include "ParticleBoundsCases.h"
 #include "PxPhysics.h"
 #include "common/PxTolerancesScale.h"
@@ -36,6 +39,7 @@ struct Errors : PxErrorCallback
 #include "ParticleFrameRegression.h"
 #include "ParticleTransferRegression.h"
 #include "ParticleBoundsRegression.h"
+#include "ParticleBroadPhaseRegression.h"
 
 struct FluidChecks
 {
@@ -287,6 +291,7 @@ struct Batch
 
 bool test(vk::Context& ctx,std::ifstream& input)
 {
+    if(!ParticlePairs(ctx).run()) { std::puts("Particle broad phase failed"); return false; }
     if(!checkParticleParameters() || !stressParticles(ctx,PxGetPhysics())) return false;
     vk::ParticlePredict pass(ctx);
     vk::ParticleDensity density(ctx);

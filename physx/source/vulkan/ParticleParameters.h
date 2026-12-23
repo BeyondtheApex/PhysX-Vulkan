@@ -12,7 +12,8 @@ struct ParticleParameters
     float neighborhoodScale=1.01f,maxVelocity=1.e6f;
     PxU32 maxNeighbors=96,x=128,y=128,z=128;
     PxU32 locks=0;
-    bool potentials=false,disableSelfCollision=false;
+    bool potentials=false,disableSelfCollision=false,speculative=false;
+    float shapeContactDistance=.1f+.001f;
 };
 
 class ParticleCalibration

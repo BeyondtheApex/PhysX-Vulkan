@@ -9,7 +9,7 @@ namespace physx { namespace vk {
 // prediction work bank. Errors are merged into the primary status.
 class ParticleBounds : private ComputePass
 {
-    VkDescriptorSet secondary=VK_NULL_HANDLE;
+    VkDescriptorSet alternate[2]={};
 public:
     struct Input
     {
@@ -17,6 +17,14 @@ public:
         const Buffer& metadata;
         const Buffer& work;
         PxU32 capacity;
+    };
+    // Caller registers one broad-phase leaf per system. Cache uses the
+    // same indexed layout as recordShapeBroadPhase, not a dense scene list.
+    struct Leaf
+    {
+        const Buffer& cache;
+        const Buffer& status; // caller clears once before all systems
+        PxU32 index;
     };
     explicit ParticleBounds(Context& context) : ComputePass(context) {}
     // [0] status, [1..6] PxBounds3, [7..9] center, then one unexpanded
@@ -26,6 +34,6 @@ public:
         return 10+6*((PxU64(PxMax(main,diffuse))+1023)/1024);
     }
     bool record(VkCommandBuffer,const Input&,const Input* diffuse,bool tgs,bool speculative,
-                float contactDistance,const Buffer& result);
+                float contactDistance,const Buffer& result,const Leaf* leaf=nullptr);
 };
 } }

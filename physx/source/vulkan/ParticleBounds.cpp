@@ -5,13 +5,13 @@
 namespace physx { namespace vk {
 
 bool ParticleBounds::record(VkCommandBuffer target,const Input& primary,const Input* diffuse,bool tgs,
-                            bool speculative,float contactDistance,const Buffer& result)
+                            bool speculative,float contactDistance,const Buffer& result,const Leaf* leaf)
 {
     const PxU64 limit=ctx.properties.limits.maxStorageBufferRange;
     const PxU32 d=diffuse?diffuse->capacity:0;
     if(!target || !primary.capacity || (diffuse && !d) || !std::isfinite(contactDistance) ||
        contactDistance<0 || result.size<4*words(primary.capacity,d)) return false;
-    const Buffer* inputs[7]={&result};
+    const Buffer* inputs[9]={&result};
     PxU32 count=1;
     auto add=[&](const Input& src) {
         if(src.state.size<48ull*src.capacity || src.metadata.size<4 || src.work.size<4) return false;
@@ -21,6 +21,12 @@ bool ParticleBounds::record(VkCommandBuffer target,const Input& primary,const In
         return true;
     };
     if(!add(primary) || (diffuse && !add(*diffuse))) return false;
+    if(leaf)
+    {
+        if(leaf->cache.size<64*(PxU64(leaf->index)+1) || leaf->status.size<4) return false;
+        inputs[count++]=&leaf->cache;
+        inputs[count++]=&leaf->status;
+    }
     for(PxU32 i=0;i<count;++i)
     {
         if(!inputs[i]->handle || inputs[i]->size>limit) return false;
@@ -33,13 +39,18 @@ bool ParticleBounds::record(VkCommandBuffer target,const Input& primary,const In
     static const PxU32 code[]={
 #include "ParticleBounds.inl"
     };
-    if(!pipeline && !create(code,sizeof(code),sizeof(Push),4,&secondary)) return false;
+    if(!pipeline && !create(code,sizeof(code),sizeof(Push),4,alternate,2)) return false;
     auto prepare=[&](const Input& src,VkDescriptorSet dst){
         const Buffer* buffers[]={&src.state,&src.metadata,&src.work,&result};
         updateBindings(buffers,4,dst);
     };
     prepare(primary,set);
-    if(diffuse) prepare(*diffuse,secondary);
+    if(diffuse) prepare(*diffuse,alternate[0]);
+    if(leaf)
+    {
+        const Buffer* buffers[]={&result,&primary.metadata,&leaf->status,&leaf->cache};
+        updateBindings(buffers,4,alternate[1]);
+    }
     const PxU32 tiles=(PxMax(primary.capacity,d)+1023)/1024;
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -49,16 +60,16 @@ bool ParticleBounds::record(VkCommandBuffer target,const Input& primary,const In
                          0,1,&b,0,nullptr,0,nullptr);
     vkCmdFillBuffer(target,result.handle,0,4,0);
     b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
-    for(PxU32 stage=0;stage<3;++stage)
+    for(PxU32 stage=0;stage<(leaf?4u:3u);++stage)
     {
         if(stage==1 && !diffuse) continue;
-        const Push p={stage==1?d:primary.capacity,tiles,stage,PxU32(speculative),
+        const Push p={stage==3?leaf->index:stage==1?d:primary.capacity,tiles,stage,PxU32(speculative),
                       stage==0 && tgs?1.f:.5f,contactDistance};
         vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                              0,1,&b,0,nullptr,0,nullptr);
-        bind(target,stage==1?secondary:set);
+        bind(target,stage==3?alternate[1]:stage==1?alternate[0]:set);
         vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
-        vkCmdDispatch(target,stage==2?1:tiles,1,1);
+        vkCmdDispatch(target,stage>=2?1:tiles,1,1);
     }
     return true;
 }

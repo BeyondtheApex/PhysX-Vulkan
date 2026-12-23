@@ -51,6 +51,9 @@ public:
     bool remove(PxParticleBuffer&);
     PxU32 size() const { return regular.size()+diffuse.size(); }
     bool recordMain(VkCommandBuffer,const ParticleStep&);
+    bool prepare(VkCommandBuffer,const ParticleStep&,const ParticleBounds::Leaf*,const ParticleBounds::Input* diffuseInput=nullptr);
+    bool solve(VkCommandBuffer cmd) { return pending && simulation.solve(cmd); }
+    const Buffer* committedBounds() const { return simulation.committedBounds(); }
     bool complete(bool submitted,PxU32& status);
 };
 }

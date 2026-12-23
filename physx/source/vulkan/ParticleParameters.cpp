@@ -137,6 +137,7 @@ bool ParticleCalibration::configure(ParticleStep& step,const ParticleParameters&
     if(!positions || positions>255 || velocities>255 || !p.maxNeighbors || (p.locks&~7u) ||
        !p.x || !p.y || !p.z || (p.x&(p.x-1)) || (p.y&(p.y-1)) || (p.z&(p.z-1)) ||
        PxU64(p.x)*p.y>PX_MAX_U32/p.z || p.contact<=PxMax(p.solid,p.rest) ||
+       !std::isfinite(p.shapeContactDistance) || p.shapeContactDistance<0.f ||
        p.neighborhoodScale<1.f || !std::isfinite(cell) || !std::isfinite(p.maxVelocity) ||
        p.maxVelocity<0.f || !std::isfinite(p.boundaryScale) || p.boundaryScale<0.f) return false;
     const float substep=tgs?dt/float(positions):dt;
@@ -154,6 +155,8 @@ bool ParticleCalibration::configure(ParticleStep& step,const ParticleParameters&
     if(tgs && forcesEachIteration) step.grid.flags|=ParticleGrid::eFORCES_EACH_ITERATION;
     step.grid.dt=dt;
     step.grid.cell=cell;
+    step.contactDistance=p.shapeContactDistance;
+    step.speculative=p.speculative;
     step.maxNeighbors=p.maxNeighbors;
     step.solidRestOffset=p.solid;
     step.fluid=cached;

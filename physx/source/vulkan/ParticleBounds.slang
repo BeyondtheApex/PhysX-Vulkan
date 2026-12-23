@@ -31,6 +31,27 @@ void fail(uint bits)
 void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
     uint live=metadata[0];
+    // The last dispatch rebinds state to the completed bounds and result
+    // to the shared shape cache. Preserve pose, flags and leaf filters.
+    if(p.stage==3)
+    {
+        if(lane!=0) return;
+        uint error=asuint(state[0].x);
+        if(error!=0)
+        {
+            uint prior;
+            InterlockedOr(status[0],error,prior);
+            return;
+        }
+        uint at=p.capacity*16;
+        if(live!=0)
+        {
+            save3(at+8,state[0].yzw);
+            save3(at+11,state[1].xyz);
+        }
+        result[at+15]=live!=0?1:0;
+        return;
+    }
     float3 lo=asfloat(0x7f7fffffu).xxx,hi=-lo;
     if(p.stage<2)
     {

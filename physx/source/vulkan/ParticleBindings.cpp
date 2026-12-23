@@ -72,6 +72,16 @@ bool ParticleBindings::remove(PxParticleBuffer& buffer)
 
 bool ParticleBindings::recordMain(VkCommandBuffer cmd,const ParticleStep& step)
 {
+    if(!prepare(cmd,step,nullptr)) return false;
+    if(solve(cmd)) return true;
+    PxU32 ignored;
+    complete(false,ignored);
+    return false;
+}
+
+bool ParticleBindings::prepare(VkCommandBuffer cmd,const ParticleStep& step,
+    const ParticleBounds::Leaf* leaf,const ParticleBounds::Input* diffuseInput)
+{
     if(pending || !slices.resize(size())) return false;
     for(PxU32 i=0;i<size();++i)
     {
@@ -90,7 +100,7 @@ bool ParticleBindings::recordMain(VkCommandBuffer cmd,const ParticleStep& step)
                    {v.positionInvMass,VK_NULL_HANDLE,bytes},{v.velocity,VK_NULL_HANDLE,bytes},
                    {v.phase,VK_NULL_HANDLE,4ull*n},{}};
     }
-    if(!simulation.record(cmd,step,slices.begin(),size())) return false;
+    if(!simulation.prepare(cmd,step,slices.begin(),size(),leaf,diffuseInput)) return false;
     for(PxU32 i=0;i<size();++i)
     {
         ParticleLink& link=at(i);

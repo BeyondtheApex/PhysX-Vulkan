@@ -4,12 +4,12 @@
 namespace physx { namespace vk {
 
 ParticleSimulation::ParticleSimulation(Context& ctx)
-    :predict(ctx),density(ctx),transfers{ParticleTransfer(ctx),ParticleTransfer(ctx)} {}
+    :predict(ctx),density(ctx),bounds(ctx),transfers{ParticleTransfer(ctx),ParticleTransfer(ctx)} {}
 
 ParticleSimulation::~ParticleSimulation()
 {
-    PX_ASSERT(!pending);
-    Buffer* buffers[]={&state[0],&state[1],&metadata[0],&metadata[1],&work,&ordered,&contacts,&fluid,&readback};
+    PX_ASSERT(!pending && !recording);
+    Buffer* buffers[]={&state[0],&state[1],&metadata[0],&metadata[1],&volumes[0],&volumes[1],&work,&ordered,&contacts,&fluid,&readback};
     for(auto* b:buffers)
         b->destroy(predict.device);
 }
@@ -42,10 +42,20 @@ void upload(VkCommandBuffer cmd,VkBuffer dst,PxU64 offset,const void* src,PxU64 
 
 bool ParticleSimulation::record(VkCommandBuffer cmd,const ParticleStep& step,const ParticleSlice* slices,PxU32 num)
 {
+    if(!prepare(cmd,step,slices,num,nullptr)) return false;
+    if(solve(cmd)) return true;
+    PxU32 ignored;
+    complete(false,ignored);
+    return false;
+}
+
+bool ParticleSimulation::prepare(VkCommandBuffer cmd,const ParticleStep& step,const ParticleSlice* slices,PxU32 num,
+    const ParticleBounds::Leaf* leaf,const ParticleBounds::Input* diffuse)
+{
     const ParticleGrid& g=step.grid;
     const PxU64 n=g.capacity,groups=g.groups,materials=PxU64(g.materials)*g.materialStride;
     const PxU64 slots=n*step.maxNeighbors,maxWords=predict.ctx.properties.limits.maxStorageBufferRange/4;
-    if(pending || !cmd || !n || !step.groups || !groups || !step.materials || !materials || g.materialStride<15 ||
+    if(pending || recording || !cmd || !n || !step.groups || !groups || !step.materials || !materials || g.materialStride<15 ||
        !g.x || !g.y || !g.z || PxU64(g.x)*g.y>PX_MAX_U32/g.z || !slots || slots>maxWords/3 ||
        materials>maxWords || (num && !slices) || (g.flags&ParticleGrid::eDIFFUSE) ||
        (step.boundary && (!step.boundary->handle || step.boundary->size<4*n))) return false;
@@ -64,6 +74,7 @@ bool ParticleSimulation::record(VkCommandBuffer cmd,const ParticleStep& step,con
     Buffer& meta=metadata[next];
     if(!ensure(flat,16*n) || !ensure(meta,1+n+groups+materials+(rest?4*n:0)) ||
        !ensure(work,4+27*n) || !ensure(ordered,20*n+2*cells) || !ensure(contacts,3*slots+n) ||
+       !ensure(volumes[next],ParticleBounds::words(g.capacity,diffuse?diffuse->capacity:0)) ||
        !ensure(fluid,scratch) || !ensure(readback,1,true)) return false;
 
     ParticleTransfer& transfer=transfers[next];
@@ -80,9 +91,38 @@ bool ParticleSimulation::record(VkCommandBuffer cmd,const ParticleStep& step,con
     }
     else vkCmdFillBuffer(cmd,fluid.handle,boundary,4*n,0);
     const ParticlePredict::Neighborhood neighbors={contacts,step.maxNeighbors,step.solidRestOffset,rest};
+    const ParticleBounds::Input main={flat,meta,work,g.capacity};
     if(!predict.record(cmd,g,flat,meta,work,&ordered,&neighbors) ||
-       !density.solve(cmd,g,step.fluid,step.iterations,ordered,meta,work,neighbors,fluid,flat,&step.motion)) return false;
-    transfer.publish();
+       !bounds.record(cmd,main,diffuse,(g.flags&ParticleGrid::eTGS)!=0,step.speculative,
+                      step.contactDistance,volumes[next],leaf)) return false;
+    sceneStatus=leaf?leaf->status:Buffer();
+    prepared=step;
+    hasRest=rest;
+    recording=cmd;
+    return true;
+}
+
+bool ParticleSimulation::solve(VkCommandBuffer cmd)
+{
+    if(!cmd || cmd!=recording) return false;
+    if(sceneStatus.handle)
+    {
+        // Every participating system contributed its prediction status to
+        // the shared word before BP. Forward any failure to all solvers.
+        VkMemoryBarrier dependency={};
+        dependency.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        dependency.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
+        dependency.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0,1,&dependency,0,nullptr,0,nullptr);
+        const VkBufferCopy copy={0,0,4};
+        vkCmdCopyBuffer(cmd,sceneStatus.handle,work.handle,1,&copy);
+    }
+    const ParticlePredict::Neighborhood neighbors={contacts,prepared.maxNeighbors,prepared.solidRestOffset,hasRest};
+    if(!density.solve(cmd,prepared.grid,prepared.fluid,prepared.iterations,ordered,metadata[next],
+                      work,neighbors,fluid,state[next],&prepared.motion)) return false;
+    recording=VK_NULL_HANDLE;
+    transfers[next].publish();
     // Copy just the sticky status. User writes are gated on-device.
     const VkBufferCopy result={0,0,4};
     vkCmdCopyBuffer(cmd,fluid.handle,readback.handle,1,&result);
@@ -98,7 +138,7 @@ bool ParticleSimulation::record(VkCommandBuffer cmd,const ParticleStep& step,con
 bool ParticleSimulation::complete(bool submitted,PxU32& status)
 {
     status=PX_MAX_U32;
-    if(!pending) return false;
+    if(!pending) { if(!submitted) recording=VK_NULL_HANDLE; return false; }
     pending=false;
     if(!submitted) return false;
     status=*static_cast<const PxU32*>(readback.mapped);
