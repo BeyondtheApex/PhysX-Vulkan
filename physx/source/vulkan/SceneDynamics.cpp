@@ -893,7 +893,7 @@ bool SceneDynamics::solve()
             vel=PxMax(vel,counts>>8);
         }
     }
-    if(!articulations.solve(sceneShapes,sim,mGravity,mDt,getLengthScale(),!pgs,substeps,
+    if(!articulations.prepare(sceneShapes,sim,mGravity,mDt,getLengthScale(),!pgs,substeps,
                             mSolveArticulationContactLast,isSleepingDisabled(),pos,vel))
     {
         fail("articulation",articulations.status());
@@ -902,6 +902,11 @@ bool SceneDynamics::solve()
     if(!n)
     {
         if(entries) return false;
+        if(!articulations.solveStandalone(sceneShapes,pos,vel))
+        {
+            fail("articulation",articulations.status());
+            return false;
+        }
         articulations.publish();
         previousPatches=0;
         laneIds[historyIndex].clear();
@@ -1129,7 +1134,7 @@ bool SceneDynamics::solve()
     const PrepStream* raw=entries ? &prep : NULL;
     if(!reserve(Status,TgsBodies::statusBytes(p,cs,raw),true) || !solver.begin()) return false;
     makeVisible(solver.cmd);
-    if(!sceneBodies.upload(solver.cmd)) return false;
+    if(!articulations.recordBegin(solver.cmd) || !sceneBodies.upload(solver.cmd)) return false;
     vkCmdFillBuffer(solver.cmd,buffers[Active].handle,0,VK_WHOLE_SIZE,0);
     if(!entries) vkCmdFillBuffer(solver.cmd,buffers[Refs].handle,0,VK_WHOLE_SIZE,PX_MAX_U32);
     else
@@ -1147,7 +1152,8 @@ bool SceneDynamics::solve()
     makeVisible(solver.cmd);
     if(!solver.initialize(p,buffers[Velocities],buffers[Refs],buffers[Active],buffers[Bodies],buffers[Status],
                           pack(mGravity,step),mInvDt,cs,raw,&frame) ||
-       !solver.solveContactIsland(pos,vel,substeps)) return false;
+       !solver.solveContactIsland(pos,vel,substeps,articulations.iterations()) ||
+       !articulations.recordEnd(solver.cmd)) return false;
     if(entries && forceBytes)
     {
         makeVisible(solver.cmd);
@@ -1188,6 +1194,7 @@ bool SceneDynamics::solve()
     if(!solver.finish()) return false;
     const PxU32* status=static_cast<PxU32*>(buffers[Status].mapped);
     if(*status) { fail("rigid device validation",*status); return false; }
+    if(!articulations.validate()) { fail("articulation",articulations.status()); return false; }
     if(const PxU32 error=sceneShapes.publish()) { fail("integrated shape validation",error); return false; }
     // The device assigns padded lane IDs. Keep the cache itself on device,
     // and use the returned permutation for next frame's history references.

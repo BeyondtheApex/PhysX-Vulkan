@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "TgsBodies.h"
+#include "ArticulationInertia.h"
 #include "SDFContacts.h"
 
 namespace physx { namespace vk {
@@ -216,21 +217,26 @@ void TgsBodies::propagate(bool velocityIteration)
     dispatch(Scatter);
 }
 
-bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityIterations, bool substepForces)
+bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityIterations, bool substepForces,
+                                   const ArticulationIterations* articulations)
 {
     if((!hasContacts && !hasFrame) || !positionIterations || (hasFrame && bool(frame.params.substepForces)!=substepForces))
     {
         PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Missing TGS input, zero iterations or inconsistent force mode");
         return false;
     }
+    if(articulations && (!articulations->pass || articulations->tgs==bool(params.pgs) ||
+                         articulations->substeps!=substepForces)) return false;
     float elapsed = 0;
     for(PxU32 i=0;i<positionIterations;++i)
     {
         if(substepForces) accelerate();
+        if(articulations && !articulations->beforeContacts(cmd,elapsed,false)) return false;
         contacts.params.skipFriction=params.pgs && !frictionEveryIteration && positionIterations-i>3;
         markContacts(elapsed,-PX_MAX_F32);
         solveContacts();
         reduce();
+        if(articulations && !articulations->afterContacts(cmd,elapsed,false,i+1==positionIterations)) return false;
         propagate(false);
         if(!params.pgs) elapsed += params.gravityDt.w;
     }
@@ -238,9 +244,11 @@ bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityItera
     writeBack();
     for(PxU32 i=0;i<velocityIterations;++i)
     {
+        if(articulations && !articulations->beforeContacts(cmd,elapsed,true)) return false;
         markContacts(elapsed,0.0f);
         solveContacts();
         reduce();
+        if(articulations && !articulations->afterContacts(cmd,elapsed,true,false)) return false;
         propagate(true);
     }
     writeContactReports();

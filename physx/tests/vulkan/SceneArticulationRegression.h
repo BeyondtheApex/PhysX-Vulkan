@@ -25,7 +25,22 @@ static bool run(PxPhysics& physics,DeviceContext& context,unsigned mode,FILE* tr
     auto* material=physics.createMaterial(.4f,.3f,.1f);
     if(!material) return false;
     PxRigidDynamic* rigid=nullptr;
-    if(mode&2)
+    PxRigidStatic* support=nullptr;
+    if(mode&64)
+    {
+        // A separate contact island shares the command buffer and the
+        // global iteration counts. It cannot change any tree's motion.
+        rigid=physics.createRigidDynamic(PxTransform(PxVec3(12,1,0)));
+        support=physics.createRigidStatic(PxTransform(PxVec3(12,.55f,0)));
+        auto* sphere=physics.createShape(PxSphereGeometry(.21f),*material);
+        auto* box=physics.createShape(PxBoxGeometry(1,.25f,1),*material);
+        if(!rigid || !support || !sphere || !box || !rigid->attachShape(*sphere) ||
+           !support->attachShape(*box) || !scene->addActor(*support) || !scene->addActor(*rigid)) return false;
+        rigid->setSolverIterationCounts(mode&2?6:4,mode&2?3:2);
+        sphere->release();
+        box->release();
+    }
+    else if(mode&2)
     {
         rigid=physics.createRigidDynamic(PxTransform(PxVec3(12,1,0)));
         auto* box=physics.createShape(PxBoxGeometry(.1f,.2f,.3f),*material);
@@ -260,6 +275,16 @@ static bool run(PxPhysics& physics,DeviceContext& context,unsigned mode,FILE* tr
             for(float value:out) if(std::fprintf(trace," %.9g",double(value))<0) ok=false;
             if(std::fputc('\n',trace)==EOF) ok=false;
         }
+        if(support)
+        {
+            const auto pose=rigid->getGlobalPose();
+            const auto v=rigid->getLinearVelocity(),w=rigid->getAngularVelocity();
+            if(!pose.isValid() || !v.isFinite() || !w.isFinite() || pose.p.y<.99f || pose.p.y>1.05f) ok=false;
+            if(std::fprintf(trace,"support %u %u 0",mode,frame)<0) ok=false;
+            for(float value:{pose.p.x,pose.p.y,pose.p.z,pose.q.x,pose.q.y,pose.q.z,pose.q.w,v.x,v.y,v.z,w.x,w.y,w.z})
+                if(std::fprintf(trace," %.9g",double(value))<0) ok=false;
+            if(std::fputc('\n',trace)==EOF) ok=false;
+        }
     }
     for(unsigned t=0;t<trees;++t)
     {
@@ -267,6 +292,7 @@ static bool run(PxPhysics& physics,DeviceContext& context,unsigned mode,FILE* tr
         arts[t]->release();
     }
     if(rigid) rigid->release();
+    if(support) support->release();
     material->release();
     scene->release();
     std::printf("public articulation mode %u %s\n",mode,ok?"passed":"FAILED");
@@ -662,6 +688,8 @@ static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace)
     for(unsigned features=0;features<64 && ok;features+=8)
         for(unsigned solver:{0u,1u,2u,3u,5u,7u})
             if(!run(physics,context,features|solver,trace)) { ok=false; break; }
+    for(unsigned solver:{0u,1u,2u,3u,5u,7u})
+        if(!run(physics,context,120u|solver,trace)) { ok=false; break; }
     for(bool tgs:{false,true})
         for(bool explicitVelocity:{false,true}) ok &= projection(physics,context,tgs,explicitVelocity);
     for(bool tgs:{false,true}) ok &= fixedSprings(physics,context,tgs);

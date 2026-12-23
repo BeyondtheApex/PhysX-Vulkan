@@ -180,11 +180,12 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
     return true;
 }
 
-bool SceneArticulations::solve(SceneShapes& shapes,const IG::IslandSim& sim,const PxVec3& gravity,float timestep,float scale,
-                               bool tgs,bool substeps,bool split,bool disableSleep,PxU32& pos,PxU32& vel)
+bool SceneArticulations::prepare(SceneShapes& shapes,const IG::IslandSim& sim,const PxVec3& gravity,float timestep,float scale,
+                               bool tgs,bool substeps,bool split,bool noSleep,PxU32& pos,PxU32& vel)
 {
     error=links=dofs=mimics=tendons=attachments=0;
     dt=timestep;
+    disableSleep=noSleep;
     owners.clear();
     const PxU32 count=sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE);
     if(!count) return true;
@@ -233,6 +234,7 @@ bool SceneArticulations::solve(SceneShapes& shapes,const IG::IslandSim& sim,cons
     for(PxU32 i=0;i<=State;++i)
     {
         offsets[i]=total;
+        uploads[i]={total,0,sizes[i]};
         total+=sizes[i];
         if(!reserve(Slot(i),i==State?2*bank:sizes[i])) return false;
     }
@@ -241,31 +243,45 @@ bool SceneArticulations::solve(SceneShapes& shapes,const IG::IslandSim& sim,cons
     shapes.endLinks(buffers[State],count,links);
     const float step=tgs?dt/float(pos):dt;
     const ArticulationInertia::JointSetup setup={buffers[Joints],step,tgs,true,true,&buffers[State],mimics,tendons,attachments};
-    if(!pass.prepare(count,links,dofs,vec(gravity,dt),tgs && substeps,true,buffers[Trees],buffers[Links],
-                     buffers[Motion],buffers[Scratch],nullptr,0,0,&setup) || !pass.begin()) return false;
-    const auto cmd=pass.cmd;
-    for(PxU32 i=0;i<=State;++i)
-    {
-        const VkBufferCopy region={offsets[i],0,sizes[i]};
-        vkCmdCopyBuffer(cmd,buffers[Upload].handle,buffers[i].handle,1,&region);
-    }
-    if(!pass.recordScene(cmd)) return false;
     Dy::BiasCoefficientCollection bias;
     bias.set(true,tgs,pos);
+    schedule={&pass,bias.articulation,tgs,tgs && substeps,split};
+    return pass.prepare(count,links,dofs,vec(gravity,dt),schedule.substeps,true,buffers[Trees],buffers[Links],
+                        buffers[Motion],buffers[Scratch],nullptr,0,0,&setup);
+}
+
+bool SceneArticulations::recordBegin(VkCommandBuffer cmd)
+{
+    if(owners.empty()) return true;
+    for(PxU32 i=0;i<=State;++i)
+        vkCmdCopyBuffer(cmd,buffers[Upload].handle,buffers[i].handle,1,&uploads[i]);
+    return pass.recordScene(cmd);
+}
+
+bool SceneArticulations::solveStandalone(SceneShapes& shapes,PxU32 pos,PxU32 vel)
+{
+    if(owners.empty()) return true;
+    if(!pass.begin() || !recordBegin(pass.cmd)) return false;
+    const float step=schedule.tgs?dt/float(pos):dt;
     float elapsed=0;
     for(PxU32 i=0;i<pos+vel;++i)
     {
         const bool velocity=i>=pos;
-        if(tgs && substeps && !velocity && !pass.recordSubstepForces(cmd)) return false;
-        if(!pass.recordIteration(cmd,{elapsed,bias.articulation,split?a::BeforeContacts:a::Combined,velocity}) ||
-           (split && !pass.recordIteration(cmd,{elapsed,bias.articulation,a::AfterContacts,velocity}))) return false;
-        if(tgs && !velocity)
-        {
-            if(!pass.recordStep(cmd)) return false;
-            elapsed+=step;
-        }
-        if(!tgs && i+1==pos && !pass.recordSaveVelocity(cmd)) return false;
+        if(!schedule.beforeContacts(pass.cmd,elapsed,velocity) ||
+           !schedule.afterContacts(pass.cmd,elapsed,velocity,i+1==pos)) return false;
+        if(schedule.tgs && !velocity) elapsed+=step;
     }
+    if(!recordEnd(pass.cmd) || !shapes.record(pass.cmd,buffers[State],0,0,0) || !pass.finish() ||
+       !validate()) return false;
+    error=shapes.publish();
+    return error==0;
+}
+
+bool SceneArticulations::recordEnd(VkCommandBuffer cmd)
+{
+    if(owners.empty()) return true;
+    const PxU32 count=owners.size();
+    const PxU64 bank=uploads[State].size,jointBytes=PxU64(dofs)*sizeof(a::Vec);
     if(!pass.recordFinalize(cmd) || !pass.recordPublish(cmd,false,disableSleep)) return false;
     VkMemoryBarrier barrier={};
     barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -278,11 +294,12 @@ bool SceneArticulations::solve(SceneShapes& shapes,const IG::IslandSim& sim,cons
     const VkBufferCopy state={bank,16,bank};
     vkCmdCopyBuffer(cmd,buffers[Scratch].handle,buffers[Download].handle,dofs?2:1,parts);
     vkCmdCopyBuffer(cmd,buffers[State].handle,buffers[Download].handle,1,&state);
-    // In mixed scenes the rigid solver records both sets of bounds together.
-    const bool alone=!sim.getNbActiveNodes(IG::Node::eRIGID_BODY_TYPE);
-    if(alone && !shapes.record(cmd,buffers[State],0,0,0)) return false;
-    if(!pass.finish()) return false;
-    if(alone && (error=shapes.publish())!=0) return false;
+    return true;
+}
+
+bool SceneArticulations::validate()
+{
+    if(owners.empty()) return true;
     error=*static_cast<const PxU32*>(buffers[Download].mapped);
     return error==0;
 }

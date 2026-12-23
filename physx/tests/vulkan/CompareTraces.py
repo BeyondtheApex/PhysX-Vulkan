@@ -524,10 +524,17 @@ def compare_articulations(expected, actual):
     layout += [("art", mode, frame, tree, 108 + 6*(tree == 2) + 3*bool(mode & 8))
                for features in (32, 40, 48, 56) for solver in (0, 1, 2, 3, 5, 7)
                for mode in (features | solver,) for frame in range(12) for tree in range(3)]
+    for mode in (120, 121, 122, 123, 125, 127):
+        for frame in range(12):
+            layout += [("art", mode, frame, tree, 111 if tree < 2 else 117) for tree in range(3)]
+            layout.append(("support", mode, frame, 0, 13))
     layout += [("idle", tgs, frame, 0, 6) for tgs in range(2) for frame in range(10)]
     if min(len(expected), len(actual)) < len(layout):
         raise ValueError("Missing articulation trace")
     total = differences = coupled = spatial = spatial_diff = 0
+    isolated = {}
+    unchanged = sphere = sphere_diff = 0
+    sphere_max = 0.0
     fixed = fixed_diff = 0
     fixed_max = spatial_max = 0.0
     worst = 0.0
@@ -536,6 +543,24 @@ def compare_articulations(expected, actual):
         left, right = a.split(), b.split()
         if (left[:4] != key or right[:4] != key or len(left) != 4+fields or len(right) != 4+fields):
             raise ValueError(f"Malformed articulation record at {key}")
+        if tag == "support":
+            for x, y in zip(left[4:], right[4:]):
+                delta = abs(float(x)-float(y))
+                if not math.isfinite(delta) or delta > 2e-9:
+                    raise ValueError(f"Mixed scene support {key} differs: {x} vs {y}")
+                sphere += 1
+                sphere_diff += int(delta != 0)
+                sphere_max = max(sphere_max, delta)
+            continue
+        if mode & 64:
+            # Both backends must reproduce their corresponding isolated
+            # tree exactly with an independent contact island present.
+            if (left[4:], right[4:]) != isolated[mode-64, frame, tree]:
+                raise ValueError(f"Independent rigid contacts changed articulation {key}")
+            unchanged += fields
+            continue
+        if 56 <= mode < 64:
+            isolated[mode, frame, tree] = (left[4:], right[4:])
         for index, (x, y) in enumerate(zip(left[4:], right[4:])):
             delta = abs(float(x)-float(y))
             # Keep mimic joint comparisons exact, including the spherical
@@ -578,6 +603,8 @@ def compare_articulations(expected, actual):
             total += 1
             differences += int(delta != 0)
             worst = max(worst, delta)
+    print(f"Mixed islands {unchanged} articulation fields unchanged, {sphere} rigid fields, "
+          f"{sphere_diff} differences, max abs {sphere_max:.9g}")
     print(f"Public fixed tendons {fixed} fields, {fixed_diff} differences, max abs {fixed_max:.9g}")
     print(f"Public spatial tendons {spatial} fields, {spatial_diff} differences, max abs {spatial_max:.9g}")
     print(f"Public mimic joints {coupled} fields match exactly")

@@ -116,4 +116,27 @@ public:
     // and export solver planes. Can also be called on a clean tree.
     bool recordOutputVelocity(VkCommandBuffer target);
 };
+
+// Shared schedule for stand-alone and mixed scenes. The contact pass
+// runs between these two calls, using the same command buffer and time.
+struct ArticulationIterations
+{
+    ArticulationInertia* pass;
+    float bias;
+    bool tgs,substeps,split;
+
+    bool beforeContacts(VkCommandBuffer target,float elapsed,bool velocity) const
+    {
+        if(substeps && !velocity && !pass->recordSubstepForces(target)) return false;
+        return !split || pass->recordIteration(target,{elapsed,bias,articulation::BeforeContacts,velocity});
+    }
+    bool afterContacts(VkCommandBuffer target,float elapsed,bool velocity,bool lastPosition) const
+    {
+        const auto order=split?articulation::AfterContacts:articulation::Combined;
+        if(!pass->recordIteration(target,{elapsed,bias,order,velocity})) return false;
+        if(velocity) return true;
+        if(tgs) return pass->recordStep(target);
+        return !lastPosition || pass->recordSaveVelocity(target);
+    }
+};
 } }

@@ -4,6 +4,7 @@
 #include "TgsFrame.h"
 
 namespace physx { namespace vk {
+struct ArticulationIterations;
 class TgsBodies final : public ComputePass
 {
     TgsAverage average;
@@ -81,7 +82,8 @@ public:
     // Complete rigid contact iteration loop after initialize(). With substep
     // forces disabled, frame.gather integrates external forces. Without a
     // FrameStream, the incoming velocities must already include frame forces.
-    bool solveContactIsland(PxU32 positionIterations, PxU32 velocityIterations, bool substepForces);
+    bool solveContactIsland(PxU32 positionIterations, PxU32 velocityIterations, bool substepForces,
+                            const ArticulationIterations* articulations=nullptr);
     void accelerate() { dispatch(Accelerate); }
     void reduce();
     void propagate(bool velocityIteration);
