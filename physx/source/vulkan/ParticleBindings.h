@@ -96,6 +96,7 @@ public:
     bool recordIndependent(VkCommandBuffer,Context&,const Buffer& cache,const Buffer& status,const Entry*,PxU32);
     bool complete(bool submitted,PxU32& error);
 private:
+    bool constrain(VkCommandBuffer,const Entry*,PxU32,const PxArray<PxU32>&);
     bool recordImpl(VkCommandBuffer,Context&,Bp::BroadPhase*,const Buffer&,PxU32,const Buffer&,const Entry*,PxU32);
 };
 }

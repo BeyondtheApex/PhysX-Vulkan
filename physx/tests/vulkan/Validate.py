@@ -16,10 +16,11 @@ ROOT = Path(__file__).resolve().parent
 PROGRAMS = ("particle_client.exe", "bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
             "PhysXFoundation_64.dll", "PhysXCooking_64.dll")
 REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref")
-PARTICLE_CHECKS = ("Constraint stable grouping,", "Constraint wall:", "Particle rigid density:", "Particle primitives:", "Primitive integration:", "Diffuse prefix:", "Diffuse buffers:", "Diffuse rollback:", "Particle callbacks:", "Particle actors:", "Particle calibration:", "Resident twin systems:", "Particle SDK:", "Particle residency:",
+PARTICLE_CHECKS = ("Shared particle body:", "Constraint tile boundaries:", "Constraint stable grouping,", "Constraint wall:", "Particle rigid density:", "Particle primitives:", "Primitive integration:", "Diffuse prefix:", "Diffuse buffers:", "Diffuse rollback:", "Particle callbacks:", "Particle actors:", "Particle calibration:", "Resident twin systems:", "Particle SDK:", "Particle residency:",
                    "Particle transfers:", "Particle bounds:", "Particle broad phase:", "Particle scene materials:",
                    "Particle chain:", "Particle vorticity:") + tuple(
-    f"Constraint link={link} tgs={tgs} iter={iteration} " for link in range(2) for tgs in range(2) for iteration in range(2))
+    f"{prefix} link={link} tgs={tgs} iter={iteration} " for prefix in ("Constraint", "CUDA grouped")
+    for link in range(2) for tgs in range(2) for iteration in range(2))
 REQUIRED_OUTPUT = {
     "particle_client": ("Diffuse full advection TGS:", "Installed PhysX Vulkan particle client passed"),
     "bp": ("Contact scan:", "Public PBD materials: 257 entries", "Vulkan particle buffers:",
@@ -142,7 +143,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 8 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 9 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     for name, expected in data["sha256"].items():
         if digest(ROOT / name) != expected:

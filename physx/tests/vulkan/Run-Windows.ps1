@@ -223,9 +223,10 @@ function New-ParticleConstraintReference {
     $flags=[regex]::Matches($unit.command,'(?:-I|-D)(?:"[^"]+"|[^ ]+)') | ForEach-Object { $_.Value.Replace('"','') }
     $bin=(Get-ChildItem "$build/lib/bin/*/release/PhysXCommon_64.dll").DirectoryName
     $particles=(Get-ChildItem "$build/sdk_gpu_source_bin" -Recurse -Filter 'particlesystem.cu.obj').FullName
+    $reduce=(Get-ChildItem "$build/sdk_gpu_source_bin" -Recurse -Filter 'rigidDeltaAccum.cu.obj').FullName
     nvcc -use_fast_math -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @flags -c "$PSScriptRoot/ParticleConstraintReference.cu" -o "$build/particle-constraint.obj"
     if($LASTEXITCODE){throw 'Particle constraint driver compilation failed'}
-    link /nologo "$build/particle-constraint.obj" $particles "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib "/out:$bin/particle-constraint.exe"
+    link /nologo "$build/particle-constraint.obj" $particles $reduce "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib "/out:$bin/particle-constraint.exe"
     if($LASTEXITCODE){throw 'Particle constraint reference link failed'}
     $pending=Join-Path $build ("constraints-" + [Guid]::NewGuid().ToString('N') + ".partial")
     & "$bin/particle-constraint.exe" "$build/particle-primitives.ref" $pending

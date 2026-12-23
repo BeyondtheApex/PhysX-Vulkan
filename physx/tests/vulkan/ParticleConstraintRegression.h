@@ -14,6 +14,71 @@ struct ConstraintChecks
     {
         for(auto* b:{&ordered,&meta,&state,&work,&fluid,&contacts,&table,&rows}) b->destroy(owner.device);
     }
+    // Reuse the boundary fixture to time dense contacts on device-local
+    // buffers. Hold input positions and body velocities fixed. Exclude
+    // preparation, transfer, pipeline creation and queue submission.
+    bool measure(const vk::ParticleGrid& grid,const vk::ParticleIteration& it)
+    {
+        U count=0;
+        vkGetPhysicalDeviceQueueFamilyProperties(owner.ctx.physical,&count,nullptr);
+        if(owner.ctx.family>=count) return false;
+        std::vector<VkQueueFamilyProperties> families(count);
+        vkGetPhysicalDeviceQueueFamilyProperties(owner.ctx.physical,&count,families.data());
+        const U bits=families[owner.ctx.family].timestampValidBits;
+        if(!bits) return true;
+        static constexpr U repeats=8,windows=9;
+        VkQueryPoolCreateInfo info={};
+        info.sType=VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+        info.queryType=VK_QUERY_TYPE_TIMESTAMP;
+        info.queryCount=windows+1;
+        VkQueryPool pool=VK_NULL_HANDLE;
+        if(vkCreateQueryPool(owner.device,&info,nullptr,&pool)!=VK_SUCCESS) return false;
+        vk::Buffer local[8];
+        auto record=[&]() {
+            auto cmd=owner.cmd;
+            if(!owner.begin()) return false;
+            const vk::Buffer* source[]={&ordered,&meta,&state,&work,&fluid,&contacts,&table,&rows};
+            for(U i=0;i<8;++i)
+            {
+                if(!local[i].create(owner.ctx,source[i]->size,false)) return false;
+                VkBufferCopy region={0,0,source[i]->size};
+                if(i>=2 && i<=4) vkCmdFillBuffer(cmd,local[i].handle,0,region.size,0);
+                else if(i!=7) vkCmdCopyBuffer(cmd,source[i]->handle,local[i].handle,1,&region);
+            }
+            vk::ParticlePrimitiveBatch stream={{},0,local[5],n};
+            Batch batch={local[6],local[7],bodies,slots,0};
+            if(!pass.prepare(cmd,stream,batch,grid,n,it,.125f,local[0],local[1],local[2],local[3],local[4]))
+                return false;
+            vkCmdResetQueryPool(cmd,pool,0,windows+1);
+            pass.iterate(cmd,false);
+            for(U i=0;i<=windows;++i)
+            {
+                vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,pool,i);
+                if(i!=windows)
+                    for(U j=0;j<repeats;++j) pass.iterate(cmd,false);
+            }
+            const VkBufferCopy check={0,0,16};
+            vkCmdCopyBuffer(cmd,local[7].handle,rows.handle,1,&check);
+            if(!owner.finish()) return false;
+            const auto* header=static_cast<U*>(rows.mapped);
+            if(header[0] || header[1] || header[2]!=n) return false;
+            PxU64 times[windows+1];
+            if(vkGetQueryPoolResults(owner.device,pool,0,windows+1,sizeof(times),times,sizeof(PxU64),
+               VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT)!=VK_SUCCESS) return false;
+            const PxU64 mask=bits==64?~PxU64(0):(PxU64(1)<<bits)-1;
+            double us[windows];
+            for(U i=0;i<windows;++i)
+                us[i]=double((times[i+1]-times[i])&mask)*owner.ctx.properties.limits.timestampPeriod/(1000.*repeats);
+            std::sort(us,us+windows);
+            std::printf("Dense particle contacts: %u rows, median %.3f us per GPU solve, range %.3f..%.3f us\n",
+                        n,us[windows/2],us[0],us[windows-1]);
+            return true;
+        };
+        bool ok=record();
+        for(auto& b:local) b.destroy(owner.device);
+        vkDestroyQueryPool(owner.device,pool,nullptr);
+        return ok;
+    }
     bool wall()
     {
         vk::ParticleBindings bindings(owner.ctx);
@@ -114,7 +179,7 @@ struct ConstraintChecks
         std::string path=reference;
         path.resize(path.find_last_of("/\\")+1);
         std::ifstream input(path+"particle-constraints.ref",std::ios::binary);
-        constexpr char versionTag[]="PhysX-4f5f4773/Constraints/1";
+        constexpr char versionTag[]="PhysX-4f5f4773/Constraints/2";
         char header[sizeof(versionTag)]={};
         if(!input.read(header,sizeof(header)) || std::memcmp(header,versionTag,sizeof(header))) return false;
         const auto alloc=[&](vk::Buffer& buf,PxU64 words) {
@@ -218,6 +283,10 @@ struct ConstraintChecks
                     // Every slot must cover a stable, contiguous permutation
                     // of the input. Compare weighted reduction separately
                     // from the per-row CUDA checks, including link signs.
+                    float reducedCUDA[bodies][6]={};
+                    if(!input.read(reinterpret_cast<char*>(reducedCUDA),sizeof(reducedCUDA))) return false;
+                    float maxGroupError=0;
+                    U outliers=0;
                     U cursor=0;
                     for(U slot=0;slot<slots;++slot)
                     {
@@ -227,15 +296,34 @@ struct ConstraintChecks
                         std::memcpy(actual,range+2,32);
                         if(slot>=links)
                         {
+                            float partial[128][8]={};
                             for(U i=slot-links;i<n && slot-links<bodies;i+=bodies)
                             {
                                 if(cursor>=n || values[4+41*n+cursor++]!=i) return false;
                                 float row[8]={};
                                 std::memcpy(row,values+4+40*i+32,32);
-                                for(U k=0;k<8;++k) sum[k]+=row[k];
+                                for(U k=0;k<8;++k) partial[(i/bodies)%128][k]+=row[k];
                             }
+                            for(U d=64;d;d/=2)
+                                for(U lane=0;lane<d;++lane)
+                                    for(U k=0;k<8;++k) partial[lane][k]+=partial[lane+d][k];
+                            std::memcpy(sum,partial[0],sizeof(sum));
                         }
                         if(range[1]!=cursor || actual[3]!=sum[3]) return false;
+                        if(slot>=links && slot-links<bodies)
+                        {
+                            for(U k=0;k<6;++k)
+                            {
+                                float value=actual[k+(k>=3)],target=reducedCUDA[slot-links][k];
+                                float err=std::fabs(value-target)/(1.f+std::fabs(target));
+                                if(!std::isfinite(err) || err>2.e-6f)
+                                {
+                                    if(outliers<3) std::printf("Reduction slot %u component %u Vk %.9g CUDA %.9g\n",slot,k,value,target);
+                                    ++outliers;
+                                }
+                                maxGroupError=std::max(maxGroupError,err);
+                            }
+                        }
                         float scale=(links?-1.f:1.f)/std::max(1.f,sum[3]);
                         for(U k=0;k<8;++k)
                         {
@@ -245,7 +333,9 @@ struct ConstraintChecks
                                 return false;
                         }
                     }
-                    if(cursor!=n) return false;
+                    std::printf("CUDA grouped link=%u tgs=%u iter=%u max=%.9g outliers=%u\n",
+                                links,tgs,iter,maxGroupError,outliers);
+                    if(cursor!=n || outliers) return false;
                     if(bad) return false;
                 }
             }
@@ -265,7 +355,70 @@ struct ConstraintChecks
             if(!owner.finish() || *result!=fault || values[0]!=fault || values[Batch::words(n,slots)]!=0x12345678)
                 return false;
         }
+        // A long range can start immediately before a tile boundary or
+        // span many tiles. Give every hit an exact FP32 response and
+        // exercise aliased node IDs in a long range before recovery.
+        constexpr U rangeLengths[]={0,1,126,128,127,129,255,256,257,0,0,0,0,0,0,0,0,0};
+        static_assert(sizeof(rangeLengths)/sizeof(U)==slots,"Slot boundaries");
+        batch.links=0;
+        grid.flags=0;
+        std::memset(body,0,table.size);
+        std::memset(samples,0,17*4*n);
+        U start=0;
+        for(U slot=1;slot<slots;++slot)
+        {
+            U node=slot-1;
+            body[4*node]=slot;
+            body[4*node+1]=1;
+            body[4*node+2]=0xffffffffu;
+            body[4*bodies+32*slot+3]=word(1.f);
+            const U end=slot==slots-1?n:start+rangeLengths[slot];
+            for(U i=start;i<end;++i)
+            {
+                U* pair=pairs+Prim::first(n)+8*i;
+                pair[0]=word(1.f); pair[1]=pair[2]=0; pair[3]=word(-.0625f);
+                pair[6]=node; pair[7]=0;
+                samples[4*i+3]=samples[12*n+4*i+3]=word(1.f);
+            }
+            start=end;
+        }
+        for(U attempt=0;attempt<2;++attempt)
+        {
+            *status=*result=0;
+            std::memset(state.mapped,0,64*n);
+            body[4*9]=attempt?10:slots-1;
+            pairs[Prim::first(n)+8*(n-1)+6]=attempt?slots-2:9;
+            if(!owner.begin() || !prepare()) return false;
+            pass.iterate(owner.cmd,false);
+            if(!owner.finish() || *result!=(attempt?0u:U(Pass::invalid)))
+            {
+                std::printf("Constraint tile attempt=%u status=%x\n",attempt,*result);
+                return false;
+            }
+        }
+        start=0;
+        for(U slot=0;slot<slots;++slot)
+        {
+            U* range=values+Batch::responses(n)+10*slot;
+            const U count=slot==slots-1?n-start:rangeLengths[slot];
+            // The FP32 reciprocal of a non-power-of-two count can
+            // round the final product one ULP away from the exact mean.
+            float avg=0;
+            std::memcpy(&avg,range+2,4);
+            const float want=count?-1.75f:0.f;
+            if(range[0]!=start || range[1]!=start+count || !std::isfinite(avg) ||
+               std::fabs(avg-want)>(count?1.192092896e-7f:0.f) ||
+               range[5]!=word(float(count)))
+            {
+                std::printf("Constraint tile slot=%u range=%u,%u want=%u,%u value=%x weight=%x\n",
+                            slot,range[0],range[1],start,start+count,range[2],range[5]);
+                return false;
+            }
+            start+=count;
+        }
+        if(values[Batch::words(n,slots)]!=0x12345678) return false;
+        std::puts("Constraint tile boundaries: short, 128, straddling, dense, aliased nodes and recovery passed");
         std::puts("Constraint stable grouping, signed sums, invalid input, count, link, range, phase, tail and retry passed");
-        return wall();
+        return measure(grid,it) && wall();
     }
 };

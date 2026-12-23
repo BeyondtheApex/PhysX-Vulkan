@@ -10,6 +10,8 @@
 #include "PxNodeIndex.h"
 #include "PxgArticulation.h"
 #include "PxgArticulationCoreDesc.h"
+#include "PxgArticulationBlockData.h"
+#include "PxgParticleSystemCoreKernelIndices.h"
 #include "PxsPBDMaterialCore.h"
 #include <cstring>
 #include <cstdio>
@@ -33,6 +35,10 @@ extern "C" __global__ void ps_solvePCOutputRigidDeltaVLaunch(
 extern "C" __global__ void ps_solvePCOutputRigidDeltaVTGSLaunch(
     PxgParticleSystem*,PxgParticlePrimitiveContact*,PxgParticlePrimitiveConstraintBlock*,PxU32*,PxgPrePrepDesc*,
     PxgSolverCoreDesc*,PxgSolverSharedDesc<IterativeSolveData>*,float4*,float2*,PxReal,PxReal,bool,PxgArticulationCoreDesc*);
+
+extern "C" __global__ void accumulateDeltaVRigidFirstLaunch(const PxU64*,const PxU32*,float4*,float4*,PxU64*);
+extern "C" __global__ void accumulateDeltaVRigidSecondLaunch(const PxU64*,const PxU32*,const float4*,const float4*,
+    const PxU64*,PxgPrePrepDesc*,PxgSolverCoreDesc*,PxgArticulationCoreDesc*,PxgSolverSharedDesc<IterativeSolveData>*,bool);
 
 void ck(cudaError_t e){ if(e!=cudaSuccess){ std::printf("CUDA %s\n",cudaGetErrorString(e));std::exit(2); } }
 std::vector<void*> allocations;
@@ -205,6 +211,27 @@ int run(bool articulated,const std::vector<Record>& records,FILE* f)
     std::vector<float2> left(n),right(n);
     auto* dp=upload(particle.data(),n);
     auto* ar=upload(right.data(),n);
+    // Drive the original two-pass segmented accumulation independently
+    // of velocity history, so both per-row solves still see the same input.
+    constexpr unsigned grid=PxgParticleSystemKernelGridDim::ACCUMULATE_DELTA;
+    constexpr unsigned blockSize=PxgParticleSystemKernelBlockDim::ACCUMULATE_DELTA;
+    std::vector<PxU64> keys(n),blockIds(grid);
+    std::vector<float4> sorted(2*n),blockSum(2*grid);
+    auto* sortedD=upload(sorted.data(),2*n);
+    auto* blockSumD=upload(blockSum.data(),2*grid);
+    auto* blockIdsD=upload(blockIds.data(),grid);
+    unsigned position=0;
+    for(unsigned j=0;j<bodies;++j)
+        for(unsigned i=j;i<n;i+=bodies) keys[position++]=rows[i].node;
+    auto* keysD=upload(keys.data(),n);
+    std::vector<PxgArticulationBlockLinkData> linkData(bodies);
+    std::vector<PxgArticulationBlockData> joint(1);
+    ac.mArticulationBlocks=upload(joint.data());
+    ac.mArticulationLinkBlocks=upload(linkData.data(),bodies);
+    ck(cudaMemcpy(acD,&ac,sizeof(ac),cudaMemcpyHostToDevice));
+    auto reduction=shared;
+    reduction.iterativeData.solverBodyVelPool=upload(zero,3*bodies);
+    auto* reductionD=upload(&reduction);
     for(unsigned mode=0;mode<2;++mode)
     {
         shared.iterativeData.solverBodyVelPool=upload(mode?packed:zero,3*bodies);
@@ -241,6 +268,44 @@ int run(bool articulated,const std::vector<Record>& records,FILE* f)
             ck(cudaMemcpy(rigid.data(),d,32*n,cudaMemcpyDeviceToHost));
             if(fwrite(left.data(),8,n,f)!=n || fwrite(right.data(),8,n,f)!=n ||
                fwrite(particle.data(),16,n,f)!=n || fwrite(rigid.data(),32,n,f)!=n) return 9;
+            position=0;
+            for(unsigned j=0;j<bodies;++j)
+                for(unsigned i=j;i<n;i+=bodies)
+                {
+                    sorted[position]=rigid[i];
+                    sorted[position+n]=rigid[i+n];
+                    ++position;
+                }
+            ck(cudaMemcpy(sortedD,sorted.data(),32*n,cudaMemcpyHostToDevice));
+            ck(cudaMemset(ac.mArticulationBlocks,0,sizeof(joint[0])));
+            ck(cudaMemset(ac.mArticulationLinkBlocks,0,sizeof(linkData[0])*bodies));
+            ck(cudaMemset(reduction.iterativeData.solverBodyVelPool,0,sizeof(zero)));
+            accumulateDeltaVRigidFirstLaunch<<<grid,blockSize>>>(keysD,total,sortedD,blockSumD,blockIdsD);
+            ck(cudaGetLastError());
+            accumulateDeltaVRigidSecondLaunch<<<grid,blockSize>>>(keysD,total,sortedD,blockSumD,blockIdsD,
+                preD,coreD,acD,reductionD,mode!=0);
+            ck(cudaGetLastError());
+            float4 reduced[3*bodies];
+            ck(cudaMemcpy(reduced,reduction.iterativeData.solverBodyVelPool,sizeof(reduced),cudaMemcpyDeviceToHost));
+            ck(cudaMemcpy(linkData.data(),ac.mArticulationLinkBlocks,sizeof(linkData[0])*bodies,cudaMemcpyDeviceToHost));
+            for(unsigned j=0;j<bodies;++j)
+            {
+                auto v=reduced[j],w=reduced[j+bodies];
+                float result[]={v.x,v.y,v.z,mode?v.w:w.x,mode?w.x:w.y,mode?w.y:w.z};
+                if(articulated)
+                {
+                    auto impulse=loadSpatialVector(linkData[j].mScratchImpulse,0);
+                    auto incoming=loadSpatialVector(linkData[j].mSolverSpatialImpulse,0);
+                    if(impulse.top!=incoming.top || impulse.bottom!=incoming.bottom) return 10;
+                    for(unsigned k=0;k<3;++k)
+                    {
+                        result[k]=impulse.top[k];
+                        result[k+3]=impulse.bottom[k];
+                    }
+                }
+                for(float x:result) if(!std::isfinite(x)) return 11;
+                if(fwrite(result,sizeof(result),1,f)!=1) return 12;
+            }
         }
     }
     for(void* ptr:allocations) ck(cudaFree(ptr));
@@ -253,7 +318,7 @@ int main(int argc,char** argv)
 {
     if(argc!=3) return 1;
     FILE* f=std::fopen(argv[1],"rb"); if(!f) return 1;
-    constexpr char input[]="PhysX-4f5f4773/Primitives/2",output[]="PhysX-4f5f4773/Constraints/1";
+    constexpr char input[]="PhysX-4f5f4773/Primitives/2",output[]="PhysX-4f5f4773/Constraints/2";
     char header[sizeof(input)]={};
     std::vector<Record> records(65568);
     if(fread(header,1,sizeof(input),f)!=sizeof(input) || std::memcmp(header,input,sizeof(input)) ||

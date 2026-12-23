@@ -102,12 +102,17 @@ bool ParticleDensity::solve(VkCommandBuffer target,const ParticleGrid& g,const P
     const ParticlePredict::Neighborhood& neighborhood,const Buffer& result,const Buffer& state,const ParticleMotion* motion,
     bool deferIntegration,ParticleConstraints* constraints)
 {
-    struct SolvePush
-    {
-        PxU32 n,groups,materials,stride,limit,row,stage;
-        float radius,invRadius,solid,invDensity,spiky1,spiky2,dt,coefficient,relaxation,invDt;
-        PxU32 skipPosition;
-    };
+    if(!beginIterations(target,g,f,it,ordered,metadata,upstream,neighborhood,result,state,motion)) return false;
+    for(PxU32 i=0;i<PxMax(1u,it.updates);++i)
+        if(!iterate(target,g,f,it,motion,i,constraints)) return false;
+    if(!endIterations(g,motion)) return false;
+    return !motion || deferIntegration || finishMotion(target,g,f,ordered,metadata,neighborhood,result);
+}
+
+bool ParticleDensity::beginIterations(VkCommandBuffer target,const ParticleGrid& g,const ParticleFluid& f,
+    const ParticleIteration& it,const Buffer& ordered,const Buffer& metadata,const Buffer& upstream,
+    const ParticlePredict::Neighborhood& neighborhood,const Buffer& result,const Buffer& state,const ParticleMotion* motion)
+{
     static_assert(sizeof(SolvePush)==72,"Particle solver push layout");
     const PxU64 n=g.capacity,slots=n*neighborhood.limit;
     if(!target || !validate(g,f,ordered,metadata,neighborhood,result,&state) ||
@@ -134,7 +139,8 @@ bool ParticleDensity::solve(VkCommandBuffer target,const ParticleGrid& g,const P
     streams[2]=&state;
     solver.updateBindings(streams,4,alternate[1]);
     const PxU32 blocks=(g.capacity+127)/128,rows=(blocks+65534)/65535,width=(blocks+rows-1)/rows;
-    SolvePush p={g.capacity,g.groups,g.materials,g.materialStride,neighborhood.limit,width*128,0,
+    SolvePush& p=solveParams;
+    p={g.capacity,g.groups,g.materials,g.materialStride,neighborhood.limit,width*128,0,
         f.radius,1.f/f.radius,solid,1.f/f.restDensity,f.spiky1,f.spiky2,it.dt,it.coefficient,it.relaxation,1.f/it.dt,PxU32(it.skipPosition)};
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -151,34 +157,42 @@ bool ParticleDensity::solve(VkCommandBuffer target,const ParticleGrid& g,const P
         vkCmdPushConstants(target,solver.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
         vkCmdDispatch(target,1,1,1);
     }
+    return true;
+}
+
+bool ParticleDensity::iterate(VkCommandBuffer target,const ParticleGrid& g,const ParticleFluid& f,
+    const ParticleIteration& it,const ParticleMotion* motion,PxU32 i,ParticleConstraints* constraints)
+{
+    SolvePush& p=solveParams;
+    const PxU32 width=p.row/128,rows=(g.capacity+p.row-1)/p.row;
+    VkMemoryBarrier b={};
+    b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
+    b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
     ParticleFluid next=f;
     next.potentials=false;
-    const PxU32 count=PxMax(1u,it.updates);
-    for(PxU32 i=0;i<count;++i)
+    if(motion && i<motion->positionIterations && !frame.step(i==0)) return false;
+    dispatchDensity(target,g,i?next:f,p.limit);
+    for(p.stage=f.disabled?3u:0u;p.stage<(it.updates?5u:3u);++p.stage)
     {
-        if(motion && i<motion->positionIterations && !frame.step(i==0)) return false;
-        dispatchDensity(target,g,i?next:f,neighborhood.limit);
-        for(p.stage=f.disabled?3u:0u;p.stage<(it.updates?5u:3u);++p.stage)
+        if(p.stage==0) solver.bind(target);
+        if(p.stage==1) solver.bind(target,alternate[0]);
+        if(p.stage==3)
         {
-            if(p.stage==0) solver.bind(target);
-            if(p.stage==1) solver.bind(target,alternate[0]);
-            if(p.stage==3)
-            {
-                if(constraints) constraints->iterate(target,motion && i>=motion->positionIterations,true);
-                solver.bind(target,alternate[1]);
-            }
-            vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                 0,1,&b,0,nullptr,0,nullptr);
-            vkCmdPushConstants(target,solver.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
-            vkCmdDispatch(target,width,rows,1);
+            if(constraints) constraints->iterate(target,motion && i>=motion->positionIterations,true);
+            solver.bind(target,alternate[1]);
         }
-    }
-    if(motion)
-    {
-        if((g.flags&ParticleGrid::eTGS) && !frame.finalizeVelocity()) return false;
-        if(!deferIntegration) return finishMotion(target,g,f,ordered,metadata,neighborhood,result);
+        vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0,1,&b,0,nullptr,0,nullptr);
+        vkCmdPushConstants(target,solver.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        vkCmdDispatch(target,width,rows,1);
     }
     return true;
+}
+
+bool ParticleDensity::endIterations(const ParticleGrid& g,const ParticleMotion* motion)
+{
+    return !motion || !(g.flags&ParticleGrid::eTGS) || frame.finalizeVelocity();
 }
 
 bool ParticleDensity::finishMotion(VkCommandBuffer target,const ParticleGrid& g,const ParticleFluid& f,

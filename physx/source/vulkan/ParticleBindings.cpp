@@ -203,6 +203,98 @@ bool ParticleBatch::recordIndependent(VkCommandBuffer cmd,Context& ctx,const Buf
     return recordImpl(cmd,ctx,nullptr,cache,count,status,entries,count);
 }
 
+static bool planBodyGroups(const ParticleBatch::Entry* entries,PxU32 count,const Buffer& cache,
+                           const Buffer& status,PxArray<PxU32>& coupled)
+{
+    // Keep recording order within each table. The index tie-breaker
+    // makes the result independent of sort stability and buffer addresses.
+    for(PxU32 i=0;i<count;++i)
+    {
+        if(!entries[i].step.constraints) continue;
+        if(!coupled.size() && !coupled.reserve(count)) return false;
+        coupled.pushBack(i);
+    }
+    if(!coupled.size()) return true;
+    PxSort(coupled.begin(),coupled.size(),[&](PxU32 a,PxU32 b) {
+        const PxU64 x=PxU64(entries[a].step.constraints->bodies.handle);
+        const PxU64 y=PxU64(entries[b].step.constraints->bodies.handle);
+        return x==y?a<b:x<y;
+    });
+    // Prevent an output stream from overwriting another system's
+    // rows, source geometry, body table or publication status.
+    enum Role { unique,geometry,table };
+    struct Use { const Buffer* buffer; Role role; };
+    PxArray<Use> uses;
+    if(count>(PX_MAX_U32-2)/6 || !uses.reserve(2+6*count)) return false;
+    uses.pushBack(Use{&cache,unique});
+    uses.pushBack(Use{&status,unique});
+    for(PxU32 i=0;i<count;++i)
+    {
+        const auto& step=entries[i].step;
+        const ParticlePrimitiveBatch* lists[]={step.primitives,step.diffusePrimitives};
+        for(const auto* list:lists)
+        {
+            if(!list) continue;
+            uses.pushBack(Use{&list->shapes,geometry});
+            uses.pushBack(Use{&list->contacts,unique});
+        }
+        if(!step.constraints) continue;
+        if(!step.primitives || step.constraints->links) return false;
+        uses.pushBack(Use{&step.constraints->bodies,table});
+        uses.pushBack(Use{&step.constraints->rows,unique});
+    }
+    for(unsigned pass=0;pass<2;++pass)
+    {
+        auto key=[&](const Use& item) {
+            return pass?PxU64(item.buffer->memory):PxU64(item.buffer->handle);
+        };
+        PxSort(uses.begin(),uses.size(),[&](const Use& a,const Use& b){ return key(a)<key(b); });
+        for(PxU32 i=1;i<uses.size();++i)
+        {
+            const Use& a=uses[i-1];
+            const Use& b=uses[i];
+            if(key(a) && key(a)==key(b) && (a.role==unique || a.role!=b.role ||
+               a.buffer->handle!=b.buffer->handle)) return false;
+        }
+    }
+    return true;
+}
+
+bool ParticleBatch::constrain(VkCommandBuffer cmd,const Entry* entries,PxU32 count,const PxArray<PxU32>& coupled)
+{
+    for(PxU32 i=0;i<count;++i)
+        if(!entries[i].step.constraints && !systems[i]->simulation.constrain(cmd)) return false;
+    for(PxU32 first=0;first<coupled.size();)
+    {
+        const auto& step=entries[coupled[first]].step;
+        const auto& bodies=*step.constraints;
+        PxU32 end=first+1;
+        for(;end<coupled.size();++end)
+        {
+            const auto& other=entries[coupled[end]].step;
+            const auto& batch=*other.constraints;
+            if(batch.bodies.handle!=bodies.bodies.handle) break;
+            if(batch.nodes!=bodies.nodes || batch.slots!=bodies.slots ||
+               other.iterations.dt!=step.iterations.dt || other.iterations.updates!=step.iterations.updates ||
+               other.motion.positionIterations!=step.motion.positionIterations) return false;
+        }
+        auto& leader=systems[coupled[first]]->simulation;
+        if(!leader.stageBodies(cmd)) return false;
+        for(PxU32 j=first;j<end;++j)
+            if(!systems[coupled[j]]->simulation.beginConstraints(cmd,&leader.rigid,j+1==end)) return false;
+        for(PxU32 iteration=0;iteration<step.iterations.updates;++iteration)
+        {
+            leader.resetBodySums(cmd);
+            for(PxU32 j=first;j<end;++j)
+                if(!systems[coupled[j]]->simulation.iterateConstraints(cmd,iteration)) return false;
+        }
+        for(PxU32 j=first;j<end;++j)
+            if(!systems[coupled[j]]->simulation.endConstraints(cmd)) return false;
+        first=end;
+    }
+    return true;
+}
+
 bool ParticleBatch::recordImpl(VkCommandBuffer cmd,Context& ctx,Bp::BroadPhase* bp,const Buffer& cache,
     PxU32 leafCount,const Buffer& status,const Entry* entries,PxU32 count)
 {
@@ -218,6 +310,8 @@ bool ParticleBatch::recordImpl(VkCommandBuffer cmd,Context& ctx,Bp::BroadPhase* 
     }
     PxSort(ids.begin(),count);
     for(PxU32 i=1;i<count;++i) if(ids[i-1]==ids[i]) return false;
+    PxArray<PxU32> coupled;
+    if(!planBodyGroups(entries,count,cache,status,coupled)) return false;
     PxU32 prepared=0;
     bool querying=false;
     auto abort=[&]() {
@@ -237,7 +331,7 @@ bool ParticleBatch::recordImpl(VkCommandBuffer cmd,Context& ctx,Bp::BroadPhase* 
         querying=beginShapeQueries(*bp,cmd,cache,leafCount,status);
         if(!querying) return abort();
     }
-    for(auto* system:systems) if(!system->simulation.constrain(cmd)) return abort();
+    if(!constrain(cmd,entries,count,coupled)) return abort();
     for(auto* system:systems) if(!system->simulation.advance(cmd)) return abort();
     for(auto* system:systems) if(!system->simulation.integrate(cmd)) return abort();
     if(bp && !finishShapeQueries(*bp,cmd)) return abort();

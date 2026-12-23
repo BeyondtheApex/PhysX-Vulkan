@@ -27,6 +27,19 @@ struct ParticleIteration
 // Temporary derived values and particle results follow the published region.
 class ParticleDensity : public ComputePass
 {
+    friend class ParticleSimulation;
+    struct SolvePush
+    {
+        PxU32 n,groups,materials,stride,limit,row,stage;
+        float radius,invRadius,solid,invDensity,spiky1,spiky2,dt,coefficient,relaxation,invDt;
+        PxU32 skipPosition;
+    } solveParams={};
+    bool beginIterations(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,const ParticleIteration&,
+                         const Buffer&,const Buffer&,const Buffer&,const ParticlePredict::Neighborhood&,
+                         const Buffer&,const Buffer&,const ParticleMotion*);
+    bool iterate(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,const ParticleIteration&,
+                 const ParticleMotion*,PxU32,ParticleConstraints*);
+    bool endIterations(const ParticleGrid&,const ParticleMotion*);
     ComputePass solver,spin;
     ParticleFrame frame;
     VkDescriptorSet alternate[2]={};

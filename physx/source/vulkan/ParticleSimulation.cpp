@@ -30,7 +30,7 @@ ParticleSimulation::~ParticleSimulation()
 {
     PX_ASSERT(!pending && !recording);
     Buffer* buffers[]={&state[0],&state[1],&metadata[0],&metadata[1],&volumes[0],&volumes[1],&work,&ordered,&contacts,&fluid,&readback,
-                       &retiredOrdered,&retiredContacts};
+                       &retiredOrdered,&retiredContacts,&rigid.staged,&rigid.sums};
     for(auto* b:buffers)
         b->destroy(predict.device);
 }
@@ -155,7 +155,39 @@ bool ParticleSimulation::solve(VkCommandBuffer cmd)
     return constrain(cmd) && advance(cmd) && integrate(cmd);
 }
 
+bool ParticleSimulation::stageBodies(VkCommandBuffer cmd)
+{
+    const auto& batch=*prepared.constraints;
+    const PxU64 words=batch.bodyWords(batch.nodes,batch.slots,0);
+    if(!batch.bodies.handle || batch.links || !batch.slots || batch.bodies.size<4*words ||
+       !ensure(rigid.staged,words) || !ensure(rigid.sums,rigid.sumWords(batch.slots))) return false;
+    particleEventBarrier(cmd);
+    const VkBufferCopy copy={0,0,4*words};
+    vkCmdCopyBuffer(cmd,batch.bodies.handle,rigid.staged.handle,1,&copy);
+    return true;
+}
+
+void ParticleSimulation::resetBodySums(VkCommandBuffer cmd)
+{
+    particleEventBarrier(cmd);
+    vkCmdFillBuffer(cmd,rigid.sums.handle,0,4*rigid.sumWords(prepared.constraints->slots),0);
+}
+
 bool ParticleSimulation::constrain(VkCommandBuffer cmd)
+{
+    if(!cmd || cmd!=recording || constrained) return false;
+    const bool bodies=prepared.constraints!=nullptr;
+    if(bodies && !stageBodies(cmd)) return false;
+    if(!beginConstraints(cmd,bodies?&rigid:nullptr,bodies)) return false;
+    for(PxU32 i=0;i<prepared.iterations.updates;++i)
+    {
+        if(bodies) resetBodySums(cmd);
+        if(!iterateConstraints(cmd,i)) return false;
+    }
+    return endConstraints(cmd);
+}
+
+bool ParticleSimulation::beginConstraints(VkCommandBuffer cmd,const ParticleBodyIteration* shared,bool last)
 {
     if(!cmd || cmd!=recording || constrained) return false;
     if(sceneStatus.handle)
@@ -193,9 +225,22 @@ bool ParticleSimulation::constrain(VkCommandBuffer cmd)
     const ParticlePredict::Neighborhood neighbors={contacts,prepared.maxNeighbors,prepared.solidRestOffset,hasRest};
     if(prepared.constraints && (!prepared.primitives || prepared.constraints->links ||
        !constraints.prepare(cmd,*prepared.primitives,*prepared.constraints,g,transfers[next].count(),
-           prepared.iterations,prepared.shapeRestOffset,ordered,metadata[next],state[next],work,fluid))) return false;
-    if(!density.solve(cmd,prepared.grid,prepared.fluid,prepared.iterations,ordered,metadata[next],
-                      work,neighbors,fluid,state[next],&prepared.motion,true,prepared.constraints?&constraints:nullptr)) return false;
+           prepared.iterations,prepared.shapeRestOffset,ordered,metadata[next],state[next],work,fluid,
+           shared,sceneStatus.handle?&sceneStatus:&fluid,last))) return false;
+    publishRigid=last;
+    return density.beginIterations(cmd,g,prepared.fluid,prepared.iterations,ordered,metadata[next],
+                                   work,neighbors,fluid,state[next],&prepared.motion);
+}
+
+bool ParticleSimulation::iterateConstraints(VkCommandBuffer cmd,PxU32 iteration)
+{
+    return density.iterate(cmd,prepared.grid,prepared.fluid,prepared.iterations,&prepared.motion,iteration,
+                           prepared.constraints?&constraints:nullptr);
+}
+
+bool ParticleSimulation::endConstraints(VkCommandBuffer cmd)
+{
+    if(!density.endIterations(prepared.grid,&prepared.motion)) return false;
     if(sceneStatus.handle && prepared.reportConstraints) bounds.merge(cmd,state[next],fluid,sceneStatus,volumes[next]);
     constrained=true;
     return true;
@@ -231,6 +276,7 @@ bool ParticleSimulation::publish(VkCommandBuffer cmd)
     if(!cmd || cmd!=recording || !solved) return false;
     constrained=advanced=solved=false;
     recording=VK_NULL_HANDLE;
+    if(publishRigid) constraints.publishBodies(cmd);
     if(prepared.diffuse) prepared.diffuse->publish(cmd,sceneStatus.handle?sceneStatus:fluid);
     transfers[next].publish();
     // Copy just the sticky status. User writes are gated on-device.

@@ -28,9 +28,8 @@ struct ParticleStep
     // Filtered, device-resident candidates and caller-owned contact streams.
     const ParticlePrimitiveBatch* primitives=nullptr;
     const ParticlePrimitiveBatch* diffusePrimitives=nullptr;
-    // Optional private rigid solve. Supply an unpublished, exclusive body
-    // table. Discard it on frame rejection. Shared systems and articulated
-    // links require the scene-level solver to consume their impulses.
+    // ParticleBatch groups entries by body table. Rows and contact
+    // streams remain private. Body velocities publish on frame success.
     const ParticleConstraintBatch* constraints=nullptr;
     float shapeRestOffset=.1f;
     bool fullAdvection=false;
@@ -52,6 +51,8 @@ class ParticleSimulation : public PxUserAllocated
     ParticleBounds bounds;
     ParticlePrimitives primitives,diffusePrimitives;
     ParticleConstraints constraints;
+    ParticleBodyIteration rigid;
+    bool publishRigid=false;
     Buffer volumes[2],sceneStatus;
     ParticleStep prepared={};
     VkCommandBuffer recording=VK_NULL_HANDLE;
@@ -61,6 +62,12 @@ class ParticleSimulation : public PxUserAllocated
     PxU32 next=0;
     Buffer retiredOrdered,retiredContacts;
     bool valid=false,pending=false,constrained=false,advanced=false,solved=false;
+    friend class ParticleBatch;
+    bool stageBodies(VkCommandBuffer);
+    void resetBodySums(VkCommandBuffer);
+    bool beginConstraints(VkCommandBuffer,const ParticleBodyIteration*,bool last);
+    bool iterateConstraints(VkCommandBuffer,PxU32);
+    bool endConstraints(VkCommandBuffer);
     bool ensure(Buffer&,PxU64 words,bool host=false,Buffer* retired=nullptr);
 public:
     explicit ParticleSimulation(Context& ctx);

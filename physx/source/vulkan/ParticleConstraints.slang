@@ -10,6 +10,8 @@ struct Push
 [[vk::binding(1,0)]] StructuredBuffer<uint> data;
 [[vk::binding(2,0)]] RWStructuredBuffer<uint> table;
 [[vk::binding(3,0)]] RWStructuredBuffer<uint> rows;
+// Matches ParticleConstraints::mode. Lower values operate on a private table.
+static const uint accumulateShared=2;
 static const uint invalid=0x04000000u;
 static const uint none=0xffffffffu;
 void fail()
@@ -321,6 +323,52 @@ uint lowerBound(uint slot)
     }
     return lo;
 }
+// A range of at least 128 rows contains exactly one tile boundary
+// within its first 128 rows. Let that tile own the entire reduction.
+// This avoids launching one workgroup per inactive body or using
+// subgroup-width-dependent operations. Short ranges stay scalar.
+groupshared float4 partialLinear[128];
+groupshared float3 partialAngular[128];
+void reduceLongRange(uint tileStart,uint lane)
+{
+    if(tileStart>=rows[2]) return;
+    uint permutationBase=permutation(p.pass-1);
+    uint slot=slotAt(rows[permutationBase+tileStart]);
+    if(slot==0) return;
+    uint a=responses()+10*slot,begin=rows[a],end=rows[a+1];
+    if(end-begin<128 || tileStart-begin>=128) return;
+    uint first=4+40*rows[permutationBase+begin];
+    uint node=rows[first+22],tag=rows[first+23];
+    precise float4 lin=0;
+    precise float3 ang=0;
+    for(uint k=begin+lane;k<end;k+=128)
+    {
+        uint r=4+40*rows[permutationBase+k];
+        if(node!=rows[r+22] || tag!=rows[r+23]) fail();
+        lin+=loadRow(r+32);
+        ang+=loadRow(r+36).xyz;
+    }
+    partialLinear[lane]=lin;
+    partialAngular[lane]=ang;
+    GroupMemoryBarrierWithGroupSync();
+    for(uint stride=64;stride>0;stride>>=1)
+    {
+        if(lane<stride)
+        {
+            lin+=partialLinear[lane+stride];
+            ang+=partialAngular[lane+stride];
+            partialLinear[lane]=lin;
+            partialAngular[lane]=ang;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if(lane==0)
+    {
+        if(!all(isfinite(lin)) || !all(isfinite(ang))) { fail(); lin=0; ang=0; }
+        save(a+2,lin);
+        save(a+6,float4(ang,0));
+    }
+}
 void reduceBody(uint slot)
 {
     uint a=responses()+10*slot;
@@ -329,12 +377,30 @@ void reduceBody(uint slot)
     precise float3 ang=0;
     uint node=none,tag=0;
     if(p.applyVelocity!=0 && p.links!=0) { fail(); return; }
-    if(slot!=0)
+    // Shared solver tables see all systems at the same velocity.
+    // Carry the raw sum (including its weight) in submission order.
+    uint offset=8*slot;
+    if(p.applyVelocity>=accumulateShared)
+    {
+        lin=particle(offset);
+        ang=particle(offset+4).xyz;
+        node=~state[offset+7];
+    }
+    if(slot!=0 && end-begin>=128)
+    {
+        uint r=4+40*rows[permutation(p.pass-1)+begin];
+        if(node!=none && (node!=rows[r+22] || tag!=rows[r+23])) { fail(); return; }
+        node=rows[r+22];
+        tag=rows[r+23];
+        lin+=loadRow(a+2);
+        ang+=loadRow(a+6).xyz;
+    }
+    else if(slot!=0)
     {
         for(uint k=begin;k<end;++k)
         {
             uint r=4+40*rows[permutation(p.pass-1)+k];
-            if(k!=begin && (node!=rows[r+22] || tag!=rows[r+23])) { fail(); return; }
+            if(node!=none && (node!=rows[r+22] || tag!=rows[r+23])) { fail(); return; }
             node=rows[r+22];
             tag=rows[r+23];
             lin+=loadRow(r+32);
@@ -342,13 +408,24 @@ void reduceBody(uint slot)
         }
     }
     if(!all(isfinite(lin)) || !all(isfinite(ang))) { fail(); return; }
+    if(p.applyVelocity==accumulateShared)
+    {
+        for(uint m=0;m<3;++m)
+        {
+            state[offset+m]=asuint(lin[m]);
+            state[offset+4+m]=asuint(ang[m]);
+        }
+        state[offset+3]=asuint(lin.w);
+        state[offset+7]=~node;
+        return;
+    }
     // Link impulses have the opposite sign to rigid velocity changes.
     // Feed the same vector to propagation and joint force accounting.
     float scale=((tag&1)!=0?-1.f:1.f)/max(1.f,lin.w);
     precise float3 dv=lin.xyz*scale,dw=ang*scale;
     save(a+2,float4(dv,lin.w));
     save(a+6,float4(dw,0));
-    if(p.applyVelocity!=0 && slot!=0 && begin!=end)
+    if(p.applyVelocity!=0 && slot!=0 && node!=none)
     {
         uint j=4*p.nodes+32*slot+16;
         float3 v=fma(lin.xyz,scale.xxx,body(j).xyz);
@@ -366,6 +443,19 @@ void reduceBody(uint slot)
 void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
     uint i=128*(group.x+p.width*group.y)+lane;
+    if(p.stage==11)
+    {
+        // Copy only the six solver components. Preserve the original
+        // metadata, padding and motion even if a slot was inactive.
+        if(i==0 || i>=p.slots || data[0]!=0) return;
+        uint a=4*p.nodes+32*i+16;
+        for(uint m=0;m<3;++m)
+        {
+            state[a+m]=table[a+m];
+            state[a+4+m]=table[a+4+m];
+        }
+        return;
+    }
     if(p.stage==0)
     {
         if(i!=0) return;
@@ -394,6 +484,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
         rows[responses()+10*i+1]=lowerBound(i+1);
         return;
     }
+    if(p.stage==12) { reduceLongRange(i-lane,lane); return; }
     if(p.stage==10) { if(i<p.slots) reduceBody(i); return; }
     if(p.stage==5) { if(i<p.live) accumulate(i); return; }
     if(i>=rows[2]) return;

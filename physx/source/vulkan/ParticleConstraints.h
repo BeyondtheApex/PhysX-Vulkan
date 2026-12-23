@@ -25,9 +25,19 @@ struct ParticleConstraintBatch
     static PxU64 words(PxU32 limit,PxU32 slots) { return responses(limit)+10ull*slots; }
 };
 
+// Shared only within one batch and fence. The staged table keeps the
+// previous frame intact. Each iteration starts with zero raw sums.
+struct ParticleBodyIteration
+{
+    Buffer staged,sums;
+    static PxU64 sumWords(PxU32 slots) { return 8ull*slots; }
+};
+
 class ParticleConstraints : private ComputePass
 {
-    VkDescriptorSet sets[3]={};
+    VkDescriptorSet sets[5]={};
+    enum : PxU32 { outputOnly,exclusive,accumulateShared,finishShared };
+    PxU32 mode=exclusive;
     struct Push
     {
         PxU32 stage,width,n,live,limit,base,nodes,slots,links,groups,materials,stride,tgs,velocity;
@@ -40,11 +50,12 @@ public:
     explicit ParticleConstraints(Context& ctx_):ComputePass(ctx_) {}
     bool prepare(VkCommandBuffer,const ParticlePrimitiveBatch&,const ParticleConstraintBatch&,
                  const ParticleGrid&,PxU32 live,const ParticleIteration&,float rest,const Buffer& ordered,
-                 const Buffer& metadata,const Buffer& state,const Buffer& work,const Buffer& fluid);
+                 const Buffer& metadata,const Buffer& state,const Buffer& work,const Buffer& fluid,
+                 const ParticleBodyIteration* shared=nullptr,const Buffer* status=nullptr,bool last=false);
     // One pass per system and fence. All buffers are unpublished until
     // status is checked. Body velocities are sampled anew each iteration.
-    // applyVelocity advances an exclusive temporary rigid table only.
-    // Multi-system and articulation solvers must use their shared reduction.
+    // Only the last contributor advances the staged body velocities.
     void iterate(VkCommandBuffer,bool velocityIteration,bool applyVelocity=false);
+    void publishBodies(VkCommandBuffer);
 };
 } }
