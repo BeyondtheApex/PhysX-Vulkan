@@ -58,7 +58,27 @@ struct DeviceBatch
         if(status!=expected) std::fprintf(stderr,"Inertia status %u expected %u\n",status,expected);
         return status==expected;
     }
-    bool resident(const Batch& b,const DeviceBatch& staging,const std::vector<unsigned char>& prior)
+    template<typename Check> bool solverSequence(const Batch& b,Check check)
+    {
+        pass.record(pass.cmd);
+        bool saved=false;
+        for(const auto& it:b.iterations)
+        {
+            if(!b.tgs && it.velocity && !saved)
+            {
+                if(!pass.recordSaveVelocity(pass.cmd) || !pass.recordOutputVelocity(pass.cmd) ||
+                   !check("save",true,false)) return false;
+                saved=true;
+            }
+            if(b.substeps && !it.velocity && it.order!=AfterContacts &&
+               (!pass.recordSubstepForces(pass.cmd) || !check("force",false,false))) return false;
+            if(!pass.recordIteration(pass.cmd,it) || !check("iteration",false,false)) return false;
+            if(b.tgs && !it.velocity && it.order!=BeforeContacts &&
+               (!pass.recordOutputVelocity(pass.cmd) || !check("velocity",true,false))) return false;
+        }
+        return pass.recordOutputVelocity(pass.cmd) && check("final",true,true);
+    }
+    bool resident(const Batch& b,const DeviceBatch& staging,const std::vector<unsigned char>& prior,bool sequence=false)
     {
         using physx::vk::Buffer;
         if(!ranges.create(pass.ctx,staging.ranges.size,false) || !links.create(pass.ctx,staging.links.size,false) ||
@@ -71,7 +91,7 @@ struct DeviceBatch
         std::vector<VkQueueFamilyProperties> families(count);
         vkGetPhysicalDeviceQueueFamilyProperties(pass.ctx.physical,&count,families.data());
         if(pass.ctx.family>=count) return false;
-        const uint32_t bits=families[pass.ctx.family].timestampValidBits;
+        const uint32_t bits=sequence?0:families[pass.ctx.family].timestampValidBits;
         if(bits)
         {
             VkQueryPoolCreateInfo ci={};
@@ -91,6 +111,22 @@ struct DeviceBatch
         copy(staging.dofs,dofs);
         copy(staging.queries,queries);
         copy(staging.joints,joints);
+        auto download=[&]()
+        {
+            VkMemoryBarrier barrier={};
+            barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+            barrier.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+            vkCmdPipelineBarrier(pass.cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
+            copy(scratch,staging.scratch);
+        };
+        if(sequence)
+        {
+            if(!solverSequence(b,[](const char*,bool,bool){return true;})) return false;
+            download();
+            return pass.finish() && !std::memcmp(prior.data(),staging.scratch.mapped,prior.size());
+        }
         if(bits) vkCmdResetQueryPool(pass.cmd,timestamps,0,2);
         auto solve=[&]()
         {
@@ -104,13 +140,7 @@ struct DeviceBatch
         if(bits) vkCmdWriteTimestamp(pass.cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,timestamps,0);
         for(uint32_t i=0;i<rounds;++i) if(!solve()) return false;
         if(bits) vkCmdWriteTimestamp(pass.cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,timestamps,1);
-        VkMemoryBarrier barrier={};
-        barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-        barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
-        barrier.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
-        vkCmdPipelineBarrier(pass.cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
-        copy(scratch,staging.scratch);
+        download();
         if(!pass.finish() || std::memcmp(prior.data(),staging.scratch.mapped,prior.size())) return false;
         // Keep the timed sweeps comparable. Test all exports back to back
         // on their resident result, without reuploading any solver state.
@@ -120,9 +150,7 @@ struct DeviceBatch
             if(read==2 && !pass.recordIteration(pass.cmd,b.iterations.back())) return false;
             if(!pass.recordOutputVelocity(pass.cmd)) return false;
         }
-        vkCmdPipelineBarrier(pass.cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
-        copy(scratch,staging.scratch);
+        download();
         if(!pass.finish() || *static_cast<const uint32_t*>(staging.scratch.mapped)) return false;
         if(bits)
         {
@@ -154,7 +182,7 @@ struct DeviceBatch
            check(joints,b.gravityDt.w/2,false) || check(joints,std::numeric_limits<float>::quiet_NaN(),true) ||
            !check(joints,b.stepDt,b.tgs)) return false;
         std::memset(scratch.mapped,0xff,size_t(scratch.size));
-        if(pass.recordOutputVelocity(pass.cmd)) return false;
+        if(pass.recordSubstepForces(pass.cmd) || pass.recordSaveVelocity(pass.cmd) || pass.recordOutputVelocity(pass.cmd)) return false;
         return dispatch(0) && !std::memcmp(raw+offset,reference.data(),reference.size()) &&
                bind(b,scratch) && dispatch(0);
     }
@@ -276,6 +304,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     float maxError=0;
     uint32_t solved=0,sweeps=0,solveBad=0,nonfinite=0;
     uint32_t exported=0,outputBad=0,reads=0;
+    uint32_t tracePhases=0,traceValues=0,traceBad=0;
     float peakRest=0;
     for(unsigned mode=0;mode<batchCount;++mode)
     {
@@ -399,6 +428,48 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
             DeviceBatch device(pass);
             if(!device.resident(b,gpu,prior) || std::memcmp(finalState.data(),gpu.scratch.mapped,exportedBytes)) return false;
         }
+        if(resident && !gpu.bind(b,gpu.scratch)) return false;
+        if(b.tgs && pass.recordSaveVelocity(pass.cmd)) return false;
+        if(!b.substeps && pass.recordSubstepForces(pass.cmd)) return false;
+        if(b.substeps || !b.tgs)
+        {
+            const size_t traceBytes=resultBytes+feedbackBytes+4*linkCount*sizeof(Vec);
+            reference.resize((motionBytes+traceBytes-baseBytes)/4);
+            // Run an independent trace from the unconstrained state. For the
+            // device-local replay all phases are in a single command buffer.
+            unsigned phase=0;
+            auto check=[&](const char* name,bool output,bool finalPass)
+            {
+                if(!pass.finish() || *static_cast<const uint32_t*>(gpu.scratch.mapped))
+                {
+                    std::fprintf(stderr,"Sequence mode %u phase %u %s failed\n",mode,phase,name);
+                    return false;
+                }
+                const size_t bytes=output?reference.size()*4:stateBytes;
+                if(!ref.read(reinterpret_cast<char*>(reference.data()),bytes)) return false;
+                const auto* raw=static_cast<const float*>(gpu.scratch.mapped);
+                for(size_t j=0;j<bytes/4;++j)
+                {
+                    const size_t at=!output?baseBytes+4*j:4*j<motionBytes?motionOffset+4*j:baseBytes+4*j-motionBytes;
+                    const float x=raw[at/4],y=reference[j];
+                    if(!std::isfinite(x) || !std::isfinite(y) || x!=y)
+                    {
+                        if(++traceBad<=12) std::fprintf(stderr,"Sequence mode %u phase %u %s slot %zu: %.9g vs CUDA %.9g\n",
+                                                       mode,phase,name,j,double(x),double(y));
+                    }
+                    ++traceValues;
+                }
+                ++phase;
+                ++tracePhases;
+                return finalPass || pass.begin();
+            };
+            if(!pass.begin() || !gpu.solverSequence(b,check)) return false;
+            std::vector<unsigned char> finalState(traceBytes);
+            std::memcpy(finalState.data(),gpu.scratch.mapped,traceBytes);
+            std::memset(gpu.scratch.mapped,0xff,traceBytes);
+            DeviceBatch device(pass);
+            if(!device.resident(b,gpu,finalState,true)) return false;
+        }
         compared+=uint32_t(n);
         links+=uint32_t(b.links.size());
         trees+=uint32_t(b.trees.size());
@@ -418,6 +489,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     std::printf("Articulation solver: %u sweeps, %u/%u differences\n",sweeps,solveBad,solved);
     std::printf("Articulation solver: %u raw CUDA nonfinite slots, peak rest-fixture state %.9g\n",nonfinite,double(peakRest));
     std::printf("Articulation velocity: %u exports, %u/%u differences\n",reads,outputBad,exported);
-    return reads==35 && !outputBad && bad==0 && singular==2 && solveBad==0 && nonfinite==250 && peakRest>0;
+    std::printf("Articulation PGS save and TGS forces: %u phases, %u/%u differences\n",tracePhases,traceBad,traceValues);
+    return tracePhases==172 && !traceBad && reads==35 && !outputBad && bad==0 && singular==2 && solveBad==0 && nonfinite==250 && peakRest>0;
 }
 } }

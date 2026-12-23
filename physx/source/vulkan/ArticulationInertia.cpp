@@ -151,6 +151,16 @@ bool ArticulationInertia::recordIteration(VkCommandBuffer target,const articulat
     p.bias=it.bias;
     return recordSolver(target,solver,11,PxU32(it.order)|(it.velocity?4u:0u));
 }
+bool ArticulationInertia::recordSubstepForces(VkCommandBuffer target)
+{
+    if(!target || !output || p.setup!=2 || !p.tgs || !p.substeps) return false;
+    return recordSolver(target,velocity,13,0);
+}
+bool ArticulationInertia::recordSaveVelocity(VkCommandBuffer target)
+{
+    if(!target || !output || p.setup!=2 || p.tgs) return false;
+    return recordSolver(target,velocity,14,0);
+}
 bool ArticulationInertia::recordOutputVelocity(VkCommandBuffer target)
 {
     if(!target || !output || p.setup!=2) return false;

@@ -28,14 +28,15 @@ public:
     // status (16 bytes), tree centers, inertia, then in local mode per-link
     // Motion and per-DOF world columns. World mode skips forward propagation.
     // Subtree[links], Projection[dofs], inverse root Blocks[trees],
-    // then Acceleration[links] and joint (acceleration, speed, unconstrained speed, 0).
+    // then Acceleration[links] and joint (acceleration, speed, unconstrained speed, saved PGS speed).
     // Response[links] follows the joint state. Optional SelfDelta[pairs]
     // follows Response, then optional JointRow[dofs] for internal constraints.
     // Optional solver storage follows: SolverLink[links], Vec[dofs] of
     // accumulated impulses, SolverFeedback[links], then four Vec[links]
-    // planes (linear and angular velocity, TGS only: linear and angular
-    // displacement) written by recordOutputVelocity. Reserved PGS planes
-    // are unspecified. Tree[trees] and five Vec per link for DFS follow.
+    // planes. The first two hold linear and angular output velocities.
+    // The last two store TGS linear and angular displacement on output,
+    // or PGS position-iteration velocities after recordSaveVelocity.
+    // Tree[trees] and five Vec per link for DFS follow.
     // The final pathCapacity Vec entries are shared
     // by ordered, disjoint [pathBegin,pathBegin+pathCount) slices. Reserve
     // one entry per edge between endpoints, across both branches.
@@ -60,6 +61,12 @@ public:
     // After record(), issue one pass per solver phase. This keeps contact
     // coupling and integration points explicit to the caller.
     bool recordIteration(VkCommandBuffer target,const articulation::Iteration& iteration);
+    // With per-substep forces, record once before each TGS position
+    // iteration, including when that iteration has two constraint passes.
+    bool recordSubstepForces(VkCommandBuffer target);
+    // PGS position/velocity boundary. Consume pending impulses and
+    // preserve the link and joint speeds used for pose integration.
+    bool recordSaveVelocity(VkCommandBuffer target);
     // Consume pending impulses once, update joint and link speeds in place
     // and export solver planes. Can also be called on a clean tree.
     bool recordOutputVelocity(VkCommandBuffer target);

@@ -12,6 +12,8 @@
 #include <new>
 
 using namespace physx;
+extern "C" __global__ void artiSaveVelocity1TPGS(PxgArticulationCoreDesc*);
+extern "C" __global__ void artiApplyTgsSubstepForces(PxgArticulationCoreDesc*,float);
 extern "C" __global__ void artiOutputVelocity(PxgArticulationCoreDesc*,const PxgSolverCoreDesc*,bool);
 extern "C" __global__ void computeMassMatrix1T(const PxgArticulationCoreDesc*);
 extern "C" __global__ void computeUnconstrainedAccelerationsLaunch1T(PxgArticulationCoreDesc*);
@@ -410,8 +412,10 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
     // Preserve the raw CUDA trajectory, including the two singular
     // fixtures. Replay these batches with just the singular reciprocal
     // set to zero after setup, using the same unmodified solve kernels.
-    for(unsigned control=0;control<=(b.guarded?1u:0u);++control)
+    const unsigned controlRuns=b.guarded?2u:1u;
+    for(unsigned run=0;run<controlRuns+unsigned(b.substeps || !b.tgs);++run)
     {
+        const bool sequence=run==controlRuns;
         for(PxU32 a=0;a<n;++a)
         {
             const auto t=b.trees[a];
@@ -422,6 +426,8 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
             for(PxU32 i=0;i<t.count;++i)
             {
                 auto& l=links[a/32*nl+i];
+                if(sequence) storeSpatialVector(l.mMotionVelocity,flat[t.first+i],lane);
+                storeSpatialVector(l.mScratchImpulse,zero,lane);
                 l.mNbStaticJoints[lane]=l.mNbStaticContacts[lane]=0;
                 l.mStaticJointStartIndex[lane]=l.mStaticContactStartIndex[lane]=0;
                 l.mChildrenOffset[lane]=l.mNumChildren[lane]=0;
@@ -443,11 +449,12 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
             for(PxU32 j=0;j<t.dofs;++j)
             {
                 auto& d=dofs[a/32*nd+j];
+                if(sequence) d.mJointVelocities[lane]=d.mJointUnconstrainedVelocities[lane];
                 d.mDeferredQstZ[lane]=0.f;
                 auto& row=d.mConstraintData;
                 row.mDriveImpulse[lane]=row.mAccumulatedFrictionImpulse[lane]=0.f;
                 row.mLowImpulse[lane]=row.mHighImpulse[lane]=0.f;
-                if(control && a==1 && j==0)
+                if(b.guarded && run==1 && a==1 && j==0)
                 {
                     if(!std::isinf(row.mRecipResponse[lane]) || row.mResponse[lane]!=0.f) return false;
                     row.mRecipResponse[lane]=0.f;
@@ -497,23 +504,25 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
             }
             return writeArray(file,states) && writeArray(file,impulses);
         };
-        for(const auto it:b.iterations)
+        if(!sequence)
         {
-            iterate(it);
-            if(!writeState()) return false;
+            for(const auto it:b.iterations)
+            {
+                iterate(it);
+                if(!writeState()) return false;
+            }
+            if(b.guarded && !run) continue;
         }
-        if(b.guarded && !control) continue;
         Array<PxgSolverCoreDesc> solverCore;
         const size_t planeSize=size_t(n)*nl;
         const unsigned planes=b.tgs?4u:2u;
         Array<float4> out(planes*planeSize);
         solverCore[0].outArtiVelocity=out.p;
-        std::vector<Vec> packed(planes*b.links.size());
+        const bool save=sequence && !b.tgs;
+        std::vector<Vec> packed((save?4u:planes)*b.links.size());
         std::vector<SolverFeedback> feedback(b.links.size());
-        // Dirty, clean, then another velocity iteration on the rest fixtures.
-        for(unsigned read=0;read<b.velocityReads;++read)
+        auto writeOutput=[&]()
         {
-            if(read==2) iterate(b.iterations.back());
             checkCuda(cudaMemset(out.p,0xff,planes*planeSize*sizeof(float4)));
             artiOutputVelocity<<<(blocks+3)/4,dim3(32,4)>>>(core.p,solverCore.p,b.tgs);
             checkCuda(cudaGetLastError());
@@ -529,6 +538,12 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
                     feedback[t.first+i]={pack(loadSpatialVector(l.mSolverSpatialDeltaVel,lane)),
                                          pack(loadSpatialVector(l.mConstraintForces,lane))};
                     acceleration[t.first+i].velocity=pack(loadSpatialVector(l.mMotionVelocity,lane));
+                    if(save)
+                    {
+                        const auto pos=pack(loadSpatialVector(l.mPosMotionVelocity,lane));
+                        packed[2*b.links.size()+t.first+i]=pos.bottom;
+                        packed[3*b.links.size()+t.first+i]=pos.top;
+                    }
                     for(unsigned k=0;k<planes;++k)
                     {
                         float4 v=out[k*planeSize+a*nl+i];
@@ -536,10 +551,52 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
                     }
                 }
                 for(PxU32 j=0;j<t.dofs;++j)
-                    joint[t.dof+j].y=dofs[a/32*nd+j].mJointVelocities[lane];
+                {
+                    const auto& d=dofs[a/32*nd+j];
+                    joint[t.dof+j].y=d.mJointVelocities[lane];
+                    if(save) joint[t.dof+j].w=d.mPosJointVelocities[lane];
+                }
             }
-            if(!writeArray(file,acceleration) || !writeArray(file,joint) || !writeState() ||
-               !writeArray(file,feedback) || !writeArray(file,packed)) return false;
+            return writeArray(file,acceleration) && writeArray(file,joint) && writeState() &&
+                   writeArray(file,feedback) && writeArray(file,packed);
+        };
+        if(sequence)
+        {
+            // Repeat from the unconstrained state. Keep the displacement input
+            // fixed to isolate force propagation from pose integration.
+            bool saved=false;
+            for(const auto it:b.iterations)
+            {
+                if(save && it.velocity && !saved)
+                {
+                    artiSaveVelocity1TPGS<<<(blocks+3)/4,dim3(32,4)>>>(core.p);
+                    checkCuda(cudaGetLastError());
+                    checkCuda(cudaDeviceSynchronize());
+                    for(PxU32 a=0;a<n;++a) if(trees[a/32].mStateDirty[a%32]) return false;
+                    if(!writeOutput()) return false;
+                    saved=true;
+                }
+                if(b.substeps && !it.velocity && it.order!=AfterContacts)
+                {
+                    artiApplyTgsSubstepForces<<<(n+127)/128,128>>>(core.p,b.stepDt);
+                    checkCuda(cudaGetLastError());
+                    checkCuda(cudaDeviceSynchronize());
+                    if(!writeState()) return false;
+                }
+                iterate(it);
+                if(!writeState()) return false;
+                if(b.tgs && !it.velocity && it.order!=BeforeContacts && !writeOutput()) return false;
+            }
+            if(saved!=save || !writeOutput()) return false;
+        }
+        else
+        {
+            // Dirty, clean, then another velocity iteration on the rest fixtures.
+            for(unsigned read=0;read<b.velocityReads;++read)
+            {
+                if(read==2) iterate(b.iterations.back());
+                if(!writeOutput()) return false;
+            }
         }
     }
     return true;
@@ -548,6 +605,6 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
 bool writeArticulations(FILE* file)
 {
     for(unsigned i=0;i<regression::articulation::batchCount;++i) if(!cudaArticulation::writeBatch(file,regression::articulation::Batch(i))) return false;
-    std::printf("Upstream forwardDynamics: 15 articulation batches, 11 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, internal rows, PGS/TGS sweeps and velocity output\n");
+    std::printf("Upstream forwardDynamics: 15 articulation batches, 11 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, internal rows, PGS/TGS sweeps, velocity output, PGS position velocity save and TGS substep forces\n");
     return true;
 }
