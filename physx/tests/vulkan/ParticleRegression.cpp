@@ -25,6 +25,7 @@
 #include "foundation/PxPhysicsVersion.h"
 #include "foundation/PxErrorCallback.h"
 #include <fstream>
+#include <string>
 #include <cmath>
 #include <algorithm>
 
@@ -52,6 +53,7 @@ struct Errors : PxErrorCallback
 #include "ParticleFrameRegression.h"
 #include "ParticleTransferRegression.h"
 #include "ParticleBoundsRegression.h"
+#include "ParticlePrimitiveRegression.h"
 #include "ParticleBroadPhaseRegression.h"
 #include "ParticleSceneMaterialRegression.h"
 #include "ParticleDiffuseRegression.h"
@@ -305,8 +307,10 @@ struct Batch
 #include "ParticleBindingRegression.h"
 #include "ParticleSimulationRegression.h"
 
-bool test(vk::Context& ctx,std::ifstream& input)
+bool test(vk::Context& ctx,std::ifstream& input,const char* reference)
 {
+    vk::ParticlePredict probe(ctx);
+    if(!probe.init() || !PrimitiveChecks(probe).run(reference)) { std::puts("Particle primitives failed"); return false; }
     if(!ParticleActors(ctx).run()) return false;
     if(!ParticleSceneMaterials(ctx).run()) { std::puts("Particle scene materials failed"); return false; }
     if(!ParticlePairs(ctx).run()) { std::puts("Particle broad phase failed"); return false; }
@@ -520,7 +524,7 @@ int main(int argc,char** argv)
     if(!ctx) return 5;
     regressionDevice::report(*ctx);
     auto* physics=PxCreatePhysics(PX_PHYSICS_VERSION,*foundation,PxTolerancesScale());
-    const bool ok=physics && test(static_cast<vk::Context&>(*ctx),input);
+    const bool ok=physics && test(static_cast<vk::Context&>(*ctx),input,argv[1]);
     if(physics) physics->release();
     ctx->release();
     foundation->release();

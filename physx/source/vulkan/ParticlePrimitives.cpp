@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "ParticlePrimitives.h"
+#include "ParticleSimulation.h"
+#include <cmath>
+
+namespace physx { namespace vk {
+bool ParticlePrimitives::record(VkCommandBuffer target,const ParticlePrimitiveBatch& batch,const Buffer& state,
+    const Buffer& status,PxU32 capacity,PxU32 live,float contact,float rest,bool speculative,bool tgs,bool diffuse,
+    const ParticlePrimitiveBoundary* boundary)
+{
+    static_assert(sizeof(ParticlePrimitive)==64,"Shader shape layout");
+    if(!target || !capacity || live>capacity || !batch.count ||
+       !std::isfinite(contact) || !std::isfinite(rest) || contact<0 ||
+       state.size<48ull*capacity || status.size<4 || batch.shapes.size<64ull*batch.count ||
+       batch.contacts.size<4*words(live,batch.limit)) return false;
+    if(boundary && (diffuse || boundary->fluid.size<4ull*(PxU64(boundary->offset)+live) ||
+       !std::isfinite(boundary->restOffset) || !std::isfinite(boundary->invRadius) || boundary->invRadius<=0 ||
+       !std::isfinite(boundary->spiky1) || boundary->spiky1<=0 ||
+       !std::isfinite(boundary->ceiling) || boundary->ceiling<=0)) return false;
+    const Buffer* buffers[]={&state,&batch.shapes,&status,&batch.contacts,boundary?&boundary->fluid:nullptr};
+    for(unsigned i=0;i<(boundary?5u:4u);++i)
+    {
+        const auto& a=*buffers[i];
+        if(!a.handle || a.size>ctx.properties.limits.maxStorageBufferRange) return false;
+        for(unsigned j=0;j<i;++j)
+            if(a.handle==buffers[j]->handle || (a.memory && a.memory==buffers[j]->memory)) return false;
+    }
+    struct Push
+    {
+        PxU32 stage,width,n,live,count,limit,tiles,base;
+        float contact,rest,scale;
+        PxU32 diffuse;
+        float offset,invRadius,spiky1,ceiling;
+    };
+    Push p={0,0,capacity,live,batch.count,batch.limit,(live+127)/128,PxU32(first(live)),
+            contact,rest,speculative?(tgs&&!diffuse?1.f:.5f):0.f,PxU32(diffuse),0,0,0,0};
+    if(!pipeline)
+    {
+        static const PxU32 code[]={
+#include "ParticlePrimitives.inl"
+        };
+        if(!create(code,sizeof(code),sizeof(Push),4,&densitySet)) return false;
+    }
+    updateBindings(buffers,4);
+    bind(target);
+    particleEventBarrier(target);
+    vkCmdFillBuffer(target,batch.contacts.handle,0,16,0);
+    auto dispatch=[&](PxU32 stage,PxU32 groups) {
+        if(!groups) return;
+        particleEventBarrier(target);
+        const PxU32 rows=(groups+65534)/65535;
+        p.stage=stage;
+        p.width=(groups+rows-1)/rows;
+        vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        vkCmdDispatch(target,p.width,rows,1);
+    };
+    dispatch(0,(batch.count+127)/128);
+    dispatch(5,1);
+    dispatch(1,p.tiles);
+    dispatch(2,1);
+    dispatch(5,1);
+    dispatch(3,p.tiles);
+    if(diffuse)
+    {
+        dispatch(5,1);
+        dispatch(4,p.tiles);
+    }
+    if(boundary)
+    {
+        dispatch(5,1);
+        buffers[0]=&boundary->fluid;
+        updateBindings(buffers,4,densitySet);
+        bind(target,densitySet);
+        p.n=boundary->offset;
+        p.offset=boundary->restOffset;
+        p.invRadius=boundary->invRadius;
+        p.spiky1=boundary->spiky1;
+        p.ceiling=boundary->ceiling;
+        dispatch(6,p.tiles);
+    }
+    dispatch(5,1);
+    return true;
+}
+} }

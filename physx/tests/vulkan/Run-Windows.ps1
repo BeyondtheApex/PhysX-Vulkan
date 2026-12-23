@@ -196,6 +196,25 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
         }
     }
 }
+function New-ParticlePrimitiveReference {
+    $build="$OutputRoot/cuda"
+    $unit=Get-Content "$build/compile_commands.json" -Raw | ConvertFrom-Json |
+        Where-Object { $_.file -match '[/\\]cudaParticleSystem\.cu$' } | Select-Object -First 1
+    if(!$unit){ throw 'CUDA particle narrow phase compile information missing' }
+    $flags = [regex]::Matches($unit.command,'(?:-I|-D)(?:"[^"]+"|[^ ]+)') | ForEach-Object { $_.Value.Replace('"','') }
+    $dir=Split-Path -Parent $unit.file
+    $bin=(Get-ChildItem "$build/lib/bin/*/release/PhysXCommon_64.dll").DirectoryName
+    $particles=(Get-ChildItem $build -Recurse -Filter 'particlesystem.cu.obj').FullName
+    $diffuse=(Get-ChildItem $build -Recurse -Filter 'diffuseParticles.cu.obj').FullName
+    nvcc "-I$dir" -use_fast_math -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @flags -c "$PSScriptRoot/ParticlePrimitiveReference.cu" -o "$build/particle-primitive.obj"
+    if($LASTEXITCODE){throw 'Particle primitive driver compilation failed'}
+    link /nologo "$build/particle-primitive.obj" $diffuse $particles "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib "/out:$bin/particle-primitive.exe"
+    if($LASTEXITCODE){throw 'Particle primitive reference link failed'}
+    $pending=Join-Path $build ("primitives-" + [Guid]::NewGuid().ToString('N') + ".partial")
+    & "$bin/particle-primitive.exe" $pending
+    if($LASTEXITCODE){throw 'Particle primitive reference execution failed'}
+    [IO.File]::Move($pending,"$build/particle-primitives.ref",$true)
+}
 function New-ParticleReference {
     $build = "$OutputRoot/cuda"
     $db = Get-Content "$build/compile_commands.json" -Raw | ConvertFrom-Json
@@ -235,6 +254,14 @@ function Invoke-ParticleRegression {
     $sdk = "$Workspace/engine/physx"
     $bin = (Get-ChildItem "$build/lib/bin/*/release/PhysX_64.dll").DirectoryName
     $objects = "$build/sdk_source_bin/CMakeFiles/PhysX.dir/__/__/vulkan"
+    $primitiveRef=Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($ParticleReference))) 'particle-primitives.ref'
+    if(!(Test-Path -LiteralPath $primitiveRef -PathType Leaf)) { throw "Particle primitive reference required next to particles.ref: $primitiveRef" }
+    $primitives = spirv-dis "$build/vulkan/ParticlePrimitives.spv"
+    if ($LASTEXITCODE -or !($primitives -match 'OpControlBarrier') -or !($primitives -match ' Fma ') -or
+        !($primitives -match 'OpAtomicOr') -or !($primitives -match 'NoContraction') -or
+        ($primitives -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
+        throw 'Particle primitives lost contact validation, FP32 arithmetic or portable prefix scan'
+    }
     $density = spirv-dis "$build/vulkan/ParticleDensity.spv"
     if ($LASTEXITCODE -or !($density -match 'OpLoopMerge') -or !($density -match ' Fma ') -or
         !($density -match 'OpAtomicOr') -or !($density -match 'NoContraction') -or
@@ -285,7 +312,7 @@ function Invoke-ParticleRegression {
         !($predict -match 'OpAtomicOr') -or ($predict -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
         throw 'Particle prediction lost FP32 projection, validation or subgroup independence'
     }
-    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$sdk/source/lowlevelaabb/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/ParticlePredict.cpp.obj" "$objects/ParticleDensity.cpp.obj" "$objects/ParticleFrame.cpp.obj" "$objects/ParticleTransfer.cpp.obj" "$objects/ParticleSimulation.cpp.obj" "$objects/ParticleDiffuse.cpp.obj" "$objects/ParticleBindings.cpp.obj" "$objects/ParticleParameters.cpp.obj" "$objects/ParticleBounds.cpp.obj" "$objects/ParticleMaterials.cpp.obj" "$objects/BroadPhase.cpp.obj" "$build/sdk_source_bin/CMakeFiles/LowLevelAABB.dir/__/__/lowlevelaabb/src/BpFiltering.cpp.obj" PhysX_64.lib PhysXCommon_64.lib "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
+    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$sdk/source/lowlevelaabb/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/ParticlePredict.cpp.obj" "$objects/ParticleDensity.cpp.obj" "$objects/ParticleFrame.cpp.obj" "$objects/ParticleTransfer.cpp.obj" "$objects/ParticleSimulation.cpp.obj" "$objects/ParticleDiffuse.cpp.obj" "$objects/ParticlePrimitives.cpp.obj" "$objects/ParticleBindings.cpp.obj" "$objects/ParticleParameters.cpp.obj" "$objects/ParticleBounds.cpp.obj" "$objects/ParticleMaterials.cpp.obj" "$objects/BroadPhase.cpp.obj" "$build/sdk_source_bin/CMakeFiles/LowLevelAABB.dir/__/__/lowlevelaabb/src/BpFiltering.cpp.obj" PhysX_64.lib PhysXCommon_64.lib "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan particle regression compilation failed' }
     & "$bin/particles.exe" $ParticleReference 2>&1 | Tee-Object -FilePath "$build/particles.log"
     if ($LASTEXITCODE -or (Select-String -Path "$build/particles.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
@@ -747,6 +774,7 @@ if (!$VulkanOnly -or $OfflineReference) {
 }
 if (!$VulkanOnly) {
     New-ParticleReference
+    New-ParticlePrimitiveReference
     $ParticleReference = "$OutputRoot/cuda/particles.ref"
     New-TgsReference
     $TgsReference = "$OutputRoot/cuda/tgs.ref"

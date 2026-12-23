@@ -178,6 +178,8 @@ px_compile_compute(ParticleFrame -emit-spirv-via-glsl -capability GLSL_400+GL_AR
 px_compile_compute(ParticleVorticity -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 target_sources(PhysX PRIVATE "${_vk_src}/ParticleFrame.cpp")
 target_sources(PhysX PRIVATE "${_vk_src}/ParticleBuffer.cpp")
+px_compile_compute(ParticlePrimitives -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
+target_sources(PhysX PRIVATE "${_vk_src}/ParticlePrimitives.cpp")
 px_compile_compute(ParticleDiffuse -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 target_sources(PhysX PRIVATE "${_vk_src}/ParticleDiffuse.cpp")
 px_compile_compute(ParticleTransfer)

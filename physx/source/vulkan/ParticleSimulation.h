@@ -4,6 +4,7 @@
 #include "PxVulkanParticleBuffer.h"
 #include "ParticleDensity.h"
 #include "ParticleBounds.h"
+#include "ParticlePrimitives.h"
 
 namespace physx { namespace vk {
 
@@ -24,6 +25,9 @@ struct ParticleStep
     PxVulkanParticleSystemViews* views=nullptr;
     PxVulkanParticleSystemCallback* callback=nullptr;
     ParticleDiffuse* diffuse=nullptr;
+    // Filtered, device-resident candidates and caller-owned contact streams.
+    const ParticlePrimitiveBatch* primitives=nullptr;
+    const ParticlePrimitiveBatch* diffusePrimitives=nullptr;
     float shapeRestOffset=.1f;
     bool fullAdvection=false;
     bool reportConstraints=false; // all systems publish status before any advance callback
@@ -42,6 +46,7 @@ class ParticleSimulation : public PxUserAllocated
     ParticlePredict predict;
     ParticleDensity density;
     ParticleBounds bounds;
+    ParticlePrimitives primitives,diffusePrimitives;
     Buffer volumes[2],sceneStatus;
     ParticleStep prepared={};
     VkCommandBuffer recording=VK_NULL_HANDLE;

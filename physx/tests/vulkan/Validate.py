@@ -15,8 +15,8 @@ import time
 ROOT = Path(__file__).resolve().parent
 PROGRAMS = ("particle_client.exe", "bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
             "PhysXFoundation_64.dll", "PhysXCooking_64.dll")
-REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref")
-PARTICLE_CHECKS = ("Diffuse prefix:", "Diffuse buffers:", "Diffuse rollback:", "Particle callbacks:", "Particle actors:", "Particle calibration:", "Resident twin systems:", "Particle SDK:", "Particle residency:",
+REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref")
+PARTICLE_CHECKS = ("Particle rigid density:", "Particle primitives:", "Primitive integration:", "Diffuse prefix:", "Diffuse buffers:", "Diffuse rollback:", "Particle callbacks:", "Particle actors:", "Particle calibration:", "Resident twin systems:", "Particle SDK:", "Particle residency:",
                    "Particle transfers:", "Particle bounds:", "Particle broad phase:", "Particle scene materials:",
                    "Particle chain:", "Particle vorticity:")
 BASE = "4f5f47733d72bc0966af6b1e469eb76acbae7d69"
@@ -123,7 +123,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 6 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 7 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     for name, expected in data["sha256"].items():
         if digest(ROOT / name) != expected:

@@ -20,7 +20,7 @@ class ParticleDiffuse : private ComputePass
     ParticlePredict prediction;
     Buffer state,metadata,work,counts;
     PxArray<VkDescriptorSet> outputs;
-    PxU32 stride=0;
+    PxU32 stride=0,liveCount=0;
     struct Push;
     bool reserve(Buffer&,PxU64 words,bool host=false);
     void dispatch(VkCommandBuffer,Push&,PxU32 stage,PxU32 groups);
@@ -29,6 +29,7 @@ public:
     explicit ParticleDiffuse(Context& context):ComputePass(context),prediction(context) {}
     ~ParticleDiffuse();
     bool gather(VkCommandBuffer,const ParticleGrid&);
+    PxU32 active() const { return liveCount; }
     ParticleBounds::Input input() const { return {state,metadata,work,stride}; }
     void solve(VkCommandBuffer,const ParticleStep&,const Buffer& ordered,const Buffer& fluid);
     void publish(VkCommandBuffer,const Buffer& status);

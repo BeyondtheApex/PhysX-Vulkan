@@ -24,7 +24,7 @@ bool recordParticleEvent(VkCommandBuffer cmd,PxVulkanParticleSystemCallback& cal
 }
 
 ParticleSimulation::ParticleSimulation(Context& ctx)
-    :predict(ctx),density(ctx),bounds(ctx),transfers{ParticleTransfer(ctx),ParticleTransfer(ctx)} {}
+    :predict(ctx),density(ctx),bounds(ctx),primitives(ctx),diffusePrimitives(ctx),transfers{ParticleTransfer(ctx),ParticleTransfer(ctx)} {}
 
 ParticleSimulation::~ParticleSimulation()
 {
@@ -170,6 +170,25 @@ bool ParticleSimulation::constrain(VkCommandBuffer cmd)
                              0,1,&dependency,0,nullptr,0,nullptr);
         const VkBufferCopy copy={0,0,4};
         vkCmdCopyBuffer(cmd,sceneStatus.handle,work.handle,1,&copy);
+    }
+    const auto& g=prepared.grid;
+    const bool tgs=(g.flags&ParticleGrid::eTGS)!=0;
+    if(prepared.primitives)
+    {
+        const auto& f=prepared.fluid;
+        const ParticlePrimitiveBoundary boundary={fluid,4+4*g.groups+7*g.capacity,f.restOffset,
+            1.f/f.radius,f.spiky1,f.boundary};
+        if(!primitives.record(cmd,*prepared.primitives,ordered,work,g.capacity,transfers[next].count(),
+           prepared.contactDistance,prepared.shapeRestOffset,prepared.speculative,tgs,false,
+           f.boundary>0.f?&boundary:nullptr)) return false;
+    }
+    if(prepared.diffusePrimitives)
+    {
+        if(!prepared.diffuse) return false;
+        const auto input=prepared.diffuse->input();
+        if(!diffusePrimitives.record(cmd,*prepared.diffusePrimitives,input.state,work,input.capacity,
+            prepared.diffuse->active(),prepared.contactDistance,prepared.shapeRestOffset,prepared.speculative,tgs,true))
+            return false;
     }
     const ParticlePredict::Neighborhood neighbors={contacts,prepared.maxNeighbors,prepared.solidRestOffset,hasRest};
     if(!density.solve(cmd,prepared.grid,prepared.fluid,prepared.iterations,ordered,metadata[next],

@@ -94,8 +94,8 @@ bool ParticleDiffuse::gather(VkCommandBuffer target,const ParticleGrid& grid)
         outputs.swap(next);
     }
     transferBarrier(target);
-    const PxU32 active=PxU32(live);
-    vkCmdUpdateBuffer(target,metadata.handle,0,4,&active);
+    liveCount=PxU32(live);
+    vkCmdUpdateBuffer(target,metadata.handle,0,4,&liveCount);
     vkCmdFillBuffer(target,work.handle,0,16,0);
     PxU32 first=0;
     for(PxU32 i=0;i<num;++i)

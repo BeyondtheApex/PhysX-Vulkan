@@ -59,7 +59,11 @@ bool updateParticle(uint i)
     if(life==0.0f) return false;
     float3 v=(predicted.xyz-old)*(1.0f/p.dt);
     uint3 dims=uint3(p.x,p.y,p.z);
-    uint3 cell=uint3(int3(floor(predicted.xyz/p.cell)));
+    // One-way contacts may move the point beyond its prevalidated cell.
+    float3 coord=floor(predicted.xyz/p.cell);
+    if(!all(isfinite(coord)) || any(coord < -2147483648.0f) || any(coord >= 2147483648.0f))
+    { fail(); return false; }
+    uint3 cell=uint3(int3(coord));
     uint cells=p.x*p.y*p.z;
     uint neighbors=0;
     float3 sum=0.0f;
