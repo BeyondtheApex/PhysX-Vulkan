@@ -715,6 +715,162 @@ struct FrameTrace
     }
 };
 
+struct StaticTrace
+{
+    size_t batches=0,sweeps=0,patches=0,normal=0,friction=0,broken=0,active=0;
+    size_t values=0,differences=0,prepValues=0,prepDiff=0;
+    float peak=0;
+    bool run(unsigned mode,DeviceBatch& gpu,const Batch& b,std::istream& ref,bool oblique)
+    {
+        auto& pass=gpu.pass;
+        ContactCases cases(b,oblique);
+        cases.makeStatic(b);
+        const uint32_t nt=uint32_t(b.trees.size()),nl=uint32_t(b.links.size()),nd=uint32_t(b.dofs.size());
+        const uint32_t np=uint32_t(b.requests.size()),nb=uint32_t(cases.bodies.size());
+        const uint32_t nc=uint32_t(cases.patches.size()),n=uint32_t(cases.points.size());
+        const auto head=pass.bytes(nt,nl,nd,b.local,np,b.pathCells,true,true);
+        const auto tail=pass.contactBytes(nc,n,nl);
+        const auto stateOffset=pass.bytes(nt,nl,nd,b.local,np,0,true);
+        const auto stateBytes=nl*sizeof(SolverLink)+nd*sizeof(Vec);
+        DeviceBatch extra(pass);
+        if(!extra.joints.create(pass.ctx,pass.contactInputBytes(nl,nb,nc,n),true) ||
+           !extra.scratch.create(pass.ctx,head+tail,true)) return false;
+        auto* input=static_cast<unsigned char*>(extra.joints.mapped);
+        size_t cursor=0;
+        auto append=[&](const auto& items)
+        {
+            const size_t bytes=items.size()*sizeof(items[0]);
+            std::memcpy(input+cursor,items.data(),bytes);
+            cursor+=bytes;
+        };
+        append(cases.bodies);
+        append(cases.properties);
+        auto* stream=reinterpret_cast<physx::vk::TgsManifold*>(input+cursor);
+        append(cases.patches);
+        append(cases.points);
+        append(cases.anchors);
+        if(cursor!=extra.joints.size) return false;
+        physx::vk::ArticulationInertia::ContactSetup contacts={extra.joints,nb,nc,n,cases.bounce,cases.bias};
+        auto prepare=[&]()
+        {
+            physx::vk::ArticulationInertia::JointSetup setup={gpu.joints,b.stepDt,b.tgs,true};
+            setup.contacts=&contacts;
+            return pass.prepare(nt,nl,nd,b.gravityDt,b.substeps,b.local,gpu.ranges,gpu.links,gpu.dofs,
+                                extra.scratch,&gpu.queries,np,b.pathCells,&setup);
+        };
+        contacts.staticCount=nc+1;
+        if(prepare()) return false;
+        contacts.staticCount=nc;
+        --extra.scratch.size;
+        if(prepare()) return false;
+        ++extra.scratch.size;
+        if(!prepare()) return false;
+        if(mode==10 || mode==11)
+        {
+            stream[0].bodyB=ContactCases::dynamicId;
+            if(!extra.dispatch(BadContact)) return false;
+            stream[0].bodyB=nb+1;
+            if(!extra.dispatch(BadContact)) return false;
+            stream[0]=cases.patches[0];
+            stream[0].bodyA=nb+1;
+            if(!extra.dispatch(BadContact)) return false;
+            stream[0]=cases.patches[0];
+        }
+        if(!extra.dispatch(0)) return false;
+        ++batches;
+        auto* bytes=static_cast<const unsigned char*>(extra.scratch.mapped);
+        auto* state=reinterpret_cast<const float*>(bytes+stateOffset);
+        auto* headers=reinterpret_cast<const ContactPatch*>(bytes+head);
+        auto* rows=reinterpret_cast<const ContactRow*>(headers+nc);
+        std::vector<ContactPatch> prepared(nc);
+        std::vector<ContactRow> constraints(n+4*nc);
+        if(!ref.read(reinterpret_cast<char*>(prepared.data()),nc*sizeof(ContactPatch)) ||
+           !ref.read(reinterpret_cast<char*>(constraints.data()),constraints.size()*sizeof(ContactRow))) return false;
+        auto check=[&](const void* vk,const void* cuda,size_t first,size_t count,uint32_t patch,uint32_t row)
+        {
+            const auto* x=static_cast<const float*>(vk);
+            const auto* y=static_cast<const float*>(cuda);
+            for(size_t k=first;k<count;++k)
+            {
+                if(!std::isfinite(x[k]) || !std::isfinite(y[k])) return false;
+                ++prepValues;
+                if(x[k]!=y[k] && ++prepDiff<=10)
+                    std::fprintf(stderr,"Static prep mode %u ob %d patch %u row %u component %zu: %.9g vs CUDA %.9g\n",
+                                 mode,int(oblique),patch,row,k,double(x[k]),double(y[k]));
+            }
+            return true;
+        };
+        for(uint32_t j=0;j<nc;++j)
+        {
+            const auto& h=prepared[j].data;
+            if(std::memcmp(headers+j,prepared.data()+j,48) ||
+               !check(headers+j,prepared.data()+j,12,sizeof(ContactPatch)/4,j,UINT32_MAX)) return false;
+            for(uint32_t k=0;k<h.normalCount+h.frictionCount;++k)
+                if(!check(rows+h.firstRow+k,constraints.data()+h.firstRow+k,0,sizeof(ContactRow)/4,j,k)) return false;
+        }
+        auto* indices=reinterpret_cast<const uint32_t*>(rows+n+4*nc);
+        uint32_t next=0;
+        for(uint32_t i=0;i<nl;++i)
+        {
+            if(indices[4*i]!=next) return false;
+            while(next<nc && std::max(stream[next].bodyA,stream[next].bodyB)==nb+i) ++next;
+            if(indices[4*i+1]!=next) return false;
+        }
+        if(next!=nc) return false;
+        std::vector<float> expected(stateBytes/4);
+        unsigned step=0,phase=0;
+        auto compare=[&](float x,float y,size_t at)
+        {
+            ++values;
+            if(!std::isfinite(x) || !std::isfinite(y)) return false;
+            if(x==y) return true;
+            peak=std::max(peak,std::abs(x-y));
+            if(++differences<=12)
+                std::fprintf(stderr,"Static contacts mode %u oblique %d phase %u slot %zu: %.9g vs CUDA %.9g\n",
+                             mode,int(oblique),phase,at,double(x),double(y));
+            return true;
+        };
+        for(const auto& it:b.iterations)
+        {
+            if(!pass.begin() || (b.tgs && pass.recordIteration(pass.cmd,it,false)) ||
+               !pass.recordIteration(pass.cmd,it,b.tgs || step!=0) || !pass.finish() ||
+               *reinterpret_cast<const uint32_t*>(bytes) ||
+               !ref.read(reinterpret_cast<char*>(expected.data()),stateBytes)) return false;
+            ++sweeps;
+            for(size_t j=0;j<expected.size();++j) if(!compare(state[j],expected[j],j)) return false;
+            for(uint32_t j=0;j<nc;++j)
+            {
+                uint32_t counts[3];
+                if(!ref.read(reinterpret_cast<char*>(counts),sizeof(counts))) return false;
+                const auto& h=headers[j].data;
+                if(h.normalCount!=counts[0] || h.frictionCount!=counts[1] || h.broken!=counts[2]) return false;
+                ++patches;
+                normal+=h.normalCount;
+                friction+=h.frictionCount;
+                broken+=h.broken;
+                for(uint32_t k=0;k<h.normalCount+h.frictionCount;++k)
+                {
+                    float force;
+                    if(!ref.read(reinterpret_cast<char*>(&force),sizeof(force)) ||
+                       !compare(rows[h.firstRow+k].data.impulse,force,expected.size()+16*j+k)) return false;
+                    if(force!=0) ++active;
+                }
+            }
+            if(it.order!=BeforeContacts) ++step;
+            ++phase;
+        }
+        return gpu.bind(b,gpu.scratch);
+    }
+    bool report() const
+    {
+        std::printf("Static contact prep: %zu/%zu differences\n",prepDiff,prepValues);
+        std::printf("Static link contacts: %zu batches, %zu sweeps, %zu patches, %zu normals, %zu friction, %zu nonzero, %zu broken, %zu/%zu differences, max %.9g\n",
+                    batches,sweeps,patches,normal,friction,active,broken,differences,values,double(peak));
+        return batches==10 && sweeps==84 && patches==6720 && normal==26124 && friction==13560 &&
+               active==21154 && broken==3004 && values==1731444 && prepValues==170496 && !prepDiff && !differences;
+    }
+};
+
 struct ContactTrace
 {
     size_t patches=0,points=0,friction=0,torsion=0,values=0,different=0;
@@ -945,84 +1101,149 @@ struct ContactTrace
             }
             if(mode>=10 && mode<=13)
             {
-                // Compare the complete island loop in one submission to
-                // explicitly interleaved position and velocity iterations.
-                // Rebuild both route tables after each new preparation.
-                const ArticulationIterations schedule={&pass,b.tgs?.7f:.8f,b.tgs,b.substeps,mode>=12};
-                std::vector<unsigned char> snapshot;
-                for(bool single:{false,true})
+                // Add the static suffix to the same solver and preserve the
+                // original partition plan. Its headers must not participate
+                // in the dynamic activation mask or impulse slots.
+                DeviceBatch both(pass);
+                ContactCases statics=cases;
+                statics.makeStatic(b);
+                for(auto& h:statics.patches) h.firstPoint+=n;
+                const uint32_t allPatches=nc+uint32_t(statics.patches.size());
+                const uint32_t allPoints=n+uint32_t(statics.points.size());
+                if(!both.joints.create(pass.ctx,pass.contactInputBytes(nl,nb,allPatches,allPoints),true) ||
+                   !both.scratch.create(pass.ctx,head+pass.contactBytes(allPatches,allPoints,nl),true) ||
+                   !both.banks.create(pass.ctx,pass.contactWorkBytes(nb,allPatches,ns,nt,true),true)) return false;
+                auto* combined=static_cast<unsigned char*>(both.joints.mapped);
+                size_t used=0;
+                auto copy=[&](const auto& xs)
                 {
-                    auto* bodyData=static_cast<TgsBodyData*>(regular.banks.mapped);
-                    for(uint32_t i=0;i<nb;++i)
+                    std::memcpy(combined+used,xs.data(),xs.size()*sizeof(xs[0]));
+                    used+=xs.size()*sizeof(xs[0]);
+                };
+                copy(cases.bodies); copy(cases.properties);
+                copy(cases.patches); copy(statics.patches);
+                copy(cases.points); copy(statics.points);
+                copy(cases.anchors); copy(statics.anchors);
+                if(used!=both.joints.size) return false;
+                std::vector<unsigned char> dynamicLinks;
+                auto checkSchedule=[&](bool withStatic)
+                {
+                    auto& batch=withStatic?both:extra;
+                    if(withStatic)
                     {
-                        auto& body=bodyData[i];
-                        body={};
-                        body.rotation.w=body.deltaScale.w=1;
-                        body.inertia0.x=body.inertia1.y=body.inertia2.z=1;
-                        if(i<id) continue;
-                        body.linear.x=float(i)*.125f;
-                        body.angular.z=-.25f;
-                        body.externalLinear.y=-1.25f;
+                        ArticulationInertia::ContactSetup desc={both.joints,nb,allPatches,allPoints,cases.bounce,cases.bias,
+                            &both.banks,&extra.queries,cases.groups,&layout,allPatches-nc};
+                        ArticulationInertia::JointSetup joint={gpu.joints,b.stepDt,b.tgs,true,true,&gpu.banks};
+                        joint.contacts=&desc;
+                        joint.externalImpulses=&extra.ranges;
+                        joint.slabs=ns;
+                        if(!pass.prepare(nt,nl,nd,b.gravityDt,b.substeps,b.local,gpu.ranges,gpu.links,gpu.dofs,
+                                         both.scratch,&gpu.queries,np,b.pathCells,&joint)) return false;
                     }
-                    for(uint32_t i=0;i<rounds;++i) rowsRigid[i].impulse=0;
-                    if(!scene->begin()) return false;
-                    pass.record(scene->cmd);
-                    if(scene->solveContactIsland(4,2,b.substeps,&schedule) ||
-                       !initialize(regular.dofs) || scene->solveContactIsland(4,2,b.substeps)) return false;
-                    if(single)
+                    // Compare the complete island loop in one submission to
+                    // explicitly interleaved position and velocity iterations.
+                    // Rebuild both route tables after each new preparation.
+                    const ArticulationIterations schedule={&pass,b.tgs?.7f:.8f,b.tgs,b.substeps,mode>=12};
+                    std::vector<unsigned char> snapshot;
+                    for(bool single:{false,true})
                     {
-                        if(!scene->solveContactIsland(4,2,b.substeps,&schedule)) return false;
-                    }
-                    else
-                    {
-                        for(unsigned i=0;i<6;++i)
+                        auto* bodyData=static_cast<TgsBodyData*>(regular.banks.mapped);
+                        for(uint32_t i=0;i<nb;++i)
                         {
-                            const bool velocity=i>=4;
-                            const float time=b.tgs?b.stepDt*float(std::min(i,4u)):0.f;
-                            if(!velocity && b.substeps)
-                            {
-                                scene->accelerate();
-                                if(!pass.recordSubstepForces(scene->cmd)) return false;
-                            }
-                            if(schedule.split && !pass.recordIteration(scene->cmd,{time,schedule.bias,BeforeContacts,velocity})) return false;
-                            if(!pass.recordOutputVelocity(scene->cmd) ||
-                               !scene->solveMixedContacts(time,velocity,b.tgs || i!=0) ||
-                               !pass.recordIteration(scene->cmd,{time,schedule.bias,schedule.split?AfterContacts:Combined,velocity})) return false;
-                            if(!velocity && b.tgs && !pass.recordStep(scene->cmd)) return false;
-                            if(i==3 && !b.tgs && !pass.recordSaveVelocity(scene->cmd)) return false;
-                            scene->propagate(velocity);
-                            if(i==3) scene->writeBack();
-                            if(!scene->finish() || !scene->begin()) return false;
+                            auto& body=bodyData[i];
+                            body={};
+                            body.rotation.w=body.deltaScale.w=1;
+                            body.inertia0.x=body.inertia1.y=body.inertia2.z=1;
+                            if(i<id) continue;
+                            body.linear.x=float(i)*.125f;
+                            body.angular.z=-.25f;
+                            body.externalLinear.y=-1.25f;
                         }
+                        for(uint32_t i=0;i<rounds;++i) rowsRigid[i].impulse=0;
+                        if(!scene->begin()) return false;
+                        pass.record(scene->cmd);
+                        if(scene->solveContactIsland(4,2,b.substeps,&schedule) ||
+                           !initialize(regular.dofs) || scene->solveContactIsland(4,2,b.substeps)) return false;
+                        if(single)
+                        {
+                            if(!scene->solveContactIsland(4,2,b.substeps,&schedule)) return false;
+                        }
+                        else
+                        {
+                            for(unsigned i=0;i<6;++i)
+                            {
+                                const bool velocity=i>=4;
+                                const float time=b.tgs?b.stepDt*float(std::min(i,4u)):0.f;
+                                if(!velocity && b.substeps)
+                                {
+                                    scene->accelerate();
+                                    if(!pass.recordSubstepForces(scene->cmd)) return false;
+                                }
+                                if(schedule.split && !pass.recordIteration(scene->cmd,{time,schedule.bias,BeforeContacts,velocity})) return false;
+                                if(!pass.recordOutputVelocity(scene->cmd) ||
+                                   !scene->solveMixedContacts(time,velocity,b.tgs || i!=0) ||
+                                   !pass.recordIteration(scene->cmd,{time,schedule.bias,schedule.split?AfterContacts:Combined,velocity},b.tgs || i!=0)) return false;
+                                if(!velocity && b.tgs && !pass.recordStep(scene->cmd)) return false;
+                                if(i==3 && !b.tgs && !pass.recordSaveVelocity(scene->cmd)) return false;
+                                scene->propagate(velocity);
+                                if(i==3) scene->writeBack();
+                                if(!scene->finish() || !scene->begin()) return false;
+                            }
+                        }
+                        if(!pass.recordOutputVelocity(scene->cmd) || !scene->finish() ||
+                           *static_cast<uint32_t*>(regular.scratch.mapped) || *static_cast<uint32_t*>(batch.scratch.mapped)) return false;
+                        std::vector<unsigned char> observed;
+                        auto capture=[&](const void* addr,size_t size)
+                        {
+                            const auto* ptr=static_cast<const unsigned char*>(addr);
+                            observed.insert(observed.end(),ptr,ptr+size);
+                        };
+                        const auto plane=pass.bytes(nt,nl,nd,b.local,np,0,true)+nl*(sizeof(SolverLink)+sizeof(SolverFeedback))+nd*sizeof(Vec);
+                        const auto* exportedLinks=static_cast<const unsigned char*>(batch.scratch.mapped)+plane;
+                        const auto* speeds=reinterpret_cast<const float*>(exportedLinks);
+                        for(uint32_t j=0;j<nl*(b.tgs?16u:8u);++j) if(!std::isfinite(speeds[j])) return false;
+                        const auto linkBytes=nl*(b.tgs?4:2)*sizeof(Vec);
+                        if(!withStatic) dynamicLinks.assign(exportedLinks,exportedLinks+linkBytes);
+                        else if(!std::memcmp(dynamicLinks.data(),exportedLinks,linkBytes)) return false;
+                        capture(exportedLinks,linkBytes);
+                        if(withStatic)
+                        {
+                            const auto* h=reinterpret_cast<const ContactPatch*>(static_cast<unsigned char*>(batch.scratch.mapped)+head);
+                            const auto* r=reinterpret_cast<const ContactRow*>(h+allPatches);
+                            unsigned nonzero=0;
+                            for(uint32_t j=nc;j<allPatches;++j)
+                            {
+                                const auto& patch=h[j].data;
+                                capture(&patch.broken,sizeof(patch.broken));
+                                for(uint32_t k=0;k<patch.normalCount+patch.frictionCount;++k)
+                                {
+                                    const float f=r[patch.firstRow+k].data.impulse;
+                                    if(!std::isfinite(f)) return false;
+                                    capture(&f,sizeof(f));
+                                    if(f!=0) ++nonzero;
+                                }
+                            }
+                            if(!nonzero) return false;
+                        }
+                        capture(pool+outBase,nb*3*sizeof(Vec));
+                        capture(regular.banks.mapped,size_t(regular.banks.size));
+                        capture(rowsRigid,rounds*sizeof(TgsContactRow));
+                        const auto* tasks=reinterpret_cast<const ContactTask*>(static_cast<const ContactRigid*>(batch.banks.mapped)+nb);
+                        capture(tasks+(withStatic?allPatches:nc),nc*sizeof(ContactResult));
+                        if(!single) snapshot.swap(observed);
+                        else if(snapshot!=observed) return false;
                     }
-                    if(!pass.recordOutputVelocity(scene->cmd) || !scene->finish() ||
-                       *static_cast<uint32_t*>(regular.scratch.mapped) || *static_cast<uint32_t*>(extra.scratch.mapped)) return false;
-                    std::vector<unsigned char> observed;
-                    auto capture=[&](const void* addr,size_t size)
-                    {
-                        const auto* ptr=static_cast<const unsigned char*>(addr);
-                        observed.insert(observed.end(),ptr,ptr+size);
-                    };
-                    const auto plane=pass.bytes(nt,nl,nd,b.local,np,0,true)+nl*(sizeof(SolverLink)+sizeof(SolverFeedback))+nd*sizeof(Vec);
-                    const auto* exportedLinks=static_cast<const unsigned char*>(extra.scratch.mapped)+plane;
-                    const auto* speeds=reinterpret_cast<const float*>(exportedLinks);
-                    for(uint32_t j=0;j<nl*(b.tgs?16u:8u);++j) if(!std::isfinite(speeds[j])) return false;
-                    capture(exportedLinks,nl*(b.tgs?4:2)*sizeof(Vec));
-                    capture(pool+outBase,nb*3*sizeof(Vec));
-                    capture(regular.banks.mapped,size_t(regular.banks.size));
-                    capture(rowsRigid,rounds*sizeof(TgsContactRow));
-                    capture(solved,nc*sizeof(ContactResult));
-                    if(!single) snapshot.swap(observed);
-                    else if(snapshot!=observed) return false;
-                }
-                // Continuing a frame may never erase an unconsumed impulse.
-                // Only an explicit fresh record discards the failed batch.
-                slabs[ns-1].link0=0;
-                slabs[ns-1].z0.top.x=1.5f;
-                if(!pass.begin() || !pass.recordNextFrame(pass.cmd) || !pass.finish() ||
-                   *static_cast<const uint32_t*>(extra.scratch.mapped)!=BadImpulse ||
-                   slabs[ns-1].link0!=0 || slabs[ns-1].z0.top.x!=1.5f || !gpu.matches(b)) return false;
-                ++schedules;
+                    // Continuing a frame may never erase an unconsumed impulse.
+                    // Only an explicit fresh record discards the failed batch.
+                    slabs[ns-1].link0=0;
+                    slabs[ns-1].z0.top.x=1.5f;
+                    if(!pass.begin() || !pass.recordNextFrame(pass.cmd) || !pass.finish() ||
+                       *static_cast<const uint32_t*>(batch.scratch.mapped)!=BadImpulse ||
+                       slabs[ns-1].link0!=0 || slabs[ns-1].z0.top.x!=1.5f || !gpu.matches(b)) return false;
+                    ++schedules;
+                    return true;
+                };
+                if(!checkSchedule(false) || !checkSchedule(true) || !prepare(extra.joints,extra.scratch)) return false;
                 for(uint32_t i=0;i<rounds;++i) rowsRigid[i].impulse=0;
                 if(!extra.dispatch(0)) return false;
             }
@@ -1538,7 +1759,7 @@ struct ContactTrace
         return !different && !solveDifferences && !linkDifferences && poolSteps==28 &&
                poolPartitions==518 && ordinaryActive==237 && terminalSlots==798 && solves==21784 &&
                broken==10963 && solvedValues==832106 && linkValues==273856 && activeMarks==14625 &&
-               highMarks==3828 && maskWords==896 && schedules==8;
+               highMarks==3828 && maskWords==896 && schedules==16;
     }
     bool reportCoupled() const
     {
@@ -1916,6 +2137,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     uint32_t tracePhases=0,traceValues=0,traceBad=0;
     uint32_t stepPhases=0,stepValues=0,stepBad=0;
     FrameTrace trajectory;
+    StaticTrace staticTrace;
     ContactTrace contactTrace,coupledTrace,mixedTrace;
     physx::vk::TgsBodies mixedSolver(ctx);
     if(!mixedSolver.init()) return false;
@@ -1950,6 +2172,9 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
                 std::fprintf(stderr,"Contact trace failed mode %u oblique %d\n",mode,int(oblique));
                 return false;
             }
+        if(b.trees.size()==12 && b.finalize)
+            for(bool oblique:{false,true})
+                if(!staticTrace.run(mode,gpu,b,ref,oblique)) return false;
         std::vector<float> expectedState(stateBytes/4),unmodified;
         if(b.guarded)
         {
@@ -2138,7 +2363,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
                 external.errors,external.values,external.slots,external.active,external.pairs,external.padded);
     std::printf("Articulation partitions: %zu/%zu differences, %zu readers, %zu non-root, %zu changes, %zu gaps\n",
                 partitionTrace.errors,partitionTrace.values,partitionTrace.readers,partitionTrace.held,partitionTrace.changes,partitionTrace.gaps);
-    return contactTrace.report() && coupledTrace.reportCoupled() && mixedTrace.reportMixed() && !partitionTrace.errors && partitionTrace.values==12234348 && partitionTrace.readers==30846 &&
+    return staticTrace.report() && contactTrace.report() && coupledTrace.reportCoupled() && mixedTrace.reportMixed() && !partitionTrace.errors && partitionTrace.values==12234348 && partitionTrace.readers==30846 &&
            partitionTrace.changes==3954 && partitionTrace.gaps==480 && partitionTrace.held==3965 &&
            external.values==16828740 && !external.errors && external.pairs==9546 && external.active==31405 &&
            external.slots==38433 && external.slots<external.padded && trajectory.check() &&

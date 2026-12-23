@@ -104,18 +104,21 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
     const PxU32 bodies=contacts?contacts->bodies:0,patches=contacts?contacts->patches:0,points=contacts?contacts->points:0;
     if(contacts && (!setup->solve || !patches || !bodies || !PxIsFinite(contacts->bounce) ||
                     !PxIsFinite(contacts->bias) || contacts->bias<0.f)) return false;
+    staticCount=contacts?contacts->staticCount:0;
+    if(staticCount>patches) return false;
+    const PxU32 dynamicCount=patches-staticCount;
     const PxU32 groups=contacts?contacts->groups:0;
-    if(contacts && ((groups!=0)!=(contacts->active!=nullptr) || (groups && !contacts->work))) return false;
+    if((groups && !dynamicCount) || (contacts && ((groups!=0)!=(contacts->active!=nullptr) || (groups && !contacts->work)))) return false;
     const RigidPool* packed=contacts?contacts->pool:nullptr;
     if(packed)
     {
         const AverageParams& poolLayout=packed->layout;
         if(!groups || !poolLayout.start || poolLayout.start>=bodies || poolLayout.bodies!=bodies-poolLayout.start ||
            poolLayout.articulations!=trees || poolLayout.slabs!=groups ||
-           poolLayout.averageBase%96 || (!packed->mixed && poolLayout.averageBase<192*((PxU64(patches)+31)/32)) ||
+           poolLayout.averageBase%96 || (!packed->mixed && poolLayout.averageBase<192*((PxU64(dynamicCount)+31)/32)) ||
            !packed->ring || packed->ring>32 || (packed->ring&(packed->ring-1)) ||
            !packed->ends || !packed->partitions ||
-           (packed->mixed?!setup->slabs:packed->partitions>patches) ||
+           (packed->mixed?!setup->slabs:packed->partitions>dynamicCount) ||
            !ends.resize(packed->partitions)) return false;
         generateSlots=packed->generateSlots;
         if(generateSlots && PxU64(trees)*groups!=setup->slabs) return false;
@@ -123,10 +126,10 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
         for(PxU32 i=0;i<ends.size();++i)
         {
             ends[i]=packed->ends[i];
-            if(ends[i]<first || (ends[i]==first && !packed->mixed) || ends[i]>patches) return false;
+            if(ends[i]<first || (ends[i]==first && !packed->mixed) || ends[i]>dynamicCount) return false;
             first=ends[i];
         }
-        if(first!=patches) return false;
+        if(first!=dynamicCount) return false;
     }
     const PxU32 slabs=setup?setup->slabs:0;
     if(setup && ((setup->externalImpulses!=nullptr)!=(slabs!=0) || (slabs && !setup->solve))) return false;
@@ -143,7 +146,7 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
                             contacts?contacts->active:NULL,packed?&packed->velocities:NULL,packed?&packed->references:NULL};
     const PxU64 sizes[]={PxU64(trees)*sizeof(articulation::Tree),PxU64(links)*sizeof(articulation::Link),
         PxU64(PxMax(1u,dofs))*sizeof(articulation::Dof),bytes(trees,links,dofs,local,pairs,pathCapacity,setup!=NULL,setup && setup->solve,setup && setup->integrate,mimics,attachments)
-            +contactBytes(patches,points),
+            +contactBytes(patches,points,staticCount?links:0),
         PxU64(pairs)*sizeof(articulation::SelfImpulse),
         inputBytes(trees,links,dofs,mimics,tendons,attachments),stateBytes(trees,links),
         PxU64(trees)*sizeof(articulation::ImpulseRange)+PxU64(slabs)*sizeof(articulation::ImpulseSlab),
@@ -169,7 +172,7 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
             for(PxU32 i=0;i<13;++i) sharedHandles[i]=buffers[i]?buffers[i]->handle:VK_NULL_HANDLE;
         }
         if(!rigidAverage.prepare(packed->velocities,packed->references,*contacts->active,poolLayout,&scratch)) return false;
-        rp={bodies,poolLayout.start,groups,patches,PxU32((sizes[3]-contactBytes(patches,points))/16),
+        rp={bodies,poolLayout.start,groups,patches,PxU32((sizes[3]-contactBytes(patches,points,staticCount?links:0))/16),
             PxU32(contactWorkBytes(bodies,patches,slabs,trees)/16),poolLayout.averageBase,poolLayout.outputBase,
             0,0,0,0,packed->ring,PxU32(setup->tgs)};
         const Buffer* bindings[]={contacts->work,&scratch,&packed->velocities,&packed->references};
@@ -214,6 +217,14 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
                 buffers[0]=&setup->input;
             }
             solver.updateBindings(buffers,4);
+            if(staticCount)
+            {
+                static const PxU32 code[]={
+#include "ArticulationStatic.inl"
+                };
+                if(!staticSolver.pipeline && !staticSolver.create(code,sizeof(code),sizeof(Params),4)) return false;
+                staticSolver.updateBindings(buffers,4);
+            }
             if(tendons) tendon.updateBindings(buffers,4);
             if(mimics) mimic.updateBindings(buffers,4);
             velocity.updateBindings(buffers,4);
@@ -311,8 +322,14 @@ void ArticulationInertia::recordPreparation(VkCommandBuffer target,bool continui
     velocityPublished=false;
     if(p.patches)
     {
+        // The push block is shared by preparation and partition kernels.
+        // Count the static suffix for validation and the dynamic prefix
+        // for external ownership and mass splitting.
+        p.patchCount=staticCount;
         recordSolver(target,contactPrep,30,0);
         recordSolver(target,contactPrep,31,0);
+        if(staticCount) recordSolver(target,contactPrep,43,0);
+        p.patchCount=p.patches-staticCount;
         if(generateSlots) recordSolver(target,contactSolve,42,0);
         if(sharedPool)
         {
@@ -329,30 +346,31 @@ void ArticulationInertia::recordPreparation(VkCommandBuffer target,bool continui
                 const PxU32 first=j>1?ends[j-2]:0;
                 recordRigid(target,Link,first,ends[j-1]-first);
             }
-            recordRigid(target,Close,0,p.patches);
+            recordRigid(target,Close,0,p.patches-staticCount);
             routesPrepared=true;
         }
     }
     if(p.tendons) recordSolver(target,tendon,26,0);
     if(p.mimics) recordSolver(target,mimic,24,0);
 }
-bool ArticulationInertia::recordIteration(VkCommandBuffer target,const articulation::Iteration& it)
+bool ArticulationInertia::recordIteration(VkCommandBuffer target,const articulation::Iteration& it,bool friction)
 {
     if(!target || !output || p.setup<2 || !PxIsFinite(it.elapsed) || it.elapsed<0 ||
-       !PxIsFinite(it.bias) || it.bias<0 || it.order>articulation::AfterContacts) return false;
+       !PxIsFinite(it.bias) || it.bias<0 || it.order>articulation::AfterContacts || (staticCount && p.tgs && !friction)) return false;
     p.elapsed=it.elapsed;
     p.bias=it.bias;
     const PxU32 flags=PxU32(it.order)|(it.velocity?4u:0u);
     if(p.tendons && it.order!=articulation::AfterContacts && !recordSolver(target,tendon,27,flags)) return false;
     if(p.mimics && it.order!=articulation::AfterContacts && !recordSolver(target,mimic,25,flags)) return false;
     velocityPublished=false;
-    return recordSolver(target,solver,11,flags);
+    return recordSolver(target,staticCount?staticSolver:solver,11,flags|(friction?0u:8u));
 }
 bool ArticulationInertia::recordContactReferences(VkCommandBuffer target,float elapsed,bool velocityPass,bool clear)
 {
     if(!target || !output || !p.groups || !velocityPublished || !PxIsFinite(elapsed) || elapsed<0.f) return false;
     p.elapsed=elapsed;
     const PxU32 flags=PxU32(velocityPass)|(clear?0u:2u);
+    p.patchCount=p.patches-staticCount;
     // Validate the complete batch before changing the shared mask.
     if(!recordSolver(target,contactSolve,35,flags)) return false;
     if(clear && !recordSolver(target,contactSolve,36,flags)) return false;
@@ -438,8 +456,8 @@ bool ArticulationInertia::recordContactIteration(VkCommandBuffer target,PxU32 fi
 bool ArticulationInertia::solvePartition(VkCommandBuffer target,PxU32 first,PxU32 count,float elapsed,
                                         bool velocityPass,bool friction,bool route,bool packed)
 {
-    if(!target || !output || !hasContactWork || !velocityPublished || !count || first>=p.patches ||
-       count>p.patches-first || !PxIsFinite(elapsed) || elapsed<0.f || (route && !p.slabs) ||
+    if(!target || !output || !hasContactWork || !velocityPublished || !count || first>=p.patches-staticCount ||
+       count>p.patches-staticCount-first || !PxIsFinite(elapsed) || elapsed<0.f || (route && !p.slabs) ||
        (p.tgs && !friction)) return false;
     p.firstPatch=first;
     p.patchCount=count;
@@ -504,17 +522,19 @@ bool ArticulationInertia::recordSolver(VkCommandBuffer target,ComputePass& stage
 {
     p.phase=phase;
     const bool perLink=phase==19 || phase==22 || phase==23;
-    const bool perPatch=phase>=30 && phase<=42;
+    const bool perPatch=phase>=30 && phase<=43;
     const PxU32 lanes=perLink || perPatch?64u:solveLanes(p.trees);
     p.flags=flags|(lanes<<8);
     PxU32 items=perPatch?p.patches:perLink?p.links:p.trees;
-    if(phase==42) items=PxMax(p.slabs,p.patches);
+    if(phase==43) items=p.links;
+    if(phase==42) items=PxMax(p.slabs,p.patchCount);
     if(phase==32 || phase==40) items=p.slabs;
     if(phase==33 || phase==34 || phase==41) items=p.patchCount;
-    if(phase==35) items=PxMax(p.patches,p.bodies+p.trees);
+    if(phase==35) items=PxMax(p.patchCount,p.bodies+p.trees);
+    if(phase==37) items=p.patchCount;
     if(phase==36) items=PxU32(contactActiveBytes(p.bodies,p.trees,p.groups)/sizeof(PxU32));
     if(phase==38) items=p.bodies+p.trees;
-    if(phase==39) items=PxMax(p.patches,p.trees);
+    if(phase==39) items=PxMax(p.patchCount,p.trees);
     const PxU32 groups=(items+lanes-1)/lanes;
     const PxU32 rows=(groups+65534)/65535;
     const PxU32 width=(groups+rows-1)/rows;

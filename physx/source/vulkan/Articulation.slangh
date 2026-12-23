@@ -100,6 +100,7 @@ uint contactBase(uint patchIndex)
     return traversalBase(p.links)+p.pathCapacity+p.mimics+8*p.attachments+9*patchIndex;
 }
 uint contactRow(uint i) { return contactBase(p.patches)+8*i; }
+uint staticRange(uint i) { return contactRow(p.points+4*p.patches)+i; }
 // Root .z is zero for a clean tree, one for deferred root state,
 // or 2 + the local link retaining an inter-partition impulse.
 // The high bit marks unconsumed slabs for a skipped partition.

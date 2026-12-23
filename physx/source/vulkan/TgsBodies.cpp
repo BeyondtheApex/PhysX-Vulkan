@@ -310,7 +310,7 @@ bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityItera
     if(coupled && (!articulations || articulations->pass!=coupled || !coupled->sharedPool ||
                    routeGeneration!=coupled->routeGeneration || bool(coupled->p.substeps)!=substepForces ||
                    (coupled->p.tgs && coupled->p.setup!=3))) return false;
-    if(!coupled && articulations && articulations->pass->p.patches) return false;
+    if(!coupled && articulations && articulations->pass->p.patches!=articulations->pass->staticCount) return false;
     auto solve=[&](float time,bool velocity,bool friction)
     {
         if(coupled) return coupled->recordOutputVelocity(cmd) && solveMixedContacts(time,velocity,friction);
@@ -325,8 +325,9 @@ bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityItera
     {
         if(substepForces) accelerate();
         if(articulations && !articulations->beforeContacts(cmd,elapsed,false)) return false;
-        if(!solve(elapsed,false,!params.pgs || frictionEveryIteration || positionIterations-i<=3)) return false;
-        if(articulations && !articulations->afterContacts(cmd,elapsed,false,i+1==positionIterations)) return false;
+        const bool friction=!params.pgs || frictionEveryIteration || positionIterations-i<=3;
+        if(!solve(elapsed,false,friction)) return false;
+        if(articulations && !articulations->afterContacts(cmd,elapsed,false,i+1==positionIterations,friction)) return false;
         propagate(false);
         if(!params.pgs) elapsed += params.gravityDt.w;
     }

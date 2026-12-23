@@ -21,7 +21,8 @@ class ArticulationInertia final : public ComputePass
         float bounce,contactBias;
         PxU32 firstPatch,patchCount,groups;
     } p={};
-    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish,advance,mimic,tendon,external,contactPrep,contactSolve;
+    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish,advance,mimic,tendon,external,contactPrep,contactSolve,staticSolver;
+    PxU32 staticCount=0;
     ComputePass rigid;
     TgsAverage rigidAverage;
     struct RigidParams
@@ -75,6 +76,9 @@ public:
         const Buffer* active=nullptr;
         PxU32 groups=0;
         const RigidPool* pool=nullptr;
+        // Last staticCount patches sorted by absolute link index.
+        // Each pairs one link with the world or a prescribed body.
+        PxU32 staticCount=0;
     };
     struct JointSetup
     {
@@ -90,7 +94,7 @@ public:
         PxU32 slabs=0;
         const ContactSetup* contacts=nullptr;
     };
-    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner),mimic(owner),tendon(owner),external(owner),contactPrep(owner),contactSolve(owner),rigid(owner),rigidAverage(owner) {}
+    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner),mimic(owner),tendon(owner),external(owner),contactPrep(owner),contactSolve(owner),staticSolver(owner),rigid(owner),rigidAverage(owner) {}
     bool init();
     // Scratch layout. Check status before consuming COM or link results. Bindings must
     // remain unchanged until all recorded commands complete.
@@ -131,9 +135,9 @@ public:
         return PxU64(bodies)*sizeof(TgsPrepBody)+PxU64(links)*sizeof(articulation::LinkContact)+
                PxU64(patches)*(sizeof(TgsManifold)+sizeof(TgsFrictionCache))+PxU64(points)*sizeof(TgsPoint);
     }
-    static PxU64 contactBytes(PxU32 patches,PxU32 points)
+    static PxU64 contactBytes(PxU32 patches,PxU32 points,PxU32 indexedLinks=0)
     {
-        return PxU64(patches)*sizeof(articulation::ContactPatch)+
+        return PxU64(indexedLinks)*sizeof(articulation::Vec)+PxU64(patches)*sizeof(articulation::ContactPatch)+
                (PxU64(points)+4*PxU64(patches))*sizeof(articulation::ContactRow);
     }
     static PxU64 contactActiveBytes(PxU32 bodies,PxU32 trees,PxU32 groups)
@@ -168,7 +172,7 @@ public:
     bool recordNextFrame(VkCommandBuffer target);
     // After record(), issue one pass per solver phase. This keeps contact
     // coupling and integration points explicit to the caller.
-    bool recordIteration(VkCommandBuffer target,const articulation::Iteration& iteration);
+    bool recordIteration(VkCommandBuffer target,const articulation::Iteration& iteration,bool friction=true);
     // Run after publishing motion, once per solver iteration, before
     // partition solves. If clear is false, preserve contributions from
     // other constraints (for example rigid contacts) in the active mask.
@@ -232,10 +236,10 @@ struct ArticulationIterations
         if(substeps && !velocity && !pass->recordSubstepForces(target)) return false;
         return !split || pass->recordIteration(target,{elapsed,bias,articulation::BeforeContacts,velocity});
     }
-    bool afterContacts(VkCommandBuffer target,float elapsed,bool velocity,bool lastPosition) const
+    bool afterContacts(VkCommandBuffer target,float elapsed,bool velocity,bool lastPosition,bool friction=true) const
     {
         const auto order=split?articulation::AfterContacts:articulation::Combined;
-        if(!pass->recordIteration(target,{elapsed,bias,order,velocity})) return false;
+        if(!pass->recordIteration(target,{elapsed,bias,order,velocity},friction)) return false;
         if(velocity) return true;
         if(tgs) return pass->recordStep(target);
         return !lastPosition || pass->recordSaveVelocity(target);

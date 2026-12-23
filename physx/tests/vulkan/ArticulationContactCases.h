@@ -31,6 +31,42 @@ struct ContactCases
     std::vector<physx::vk::TgsManifold> patches;
     std::vector<physx::vk::TgsFrictionCache> anchors;
     std::vector<physx::vk::TgsPoint> points;
+    // Generate an ordered suffix of contacts against the world or a
+    // prescribed body. Include roots, repeated links and sparse children.
+    void makeStatic(const Batch& b)
+    {
+        const auto oldPatches=patches;
+        const auto oldAnchors=anchors;
+        const auto oldPoints=points;
+        patches.clear(); anchors.clear(); points.clear();
+        for(uint32_t a=0;a<b.trees.size();++a)
+        {
+            const auto& t=b.trees[a];
+            const uint32_t count=a==0?16u:3u+a%7;
+            for(uint32_t j=0;j<count;++j)
+            {
+                const uint32_t link=t.first+(j<2?0:1+(j-2)*(t.count-1)/(count-2));
+                uint32_t index=(13*a+7*j+1)%uint32_t(oldPatches.size());
+                if(!oldPatches[index].count) ++index;
+                auto m=oldPatches[index];
+                const uint32_t id=uint32_t(bodies.size())+link,other=(a+j/2)%2;
+                m.bodyA=j%2?other:id;
+                m.bodyB=j%2?id:other;
+                m.slab=UINT32_MAX;
+                m.firstPoint=uint32_t(points.size());
+                m.firstRow=m.firstPoint+4*uint32_t(patches.size());
+                for(uint32_t k=0;k<m.count;++k)
+                {
+                    auto pt=oldPoints[oldPatches[index].firstPoint+k];
+                    const auto pos=b.links[link].position;
+                    pt.positionSeparation={pos.x+.0625f*k,pos.y-.125f,pos.z+.0001f,pt.positionSeparation.w};
+                    points.push_back(pt);
+                }
+                patches.push_back(m);
+                anchors.push_back(oldAnchors[index]);
+            }
+        }
+    }
     ContactCases(const Batch& b,bool oblique,bool coupled=false,bool mixed=false)
     {
         bodies.resize(3);

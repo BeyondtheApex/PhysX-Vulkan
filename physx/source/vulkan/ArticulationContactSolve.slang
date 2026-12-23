@@ -4,180 +4,7 @@
 
 // Serial within each patch. Different patches share only read-only
 // velocities. The contact owner later reduces the outgoing impulses.
-struct ContactState
-{
-    Pair v0,v1,imp0,imp1;
-};
-struct ContactAxis
-{
-    float4 a,b,response;
-    float2 limits;
-};
-ContactAxis axisAt(uint r)
-{
-    ContactAxis row;
-    row.a=asfloat(scratch[r]);
-    row.b=asfloat(scratch[r+1]);
-    row.response=asfloat(scratch[r+2]);
-    row.limits=asfloat(scratch[r+3].xy);
-    return row;
-}
-float unitResponse(ContactAxis row,float2 refs)
-{
-    return mad(row.response.x,refs.x,row.response.y*refs.y);
-}
-float contactSpeed(ContactState s,ContactAxis row,float3 n)
-{
-    float a=inner(s.v0.top,row.a.xyz)+inner(s.v0.bottom,n);
-    float b=inner(s.v1.top,row.b.xyz)+inner(s.v1.bottom,n);
-    return a-b;
-}
-void applyAxis(uint r,ContactAxis row,float3 n,float force,float2 refs,inout ContactState s)
-{
-    float change=force-row.response.z;
-    if(!isfinite(force)) fail(8);
-    scratch[r+2].z=asuint(force);
-    Pair dv0=readPair(r+4),dv1=readPair(r+6);
-    s.v0=accumulate(s.v0,pairOf(dv0.top*refs.x,dv0.bottom*refs.x),change);
-    s.v1=accumulate(s.v1,pairOf(dv1.top*refs.y,dv1.bottom*refs.y),change);
-    s.imp0=accumulate(s.imp0,pairOf(n,row.a.xyz),-change);
-    s.imp1=accumulate(s.imp1,pairOf(n,row.b.xyz),change);
-}
-float trialFriction(ContactAxis row,ContactState s,float3 n,Pair d0,Pair d1,float2 refs,
-                    float4 bias,float cfm,bool velocity,bool twist)
-{
-    bool tgs=p.tgs!=0;
-    float unit=unitResponse(row,refs);
-    float vm=unit>(twist?0:1.192092896e-7)?bias.z*(1.0/(unit+(tgs?cfm:0))):0;
-    float b=velocity?0:row.a.w;
-    if(tgs && !twist)
-    {
-        float motion=inner(row.a.xyz,d0.top)-inner(row.b.xyz,d1.top)+inner(n,d0.bottom-d1.bottom);
-        float error=mad(-row.b.w,p.elapsed,row.a.w)+motion;
-        float target=mad(-error,bias.w,row.b.w);
-        return mad(-contactSpeed(s,row,n),vm,mad(target,vm,row.response.z));
-    }
-    return mad(-contactSpeed(s,row,n),vm,mad(row.b.w-b,vm,row.response.z));
-}
-ContactState solveContact(uint i,Pair a,Pair b,Pair d0,Pair d1,float2 refs,bool velocity,bool friction,bool marking)
-{
-    ContactState s=(ContactState)0;
-    s.v0=a;
-    s.v1=b;
-    uint h=contactBase(i);
-    uint4 ids=scratch[h],span=scratch[h+1];
-    if(span.w==0) return s;
-    bool tgs=p.tgs!=0,accel=(ids.w&16)!=0;
-    uint r=contactRow(span.z);
-    float4 normal=asfloat(scratch[h+4]),bias=asfloat(scratch[h+7]);
-    float2 soft=asfloat(scratch[h+8].xy);
-    float motion=inner(normal.xyz,d0.bottom-d1.bottom);
-    float sum=0;
-    for(uint j=0;j<span.w;++j,r+=8)
-    {
-        ContactAxis row=axisAt(r);
-        float unit=unitResponse(row,refs);
-        float inv=unit>0?1.0/(unit+soft.x):0;
-        float speed=contactSpeed(s,row,normal.xyz);
-        float old=row.response.z;
-        float vm=inv,im=1,change,limit;
-        if(tgs)
-        {
-            limit=row.limits.x;
-            float coefficient=row.limits.y;
-            if(bias.y<0)
-            {
-                float scale=accel?1:unit;
-                float x=1.0/mad(row.a.w,scale,1.0);
-                vm=x*row.a.w*(accel?inv:1);
-                coefficient=bias.y*x*scale;
-            }
-            float delta=motion+inner(d0.top,row.a.xyz)-inner(d1.top,row.b.xyz);
-            float sep=row.response.w+mad(-row.b.w,p.elapsed,delta);
-            if(velocity) sep=max(0.0,sep);
-            precise float term=(speed-row.b.w)*vm;
-            change=mad(inv,min(-bias.x,coefficient*sep),-term);
-        }
-        else
-        {
-            limit=row.b.w;
-            float c0=row.response.w,c1=row.limits.x;
-            float err=(velocity?c1:c0)*inv;
-            if(bias.y<0)
-            {
-                float scale=accel?inv:1;
-                float x=1.0/mad(c0,accel?1:unit,1.0);
-                vm=x*c0*scale;
-                im=1-x;
-                err=mad(row.a.w,vm,-x*(c1*scale));
-            }
-            change=mad(-speed,vm,err);
-        }
-        float force=min(limit,mad(old,im,max(change,-old)));
-        if(marking)
-        {
-            if(!isfinite(force)) { fail(8); return s; }
-            if(abs(force-old)>1e-8)
-            {
-                scratch[h+2].z=1;
-                return s;
-            }
-            continue;
-        }
-        applyAxis(r,row,normal.xyz,force,refs,s);
-        sum+=force;
-    }
-    if(marking) return s;
-    uint count=scratch[h+2].x;
-    if(count!=0 && friction)
-    {
-        sum=max(sum,soft.y);
-        float4 tx=asfloat(scratch[h+5]),ty=asfloat(scratch[h+6]);
-        float stick=normal.w*sum,slide=tx.w*sum;
-        uint broken=0;
-        if(tgs)
-        {
-            for(uint j=0;j+1<count;j+=2,r+=16)
-            {
-                ContactAxis x=axisAt(r),y=axisAt(r+8);
-                float fx=trialFriction(x,s,tx.xyz,d0,d1,refs,bias,soft.x,velocity,false);
-                float fy=trialFriction(y,s,ty.xyz,d0,d1,refs,bias,soft.x,velocity,false);
-                precise float square=mad(fx,fx,fy*fy);
-                // Keep the rounded length before taking its reciprocal.
-                precise float len=sqrt(square);
-                if(len>stick)
-                {
-                    float ratio=min(slide,len)*(1.0/max(len,1.17549435e-38));
-                    fx*=ratio;
-                    fy*=ratio;
-                    broken=1;
-                }
-                applyAxis(r,x,tx.xyz,fx,refs,s);
-                applyAxis(r+8,y,ty.xyz,fy,refs,s);
-            }
-        }
-        for(uint j=tgs?(count&~1u):0;j<count;++j,r+=8)
-        {
-            ContactAxis row=axisAt(r);
-            float3 n=tgs?float3(0):((j&1)==0?tx.xyz:ty.xyz);
-            float f=trialFriction(row,s,n,d0,d1,refs,bias,soft.x,velocity,tgs);
-            float scale=tgs?ty.w:1;
-            if(abs(f)>stick*scale)
-            {
-                broken=1;
-                f=clamp(f,-slide*scale,slide*scale);
-            }
-            applyAxis(r,row,n,f,refs,s);
-        }
-        scratch[h+2].y=broken;
-    }
-    float4 mass=asfloat(scratch[h+3]);
-    // PGS swaps A's two scales in solveExtContactsBlock.
-    float2 scale0=(tgs?mass.xz:mass.zx)*refs.x,scale1=mass.yw*refs.y;
-    s.imp0=pairOf(s.imp0.top*scale0.x,s.imp0.bottom*scale0.y);
-    s.imp1=pairOf(s.imp1.top*scale1.x,s.imp1.bottom*scale1.y);
-    return s;
-}
+#include "ArticulationContactRows.slangh"
 
 // A work item owns exactly one result. A routed link also owns one
 // slot in the tree's impulse span. Two ends of self contact share it.
@@ -272,7 +99,7 @@ void updateReferences(uint index)
         uint capacity=slots.Load(at+4);
         slots.Store(at+8,capacity!=0?work[countBase(p.bodies+index)].x:0);
     }
-    if(index>=p.patches) return;
+    if(index>=p.patchCount) return;
     uint h=contactBase(index);
     if(scratch[h+1].w==0) return;
     uint4 ids=scratch[h];
@@ -315,7 +142,7 @@ void initializeSlots(uint i)
         slots.Store4(at,uint4(unused));
         [unroll] for(uint j=1;j<5;++j) slots.Store4(at+16*j,uint4(0));
     }
-    if(i>=p.patches) return;
+    if(i>=p.patchCount) return;
     uint h=contactBase(i);
     uint2 owners=uint2(unused);
     if(scratch[h+1].w!=0)

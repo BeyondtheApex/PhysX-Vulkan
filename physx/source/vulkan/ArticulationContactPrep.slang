@@ -74,6 +74,18 @@ bool validate(uint i,uint m,uint c,uint4 ids,uint first,uint n,uint anchors)
        ids.x==ids.y || max(ids.x,ids.y)>=p.bodies+p.links || max(ids.x,ids.y)<p.bodies ||
        anchors>2 || (n==0 && anchors!=0) || (ids.w&~31u)!=0 ||
        ((ids.w&8)!=0 && anchors!=0)) return false;
+    if(i>=p.patches-p.patchCount)
+    {
+        // The static suffix is ordered by absolute link index. Keep
+        // the original order of constraints within a link.
+        uint other=min(ids.x,ids.y);
+        if(other>=p.bodies || (other!=0 && source[8*other+7].z==0)) return false;
+        if(i>p.patches-p.patchCount)
+        {
+            uint2 prev=source[m-7].xy;
+            if(max(prev.x,prev.y)>max(ids.x,ids.y)) return false;
+        }
+    }
     if(!valid(endpoint(ids.x)) || !valid(endpoint(ids.y))) return false;
     if(n==0) return true;
     float4 normal=load(m+3),material=load(m+4),factor=load(m+5);
@@ -251,14 +263,33 @@ void prepare(uint i,uint m,uint c,uint4 ids,uint first,uint n,uint anchors)
     }
 }
 
+uint lowerBound(uint id)
+{
+    uint lo=p.patches-p.patchCount,hi=p.patches;
+    while(lo<hi)
+    {
+        uint mid=(lo+hi)/2;
+        uint2 pair=source[manifold(mid)].xy;
+        if(max(pair.x,pair.y)<id) lo=mid+1;
+        else hi=mid;
+    }
+    return lo;
+}
+
 [numthreads(64,1,1)]
 void main(uint3 tid:SV_DispatchThreadID)
 {
     uint i=tid.x+tid.y*p.rowSize;
-    if(i>=p.patches) return;
+    if(i>=(p.phase==43?p.links:p.patches)) return;
     uint status;
     InterlockedOr(scratch[0].x,0,status);
     if(status!=0) return;
+    if(p.phase==43)
+    {
+        uint id=p.bodies+i;
+        scratch[staticRange(i)]=uint4(lowerBound(id),lowerBound(id+1),0,0);
+        return;
+    }
     uint m=manifold(i),c=cache(i);
     uint4 ids=source[m];
     uint first=source[m+2].x,n=source[m+1].w,anchors=source[c+8].x;

@@ -184,6 +184,29 @@ float solveRow(uint j,float dp,float4 r,inout float v)
     return df+driveDelta+limit;
 }
 
+#ifdef ARTICULATION_STATIC_CONTACTS
+#include "ArticulationContactRows.slangh"
+
+// Prescribed velocities have already been projected into the targets.
+// Preserve the velocity delta from the whole run, including FP rounding
+// between successive friction and normal rows on the same link.
+void solveStaticLink(uint i,inout Pair v,inout Pair impulse,inout Pair dv)
+{
+    uint2 span=scratch[staticRange(i)].xy;
+    if(span.x==span.y) return;
+    Pair previous=v,d=displacement(i),zero=(Pair)0;
+    for(uint j=span.x;j<span.y;++j)
+    {
+        bool first=scratch[contactBase(j)].x>=p.bodies;
+        ContactState s=solveContact(j,first?v:zero,first?zero:v,first?d:zero,first?zero:d,
+                                    float2(1),(p.flags&4)!=0,(p.flags&8)==0,false);
+        v=first?s.v0:s.v1;
+        impulse=addPair(impulse,first?s.imp0:s.imp1);
+    }
+    dv=addPair(dv,addPair(v,neg(previous)));
+}
+#endif
+
 void solve(uint a,uint4 t)
 {
     uint root=t.x;
@@ -194,6 +217,13 @@ void solve(uint a,uint4 t)
         dv=multiplySpatial(readMatrix(inverseBase(a)),neg(z));
     uint stack=traversalBase(root);
     storePair(stack+1,dv);
+#ifdef ARTICULATION_STATIC_CONTACTS
+    if(links[root].flags.z==0 && order!=1)
+    {
+        Pair rootV=addPair(readPair(accelBase(root)+4),dv);
+        solveStaticLink(root,rootV,imp,dv);
+    }
+#endif
     storePair(stack+3,imp);
     uint i=scratch[stack].x;
     bool returning=false;
@@ -240,7 +270,11 @@ void solve(uint a,uint4 t)
                     delta=solveRow(j,dp,r,v);
                 }
                 float maxSpeed=motion[j].linear.w;
+#ifdef ARTICULATION_STATIC_CONTACTS
+                if(order==0 && abs(v)>maxSpeed)
+#else
                 if(order!=1 && abs(v)>maxSpeed)
+#endif
                 {
                     precise float correction=(clamp(v,-maxSpeed,maxSpeed)-v)*r.y;
                     delta+=correction;
@@ -252,7 +286,41 @@ void solve(uint a,uint4 t)
                 imp=accumulate(imp,r0,delta);
                 child=accumulate(child,r1,-delta);
             }
+#ifdef ARTICULATION_STATIC_CONTACTS
+            Pair internal=child;
+            if(order!=1) solveStaticLink(i,vb,child,dv);
+            if(order==2)
+            {
+                // Limits after contacts see the parent's response to
+                // this child's static impulse. Do not defer it twice.
+                float3 unusedQ;
+                // In this limit preview the pinned SDK indexes the tree's
+                // DOF base. The return sweep still uses the child's DOFs.
+                Link preview=l;
+                preview.dof=t.z;
+                Pair delta=parentImpulse(i,preview,addPair(child,neg(internal)),unusedQ);
+                Pair parentChange=combinedVelocity(parent,neg(delta));
+                Pair beforeLimit=child;
+                for(uint k=0;k<l.dofs;++k)
+                {
+                    uint j=l.dof+k,row=rowBase(j);
+                    Pair r0=readPair(row),r1=readPair(row+2);
+                    float v=project(r1,vb)-project(r0,addPair(va,parentChange));
+                    float speed=motion[j].linear.w;
+                    precise float limit=abs(v)>speed?(clamp(v,-speed,speed)-v)*asfloat(scratch[row+8].y):0;
+                    va=accumulate(va,readPair(row+4),-limit);
+                    Pair db=readPair(row+6);
+                    vb=accumulate(vb,db,-limit);
+                    dv=accumulate(dv,db,-limit);
+                    imp=accumulate(imp,r0,limit);
+                    child=accumulate(child,r1,-limit);
+                }
+                internal=addPair(internal,addPair(child,neg(beforeLimit)));
+            }
+            storePair(state+2,internal);
+#else
             storePair(state+2,child);
+#endif
             storePair(up+3,imp);
             imp=child;
             uint first=scratch[frame].x;

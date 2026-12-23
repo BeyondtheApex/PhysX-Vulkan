@@ -48,7 +48,7 @@ template<class T> struct Array
     explicit Array(size_t n=1)
     {
         checkCuda(cudaMallocManaged(&p,sizeof(T)*n));
-        for(size_t i=0;i<n;++i) new(p+i) T{};
+        for(size_t i=0;i<n;++i) new(p+i) T();
     }
     ~Array(){ checkCuda(cudaFree(p)); }
     T& operator[](size_t i){return p[i];}
@@ -825,8 +825,11 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
     const unsigned controlRuns=b.guarded?2u:1u;
     const unsigned fixedRuns=controlRuns+unsigned(b.substeps || !b.tgs);
     const unsigned traceRuns=fixedRuns+unsigned(b.integrate);
-    for(unsigned run=0;run<traceRuns+unsigned(b.finalize);++run)
+    const unsigned staticRuns=n==12 && b.finalize?2:0;
+    for(unsigned sample=0;sample<staticRuns+traceRuns+unsigned(b.finalize);++sample)
     {
+        const bool inTree=sample<staticRuns;
+        const unsigned run=inTree?0:sample-staticRuns;
         const bool sequence=run>=controlRuns;
         const bool finalize=run==traceRuns;
         const bool integrate=run>=fixedRuns;
@@ -891,6 +894,7 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
         }
         std::vector<SolverLink> states(b.links.size());
         std::vector<Vec> impulses(b.dofs.size());
+        bool friction=true;
         auto iterate=[&](Iteration it)
         {
             using Vel=Dy::ArticulationConstraintProcessingConfig::VelLimit;
@@ -898,10 +902,10 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
                              it.order==BeforeContacts?Vel::eNONE:Vel::eAFTER_STATIC_CONSTRAINTS;
             if(b.tgs)
                 artiSolveInternalConstraintsTGS1T<<<blocks,32>>>(core.p,b.stepDt,1.f/b.stepDt,it.velocity,it.elapsed,
-                    it.bias,0.f,nullptr,nullptr,tgs.p,true,b.substeps,it.order!=AfterContacts,speed,it.order!=BeforeContacts);
+                    it.bias,0.f,nullptr,nullptr,tgs.p,friction,b.substeps,it.order!=AfterContacts,speed,it.order!=BeforeContacts);
             else
                 artiSolveInternalConstraints1T<<<blocks,32>>>(core.p,b.stepDt,1.f/b.stepDt,it.velocity,it.elapsed,
-                    it.bias,0.f,nullptr,nullptr,pgs.p,true,b.substeps,it.order!=AfterContacts,speed,it.order!=BeforeContacts);
+                    it.bias,inTree?ContactCases::bias:0.f,nullptr,nullptr,pgs.p,friction,b.substeps,it.order!=AfterContacts,speed,it.order!=BeforeContacts);
             checkCuda(cudaGetLastError());
             checkCuda(cudaDeviceSynchronize());
         };
@@ -932,6 +936,33 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
             }
             return writeArray(file,states) && writeArray(file,impulses);
         };
+        if(inTree)
+        {
+            ContactCases fixture(b,sample!=0);
+            fixture.makeStatic(b);
+            StaticContacts rowsStatic(PxU32(fixture.patches.size()));
+            StaticInput input={rowsStatic,links.p,pgs.p->iterativeData,tgs.p->iterativeData};
+            if(!writeContacts(file,b,matrices.p,flat.p,cfm.p,sample!=0,nullptr,false,false,&input)) return false;
+            unsigned step=0;
+            bool concluded=false;
+            for(const auto it:b.iterations)
+            {
+                if(it.velocity && !b.tgs && !concluded)
+                {
+                    concludeStatic<<<rowsStatic.n,1>>>(rowsStatic.batches.p,pgs.p->iterativeData);
+                    checkCuda(cudaGetLastError());
+                    checkCuda(cudaDeviceSynchronize());
+                    concluded=true;
+                }
+                friction=b.tgs || step!=0;
+                iterate(it);
+                if(!writeState() || !rowsStatic.write(file,b.tgs)) return false;
+                if(it.order!=BeforeContacts) ++step;
+            }
+            pgs.p->iterativeData={};
+            tgs.p->iterativeData={};
+            continue;
+        }
         if(!sequence)
         {
             for(const auto it:b.iterations)
