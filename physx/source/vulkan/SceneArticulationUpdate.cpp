@@ -31,7 +31,7 @@ void updateBarrier(VkCommandBuffer cmd)
 
 bool SceneArticulationUpdate::init()
 {
-    static_assert(sizeof(Params)==40 && PxArticulationJointType::eSPHERICAL==4,"Kinematics ABI");
+    static_assert(sizeof(Params)==56 && PxArticulationGPUAPIComputeType::eARTICULATION_COMS_ROOT_FRAME==6 && PxArticulationJointType::eSPHERICAL==4,"Kinematics ABI");
     static const PxU32 code[]={
 #include "SceneArticulationUpdate.inl"
     };
@@ -61,7 +61,7 @@ bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneSh
             const auto& c=*link.bodyCore;
             const auto& local=c.getBody2Actor();
             const PxU32 i=first+j;
-            if(!shapes.collect(e.owner->getBodies()[j]->getLowLevelBody(),i)) return false;
+            if(e.kinematic && !shapes.collect(e.owner->getBodies()[j]->getLowLevelBody(),i)) return false;
             auto* out=words+4*(p.output+8*i);
             PxMemCopy(out,&c.body2World.q,16);
             PxMemCopy(out+4,&c.body2World.p,12);
@@ -69,6 +69,7 @@ bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneSh
             PxMemCopy(out+12,&local.p,12);
             PxMemCopy(out+16,&c.angularVelocity,12);
             PxMemCopy(out+20,&c.linearVelocity,12);
+            if(p.operation) PxMemCopy(out+24,&c.inverseMass,4);
             if(!j) continue;
             const auto& joint=d.getJointData(j);
             if(link.parent>=j || !link.inboundJoint || joint.nbDof>3 ||
@@ -156,10 +157,21 @@ bool SceneArticulationUpdate::submit(NpScene& scene,SceneArticulationRead& regis
     if(request)
     {
         const auto& r=*request;
-        if(r.type!=PxArticulationGPUAPIComputeType::eUPDATE_KINEMATIC || !r.count || !r.indices ||
+        p.operation=PxU32(r.type);
+        if((p.operation!=0 && p.operation!=5 && p.operation!=6) || !r.count || !r.indices ||
            r.indexBytes>limit || (r.indexOffset&3) || r.indexOffset>r.indexBytes ||
            r.count>(r.indexBytes-r.indexOffset)/4 ||
            (r.signal && (r.wait==r.signal || r.statusOffset==VK_WHOLE_SIZE))) return false;
+        if(p.operation)
+        {
+            const PxU64 bytes=PxU64(r.count)*12;
+            if(!r.data || r.data==r.indices || r.dataBytes>limit || (r.dataOffset&3) ||
+               r.dataOffset>r.dataBytes || bytes>r.dataBytes-r.dataOffset ||
+               (r.statusOffset>=r.dataOffset && r.statusOffset<r.dataOffset+bytes)) return false;
+            p.destination=PxU32(r.dataOffset/4);
+            data.handle=r.data;
+            data.size=r.dataBytes;
+        }
         if(r.statusOffset!=VK_WHOLE_SIZE)
         {
             if(!r.data || r.data==r.indices || r.dataBytes>limit || (r.statusOffset&3) ||
@@ -180,13 +192,14 @@ bool SceneArticulationUpdate::submit(NpScene& scene,SceneArticulationRead& regis
     for(const auto& e:registry.objects)
         if(e.owner && (!p.automatic || e.kinematic)) links+=e.owner->getNbBodies();
     if(!request && !links) { registry.needsUpdate=false; return true; }
-    const PxU64 rows=1+17*links+p.capacity;
+    const PxU64 rows=1+17*links+p.capacity+(p.operation?p.count:0);
     if(rows>limit/16 || !wait() || (!pipeline && !init()) || !reserve(PxU32(rows*4),0)) return false;
     p.trees=1+PxU32(links);
     p.output=p.trees+p.capacity;
     p.input=p.output+8*PxU32(links);
+    p.results=p.input+8*PxU32(links);
     UpdateTransaction tx{shapes};
-    shapes.beginWrite();
+    if(registry.needsUpdate) shapes.beginWrite();
     if(!pack(registry,shapes,p) || !begin()) return false;
     const Buffer* bindings[]={indices.handle?&indices:&packet,data.handle?&data:&packet,&packet};
     updateBindings(bindings,3);
@@ -197,24 +210,40 @@ bool SceneArticulationUpdate::submit(NpScene& scene,SceneArticulationRead& regis
     vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
     vkCmdDispatch(cmd,width,height,1);
     updateBarrier(cmd);
-    if(!shapes.record(cmd,packet,PxU32(links),0,p.output,packet.handle)) return false;
-    updateBarrier(cmd);
-    if(p.status!=PX_MAX_U32)
+    if(registry.needsUpdate)
+    {
+        if(!shapes.record(cmd,packet,PxU32(links),0,p.output,packet.handle)) return false;
+        updateBarrier(cmd);
+    }
+    if(p.operation)
     {
         p.stage=1;
+        const PxU32 rowsY=(p.count+65534)/65535;
+        p.groups=(p.count+rowsY-1)/rowsY;
         bind();
         vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
-        vkCmdDispatch(cmd,1,1,1);
+        vkCmdDispatch(cmd,p.groups,rowsY,1);
+        updateBarrier(cmd);
+    }
+    if(p.status!=PX_MAX_U32 || p.operation)
+    {
+        p.stage=2;
+        bind();
+        vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        vkCmdDispatch(cmd,p.operation?width:1,p.operation?height:1,1);
         updateBarrier(cmd);
     }
     if(!submitAndWait(before,after)) return false;
     tx.submitted=true;
     const auto* words=static_cast<const PxU32*>(packet.mapped);
-    const PxU32 status=words[0] | (words[1]?1u<<27:0u);
+    const PxU32 status=words[0] | words[2] | (words[1]?1u<<27:0u);
     if(request && request->completionStatus) *request->completionStatus=status;
     if(status) return false;
-    shapes.finishWrite(true,true);
-    publish(scene,registry,p);
+    if(registry.needsUpdate)
+    {
+        shapes.finishWrite(true,true);
+        publish(scene,registry,p);
+    }
     return true;
 }
 } }

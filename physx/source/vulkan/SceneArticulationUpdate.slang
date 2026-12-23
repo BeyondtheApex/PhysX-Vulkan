@@ -4,7 +4,7 @@ struct Params
 {
     uint count,capacity,indices,status;
     uint trees,output,input,width;
-    uint automatic,stage;
+    uint automatic,stage,operation,destination,results,groups;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint> indices;
@@ -26,19 +26,66 @@ float4 normalizedQ(float4 q)
     return q*rsqrt(mad(q.w,q.w,inner(q.xyz,q.xyz)));
 }
 
+// One workgroup per requested tree. Shift all moments by the root COM
+// before the balanced sum so a large world translation does not consume
+// the precision of the root-frame result. No float atomics are needed.
+groupshared float4 partial[64];
+void centerOfMass(uint job,uint lane)
+{
+    if(job>=p.count || packet[0].x!=0 || packet[0].y!=0) return;
+    uint id=indices[p.indices+job];
+    uint first=packet[p.trees+id].x,count=packet[p.trees+id].y;
+    uint root=p.output+8*first;
+    float3 origin=asfloat(packet[root+1].xyz);
+    precise float4 sum=0;
+    for(uint i=lane;i<count;i+=64)
+    {
+        uint row=root+8*i;
+        float mass=1.0/asfloat(packet[row+6].x);
+        float3 delta=asfloat(packet[row+1].xyz)-origin;
+        sum+=float4(delta*mass,mass);
+    }
+    partial[lane]=sum;
+    GroupMemoryBarrierWithGroupSync();
+    for(uint stride=32;stride!=0;stride>>=1)
+    {
+        if(lane<stride) partial[lane]+=partial[lane+stride];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if(lane==0)
+    {
+        float4 total=partial[0];
+        float3 shift=total.xyz*(1.0/total.w);
+        float3 value=p.operation==5?origin+shift:rotateInv(asfloat(packet[root]),shift);
+        if(total.w<=0 || !isfinite(total.w) || !all(isfinite(value))) InterlockedOr(packet[0].z,1u<<26);
+        packet[p.results+job]=uint4(asuint(value),0);
+    }
+}
+
 // Each tree owns a disjoint interval in topological order. No shared
 // memory limit on depth and no subgroup size or forward-progress assumption.
 [numthreads(64,1,1)]
-void main(uint3 tid:SV_DispatchThreadID)
+void main(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
     uint k=tid.x+tid.y*p.width;
-    if(p.stage!=0)
+    if(p.stage==1)
     {
-        if(k==0 && p.status!=0xffffffffu)
-            data[p.status]=packet[0].x | (packet[0].y!=0?1u<<27:0);
+        centerOfMass(group.x+p.groups*group.y,lane);
         return;
     }
     if(k>=p.count) return;
+    if(p.stage==2)
+    {
+        uint status=packet[0].x | (packet[0].y!=0?1u<<27:0) | packet[0].z;
+        if(k==0 && p.status!=0xffffffffu) data[p.status]=status;
+        if(status==0 && p.operation!=0)
+        {
+            uint3 v=packet[p.results+k].xyz;
+            uint dst=p.destination+3*k;
+            data[dst]=v.x; data[dst+1]=v.y; data[dst+2]=v.z;
+        }
+        return;
+    }
     uint id=k;
     if(p.automatic==0) id=indices[p.indices+k];
     if(id>=p.capacity) { InterlockedOr(packet[0].x,1u<<24); return; }
@@ -48,7 +95,11 @@ void main(uint3 tid:SV_DispatchThreadID)
     if(count==0) { InterlockedOr(packet[0].x,1u<<24); return; }
     uint old;
     InterlockedCompareExchange(packet[head].z,0u,1u,old);
-    if(old!=0) { InterlockedOr(packet[0].x,1u<<25); return; }
+    if(old!=0)
+    {
+        if(p.operation==0) InterlockedOr(packet[0].x,1u<<25);
+        return;
+    }
     if(packet[head].w==0) return;
     bool pose=p.automatic==0 || (packet[head].w&1)!=0;
     if(!pose) return;

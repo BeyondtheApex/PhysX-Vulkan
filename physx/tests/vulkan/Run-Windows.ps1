@@ -406,6 +406,10 @@ function Invoke-TgsRegression([string]$Reference) {
             !($ir -match 'OpIsInf') -or ($ir -match 'OpGroupNonUniform|OpTypeFloat 16|OpTypeInt 64')) {
             throw "$name lost exclusive ID checks, finite FP32 validation or portable addressing"
         }
+        if ($name -eq 'SceneArticulationUpdate' -and
+            (!($ir -match 'OpControlBarrier') -or ($ir -match 'OpAtomicFAddEXT'))) {
+            throw 'Articulation center of mass lost its portable workgroup reduction'
+        }
     }
     $jointRead = spirv-dis "$build/vulkan/SceneD6Read.spv"
     if ($LASTEXITCODE -or !($jointRead -match 'OpAtomicCompareExchange') -or !($jointRead -match 'OpAtomicOr') -or

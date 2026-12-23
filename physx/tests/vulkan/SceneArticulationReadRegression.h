@@ -87,7 +87,7 @@ struct ArtClient : sceneread::Client
         return r;
     }
     bool gather(DeviceContext& ctx,PxScene& scene,sceneread::Results& result,unsigned type,
-                bool async,unsigned records,unsigned n=selected,bool invalid=false)
+                bool async,unsigned records,unsigned n=selected,bool invalid=false,unsigned compute=0)
     {
         std::memcpy(host.mapped,result.nodes,sizeof(result.nodes));
         VkSubmitInfo info={};
@@ -100,7 +100,26 @@ struct ArtClient : sceneread::Client
         auto r=config(type,n);
         r.wait=producer;
         r.signal=async?consumer:VK_NULL_HANDLE;
-        if(PxGetVulkanArticulationData(scene,ctx,r)!=(async || !invalid)) return false;
+        if(compute)
+        {
+            PxVulkanArticulationCompute c;
+            c.type=PxArticulationGPUAPIComputeType::Enum(compute);
+            c.indices=r.indices;
+            c.indexOffset=r.indexOffset;
+            c.indexBytes=r.indexBytes;
+            c.count=r.count;
+            c.data=r.data;
+            c.dataOffset=r.dataOffset;
+            c.dataBytes=r.dataBytes;
+            c.wait=r.wait;
+            c.signal=r.signal;
+            c.statusOffset=r.statusOffset;
+            PxU32 completion=PX_MAX_U32;
+            c.completionStatus=&completion;
+            if(PxComputeVulkanArticulationData(scene,ctx,c)==invalid ||
+               completion!=(invalid?1u<<24:0u)) return false;
+        }
+        else if(PxGetVulkanArticulationData(scene,ctx,r)!=(async || !invalid)) return false;
         info.signalSemaphoreCount=0;
         info.pCommandBuffers=cmds+1;
         info.waitSemaphoreCount=async?1u:0u;
@@ -313,6 +332,38 @@ static bool artReads(PxPhysics& physics,DeviceContext& context,FILE* trace,unsig
 #endif
             }
         }
+        // Querying either COM frame must propagate pending kinematics. Leave
+        // automatic-only cases untouched until the next simulation.
+        if(frame || mode<2 || (mode>=6 && mode<10))
+        {
+            for(unsigned space=0;space<2;++space)
+            {
+                const auto op=space?PxArticulationGPUAPIComputeType::eARTICULATION_COMS_ROOT_FRAME:
+                                    PxArticulationGPUAPIComputeType::eARTICULATION_COMS_WORLD_FRAME;
+#ifdef TEST_CUDA
+                // CUDA 5.9.1 accumulates directly in the destination. Reusing
+                // a dirty block corrupts both the total mass and first moment.
+                std::memset(pinned,0,6*4);
+                C::copyHToD(context,output,reinterpret_cast<float*>(pinned),6);
+                {
+                    PxScopedCudaLock lock(context);
+                    if(context.getCudaContext()->streamSynchronize(nullptr)!=0) return false;
+                }
+                if(!scene->getDirectGPUAPI().computeArticulationData(output,indices,op,2)) return false;
+                C::copyDToH(context,result.data+4,output,6);
+#else
+                if(!client.gather(context,*scene,result,7,space!=0,selected,selected,false,op)) return false;
+                for(unsigned i=2;i<selected;++i)
+                    if(std::memcmp(result.data+4+3*i,result.data+4+3*(i%2),12)) return false;
+#endif
+                for(unsigned i=0;i<2;++i)
+                {
+                    const auto* v=result.data+4+3*i;
+                    std::fprintf(trace,"artcom %u %u %u %u %.9g %.9g %.9g\n",mode,frame,space,
+                                 (i+frame+1)%2,double(v[0]),double(v[1]),double(v[2]));
+                }
+            }
+        }
         if(mode==2 || mode==3 || mode==8 || mode==9)
         {
 #ifdef TEST_CUDA
@@ -387,6 +438,79 @@ static bool artReads(PxPhysics& physics,DeviceContext& context,FILE* trace,unsig
     scene->release();
     return true;
 }
+
+#ifndef TEST_CUDA
+static bool comLong(PxPhysics& physics,DeviceContext& context)
+{
+    Dispatcher dispatcher;
+    PxSceneDesc desc(physics.getTolerancesScale());
+    desc.cpuDispatcher=&dispatcher;
+    desc.gravity=PxVec3(0);
+    desc.filterShader=filter;
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+    auto* scene=PxCreateVulkanScene(physics,desc,context);
+    auto* tree=physics.createArticulationReducedCoordinate();
+    ArtClient client;
+    if(!scene || !tree || !client.init(context)) return false;
+    constexpr float origin=1048576.f;
+    constexpr unsigned links=137;
+    double total=0,moment=0;
+    PxArticulationLink* parent=nullptr;
+    for(unsigned i=0;i<links;++i)
+    {
+        auto* link=tree->createLink(parent,PxTransform(PxVec3(origin+float(i),0,0)));
+        if(!link) return false;
+        const float mass=float(1u<<(i%4));
+        link->setMass(mass);
+        link->setCMassLocalPose(PxTransform(PxVec3(.25f,0,0),PxQuat(.5f,.5f,.5f,.5f)));
+        if(parent)
+        {
+            auto* joint=link->getInboundJoint();
+            joint->setJointType(PxArticulationJointType::eFIX);
+            joint->setParentPose(PxTransform(PxVec3(1,0,0)));
+        }
+        parent=link;
+        total+=mass;
+        moment+=mass*i;
+    }
+    if(!scene->addArticulation(*tree)) return false;
+    sceneread::Results result={};
+    for(auto& index:result.nodes) index=tree->getGPUIndex();
+    for(unsigned frame=0;frame<2;++frame)
+    {
+        if(frame)
+        {
+            // The query itself consumes a pending pose change.
+            std::memset(result.data+4,0,28);
+            result.data[7]=1;
+            result.data[8]=-origin;
+            if(!client.write(context,*scene,result,1,5)) return false;
+        }
+        for(unsigned space:{1u,0u})
+        {
+            const PxVec3 expected=space?PxVec3(0,0,float(moment/total)):
+                PxVec3(float((frame?-origin:origin)+.25+moment/total),0,0);
+            if(!client.gather(context,*scene,result,7,true,selected,selected,false,5+space)) return false;
+            for(unsigned i=0;i<selected;++i)
+            {
+                const float* v=result.data+4+3*i;
+                if(v[0]!=expected.x || v[1]!=expected.y || v[2]!=expected.z)
+                {
+                    std::fprintf(stderr,"COM %u %u %.9g %.9g %.9g expected %.9g %.9g %.9g\n",frame,space,
+                                 double(v[0]),double(v[1]),double(v[2]),double(expected.x),double(expected.y),double(expected.z));
+                    return false;
+                }
+            }
+        }
+    }
+    result.nodes[selected-1]=PX_MAX_U32;
+    if(!client.gather(context,*scene,result,7,false,selected,selected,true,5)) return false;
+    tree->release();
+    scene->release();
+    return true;
+}
+#endif
 
 #ifndef TEST_CUDA
 static bool artReadEdges(PxPhysics& physics,DeviceContext& context)

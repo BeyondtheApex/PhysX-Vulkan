@@ -1012,6 +1012,7 @@ int main(int argc,char** argv)
     for(auto mode : {CapsuleRest,CapsuleOnHull,BoxOnHull,HullOnHull})
         ok &= testDynamicsTrace(*physics,*context,nullptr,mode,0,false);
     if(!testRollback(*context,errors)) { std::puts("rollback failed"); ok=false; }
+    if(!sceneart::comLong(*physics,*context)) { std::puts("articulation COM failed"); ok=false; }
     if(!sceneart::artReadEdges(*physics,*context)) { std::puts("articulation read edge cases failed"); ok=false; }
     if(!sceneread::edgeCases(*physics,*context)) { std::puts("scene read edge cases failed"); ok=false; }
     if(!sceneread::writeEdges(*physics,*context)) { std::puts("scene write edge cases failed"); ok=false; }

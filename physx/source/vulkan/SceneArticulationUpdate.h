@@ -12,7 +12,7 @@ class SceneArticulationUpdate final : public SceneReadPass
     {
         PxU32 count,capacity,indices,status;
         PxU32 trees,output,input,width;
-        PxU32 automatic,stage;
+        PxU32 automatic,stage,operation,destination,results,groups;
     };
     bool init();
     bool pack(const SceneArticulationRead&,SceneShapes&,const Params&);

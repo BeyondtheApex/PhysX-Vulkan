@@ -592,6 +592,9 @@ def compare_articulation_reads(expected, actual):
     layout = []
     for mode in range(12):
         for frame in range(3):
+            if frame or mode < 2 or 6 <= mode < 10:
+                layout.extend(("artcom", mode, frame, space, tree)
+                              for space in range(2) for tree in ((frame+1) % 2, frame % 2))
             for field in range(19):
                 for tree in ((frame+1) % 2, frame % 2):
                     dofs = 1+tree*(3 if mode >= 8 else 1)
@@ -602,9 +605,20 @@ def compare_articulation_reads(expected, actual):
     n = len(layout)
     if min(len(expected), len(actual)) < n:
         raise ValueError("Missing device articulation reads")
-    worst = 0.0
+    worst = center = 0.0
+    count = 0
     for key, a, b in zip(layout, expected[-n:], actual[-n:]):
         left, right = a.split(), b.split()
+        if key[0] == "artcom":
+            if len(left) != 8 or len(right) != 8 or left[:5] != right[:5] or left[:5] != list(map(str, key)):
+                raise ValueError(f"Articulation COM layout differs at {key}: {a} / {b}")
+            for x, y in zip(left[5:], right[5:]):
+                delta = abs(float(x)-float(y))
+                if not math.isfinite(delta) or delta > 2e-6:
+                    raise ValueError(f"Articulation COM differs at {key}: {a} / {b}")
+                center = max(center, delta)
+            count += 1
+            continue
         field = key[3]
         if (len(left) != 6+sizes[field] or len(right) != len(left) or left[:6] != right[:6]
                 or left[:6] != list(map(str, key))):
@@ -614,7 +628,8 @@ def compare_articulation_reads(expected, actual):
             if not math.isfinite(delta) or delta > (0 if field in (3, 4, 5) or field >= 15 else 2e-6):
                 raise ValueError(f"Device articulation state differs at {key}: {a} / {b}")
             worst = max(worst, delta)
-    print(f"Direct articulation 19 read and 14 write fields, {n} records, max abs {worst:.9g}")
+    print(f"Direct articulation 19 read and 14 write fields, {n-count} records, max abs {worst:.9g}")
+    print(f"Direct articulation COM world/root, {count} records, max abs {center:.9g}")
     del expected[-n:]
     del actual[-n:]
 

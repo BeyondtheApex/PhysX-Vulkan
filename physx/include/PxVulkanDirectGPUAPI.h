@@ -118,7 +118,11 @@ PX_C_EXPORT PX_PHYSX_CORE_API bool PxSetVulkanArticulationData(
 // Explicit eUPDATE_KINEMATIC propagates joint and root edits to the links,
 // refreshes shapes and clears joint/link accelerations and incoming forces.
 // Without this call simulation propagates pending edits before collision.
-// IDs must be unique. The optional status word uses the same conventions
+// eUPDATE_KINEMATIC requires unique IDs. eARTICULATION_COMS_WORLD_FRAME
+// and eARTICULATION_COMS_ROOT_FRAME allow repeated IDs, update dirty
+// kinematics and return one PxVec3 per input at dataOffset. The root
+// reference is the root COM, including its orientation.
+// The optional status word uses the same conventions
 // as PxVulkanArticulationWrite, with bit 27 for invalid shape bounds.
 struct PxVulkanArticulationCompute
 {
