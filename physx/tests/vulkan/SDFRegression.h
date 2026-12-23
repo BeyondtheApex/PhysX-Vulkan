@@ -3,6 +3,7 @@
 #include "SDFCases.h"
 #include "SDFPacking.h"
 #include "SDFTriangles.h"
+#include "SDFQueueRegression.h"
 #include <istream>
 #include <cstring>
 #include <cstdio>
@@ -114,6 +115,8 @@ inline bool run(vk::Context& ctx,std::istream& ref)
             maxNormal=PxMax(maxNormal,normal);
             maxSep=PxMax(maxSep,sep);
         }
+        TreeTest tree(ctx);
+        if(!tree.run(ref,replay.atlas,replay.input,replay.pairs,mode)) return false;
     }
     Cases fault(0);
     fault.jobs[1].pair=pairCount;

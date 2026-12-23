@@ -44,4 +44,23 @@ struct Cases
         jobs[3]={PxVec3(1.04f,-0.125f,0),3,PxVec3(1.04f,0,-0.125f),0,PxVec3(1.04f,0.125f,0.125f),0};
     }
 };
+
+// More than 256 concurrently refining parents and 128 scan groups. The
+// large floor reaches the eighth level, with most of its branches culled.
+inline void queueCases(Cases& cases,unsigned mode)
+{
+    auto& jobs=cases.jobs;
+    jobs.resize(mode==0 ? 1031u : 149u);
+    for(auto& t:jobs) t.sub=0;
+    if(mode==0)
+    {
+        for(unsigned i=8;i<559;++i)
+        {
+            const float z=-0.4375f-float(i%9)/256;
+            jobs[i]={PxVec3(-0.5f,-0.375f,z),i+131072,PxVec3(0.5f,-0.375f,z),0,
+                     PxVec3(0,0.375f,z),1};
+        }
+        jobs[5]={PxVec3(-48,-48,-0.46875f),42,PxVec3(48,-48,-0.46875f),0,PxVec3(0,48,-0.46875f),1};
+    }
+}
 } }

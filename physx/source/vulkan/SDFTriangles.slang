@@ -2,7 +2,7 @@
 // One invocation owns a candidate and its refinement decision. No subgroup
 // allocation or global append order affects the contact reduction stream.
 #include "RigidMath.slangh"
-struct Params { uint count,pairs,slots,width; };
+struct Params { uint count,pairs,slots,width,level,keys; };
 struct Triangle { float3 a; uint face; float3 b; uint sub; float3 c; uint pair; };
 struct Pair
 {
@@ -16,7 +16,7 @@ struct Candidate { float3 point; float separation; float3 normal; uint flags; };
 [[vk::binding(0,0)]] RWStructuredBuffer<uint> atlas;
 [[vk::binding(1,0)]] StructuredBuffer<Triangle> jobs;
 [[vk::binding(2,0)]] StructuredBuffer<Pair> pairs;
-[[vk::binding(3,0)]] RWStructuredBuffer<Candidate> results;
+[[vk::binding(3,0)]] RWStructuredBuffer<uint> results;
 #include "SDF.slangh"
 
 float sq(float3 x) { return inner(x,x); }
@@ -139,9 +139,21 @@ Candidate collide(SdfField s,Triangle t,Pair p)
 [numthreads(128,1,1)]
 void main(uint3 tid:SV_DispatchThreadID)
 {
-    uint i=tid.x+tid.y*pc.width;
-    if(i>=pc.count) return;
-    Triangle t=jobs[i];
+    bool queued=pc.level!=0;
+    uint width=pc.width,count=pc.count;
+    if(queued) { width=128*results[pc.level]; count=results[pc.level+3]; }
+    uint i=tid.x+tid.y*width;
+    if(i>=count) return;
+    uint root=i,dst=i*8;
+    if(queued)
+    {
+        dst=112+12*i+4;
+        results[dst+7]=0;
+        if(pc.level!=4) root=results[pc.keys+2*i];
+        if(root>=pc.count) { InterlockedOr(atlas[0],1); return; }
+    }
+    Triangle t=jobs[root];
+    if(queued && pc.level!=4) t.sub=results[pc.keys+2*i+1];
     uint depth=t.sub>>26;
     if(t.pair>=pc.pairs || depth>8 || (t.sub&0x3ffffffu)>=(1u<<(2*min(depth,8u))) ||
        !all(isfinite(t.a)) || !all(isfinite(t.b)) || !all(isfinite(t.c)))
@@ -156,5 +168,18 @@ void main(uint3 tid:SV_DispatchThreadID)
     Candidate r=collide(sdfLoad(address),t,p);
     if(!all(isfinite(r.point)) || !all(isfinite(r.normal)) || !isfinite(r.separation))
     { InterlockedOr(atlas[0],4); return; }
-    results[i]=r;
+    if(queued)
+    {
+        results[dst-4]=root;
+        results[dst-3]=t.sub;
+        results[dst-2]=t.face;
+        results[dst-1]=t.pair;
+    }
+    for(uint axis=0;axis<3;axis++)
+    {
+        results[dst+axis]=asuint(r.point[axis]);
+        results[dst+4+axis]=asuint(r.normal[axis]);
+    }
+    results[dst+3]=asuint(r.separation);
+    results[dst+7]=r.flags;
 }

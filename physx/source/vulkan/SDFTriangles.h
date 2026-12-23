@@ -6,7 +6,10 @@
 namespace physx { namespace vk {
 class SDFTriangles final : public ComputePass
 {
-    struct Params { PxU32 count,pairs,slots,width; };
+    friend class SDFQueue;
+    struct Params { PxU32 count,pairs,slots,width,level,keys; };
+    bool prepare(const Buffer& atlas,PxU32 slots,const Buffer& jobs,PxU32 count,
+                 const Buffer& pairs,PxU32 pairCount,const Buffer& output);
 public:
     explicit SDFTriangles(Context& context):ComputePass(context) {}
     bool init();

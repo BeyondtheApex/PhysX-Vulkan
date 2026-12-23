@@ -11,12 +11,11 @@ bool SDFTriangles::init()
     return !pool && create(code,sizeof(code),sizeof(Params),4);
 }
 
-bool SDFTriangles::record(VkCommandBuffer target,const Buffer& atlas,PxU32 slots,
-                          const Buffer& jobs,PxU32 count,const Buffer& pairs,PxU32 pairCount,const Buffer& output)
+bool SDFTriangles::prepare(const Buffer& atlas,PxU32 slots,const Buffer& jobs,PxU32 count,
+                           const Buffer& pairs,PxU32 pairCount,const Buffer& output)
 {
-    if(!target || !slots || !pairCount || !count || atlas.size<(VkDeviceSize(slots)+1)*4 ||
-       jobs.size<VkDeviceSize(count)*sizeof(SdfTriangle) || pairs.size<VkDeviceSize(pairCount)*sizeof(SdfPair) ||
-       output.size<VkDeviceSize(count)*sizeof(SdfCandidate)) return false;
+    if(!slots || !pairCount || atlas.size<(VkDeviceSize(slots)+1)*4 ||
+       jobs.size<VkDeviceSize(count)*sizeof(SdfTriangle) || pairs.size<VkDeviceSize(pairCount)*sizeof(SdfPair)) return false;
     const Buffer* buffers[]={&atlas,&jobs,&pairs,&output};
     for(unsigned i=0;i<4;i++)
     {
@@ -25,8 +24,16 @@ bool SDFTriangles::record(VkCommandBuffer target,const Buffer& atlas,PxU32 slots
     }
     if(!init()) return false;
     updateBindings(buffers,4);
+    return true;
+}
+
+bool SDFTriangles::record(VkCommandBuffer target,const Buffer& atlas,PxU32 slots,
+                          const Buffer& jobs,PxU32 count,const Buffer& pairs,PxU32 pairCount,const Buffer& output)
+{
+    if(!target || !count || output.size<VkDeviceSize(count)*sizeof(SdfCandidate) ||
+       !prepare(atlas,slots,jobs,count,pairs,pairCount,output)) return false;
     const PxU32 groups=(count+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
-    Params params={count,pairCount,slots,width*128};
+    Params params={count,pairCount,slots,width*128,0,0};
     bind(target);
     vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
     vkCmdDispatch(target,width,height,1);

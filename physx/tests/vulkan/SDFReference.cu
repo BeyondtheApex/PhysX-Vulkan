@@ -19,10 +19,10 @@ using namespace physx;
 namespace regression { namespace sdf {
 #define SDF_CUDA(call) do { auto rc=(call); if(rc!=cudaSuccess) { \
     std::fprintf(stderr,"%s: %s\n",#call,cudaGetErrorString(rc)); std::exit(8); } } while(0)
-__global__ void evaluate(PxgTriangleMesh mesh,const vk::SdfTriangle* jobs,const vk::SdfPair* pairs,vk::SdfCandidate* out)
+__global__ void evaluate(PxgTriangleMesh mesh,const vk::SdfTriangle* jobs,const vk::SdfPair* pairs,vk::SdfCandidate* out,unsigned n)
 {
     const unsigned i=blockIdx.x*blockDim.x+threadIdx.x;
-    if(i>=count) return;
+    if(i>=n) return;
     vk::SdfTriangle t=jobs[i];
     const auto& p=pairs[t.pair];
     auto& r=out[i];
@@ -100,6 +100,63 @@ template<typename T> T* copy(const T* src,unsigned n)
     SDF_CUDA(cudaMemcpy(result,src,sizeof(T)*n,cudaMemcpyHostToDevice));
     return result;
 }
+// The replay oracle enumerates every child with the pinned subdivision
+// helpers. It does not inherit the fixed size of CUDA's shared work list.
+static bool recordTree(FILE* file,PxgTriangleMesh mesh,const vk::SdfPair* pairs,Cases& cases,unsigned mode)
+{
+    queueCases(cases,mode);
+    auto& input=cases.jobs;
+    std::vector<unsigned> roots(input.size());
+    for(unsigned i=0;i<roots.size();++i) roots[i]=i;
+    unsigned total=0,hits=0,peak=0;
+    for(unsigned level=0;level<9;++level)
+    {
+        const auto n=unsigned(input.size());
+        std::vector<vk::SdfCandidate> candidates(n);
+        if(n)
+        {
+            auto* jobs=copy(input.data(),n);
+            auto* output=copy(candidates.data(),n);
+            evaluate<<<(n+127)/128,128>>>(mesh,jobs,pairs,output,n);
+            SDF_CUDA(cudaGetLastError());
+            SDF_CUDA(cudaMemcpy(candidates.data(),output,sizeof(*output)*n,cudaMemcpyDeviceToHost));
+            SDF_CUDA(cudaFree(output));
+            SDF_CUDA(cudaFree(jobs));
+        }
+        total+=n;
+        peak=PxMax(peak,n);
+        std::vector<vk::SdfTriangle> next;
+        std::vector<unsigned> nextRoots;
+        std::vector<vk::SdfHit> accepted;
+        unsigned nearCount=0;
+        for(unsigned i=0;i<n;++i)
+        {
+            const auto& r=candidates[i];
+            const auto& t=input[i];
+            if(r.flags&vk::SdfCandidate::eNEAR) ++nearCount;
+            if(r.flags&vk::SdfCandidate::eHIT) accepted.push_back({roots[i],t.sub,t.face,t.pair,r});
+            if(r.flags&vk::SdfCandidate::eREFINE)
+            {
+                if(level>=8) return false;
+                for(unsigned child=0;child<4;++child)
+                {
+                    next.push_back(t);
+                    next.back().sub=Gu::elevateSubdivisionId(t.sub,child);
+                    nextRoots.push_back(roots[i]);
+                }
+            }
+        }
+        const unsigned counts[]={n,nearCount,unsigned(accepted.size()),unsigned(next.size())};
+        if(std::fwrite(counts,sizeof(counts),1,file)!=1 ||
+           (!accepted.empty() && std::fwrite(accepted.data(),sizeof(vk::SdfHit),accepted.size(),file)!=accepted.size()))
+            return false;
+        hits+=unsigned(accepted.size());
+        input.swap(next);
+        roots.swap(nextRoots);
+    }
+    std::printf("SDF tree %u: %u jobs, %u hits, peak %u\n",mode,total,hits,peak);
+    return input.empty();
+}
 static bool record(FILE* file,unsigned mode,bool skew)
 {
     auto* cooked=static_cast<Gu::TriangleMesh*>(scenesdf::cook(mode,skew,*PxGetStandaloneInsertionCallback()));
@@ -130,15 +187,17 @@ static bool record(FILE* file,unsigned mode,bool skew)
     auto* pairs=copy(cases.pairs,pairCount);
     std::vector<vk::SdfCandidate> result(count);
     auto* output=copy(result.data(),count);
-    evaluate<<<(count+127)/128,128>>>(mesh,jobs,pairs,output);
+    evaluate<<<(count+127)/128,128>>>(mesh,jobs,pairs,output,count);
     SDF_CUDA(cudaGetLastError());
     SDF_CUDA(cudaMemcpy(result.data(),output,count*sizeof(*output),cudaMemcpyDeviceToHost));
     SDF_CUDA(cudaFree(output));
     SDF_CUDA(cudaFree(jobs));
+    const bool ok=std::fwrite(result.data(),sizeof(*output),count,file)==count &&
+                  recordTree(file,mesh,pairs,cases,mode+4*unsigned(skew));
     SDF_CUDA(cudaFree(pairs));
     if(starts) SDF_CUDA(cudaFree(starts));
     cooked->release();
-    return std::fwrite(result.data(),sizeof(*output),count,file)==count;
+    return ok;
 }
 struct Errors : PxErrorCallback
 {
