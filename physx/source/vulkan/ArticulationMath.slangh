@@ -105,6 +105,17 @@ Pair applyResponseColumns(Pair v,Pair even,Pair odd,uint j,Pair impulse)
     v=accumulate(v,even,j==0?impulse.top.x:j==1?impulse.top.z:impulse.bottom.y);
     return accumulate(v,odd,j==0?impulse.top.y:j==1?impulse.bottom.x:impulse.bottom.z);
 }
+Pair combinedVelocity(uint common,Pair impulse)
+{
+    Pair v=(Pair)0;
+    [unroll] for(uint j=0;j<3;++j)
+    {
+        Pair even,odd;
+        readResponseColumns(common,j,even,odd);
+        v=applyResponseColumns(v,even,odd,j,impulse);
+    }
+    return v;
+}
 float3 offsetOfLink(uint i,Link l)
 {
     if(p.local!=0) return read3(velocityBase(i)+2);

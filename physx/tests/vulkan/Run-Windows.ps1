@@ -79,6 +79,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]ArticulationInertia.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationResponse.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationSelfResponse.inl') -or
+                !($dependencies -match 'vulkan[/\\]ArticulationJoints.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationAcceleration.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationPropagation.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsBodies.inl') -or
@@ -223,6 +224,12 @@ function Invoke-TgsRegression([string]$Reference) {
     $module = spirv-dis "$build/vulkan/TgsAverage.spv"
     if ($LASTEXITCODE -or !($module -match 'NoContraction')) {
         throw 'TGS shader lost NoContraction decorations'
+    }
+    $jointSetup = spirv-dis "$build/vulkan/ArticulationJoints.spv"
+    if ($LASTEXITCODE -or !($jointSetup -match 'NoContraction') -or !($jointSetup -match ' Fma ') -or
+        !($jointSetup -match ' Sin ') -or !($jointSetup -match ' Cos ') -or !($jointSetup -match 'OpAtomicOr') -or
+        ($jointSetup -match 'OpGroupNonUniform|OpTypeFloat 16')) {
+        throw 'Articulation joint setup lost angular drives, FP32 arithmetic or validation'
     }
     $selfResponse = spirv-dis "$build/vulkan/ArticulationSelfResponse.spv"
     if ($LASTEXITCODE -or !($selfResponse -match 'NoContraction') -or !($selfResponse -match ' Fma ') -or

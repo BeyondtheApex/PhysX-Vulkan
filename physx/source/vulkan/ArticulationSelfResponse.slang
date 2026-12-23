@@ -2,18 +2,6 @@
 #define ARTICULATION_PAIRS
 #include "ArticulationMath.slangh"
 
-Pair combinedVelocity(uint common,Pair impulse)
-{
-    Pair v=(Pair)0;
-    [unroll] for(uint j=0;j<3;++j)
-    {
-        Pair even,odd;
-        readResponseColumns(common,j,even,odd);
-        v=applyResponseColumns(v,even,odd,j,impulse);
-    }
-    return v;
-}
-
 Pair ascend(uint stack,uint i,uint common,inout uint depth,Pair z)
 {
     while(i!=common)
@@ -82,7 +70,7 @@ void main(uint3 thread:SV_DispatchThreadID)
         return;
     }
     uint i=scratch[dst].x;
-    uint stack=responseBase(p.links)+4*p.pairs+req.ids.z;
+    uint stack=rowBase(p.setup!=0?p.dofs:0)+req.ids.z;
     uint depth=0;
     Pair z0=ascend(stack,a,i,depth,pairOf(-req.linear0.xyz,-req.angular0.xyz));
     uint mid=depth;

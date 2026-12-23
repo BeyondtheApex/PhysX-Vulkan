@@ -13,6 +13,10 @@ struct Batch
     std::vector<Tree> trees;
     std::vector<Link> links;
     std::vector<Dof> dofs;
+    std::vector<Frame> frames;
+    std::vector<Control> controls;
+    float stepDt;
+    bool tgs;
     std::vector<SelfImpulse> requests;
     std::vector<uint32_t> offsets;
     uint32_t maxPath=0,pathCells=0;
@@ -20,6 +24,8 @@ struct Batch
     bool substeps,local;
     explicit Batch(uint32_t mode) : gravityDt{0.75f,-9.81f,-1.25f,mode<2?1.f/60.f:1.f/120.f},substeps((mode&1)!=0),local(mode>=4)
     {
+        tgs=mode%2!=0;
+        stepDt=gravityDt.w/(tgs?4.f:1.f);
         uint32_t seed=7903;
         auto number=[&](){ seed=1664525u*seed+1013904223u; return float(int(seed>>16)-32768)/32768.f; };
         auto vector=[&](float scale)->Vec { return {number()*scale,number()*scale,number()*scale,0}; };
@@ -139,6 +145,27 @@ struct Batch
                 emit(t.first,last);
                 emit(t.first+1,last);
                 emit(last,last-t.count/2);
+            }
+        }
+        for(const auto& l:links)
+        {
+            uint32_t i=uint32_t(frames.size());
+            const Vec id={0,0,0,1};
+            frames.push_back({vector(.5f),i%3?id:links[l.parent].rotation,
+                              vector(.35f),i%5?id:l.rotation});
+            for(uint32_t k=0;k<l.dofs;++k)
+            {
+                uint32_t j=l.dof+k;
+                Control c={};
+                c.axis=l.jointType==1?3+i%3:(i+k)%3;
+                c.motion=j%2+1;
+                c.driveType=j%5==0?2:j%2;
+                c.limitsAreForces=l.tree%2;
+                c.state={number()*3,i%7?number()*2:0,number()*4,.05f*float(i%6)};
+                if(c.driveType!=2)
+                    c.gains={j%7?300.f:0.f,j%3?12.f:0.f,j%11?15.f:0.f,j%4?0.f:13.f};
+                c.limits={-.6f,.75f,0,0};
+                controls.push_back(c);
             }
         }
     }

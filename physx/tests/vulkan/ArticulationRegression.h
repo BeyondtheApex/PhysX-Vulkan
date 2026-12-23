@@ -12,7 +12,7 @@ namespace regression { namespace articulation {
 struct DeviceBatch
 {
     physx::vk::ArticulationInertia& pass;
-    physx::vk::Buffer ranges,links,dofs,scratch,queries;
+    physx::vk::Buffer ranges,links,dofs,scratch,queries,joints;
     VkQueryPool timestamps=VK_NULL_HANDLE;
     explicit DeviceBatch(physx::vk::ArticulationInertia& owner):pass(owner){}
     ~DeviceBatch()
@@ -23,15 +23,19 @@ struct DeviceBatch
         dofs.destroy(pass.device);
         scratch.destroy(pass.device);
         queries.destroy(pass.device);
+        joints.destroy(pass.device);
     }
     bool init(const Batch& b)
     {
         if(!ranges.create(pass.ctx,b.trees.size()*sizeof(Tree),true) ||
            !links.create(pass.ctx,b.links.size()*sizeof(Link),true) ||
            !dofs.create(pass.ctx,(b.dofs.empty()?1:b.dofs.size())*sizeof(Dof),true) ||
+           !joints.create(pass.ctx,b.frames.size()*sizeof(Frame)+b.controls.size()*sizeof(Control),true) ||
            !queries.create(pass.ctx,b.requests.size()*sizeof(SelfImpulse),true) ||
            !scratch.create(pass.ctx,pass.bytes(uint32_t(b.trees.size()),uint32_t(b.links.size()),uint32_t(b.dofs.size()),
-                                              b.local,uint32_t(b.requests.size()),b.pathCells),true)) return false;
+                                              b.local,uint32_t(b.requests.size()),b.pathCells,true),true)) return false;
+        std::memcpy(joints.mapped,b.frames.data(),b.frames.size()*sizeof(Frame));
+        if(!b.controls.empty()) std::memcpy(static_cast<Frame*>(joints.mapped)+b.frames.size(),b.controls.data(),b.controls.size()*sizeof(Control));
         std::memcpy(queries.mapped,b.requests.data(),size_t(queries.size));
         std::memcpy(ranges.mapped,b.trees.data(),size_t(ranges.size));
         std::memcpy(links.mapped,b.links.data(),size_t(links.size));
@@ -40,9 +44,10 @@ struct DeviceBatch
     }
     bool bind(const Batch& b,const physx::vk::Buffer& output)
     {
+        physx::vk::ArticulationInertia::JointSetup setup={joints,b.stepDt,b.tgs};
         return pass.prepare(uint32_t(b.trees.size()),uint32_t(b.links.size()),uint32_t(b.dofs.size()),
                             b.gravityDt,b.substeps,b.local,ranges,links,dofs,output,
-                            &queries,uint32_t(b.requests.size()),b.pathCells);
+                            &queries,uint32_t(b.requests.size()),b.pathCells,&setup);
     }
     bool dispatch(uint32_t expected)
     {
@@ -57,6 +62,7 @@ struct DeviceBatch
     {
         using physx::vk::Buffer;
         if(!ranges.create(pass.ctx,staging.ranges.size,false) || !links.create(pass.ctx,staging.links.size,false) ||
+           !joints.create(pass.ctx,staging.joints.size,false) ||
            !queries.create(pass.ctx,staging.queries.size,false) ||
            !dofs.create(pass.ctx,staging.dofs.size,false) || !scratch.create(pass.ctx,staging.scratch.size,false) ||
            !bind(b,scratch)) return false;
@@ -84,6 +90,7 @@ struct DeviceBatch
         copy(staging.links,links);
         copy(staging.dofs,dofs);
         copy(staging.queries,queries);
+        copy(staging.joints,joints);
         if(bits) vkCmdResetQueryPool(pass.cmd,timestamps,0,2);
         pass.record(pass.cmd);
         // One warm-up, then consecutive reuse with no intermediate host wait or copy.
@@ -110,6 +117,27 @@ struct DeviceBatch
                         double(elapsed)*pass.ctx.properties.limits.timestampPeriod/(1000.0*rounds));
         }
         return true;
+    }
+    bool withoutPairs(const Batch& b)
+    {
+        const uint32_t nt=uint32_t(b.trees.size()),nl=uint32_t(b.links.size()),nd=uint32_t(b.dofs.size());
+        const size_t offset=size_t(pass.bytes(nt,nl,nd,b.local));
+        const auto* raw=static_cast<const unsigned char*>(scratch.mapped);
+        const auto* start=raw+offset+sizeof(SelfDelta)*b.requests.size();
+        std::vector<unsigned char> reference(start,start+sizeof(JointRow)*nd);
+        auto check=[&](const physx::vk::Buffer& input,float step,bool tgs)
+        {
+            physx::vk::ArticulationInertia::JointSetup setup={input,step,tgs};
+            return pass.prepare(nt,nl,nd,b.gravityDt,b.substeps,b.local,ranges,links,dofs,scratch,nullptr,0,0,&setup);
+        };
+        auto truncated=joints;
+        --truncated.size;
+        if(check(truncated,b.stepDt,b.tgs) || check(scratch,b.stepDt,b.tgs) || check(joints,0,true) ||
+           check(joints,b.gravityDt.w/2,false) || check(joints,std::numeric_limits<float>::quiet_NaN(),true) ||
+           !check(joints,b.stepDt,b.tgs)) return false;
+        std::memset(scratch.mapped,0xff,size_t(scratch.size));
+        return dispatch(0) && !std::memcmp(raw+offset,reference.data(),reference.size()) &&
+               bind(b,scratch) && dispatch(0);
     }
     bool invalid(const Batch& b)
     {
@@ -150,6 +178,24 @@ struct DeviceBatch
         if(!dispatch(PathOverflow)) return false;
         q[0]=b.requests[0];
         for(size_t i=0;i<sizeof(Vec)*b.pathCells;++i) if(stack[i]!=0xa5) return false;
+        auto* ctrl=reinterpret_cast<Control*>(static_cast<Frame*>(joints.mapped)+b.frames.size());
+        ctrl[1].axis=ctrl[0].axis;
+        if(!dispatch(BadControl)) return false;
+        ctrl[1]=b.controls[1];
+        ctrl[0].axis=6;
+        if(!dispatch(BadControl)) return false;
+        ctrl[0]=b.controls[0];
+        ctrl[0].gains.x=-1;
+        if(!dispatch(BadControl)) return false;
+        ctrl[0]=b.controls[0];
+        ctrl[0].motion=1;
+        ctrl[0].limits.y=ctrl[0].limits.x;
+        if(!dispatch(BadControl)) return false;
+        ctrl[0]=b.controls[0];
+        auto* frames=static_cast<Frame*>(joints.mapped);
+        frames[2].parentQ.w=std::numeric_limits<float>::infinity();
+        if(!dispatch(BadControl)) return false;
+        frames[2]=b.frames[2];
         auto* t=static_cast<Tree*>(ranges.mapped);
         auto* l=static_cast<Link*>(links.mapped);
         auto* d=static_cast<Dof*>(dofs.mapped);
@@ -197,12 +243,14 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     physx::vk::ArticulationInertia pass(ctx);
     if(!pass.init()) return false;
     uint32_t compared=0,different=0,links=0,trees=0,bad=0,pairs=0,path=0,cells=0,padded=0;
+    uint32_t rows=0,singular=0;
     float maxError=0;
     for(unsigned mode=0;mode<batchCount;++mode)
     {
         Batch b(mode);
         DeviceBatch gpu(pass);
         if(!gpu.init(b) || !gpu.bind(b,gpu.scratch) || !gpu.dispatch(0)) return false;
+        if(!b.controls.empty() && !gpu.withoutPairs(b)) return false;
         if((mode==0 || mode==4) && !gpu.invalid(b)) return false;
         const size_t resultBytes=size_t(gpu.scratch.size)-sizeof(Vec)*b.pathCells;
         pairs+=uint32_t(b.requests.size());
@@ -221,9 +269,20 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
         std::vector<float> expected(n);
         if(!ref.read(reinterpret_cast<char*>(expected.data()),n*4)) return false;
         const auto* result=static_cast<const float*>(gpu.scratch.mapped)+4;
+        const size_t rowStart=n-b.controls.size()*sizeof(JointRow)/4;
+        rows+=uint32_t(b.controls.size());
         for(size_t i=0;i<n;++i)
         {
             const float x=result[i],y=expected[i];
+            // Fixed base and zero axial response with no CFM: the SDK's unguarded
+            // reciprocal is infinite. Require both deltas and the guarded result to be zero.
+            if((mode==8 || mode==9) && i==rowStart+33 && std::isinf(y) && y>0 && x==0 &&
+               expected[i-1]==0 && result[i-1]==0 &&
+               std::all_of(result+i-17,result+i-1,[](float v){return v==0;}))
+            {
+                ++singular;
+                continue;
+            }
             const float error=std::abs(x-y)/std::max(1.f,std::abs(y));
             if(x!=y) ++different;
             maxError=std::max(maxError,error);
@@ -237,14 +296,18 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
         links+=uint32_t(b.links.size());
         trees+=uint32_t(b.trees.size());
 
-        if(std::memcmp(gpu.queries.mapped,b.requests.data(),size_t(gpu.queries.size)) ||
+        if(std::memcmp(gpu.joints.mapped,b.frames.data(),b.frames.size()*sizeof(Frame)) ||
+           (!b.controls.empty() && std::memcmp(static_cast<const Frame*>(gpu.joints.mapped)+b.frames.size(),
+                                              b.controls.data(),b.controls.size()*sizeof(Control))) ||
+           std::memcmp(gpu.queries.mapped,b.requests.data(),size_t(gpu.queries.size)) ||
            std::memcmp(gpu.links.mapped,b.links.data(),size_t(gpu.links.size)) ||
            std::memcmp(gpu.ranges.mapped,b.trees.data(),size_t(gpu.ranges.size)) ||
            (!b.dofs.empty() && std::memcmp(gpu.dofs.mapped,b.dofs.data(),size_t(gpu.dofs.size)))) return false;
     }
+    std::printf("Articulation joint setup: %u rows, %u guarded CUDA infinities\n",rows,singular);
     std::printf("Articulation self response: %u pairs, longest path %u edges, %u vs %u padded entries\n",pairs,path,cells,padded);
     std::printf("Articulation inertia: %u trees, %u links, %u/%u differences, max scaled %.9g, %u failures\n",
-                trees,links,different,compared,double(maxError),bad);
-    return bad==0;
+                trees,links,different,compared-singular,double(maxError),bad);
+    return bad==0 && singular==2;
 }
 } }

@@ -94,6 +94,18 @@ __global__ void evaluatePairs(PxgArticulationCoreDesc* core,const Tree* ranges,
     }
 }
 
+// setupInternalConstraints shares one set of drive errors per warp.
+// Invoke the pinned routine without requiring spatial/fixed tendon buffers.
+__global__ void setupRows(PxgArticulationCoreDesc* core,float stepDt,bool tgs)
+{
+    const PxU32 a=blockIdx.x*32+threadIdx.x;
+    if(a>=core->nbArticulations) return;
+    setupInternalConstraints(core->mArticulationBlocks[blockIdx.x],
+        core->mArticulationLinkBlocks+blockIdx.x*core->mMaxLinksPerArticulation,
+        core->mArticulationDofBlocks+blockIdx.x*core->mMaxDofsPerArticulation,
+        stepDt,core->dt,1.f/core->dt,tgs,threadIdx.x);
+}
+
 Blocks readBlocks(const PxgSpatialMatrixBlock& src,PxU32 lane)
 {
     Dy::SpatialMatrix m;
@@ -170,6 +182,7 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
         art.motionVelocities=flat.p+t.first;
         trees[a/32].mMotionVelocitiesPtr[lane]=art.motionVelocities;
         trees[a/32].mFlags[lane]=b.links[t.first].fixedBase?PxArticulationFlag::eFIX_BASE:0;
+        if(a%2) trees[a/32].mFlags[lane]|=PxArticulationFlag::eDRIVE_LIMITS_ARE_FORCES;
         art.externalAccelerations=(b.links[t.first].flags&HasAcceleration)?acc.p+t.first:nullptr;
         art.zAForces=isolated.p+t.first;
         for(PxU32 i=0;i<t.count;++i)
@@ -177,6 +190,11 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
             auto& l=links[a/32*nl+i];
             const Link& s=b.links[t.first+i];
             art.linkProps[i].invInertiaXYZ_invMass=xyzw(s.inverseInertiaMass);
+            const auto& f=b.frames[t.first+i];
+            l.mParentPose.p[lane]=xyzw(f.parentP);
+            l.mParentPose.q[lane]=xyzw(f.parentQ);
+            l.mChildPose.p[lane]=xyzw(f.childP);
+            l.mChildPose.q[lane]=xyzw(f.childQ);
             l.mAccumulatedPose.p[lane]=xyzw(s.position);
             l.mAccumulatedPose.q[lane]=xyzw(s.rotation);
             l.mParents[lane]=s.parent-t.first;
@@ -198,6 +216,22 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
         {
             auto& d=dofs[a/32*nd+i];
             const Dof& s=b.dofs[t.dof+i];
+            const auto& ctrl=b.controls[t.dof+i];
+            d.mDofIds[lane]=PxU8(ctrl.axis);
+            d.mMotion[lane]=PxU8(ctrl.motion);
+            d.mJointPositions[lane]=ctrl.state.x;
+            auto& data=d.mConstraintData;
+            data.mDriveType[lane]=ctrl.driveType;
+            data.mDriveTargetPos[lane]=ctrl.state.y;
+            data.mDriveTargetVel[lane]=ctrl.state.z;
+            data.mDeprecatedFrictionCoefficient[lane]=ctrl.state.w;
+            data.mDriveStiffness[lane]=ctrl.gains.x;
+            data.mDamping[lane]=ctrl.gains.y;
+            data.mMaxForce[lane]=ctrl.gains.z;
+            data.mMaxEffort[lane]=ctrl.gains.w;
+            data.mLimits_LowLimitX_highLimitY[lane]=make_float2(ctrl.limits.x,ctrl.limits.y);
+            data.mLimitError_LowX_highY[lane]=make_float2(0,0);
+            data.mDriveImpulse[lane]=data.mHighImpulse[lane]=data.mLowImpulse[lane]=data.mAccumulatedFrictionImpulse[lane]=1.f;
             d.mJointVelocities[lane]=s.angularSpeed.w;
             d.mConstraintData.mArmature[lane]=s.armatureEffort.x;
             d.mConstraintData.mExternalEffort[lane]=s.armatureEffort.z;
@@ -336,12 +370,34 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
     evaluatePairs<<<blocks,32>>>(core.p,ranges.p,offsets.p,queries.p,deltas.p);
     checkCuda(cudaGetLastError());
     checkCuda(cudaDeviceSynchronize());
-    return std::fwrite(deltas.p,sizeof(SelfDelta),b.requests.size(),file)==b.requests.size();
+    if(std::fwrite(deltas.p,sizeof(SelfDelta),b.requests.size(),file)!=b.requests.size()) return false;
+    setupRows<<<blocks,32>>>(core.p,b.stepDt,b.tgs);
+    checkCuda(cudaGetLastError());
+    checkCuda(cudaDeviceSynchronize());
+    std::vector<JointRow> rows(b.dofs.size());
+    for(PxU32 a=0;a<n;++a)
+    {
+        const auto t=b.trees[a];
+        const PxU32 lane=a%32;
+        for(PxU32 i=0;i<t.dofs;++i)
+        {
+            const auto& d=dofs[a/32*nd+i].mConstraintData;
+            const auto drive=d.getImplicitDriveDesc(lane);
+            const auto err=d.mLimitError_LowX_highY[lane];
+            rows[t.dof+i]={pack(loadSpatialVector(d.mRow0,lane)),pack(loadSpatialVector(d.mRow1,lane)),
+                pack(loadSpatialVector(d.mDeltaVA,lane)),pack(loadSpatialVector(d.mDeltaVB,lane)),
+                {d.mResponse[lane],d.mRecipResponse[lane],d.mMaxDeprecatedFrictionForce[lane],d.mConstraintMaxImpulse[lane]},
+                {err.x,err.y,drive.driveTargetPosBias,0},
+                {drive.driveTargetVelPlusInitialBias,drive.driveBiasCoefficient,drive.driveVelMultiplier,drive.driveImpulseMultiplier},
+                {d.mDriveImpulse[lane],d.mAccumulatedFrictionImpulse[lane],d.mLowImpulse[lane],d.mHighImpulse[lane]}};
+        }
+    }
+    return writeArray(file,rows);
 }
 }
 bool writeArticulations(FILE* file)
 {
     for(unsigned i=0;i<regression::articulation::batchCount;++i) if(!cudaArticulation::writeBatch(file,regression::articulation::Batch(i))) return false;
-    std::printf("Upstream forwardDynamics: 10 articulation batches, 6 with joint velocity propagation, all with reverse propagation, spatial response, acceleration and pair impulses\n");
+    std::printf("Upstream forwardDynamics: 10 articulation batches, 6 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses and internal joint rows\n");
     return true;
 }

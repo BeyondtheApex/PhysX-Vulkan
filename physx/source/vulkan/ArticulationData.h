@@ -43,13 +43,32 @@ struct Projection
 struct Acceleration { Spatial motion,internal,velocity,transmitted; };
 // Column-major PxSpatialMatrix layout (six columns, six floats each).
 struct Response { float column[6][6]; Vec cfm; };
+// Joint input buffer holds Frame[links], then Control[dofs]. Axes are
+// packed in the same order as the motion columns, skipping locked axes.
+struct Frame { Vec parentP,parentQ,childP,childQ; };
+struct Control
+{
+    uint32_t axis,motion,driveType,limitsAreForces;
+    Vec state; // position, target position, target speed, legacy joint friction
+    Vec gains; // stiffness, damping, max force, max effort
+    Vec limits; // low, high, reserved
+};
+struct JointRow
+{
+    Spatial row0,row1,deltaA,deltaB;
+    Vec response; // unit response, reciprocal with CFM, legacy friction bound, drive impulse limit
+    Vec limitError; // low, high, target position bias, reserved
+    Vec drive; // target speed + bias, bias coefficient, velocity and impulse multipliers
+    Vec impulses; // drive, friction, low, high
+};
+static_assert(sizeof(Frame)==64 && sizeof(Control)==64 && sizeof(JointRow)==192,"Joint setup ABI");
 // Impulse top/bottom are linear/angular. Response top/bottom are angular/linear.
 struct SelfImpulse { uint32_t a,b,pathBegin,pathCount; Spatial impulse0,impulse1; };
 struct SelfDelta { Spatial velocity0,velocity1; };
 static_assert(sizeof(SelfImpulse)==80 && sizeof(SelfDelta)==64,"Link pair ABI");
 static_assert(sizeof(Response)==160,"Impulse response ABI");
 static_assert(sizeof(Acceleration)==128,"Acceleration ABI");
-enum InertiaStatus : uint32_t { BadTree=1, BadLink=2, BadDof=4, BadNumber=8, BadMass=16, BadJoint=32, BadPair=64, PathOverflow=128 };
+enum InertiaStatus : uint32_t { BadTree=1, BadLink=2, BadDof=4, BadNumber=8, BadMass=16, BadJoint=32, BadPair=64, PathOverflow=128, BadControl=256 };
 static_assert(sizeof(WorldColumn)==32 && sizeof(Blocks)==144 && sizeof(Subtree)==208 && sizeof(Projection)==96,"Propagation ABI");
 static_assert(sizeof(Link)==176 && sizeof(Dof)==48 && sizeof(Tree)==16 && sizeof(Motion)==48 && sizeof(Inertia)==240,"Articulation ABI");
 
