@@ -287,6 +287,15 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
             if((a==0 && range.x!=0) || range.x>end || end>p.mimics || range.y!=end-range.x)
             { fail(2048); return; }
         }
+        if(p.tendons!=0)
+        {
+            uint at=tendonTable()+a;
+            uint4 range=controls[at];
+            uint2 end=a+1==p.trees?uint2(p.tendons,p.attachments):controls[at+1].xz;
+            if((a==0 && any(range.xz!=0)) || any(range.xz>end) ||
+               any(end>uint2(p.tendons,p.attachments)) || any(range.yw!=end-range.xz))
+            { fail(4096); return; }
+        }
         initialize(t);
     }
     else if(scratch[traversalBase(t.x)].w>=2) fail(512);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
+#include <cmath>
 
 namespace sceneart {
 static bool run(PxPhysics& physics,DeviceContext& context,unsigned mode,FILE* trace)
@@ -33,6 +34,8 @@ static bool run(PxPhysics& physics,DeviceContext& context,unsigned mode,FILE* tr
         box->release();
     }
     const bool coupled=(mode&8)!=0;
+    PxArticulationSpatialTendon* spatial=nullptr;
+    PxArticulationAttachment* tip=nullptr;
     PxArticulationMimicJoint* edited=nullptr;
     constexpr unsigned trees=3,n=4;
     PxArticulationReducedCoordinate* arts[trees]={};
@@ -107,6 +110,33 @@ static bool run(PxPhysics& physics,DeviceContext& context,unsigned mode,FILE* tr
             if(t==2 && !art->createMimicJoint(a,Axis::eTWIST,a,Axis::eSWING1,-.75f,.005f)) return false;
             if(t && !art->createMimicJoint(b,Axis::eY,c,Axis::eY,-.8f,.002f,15.f,1.f)) return false;
         }
+        if(mode&16)
+        {
+            // A routed cable across branches, a direct parent-child
+            // constraint, then a fork on a spherical chain.
+            auto* cable=art->createSpatialTendon();
+            if(!cable) return false;
+            cable->setStiffness(25.f);
+            cable->setLimitStiffness(12.f);
+            cable->setDamping(1.25f);
+            cable->setOffset(.03125f);
+            auto* root=cable->createAttachment(nullptr,.75f,PxVec3(.25f,.125f,0),links[t][t==1?1:2]);
+            if(!root) return false;
+            auto* guide=t==1?root:cable->createAttachment(root,.875f,PxVec3(-.125f,.25f,.125f),links[t][1]);
+            if(!guide) return false;
+            auto* end=cable->createAttachment(guide,1.125f,PxVec3(.125f,-.125f,0),links[t][3]);
+            if(!end) return false;
+            end->setRestLength(t==1?1.25f:1.875f);
+            end->setLimitParameters(t==1?PxArticulationTendonLimit{1.4f,1.6f}:PxArticulationTendonLimit{1.5f,1.75f});
+            if(!t) { spatial=cable; tip=end; }
+            if(t==2)
+            {
+                auto* other=cable->createAttachment(guide,.625f,PxVec3(.25f,-.25f,.125f),links[t][0]);
+                if(!other) return false;
+                other->setRestLength(1.125f);
+                other->setLimitParameters({.875f,1.f});
+            }
+        }
         if(!scene->addArticulation(*art)) return false;
         cache[t]=art->createCache();
         if(!cache[t] || art->getDofs()!=(t==2?4u:2u)+unsigned(coupled)) return false;
@@ -120,6 +150,17 @@ static bool run(PxPhysics& physics,DeviceContext& context,unsigned mode,FILE* tr
             arts[2]->copyInternalStateToCache(*cache[2],PxArticulationCacheFlag::eFORCE);
             cache[2]->jointForce[1]=.35f;
             arts[2]->applyCache(*cache[2],PxArticulationCacheFlag::eFORCE);
+        }
+        if(spatial && frame==5)
+        {
+            spatial->setOffset(-.0625f);
+            spatial->setDamping(2.5f);
+            spatial->setStiffness(40.f);
+            spatial->setLimitStiffness(18.f);
+            tip->setCoefficient(.75f);
+            tip->setRestLength(1.5f);
+            tip->setLimitParameters({1.625f,1.75f});
+            tip->setRelativeOffset(PxVec3(0,-.25f,.125f));
         }
         if(edited && frame==5)
         {
@@ -373,13 +414,97 @@ static bool projection(PxPhysics& physics,DeviceContext& context,bool tgs,bool e
                 tgs?"TGS":"PGS",explicitVelocity?"cache":"wake",double(worst),restored,ok?"passed":"FAILED");
     return ok;
 }
+// Scalar check independent of the SDK traces. The fixed root carries
+// two cables acting on independent sliders and a zero-length cable.
+static bool springs(PxPhysics& physics,DeviceContext& context,bool tgs)
+{
+    Dispatcher dispatcher;
+    PxSceneDesc desc(physics.getTolerancesScale());
+    desc.cpuDispatcher=&dispatcher;
+    desc.gravity=PxVec3(0);
+    desc.filterShader=filter;
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.solverType=tgs?PxSolverType::eTGS:PxSolverType::ePGS;
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+#ifdef TEST_CUDA
+    desc.cudaContextManager=&context;
+    auto* scene=physics.createScene(desc);
+#else
+    auto* scene=PxCreateVulkanScene(physics,desc,context);
+#endif
+    if(!scene) return false;
+    auto* tree=physics.createArticulationReducedCoordinate();
+    if(!tree) return false;
+    tree->setArticulationFlag(PxArticulationFlag::eFIX_BASE,true);
+    tree->setSolverIterationCounts(1,1);
+    auto* root=tree->createLink(nullptr,PxTransform(PxIdentity));
+    if(!root) return false;
+    constexpr float dt=1.f/64.f;
+    PxArticulationLink* children[3]={};
+    for(unsigned k=0;k<3;++k)
+    {
+        const PxTransform start(PxVec3(k==2?0.f:1.f,0,0));
+        auto* child=children[k]=tree->createLink(root,start);
+        if(!child) return false;
+        child->setMass(2.f);
+        child->setLinearDamping(0);
+        child->setAngularDamping(0);
+        auto* j=child->getInboundJoint();
+        j->setJointType(PxArticulationJointType::ePRISMATIC);
+        j->setParentPose(start);
+        j->setMotion(PxArticulationAxis::eX,PxArticulationMotion::eFREE);
+        auto* cable=tree->createSpatialTendon();
+        if(!cable) return false;
+        cable->setStiffness(64.f);
+        cable->setDamping(2.f);
+        cable->setLimitStiffness(32.f);
+        auto* a=cable->createAttachment(nullptr,1,PxVec3(0),root);
+        if(!a) return false;
+        auto* b=cable->createAttachment(a,1,PxVec3(0),child);
+        if(!b) return false;
+        b->setRestLength(k?1.25f:.75f);
+        b->setLimitParameters(k?PxArticulationTendonLimit{1.125f,2.f}:PxArticulationTendonLimit{0,.875f});
+    }
+    if(!scene->addArticulation(*tree)) return false;
+    scene->simulate(dt);
+    PxU32 error=0;
+    bool ok=scene->fetchResults(true,&error) && !error;
+    double worst=0;
+    for(unsigned k=0;k<3 && ok;++k)
+    {
+        double x=k==2?0:1,v=0;
+        const double a=dt*(dt*64+2),b=dt*(dt*32+2);
+        const double r=1/(1+a/2),l=1/(1+b/2);
+        double rest=0,stop=0;
+        for(unsigned it=0;it<2 && k<2;++it)
+        {
+            const double length=tgs?x:1;
+            rest=rest*(tgs?1:1-r)+r*(64*dt*(length-(k?1.25:.75))+a*v);
+            stop=stop*(tgs?1:1-l)+l*32*dt*(length-(k?1.125:.875));
+            v=-(rest+stop)/2;
+            if(!it) x+=dt*v;
+        }
+        const double pos=children[k]->getGlobalPose().p.x,speed=children[k]->getLinearVelocity().x;
+        worst=PxMax(worst,PxMax(std::abs(x-pos),std::abs(v-speed)));
+        if(!std::isfinite(pos) || !std::isfinite(speed) || worst>2.e-7)
+        {
+            std::printf("Slider %u expected %.9g %.9g got %.9g %.9g\n",k,x,v,pos,speed);
+            ok=false;
+        }
+    }
+    tree->release();
+    scene->release();
+    std::printf("Spatial springs %s max error %.9g %s\n",tgs?"TGS":"PGS",worst,ok?"passed":"FAILED");
+    return ok;
+}
 static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace)
 {
     bool ok=true;
-    for(unsigned mode:{0u,1u,2u,3u,5u,7u,8u,9u,10u,11u,13u,15u})
+    for(unsigned mode:{0u,1u,2u,3u,5u,7u,8u,9u,10u,11u,13u,15u,16u,17u,18u,19u,21u,23u,24u,25u,26u,27u,29u,31u})
         if(!run(physics,context,mode,trace)) { ok=false; break; }
     for(bool tgs:{false,true})
         for(bool explicitVelocity:{false,true}) ok &= projection(physics,context,tgs,explicitVelocity);
+    for(bool tgs:{false,true}) ok &= springs(physics,context,tgs);
     for(bool tgs:{false,true}) ok &= sleep(physics,context,tgs,trace);
     return ok;
 }

@@ -14,9 +14,9 @@ class ArticulationInertia final : public ComputePass
         float stepDt;
         PxU32 tgs,setup;
         float elapsed,bias,invDt;
-        PxU32 flags,mimics;
+        PxU32 flags,mimics,tendons,attachments;
     } p={};
-    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish,advance,mimic;
+    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish,advance,mimic,tendon;
     bool hasState=false;
     VkBuffer output=VK_NULL_HANDLE;
     void recordPreparation(VkCommandBuffer target,bool continuing);
@@ -31,8 +31,9 @@ public:
         bool integrate=false;
         const Buffer* state=nullptr; // optional double-buffered frame output
         PxU32 mimics=0; // optional MimicRange and Mimic tables after Control[]
+        PxU32 tendons=0,attachments=0;
     };
-    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner),mimic(owner) {}
+    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner),mimic(owner),tendon(owner) {}
     bool init();
     // Scratch layout. Check status before consuming COM or link results. Bindings must
     // remain unchanged until all recorded commands complete.
@@ -54,7 +55,8 @@ public:
     // one entry per edge between endpoints, across both branches.
     // The stack is transient and its unused entries are unspecified.
     // One Vec per mimic joint follows the path stack (DOFs and response).
-    static PxU64 bytes(PxU32 trees,PxU32 links,PxU32 dofs,bool local,PxU32 pairs=0,PxU32 pathCapacity=0,bool setup=false,bool solve=false,bool integrate=false,PxU32 mimics=0)
+    // Eight Vec per attachment hold length, leaf order, rows, springs and impulses.
+    static PxU64 bytes(PxU32 trees,PxU32 links,PxU32 dofs,bool local,PxU32 pairs=0,PxU32 pathCapacity=0,bool setup=false,bool solve=false,bool integrate=false,PxU32 mimics=0,PxU32 attachments=0)
     {
         const PxU64 base=(1+PxU64(trees))*sizeof(articulation::Vec)+PxU64(links)*sizeof(articulation::Inertia)
               +(local?PxU64(links)*sizeof(articulation::Motion)+PxU64(dofs)*sizeof(articulation::WorldColumn):0)
@@ -65,12 +67,14 @@ public:
               +(solve?PxU64(links)*sizeof(articulation::SolverLink)+
                       PxU64(links)*sizeof(articulation::SolverFeedback)+
                       (PxU64(trees)+dofs+9*PxU64(links))*sizeof(articulation::Vec):0)
-              +(PxU64(pathCapacity)+mimics)*sizeof(articulation::Vec);
+              +(PxU64(pathCapacity)+mimics+8*PxU64(attachments))*sizeof(articulation::Vec);
     }
-    static PxU64 inputBytes(PxU32 trees,PxU32 links,PxU32 dofs,PxU32 mimics)
+    static PxU64 inputBytes(PxU32 trees,PxU32 links,PxU32 dofs,PxU32 mimics,PxU32 tendons=0,PxU32 attachments=0)
     {
         return PxU64(links)*sizeof(articulation::Frame)+PxU64(dofs)*sizeof(articulation::Control)+
-               (mimics?PxU64(trees)*sizeof(articulation::MimicRange)+PxU64(mimics)*sizeof(articulation::Mimic):0);
+               (mimics?PxU64(trees)*sizeof(articulation::MimicRange)+PxU64(mimics)*sizeof(articulation::Mimic):0)+
+               (tendons?PxU64(trees)*sizeof(articulation::TendonRange)+PxU64(tendons)*sizeof(articulation::SpatialTendon)+
+                        PxU64(attachments)*sizeof(articulation::Attachment):0);
     }
     bool prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulation::Vec gravityDt,bool substeps,bool local,
                  const Buffer& ranges,const Buffer& input,const Buffer& motion,const Buffer& scratch,

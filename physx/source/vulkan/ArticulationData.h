@@ -63,6 +63,21 @@ struct Mimic
     Vec parameters; // gear ratio, offset, natural frequency, damping ratio
 };
 static_assert(sizeof(MimicRange)==16 && sizeof(Mimic)==32,"Mimic joint ABI");
+
+// Spatial tendon tables follow any mimic data. Link indices are global,
+// attachment indices within a tendon (including child bits) are local.
+struct TendonRange { uint32_t first,count,begin,attachments; };
+struct SpatialTendon
+{
+    uint32_t begin,count,pad0,pad1;
+    Vec spring; // stiffness, damping, limit stiffness, offset
+};
+struct Attachment
+{
+    uint32_t link,parent,childrenLow,childrenHigh;
+    Vec relativeCoefficient,restLowHigh;
+};
+static_assert(sizeof(TendonRange)==16 && sizeof(SpatialTendon)==32 && sizeof(Attachment)==48,"Spatial tendon ABI");
 struct JointRow
 {
     Spatial row0,row1,deltaA,deltaB;
@@ -111,7 +126,7 @@ struct SelfDelta { Spatial velocity0,velocity1; };
 static_assert(sizeof(SelfImpulse)==80 && sizeof(SelfDelta)==64,"Link pair ABI");
 static_assert(sizeof(Response)==160,"Impulse response ABI");
 static_assert(sizeof(Acceleration)==128,"Acceleration ABI");
-enum InertiaStatus : uint32_t { BadTree=1, BadLink=2, BadDof=4, BadNumber=8, BadMass=16, BadJoint=32, BadPair=64, PathOverflow=128, BadControl=256, BadSequence=512, BadSleep=1024, BadMimic=2048 };
+enum InertiaStatus : uint32_t { BadTree=1, BadLink=2, BadDof=4, BadNumber=8, BadMass=16, BadJoint=32, BadPair=64, PathOverflow=128, BadControl=256, BadSequence=512, BadSleep=1024, BadMimic=2048, BadTendon=4096 };
 static_assert(sizeof(WorldColumn)==32 && sizeof(Blocks)==144 && sizeof(Subtree)==208 && sizeof(Projection)==96,"Propagation ABI");
 static_assert(sizeof(Link)==176 && sizeof(Dof)==48 && sizeof(Tree)==16 && sizeof(Motion)==48 && sizeof(Inertia)==240,"Articulation ABI");
 

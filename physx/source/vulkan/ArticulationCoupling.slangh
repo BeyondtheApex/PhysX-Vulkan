@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0
+// Propagate a joint impulse Q together with the spatial impulse Z.
+// The live solve also accounts for the spatial impulse at each child COM.
+Pair upward(uint i,Pair z,float3 effort,bool live)
+{
+    Link l=links[i];
+    uint at=solverBase(i);
+    if(live) storePair(at,addPair(readPair(at),z));
+    float3 q=0;
+    // Setup sums the projected columns before adding Z. The live
+    // impulse path accumulates each column directly into Z.
+    Pair result=live?z:(Pair)0;
+    [unroll] for(uint k=0;k<3;++k)
+    {
+        if(k<l.dofs)
+        {
+            uint j=l.dof+k;
+            q[k]=effort[k]-project(axis(j),z);
+            result=accumulate(result,readPair(projectionBase(j)+2),q[k]);
+        }
+    }
+    put(at+4,float4(live?read3(at+4)+q:q,0));
+    if(!live) result=addPair(result,z);
+    result.bottom+=orderedCross(offsetOfLink(i,l),result.top);
+    return result;
+}
+
+void applyJointPair(uint root,uint a,float3 qa,uint b,float3 qb,Pair za,Pair zb)
+{
+    // Parents precede their children. Advancing the larger index first
+    // finds the LCA without per-pair bitfields. If an endpoint is itself
+    // the LCA its joint impulse belongs to the common path.
+    while(a!=b)
+    {
+        if(a>b)
+        {
+            za=upward(a,za,qa,true);
+            qa=0;
+            a=links[a].parent;
+        }
+        else
+        {
+            zb=upward(b,zb,qb,true);
+            qb=0;
+            b=links[b].parent;
+        }
+    }
+    Pair z=addPair(za,zb);
+    float3 common=qa+qb;
+    while(a!=root)
+    {
+        z=upward(a,z,common,true);
+        common=0;
+        a=links[a].parent;
+    }
+    storePair(solverBase(root),addPair(readPair(solverBase(root)),z));
+    scratch[traversalBase(root)].z=1;
+}

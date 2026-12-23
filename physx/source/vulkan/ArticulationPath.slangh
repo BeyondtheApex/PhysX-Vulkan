@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+Pair ascend(uint stack,uint stride,uint i,uint common,inout uint depth,Pair z)
+{
+    while(i!=common)
+    {
+        Link l=links[i];
+        float3 q;
+        z=parentImpulse(i,l,z,q);
+        scratch[stack+stride*depth++]=uint4(asuint(q),i);
+        i=l.parent;
+    }
+    return z;
+}
+
+Pair descend(uint stack,uint stride,uint end,uint begin,Pair v)
+{
+    while(end>begin)
+    {
+        uint4 entry=scratch[stack+stride*(--end)];
+        uint i=entry.w;
+        Link l=links[i];
+        // The pair kernel rounds the product with the reversed cross
+        // operands compared with the basis-response kernel.
+        v.bottom+=orderedCross(v.top,offsetOfLink(i,l));
+        float3 rhs=projectedRhs(l,v,asfloat(entry.xyz));
+        // Unlike the six basis responses, this path sums the joint
+        // contribution separately before adding the parent velocity.
+        v=addPair(v,jointVelocity(l,rhs,(Pair)0));
+    }
+    return v;
+}

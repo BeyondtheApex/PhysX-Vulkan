@@ -16,7 +16,7 @@ class SceneArticulations
     PxArray<Sc::ArticulationSim*> owners;
     enum Slot { Trees, Links, Motion, Joints, State, Scratch, Upload, Download, Count };
     Buffer buffers[Count];
-    PxU32 links=0,dofs=0,mimics=0,error=0;
+    PxU32 links=0,dofs=0,mimics=0,tendons=0,attachments=0,error=0;
     float dt=0;
     bool ready=false;
     bool reserve(Slot slot,PxU64 bytes);

@@ -518,10 +518,14 @@ def compare_articulations(expected, actual):
               for mode in (0, 1, 2, 3, 5, 7) for frame in range(12) for tree in range(3)]
     layout += [("art", mode, frame, tree, 111 if tree < 2 else 117)
                for mode in (8, 9, 10, 11, 13, 15) for frame in range(12) for tree in range(3)]
+    layout += [("art", mode, frame, tree, 108 + 6*(tree == 2) + 3*bool(mode & 8))
+               for mode in (16, 17, 18, 19, 21, 23, 24, 25, 26, 27, 29, 31)
+               for frame in range(12) for tree in range(3)]
     layout += [("idle", tgs, frame, 0, 6) for tgs in range(2) for frame in range(10)]
     if min(len(expected), len(actual)) < len(layout):
         raise ValueError("Missing articulation trace")
-    total = differences = coupled = 0
+    total = differences = coupled = spatial = spatial_diff = 0
+    spatial_max = 0.0
     worst = 0.0
     for (tag, mode, frame, tree, fields), a, b in zip(layout, expected[-len(layout):], actual[-len(layout):]):
         key = [tag, str(mode), str(frame), str(tree)]
@@ -533,14 +537,30 @@ def compare_articulations(expected, actual):
             # Keep mimic joint comparisons exact, including the spherical
             # tree. The original uncoupled spherical fixture has a small
             # rotation-vector discrepancy on the reference device.
-            if mode & 8:
+            if 8 <= mode < 16:
                 coupled += 1
             tolerance = 1e-8 if mode < 8 and tree == 2 and index >= 2 else 0
+            if mode & 16:
+                spatial += 1
+                spatial_diff += int(delta != 0)
+                spatial_max = max(spatial_max, delta)
+                # Sleep, the directly attached slider tree and the
+                # uncoupled floating tree must agree exactly. Distinguish
+                # coordinate drift from differentiated values and forces.
+                if index >= 2 and tree == 0 and mode & 8:
+                    if index < 11:
+                        tolerance = (5e-9, 8e-8, 4e-6)[(index-2) % 3]
+                    else:
+                        component = (index-11) % 25
+                        tolerance = 2e-7 if component < 7 else 8e-7 if component < 13 else 4e-6
+                elif index >= 2 and tree == 2 and mode & 1:
+                    tolerance = 2e-7
             if not math.isfinite(delta) or delta > tolerance:
                 raise ValueError(f"Articulation {key} field {index} differs: {x} vs {y}")
             total += 1
             differences += int(delta != 0)
             worst = max(worst, delta)
+    print(f"Public spatial tendons {spatial} fields, {spatial_diff} differences, max abs {spatial_max:.9g}")
     print(f"Public mimic joints {coupled} fields match exactly")
     print(f"Public articulations {total} fields, {differences} differences, max abs {worst:.9g}")
     del expected[-len(layout):]

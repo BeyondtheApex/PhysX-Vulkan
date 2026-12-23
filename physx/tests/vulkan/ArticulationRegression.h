@@ -285,6 +285,70 @@ struct DeviceBatch
         std::puts("Mimic joint ranges, DOFs, 128-link traversal and recovery passed");
         return bind(b,scratch) && dispatch(0);
     }
+    bool tendonGuards(const Batch& b)
+    {
+        const uint32_t nt=uint32_t(b.trees.size()),nl=uint32_t(b.links.size()),nd=uint32_t(b.dofs.size());
+        const uint32_t np=uint32_t(b.requests.size()),tree=9,n=64;
+        const auto& t=b.trees[tree];
+        if(t.count!=128) return false;
+        DeviceBatch extra(pass);
+        if(!extra.joints.create(pass.ctx,pass.inputBytes(nt,nl,nd,0,1,n),true) ||
+           !extra.scratch.create(pass.ctx,pass.bytes(nt,nl,nd,true,np,b.pathCells,true,true,true,0,n),true)) return false;
+        std::memcpy(extra.joints.mapped,joints.mapped,size_t(joints.size));
+        auto* table=reinterpret_cast<TendonRange*>(static_cast<unsigned char*>(extra.joints.mapped)+joints.size);
+        for(uint32_t i=0;i<nt;++i) table[i]={uint32_t(i>tree),uint32_t(i==tree),i>tree?n:0,i==tree?n:0};
+        auto* spring=reinterpret_cast<SpatialTendon*>(table+nt);
+        *spring={0,n,0,0,{12,2,8,.125f}};
+        auto* v=reinterpret_cast<Attachment*>(spring+1);
+        // Mask bits 31, 32 and 63 plus a 127-edge response path.
+        for(uint32_t i=0;i<n;++i)
+        {
+            const uint64_t children=i==n-1?0:uint64_t(1)<<(i+1);
+            v[i]={t.first+(i==n-1?127:2*i),i-1,uint32_t(children),uint32_t(children>>32),
+                  {.125f,.25f,0,1},{1,.5f,1.5f,0}};
+        }
+        auto prepare=[&](const physx::vk::Buffer& input,const physx::vk::Buffer& output,bool integrate)
+        {
+            physx::vk::ArticulationInertia::JointSetup setup={input,b.stepDt,b.tgs,true,integrate,nullptr,0,1,n};
+            return pass.prepare(nt,nl,nd,b.gravityDt,b.substeps,true,ranges,links,dofs,output,
+                                &queries,np,b.pathCells,&setup);
+        };
+        auto shortInput=extra.joints,shortOutput=extra.scratch;
+        --shortInput.size;
+        --shortOutput.size;
+        if(prepare(shortInput,extra.scratch,true) || prepare(extra.joints,shortOutput,true) ||
+           prepare(extra.joints,extra.scratch,false) || !prepare(extra.joints,extra.scratch,true) ||
+           !extra.dispatch(0)) return false;
+        table[tree+1].begin=0;
+        if(!extra.dispatch(BadTendon)) return false;
+        table[tree+1].begin=n;
+        spring->count=n-1; // edge to a point outside this slice
+        if(!extra.dispatch(BadTendon)) return false;
+        spring->count=n;
+        v[63].childrenLow=1; // cycle
+        if(!extra.dispatch(BadTendon)) return false;
+        v[63].childrenLow=0;
+        v[31].childrenHigh=0; // disconnected
+        if(!extra.dispatch(BadTendon)) return false;
+        v[31].childrenHigh=1;
+        v[32].parent=0;
+        if(!extra.dispatch(BadTendon)) return false;
+        v[32].parent=31;
+        ++v[63].link;
+        if(!extra.dispatch(BadTendon)) return false;
+        --v[63].link;
+        v[63].relativeCoefficient.x=std::numeric_limits<float>::quiet_NaN();
+        if(!extra.dispatch(BadTendon)) return false;
+        v[63].relativeCoefficient.x=.125f;
+        if(!extra.dispatch(0) || !pass.begin() ||
+           !pass.recordIteration(pass.cmd,{0,.8f,Combined,false}) || !pass.recordStep(pass.cmd) ||
+           !pass.finish() || *static_cast<const uint32_t*>(extra.scratch.mapped)) return false;
+        const auto* end=static_cast<const unsigned char*>(extra.scratch.mapped)+extra.scratch.size;
+        const auto& impulses=reinterpret_cast<const Vec*>(end)[-1];
+        if(!std::isfinite(impulses.x) || !std::isfinite(impulses.y) || !impulses.x || !impulses.y) return false;
+        std::puts("Spatial tendon ranges, 64 attachments, 128-link traversal and recovery passed");
+        return bind(b,scratch) && dispatch(0);
+    }
     bool invalidStep(const Batch& b)
     {
         auto small=scratch;
@@ -637,7 +701,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
         if(!gpu.init(b) || !gpu.bind(b,gpu.scratch) || !gpu.dispatch(0)) return false;
         if(!b.controls.empty() && !gpu.withoutPairs(b)) return false;
         if((mode==0 || mode==4) && !gpu.invalid(b)) return false;
-        if(mode==11 && (!gpu.invalidStep(b) || !gpu.mimicGuards(b))) return false;
+        if(mode==11 && (!gpu.invalidStep(b) || !gpu.mimicGuards(b) || !gpu.tendonGuards(b))) return false;
         const size_t baseBytes=size_t(pass.bytes(uint32_t(b.trees.size()),uint32_t(b.links.size()),uint32_t(b.dofs.size()),
                                                b.local,uint32_t(b.requests.size()),0,true));
         const size_t stateBytes=b.links.size()*sizeof(SolverLink)+b.dofs.size()*sizeof(Vec);

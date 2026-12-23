@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #define ARTICULATION_JOINTS
 #include "ArticulationMath.slangh"
+#include "ArticulationCoupling.slangh"
 
 // Each tree owns its deferred impulses. Visit coupled rows in SDK order
 // so a later row sees every earlier impulse, including on shared paths.
@@ -17,32 +18,6 @@ float3 unitDof(uint k,float value)
     float3 q=0;
     q[k]=value;
     return q;
-}
-
-// Propagate a joint impulse Q together with the spatial impulse Z.
-// The live solve also accounts for the spatial impulse at each child COM.
-Pair upward(uint i,Pair z,float3 effort,bool live)
-{
-    Link l=links[i];
-    uint at=solverBase(i);
-    if(live) storePair(at,addPair(readPair(at),z));
-    float3 q=0;
-    // Setup sums the projected columns before adding Z. The live
-    // impulse path accumulates each column directly into Z.
-    Pair result=live?z:(Pair)0;
-    [unroll] for(uint k=0;k<3;++k)
-    {
-        if(k<l.dofs)
-        {
-            uint j=l.dof+k;
-            q[k]=effort[k]-project(axis(j),z);
-            result=accumulate(result,readPair(projectionBase(j)+2),q[k]);
-        }
-    }
-    put(at+4,float4(live?read3(at+4)+q:q,0));
-    if(!live) result=addPair(result,z);
-    result.bottom+=orderedCross(offsetOfLink(i,l),result.top);
-    return result;
 }
 
 // The parent response already includes the effect of the rest of the
@@ -115,39 +90,6 @@ void setupRow(uint4 t,uint4 ids,float4 params,uint dst)
     scratch[dst]=uint4(ka,kb,asuint(r),0);
 }
 
-void applyJointPair(uint root,uint a,float3 qa,uint b,float3 qb)
-{
-    // Parents precede their children. Advancing the larger index first
-    // finds the LCA without per-pair bitfields. If an endpoint is itself
-    // the LCA its joint impulse belongs to the common path.
-    Pair za=(Pair)0,zb=(Pair)0;
-    while(a!=b)
-    {
-        if(a>b)
-        {
-            za=upward(a,za,qa,true);
-            qa=0;
-            a=links[a].parent;
-        }
-        else
-        {
-            zb=upward(b,zb,qb,true);
-            qb=0;
-            b=links[b].parent;
-        }
-    }
-    Pair z=addPair(za,zb);
-    float3 common=qa+qb;
-    while(a!=root)
-    {
-        z=upward(a,z,common,true);
-        common=0;
-        a=links[a].parent;
-    }
-    storePair(solverBase(root),addPair(readPair(solverBase(root)),z));
-    scratch[traversalBase(root)].z=1;
-}
-
 void solveRow(uint tree,uint root,uint4 ids,float4 params,uint4 info)
 {
     uint a=ids.x,b=ids.z,ka=info.x,kb=info.y;
@@ -179,7 +121,7 @@ void solveRow(uint tree,uint root,uint4 ids,float4 params,uint4 info)
     precise float scaled=erp*error;
     float impulse=-mad(scaled,p.invDt,speed)*(1.0/(r+cfm));
     if(!isfinite(impulse) || !isfinite(ratio*impulse)) { fail(8); return; }
-    applyJointPair(root,a,unitDof(ka,impulse),b,unitDof(kb,ratio*impulse));
+    applyJointPair(root,a,unitDof(ka,impulse),b,unitDof(kb,ratio*impulse),(Pair)0,(Pair)0);
 }
 
 [numthreads(64,1,1)]

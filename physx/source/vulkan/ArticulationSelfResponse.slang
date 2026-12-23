@@ -2,36 +2,7 @@
 #define ARTICULATION_PAIRS
 #include "ArticulationMath.slangh"
 
-Pair ascend(uint stack,uint i,uint common,inout uint depth,Pair z)
-{
-    while(i!=common)
-    {
-        Link l=links[i];
-        float3 q;
-        z=parentImpulse(i,l,z,q);
-        scratch[stack+depth++]=uint4(asuint(q),i);
-        i=l.parent;
-    }
-    return z;
-}
-
-Pair descend(uint stack,uint end,uint begin,Pair v)
-{
-    while(end>begin)
-    {
-        uint4 entry=scratch[stack+(--end)];
-        uint i=entry.w;
-        Link l=links[i];
-        // The pair kernel rounds the product with the reversed cross
-        // operands compared with the basis-response kernel.
-        v.bottom+=orderedCross(v.top,offsetOfLink(i,l));
-        float3 rhs=projectedRhs(l,v,asfloat(entry.xyz));
-        // Unlike the six basis responses, this path sums the joint
-        // contribution separately before adding the parent velocity.
-        v=addPair(v,jointVelocity(l,rhs,(Pair)0));
-    }
-    return v;
-}
+#include "ArticulationPath.slangh"
 
 [numthreads(128,1,1)]
 void main(uint3 thread:SV_DispatchThreadID)
@@ -72,12 +43,12 @@ void main(uint3 thread:SV_DispatchThreadID)
     uint i=scratch[dst].x;
     uint stack=(p.setup>=2?traversalBase(p.links):rowBase(p.setup!=0?p.dofs:0))+req.ids.z;
     uint depth=0;
-    Pair z0=ascend(stack,a,i,depth,pairOf(-req.linear0.xyz,-req.angular0.xyz));
+    Pair z0=ascend(stack,1,a,i,depth,pairOf(-req.linear0.xyz,-req.angular0.xyz));
     uint mid=depth;
-    Pair z1=ascend(stack,b,i,depth,pairOf(-req.linear1.xyz,-req.angular1.xyz));
+    Pair z1=ascend(stack,1,b,i,depth,pairOf(-req.linear1.xyz,-req.angular1.xyz));
     Pair v=combinedVelocity(i,pairOf(-z0.top-z1.top,-z0.bottom-z1.bottom));
-    Pair dv0=descend(stack,mid,0,v);
-    Pair dv1=descend(stack,depth,mid,v);
+    Pair dv0=descend(stack,1,mid,0,v);
+    Pair dv1=descend(stack,1,depth,mid,v);
     spatial(dst,dv0.top,dv0.bottom);
     spatial(dst+2,dv1.top,dv1.bottom);
 }

@@ -9,7 +9,7 @@ struct Params
     float stepDt;
     uint tgs,setup;
     float elapsed,bias,invDt;
-    uint flags,mimics;
+    uint flags,mimics,tendons,attachments;
 };
 struct Tree { uint first,count,dof,dofs; };
 struct Link
@@ -81,5 +81,6 @@ uint feedbackBase(uint i) { return impulseBase(p.dofs)+4*i; }
 uint outputBase(uint i) { return feedbackBase(p.links)+i; }
 uint stepBase(uint i) { return outputBase(4*p.links)+7*i; }
 uint treeBase(uint a) { return stepBase(p.setup==3?p.links:0)+a; }
+uint tendonTable() { return 6*p.links+5*p.dofs+(p.mimics!=0?p.trees+2*p.mimics:0); }
 uint traversalBase(uint i) { return treeBase(p.trees)+5*i; }
 float3 read3(uint dst) { return asfloat(scratch[dst].xyz); }
