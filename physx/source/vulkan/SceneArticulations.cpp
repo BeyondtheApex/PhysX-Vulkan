@@ -41,7 +41,7 @@ bool SceneArticulations::reserve(Slot slot,PxU64 size)
     const PxU64 limit=pass.ctx.properties.limits.maxStorageBufferRange;
     if(slot<Upload && size>limit) return false;
     Buffer next;
-    if(!next.create(pass.ctx,slot<Upload?PxMin(limit,size+size/2):size,slot>=Upload))
+    if(!next.create(pass.ctx,slot<Upload?PxMin(limit,size+size/2):size,slot>=Upload,false,slot>=Upload))
     {
         next.destroy(pass.device);
         return false;

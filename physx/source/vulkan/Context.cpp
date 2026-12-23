@@ -91,7 +91,7 @@ VkResult Context::submit(const VkSubmitInfo& info,VkFence done)
     return vkQueueSubmit(queue,1,&info,done);
 }
 
-bool Buffer::create(Context& ctx, VkDeviceSize bytes, bool host, bool indirectDispatch)
+bool Buffer::create(Context& ctx, VkDeviceSize bytes, bool host, bool indirectDispatch, bool preferCached)
 {
     if(!bytes || bytes > ctx.properties.limits.maxStorageBufferRange)
     {
@@ -115,11 +115,21 @@ bool Buffer::create(Context& ctx, VkDeviceSize bytes, bool host, bool indirectDi
     VkMemoryAllocateInfo ai = {};
     ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     ai.allocationSize = req.size;
-    for(; ai.memoryTypeIndex < ctx.memory.memoryTypeCount; ++ai.memoryTypeIndex)
+    // CPU reads of write-combined memory can serialize every field load.
+    // Bidirectional staging prefers cached memory but never relaxes the
+    // host-coherence contract or requires a cached heap on the device.
+    ai.memoryTypeIndex=ctx.memory.memoryTypeCount;
+    for(PxU32 i=0;i<ctx.memory.memoryTypeCount;++i)
     {
-        const PxU32 i = ai.memoryTypeIndex;
-        if((req.memoryTypeBits & (1u<<i)) && (ctx.memory.memoryTypes[i].propertyFlags & required) == required)
+        const VkMemoryPropertyFlags flags=ctx.memory.memoryTypes[i].propertyFlags;
+        if(!(req.memoryTypeBits & (1u<<i)) || (flags & required)!=required) continue;
+        if(ai.memoryTypeIndex==ctx.memory.memoryTypeCount) ai.memoryTypeIndex=i;
+        if(!host || !preferCached) break;
+        if(flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
+        {
+            ai.memoryTypeIndex=i;
             break;
+        }
     }
     if(ai.memoryTypeIndex == ctx.memory.memoryTypeCount)
     {

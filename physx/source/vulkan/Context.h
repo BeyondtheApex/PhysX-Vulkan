@@ -50,7 +50,7 @@ struct Buffer
     VkDeviceSize size = 0;
     void* mapped = NULL;
     bool indirect=false;
-    bool create(Context&, VkDeviceSize bytes, bool host, bool indirectDispatch=false);
+    bool create(Context&, VkDeviceSize bytes, bool host, bool indirectDispatch=false, bool preferCached=false);
     void destroy(VkDevice);
 };
 } }

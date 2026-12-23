@@ -51,7 +51,7 @@ bool SceneReadPass::reserve(PxU32 required,PxU32 keep)
     if(bytes<=packet.size) return true;
     const VkDeviceSize limit=ctx.properties.limits.maxStorageBufferRange;
     Buffer next;
-    if(bytes>limit || !next.create(ctx,PxMin(limit,PxMax<VkDeviceSize>(256,bytes+bytes/2)),true))
+    if(bytes>limit || !next.create(ctx,PxMin(limit,PxMax<VkDeviceSize>(256,bytes+bytes/2)),true,false,true))
     {
         next.destroy(device);
         return false;

@@ -345,6 +345,7 @@ static PxShape* triangleSurface(PxPhysics& physics,PxMaterial& material,unsigned
 #include "SceneSDFRegression.h"
 #include "SceneArticulationRegression.h"
 #include "SceneArticulationReadRegression.h"
+#include "ArticulationAccessBenchmark.h"
 #include "SceneLinkJointRegression.h"
 #include "SceneSDFCollision.h"
 
@@ -857,6 +858,7 @@ static bool testSceneOverflow(PxPhysics& physics,Errors& errors)
 int main(int argc,char** argv)
 {
     if(argc!=3) return 2;
+    const bool benchmarkAccess=!std::strcmp(argv[2],"--bench-articulation");
 #ifdef _MSC_VER
     FILE* trace=nullptr;
     if(fopen_s(&trace,argv[1],"wb")!=0) return 3;
@@ -887,13 +889,22 @@ int main(int argc,char** argv)
     std::puts("CUDA reference");
 #else
     PxVulkanContextDesc config;
-    config.enableValidation=true;
+    config.enableValidation=!benchmarkAccess;
     auto* context=PxCreateVulkanContext(*foundation,config);
     if(!context) return 6;
     auto* bp=PxCreateBroadPhase(desc,*context);
     std::printf("Vulkan %s\n",context->getDeviceName());
 #endif
     if(!bp || bp->getType()!=PxBroadPhaseType::eGPU || bp->getContextID()!=123) return 7;
+    if(benchmarkAccess)
+    {
+        const bool passed=sceneart::benchmarkAccess(*physics,*context,trace);
+        bp->release();
+        context->release();
+        physics->release();
+        foundation->release();
+        return std::fclose(trace)==0 && passed && !errors.failures?0:10;
+    }
     auto* manager=PxCreateAABBManager(*bp);
     if(!manager) return 8;
     bool ok=replay(*manager,trace);
