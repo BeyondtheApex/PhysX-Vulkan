@@ -37,11 +37,14 @@ bool SceneParticles::capture(NpScene& scene,PxPBDParticleSystem* const* list,PxU
         view.nbParticleBuffers=state.bindings.size();
         auto& step=state.step;
         step={};
-        if(!state.bindings.sceneCapacity(step.grid.capacity,&view.nbParticles))
-            return reject("unsupported diffuse generation or invalid total capacity");
+        if(!state.bindings.sceneCapacity(step.grid.capacity,&view.nbParticles,&view.maxDiffuseParticles))
+            return reject("invalid total capacity");
         if(view.nbParticleBuffers && !state.materials.snapshot(scene,state.bindings.context(),step))
             return reject("missing particle material or phase");
+        step.shapeRestOffset=core.getRestOffset();
+        step.fullAdvection=data.mFlags&PxParticleFlag::eFULL_DIFFUSE_ADVECTION;
         auto& p=state.params;
+        p.potentials=view.maxDiffuseParticles!=0;
         p.x=data.gridSizeX;
         p.y=data.gridSizeY;
         p.z=data.gridSizeZ;

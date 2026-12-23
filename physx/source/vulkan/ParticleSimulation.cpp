@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ParticleSimulation.h"
+#include "ParticleDiffuse.h"
 
 namespace physx { namespace vk {
 
@@ -192,6 +193,7 @@ bool ParticleSimulation::integrate(VkCommandBuffer cmd)
 {
     if(!cmd || cmd!=recording || !advanced || solved) return false;
     const ParticlePredict::Neighborhood neighbors={contacts,prepared.maxNeighbors,prepared.solidRestOffset,hasRest};
+    if(prepared.diffuse) prepared.diffuse->solve(cmd,prepared,ordered,fluid);
     if(!density.finishMotion(cmd,prepared.grid,prepared.fluid,ordered,metadata[next],neighbors,fluid)) return false;
     if(sceneStatus.handle)
     {
@@ -207,6 +209,7 @@ bool ParticleSimulation::publish(VkCommandBuffer cmd)
     if(!cmd || cmd!=recording || !solved) return false;
     constrained=advanced=solved=false;
     recording=VK_NULL_HANDLE;
+    if(prepared.diffuse) prepared.diffuse->publish(cmd,sceneStatus.handle?sceneStatus:fluid);
     transfers[next].publish();
     // Copy just the sticky status. User writes are gated on-device.
     const VkBufferCopy result={0,0,4};

@@ -7,6 +7,7 @@
 
 namespace physx { namespace vk {
 
+class ParticleDiffuse;
 struct ParticleStep
 {
     ParticleGrid grid;
@@ -22,6 +23,9 @@ struct ParticleStep
     bool speculative=false;
     PxVulkanParticleSystemViews* views=nullptr;
     PxVulkanParticleSystemCallback* callback=nullptr;
+    ParticleDiffuse* diffuse=nullptr;
+    float shapeRestOffset=.1f;
+    bool fullAdvection=false;
     bool reportConstraints=false; // all systems publish status before any advance callback
 };
 

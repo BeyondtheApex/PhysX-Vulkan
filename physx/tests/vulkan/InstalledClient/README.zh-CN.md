@@ -22,5 +22,6 @@ $env:Path = "$PWD\bin;$env:Path"
 - 示例直接使用 PxPBDParticleSystem 和 PxScene 接口，验证 PGS 和 TGS 下的自由运动、成对自碰撞和两种密度的流体。每场 1,024 个粒子，固体运行 8 帧，流体运行 32 帧。测试为逐帧核对结果执行读回，应用可将粒子保留在设备上。
 - 用 `PxSetVulkanParticleSystemCallback` 注册回调，传空指针注销。可将多个回调按顺序加入 `PxVulkanMultiCallback`，各子回调间由 SDK 同步。计算期间保持列表和成员有效且不变。`ParticleCallbacks.h` 示例在三个阶段向同一条命令缓冲区录制拷贝。首次 onBegin 只有输入元数据。以后可看到上一帧的结果。onAdvance 只对有活动粒子的系统调用，可修改排序后的位置和速度。onPostSolve 可以读取回写后的结果。邻域按 `i + k * neighborStride` 访问，只能读取有效项。命令缓冲区和数据均为借用，描述符内容及应用资源要保持到 fetchResults 完成。回调内禁止提交或重入场景。CUDA 的 CUstream 回调需要显式迁移。
 - 需要粒子系统编号时，在系统加入 Vulkan 场景后调用 `PxGetVulkanParticleSystemIndex(system)`。回调直接读取 `views.gpuIndex`。编号只在当前场景中有效，重新插入后要重新获取。Vulkan 场景不启用 CUDA 的 `eENABLE_DIRECT_GPU_API` 标志。
-- 系统先加入场景再绑定缓冲区。必须在场景空闲时修改或释放缓冲区。粒子与刚体碰撞响应、刚柔体耦合与弥散粒子生成还未接通。含刚体的场景若要求粒子与刚体碰撞，模拟将明确报错。
+- `ParticleDiffuse.h` 演示用 `setDiffuseParticleParams` 和 `setMaxActiveDiffuseParticles` 配置喷雾、泡沫和气泡。位置和寿命位于 `diffusePositionLife`，速度位于 `diffuseVelocity`。在 `fetchResults` 与 `fetchResultsParticleSystem` 后调用 `getNbActiveDiffuseParticles()`，只读有效项。测试程序为核对 CUDA 结果在读回后排序，模拟在 GPU 上执行。达到上限时保留存活项优先的稳定前缀，CUDA 原子追加选择的子集可能不同。
+- 系统先加入场景再绑定缓冲区。必须在场景空闲时修改或释放缓冲区。粒子与刚体碰撞响应、刚柔体耦合及弥散粒子与形状的单向碰撞还未接通。含刚体的场景若要求粒子与刚体碰撞，模拟将明确报错。
 - 其他已知差距及复现命令见对应提交的 physx/VULKAN.zh-CN.md。包含弥散势散度索引修正、SDF 零法线和部分 TGS 与多关节体对照差异。跨厂商结果待验证。

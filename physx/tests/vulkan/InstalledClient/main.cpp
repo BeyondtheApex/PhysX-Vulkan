@@ -86,7 +86,9 @@ static bool allocateReadback(Context& ctx,Transfer& temp,VkDeviceSize bytes)
     return true;
 }
 
-static bool transfer(Context& ctx,PxVulkanParticleBuffer& user,Particles& data,bool upload)
+template<class User>
+static bool transfer(Context& ctx,User& user,Particles& data,bool upload,PxU32 diffuse=0,
+                     PxVec4* positions=nullptr,PxVec4* velocities=nullptr)
 {
     const auto views=user.getVulkanViews();
     const auto gpu=PxGetVulkanDevice(ctx);
@@ -111,7 +113,9 @@ static bool transfer(Context& ctx,PxVulkanParticleBuffer& user,Particles& data,b
     VkCommandBufferBeginInfo begin={};
     begin.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     if(vkAllocateCommandBuffers(device,&alloc,&cmd)!=VK_SUCCESS || vkBeginCommandBuffer(cmd,&begin)!=VK_SUCCESS) return false;
-    if(!upload && !allocateReadback(ctx,temp,sizeof(data))) return false;
+    const VkDeviceSize bytes=sizeof(data)+32ull*diffuse;
+    if(diffuse && (upload || !positions || !velocities || !views.diffusePositionLife || !views.diffuseVelocity)) return false;
+    if(!upload && !allocateReadback(ctx,temp,bytes)) return false;
     auto copy=[&](VkBuffer buffer,const void* values,VkDeviceSize size,VkDeviceSize offset) {
         if(upload) vkCmdUpdateBuffer(cmd,buffer,0,size,values);
         else
@@ -123,6 +127,11 @@ static bool transfer(Context& ctx,PxVulkanParticleBuffer& user,Particles& data,b
     copy(views.positionInvMass,data.position,sizeof(data.position),offsetof(Particles,position));
     copy(views.velocity,data.velocity,sizeof(data.velocity),offsetof(Particles,velocity));
     copy(views.phase,data.phase,sizeof(data.phase),offsetof(Particles,phase));
+    if(diffuse)
+    {
+        copy(views.diffusePositionLife,positions,16ull*diffuse,sizeof(data));
+        copy(views.diffuseVelocity,velocities,16ull*diffuse,sizeof(data)+16ull*diffuse);
+    }
     VkMemoryBarrier barrier={};
     barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -138,8 +147,14 @@ static bool transfer(Context& ctx,PxVulkanParticleBuffer& user,Particles& data,b
     if(!upload)
     {
         void* mapped=nullptr;
-        if(vkMapMemory(device,temp.memory,0,sizeof(data),0,&mapped)!=VK_SUCCESS) return false;
+        if(vkMapMemory(device,temp.memory,0,bytes,0,&mapped)!=VK_SUCCESS) return false;
         PxMemCopy(&data,mapped,sizeof(data));
+        if(diffuse)
+        {
+            const auto* src=static_cast<const PxU8*>(mapped)+sizeof(data);
+            PxMemCopy(positions,src,16ull*diffuse);
+            PxMemCopy(velocities,src+16ull*diffuse,16ull*diffuse);
+        }
         vkUnmapMemory(device,temp.memory);
     }
     return true;
@@ -147,6 +162,7 @@ static bool transfer(Context& ctx,PxVulkanParticleBuffer& user,Particles& data,b
 #endif
 
 #include "ParticleCallbacks.h"
+#include "ParticleDiffuse.h"
 
 static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool pairs,bool fluid,FILE* trace)
 {
@@ -276,6 +292,8 @@ int main(int argc,char** argv)
             ok&=run(*physics,*context,*cpu,(i&1)!=0,(i&2)!=0,i>=4,trace);
         for(int i=0;i<2;++i)
             ok&=runCallbacks(*physics,*context,*cpu,i!=0,true,trace);
+        for(int i=0;i<6;++i)
+            ok&=runDiffuse(*physics,*context,*cpu,(i&1)!=0,trace,i/2);
     }
     if(trace && std::fclose(trace)!=0) ok=false;
 #ifndef TEST_CUDA

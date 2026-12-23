@@ -54,6 +54,7 @@ struct Errors : PxErrorCallback
 #include "ParticleBoundsRegression.h"
 #include "ParticleBroadPhaseRegression.h"
 #include "ParticleSceneMaterialRegression.h"
+#include "ParticleDiffuseRegression.h"
 #include "ParticleActorRegression.h"
 
 struct FluidChecks

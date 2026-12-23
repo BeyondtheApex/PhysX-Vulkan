@@ -39,10 +39,10 @@ def main():
                   "LICENSE-repo.md": ENGINE / "LICENSE.md"})
     if files.keys() != FILES:
         raise SystemExit("Validation kit file list mismatch")
-    trace = args.build / "particle-scene-v3.trace"
-    if trace.stat().st_size != 7009440 or digest(trace) != digest(files["ref/particle-scene-v3.trace"]):
+    trace = args.build / "particle-scene-v4.trace"
+    if trace.stat().st_size != 7324400 or digest(trace) != digest(files["ref/particle-scene-v4.trace"]):
         raise SystemExit("Public particle scene trace mismatch")
-    final_steps = {"particle_client": "Callback measurement TGS pairs,", "bp": "Contact scan:", "resources": "Vulkan resource recovery:",
+    final_steps = {"particle_client": "Diffuse full advection TGS:", "bp": "Contact scan:", "resources": "Vulkan resource recovery:",
                    "particles": "Particle vorticity:", "tgs": "Articulation publication:"}
     devices = set()
     for program, marker in final_steps.items():
@@ -66,7 +66,7 @@ def main():
     with files["ref/particles.ref"].open("rb") as f:
         if not f.read(32).startswith(b"PhysX-4f5f4773/Particles/11\0"):
             raise SystemExit("Unexpected particle reference format")
-    manifest = {"format": 5, "base": BASE, "candidate": candidate,
+    manifest = {"format": 6, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

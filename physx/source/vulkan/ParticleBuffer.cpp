@@ -95,11 +95,10 @@ public:
 class Diffuse final : public Storage<PxVulkanParticleAndDiffuseBuffer>
 {
     const PxU32 maximum;
-    PxU32 limit;
     PxDiffuseParticleParams params;
 public:
     Diffuse(Context& ctx_,PxU32 n,PxU32 d)
-        : Storage(ctx_,n,PxConcreteType::ePARTICLE_DIFFUSE_BUFFER),maximum(d),limit(d) {}
+        : Storage(ctx_,n,PxConcreteType::ePARTICLE_DIFFUSE_BUFFER),maximum(d) { link.diffuseLimit=d; }
     const char* getConcreteTypeName() const override { return "PxParticleAndDiffuseBuffer"; }
     bool isKindOf(const char* name) const override
     {
@@ -109,7 +108,7 @@ public:
     }
     PxVec4* getDiffusePositionLifeTime() const override { pointerError(); return nullptr; }
     PxVec4* getDiffuseVelocities() const override { pointerError(); return nullptr; }
-    PxU32 getNbActiveDiffuseParticles() const override { return 0; }
+    PxU32 getNbActiveDiffuseParticles() const override { return link.diffuseCount.load(); }
     void setMaxActiveDiffuseParticles(PxU32 count) override
     {
         if(!link.writable()) return;
@@ -118,7 +117,7 @@ public:
             PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Diffuse limit exceeds buffer capacity.");
             return;
         }
-        limit=count;
+        link.diffuseLimit=count;
         link.flags|=PxParticleBufferFlag::eUPDATE_DIFFUSE_PARAM;
     }
     PxU32 getMaxDiffuseParticles() const override { return maximum; }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "ParticleSimulation.h"
+#include "ParticleDiffuse.h"
+#include <atomic>
 #include "RigidShapeBroadPhase.h"
 #include "PxVulkanParticleBuffer.h"
 
@@ -11,6 +13,11 @@ struct ParticleLink
     ParticleBindings* owner=nullptr;
     PxParticleBuffer* buffer=nullptr;
     PxU32 flags=0,start=0,index=0;
+    // An application may query the last published count while a worker
+    // completes its submission. Never expose a speculative GPU counter.
+    std::atomic<PxU32> diffuseCount{0};
+    PxU32 diffuseLimit=0,diffuseSlot=PX_MAX_U32;
+    bool pendingDiffuseParams=false;
     bool busy=false;
     bool sceneLocked() const;
     bool writable() const;
@@ -39,6 +46,7 @@ class ParticleBindings
     Context& ctx;
     friend class ParticleBatch;
     ParticleSimulation simulation;
+    ParticleDiffuse spray;
     PxArray<ParticleLink*> regular,diffuse;
     PxArray<ParticleSlice> slices;
     bool pending=false,changed=false;
@@ -49,10 +57,10 @@ class ParticleBindings
     }
 public:
     const bool* sceneGuard=nullptr;
-    explicit ParticleBindings(Context& context) : ctx(context),simulation(context) {}
+    explicit ParticleBindings(Context& context) : ctx(context),simulation(context),spray(context) {}
     ~ParticleBindings();
     Context& context() const { return ctx; }
-    bool sceneCapacity(PxU32& capacity,PxU32* active=nullptr) const;
+    bool sceneCapacity(PxU32& capacity,PxU32* active=nullptr,PxU32* diffuseLimit=nullptr) const;
     bool add(PxParticleBuffer&);
     bool remove(PxParticleBuffer&);
     PxU32 size() const { return regular.size()+diffuse.size(); }

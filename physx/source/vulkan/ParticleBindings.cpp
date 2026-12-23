@@ -56,17 +56,18 @@ bool ParticleBindings::attach(ParticleLink& link,PxParticleBuffer& buffer,const 
     return true;
 }
 
-bool ParticleBindings::sceneCapacity(PxU32& capacity,PxU32* active) const
+bool ParticleBindings::sceneCapacity(PxU32& capacity,PxU32* active,PxU32* diffuseLimit) const
 {
-    PxU64 total=0,live=0;
+    PxU64 total=0,live=0,limit=0;
     for(PxU32 i=0;i<size();++i)
     {
         const PxParticleBuffer& user=*at(i).buffer;
-        if(i>=regular.size() && static_cast<const DiffuseStorage&>(user).getMaxDiffuseParticles()) return false;
+        limit+=at(i).diffuseLimit;
         total+=user.getMaxParticles();
         live+=user.getNbActiveParticles();
     }
-    if(total>PX_MAX_U32) return false;
+    if(total>PX_MAX_U32 || limit>PX_MAX_U32) return false;
+    if(diffuseLimit) *diffuseLimit=PxU32(limit);
     capacity=PxU32(total);
     if(active) *active=PxU32(live);
     return true;
@@ -108,7 +109,10 @@ bool ParticleBindings::recordMain(VkCommandBuffer cmd,const ParticleStep& step)
 bool ParticleBindings::prepare(VkCommandBuffer cmd,const ParticleStep& step,
     const ParticleBounds::Leaf* leaf,const ParticleBounds::Input* diffuseInput)
 {
-    if(pending || !slices.resize(size())) return false;
+    if(pending || !slices.resize(size()) || !spray.slices.reserve(diffuse.size())) return false;
+    spray.slices.clear();
+    PxU32 first=0;
+    bool potentials=false;
     for(PxU32 i=0;i<size();++i)
     {
         ParticleLink& link=at(i);
@@ -125,14 +129,38 @@ bool ParticleBindings::prepare(VkCommandBuffer cmd,const ParticleStep& step,
         slices[i]={b.getUniqueId(),n,b.getNbActiveParticles(),link.flags&mainFlags,
                    {v.positionInvMass,VK_NULL_HANDLE,bytes},{v.velocity,VK_NULL_HANDLE,bytes},
                    {v.phase,VK_NULL_HANDLE,4ull*n},{}};
+        link.diffuseSlot=PX_MAX_U32;
+        const PxU32 alive=link.diffuseCount.load();
+        if(!diffuseInput && (link.diffuseLimit || alive))
+        {
+            const auto& user=static_cast<DiffuseStorage&>(b);
+            const VkDeviceSize d=16ull*user.getMaxDiffuseParticles();
+            if(link.diffuseLimit) potentials=true;
+            link.diffuseSlot=spray.slices.size();
+            spray.slices.pushBack(DiffuseSlice{{v.diffusePositionLife,VK_NULL_HANDLE,d},
+                {v.diffuseVelocity,VK_NULL_HANDLE,d},user.getDiffuseParticleParams(),
+                first,b.getNbActiveParticles(),alive,link.diffuseLimit});
+        }
+        first+=b.getNbActiveParticles();
     }
-    if(!simulation.prepare(cmd,step,slices.begin(),size(),leaf,diffuseInput)) return false;
+    if(spray.slices.size())
+    {
+        ParticleStep configured=step;
+        configured.diffuse=&spray;
+        configured.fluid.potentials|=potentials;
+        if(!spray.gather(cmd,step.grid)) return false;
+        const auto input=spray.input();
+        if(!simulation.prepare(cmd,configured,slices.begin(),size(),leaf,&input)) return false;
+    }
+    else if(!simulation.prepare(cmd,step,slices.begin(),size(),leaf,diffuseInput)) return false;
     for(PxU32 i=0;i<size();++i)
     {
         ParticleLink& link=at(i);
         link.busy=true;
         // A new raiseFlags during flight must survive even if it targets
         // the same attribute. Return these bits on cancellation or error.
+        link.pendingDiffuseParams=i>=regular.size() && (link.flags&PxParticleBufferFlag::eUPDATE_DIFFUSE_PARAM)!=0;
+        if(link.pendingDiffuseParams) link.flags&=~PxU32(PxParticleBufferFlag::eUPDATE_DIFFUSE_PARAM);
         link.flags&=~slices[i].flags;
     }
     pending=true;
@@ -149,8 +177,17 @@ bool ParticleBindings::complete(bool submitted,PxU32& status)
     {
         ParticleLink& link=at(i);
         link.busy=false;
-        if(success) link.start=simulation.committed()->offset(i);
-        else link.flags|=slices[i].flags;
+        if(success)
+        {
+            link.start=simulation.committed()->offset(i);
+            if(link.diffuseSlot!=PX_MAX_U32) link.diffuseCount=spray.count(link.diffuseSlot);
+        }
+        else
+        {
+            if(link.pendingDiffuseParams) link.flags|=PxParticleBufferFlag::eUPDATE_DIFFUSE_PARAM;
+            link.flags|=slices[i].flags;
+        }
+        link.pendingDiffuseParams=false;
     }
     return success;
 }

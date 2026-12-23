@@ -65,7 +65,7 @@ python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validatio
 
 [PBD 材料公开接口](source/physx/src/NpPhysics.cpp)在 Vulkan 无 CUDA 构建中复用 SDK 的 `NpPBDMaterial`、材料池、主表和事件队列。保持 `PxPhysics::createPBDMaterial`、分页枚举、引用计数及属性访问方式不变。每个场景在 `syncMaterialEvents` 时将事件应用到自己的低层材料表。未启用 CUDA 或 Vulkan 时仍保留原有行为。[公开接口测试](tests/vulkan/ParticleMaterialRegression.h)在原版 CUDA 和 Vulkan 各运行一次，创建 257 个材料，中途和全部创建后分别建一个 GPU 场景，核对 12 个属性的修改，交替推进两个场景，在事件尚未全部处理时释放并重建 129 个材料，最后释放全部材料并检查主表为空。此测试检查公开行为及两场景的事件处理能否完成，未对低层副本做逐字段读回。
 
-[Vulkan 粒子缓冲区](include/PxVulkanParticleBuffer.h)使用显式上下文。用 `PxCreateVulkanParticleBuffer(physics, capacity, context)` 和 `PxCreateVulkanParticleAndDiffuseBuffer(physics, capacity, diffuseCapacity, context)` 替换需要 CUDA 管理器的两个工厂调用。返回类型继承原有粒子缓冲区接口，可继续设置活跃粒子数、更新标记、名称及弥散参数。未附加到系统时，扁平数组起始位置和活跃弥散粒子数均为零。常规容量必须为正，弥散容量允许为零。设备范围或分配失败会拒绝创建。
+[Vulkan 粒子缓冲区](include/PxVulkanParticleBuffer.h)使用显式上下文。用 `PxCreateVulkanParticleBuffer(physics, capacity, context)` 和 `PxCreateVulkanParticleAndDiffuseBuffer(physics, capacity, diffuseCapacity, context)` 替换需要 CUDA 管理器的两个工厂调用。返回类型继承原有粒子缓冲区接口，可继续设置活跃粒子数、更新标记、名称及弥散参数。新建时，扁平数组起始位置和活跃弥散粒子数均为零。解绑会重置起始位置，弥散计数和对应的设备数组保留在缓冲区内。常规容量必须为正，弥散容量允许为零。设备范围或分配失败会拒绝创建。
 
 应用应保留带类型的 Vulkan 缓冲区指针，通过 `getVulkanViews()` 借用独立的 `VkBuffer`。位置和逆质量、速度、弥散位置和寿命、弥散速度沿用 `PxVec4`，相位沿用 `PxU32`。弥散容量为零时两个弥散句柄为空。原 CUDA 设备指针访问器报告 `eINVALID_OPERATION` 并返回空值。用 [PxSubmitVulkan](include/PxVulkanDirectGPUAPI.h) 提交命令，调用方负责录制访问屏障，并在释放缓冲区或关闭 SDK 前等候应用提交完成。SDK 拥有内存和句柄，缓冲区持有上下文引用。
 
@@ -79,7 +79,7 @@ python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validatio
 
 [双场景验证](tests/vulkan/ParticleSceneMaterialRegression.h)创建两个公开场景，再创建 257 个材料，其中两个相位组使用同一材料。检查稀疏表的全部字。在无重力的单位时间步内，初速为 4 的粒子以阻尼 0.25 得到速度 3，以 0.75 得到速度 1。只推进一个场景时两个场景的结果保持不同。移除材料后，尚未同步的场景仍可读取旧值，同步后拒绝引用已移除的句柄。此测试隔离材料同步。公开场景调度另由粒子系统回归覆盖。
 
-[粒子缓冲区绑定](source/vulkan/ParticleBindings.cpp)接收 SDK 创建的常规和弥散缓冲区，按类别分别维护，上游同类列表的末项填补移除位置。成员增删触发全部主粒子属性刷新。提交期间拒绝解绑、释放和改活跃数，允许再次标记属性。失败恢复被消费的更新位，成功后更新 `getFlatListStartIndex()`。解绑时偏移归零。这里只处理主粒子，弥散参数有独立更新位。
+[粒子缓冲区绑定](source/vulkan/ParticleBindings.cpp)接收 SDK 创建的常规和弥散缓冲区，按类别分别维护，上游同类列表的末项填补移除位置。成员增删触发全部主粒子属性刷新。提交期间拒绝解绑、释放和改活跃数，允许再次标记属性。失败恢复被消费的更新位，成功后更新 `getFlatListStartIndex()`。解绑时偏移归零。弥散参数有独立更新位，失败时与主粒子更新位一起恢复。
 
 [汇入与回写](source/vulkan/ParticleTransfer.cpp)以活跃数计算扁平偏移，以容量作为内部数组步长。主机按 ID 整理范围。GPU 从用户数组读取已标记属性和新粒子，从上次提交的设备数据搬移未更新属性。[回写着色器](source/vulkan/ParticleTransfer.slang)检查整个系统的最终状态，只写活跃区的位置、逆质量和速度。格式 `PhysX-4f5f4773/Particles/10` 追加[固定提交的两个原始搬运内核](tests/vulkan/ParticleTransferReference.cuh)输出。11 个缓冲区、855 个活跃粒子及尾部保护区逐字一致。另测重排、缩减、扩展、缓冲区别名和失败不回写。
 
@@ -115,7 +115,7 @@ $env:Path = "D:\physx\out\install-vk-pbd\bin;$env:Path"
 
 [生命周期回归](tests/vulkan/ParticleActorRegression.h)验证 PGS、拆分的 `collide/fetchCollision/advance`、TGS、材料更新、重复绑定、运行中写保护、系统和场景释放顺序及迁移。两个系统分别指定 2/3 和 8/0 次位置与速度迭代。每子步施加重力 -8 时，单位时间内两者的纵向位移均为 -4.5。第二个系统的相位越界时，两侧的用户数据都保留上一帧结果。
 
-[同源外部客户端](tests/vulkan/InstalledClient/main.cpp)在原版 CUDA 和 Vulkan 上分别运行自由运动、成对固体自碰撞、稀疏流体及高密度流体，每种场景各跑 PGS、TGS，启用两个 CPU 任务调度线程。每帧使用 `simulate/fetchResults`，随后调用 `fetchResultsParticleSystem` 并读取用户缓冲区。Vulkan 已在动力学任务结束前完成设备写回。每场 1,024 个粒子，固体运行 8 帧，流体运行 32 帧，比较全部位置与逆质量、速度四个分量和相位。RTX 3070 Laptop 上 160 帧、1,474,560 个字逐位一致。格式 5 的离线包使用 `particle-scene-v3.trace`。前 5,898,240 字节保留格式 4 的全部场景，前 1,179,648 字节保留格式 3 的固体轨迹。其后追加 1,111,200 字节回调轨迹，全文件逐字节对照。
+[同源外部客户端](tests/vulkan/InstalledClient/main.cpp)在原版 CUDA 和 Vulkan 上分别运行自由运动、成对固体自碰撞、稀疏流体及高密度流体，每种场景各跑 PGS、TGS，启用两个 CPU 任务调度线程。每帧使用 `simulate/fetchResults`，随后调用 `fetchResultsParticleSystem` 并读取用户缓冲区。Vulkan 已在动力学任务结束前完成设备写回。每场 1,024 个粒子，固体运行 8 帧，流体运行 32 帧，比较全部位置与逆质量、速度四个分量和相位。RTX 3070 Laptop 上 160 帧、1,474,560 个字逐位一致。格式 6 的离线包使用 `particle-scene-v4.trace`，前 7,009,440 字节与格式 5 的 `particle-scene-v3.trace` 相同。前 5,898,240 字节保留格式 4 的全部场景，前 1,179,648 字节保留格式 3 的固体轨迹。其后依次追加 1,111,200 字节回调轨迹和 314,960 字节弥散轨迹，全文件逐字节对照。
 
 流体时间步为 1/60 秒，同时启用阻尼、黏度、涡量、表面张力和内聚力。高密度 TGS 第 26 帧曾出现 65 个速度分量差异，位置仍一致，最大绝对差为 0.000267267。定位到粒子 323 与 353 的预测距离正好位于邻域半径边缘。半径平方为 `0x3d2a7e19`。先计算 x 平方，再融合 y 和 z，结果与半径平方相等。原版 sm_86 的 `ps_selfCollisionLaunch` 先计算 y 平方，再融合 x 和 z，得到 `0x3d2a7e1a`，超出邻域。调整[邻域判断](source/vulkan/ParticleNeighbors.slang)后八组公开轨迹一致，保留原有包含等号的边界条件。若其他设备有差异，[离线校验](tests/vulkan/Validate.py)会报告首个不同的字段及其原始位模式。
 
@@ -137,7 +137,19 @@ CUDA 应用通过启用 `eENABLE_DIRECT_GPU_API` 后的 `getGpuParticleSystemInd
 
 沿用上游 `Cm::DeferredIDPool`。编号在单个场景内唯一，移除时立即失效，在该场景下一次 `endSimulation` 之后可以复用。重新插入必须重新查询编号。同源用例分别创建两个场景、五个系统。场景 A 最初交付 0、1、2。将编号 1 的系统移到 B 后，它在 B 的编号为 0。A 在步进前后分别发出 3、1，再移除并重新加入两项后，仍按上游顺序分配。双系统回调测试同时验证应用记录命令时拿到的编号。
 
-公开场景暂未注册粒子与刚体的交互形状。混合场景要求应用已明确设置 `eDISABLE_RIGID_COLLISION`，否则拒绝启动该帧。非零弥散容量及 CUDA 回调同样明确拒绝。内部粗筛候选测试没有覆盖公开耦合响应。刚柔体及单向接触、弥散粒子生成与回写和跨厂商验证仍待完成。
+### 弥散粒子的生成、平流和写回
+
+`PxCreateVulkanParticleAndDiffuseBuffer` 创建的缓冲区沿用上游 `PxParticleAndDiffuseBuffer` 的参数、活跃上限和计数接口。通过 `getVulkanViews()` 访问位置与剩余寿命及速度，使用 `fetchResults` 和 `fetchResultsParticleSystem` 后的数量。场景只回读每个缓冲区的完成计数和原有状态、包围盒。应用不需要将粒子传回主机。应用改上限不改变分配容量，零上限在下一次成功发布时清空计数，未发布区域没有新内容。
+
+[调度](source/vulkan/ParticleDiffuse.cpp)先按各缓冲区上一帧的活跃数收集设备数组，复用弥散预积分并合入系统包围盒。上限缩小不改变旧输入的读取范围。独立粒子路径不需要额外排序弥散粒子，每个线程直接读取同一粒子的预测和原始位置。普通粒子约束和 `onAdvance` 之后、涡量与最终积分之前，[计算着色器](source/vulkan/ParticleDiffuse.slang)按上游顺序访问主粒子网格。默认只查所在单元，`eFULL_DIFFUSE_ADVECTION` 额外遍历相邻单元。保留 5.9.1 对平流的 16 项访问上限，与自碰撞邻域配置独立。少于 4 项时计算喷雾的空气阻力，4 至 7 项时使用泡沫插值速度，至少 8 项时处理气泡浮力和阻力。
+
+生成强度组合动能、散度与压力。随机表使用种子 42，在 GPU 并行计算 1,024 个 32 位递推结果。官方 Windows Release 对表值的两次 0.5 偏移相消，显式保留两次舍入曾导致首帧 7 个位置分量不同。归一化分别求平方根和倒平方根，匹配 sm_86 的独立运算。压缩先处理存活项，再按主粒子顺序加入新生项。128 线程工作组使用共享位图和块前缀和，不依赖固定子组宽度或原子追加顺序。只在写入暂存区时应用用户上限。整批系统均完成并合并错误状态后才允许更新用户数组，提交成功才发布数量。当前单个系统的五组弥散 float4 暂存区仍受单个 Vulkan 存储缓冲区范围限制，超过时显式报错。
+
+[公开客户端](tests/vulkan/InstalledClient/ParticleDiffuse.h)在 CUDA 和 Vulkan 上各运行 PGS、TGS 的喷雾、局部平流和完整平流。每种配置 14 帧。前三帧生成，随后提高阈值以观察存活和消亡。喷雾用动能驱动，另外两组用压力驱动。CUDA 多次运行的原子追加顺序变化，检查器按完整 32 字节记录排序，保留重复项并逐位比较。主粒子仍按原顺序比较。RTX 3070 Laptop 上 84 帧、7,144 条弥散记录和 2,688 条主粒子记录逐位相同。公开轨迹总计 1,831,100 个 32 位字，SHA-256 为 `b4895738ee508c86a399194b1d2030f62324bddfc4da72f876b6641507454c84`。这组轨迹关闭散度权重，原始 CUDA 的邻居索引差异见弥散势测试，仍会影响开启该权重的场景。
+
+[多缓冲区测试](tests/vulkan/ParticleDiffuseRegression.h)和[场景测试](tests/vulkan/ParticleActorRegression.h)另测常规缓冲区与两个弥散缓冲区共存、2,307 项上限、16,643 个源粒子中 11,096 项按序生成、尾部保护、跨系统错误和后期生成溢出。固定提交 CUDA 独立实测在已有 96 项时把上限从 128 改到 45，出现错误 700。未确定故障指令，未将失败输出作为参考。Vulkan 单独核验 96 到 45、清零和重启，覆盖用户上限约束。饱和时 CUDA 原子竞争决定保留的子集，Vulkan 保留稳定前缀，两端不能承诺相同的粒子身份。
+
+公开场景暂未注册粒子与刚体的交互形状。混合场景要求应用已明确设置 `eDISABLE_RIGID_COLLISION`，否则拒绝启动该帧。CUDA 流回调仍需迁移。内部粗筛候选测试没有覆盖公开耦合响应。刚柔体耦合、弥散粒子与形状的单向碰撞及碰撞寿命衰减、跨厂商验证仍待完成。
 
 ## 复现
 

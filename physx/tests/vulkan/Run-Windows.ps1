@@ -66,6 +66,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]ParticleNeighbors.inl') -or
                 !($dependencies -match 'vulkan[/\\]ParticleDensity.inl') -or
                 !($dependencies -match 'vulkan[/\\]ParticleSolve.inl') -or
+                !($dependencies -match 'vulkan[/\\]ParticleDiffuse.inl') -or
                 !($dependencies -match 'vulkan[/\\]ParticleFrame.inl') -or
                 !($dependencies -match 'vulkan[/\\]ParticleTransfer.inl') -or
                 !($dependencies -match 'vulkan[/\\]ParticleBounds.inl') -or
@@ -178,11 +179,11 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     $clientTrace = Join-Path $build "particle-scene-$runId.partial"
     try {
         & "$bin/particle_client.exe" $clientTrace 2>&1 | Tee-Object -FilePath "$build/particle_client.log"
-        if ($LASTEXITCODE -or (Get-Item $clientTrace).Length -ne 7009440 -or
+        if ($LASTEXITCODE -or (Get-Item $clientTrace).Length -ne 7324400 -or
             (Select-String -Path "$build/particle_client.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
             throw "See $build/particle_client.log"
         }
-        [System.IO.File]::Move($clientTrace, "$build/particle-scene-v3.trace", $true)
+        [System.IO.File]::Move($clientTrace, "$build/particle-scene-v4.trace", $true)
         & "$bin/bp.exe" $bp $scene 2>&1 | Tee-Object -FilePath "$build/bp.log"
         if ($LASTEXITCODE -or (Select-String -Path "$build/bp.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
             throw "See $build/bp.log"
@@ -246,6 +247,12 @@ function Invoke-ParticleRegression {
         ($curl -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
         throw 'Particle vorticity lost ordered traversal, validation or FP32 arithmetic'
     }
+    $diffuse = spirv-dis "$build/vulkan/ParticleDiffuse.spv"
+    if ($LASTEXITCODE -or !($diffuse -match 'OpControlBarrier') -or !($diffuse -match ' Fma ') -or
+        !($diffuse -match 'OpAtomicOr') -or !($diffuse -match 'OpBitCount') -or
+        ($diffuse -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
+        throw 'Diffuse particles lost validation, portable compaction or FP32 arithmetic'
+    }
     $frame = spirv-dis "$build/vulkan/ParticleFrame.spv"
     if ($LASTEXITCODE -or !($frame -match ' Fma ') -or !($frame -match 'OpAtomicOr') -or
         ($frame -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
@@ -278,7 +285,7 @@ function Invoke-ParticleRegression {
         !($predict -match 'OpAtomicOr') -or ($predict -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
         throw 'Particle prediction lost FP32 projection, validation or subgroup independence'
     }
-    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$sdk/source/lowlevelaabb/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/ParticlePredict.cpp.obj" "$objects/ParticleDensity.cpp.obj" "$objects/ParticleFrame.cpp.obj" "$objects/ParticleTransfer.cpp.obj" "$objects/ParticleSimulation.cpp.obj" "$objects/ParticleBindings.cpp.obj" "$objects/ParticleParameters.cpp.obj" "$objects/ParticleBounds.cpp.obj" "$objects/ParticleMaterials.cpp.obj" "$objects/BroadPhase.cpp.obj" "$build/sdk_source_bin/CMakeFiles/LowLevelAABB.dir/__/__/lowlevelaabb/src/BpFiltering.cpp.obj" PhysX_64.lib PhysXCommon_64.lib "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
+    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$sdk/source/lowlevelaabb/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/ParticlePredict.cpp.obj" "$objects/ParticleDensity.cpp.obj" "$objects/ParticleFrame.cpp.obj" "$objects/ParticleTransfer.cpp.obj" "$objects/ParticleSimulation.cpp.obj" "$objects/ParticleDiffuse.cpp.obj" "$objects/ParticleBindings.cpp.obj" "$objects/ParticleParameters.cpp.obj" "$objects/ParticleBounds.cpp.obj" "$objects/ParticleMaterials.cpp.obj" "$objects/BroadPhase.cpp.obj" "$build/sdk_source_bin/CMakeFiles/LowLevelAABB.dir/__/__/lowlevelaabb/src/BpFiltering.cpp.obj" PhysX_64.lib PhysXCommon_64.lib "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan particle regression compilation failed' }
     & "$bin/particles.exe" $ParticleReference 2>&1 | Tee-Object -FilePath "$build/particles.log"
     if ($LASTEXITCODE -or (Select-String -Path "$build/particles.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
@@ -702,13 +709,22 @@ if (!$VulkanOnly) {
 Invoke-BroadPhaseTest vk engine
 if (!$VulkanOnly -or $OfflineReference) {
     $baseline = if ($OfflineReference) { $OfflineReference } else { "$OutputRoot/cuda" }
-    if (!$OfflineReference -or (Test-Path "$baseline/particle-scene-v3.trace")) {
-        if ((Get-FileHash "$baseline/particle-scene-v3.trace").Hash -ne (Get-FileHash "$OutputRoot/vk/particle-scene-v3.trace").Hash) {
+    if (!$OfflineReference -or (Test-Path "$baseline/particle-scene-v4.trace")) {
+        if ((Get-FileHash "$baseline/particle-scene-v4.trace").Hash -ne (Get-FileHash "$OutputRoot/vk/particle-scene-v4.trace").Hash) {
             throw 'Public particle scene traces differ'
         }
-        Write-Host 'Public particle scenes and callbacks: 1752360 words identical'
+        Write-Host 'Particle scenes, callbacks and diffuse: 1831100 words identical'
+    } elseif (Test-Path "$baseline/particle-scene-v3.trace") {
+        $bytes = [IO.File]::ReadAllBytes("$OutputRoot/vk/particle-scene-v4.trace")
+        $prefix = [IO.MemoryStream]::new($bytes, 0, 7009440, $false)
+        try {
+            if ((Get-FileHash "$baseline/particle-scene-v3.trace").Hash -ne (Get-FileHash -InputStream $prefix).Hash) {
+                throw 'Public particle scene and callback traces differ'
+            }
+        } finally { $prefix.Dispose() }
+        Write-Warning 'V3 particle trace verified. No diffuse reference available.'
     } elseif (Test-Path "$baseline/particle-scene-v2.trace") {
-        $bytes = [IO.File]::ReadAllBytes("$OutputRoot/vk/particle-scene-v3.trace")
+        $bytes = [IO.File]::ReadAllBytes("$OutputRoot/vk/particle-scene-v4.trace")
         $prefix = [IO.MemoryStream]::new($bytes, 0, 5898240, $false)
         try {
             if ((Get-FileHash "$baseline/particle-scene-v2.trace").Hash -ne (Get-FileHash -InputStream $prefix).Hash) {
@@ -717,7 +733,7 @@ if (!$VulkanOnly -or $OfflineReference) {
         } finally { $prefix.Dispose() }
         Write-Warning 'V2 particle trace verified. No callback reference available.'
     } elseif (Test-Path "$baseline/particle-scene.trace") {
-        $bytes = [IO.File]::ReadAllBytes("$OutputRoot/vk/particle-scene-v3.trace")
+        $bytes = [IO.File]::ReadAllBytes("$OutputRoot/vk/particle-scene-v4.trace")
         $prefix = [IO.MemoryStream]::new($bytes, 0, 1179648, $false)
         try {
             if ((Get-FileHash "$baseline/particle-scene.trace").Hash -ne (Get-FileHash -InputStream $prefix).Hash) {

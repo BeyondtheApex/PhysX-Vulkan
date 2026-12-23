@@ -216,13 +216,50 @@ struct ParticleActors
         errors.expected="unbound buffer";
         actors[1]->addParticleBuffer(buffers[0]);
         if(errors.expected) return fail(__LINE__);
-        auto* diffuse=PxCreateVulkanParticleAndDiffuseBuffer(sdk,4,8,ctx);
-        if(!diffuse) return fail(__LINE__);
-        actors[1]->addParticleBuffer(diffuse);
-        errors.expected="unsupported diffuse generation";
-        const bool rejected=!a.simulate(1) && !errors.expected;
-        diffuse->release();
-        if(!rejected) return fail(__LINE__);
+        {
+            // A regular buffer precedes both diffuse sources. The second source
+            // spans many tiles and must not move when the first is resized.
+            DiffuseFixture first(io),second(io);
+            auto& actor=*actors[1];
+            const U phase=actor.createPhase(material,PxParticlePhaseFlags(PxParticlePhaseFlag::eParticlePhaseFluid)|
+                                           PxParticlePhaseFlag::eParticlePhaseSelfCollide);
+            actor.setParticleFlag(PxParticleFlag::eFULL_DIFFUSE_ADVECTION,true);
+            if(!reset() || !first.init(actor,phase,32,128,100) || !second.init(actor,phase,1001,2307,200))
+                return fail(__LINE__);
+            const U limits[]={128,128,128,45,45,0,0,128,128};
+            const U counts[]={32,64,96,45,45,0,0,32,64};
+            for(U frame=0;frame<9;++frame)
+            {
+                first.user->setMaxActiveDiffuseParticles(limits[frame]);
+                U fault=0;
+                if(!a.simulate(1.f/64) || !a.fetchResults(true,&fault) || fault) return fail(__LINE__);
+                a.fetchResultsParticleSystem();
+                if(first.user->getFlatListStartIndex()!=1 || second.user->getFlatListStartIndex()!=33 ||
+                   !first.check(counts[frame]) || !second.check(PxMin(2307u,1001*(frame+1)))) return fail(__LINE__);
+            }
+            actor.setParticleFlag(PxParticleFlag::eFULL_DIFFUSE_ADVECTION,false);
+            std::puts("Diffuse buffers: 96 to 45, zero, restart, 2307 limit, multi-tile writes and protected tails passed");
+        }
+        {
+            // More than 128 tiles per slice forces each scan lane to prefix
+            // multiple blocks. Every third particle is a non-emitting solid.
+            constexpr U sources=16643,live=sources-sources/3;
+            DiffuseFixture large(io);
+            auto& actor=*actors[0];
+            const U phase=actor.createPhase(material,PxParticlePhaseFlag::eParticlePhaseFluid);
+            U fault=0;
+            if(!large.init(actor,phase,sources,live+19,512,true) ||
+               !a.simulate(1.f/64) || !a.fetchResults(true,&fault) || fault || !large.check(live))
+                return fail(__LINE__);
+            for(U i=0;i<live;++i)
+            {
+                const U source=i+(i/2);
+                const V& v=large.last[i];
+                if(std::fabs(v.x-512.f-float(source%32))>.1f ||
+                   std::fabs(v.z-float(source/32))>.03f) return fail(__LINE__);
+            }
+            std::puts("Diffuse prefix: 16643 sources, 11096 ordered births, sparse phase mask and tail passed");
+        }
         U error=0;
         PxPBDParticleSystem* found[2]={};
         if(a.getNbPBDParticleSystems()!=2 || a.getPBDParticleSystems(found,2)!=2 || found[0]==found[1] ||
@@ -245,9 +282,13 @@ struct ParticleActors
             a.removeActor(*actor);
             if(actor->getScene() || !b.addActor(*actor)) return fail(__LINE__);
         }
+        DiffuseFixture retained(io);
+        const U fluid=actors[0]->createPhase(material,PxParticlePhaseFlag::eParticlePhaseFluid);
+        if(!retained.init(*actors[0],fluid,65,257,300)) return fail(__LINE__);
         if(a.getNbPBDParticleSystems() || b.getNbPBDParticleSystems()!=2 || !reset() ||
            !b.simulate(1) || !b.fetchResults(true,&error) || error ||
            !check(0,4,-4.5f,4) || !check(1,20,-4.5f,4)) return fail(__LINE__);
+        if(!retained.check(65,false,true)) return fail(__LINE__);
         // Force a device-side phase failure in the second system. Neither
         // user buffer may advance, and the scene must report corruption.
         const U invalid=100;
@@ -259,6 +300,7 @@ struct ParticleActors
         errors.expected="particle solve";
         if(!b.simulate(1) || !b.fetchResults(true,&error) || error!=U(PxErrorCode::eINTERNAL_ERROR) ||
            errors.expected || !check(0,4,-4.5f,4) || !check(1,20,-4.5f,4)) return fail(__LINE__);
+        if(!retained.check(65,true,true)) return fail(__LINE__);
         errors.expectedCode=PxErrorCode::eINVALID_OPERATION;
         actors[0]->release();
         actors[0]=nullptr;
@@ -270,6 +312,36 @@ struct ParticleActors
         scenes[1]->release();
         scenes[1]=nullptr;
         if(actors[1]->getScene()) return fail(__LINE__);
+        // Force a late diffuse GPU arithmetic fault after both buffers have
+        // been populated. No ordinary or diffuse data may advance.
+        {
+            PxScene* faultScene=PxCreateVulkanScene(sdk,desc,ctx);
+            if(!faultScene) return fail(__LINE__);
+            DiffuseFixture healthy(io),faulty(io);
+            auto testFault=[&]() {
+                auto& actor=*actors[1];
+                if(!faultScene->addActor(actor)) return false;
+                const U faultPhase=actor.createPhase(material,PxParticlePhaseFlag::eParticlePhaseFluid);
+                if(!healthy.init(actor,faultPhase,33,128,100) ||
+                   !faulty.init(actor,faultPhase,64,256,300)) return false;
+                if(!faultScene->simulate(.125f) || !faultScene->fetchResults(true,&error) || error ||
+                   !healthy.check(33,false,true) || !faulty.check(64,false,true)) return false;
+                auto params=faulty.user->getDiffuseParticleParams();
+                params.kineticEnergyWeight=PX_MAX_F32;
+                faulty.user->setDiffuseParticleParams(params);
+                errors.expectedCode=PxErrorCode::eINTERNAL_ERROR;
+                errors.expected="particle solve";
+                const bool result=faultScene->simulate(.125f) && faultScene->fetchResults(true,&error) &&
+                    error==U(PxErrorCode::eINTERNAL_ERROR) && !errors.expected &&
+                    healthy.check(33,true,true) && faulty.check(64,true,true);
+                errors.expectedCode=PxErrorCode::eINVALID_OPERATION;
+                return result;
+            };
+            const bool ok=testFault();
+            faultScene->release();
+            if(!ok) return fail(__LINE__);
+        }
+        std::puts("Diffuse rollback: cross-system phase failure and late generation overflow passed");
         std::puts("Particle actors: PxScene PGS, split advance, TGS shared iterations, bounds, migration, guards, GPU rollback and release passed");
         return true;
     }
