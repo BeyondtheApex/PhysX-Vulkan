@@ -58,22 +58,69 @@ struct PrepStream
     const SdfSolverRange* sdf=NULL;
 };
 
-class TgsPrep final : public ComputePass
+// One immutable origin after the friction caches per extended patch.
+// Body order, solve order and manager identity stay in TgsManifold.
+// Preserve metadata overwritten by gather so recording is repeatable.
+struct alignas(16) LinkContactOrigin
 {
+    enum Kind : PxU32 { Provided,Primitive,Sdf };
+    PxU32 kind,count,firstPoint,writeback;
+    LinkContactOrigin()=default;
+    LinkContactOrigin(Kind source,const TgsManifold& m)
+        : kind(source),count(m.count),firstPoint(m.firstPoint),writeback(m.writeback) {}
+};
+static_assert(sizeof(LinkContactOrigin)==16,"Link gather origin ABI");
+
+struct LinkContactReports
+{
+    // Entries may be interleaved with callback-owned contacts. Each
+    // range describes a producer, first and firstPoint must be zero.
+    const PrimitiveRange* primitives;
+    const SdfSolverRange* sdf;
+    PxU32 forceCount;
+    PxU64 claimBytes() const
+    {
+        const PxU64 a=primitives?primitives->managers:0,b=sdf?sdf->patches:0;
+        return 4*((a+31)/32+(b+31)/32+2);
+    }
+};
+
+class ContactGather
+{
+    friend class TgsPrep;
     friend class TgsBodies;
+    friend class ArticulationInertia;
     ComputePass primitive,sdf;
     struct PrimitiveParams
     {
-        PxU32 first,count,pointStart,pairs,bodies,entries,frameStatus,rowSize,stage;
+        PxU32 first,count,pointStart,pairs,manifoldBase,entries,frameStatus,rowSize,stage;
         PxU32 compactForces,forceBase,forceCount,pointLimit,meshPairs,reportStride;
-        PxU32 sdfFirst,sdfCount;
+        PxU32 sdfFirst,sdfCount,linkStride,origins;
     } input = {};
     struct SdfParams
     {
-        PxU32 first,count,pointStart,managers,bodies,entries,frameStatus,rowSize,stage;
+        PxU32 first,count,pointStart,managers,manifoldBase,entries,frameStatus,rowSize,stage;
         PxU32 forceBase,patches,points,patchBase,pointBase,forceOffset,cacheBase;
-        PxU32 claimBase,primitiveFirst,primitiveCount;
+        PxU32 claimBase,primitiveFirst,primitiveCount,linkStride,origins;
     } mesh = {};
+    VkBuffer claims=VK_NULL_HANDLE;
+    PxU64 claimOffset=0,claimSize=0;
+    enum SdfStage { ValidateSdf, GatherSdf, WriteSdf, CheckSdfSpan };
+    bool initGather(bool usePrimitives,bool useSdf);
+    void gatherPrimitives(VkCommandBuffer target);
+    void dispatchPrimitive(VkCommandBuffer target,PxU32 stage);
+    void dispatchSdf(VkCommandBuffer target,SdfStage stage);
+    bool prepareLinks(const LinkContactReports& reports,const Buffer& source,const Buffer& scratch,
+                      PxU32 bodies,PxU32 links,PxU32 patches,PxU32 stride,PxU64 offset,
+                      const Buffer* const* bound,PxU32 boundCount);
+    void gatherLinks(VkCommandBuffer target);
+public:
+    explicit ContactGather(Context& owner):primitive(owner),sdf(owner) {}
+};
+
+class TgsPrep final : public ComputePass, private ContactGather
+{
+    friend class TgsBodies;
     struct Params
     {
         PxU32 bodies, patches, points, indices;
@@ -86,13 +133,10 @@ class TgsPrep final : public ComputePass
         float ccdMaxSeparation;
     } params = {};
     enum Stage { Headers, Rows, Reports };
-    enum SdfStage { ValidateSdf, GatherSdf, WriteSdf, CheckSdfSpan };
-    explicit TgsPrep(Context& context) : ComputePass(context),primitive(context),sdf(context) {}
+    explicit TgsPrep(Context& context) : ComputePass(context),ContactGather(context) {}
     bool init();
     bool prepare(const PrepStream& prep, const ContactStream& stream, const AverageParams& p,
                  const Buffer& status, PxU32 claimBase, PxU32 routeBase, float step, float invDt);
     void dispatch(VkCommandBuffer cmdBuffer, Stage stage);
-    void gatherPrimitives(VkCommandBuffer target);
-    void dispatchSdf(VkCommandBuffer target,SdfStage stage);
 };
 } }

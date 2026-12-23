@@ -24,15 +24,125 @@ bool TgsPrep::init()
     static const PxU32 code[] = {
 #include "TgsPrep.inl"
     };
+    return create(code,sizeof(code),sizeof(Params),4) && initGather(true,true);
+}
+
+bool ContactGather::initGather(bool usePrimitives,bool useSdf)
+{
     static const PxU32 gatherCode[] = {
 #include "TgsPrimitive.inl"
     };
     static const PxU32 sdfCode[] = {
 #include "TgsSDF.inl"
     };
-    return create(code,sizeof(code),sizeof(Params),4) &&
-        primitive.create(gatherCode,sizeof(gatherCode),sizeof(PrimitiveParams),4) &&
-        sdf.create(sdfCode,sizeof(sdfCode),sizeof(SdfParams),4);
+    return (!usePrimitives || primitive.pipeline || primitive.create(gatherCode,sizeof(gatherCode),sizeof(PrimitiveParams),4)) &&
+           (!useSdf || sdf.pipeline || sdf.create(sdfCode,sizeof(sdfCode),sizeof(SdfParams),4));
+}
+
+static bool validPrimitive(const PrimitiveRange& r,PxU32 forceCount)
+{
+    if(r.meshPairs && (r.meshPairs>r.managers/4 || r.pointLimit!=6 || !r.compactForces ||
+                        PxU64(r.forceBase)+6*PxU64(r.managers)>forceCount)) return false;
+    const PxU32 primitives=r.managers-4*r.meshPairs;
+    const PxU64 inputBytes=r.meshPairs ? ContactChanges::reportBytes(primitives,6)+
+        PxU64(r.meshPairs)*meshReportBytes(r.paddedMeshes) : primitiveContactBytes(r.managers,r.pointLimit);
+    if(!r.managers || !r.count ||
+       (r.pointLimit!=2 && r.pointLimit!=6) || r.status.size<4 ||
+       r.contacts.size<inputBytes) return false;
+    if(r.compactForces && (r.status.size<ContactChanges::dataBytes(primitives) || r.forceBase>forceCount))
+        return false;
+    return true;
+}
+static bool validSdf(Context& ctx,const SdfSolverRange& r,PxU32 forceCount)
+{
+    const auto& writer=r.contacts;
+    if(&writer.ctx!=&ctx || !writer.managers() || !r.count || r.count>r.patches ||
+       r.patches>128ull*writer.managers() || r.points<r.patches || r.points>6ull*r.patches ||
+       writer.patchOffset()+64ull*r.patches>writer.pointOffset() ||
+       writer.pointOffset()+16ull*r.points>writer.forceOffset() ||
+       PxU64(r.forceBase)+r.points>forceCount) return false;
+    return true;
+}
+
+bool ContactGather::prepareLinks(const LinkContactReports& reports,const Buffer& source,const Buffer& scratch,
+                                 PxU32 bodies,PxU32 links,PxU32 patches,PxU32 stride,PxU64 offset,
+                                 const Buffer* const* bound,PxU32 boundCount)
+{
+    const auto* a=reports.primitives;
+    const auto* b=reports.sdf;
+    const PxU64 total=(a?PxU64(a->count):0)+(b?PxU64(b->count):0);
+    if(!stride || !total || total>patches || offset+reports.claimBytes()>scratch.size) return false;
+    const auto valid=[&](const Buffer& buffer)
+    {
+        if(!buffer.handle || buffer.size>primitive.ctx.properties.limits.maxStorageBufferRange) return false;
+        for(PxU32 i=0;i<boundCount;++i) if(bound[i] && buffer.handle==bound[i]->handle) return false;
+        return true;
+    };
+    // The source and scratch storage ranges were checked by the solver.
+    const PxU32 base=8*bodies+links;
+    const PxU32 origins=base+patches*(7+2*stride+10);
+    const PxU32 split=PxU32(offset/4)+(a?(a->managers+31)/32:0);
+    input={};
+    mesh={};
+    if(a)
+    {
+        const PrimitiveRange& r=*a;
+        if(r.first || r.firstPoint || !r.count || r.count>r.managers || stride<r.pointLimit ||
+           !valid(r.contacts) || !valid(r.status) || r.contacts.handle==r.status.handle ||
+           !validPrimitive(r,reports.forceCount)) return false;
+        input={0,r.count,0,r.managers,base,patches,split,0,0,
+               PxU32(r.compactForces),r.forceBase,reports.forceCount,r.pointLimit,r.meshPairs,meshReportBytes(r.paddedMeshes)/16,
+               0,b?b->count:0,stride,origins};
+    }
+    if(b)
+    {
+        const SdfSolverRange& r=*b;
+        const auto& writer=r.contacts;
+        if(r.first || r.firstPoint || stride<6 || !valid(writer.result()) ||
+           (a && (a->contacts.handle==writer.result().handle || a->status.handle==writer.result().handle)) ||
+           !validSdf(primitive.ctx,r,reports.forceCount)) return false;
+        mesh={0,r.count,0,writer.managers(),base,patches,split+1,0,0,
+              r.forceBase,r.patches,r.points,PxU32(writer.patchOffset()/4),PxU32(writer.pointOffset()/4),
+              PxU32(writer.forceOffset()/4),0,split+2,0,a?a->count:0,stride,origins};
+    }
+    if(!initGather(a!=nullptr,b!=nullptr)) return false;
+    if(a)
+    {
+        const Buffer* src[]={&a->contacts,&a->status,&source,&scratch};
+        primitive.updateBindings(src,4);
+    }
+    if(b)
+    {
+        // This binding set only reads reports. WriteSdf uses the rigid
+        // pass's separate descriptor set and force cache.
+        const Buffer* src[]={&b->contacts.result(),&source,&source,&scratch};
+        sdf.updateBindings(src,4);
+    }
+    claims=scratch.handle;
+    claimOffset=offset;
+    claimSize=reports.claimBytes();
+    return true;
+}
+
+void ContactGather::gatherLinks(VkCommandBuffer target)
+{
+    VkMemoryBarrier barrier={};
+    barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    const auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    const auto transfer=VK_PIPELINE_STAGE_TRANSFER_BIT;
+    barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(target,compute|transfer,transfer,0,1,&barrier,0,NULL,0,NULL);
+    vkCmdFillBuffer(target,claims,claimOffset,claimSize,0);
+    barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(target,compute|transfer,compute,0,1,&barrier,0,NULL,0,NULL);
+    // Validate all producers before publishing any geometry or offsets.
+    if(input.count) dispatchPrimitive(target,0);
+    if(mesh.count) dispatchSdf(target,ValidateSdf);
+    if(input.count) dispatchPrimitive(target,2);
+    if(mesh.count) dispatchSdf(target,CheckSdfSpan);
+    if(input.count) dispatchPrimitive(target,1);
+    if(mesh.count) dispatchSdf(target,GatherSdf);
 }
 
 bool TgsPrep::prepare(const PrepStream& s, const ContactStream& stream, const AverageParams& p,
@@ -59,12 +169,8 @@ bool TgsPrep::prepare(const PrepStream& s, const ContactStream& stream, const Av
     {
         const auto& r=*s.sdf;
         const auto& writer=r.contacts;
-        if(!s.plan || &writer.ctx!=&ctx || !writer.managers() || !r.count || r.count>r.patches ||
-           PxU64(r.first)+r.count>entries || PxU64(r.firstPoint)+6ull*r.count>s.points ||
-           r.patches>128ull*writer.managers() || r.points<r.patches || r.points>6ull*r.patches ||
-           writer.patchOffset()+64ull*r.patches>writer.pointOffset() ||
-           writer.pointOffset()+16ull*r.points>writer.forceOffset() ||
-           PxU64(r.forceBase)+r.points>s.forceCount) return false;
+        if(!s.plan || !validSdf(ctx,r,s.forceCount) || PxU64(r.first)+r.count>entries ||
+           PxU64(r.firstPoint)+6ull*r.count>s.points) return false;
         if(s.primitives)
         {
             const auto& a=*s.primitives;
@@ -72,7 +178,7 @@ bool TgsPrep::prepare(const PrepStream& s, const ContactStream& stream, const Av
                (r.firstPoint<PxU64(a.firstPoint)+PxU64(a.pointLimit)*a.count &&
                 a.firstPoint<PxU64(r.firstPoint)+6ull*r.count)) return false;
         }
-        mesh={r.first,r.count,r.firstPoint,writer.managers(),PxU32(total),entries,claimBase-1,0,0,
+        mesh={r.first,r.count,r.firstPoint,writer.managers(),8*PxU32(total),entries,claimBase-1,0,0,
               r.forceBase,r.patches,r.points,PxU32(writer.patchOffset()/4),PxU32(writer.pointOffset()/4),
               PxU32(writer.forceOffset()/4),PxU32(reportBase*4),
               PxU32(stream.reportBase(p)+PxU64(stream.reportJoints)*8),
@@ -83,17 +189,9 @@ bool TgsPrep::prepare(const PrepStream& s, const ContactStream& stream, const Av
     if(s.primitives)
     {
         const PrimitiveRange& r=*s.primitives;
-        if(r.meshPairs && (r.meshPairs>r.managers/4 || r.pointLimit!=6 || !r.compactForces ||
-                            PxU64(r.forceBase)+6*PxU64(r.managers)>s.forceCount)) return false;
-        const PxU32 primitives=r.managers-4*r.meshPairs;
-        const PxU64 inputBytes=r.meshPairs ? ContactChanges::reportBytes(primitives,6)+
-            PxU64(r.meshPairs)*meshReportBytes(r.paddedMeshes) : primitiveContactBytes(r.managers,r.pointLimit);
-        if(!s.plan || !r.managers || !r.count || PxU64(r.first)+r.count>entries ||
-           (r.pointLimit!=2 && r.pointLimit!=6) || PxU64(r.firstPoint)+r.pointLimit*PxU64(r.count)>s.points || r.status.size<4 ||
-           r.contacts.size<inputBytes) return false;
-        if(r.compactForces && (r.status.size<ContactChanges::dataBytes(primitives) || r.forceBase>s.forceCount))
-            return false;
-        input={r.first,r.count,r.firstPoint,r.managers,PxU32(total),entries,claimBase-1,0,0,
+        if(!s.plan || !validPrimitive(r,s.forceCount) || PxU64(r.first)+r.count>entries ||
+           PxU64(r.firstPoint)+r.pointLimit*PxU64(r.count)>s.points) return false;
+        input={r.first,r.count,r.firstPoint,r.managers,8*PxU32(total),entries,claimBase-1,0,0,
                PxU32(r.compactForces),r.forceBase,s.forceCount,r.pointLimit,r.meshPairs,meshReportBytes(r.paddedMeshes)/16,
                mesh.first,mesh.count};
         const Buffer* src[]={&r.contacts,&r.status,&s.source,&status};
@@ -107,9 +205,9 @@ bool TgsPrep::prepare(const PrepStream& s, const ContactStream& stream, const Av
     return true;
 }
 
-void TgsPrep::dispatchSdf(VkCommandBuffer target,SdfStage stage)
+void ContactGather::dispatchSdf(VkCommandBuffer target,SdfStage stage)
 {
-    const PxU32 groups=((stage==ValidateSdf ? mesh.entries : mesh.count)+127)/128,rows=(groups+65534)/65535;
+    const PxU32 groups=((stage==ValidateSdf || mesh.linkStride ? mesh.entries : mesh.count)+127)/128,rows=(groups+65534)/65535;
     const PxU32 width=(groups+rows-1)/rows;
     mesh.rowSize=width*128;
     mesh.stage=stage;
@@ -124,7 +222,13 @@ void TgsPrep::dispatchSdf(VkCommandBuffer target,SdfStage stage)
     vkCmdPipelineBarrier(target,compute,compute|VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&b,0,nullptr,0,nullptr);
 }
 
-void TgsPrep::gatherPrimitives(VkCommandBuffer target)
+void ContactGather::gatherPrimitives(VkCommandBuffer target)
+{
+    dispatchPrimitive(target,0);
+    dispatchPrimitive(target,1);
+}
+
+void ContactGather::dispatchPrimitive(VkCommandBuffer target,PxU32 stage)
 {
     const PxU32 groups=(input.entries+127)/128,rows=(groups+65534)/65535;
     const PxU32 width=(groups+rows-1)/rows;
@@ -134,13 +238,11 @@ void TgsPrep::gatherPrimitives(VkCommandBuffer target)
     barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
     barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
-    for(input.stage=0;input.stage<2;++input.stage)
-    {
-        vkCmdPushConstants(target,primitive.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(input),&input);
-        vkCmdDispatch(target,width,rows,1);
-        vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             0,1,&barrier,0,NULL,0,NULL);
-    }
+    input.stage=stage;
+    vkCmdPushConstants(target,primitive.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(input),&input);
+    vkCmdDispatch(target,width,rows,1);
+    vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         0,1,&barrier,0,NULL,0,NULL);
 }
 
 void TgsPrep::dispatch(VkCommandBuffer cmdBuffer, Stage stage)

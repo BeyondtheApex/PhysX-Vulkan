@@ -3,9 +3,9 @@
 // indices in the location table are relative to their respective arrays.
 struct Params
 {
-    uint first,count,pointStart,managers,bodies,entries,frameStatus,rowSize,stage;
+    uint first,count,pointStart,managers,manifoldBase,entries,frameStatus,rowSize,stage;
     uint forceBase,patches,points,patchBase,pointBase,forceOffset,cacheBase;
-    uint claimBase,primitiveFirst,primitiveCount;
+    uint claimBase,primitiveFirst,primitiveCount,linkStride,origins;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<uint> reports;
@@ -21,8 +21,8 @@ void fail() { InterlockedOr(status[0],65536u); }
 
 void validate(uint i,uint m)
 {
-    if(i-p.primitiveFirst<p.primitiveCount) return;
-    if(i-p.first>=p.count)
+    if(p.linkStride==0 && i-p.primitiveFirst<p.primitiveCount) return;
+    if(p.linkStride==0 && i-p.first>=p.count)
     {
         if((source[m].w&0x80000000u)!=0) return;
         uint first=source[m+2].x,n=source[m+1].w;
@@ -30,6 +30,13 @@ void validate(uint i,uint m)
         return;
     }
     uint4 route=source[m+1];
+    uint3 expected=uint3(route.w,source[m+2].x,source[m+6].z);
+    if(p.linkStride!=0)
+    {
+        expected=source[p.origins+i].yzw;
+        if((source[m].w&~29u)!=0) { fail(); return; }
+        InterlockedAdd(status[p.frameStatus],1);
+    }
     uint slot=source[m+6].w,patch=route.z;
     if(any(read4(0)!=uint4(0,p.managers,p.patches,p.points)) ||
        slot>=p.managers || patch>=p.patches || (source[m].w&0x80000002u)!=0)
@@ -39,7 +46,7 @@ void validate(uint i,uint m)
     }
     uint4 span=read4(4+8*slot),state=read4(8+8*slot);
     if(state.w!=route.y || ((state.x>>8)&255)!=span.z || (state.x&0x30000u)!=0x20000u ||
-       span.z!=route.w || span.w!=source[m+2].x || span.y!=source[m+6].z ||
+       any(uint3(span.z,span.w,span.y)!=expected) ||
        span.x>p.patches || span.z>p.patches-span.x || patch-span.x>=span.z ||
        span.y>p.points || span.w>p.points-span.y || span.z>128 || span.w>6*span.z)
     {
@@ -88,9 +95,9 @@ void gather(uint id,uint m)
     uint patch=p.patchBase+16*source[m+1].z;
     uint4 material=read4(patch+8);
     uint flags=material.w>>24,n=(material.w>>16)&255;
-    uint first=source[m+6].z+(material.w&65535);
-    uint start=p.pointStart+6*id;
-    uint dst=p.bodies*8+p.entries*7+2*start;
+    uint first=(p.linkStride!=0?source[p.origins+id].w:source[m+6].z)+(material.w&65535);
+    uint start=p.pointStart+(p.linkStride!=0?p.linkStride:6)*id;
+    uint dst=p.manifoldBase+p.entries*7+2*start;
     source[m].w=(source[m].w&5u)|((flags&1)!=0 ? 8u : 0u)|(flags&16u);
     source[m+1].w=n;
     source[m+2].x=start;
@@ -108,15 +115,26 @@ void gather(uint id,uint m)
 void main(uint3 tid:SV_DispatchThreadID)
 {
     uint id=tid.x+tid.y*p.rowSize;
+    if(p.linkStride!=0)
+    {
+        if(id>=p.entries) return;
+        if(p.stage==3 && id==0 && status[p.frameStatus]!=p.count) fail();
+        uint kind=source[p.origins+id].x;
+        if(kind!=2)
+        {
+            if(p.stage==0 && kind!=0 && (kind!=1 || p.primitiveCount==0)) fail();
+            return;
+        }
+    }
     if(p.stage==0)
     {
-        if(id<p.entries) validate(id,p.bodies*8+id*7);
+        if(id<p.entries) validate(id,p.manifoldBase+id*7);
         return;
     }
-    if(id>=p.count) return;
-    uint m=p.bodies*8+(p.first+id)*7;
+    if(p.linkStride==0 && id>=p.count) return;
+    uint m=p.manifoldBase+(p.first+id)*7;
     if(p.stage==3) { checkSpan(m); return; }
-    if(p.stage==1 && id==0) status[p.frameStatus]=status[0];
+    if(p.linkStride==0 && p.stage==1 && id==0) status[p.frameStatus]=status[0];
     if(status[0]!=0) return;
     if(p.stage==1) gather(id,m);
     else

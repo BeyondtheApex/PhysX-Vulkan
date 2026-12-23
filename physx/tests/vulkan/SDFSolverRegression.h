@@ -290,10 +290,11 @@ struct SdfSolve
         return loaded!=0 && anchors!=0 && (!resting || reused!=0);
     }
 };
+#include "LinkGatherRegression.h"
 static bool checkSdfSolver(regression::sdf::ContactReplay& world)
 {
     SdfSolve solver(world);
-    if(!solver.pass.init()) return false;
+    if(!solver.pass.init() || !testLinkReports(solver,false,false) || !testLinkReports(solver,true,true)) return false;
     for(bool dynamic:{false,true})
     for(bool pgs:{false,true})
     {

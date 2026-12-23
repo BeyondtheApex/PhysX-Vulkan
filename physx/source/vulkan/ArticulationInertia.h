@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "ArticulationData.h"
-#include "TgsAverage.h"
+#include "TgsPrep.h"
 
 namespace physx { namespace vk {
 class TgsBodies;
@@ -23,7 +23,8 @@ class ArticulationInertia final : public ComputePass
     } p={};
     ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish,advance,mimic,tendon,external,contactPrep,contactSolve,staticSolver,selfSolver;
     PxU32 staticCount=0,selfCount=0,dynamicCount=0;
-    bool fixedPointSlots=false;
+    ContactGather gather;
+    bool fixedPointSlots=false,hasReports=false;
     ComputePass rigid;
     TgsAverage rigidAverage;
     struct RigidParams
@@ -88,6 +89,10 @@ public:
         // manifold owns exactly pointStride slots, of which only count
         // are initialized. Unused positions never enter the solver.
         PxU32 pointStride=0;
+        // Mutable input. Append LinkContactOrigin[patches] after the
+        // friction caches and reserve reports->claimBytes() after scratch.
+        // Each new preparation refreshes geometry from the GPU reports.
+        const LinkContactReports* reports=nullptr;
     };
     struct JointSetup
     {
@@ -103,7 +108,7 @@ public:
         PxU32 slabs=0;
         const ContactSetup* contacts=nullptr;
     };
-    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner),mimic(owner),tendon(owner),external(owner),contactPrep(owner),contactSolve(owner),staticSolver(owner),selfSolver(owner),rigid(owner),rigidAverage(owner) {}
+    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner),mimic(owner),tendon(owner),external(owner),contactPrep(owner),contactSolve(owner),staticSolver(owner),selfSolver(owner),gather(owner),rigid(owner),rigidAverage(owner) {}
     bool init();
     // Scratch layout. Check status before consuming COM or link results. Bindings must
     // remain unchanged until all recorded commands complete.

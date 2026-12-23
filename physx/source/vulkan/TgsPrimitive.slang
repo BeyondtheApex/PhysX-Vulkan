@@ -3,9 +3,9 @@
 // entry. Manager IDs can be arbitrarily permuted without scattering writes.
 struct Params {
     uint first,count,pointStart,pairs;
-    uint bodies,entries,frameStatus,rowSize;
+    uint manifoldBase,entries,frameStatus,rowSize;
     uint stage,compactForces,forceBase,forceCount,pointLimit,meshPairs,reportStride;
-    uint sdfFirst,sdfCount;
+    uint sdfFirst,sdfCount,linkStride,origins;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> contacts;
@@ -38,7 +38,8 @@ void gatherReports(uint m,uint manager,uint id)
     } else {
         uint slot=(manager-primitives)/4,local=(manager-primitives)%4;
         uint base=10*primitives+p.reportStride*slot;
-        uint patches=source[m+1].w,points=source[m+2].x;
+        uint2 expected=p.linkStride!=0?source[p.origins+id].yz:uint2(source[m+1].w,source[m+2].x);
+        uint patches=expected.x,points=expected.y;
         if(patches>4 || local>=patches || points>24) {
             InterlockedOr(status[0],65536u);
             return;
@@ -73,8 +74,8 @@ void gatherReports(uint m,uint manager,uint id)
             InterlockedOr(status[0],65536u);
         return;
     }
-    uint start=p.pointStart+6*id;
-    uint pt=p.bodies*8+p.entries*7+2*start;
+    uint start=p.pointStart+(p.linkStride!=0?p.linkStride:6)*id;
+    uint pt=p.manifoldBase+p.entries*7+2*start;
     uint flags=material.w>>24;
     source[m].w=(source[m].w&5u)|((flags&1)!=0 ? 8u : 0u)|(flags&16u);
     source[m+1].w=count;
@@ -92,13 +93,45 @@ void main(uint3 tid:SV_DispatchThreadID)
 {
     uint id=tid.x+p.rowSize*tid.y;
     if(id>=p.entries) return;
-    if(id-p.sdfFirst<p.sdfCount) return;
-    uint m=p.bodies*8+id*7;
+    uint m=p.manifoldBase+id*7;
+    if(p.linkStride!=0)
+    {
+        uint4 origin=source[p.origins+id];
+        if(p.stage==2)
+        {
+            if(id==0 && status[p.frameStatus]!=p.count) InterlockedOr(status[0],65536u);
+            // A chosen mesh manager must contribute every patch. A
+            // manager may also be entirely absent from this island.
+            uint manager=source[m+6].w,primitives=p.pairs-4*p.meshPairs;
+            if(origin.x==1 && manager>=primitives && manager<p.pairs && origin.y<=4)
+            {
+                uint base=manager-(manager-primitives)%4;
+                for(uint j=0;j<origin.y;j++)
+                {
+                    uint k=base+j;
+                    if((status[p.frameStatus-1-k/32]&(1u<<(k%32)))==0)
+                        InterlockedOr(status[0],65536u);
+                }
+            }
+            return;
+        }
+        if(origin.x!=1)
+        {
+            if(p.stage==0 && origin.x!=0 && (origin.x!=2 || p.sdfCount==0)) InterlockedOr(status[0],65536u);
+            return;
+        }
+        if(p.stage==0)
+        {
+            if((source[m].w&~29u)!=0) { InterlockedOr(status[0],65536u); return; }
+            InterlockedAdd(status[p.frameStatus],1);
+        }
+    }
+    else if(id-p.sdfFirst<p.sdfCount) return;
     if((source[m].w&0x80000000u)!=0) {
         if(p.stage==0 && id>=p.first && id-p.first<p.count) InterlockedOr(status[0],65536u);
         return;
     }
-    if(id<p.first || id-p.first>=p.count) {
+    if(p.linkStride==0 && (id<p.first || id-p.first>=p.count)) {
         if(p.stage==0) {
             // Other buckets may share this source, but may not reference
             // point slots about to be filled by the primitive producer.
@@ -117,7 +150,7 @@ void main(uint3 tid:SV_DispatchThreadID)
                 return;
             }
         } else {
-            if(id==0) status[p.frameStatus]=status[0];
+            if(p.linkStride==0 && id==0) status[p.frameStatus]=status[0];
             if(status[0]!=0) return;
         }
         gatherReports(m,manager,id);
@@ -145,12 +178,12 @@ void main(uint3 tid:SV_DispatchThreadID)
         if((old&mask)!=0 || n==0 || n>p.pointLimit || (source[m].w&2)!=0) InterlockedOr(status[0],65536u);
         return;
     }
-    if(id==0) status[p.frameStatus]=status[0];
+    if(p.linkStride==0 && id==0) status[p.frameStatus]=status[0];
     if(status[0]!=0) return;
     uint k=manager*6;
     uint4 meta=contacts[k+4];
-    uint start=p.pointStart+p.pointLimit*id;
-    uint pt=p.bodies*8+p.entries*7+2*start;
+    uint start=p.pointStart+(p.linkStride!=0?p.linkStride:p.pointLimit)*id;
+    uint pt=p.manifoldBase+p.entries*7+2*start;
     // Keep work-unit force-threshold and strong-friction flags, rest
     // distance, dominance scales, torsion, history and writeback offsets.
     uint flags=source[m].w&5u;

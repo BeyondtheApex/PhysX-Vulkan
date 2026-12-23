@@ -104,6 +104,9 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
     const PxU32 bodies=contacts?contacts->bodies:0,patches=contacts?contacts->patches:0,points=contacts?contacts->points:0;
     if(contacts && (!setup->solve || !patches || !bodies || !PxIsFinite(contacts->bounce) ||
                     !PxIsFinite(contacts->bias) || contacts->bias<0.f)) return false;
+    const LinkContactReports* reports=contacts?contacts->reports:nullptr;
+    hasReports=reports!=nullptr;
+    const PxU64 claims=reports?reports->claimBytes():0;
     fixedPointSlots=contacts && contacts->pointStride!=0;
     if(fixedPointSlots && PxU64(contacts->pointStride)*patches!=points) return false;
     staticCount=contacts?contacts->staticCount:0;
@@ -149,11 +152,12 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
                             contacts?contacts->active:NULL,packed?&packed->velocities:NULL,packed?&packed->references:NULL};
     const PxU64 sizes[]={PxU64(trees)*sizeof(articulation::Tree),PxU64(links)*sizeof(articulation::Link),
         PxU64(PxMax(1u,dofs))*sizeof(articulation::Dof),bytes(trees,links,dofs,local,pairs,pathCapacity,setup!=NULL,setup && setup->solve,setup && setup->integrate,mimics,attachments)
-            +contactBytes(patches,points,staticCount?links:0,selfCount?trees:0),
+            +contactBytes(patches,points,staticCount?links:0,selfCount?trees:0)+claims,
         PxU64(pairs)*sizeof(articulation::SelfImpulse),
         inputBytes(trees,links,dofs,mimics,tendons,attachments),stateBytes(trees,links),
         PxU64(trees)*sizeof(articulation::ImpulseRange)+PxU64(slabs)*sizeof(articulation::ImpulseSlab),
-        contactInputBytes(links,bodies,patches,points),contactWorkBytes(bodies,patches,slabs,groups?trees:0,packed!=nullptr),
+        contactInputBytes(links,bodies,patches,points)+(reports?PxU64(patches)*sizeof(LinkContactOrigin):0),
+        contactWorkBytes(bodies,patches,slabs,groups?trees:0,packed!=nullptr),
         contactActiveBytes(bodies,trees,groups),
         packed?(PxU64(packed->layout.outputBase)+3*PxU64(bodies))*16:0,
         packed?PxU64(packed->layout.bodies)*groups*4:0};
@@ -164,6 +168,8 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
            buffers[i]->size>ctx.properties.limits.maxStorageBufferRange) return false;
         for(PxU32 j=0;j<i;++j) if(buffers[j] && buffers[j]->handle==buffers[i]->handle) return false;
     }
+    if(reports && !gather.prepareLinks(*reports,contacts->input,scratch,bodies,links,patches,
+                                       contacts->pointStride,sizes[3]-claims,buffers,13)) return false;
     if(packed)
     {
         const AverageParams& poolLayout=packed->layout;
@@ -175,7 +181,7 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
             for(PxU32 i=0;i<13;++i) sharedHandles[i]=buffers[i]?buffers[i]->handle:VK_NULL_HANDLE;
         }
         if(!rigidAverage.prepare(packed->velocities,packed->references,*contacts->active,poolLayout,&scratch)) return false;
-        rp={bodies,poolLayout.start,groups,patches,PxU32((sizes[3]-contactBytes(patches,points,staticCount?links:0,selfCount?trees:0))/16),
+        rp={bodies,poolLayout.start,groups,patches,PxU32((sizes[3]-claims-contactBytes(patches,points,staticCount?links:0,selfCount?trees:0))/16),
             PxU32(contactWorkBytes(bodies,patches,slabs,trees)/16),poolLayout.averageBase,poolLayout.outputBase,
             0,0,0,0,packed->ring,PxU32(setup->tgs)};
         const Buffer* bindings[]={contacts->work,&scratch,&packed->velocities,&packed->references};
@@ -333,6 +339,7 @@ void ArticulationInertia::recordPreparation(VkCommandBuffer target,bool continui
     velocityPublished=false;
     if(p.patches)
     {
+        if(hasReports) gather.gatherLinks(target);
         // The push block is shared by preparation and partition kernels.
         // Count the static suffix for validation and the dynamic prefix
         // for external ownership and mass splitting.
