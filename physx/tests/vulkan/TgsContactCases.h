@@ -2,6 +2,7 @@
 #pragma once
 #include "TgsCases.h"
 #include "../../source/vulkan/TgsContactData.h"
+#include "../../source/vulkan/TgsJointData.h"
 #include <algorithm>
 #include <cstring>
 
@@ -17,6 +18,8 @@ struct ContactCase : BodyCase
     std::vector<float> history;
     uint32_t positions, velocitiesCount;
     bool substepForces;
+    uint32_t jointBatches=0;
+    bool preciseCone=false;
 
     uint32_t destination(uint32_t body,uint32_t slab) const
     {
@@ -120,6 +123,102 @@ struct ContactCase : BodyCase
         return buffer;
     }
 };
+
+// Replace a prefix of entire batches so the original CUDA block solver
+// processes the same ordered graph, including transitions to contact rows.
+inline void addJoints(ContactCase& c,uint32_t batches)
+{
+    using namespace physx::vk;
+    using H=TgsJointHeader;
+    using R=TgsJointRow;
+    c.jointBatches=batches;
+    std::vector<TgsContactRow> arena;
+    for(uint32_t i=0;i<c.patches.size();++i)
+    {
+        auto& p=c.patches[i];
+        if(p.bodyA==0xffffffffu) continue;
+        const uint32_t first=uint32_t(arena.size());
+        if(i>=batches*32)
+        {
+            auto it=c.rows.begin()+p.firstRow;
+            arena.insert(arena.end(),it,it+p.normalCount+p.frictionCount);
+            p.firstRow=first;
+            continue;
+        }
+        H h={};
+        h.bodyA=p.bodyA; h.bodyB=p.bodyB; h.slab=p.slab;
+        h.outA=p.outA; h.outB=p.outB; h.firstRow=first;
+        h.flags=H::Joint|(i%3!=1 ? uint32_t(H::Breakable) : 0u);
+        h.count=i==0 ? 6 : (i*13)%21;
+        h.units=H::storage(h.count);
+        h.axisCount=i%4;
+        const bool inert=i%19==7;
+        h.anchorA={0.125f,0.25f,-0.125f,inert ? 0.f : 0.5f};
+        h.anchorB={-0.25f,0,0.125f,inert ? 0.f : 1.f};
+        h.scales={inert ? 0.f : 0.5f,inert ? 0.f : 1.f,i%2 ? 4.f : 0.125f,i%5 ? 0.25f : 4.f};
+        std::memcpy(&p,&h,sizeof(h));
+        arena.resize(first+h.units);
+        auto* dst=reinterpret_cast<char*>(arena.data()+first);
+        TgsJointBasis basis={};
+        Vec axes[]={{1,0,0,0},{0,1,0,0},{0,0,1,0}};
+        for(uint32_t k=0;k<h.axisCount;++k)
+        {
+            basis.a[k]=basis.b[k]=axes[k];
+            basis.a[k].w=0.5f;
+            basis.b[k].w=0.00390625f;
+        }
+        std::memcpy(dst,&basis,sizeof(basis));
+        for(uint32_t k=0;k<h.count;++k)
+        {
+            R r={};
+            const uint32_t kind=(k+i)%8;
+            const bool spring=kind==4;
+            const bool angular=k<h.axisCount || kind==6;
+            Vec axis=axes[k%3];
+            if(angular) r.angularA=r.angularB=axis;
+            else r.linearA=r.linearB=axis;
+            r.linearA.w=kind%2 ? -0.25f : 0.125f;
+            r.linearB.w=kind==7 ? 0.f : -8.f;
+            r.angularA.w=spring ? -0.00390625f : -1.f;
+            r.angularB.w=kind==5 ? 0.5f : 0.f;
+            r.maxBias=kind%3 ? 2.f : 0.0625f;
+            r.angularErrorScale=angular ? 1.f : 0.f;
+            r.lower=kind==3 ? 0.f : -2.f;
+            r.upper=kind==2 ? 0.25f : 2.f;
+            if(kind!=7) r.flags|=R::OutputForce;
+            if(kind==1) r.flags|=R::KeepBias;
+            if(kind==3) r.flags|=R::Inequality;
+            if(spring) r.flags|=R::Spring;
+            if(!angular && h.axisCount) r.flags|=R::OrthoTarget;
+            std::memcpy(dst+sizeof(basis)+k*sizeof(r),&r,sizeof(r));
+        }
+        auto& body=c.bodies[p.bodyA];
+        body.inertia0={1,0.125f,0,0};
+        body.inertia1={0.125f,0.75f,0,0};
+        body.inertia2={0,0,0.5f,0};
+    }
+    c.rows.swap(arena);
+}
+
+template<typename Visitor> bool visitJoints(Visitor&& visit)
+{
+    for(uint32_t pos:{1u,2u,3u,4u})
+    {
+        ContactCase c(31,33,3,true,true,pos,0,true);
+        c.accelerationStep.w=1.0f/240;
+        addJoints(c,c.ends[1]);
+        if(!visit(c)) return false;
+    }
+    for(uint32_t n:{1u,31u,32u,33u,129u})
+    for(uint32_t slabs:{1u,3u,33u})
+    for(uint32_t mode:{0u,1u,2u})
+    {
+        ContactCase c(n,slabs,mode==2 ? 3 : 1,true,true,mode==1 ? 1 : 4,mode==0 ? 0 : 2,mode!=1);
+        addJoints(c,mode==2 ? c.ends[1] : c.ends.back());
+        if(!visit(c)) return false;
+    }
+    return true;
+}
 
 template<typename Visitor> bool visitContacts(Visitor&& visit)
 {

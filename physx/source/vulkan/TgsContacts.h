@@ -14,6 +14,8 @@ struct ContactStream
     // Width is PxSceneDesc::gpuMaxNumStaticPartitions, independent of the
     // dynamic partition limit. Each body owns a contiguous run on the GPU.
     PxU32 staticCount = 0, staticWidth = 0;
+    bool joints = false;
+    PxU64 jointBase(const AverageParams& p) const { return staticBase(p)+staticWords(p); }
     PxU64 patches(const AverageParams& p) const { return PxU64(p.averageBase/192)*32+staticCount; }
     PxU64 staticBase(const AverageParams& p) const
     {
@@ -48,16 +50,20 @@ class TgsContacts final : public ComputePass
         PxU32 stage, rowSize;
         float elapsed, minPen;
         PxU32 staticCount, staticWidth, staticBase, patches;
-        PxU32 jobs;
+        PxU32 jobs,jointBase;
     } params = {};
     PxU32 partitions = 0;
     const PxU32* ends = NULL;
-    enum Stage { Claim, Check, Mark, Solve, ClaimStatic, SolveStatic, MergeStatic };
+    ComputePass mixed;
+    bool joints=false;
+    enum Stage { Claim, Check, Mark, Solve, ClaimStatic, SolveStatic, MergeStatic, Conclude, Reports };
     void dispatch(VkCommandBuffer target, Stage stage, PxU32 first, PxU32 end);
-    explicit TgsContacts(Context& context) : ComputePass(context) {}
+    explicit TgsContacts(Context& context) : ComputePass(context),mixed(context) {}
     bool init();
     bool prepare(const AverageParams& p, const ContactStream& stream, const Buffer& velocities,
                  const Buffer& active, const Buffer& status);
+    void conclude(VkCommandBuffer target) { if(joints) dispatch(target,Conclude,0,params.patches); }
+    void reports(VkCommandBuffer target) { if(joints) dispatch(target,Reports,0,params.patches); }
     void validate(VkCommandBuffer target);
     void mark(VkCommandBuffer target, float elapsed, float minPen);
     void solve(VkCommandBuffer target);

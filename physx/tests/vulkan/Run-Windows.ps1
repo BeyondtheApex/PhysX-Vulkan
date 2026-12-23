@@ -44,6 +44,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]TgsAverage.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsBodies.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsContacts.inl') -or
+                !($dependencies -match 'vulkan[/\\]TgsJointSolve.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsRouting.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPre.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPost.inl') -or
@@ -116,7 +117,16 @@ function New-TgsReference {
     $hull.Value | Set-Content "$build/ReferenceBoxHull.inl" -Encoding utf8NoBOM
     nvcc "-I$build" -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @flags "-I$Workspace/upstream/PhysX/physx/source/gpusolver/src/CUDA" -c "$PSScriptRoot/TgsReference.cu" -o "$build/tgs-driver.obj"
     if ($LASTEXITCODE) { throw 'TGS reference driver compilation failed' }
-    link /nologo "$build/tgs-driver.obj" $solver $prep $pre $initStatic $post $primitive $box $changeKernels $meshKernels $narrowKernels $hfMid $hfNarrow $postMeshKernels $mergeMeshKernels $finishMeshKernels "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib "/out:$bin/tgs-reference.exe"
+    # Keep the shipped fast-math kernel. Compile a second copy of the pinned
+    # source with a correctly rounded friction-cone sqrt for mixed joint graphs.
+    # Only solveBlockUnified is invoked from this copy, never integration.
+    $rename = [regex]::Matches((Get-Content $unit.file -Raw),'extern "C"\s+__(?:host|global)__[^;{]*?void\s+(\w+)\(') |
+        ForEach-Object { "-D"+$_.Groups[1].Value+"=accurate_"+$_.Groups[1].Value }
+    $rename += '-DartiSolveBlockPartitionTGSInternal=accurate_artiSolveBlockPartitionTGSInternal',
+               '-DsolveBlockPartitionTGSInternal=accurate_solveBlockPartitionTGSInternal'
+    nvcc "-arch=sm_$CudaArch" -use_fast_math -ftz=true -prec-div=false -prec-sqrt=true -std=c++14 -Xcompiler=-MD @flags @rename -c $unit.file -o "$build/cone-control.obj"
+    if ($LASTEXITCODE) { throw 'Friction cone control compilation failed' }
+    link /nologo "$build/tgs-driver.obj" "$build/cone-control.obj" $solver $prep $pre $initStatic $post $primitive $box $changeKernels $meshKernels $narrowKernels $hfMid $hfNarrow $postMeshKernels $mergeMeshKernels $finishMeshKernels "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib "/out:$bin/tgs-reference.exe"
     if ($LASTEXITCODE) { throw 'TGS reference link failed' }
     # A concurrent replay must never see a truncated or partially written file.
     $pending = Join-Path $build ("tgs-" + [Guid]::NewGuid().ToString('N') + ".partial")
@@ -155,6 +165,12 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($contacts -match 'NoContraction') -or !($contacts -match ' Fma ') -or
         !($contacts -match 'OpAtomicCompareExchange') -or !($contacts -match 'OpAtomicOr')) {
         throw 'TGS contact shader lost arithmetic or ownership checks'
+    }
+    $joint = spirv-dis "$build/vulkan/TgsJointSolve.spv"
+    if ($LASTEXITCODE -or !($joint -match 'NoContraction') -or !($joint -match ' Fma ') -or
+        !($joint -match 'OpAtomicCompareExchange') -or !($joint -match 'OpAtomicOr') -or
+        ($joint -match 'OpGroupNonUniform') -or ($joint -match ' Binding [4-9]')) {
+        throw 'TGS joint shader lost arithmetic, ownership checks or portable binding layout'
     }
     $prepModule = spirv-dis "$build/vulkan/TgsPrep.spv"
     if ($LASTEXITCODE -or !($prepModule -match ' Fma ') -or !($prepModule -match 'OpAtomicExchange') -or

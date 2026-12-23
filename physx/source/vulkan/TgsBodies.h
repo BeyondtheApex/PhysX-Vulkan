@@ -20,7 +20,7 @@ class TgsBodies final : public ComputePass
         PxU32 averageBase, op, rowSize;
         float invDt;
         TgsVector gravityDt;
-        PxU32 ringSize;
+        PxU32 ringSize,jointBase;
     } params = {};
     enum Stage { Validate, Initialize, Accelerate, Integrate, Scatter, WriteBack, ClaimInputs, CheckOutputs };
     void dispatch(Stage stage);
@@ -35,7 +35,8 @@ public:
     // report, 1024 invalid or duplicate entry, 2048 body conflict within a
     // partition, 4096 insufficient row capacity, 8192 invalid static contact,
     // 16384 invalid or duplicate node, 32768 invalid rigid body input,
-    // 65536 failed primitive generation or stale/incompatible manager).
+    // 65536 failed primitive generation or stale/incompatible manager,
+    // 131072 invalid or unexpected joint lane).
     // FrameStream also treats the solver bodies, generated prep frames and
     // node-to-solver map as scratch. Scene body state commits in finishFrame.
     // Generated references, headers and current cache
@@ -50,7 +51,8 @@ public:
         // One immutable frame validation result precedes the report claims.
         const PxU64 claims = raw ? 1+(PxU64(raw->forceCount)+raw->reportCount+31)/32 : 0;
         const PxU64 routingBytes = raw && raw->plan ? 4+stream->patches(p)*12+raw->plan->tableBytes() : 0;
-        return (stream->staticBase(p)+stream->staticWords(p)+primitiveWords(raw)+claims)*sizeof(PxU32)+routingBytes;
+        const PxU64 jointWords=stream->joints ? PxU64(p.bodies)*13 : 0;
+        return (stream->jointBase(p)+jointWords+primitiveWords(raw)+claims)*sizeof(PxU32)+routingBytes;
     }
     // Only for compact streams. Returns the byte offset of a uint32 GPU
     // result, the exact row requirement (UINT32_MAX if unrepresentable).
@@ -64,7 +66,11 @@ public:
                     const ContactStream* stream=NULL, const PrepStream* raw=NULL,const FrameStream* input=NULL);
     void markContacts(float elapsed, float minPen) { if(hasContacts) contacts.mark(cmd,elapsed,minPen); }
     void solveContacts() { if(hasContacts) contacts.solve(cmd); }
-    void writeContactReports() { if(hasPrep) prep.dispatch(cmd,TgsPrep::Reports); }
+    void writeContactReports()
+    {
+        if(hasContacts) contacts.reports(cmd);
+        if(hasPrep) prep.dispatch(cmd,TgsPrep::Reports);
+    }
     void finishFrame() { if(hasFrame) frame.integrate(cmd); }
     // Complete rigid contact iteration loop after initialize(). With substep
     // forces disabled, frame.gather integrates external forces. Without a
@@ -73,6 +79,6 @@ public:
     void accelerate() { dispatch(Accelerate); }
     void reduce();
     void propagate(bool velocityIteration);
-    void writeBack() { dispatch(WriteBack); }
+    void writeBack() { dispatch(WriteBack); if(hasContacts) contacts.conclude(cmd); }
 };
 } }

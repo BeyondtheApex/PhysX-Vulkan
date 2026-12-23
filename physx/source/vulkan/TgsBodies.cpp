@@ -15,7 +15,7 @@ void dependency(VkCommandBuffer cmd, VkPipelineStageFlags stage, VkAccessFlags w
 
 bool TgsBodies::init()
 {
-    static_assert(sizeof(Params)==52, "TGS body constants");
+    static_assert(sizeof(Params)==56, "TGS body constants");
     static const PxU32 code[] = {
 #include "TgsBodies.inl"
     };
@@ -98,7 +98,8 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     const PxU32 width = plan ? plan->maxPartitions() : stream ? stream->partitions : 1;
     if(raw && p.slabs>1 && (!width || width>32 || (width&(width-1)))) return false;
     const PxU32 ring = raw && p.slabs>1 ? 32/width : 1;
-    params = {PxU32(total),p.start,p.slabs,p.outputBase,p.averageBase,0,0,invDt,gravityStepDt,ring};
+    params = {PxU32(total),p.start,p.slabs,p.outputBase,p.averageBase,0,0,invDt,gravityStepDt,ring,
+              stream && stream->joints ? PxU32(stream->jointBase(p)) : 0u};
     const Buffer* buffers[] = {&velocities,&refs,&bodies,&status};
     updateBindings(buffers,4);
     if(plan && !routing.prepare(cmd,*plan,p,*stream,raw->source,refs,status,routeBase))

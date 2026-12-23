@@ -10,7 +10,7 @@ struct Params {
     uint averageBase, op, rowSize;
     float invDt;
     float4 gravityDt;
-    uint ringSize;
+    uint ringSize,jointBase;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<float4> v;
@@ -167,6 +167,19 @@ void main(uint3 tid : SV_DispatchThreadID)
     }
     if (p.op == 2 && i >= p.start) accelerate(i,outIdx,p.total);
     if (p.op == 3 && i != 0) integrate(i,outIdx);
+    // Coalesced snapshots for joint lanes keep the descriptor count at four.
+    // Inertia is immutable throughout a solve, delta rotation is not.
+    if(p.jointBase!=0 && i>=p.start && (p.op==1 || p.op==3)) {
+        uint dst=p.jointBase+i-p.start,stride=p.total-p.start;
+        [unroll] for(uint k=0;k<4;k++) status[dst+k*stride]=asuint(bodies[i].rotation[k]);
+        if(p.op==1) {
+            [unroll] for(uint j=0;j<3;j++) {
+                status[dst+(4+j)*stride]=asuint(bodies[i].inertia0[j]);
+                status[dst+(7+j)*stride]=asuint(bodies[i].inertia1[j]);
+                status[dst+(10+j)*stride]=asuint(bodies[i].inertia2[j]);
+            }
+        }
+    }
     if (p.op == 5 && i >= p.start) {
         float4 b = v[outIdx+p.total], c = v[outIdx+2*p.total];
         bodies[i].motionLinear = float4(b.zw,c.x,0.0)*p.invDt;

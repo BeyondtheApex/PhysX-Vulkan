@@ -184,6 +184,9 @@ struct ContactStats
     unsigned differing=0, compared=0, slipping=0, sticking=0, loaded=0;
     unsigned packedRows=0,reservedRows=0;
     unsigned staticLanes=0,staticJobs=0;
+    unsigned jointCount=0,brokenCount=0,jointRows=0;
+    unsigned splitCount=0,splitOutliers=0;
+    float maxPhysical=0;
     float maxAbs=0;
     bool valid=true;
 
@@ -194,6 +197,21 @@ struct ContactStats
         if(error==0) return;
         ++differing;
         maxAbs=std::max(maxAbs,error);
+        // The first six components of a velocity record are velocities.
+        // Displacements in the remaining slots always use the ordinary gate.
+        const size_t axis=(index/4)%96/32;
+        const bool split=splitCount && (axis==0 || (axis==1 && index%4<2));
+        if(!split) maxPhysical=std::max(maxPhysical,error);
+        // A mixed graph's first partition activates every slab. The raw
+        // per-slab velocities are scaled by that reference count. A delta
+        // beyond the normal FP32 bound is only attributable to the CUDA
+        // sqrt approximation if the entire precise-cone replay is exact.
+        if(split && error>8*std::numeric_limits<float>::epsilon() &&
+           error<=splitCount*std::numeric_limits<float>::epsilon())
+        {
+            ++splitOutliers;
+            return;
+        }
         // FP32 envelope for velocities and impulses after five contact solves.
         // The reference uses approximations for division and sqrt. Control
         // decisions, input data, row metadata and untouched lanes remain exact.
@@ -226,12 +244,19 @@ struct ContactStats
                 c.velocities[idx].w=v[idx].w;
             }
         };
+        if(c.jointBatches && c.jointBatches!=c.ends.back() && !c.preciseCone)
+        {
+            if(c.jointBatches<c.ends[0] || std::find(c.refs.begin(),c.refs.end(),0xffffffffu)!=c.refs.end())
+                return false;
+            splitCount=c.p.slabs;
+        }
         for(const auto& patch:c.patches) if(patch.bodyA!=0xffffffffu && patch.slab!=0xffffffffu)
         {
             check(patch.outA,32);
             check(patch.outB,32);
         }
         for(const auto r:c.refs) if(r!=0xffffffffu) check(r,32);
+        splitCount=0;
         for(unsigned i=0;i<c.p.bodies;++i) check(c.p.outputBase+c.p.start+i,c.p.bodies+c.p.start);
         return !std::memcmp(c.velocities.data(),buffer.mapped,buffer.size);
     }
@@ -262,10 +287,40 @@ struct ContactStats
             packedRows+=cursor;
             reservedRows+=unsigned(c.rows.size());
         }
-        if(!ref || !checkBytes(data.mapped,c.patches.data(),offset,"patch")) return false;
         const auto* actual=reinterpret_cast<const vk::TgsContactRow*>(static_cast<const char*>(data.mapped)+offset);
+        size_t jointEnd=0;
+        for(unsigned lane=0;lane<c.jointBatches*32;++lane)
+        {
+            auto& p=c.patches[lane];
+            if(p.bodyA==0xffffffffu) continue;
+            vk::TgsJointHeader a,b;
+            std::memcpy(&a,static_cast<const char*>(data.mapped)+lane*sizeof(a),sizeof(a));
+            std::memcpy(&b,&p,sizeof(b));
+            if(b.firstRow!=jointEnd || b.count>20 || b.units!=b.storage(b.count) ||
+               jointEnd+b.units>c.rows.size() || a.broken!=b.broken) return false;
+            ++jointCount;
+            brokenCount+=b.broken;
+            vector(a.linearImpulse,b.linearImpulse,"joint linear impulse",lane);
+            vector(a.angularImpulse,b.angularImpulse,"joint angular impulse",lane);
+            std::memcpy(&p,&b,sizeof(b));
+            for(unsigned k=0;k<b.count;++k)
+            {
+                const size_t pos=sizeof(vk::TgsJointBasis)+k*sizeof(vk::TgsJointRow);
+                auto* dst=reinterpret_cast<char*>(&c.rows[jointEnd])+pos;
+                vk::TgsJointRow r,s;
+                std::memcpy(&r,reinterpret_cast<const char*>(actual+jointEnd)+pos,sizeof(r));
+                std::memcpy(&s,dst,sizeof(s));
+                if(r.impulse<s.lower || r.impulse>s.upper || s.impulse<s.lower || s.impulse>s.upper) return false;
+                sample(r.impulse,s.impulse,"1D row",jointRows++);
+                s.impulse=r.impulse;
+                std::memcpy(dst,&s,sizeof(s));
+            }
+            jointEnd+=b.units;
+        }
+        if(!ref || !checkBytes(data.mapped,c.patches.data(),offset,"patch")) return false;
         for(const auto& patch:c.patches) if(patch.bodyA!=0xffffffffu)
         {
+            if(patch.flags&vk::TgsJointHeader::Joint) continue;
             bool supported=false;
             for(unsigned i=0;i<patch.normalCount;++i)
             {
@@ -281,7 +336,7 @@ struct ContactStats
                 else ++sticking;
             }
         }
-        for(size_t i=0;i<c.rows.size();++i)
+        for(size_t i=jointEnd;i<c.rows.size();++i)
         {
             sample(actual[i].impulse,c.rows[i].impulse,"impulse",i);
             c.rows[i].impulse=actual[i].impulse;
@@ -405,6 +460,7 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
         if(!frame && (!h[10].create(pass.ctx,contacts->marked.size()*4,true) ||
            !h[8].create(pass.ctx,contacts->history.size()*4,true))) return false;
         stream.rows=uint32_t(contacts->rows.size());
+        stream.joints=contacts->jointBatches!=0;
         stream.partitions=uint32_t(contacts->ends.size());
         stream.ends=route ? plan.ends() : contacts->ends.data();
     }
@@ -466,6 +522,9 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
         for(unsigned j=0;j<4;++j)
             samples[j]={contacts->patches.size()*sizeof(vk::TgsContactPatch)+j*sizeof(vk::TgsContactRow)+
                         offsetof(vk::TgsContactRow,impulse),(step*4+j)*4,4};
+        if(contacts->jointBatches) for(unsigned j=0;j<4;++j)
+            samples[j].srcOffset=contacts->patches.size()*sizeof(vk::TgsJointHeader)+sizeof(vk::TgsJointBasis)+
+                                 j*sizeof(vk::TgsJointRow)+offsetof(vk::TgsJointRow,impulse);
         vkCmdCopyBuffer(cmd,d[5].handle,h[8].handle,4,samples);
         barrier(cmd,copy,0,compute,0);
     };
@@ -787,6 +846,51 @@ bool runBodies(vk::TgsBodies& pass,std::istream& ref)
     std::printf("Loaded patches %u, slipping %u, sticking %u, bitwise uninstrumented replay\n",
                 stats.loaded,stats.slipping,stats.sticking);
     if(!stats.valid || !stats.slipping || !stats.sticking) return false;
+    ContactStats joints;
+    unsigned controls=0,controlSamples=0,controlDiffs=0;
+    for(unsigned fault=0;fault<4;++fault)
+    {
+        regression::ContactCase bad(33,2,2,true,true);
+        regression::addJoints(bad,2);
+        auto& h=bad.patches[0];
+        if(fault==0) h.broken=21; // joint row count
+        if(fault==1) h.normalCount--; // arena span
+        if(fault==2) h.reserved1=4; // orthogonal axis count
+        if(fault==3) h.frictionCount=1; // invalid shared field
+        if(!testBodies(pass,ref,bad,true,maxRotation,131072,&bad,&joints)) return false;
+    }
+    cases=0;
+    if(!regression::visitJoints([&](regression::ContactCase& c) {
+        const unsigned prior=joints.splitOutliers;
+        auto control=c;
+        if(!testBodies(pass,ref,c,true,maxRotation,0,&c,&joints) || !joints.valid)
+        {
+            std::fprintf(stderr,"TGS joint case %u bodies=%u slabs=%u partitions=%zu\n",
+                         cases,c.p.bodies,c.p.slabs,c.ends.size());
+            return false;
+        }
+        if(c.jointBatches!=c.ends.back())
+        {
+            ContactStats precise;
+            control.preciseCone=true;
+            // readVelocities replaces the expected samples with the actual
+            // device bytes. Require identical Vulkan results on both replays.
+            if(!testBodies(pass,ref,control,true,maxRotation,0,&control,&precise) || !precise.valid ||
+               std::memcmp(c.velocities.data(),control.velocities.data(),c.velocities.size()*sizeof(c.velocities[0])) ||
+               (prior!=joints.splitOutliers && precise.differing)) return false;
+            ++controls;
+            controlSamples+=precise.compared;
+            controlDiffs+=precise.differing;
+        }
+        ++cases;
+        return true;
+    })) return false;
+    if(!joints.jointRows || !joints.brokenCount || joints.brokenCount==joints.jointCount) return false;
+    std::printf("TGS joints: %u cases, %u joints, %u rows, %u broken, max abs %.9g, 4 malformed packets rejected\n",
+                cases,joints.jointCount,joints.jointRows,joints.brokenCount,double(joints.maxAbs));
+    std::printf("Joint state: %u/%u numeric differences, max outside split velocity pool %.9g, %u split outliers\n",
+                joints.differing,joints.compared,double(joints.maxPhysical),joints.splitOutliers);
+    std::printf("Precise cone control: %u cases, %u/%u numeric differences\n",controls,controlDiffs,controlSamples);
     ContactStats generated;
     DeviceBuffers retained(pass.ctx);
     for(unsigned fault=0;fault<8;++fault)

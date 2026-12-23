@@ -7,7 +7,7 @@ struct Params {
     uint stage, rowSize;
     float elapsed, minPen;
     uint staticCount, staticWidth, staticBase, patches;
-    uint jobs;
+    uint jobs,jointBase;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<float4> velocities;
@@ -52,8 +52,20 @@ void claim(uint dst, uint key)
     InterlockedCompareExchange(status[owner(dst)],0u,key+1,old);
     if (old != 0) InterlockedOr(status[0],8u);
 }
-void validate(uint4 ids, uint4 routing, uint frictionCount)
+void validate(uint4 ids, uint4 routing, uint4 meta)
 {
+    uint frictionCount=meta.x;
+    if((ids.w&0x80000000u)!=0) {
+#ifdef TGS_JOINTS
+        if(meta.x!=0 || meta.y>20 || meta.w>3 || routing.w!=2+(3*meta.y+1)/2)
+#endif
+        {
+            InterlockedOr(status[0],131072u);
+            // Still validate velocity ownership, without claiming bad rows.
+            frictionCount=0;
+            routing.w=0;
+        }
+    }
     if(p.stage==4 && (ids.x<p.start || ids.x>=p.total || ids.y>=p.start || ids.z!=0xffffffffu)) {
         InterlockedOr(status[0],8192u);
         return;
@@ -138,7 +150,7 @@ float frictionImpulse(Row r, State a, State b, float3 tangent, float2 refs, floa
     if (!twist) {
         va += inner(a.linear,tangent);
         vb += inner(b.linear,tangent);
-        float error = mad(-target,p.elapsed,r.ra.w)+inner(r.ra.xyz,a.da)-inner(r.rb.xyz,b.da)+inner(a.dp-b.dp,tangent);
+        precise float error = mad(-target,p.elapsed,r.ra.w)+inner(r.ra.xyz,a.da)-inner(r.rb.xyz,b.da)+inner(a.dp-b.dp,tangent);
         target = mad(-error,bias.w,target);
     }
     return mad(vb-va,scale,mad(target,scale,r.response.z));
@@ -164,9 +176,23 @@ float frictionLength(float squared)
     return mad(residual,0.5/estimate,estimate);
 }
 
+#ifdef TGS_JOINTS
+#include "TgsJoint.slangh"
+#endif
+
 void solvePatch(uint h,inout State a,inout State b,float2 refs,bool marking)
 {
     uint4 ids=stream[h],routing=stream[h+1];
+#ifdef TGS_JOINTS
+    if((ids.w&0x80000000u)!=0) {
+        if(marking) {
+            uint word=(ids.z/32)*p.stride,bit=1u<<(ids.z%32);
+            InterlockedOr(active[word+ids.x],bit);
+            InterlockedOr(active[word+ids.y],bit);
+        } else solveJoint(h,a,b,refs);
+        return;
+    }
+#endif
     uint frictionCount=stream[h+2].x;
     float4 axis = asfloat(stream[h+4]);
     float4 bias = asfloat(stream[h+7]);
@@ -209,7 +235,8 @@ void solvePatch(uint h,inout State a,inout State b,float2 refs,bool marking)
             // Both axes use the same incoming velocities before cone projection.
             float ix = frictionImpulse(x,a,b,t0.xyz,refs,bias,false);
             float iy = frictionImpulse(y,a,b,t1.xyz,refs,bias,false);
-            float magnitude = frictionLength(mad(ix,ix,iy*iy));
+            precise float squared = mad(ix,ix,iy*iy);
+            float magnitude = frictionLength(squared);
             if (magnitude > staticLimit) {
                 precise float ratio = min(dynamicLimit,magnitude)*(1.0/magnitude);
                 ix *= ratio;
@@ -303,9 +330,17 @@ void main(uint3 tid : SV_DispatchThreadID)
     uint i=tid.x+tid.y*p.rowSize;
     if(p.stage>=4) {
         if(i>=p.end) return;
+#ifdef TGS_JOINTS
+        if(p.stage>=7) {
+            uint4 tag=stream[8*i];
+            if(status[0]==0 && tag.x!=0xffffffffu && (tag.w&0x80000000u)!=0)
+                finishJoint(8*i,p.stage==7);
+            return;
+        }
+#endif
         if(p.stage==4) {
             uint base=(p.batchCount*32+i)*8;
-            validate(stream[base],stream[base+1],stream[base+2].x);
+            validate(stream[base],stream[base+1],stream[base+2]);
         } else if(status[0]==0) {
             if(p.stage==5) solveStatic(i,outputBase);
             else mergeStatic(i,outputBase);
@@ -326,9 +361,8 @@ void main(uint3 tid : SV_DispatchThreadID)
     }
     if (ids.x == 0xffffffffu) return;
     uint4 routing = stream[h+1];
-    uint frictionCount = stream[h+2].x;
     if (p.stage == 0) {
-        validate(ids,routing,frictionCount);
+        validate(ids,routing,stream[h+2]);
         return;
     }
     if (status[0]!=0) return;

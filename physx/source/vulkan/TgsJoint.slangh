@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+// One invocation owns a whole joint. Its rows are a sequential dependency
+// chain, independent of subgroup width. The two endpoints share the same
+// cyclic velocity routing and per-iteration reference counts as contacts.
+float3 jointVector(uint body,uint field)
+{
+    uint stride=p.total-p.start,base=p.jointBase+body-p.start+field*stride;
+    return asfloat(uint3(status[base],status[base+stride],status[base+2*stride]));
+}
+static const uint outputForce=2,keepBias=4,orthoTarget=16,isSpring=32,inequality=64;
+
+float3 jointRotate(uint body,float3 v)
+{
+    float4 q=float4(jointVector(body,0),asfloat(status[p.jointBase+body-p.start+3*(p.total-p.start)]));
+    v*=2.0;
+    return mad(q.xyz,inner(q.xyz,v),mad(v,mad(q.w,q.w,-0.5),cross(q.xyz,v)*q.w));
+}
+
+float3 jointInertia(uint body,float3 v)
+{
+    return mad(jointVector(body,10),v.z,mad(jointVector(body,4),v.x,jointVector(body,7)*v.y));
+}
+
+void solveJoint(uint h,inout State a,inout State b,float2 refs)
+{
+    uint4 ids=stream[h];
+    uint n=stream[h+2].y;
+    uint basis=p.patches*8+stream[h+1].z*4;
+    float4 r0=asfloat(stream[h+3]),r1=asfloat(stream[h+4]);
+    float2 inertias=asfloat(stream[h+5].xy)*refs;
+    float2 mass=float2(r0.w,r1.w)*refs;
+    float3 ra=jointRotate(ids.x,r0.xyz);
+    bool fixedB=ids.y<p.start;
+    float3 rb=r1.xyz;
+    if(!fixedB) rb=jointRotate(ids.y,r1.xyz);
+    precise float3 ma=(ra+a.dp)-r0.xyz;
+    precise float3 mb=(rb+b.dp)-r1.xyz;
+    float4 u[3],v[3];
+    float3 error;
+    [unroll] for(uint k=0;k<3;k++) {
+        u[k]=asfloat(stream[basis+k]);
+        v[k]=asfloat(stream[basis+3+k]);
+        error[k]=v[k].w+(inner(u[k].xyz,a.da)-inner(v[k].xyz,b.da));
+    }
+    for(uint i=0;i<n;i++) {
+        uint row=basis+8+6*i;
+        float4 la=asfloat(stream[row]),lb=asfloat(stream[row+1]);
+        float4 aa=asfloat(stream[row+2]),ab=asfloat(stream[row+3]);
+        float4 limits=asfloat(stream[row+4]);
+        uint flags=stream[row+5].x;
+        float3 ja=jointInertia(ids.x,aa.xyz+cross(ra,la.xyz));
+        float3 jb=0;
+        if(!fixedB) jb=jointInertia(ids.y,ab.xyz+cross(rb,lb.xyz));
+        float initial=la.w;
+        if((flags&orthoTarget)!=0) {
+            float3 proj;
+            [unroll] for(uint t=0;t<3;t++)
+                proj[t]=(inner(ja,u[t].xyz)+inner(jb,v[t].xyz))*u[t].w;
+            ja-=mad(u[2].xyz,proj.z,mad(u[0].xyz,proj.x,u[1].xyz*proj.y));
+            jb-=mad(v[2].xyz,proj.z,mad(v[0].xyz,proj.x,v[1].xyz*proj.y));
+            initial=mad(-lb.w,inner(error,proj),initial);
+        }
+        bool spring=(flags&isSpring)!=0;
+        float angular=inner(ja,a.da)-inner(jb,b.da);
+        float motion=mad(angular,limits.w,inner(la.xyz,ma)-inner(lb.xyz,mb));
+        float resolved=spring ? motion : mad(-ab.w,p.elapsed,motion);
+        float respA=mad(mass.x,inner(la.xyz,la.xyz),inner(ja,ja)*inertias.x);
+        float respB=mad(mass.y,inner(lb.xyz,lb.xyz),inner(jb,jb)*inertias.y);
+        float response=respA+respB;
+        float inv=response>0 ? 1.0/response : 0;
+        float bias=clamp(mad(resolved,lb.w,lb.w==0 ? 0 : initial),
+                         (flags&inequality)!=0 ? -asfloat(0x7f7fffffu) : -limits.z,limits.z);
+        float speedA=inner(a.linear,la.xyz)+inner(a.angular,ja);
+        float speedB=inner(b.linear,lb.xyz)+inner(b.angular,jb);
+        precise float factor=spring ? 1.0 : inv;
+        precise float vMul=factor*aa.w;
+        precise float target=factor*(bias+ab.w);
+        float old=asfloat(stream[row+5].y);
+        float force=clamp(old+mad(vMul,speedA-speedB,target),limits.x,limits.y);
+        stream[row+5].y=asuint(force);
+        float delta=force-old;
+        a.linear=mad(la.xyz,delta*mass.x,a.linear);
+        b.linear=mad(lb.xyz,-delta*mass.y,b.linear);
+        precise float3 da=ja*delta,db=jb*delta;
+        a.angular=mad(da,inertias.x,a.angular);
+        b.angular=mad(db,-inertias.y,b.angular);
+    }
+}
+
+// The velocity pass drops position bias except on KEEP_BIAS rows. Springs
+// keep accumulated forces but contribute no further correction.
+void finishJoint(uint h,bool conclude)
+{
+    uint n=stream[h+2].y;
+    uint row=p.patches*8+stream[h+1].z*4+8;
+    float3 linear=0,angular=0;
+    for(uint i=0;i<n;i++,row+=6) {
+        uint flags=stream[row+5].x;
+        if(conclude) {
+            if((flags&isSpring)!=0) {
+                stream[row].w=0;
+                stream[row+1].w=0;
+                stream[row+2].w=0;
+                stream[row+3].w=0;
+            } else if((flags&keepBias)==0) stream[row+1].w=0;
+        } else if((flags&outputForce)!=0) {
+            float impulse=asfloat(stream[row+5].y);
+            linear=mad(asfloat(stream[row].xyz),impulse,linear);
+            angular=mad(asfloat(stream[row+2].xyz),impulse,angular);
+        }
+    }
+    if(!conclude) {
+        angular-=cross(asfloat(stream[h+3].xyz),linear);
+        float2 limits=asfloat(stream[h+5].zw);
+        bool broken=(stream[h].w&1)!=0 && (frictionLength(inner(linear,linear))>limits.x ||
+                                            frictionLength(inner(angular,angular))>limits.y);
+        stream[h+2].z=uint(broken);
+        stream[h+6]=asuint(float4(linear,0));
+        stream[h+7]=asuint(float4(angular,0));
+    }
+}
