@@ -12,6 +12,7 @@
 #include <new>
 
 using namespace physx;
+extern "C" __global__ void stepArticulation1TTGS(const PxgArticulationCoreDesc*,float);
 extern "C" __global__ void artiSaveVelocity1TPGS(PxgArticulationCoreDesc*);
 extern "C" __global__ void artiApplyTgsSubstepForces(PxgArticulationCoreDesc*,float);
 extern "C" __global__ void artiOutputVelocity(PxgArticulationCoreDesc*,const PxgSolverCoreDesc*,bool);
@@ -413,9 +414,11 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
     // fixtures. Replay these batches with just the singular reciprocal
     // set to zero after setup, using the same unmodified solve kernels.
     const unsigned controlRuns=b.guarded?2u:1u;
-    for(unsigned run=0;run<controlRuns+unsigned(b.substeps || !b.tgs);++run)
+    const unsigned fixedRuns=controlRuns+unsigned(b.substeps || !b.tgs);
+    for(unsigned run=0;run<fixedRuns+unsigned(b.integrate);++run)
     {
-        const bool sequence=run==controlRuns;
+        const bool sequence=run>=controlRuns;
+        const bool integrate=run==fixedRuns;
         for(PxU32 a=0;a<n;++a)
         {
             const auto t=b.trees[a];
@@ -426,6 +429,17 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
             for(PxU32 i=0;i<t.count;++i)
             {
                 auto& l=links[a/32*nl+i];
+                if(integrate)
+                {
+                    const Frame& f=b.frames[t.first+i];
+                    auto quat=[](Vec q){return PxQuat(q.x,q.y,q.z,q.w);};
+                    const PxQuat relative=(quat(f.childQ)*quat(f.parentQ).getConjugate()).getNormalized();
+                    l.mRelativeQuat[lane]=make_float4(relative.x,relative.y,relative.z,relative.w);
+                    l.mPreTransform.q[lane]=l.mAccumulatedPose.q[lane];
+                    l.mPreTransform.p[lane]=l.mAccumulatedPose.p[lane];
+                    l.mDeltaQ[lane]=make_float4(0,0,0,1);
+                    storeSpatialVector(l.mPosMotionVelocity,zero,lane);
+                }
                 if(sequence) storeSpatialVector(l.mMotionVelocity,flat[t.first+i],lane);
                 storeSpatialVector(l.mScratchImpulse,zero,lane);
                 l.mNbStaticJoints[lane]=l.mNbStaticContacts[lane]=0;
@@ -521,6 +535,7 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
         const bool save=sequence && !b.tgs;
         std::vector<Vec> packed((save?4u:planes)*b.links.size());
         std::vector<SolverFeedback> feedback(b.links.size());
+        std::vector<StepState> poses(integrate?b.links.size():0);
         auto writeOutput=[&]()
         {
             checkCuda(cudaMemset(out.p,0xff,planes*planeSize*sizeof(float4)));
@@ -538,6 +553,12 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
                     feedback[t.first+i]={pack(loadSpatialVector(l.mSolverSpatialDeltaVel,lane)),
                                          pack(loadSpatialVector(l.mConstraintForces,lane))};
                     acceleration[t.first+i].velocity=pack(loadSpatialVector(l.mMotionVelocity,lane));
+                    if(integrate)
+                    {
+                        const auto p=l.mAccumulatedPose.p[lane],q=l.mAccumulatedPose.q[lane],delta=l.mDeltaQ[lane];
+                        poses[t.first+i]={{p.x,p.y,p.z,0},{q.x,q.y,q.z,q.w},{delta.x,delta.y,delta.z,delta.w},
+                                          pack(loadSpatialVector(l.mDeltaMotion,lane)),pack(loadSpatialVector(l.mPosMotionVelocity,lane))};
+                    }
                     if(save)
                     {
                         const auto pos=pack(loadSpatialVector(l.mPosMotionVelocity,lane));
@@ -554,16 +575,17 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
                 {
                     const auto& d=dofs[a/32*nd+j];
                     joint[t.dof+j].y=d.mJointVelocities[lane];
+                    if(integrate) joint[t.dof+j].w=d.mJointPositions[lane];
                     if(save) joint[t.dof+j].w=d.mPosJointVelocities[lane];
                 }
             }
             return writeArray(file,acceleration) && writeArray(file,joint) && writeState() &&
-                   writeArray(file,feedback) && writeArray(file,packed);
+                   writeArray(file,feedback) && writeArray(file,packed) && (!integrate || writeArray(file,poses));
         };
         if(sequence)
         {
-            // Repeat from the unconstrained state. Keep the displacement input
-            // fixed to isolate force propagation from pose integration.
+            // Repeat from the unconstrained state. Keep the force-only
+            // trace independent of the full TGS integration trace.
             bool saved=false;
             for(const auto it:b.iterations)
             {
@@ -585,7 +607,17 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
                 }
                 iterate(it);
                 if(!writeState()) return false;
-                if(b.tgs && !it.velocity && it.order!=BeforeContacts && !writeOutput()) return false;
+                if(b.tgs && !it.velocity && it.order!=BeforeContacts)
+                {
+                    if(integrate)
+                    {
+                        stepArticulation1TTGS<<<(blocks+3)/4,dim3(32,4)>>>(core.p,b.stepDt);
+                        checkCuda(cudaGetLastError());
+                        checkCuda(cudaDeviceSynchronize());
+                        for(PxU32 a=0;a<n;++a) if(trees[a/32].mStateDirty[a%32]) return false;
+                    }
+                    if(!writeOutput()) return false;
+                }
             }
             if(saved!=save || !writeOutput()) return false;
         }
@@ -605,6 +637,6 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
 bool writeArticulations(FILE* file)
 {
     for(unsigned i=0;i<regression::articulation::batchCount;++i) if(!cudaArticulation::writeBatch(file,regression::articulation::Batch(i))) return false;
-    std::printf("Upstream forwardDynamics: 15 articulation batches, 11 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, internal rows, PGS/TGS sweeps, velocity output, PGS position velocity save and TGS substep forces\n");
+    std::printf("Upstream forwardDynamics: 16 articulation batches, 12 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, internal rows, PGS/TGS sweeps, velocity output, PGS position velocity save, TGS substep forces and pose integration\n");
     return true;
 }

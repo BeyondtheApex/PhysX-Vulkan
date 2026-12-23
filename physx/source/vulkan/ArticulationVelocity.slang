@@ -103,6 +103,7 @@ void flushVelocity(uint a,uint4 t,bool save)
                 storePair(accelBase(i)+4,vel);
             }
         }
+        if(p.phase==15) continue; // Step consumes impulses without publishing solver planes.
         uint at=outputBase(i);
         if(save) at+=2*p.links;
         put(at,float4(vel.bottom,0));

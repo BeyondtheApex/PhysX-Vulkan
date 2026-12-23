@@ -65,6 +65,11 @@ Pair neg(Pair a) { return pairOf(-a.top,-a.bottom); }
 void storePair(uint at,Pair a) { spatial(at,a.top,a.bottom); }
 Pair displacement(uint i)
 {
+    if(p.setup==3 && p.phase!=10)
+    {
+        uint at=stepBase(i);
+        return pairOf(read3(at+3),read3(at+4));
+    }
     return pairOf(asfloat(controls[6*i+4].xyz),asfloat(controls[6*i+5].xyz));
 }
 #endif

@@ -8,6 +8,12 @@
 static const uint invalid=0xffffffff;
 uint controlBase(uint j) { return 6*p.links+5*j; }
 
+bool validPose(uint at)
+{
+    float4 q=asfloat(controls[at+1]);
+    float norm=mad(q.w,q.w,inner(q.xyz,q.xyz));
+    return all(isfinite(asfloat(controls[at].xyz))) && isfinite(norm) && abs(norm-1)<=1e-2;
+}
 void initialize(uint4 t)
 {
     for(uint i=t.x;i<t.x+t.y;++i)
@@ -17,6 +23,16 @@ void initialize(uint4 t)
         for(uint k=0;k<4;++k) scratch[feedbackBase(i)+k]=0;
         Pair d=displacement(i);
         if(!all(isfinite(d.top)) || !all(isfinite(d.bottom))) fail(256);
+        if(p.setup==3)
+        {
+            if(i!=t.x && (!validPose(6*i) || !validPose(6*i+2))) fail(256);
+            uint pose=stepBase(i);
+            put(pose,float4(links[i].position.xyz,0));
+            put(pose+1,links[i].rotation);
+            put(pose+2,float4(0,0,0,1));
+            storePair(pose+3,d);
+            storePair(pose+5,(Pair)0);
+        }
         uint sibling=invalid;
         if(i!=t.x)
         {
@@ -35,6 +51,7 @@ void initialize(uint4 t)
         if(!all(isfinite(f)) || any(f<0) || !all(isfinite(curve)) || any(curve<0) ||
            !isfinite(speed) || speed<0) fail(256);
         scratch[impulseBase(j)]=scratch[rowBase(j)+11];
+        if(p.setup==3) scratch[jointBase(j)].w=controls[c+1].x;
     }
 }
 

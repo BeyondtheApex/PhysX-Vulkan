@@ -7,7 +7,7 @@
 namespace regression { namespace articulation {
 using namespace physx::vk::articulation;
 using physx::vk::articulation::Vec;
-constexpr unsigned batchCount=15;
+constexpr unsigned batchCount=16;
 struct Batch
 {
     std::vector<Tree> trees;
@@ -16,7 +16,7 @@ struct Batch
     std::vector<Frame> frames;
     std::vector<Control> controls;
     float stepDt;
-    bool tgs,guarded;
+    bool tgs,guarded,integrate;
     unsigned velocityReads;
     std::vector<Iteration> iterations;
     std::vector<SelfImpulse> requests;
@@ -27,9 +27,10 @@ struct Batch
     explicit Batch(uint32_t mode) : gravityDt{0.75f,-9.81f,-1.25f,mode<2?1.f/60.f:1.f/120.f},substeps((mode&1)!=0),local(mode>=4)
     {
         tgs=mode%2!=0;
+        integrate=mode==11 || mode==13 || mode==15;
         velocityReads=mode>=10?3:2;
         guarded=mode==8 || mode==9;
-        if(mode>=12) substeps=false;
+        if(mode>=12 && mode!=15) substeps=false;
         stepDt=gravityDt.w/(tgs?4.f:1.f);
         for(uint32_t it=0;it<6;++it)
         {
@@ -106,6 +107,20 @@ struct Batch
                     b.externalLinear=vector(.35f);
                     b.externalAngular=vector(.5f);
                     b.cfmScale=.025f;
+                    if(mode==15)
+                    {
+                        // A common cyclic permutation takes local X to world Y.
+                        // Adjacent links differ by a half turn around local X.
+                        b.position=i?links[b.parent].position:Vec{};
+                        if(i) b.position.y+=.25f;
+                        Vec q=i?links[b.parent].rotation:Vec{};
+                        b.rotation=i?Vec{q.w,q.z,-q.y,-q.x}:Vec{.5f,.5f,.5f,.5f};
+                        if(!i && !b.fixedBase)
+                        {
+                            b.angular={.15f,-.25f,.4f,0};
+                            b.linear={.75f,-.125f,.5f,0};
+                        }
+                    }
                 }
                 for(uint32_t j=0;j<b.dofs;++j)
                 {
@@ -149,6 +164,8 @@ struct Batch
                             d.linear.z=-d.angularSpeed.y*.125f;
                         }
                         d.armatureEffort={.05f,.025f,.025f,0};
+                        if(mode==15 && (b.jointType==2 || b.jointType==3))
+                            d.angularSpeed.w=k%8<4?.5f:-.5f;
                     }
                     dofs.push_back(d);
                 }
@@ -191,6 +208,7 @@ struct Batch
             frames.push_back({vector(.5f),i%3?id:links[l.parent].rotation,
                               vector(.35f),i%5?id:l.rotation,{}});
             if(mode>=10) frames.back()={{.125f,0,0,0},id,{-.125f,0,0,0},id,{}};
+            if(mode==15 && l.parent!=i) frames.back().parentQ={1,0,0,0};
             for(uint32_t k=0;k<l.dofs;++k)
             {
                 uint32_t j=l.dof+k;
@@ -212,6 +230,12 @@ struct Batch
                     c.state.z*=.2f;
                     c.limits.x=-.01f;
                     c.limits.y=.01f;
+                    if(mode==15 && (l.jointType==2 || l.jointType==3))
+                    {
+                        c.motion=2;
+                        c.driveType=2;
+                        c.state.x=i%8<4?6.28318530718f:-6.28318530718f;
+                    }
                 }
                 controls.push_back(c);
             }

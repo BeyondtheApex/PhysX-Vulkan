@@ -53,7 +53,11 @@ float3 sphericalError(float4 qa,float4 qb,float3 target)
 float4 implicitDrive(Control c,float error,float unit,float reciprocal,out float bias,out float bound)
 {
     bias=bound=0;
-    if(c.driveType==2 || !any(c.gains.xy>0) || !any(c.gains.zw>0)) return 0;
+    if(!any(c.gains.xy>0) || !any(c.gains.zw>0)) return 0;
+    // eNONE clears the implicit coefficients but retains the SDK's
+    // configured impulse cap when gains and limits are still present.
+    bound=c.gains.z*(c.forces!=0?p.gravityDt.w:1.0);
+    if(c.driveType==2) return 0;
     float dt=p.tgs!=0?p.stepDt:p.gravityDt.w;
     float stiffness=c.gains.x,damping=c.gains.y,target=c.state.z;
     float a=dt*mad(dt,stiffness,damping);
@@ -64,7 +68,6 @@ float4 implicitDrive(Control c,float error,float unit,float reciprocal,out float
     precise float coefficient=stiffness*x*scale*dt;
     precise float speed=x*b*scale;
     bias=p.tgs!=0?coefficient*target:0;
-    bound=c.gains.z*(c.forces!=0?p.gravityDt.w:1.0);
     precise float first=coefficient*initial;
     float velocity=c.driveType==1?mad(coefficient,initial,speed):mad(x,b,first);
     return float4(velocity,coefficient,-x*a*scale,p.tgs!=0?1.0:1.0-x);

@@ -221,7 +221,7 @@ void center(uint a)
     if(!(total>0) || !isfinite(total)) { fail(16); return; }
     float im=1.0/total;
     put(1+a,float4(com*im,im));
-    if(p.setup==2) scratch[treeBase(a)]=uint4(t.first,t.count,t.dof,t.dofs);
+    if(p.setup>=2) scratch[treeBase(a)]=uint4(t.first,t.count,t.dof,t.dofs);
 }
 
 [numthreads(128,1,1)]

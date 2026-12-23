@@ -16,19 +16,19 @@ class ArticulationInertia final : public ComputePass
         float elapsed,bias,invDt;
         PxU32 flags;
     } p={};
-    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity;
+    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step;
     VkBuffer output=VK_NULL_HANDLE;
     bool recordSolver(VkCommandBuffer target,ComputePass& stage,PxU32 phase,PxU32 flags);
 public:
-    struct JointSetup { const Buffer& input; float stepDt; bool tgs; bool solve=false; };
-    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner) {}
+    struct JointSetup { const Buffer& input; float stepDt; bool tgs; bool solve=false; bool integrate=false; };
+    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner) {}
     bool init();
     // Scratch only. Check status before consuming COM or link results. Bindings must
     // remain unchanged until all recorded commands complete.
     // status (16 bytes), tree centers, inertia, then in local mode per-link
     // Motion and per-DOF world columns. World mode skips forward propagation.
     // Subtree[links], Projection[dofs], inverse root Blocks[trees],
-    // then Acceleration[links] and joint (acceleration, speed, unconstrained speed, saved PGS speed).
+    // then Acceleration[links] and joint (acceleration, speed, unconstrained speed, saved PGS speed or TGS coordinate).
     // Response[links] follows the joint state. Optional SelfDelta[pairs]
     // follows Response, then optional JointRow[dofs] for internal constraints.
     // Optional solver storage follows: SolverLink[links], Vec[dofs] of
@@ -36,19 +36,20 @@ public:
     // planes. The first two hold linear and angular output velocities.
     // The last two store TGS linear and angular displacement on output,
     // or PGS position-iteration velocities after recordSaveVelocity.
+    // Optional TGS StepState[links] stores accumulated poses and deltas.
     // Tree[trees] and five Vec per link for DFS follow.
     // The final pathCapacity Vec entries are shared
     // by ordered, disjoint [pathBegin,pathBegin+pathCount) slices. Reserve
     // one entry per edge between endpoints, across both branches.
     // The stack is transient and its unused entries are unspecified.
-    static PxU64 bytes(PxU32 trees,PxU32 links,PxU32 dofs,bool local,PxU32 pairs=0,PxU32 pathCapacity=0,bool setup=false,bool solve=false)
+    static PxU64 bytes(PxU32 trees,PxU32 links,PxU32 dofs,bool local,PxU32 pairs=0,PxU32 pathCapacity=0,bool setup=false,bool solve=false,bool integrate=false)
     {
         const PxU64 base=(1+PxU64(trees))*sizeof(articulation::Vec)+PxU64(links)*sizeof(articulation::Inertia)
               +(local?PxU64(links)*sizeof(articulation::Motion)+PxU64(dofs)*sizeof(articulation::WorldColumn):0)
               +PxU64(links)*sizeof(articulation::Subtree)+PxU64(dofs)*sizeof(articulation::Projection)
               +PxU64(trees)*sizeof(articulation::Blocks)+PxU64(links)*sizeof(articulation::Acceleration)
               +PxU64(dofs)*sizeof(articulation::Vec)+PxU64(links)*sizeof(articulation::Response);
-        return base+PxU64(pairs)*sizeof(articulation::SelfDelta)+((setup||solve)?PxU64(dofs)*sizeof(articulation::JointRow):0)
+        return base+(integrate?PxU64(links)*sizeof(articulation::StepState):0)+PxU64(pairs)*sizeof(articulation::SelfDelta)+((setup||solve)?PxU64(dofs)*sizeof(articulation::JointRow):0)
               +(solve?PxU64(links)*sizeof(articulation::SolverLink)+
                       PxU64(links)*sizeof(articulation::SolverFeedback)+
                       (PxU64(trees)+dofs+9*PxU64(links))*sizeof(articulation::Vec):0)
@@ -67,6 +68,9 @@ public:
     // PGS position/velocity boundary. Consume pending impulses and
     // preserve the link and joint speeds used for pose integration.
     bool recordSaveVelocity(VkCommandBuffer target);
+    // End a TGS position iteration. Consume pending impulses and advance
+    // joint coordinates, poses and accumulated motion by the configured dt.
+    bool recordStep(VkCommandBuffer target);
     // Consume pending impulses once, update joint and link speeds in place
     // and export solver planes. Can also be called on a clean tree.
     bool recordOutputVelocity(VkCommandBuffer target);
