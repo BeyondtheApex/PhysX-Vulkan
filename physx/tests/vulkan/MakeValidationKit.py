@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Package a tested Windows Release tree and its pinned CUDA references."""
+import argparse
+from pathlib import Path
+import json
+import subprocess
+import zipfile
+
+from Validate import BASE, FILES, PROGRAMS, REFERENCES, digest
+
+TESTS = Path(__file__).resolve().parent
+ENGINE = TESTS.parents[2]
+WORK = ENGINE.parent
+
+
+def revision(path):
+    def git(*args):
+        return subprocess.check_output(["git", "-C", path, *args], text=True).strip()
+    if git("status", "--porcelain"):
+        raise SystemExit(f"Uncommitted changes in {path}")
+    return git("rev-parse", "HEAD")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("--build", type=Path, default=WORK / "out/standalone/vk")
+    parser.add_argument("--reference", type=Path, default=WORK / "out/cuda")
+    args = parser.parse_args()
+    if revision(WORK / "upstream/PhysX") != BASE:
+        raise SystemExit("Unexpected upstream checkout")
+    candidate = revision(ENGINE)
+    binaries = args.build / "lib/bin/win.x86_64.vc143.md/release"
+    files = {f"bin/{name}": binaries / name for name in PROGRAMS}
+    files.update({f"ref/{name}": args.reference / name for name in REFERENCES})
+    files.update({"Validate.py": TESTS / "Validate.py", "CompareTraces.py": TESTS / "CompareTraces.py",
+                  "README.md": TESTS / "ValidationKit.md", "LICENSE.md": ENGINE / "physx/LICENSE.md",
+                  "LICENSE-repo.md": ENGINE / "LICENSE.md"})
+    if files.keys() != FILES:
+        raise SystemExit("Validation kit file list mismatch")
+    for program in ("bp", "tgs"):
+        log = args.build / f"{program}.log"
+        if (log.stat().st_mtime_ns < files[f"bin/{program}.exe"].stat().st_mtime_ns or
+                "Regression GPU " not in log.read_text(encoding="utf-8", errors="replace")):
+            raise SystemExit(f"Missing current {program} run. Run Run-Windows.ps1 first.")
+    with files["ref/tgs.ref"].open("rb") as f:
+        if not f.read(32).startswith(b"PhysX-4f5f4773/TGS/68\0"):
+            raise SystemExit("Unexpected TGS reference format")
+    manifest = {"format": 1, "base": BASE, "candidate": candidate,
+                "sha256": {k: digest(v) for k, v in sorted(files.items())}}
+    with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
+        for name, path in sorted(files.items()):
+            z.write(path, name)
+        z.writestr("manifest.json", json.dumps(manifest, indent=2))
+    print(digest(args.archive), args.archive)
+
+
+if __name__ == "__main__":
+    main()

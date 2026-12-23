@@ -282,7 +282,7 @@ bool edgeCases(PxPhysics& physics,DeviceContext& ctx)
        PxGetVulkanRigidDynamicData(*disabled,ctx,client.request)) return false;
     disabled->release();
     d.flags|=PxSceneFlag::eENABLE_BODY_ACCELERATIONS;
-    auto* automatic=physics.createScene(d);
+    auto* automatic=regressionDevice::independentScene(physics,d);
     if(!automatic) return false;
     auto* device=PxGetVulkanSceneContext(*automatic);
     if(!device || device==&ctx || PxGetVulkanRigidDynamicData(*automatic,ctx,client.request)) return false;

@@ -2,6 +2,17 @@
 
 目标基线为 PhysX SDK 5.9.1 的 `4f5f47733d72bc0966af6b1e469eb76acbae7d69`。上游参考副本位于 `D:\physx\upstream\PhysX`，改动在 `D:\physx\engine` 的 `vulkan` 分支。范围覆盖原 CUDA 功能和既有接入语义。下面的验证记录只代表对应代码路径。
 
+## 其他 Windows 显卡离线验证
+
+先在干净提交上运行下方完整 CUDA 对照和独立 Vulkan 构建，再在工作区根目录执行以下命令。打包脚本读取当前工作树版本与已有构建产物，不能仅凭 Git 提交号证明二进制来源。切换分支或修改测试后务必重建并更新参考文件。
+
+```powershell
+& ./engine/physx/tests/vulkan/Run-Windows.ps1 -OutputRoot D:/physx/out/standalone -OfflineReference D:/physx/out/cuda
+python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validation.zip
+```
+
+[目标机说明](tests/vulkan/ValidationKit.md)包含运行环境、选卡方法及结果字段。包内使用现有场景比较程序和求解器测试二进制。默认模式保留隐式设备选择，带 `--device N` 时显式创建独立上下文。两种模式都拒绝软件 CPU 设备。包内没有 CUDA DLL 或工具链。
+
 ## 复现
 
 在工作区根目录使用 PowerShell 7。默认使用 VS 中的 v143 14.44、Ninja、CMake、CUDA 12.8、Vulkan SDK 1.4.341.1 和 Python。`out/cuda` 与 `out/vk` 为两个独立 Release 构建目录。测试在独立进程加载各自的 DLL。

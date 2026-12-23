@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #ifndef TEST_CUDA
 #include "PxVulkanDirectGPUAPI.h"
+#include "RegressionDevice.h"
 #endif
 #include "PxPhysicsAPI.h"
 #include "extensions/PxDefaultAllocator.h"
@@ -20,6 +21,22 @@
 #include <cstdint>
 
 using namespace physx;
+
+#ifndef TEST_CUDA
+namespace regressionDevice
+{
+// Keep the independent context and lifetime checks when targeting a secondary GPU.
+PxScene* independentScene(PxPhysics& physics,const PxSceneDesc& desc)
+{
+    if(config.deviceIndex==0xffffffffu) return physics.createScene(desc);
+    auto* other=PxCreateVulkanContext(PxGetFoundation(),config);
+    if(!other) return nullptr;
+    auto* scene=PxCreateVulkanScene(physics,desc,*other);
+    other->release();
+    return scene;
+}
+}
+#endif
 
 struct Errors : PxErrorCallback
 {
@@ -383,7 +400,7 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
     desc.cudaContextManager=&context;
     auto* scene=physics.createScene(desc);
 #else
-    auto* scene=mode==Wake ? physics.createScene(desc) : PxCreateVulkanScene(physics,desc,context);
+    auto* scene=mode==Wake ? regressionDevice::independentScene(physics,desc) : PxCreateVulkanScene(physics,desc,context);
 #endif
     if(!scene) return false;
     PxConvexMesh* mesh=nullptr;
@@ -691,7 +708,7 @@ static bool testScene(PxPhysics& physics, DeviceContext& context, bool packIDs,b
 #else
     // Exercise the original API with its default solver and device selection.
     PxScene* scene=dynamics && solver==PxSolverType::ePGS && !packIDs ?
-        physics.createScene(desc) : PxCreateVulkanScene(physics,desc,context);
+        regressionDevice::independentScene(physics,desc) : PxCreateVulkanScene(physics,desc,context);
 #endif
     if(!scene || scene->getBroadPhaseType()!=PxBroadPhaseType::eGPU) return false;
     PxMaterial* material=physics.createMaterial(0.5f,0.5f,0.0f);
@@ -823,7 +840,7 @@ static bool testRejectedPair(PxPhysics& physics,DeviceContext& context,Errors& e
     return ok;
 }
 
-static bool testSceneOverflow(PxPhysics& physics,Errors& errors)
+static bool testSceneOverflow(PxPhysics& physics,DeviceContext& context,Errors& errors)
 {
     Dispatcher dispatcher;
     PxSceneDesc desc(physics.getTolerancesScale());
@@ -831,8 +848,8 @@ static bool testSceneOverflow(PxPhysics& physics,Errors& errors)
     desc.filterShader=filter;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
     desc.gpuDynamicsConfig.foundLostPairsCapacity=1;
-    // Exercise the unmodified scene factory and its implicit hardware selection.
-    PxScene* scene=physics.createScene(desc);
+    PxScene* scene=regressionDevice::config.deviceIndex==0xffffffffu ?
+        physics.createScene(desc) : PxCreateVulkanScene(physics,desc,context);
     if(!scene || scene->getBroadPhaseType()!=PxBroadPhaseType::eGPU) return false;
     auto* material=physics.createMaterial(0.5f,0.5f,0.0f);
     auto* shape=physics.createShape(PxSphereGeometry(0.5f),*material);
@@ -857,7 +874,11 @@ static bool testSceneOverflow(PxPhysics& physics,Errors& errors)
 
 int main(int argc,char** argv)
 {
+#ifdef TEST_CUDA
     if(argc!=3) return 2;
+#else
+    if(!regressionDevice::parse(argc,argv,3)) return 2;
+#endif
     const bool benchmarkAccess=!std::strcmp(argv[2],"--bench-articulation");
 #ifdef _MSC_VER
     FILE* trace=nullptr;
@@ -888,12 +909,12 @@ int main(int argc,char** argv)
     auto* bp=PxCreateBroadPhase(desc);
     std::puts("CUDA reference");
 #else
-    PxVulkanContextDesc config;
+    auto& config=regressionDevice::config;
     config.enableValidation=!benchmarkAccess;
     auto* context=PxCreateVulkanContext(*foundation,config);
     if(!context) return 6;
     auto* bp=PxCreateBroadPhase(desc,*context);
-    std::printf("Vulkan %s\n",context->getDeviceName());
+    regressionDevice::report(*context);
 #endif
     if(!bp || bp->getType()!=PxBroadPhaseType::eGPU || bp->getContextID()!=123) return 7;
     if(benchmarkAccess)
@@ -1039,7 +1060,7 @@ int main(int argc,char** argv)
     if(!testNoFallback(*physics,errors)) { std::puts("CPU substitution guard failed"); ok=false; }
     for(auto mode : {CpuHull,CpuMesh})
         if(!testRejectedPair(*physics,*context,errors,mode)) { std::puts("geometry guard failed"); ok=false; }
-    if(!testSceneOverflow(*physics,errors)) { std::puts("scene overflow guard failed"); ok=false; }
+    if(!testSceneOverflow(*physics,*context,errors)) { std::puts("scene overflow guard failed"); ok=false; }
     // A live broadphase holds a strong context reference.
     context->release();
     bp->release();

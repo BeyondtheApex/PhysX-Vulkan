@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "TgsFrameCases.h"
+#include "RegressionDevice.h"
 #include "DirectRigid.h"
 #include "SceneBodies.h"
 #include "DirectRigidCases.h"
@@ -1235,7 +1236,7 @@ bool runBodies(vk::TgsBodies& pass,std::istream& ref)
 
 int main(int argc,char** argv)
 {
-    if(argc!=2) return 2;
+    if(!regressionDevice::parse(argc,argv,2)) return 2;
     std::ifstream reference(argv[1],std::ios::binary);
     if(!reference) return 3;
     char format[sizeof(regression::referenceFormat)];
@@ -1248,10 +1249,11 @@ int main(int argc,char** argv)
     PxDefaultAllocator allocator;
     auto* foundation=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,errors);
     if(!foundation) return 4;
-    PxVulkanContextDesc config;
+    auto& config=regressionDevice::config;
     config.enableValidation=true;
     auto* context=PxCreateVulkanContext(*foundation,config);
     if(!context) return 5;
+    regressionDevice::report(*context);
     bool ok;
     {
         vk::TgsAverage kernel(*static_cast<vk::Context*>(context));
