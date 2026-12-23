@@ -7,7 +7,7 @@
 namespace particleFixture
 {
 using U=uint32_t;
-constexpr char version[]="PhysX-4f5f4773/Particles/5";
+constexpr char version[]="PhysX-4f5f4773/Particles/7";
 constexpr U groups=17,materials=5,stride=15;
 constexpr U sizes[]={1,31,128,129,1025,65539,8193,4095};
 struct V { float x,y,z,w; };
@@ -33,18 +33,30 @@ struct Case
     float spiky1() const { return 15.f/(3.14159265f*radius()*radius()*radius()); }
     float spiky2() const { return 30.f/(3.14159265f*radius()*radius()*radius()*radius()); }
     float boundary() const { return (mode&2)?.375f:0.f; }
+    U iterations() const { return diffuse()?0:n==8193?6:n==4095?5:n==128?4:0; }
+    bool skipPosition() const { return mode==3; }
+    float step() const { return (mode&1)?dt*.25f:dt; }
+    float coefficient() const { return (mode&2)?.8125f:1.f; }
+    float relaxation() const { return (mode&1)?.76f:1.125f; }
+    U workspace() const
+    {
+        const U a=4+8*groups+15*n,b=4+4*groups+16*n+2*n*limit();
+        return a>b?a:b;
+    }
     float dt,cell;
     V gravity;
     std::vector<V> state;
     std::vector<U> meta,aux;
-    std::vector<U> sorted,neighbors,fluid;
+    std::vector<U> sorted,neighbors,fluid,solved,updated;
     bool diffuse() const { return mode>=4; }
     Case(U size,U flags) : n(size),live(flags==6?0:flags==5?n*2/3:n),mode(flags),
         dt(n%2?1.f/60.f:1.f/128.f),cell(n%2?.375f:.125f),gravity{.172f,-9.81f,1.37f,0},
         state(4*n+1,V{9,8,7,6}),meta(restBase()+(hasRest()?4*n:0)),aux(4+(flags>=4?3:27)*n+1,0xbaadf00d),
         sorted(20*n+2*cells()+4,0xffffffff),neighbors(diffuse()?4:n*(3*limit()+1)+4,0xabcdef01)
     {
-        fluid.resize(diffuse()?4:4+8*groups+15*n+4,0xbaadf00du);
+        fluid.resize(diffuse()?4:workspace()+4,0xbaadf00du);
+        if(!diffuse()) solved.resize(8*n+2*n*limit());
+        if(iterations()) updated.resize(20*n+2*n*limit());
         fluid[0]=fluid[1]=fluid[2]=0;
         if(!diffuse()) for(U i=0;i<n;++i)
             fluid[4+4*groups+7*n+i]=word(.03125f*float(i%11));
@@ -54,6 +66,13 @@ struct Case
         for(U i=0;i<materials;++i)
         {
             U* material=meta.data()+1+n+groups+stride*i;
+            material[0]=word(.24f*float(i));
+            material[2]=word(.28f*float(i));
+            material[4]=word(1.75f);
+            material[6]=word(.073f*float(i));
+            material[12]=word(.004f*float(i+1));
+            material[13]=word(.89f);
+            material[14]=word(.94f);
             material[1]=word(i==4?256.f:.176f*float(i));
             material[8]=word(i%2?.64f:0.f);
             material[9]=word(.03f*float(i));

@@ -10,6 +10,15 @@ struct ParticleFluid
     bool potentials,disabled;
 };
 
+struct ParticleIteration
+{
+    float dt,coefficient,relaxation;
+    // Zero leaves one solve's accumulators available for other constraints.
+    // Positive counts perform that many full solve/update iterations.
+    PxU32 updates=0;
+    bool skipPosition=false;
+};
+
 // Use a separate descriptor set per concurrently recorded particle system.
 // Output layout in words: sticky status (caller clears), imported upstream
 // status, evaluation status, reserved, 4*groups material derivatives,
@@ -17,11 +26,23 @@ struct ParticleFluid
 // Temporary derived values and particle results follow the published region.
 class ParticleDensity : public ComputePass
 {
+    ComputePass solver;
+    VkDescriptorSet alternate[2]={};
+    void dispatchDensity(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,PxU32);
+    bool validate(const ParticleGrid&,const ParticleFluid&,const Buffer&,const Buffer&,
+                  const ParticlePredict::Neighborhood&,const Buffer&,const Buffer&) const;
 public:
-    explicit ParticleDensity(Context& ctx_) : ComputePass(ctx_) {}
+    explicit ParticleDensity(Context& ctx_) : ComputePass(ctx_),solver(ctx_) {}
     bool init();
     bool record(VkCommandBuffer target,const ParticleGrid&,const ParticleFluid&,
                 const Buffer& ordered,const Buffer& metadata,const Buffer& upstream,
                 const ParticlePredict::Neighborhood&,const Buffer& result);
+    // Includes record. Stage raw deltas, new accumulators and impulses in
+    // 8*n + 2*n*limit scratch words following boundary densities. Reuse
+    // density scratch. State's fourth float4 bank holds sorted accumulators.
+    bool solve(VkCommandBuffer target,const ParticleGrid&,const ParticleFluid&,const ParticleIteration&,
+               const Buffer& ordered,const Buffer& metadata,const Buffer& upstream,
+               const ParticlePredict::Neighborhood&,
+               const Buffer& result,const Buffer& state);
 };
 } }

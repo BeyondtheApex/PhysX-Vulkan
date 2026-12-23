@@ -4,14 +4,14 @@
 struct FluidFixture
 {
     vk::ParticleDensity& density;
-    vk::Buffer buffers[5];
+    vk::Buffer buffers[6];
     explicit FluidFixture(vk::ParticleDensity& pass):density(pass) {}
     ~FluidFixture() { for(auto& b:buffers) b.destroy(density.device); }
 
     bool run()
     {
-        const U sizesInWords[]={51,20,4,21,61};
-        for(U i=0;i<5;++i)
+        const U sizesInWords[]={51,20,4,21,72,48};
+        for(U i=0;i<6;++i)
         {
             if(!buffers[i].create(density.ctx,4*sizesInWords[i],true,false,true)) return false;
             std::memset(buffers[i].mapped,0,4*sizesInWords[i]);
@@ -30,7 +30,10 @@ struct FluidFixture
         vk::ParticleGrid g={3,1,1,15,4,4,4,0,0,0,0,.01f,1};
         vk::ParticleFluid f={1,.25f,.125f,1,1,1,1,0,true,false};
         vk::ParticlePredict::Neighborhood job={buffers[3],2,.0625f,false};
+        vk::ParticleIteration it={.25f,1.f,1.f,2,false};
+        bool solving=false;
         const auto record=[&]() {
+            if(solving) return density.solve(density.cmd,g,f,it,buffers[0],buffers[1],buffers[2],job,buffers[4],buffers[5]);
             return density.record(density.cmd,g,f,buffers[0],buffers[1],buffers[2],job,buffers[4]);
         };
         const auto execute=[&]() {
@@ -78,6 +81,42 @@ struct FluidFixture
         result[0]=0;
         if(!execute() || result[0] || result[base+12]!=word(2.f)) return false;
         std::puts("Particle density guards: 3 padding patterns, coincidence, 9 rejections and recovery passed");
+        solving=true;
+        grid[48]=0;
+        grid[4]=word(.0625f);
+        U* state=words(5);
+        std::fill(result+68,result+72,marker);
+        for(U code:{131072u,262144u,524288u,1048576u,2097152u,4194304u,16777216u,33554432u,0u})
+        {
+            result[0]=0;
+            grid[50]=code==131072?1:0;
+            grid[8]=word(code==262144?INFINITY:4.f);
+            contacts[20]=code==524288?3:0;
+            meta[5]=code==1048576?word(INFINITY):0;
+            contacts[12]=code==2097152?3:1;
+            contacts[1]=code==4194304?word(INFINITY):0;
+            state[44]=code==16777216?word(INFINITY):0;
+            grid[20]=code==33554432?word(INFINITY):0;
+            const std::vector<U> snapshot(grid,grid+51),forces(contacts,contacts+21),accum(state,state+48);
+            if(!execute() || result[0]!=code)
+            {
+                std::printf("Particle rejection %u returned %u\n",code,result[0]);
+                return false;
+            }
+            for(U i=68;i<72;++i) if(result[i]!=marker) return false;
+            if(!code) break;
+            if(!std::equal(snapshot.begin(),snapshot.end(),grid)) return false;
+            if(code==33554432)
+            {
+                // The constraint pass completed. Only update was rejected.
+                if(contacts[0]!=word(-.0625f) || state[36]!=word(-.03125f)) return false;
+                state[36]=contacts[0]=0;
+            }
+            else if(!std::equal(forces.begin(),forces.end(),contacts) ||
+                    !std::equal(accum.begin(),accum.end(),state)) return false;
+        }
+        if(grid[0]!=word(-.046875f) || grid[12]!=word(-.1875f) || state[36]!=0) return false;
+        std::puts("Particle solve guards: 8 rejected stages, publication boundaries and recovery passed");
         return true;
     }
 };

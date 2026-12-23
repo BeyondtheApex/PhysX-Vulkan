@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: Apache-2.0
+// Density/solid contact Jacobi pass. Dispatch 0 reads an immutable sorted
+// snapshot. Dispatches 1 and 2 use the alternate set to accumulate into the
+// live solver buffer, preserving previous constraints until validation ends.
+struct Push
+{
+    uint n,groups,materials,stride,limit,row,stage;
+    float radius,invRadius,solid,invDensity,spiky1,spiky2,dt,coefficient,relaxation,invDt;
+    uint skipPosition;
+};
+[[vk::push_constant]] ConstantBuffer<Push> p;
+[[vk::binding(0,0)]] RWStructuredBuffer<uint> state;
+[[vk::binding(1,0)]] StructuredBuffer<uint> metadata;
+[[vk::binding(2,0)]] RWStructuredBuffer<uint> contacts;
+[[vk::binding(3,0)]] RWStructuredBuffer<uint> fluid;
+
+void reject(uint at,uint reason)
+{
+    uint prior;
+    InterlockedOr(fluid[at],reason,prior);
+}
+float dot3(float3 a,float3 b)
+{
+    return fma(a.z,b.z,fma(a.x,b.x,a.y*b.y));
+}
+float4 loadState(uint a)
+{
+    return asfloat(uint4(state[a],state[a+1],state[a+2],state[a+3]));
+}
+float4 loadFluid(uint a)
+{
+    return asfloat(uint4(fluid[a],fluid[a+1],fluid[a+2],fluid[a+3]));
+}
+void saveFluid(uint a,float4 v)
+{
+    uint4 u=asuint(v);
+    fluid[a]=u.x; fluid[a+1]=u.y; fluid[a+2]=u.z; fluid[a+3]=u.w;
+}
+
+void solve(uint i,uint live,uint span,uint base,uint tmp)
+{
+    uint n=p.n;
+    uint phase=state[16*n+i],group=phase&0xfffffu;
+    if(group>=p.groups) { reject(2,131072); return; }
+    uint mi=metadata[1+n+group];
+    if(mi>=p.materials) { reject(2,131072); return; }
+    float4 xi=loadState(4*i);
+    float3 dp=loadState(12*n+4*i).xyz;
+    if(!all(isfinite(xi)) || xi.w<0 || !all(isfinite(dp))) { reject(2,262144); return; }
+    uint count=contacts[3*span+i];
+    if(count>p.limit) { reject(2,524288); return; }
+    uint mat=1+n+p.groups+mi*p.stride;
+    float friction=asfloat(metadata[mat])*asfloat(metadata[mat+13]);
+    float adhesion=asfloat(metadata[mat+2])*asfloat(metadata[mat+14]);
+    float aura=p.solid*asfloat(metadata[mat+4]);
+    float viscosity=asfloat(metadata[mat+6])*p.dt*p.invDensity;
+    float tension=asfloat(metadata[mat+8]);
+    float cfl=asfloat(metadata[mat+12])*p.radius;
+    float4 derived=loadFluid(4+4*group);
+    float cohesion=derived.y*p.dt;
+    if(!all(isfinite(float4(friction,adhesion,aura,viscosity))) ||
+       !all(isfinite(float3(tension,cfl,cohesion)))) { reject(2,1048576); return; }
+
+    float3 delta=0.0f;
+    float weight=0.0f;
+    for(uint k=0;k<count;++k)
+    {
+        uint slot=k*live+i;
+        uint j=contacts[2*span+slot];
+        if(j>=live || j==i) { reject(2,2097152); return; }
+        float4 xj=loadState(4*j);
+        uint other=state[16*n+j];
+        float3 diff=xi.xyz-xj.xyz;
+        float d2=dot3(diff,diff);
+        float2 force=asfloat(uint2(contacts[2*slot],contacts[2*slot+1]));
+        if(!all(isfinite(force)) || !isfinite(d2)) { reject(2,4194304); return; }
+        if(xi.w!=0.0f && d2>=1.e-10f)
+        {
+            float d=sqrt(d2);
+            precise float3 normal=diff*rsqrt(d2);
+            float3 rel=dp-loadState(12*n+4*j).xyz;
+            if((phase&other&0x400000u)!=0)
+            {
+                if(d2<p.radius*p.radius)
+                {
+                    float lambda=0.5f*(asfloat(fluid[base+6*n+i])+asfloat(fluid[base+6*n+j]));
+                    precise float r=d*p.invRadius;
+                    precise float w=1.0f-r;
+                    precise float push=lambda*(p.spiky2*w);
+                    if(phase!=other) delta=fma(normal,push.xxx,delta);
+                    else
+                    {
+                        precise float rr=r*r;
+                        float curve=fma(derived.w,rr,derived.z*(r*rr))-1.0f;
+                        float strength=fma(cohesion,curve,-push);
+                        delta=fma(-normal,strength.xxx,delta);
+                        float damp=1.0f-1.0f/fma(viscosity,p.spiky1*(w*w),1.0f);
+                        delta=fma(-rel,damp.xxx,delta);
+                        float projection=dot3(normal,rel);
+                        if(projection < -cfl)
+                            delta=fma(normal*(projection+cfl),float3(-.5f),delta);
+                        if(tension>0.0f)
+                        {
+                            float3 dn=loadFluid(base+4*i).xyz-loadFluid(base+4*j).xyz;
+                            delta=fma(-dn,p.dt.xxx,delta);
+                        }
+                    }
+                    weight+=1.0f;
+                }
+            }
+            else
+            {
+                float mass=xi.w/(xi.w+xj.w);
+                float e=d-p.solid;
+                float attraction=0;
+                if(d<aura && e>0.0f)
+                {
+                    float a=fma(-e,1.0f/(aura-p.solid),1.0f);
+                    float b=a*a;
+                    float c=b*b;
+                    attraction=max(0.0f,(adhesion*(c*c))*e);
+                }
+                float corr=clamp(min(e,max(-force.x,attraction)),-p.solid,p.solid);
+                force.x+=corr;
+                if(force.x!=0.0f)
+                {
+                    delta=fma(-normal,(mass*corr).xxx,delta);
+                    if(friction>0.0f)
+                    {
+                        float3 t=fma(-normal,dot3(rel,normal).xxx,rel);
+                        float l2=dot3(t,t);
+                        if(l2>0.0f)
+                        {
+                            float cap=max(-force.x,0.0f)*friction;
+                            float inc=min(cap,sqrt(l2)+force.y)-force.y;
+                            force.y+=inc;
+                            delta=fma(-(t*inc*mass),rsqrt(l2).xxx,delta);
+                        }
+                    }
+                    weight+=1.0f;
+                }
+                force.x=min(0.0f,force.x);
+            }
+        }
+        if(!all(isfinite(force))) { reject(2,4194304); return; }
+        fluid[tmp+8*n+2*slot]=asuint(force.x);
+        fluid[tmp+8*n+2*slot+1]=asuint(force.y);
+    }
+    float4 sum=float4(delta*p.coefficient,weight);
+    if(!all(isfinite(sum))) { reject(2,8388608); return; }
+    saveFluid(tmp+4*i,sum);
+}
+
+// In the update set, binding 0 is the sorted snapshot and binding 2
+// is the live accumulator bank. Recompute after checking every invocation
+// so update requires no further full-size scratch buffers.
+void updateParticle(uint i,uint live)
+{
+    if(p.stage==4)
+    {
+        if(fluid[2]!=0) { if(i==0) reject(0,fluid[2]); return; }
+    }
+    if(i>=live || fluid[0]!=0) return;
+    uint a=4*i,n=p.n,d=12*n+a;
+    float4 dp=asfloat(uint4(contacts[d],contacts[d+1],contacts[d+2],contacts[d+3]));
+    float4 pos=loadState(a);
+    if(p.skipPosition==0) pos.xyz+=dp.xyz;
+    float4 velocity=fma(dp,p.invDt.xxxx,loadState(4*n+a));
+    float4 delta=loadState(d)+dp;
+    if(p.stage==3)
+    {
+        if(!all(isfinite(pos)) || !all(isfinite(velocity)) || !all(isfinite(delta)))
+            reject(2,33554432);
+        return;
+    }
+    for(uint k=0;k<4;++k)
+    {
+        state[a+k]=asuint(pos[k]);
+        state[4*n+a+k]=asuint(velocity[k]);
+        state[d+k]=asuint(delta[k]);
+        contacts[d+k]=0;
+    }
+}
+
+[numthreads(128,1,1)]
+void main(uint3 id:SV_DispatchThreadID)
+{
+    uint i=id.x+p.row*id.y;
+    uint n=p.n,live=metadata[0],span=n*p.limit;
+    uint base=4+4*p.groups,tmp=base+8*n;
+    if(p.stage>=3) { updateParticle(i,live); return; }
+    if(p.stage==0)
+    {
+        if(fluid[0]!=0 || live>n)
+        {
+            if(i==0) reject(2,fluid[0]!=0?fluid[0]:65536);
+            return;
+        }
+        if(i<live) solve(i,live,span,base,tmp);
+        return;
+    }
+    if(p.stage==1)
+    {
+        if(fluid[2]!=0) { if(i==0) reject(0,fluid[2]); return; }
+        if(i>=live) return;
+        float4 j=loadFluid(tmp+4*i);
+        float scale=1.0f/max(j.w*p.relaxation,1.0f);
+        float3 accumulated=fma(j.xyz,scale.xxx,loadState(12*n+4*i).xyz);
+        if(!all(isfinite(accumulated))) { reject(0,16777216); return; }
+        saveFluid(tmp+4*n+4*i,float4(accumulated,0.0f));
+        return;
+    }
+    if(fluid[0]!=0 || i>=live) return;
+    for(uint component=0;component<4;++component)
+        state[12*n+4*i+component]=fluid[tmp+4*n+4*i+component];
+    uint count=contacts[3*span+i];
+    for(uint k=0;k<count;++k)
+    {
+        uint slot=k*live+i;
+        contacts[2*slot]=fluid[tmp+8*n+2*slot];
+        contacts[2*slot+1]=fluid[tmp+8*n+2*slot+1];
+    }
+}

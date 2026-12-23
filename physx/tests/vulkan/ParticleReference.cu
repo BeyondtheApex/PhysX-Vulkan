@@ -183,6 +183,6 @@ int main(int argc,char** argv)
     }
     out.close();
     if(!out) return 3;
-    std::puts("Particle CUDA reference: pre-integrate, hash, sort, reorder, self collision and density, 56 cases");
+    std::puts("Particle CUDA reference: pre-integrate, hash, sort, reorder, self collision, density, solve and apply, 56 cases");
     return 0;
 }

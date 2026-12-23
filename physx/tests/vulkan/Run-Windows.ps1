@@ -221,6 +221,12 @@ function Invoke-ParticleRegression {
         ($density -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
         throw 'Particle density lost validation, FP32 arithmetic or ordered traversal'
     }
+    $solve = spirv-dis "$build/vulkan/ParticleSolve.spv"
+    if ($LASTEXITCODE -or !($solve -match 'OpLoopMerge') -or !($solve -match ' Fma ') -or
+        !($solve -match 'OpAtomicOr') -or !($solve -match 'NoContraction') -or
+        ($solve -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
+        throw 'Particle solve lost validation, FP32 arithmetic or ordered traversal'
+    }
     $neighbors = spirv-dis "$build/vulkan/ParticleNeighbors.spv"
     if ($LASTEXITCODE -or !($neighbors -match 'OpLoopMerge') -or !($neighbors -match ' Fma ') -or
         ($neighbors -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform|OpAtomicIAdd')) {

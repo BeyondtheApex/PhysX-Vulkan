@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 extern "C" __global__ void ps_updateMaterials(const PxgParticleSystem*,const PxU32*,const PxsPBDMaterialData*,PxReal);
 
+extern "C" __global__ void ps_solveDensityLaunch(PxgParticleSystem*,const PxU32*,PxReal,PxReal);
+extern "C" __global__ void ps_applyDeltaLaunch(PxgParticleSystem*,const PxU32*,PxReal);
+
+extern "C" __global__ void ps_updateParticleLaunch(const PxgParticleSystem*,const PxU32*,PxReal,bool);
+
 static void fluidReference(Case& c,PxgParticleSystem& ps,std::ofstream& out)
 {
     const U n=c.n;
@@ -14,6 +19,7 @@ static void fluidReference(Case& c,PxgParticleSystem& ps,std::ofstream& out)
     for(U i=0;i<n;++i)
         if(copy[3*n*c.limit()+i]==1) copy[2*n*c.limit()+n+i]=i;
     Device<U> padded(copy.data(),copy.size());
+    auto* original=ps.mCollisionIndex;
     ps.mCollisionIndex=padded.data+2*n*c.limit();
     auto& d=ps.mCommonData;
     d.mMaxDiffuseParticles=c.enableDiffuse()?n:0;
@@ -54,4 +60,37 @@ static void fluidReference(Case& c,PxgParticleSystem& ps,std::ofstream& out)
     for(U i=0;i<control.size();++i)
         if(control[i]!=c.fluid[i] && (i<first+4*n || i>=first+6*n || (i&1))) std::exit(9);
     out.write(reinterpret_cast<const char*>(control.data()+first+4*n),8*n);
+    ps.mCollisionIndex=original;
+    p.mRelaxationFactor=c.relaxation();
+    Device<U> deltas(c.solved.data(),4*n);
+    ps.mDelta=reinterpret_cast<float4*>(deltas.data);
+    check(cudaMemcpy(data.data,c.fluid.data(),4*c.fluid.size(),cudaMemcpyHostToDevice));
+    check(cudaMemcpy(instance.data,&ps,sizeof(ps),cudaMemcpyHostToDevice));
+    ps_solveDensityLaunch<<<(n+255)/256,256>>>(instance.data,active.data,c.coefficient(),c.step());
+    check(cudaGetLastError());
+    check(cudaMemcpy(c.solved.data(),deltas.data,16*n,cudaMemcpyDeviceToHost));
+    ps_applyDeltaLaunch<<<(n+255)/256,256>>>(instance.data,active.data,c.step());
+    check(cudaGetLastError());
+    check(cudaMemcpy(c.solved.data()+4*n,ps.mAccumDeltaP,16*n,cudaMemcpyDeviceToHost));
+    check(cudaMemcpy(c.solved.data()+8*n,ps.mDensityCollisionImpulses,8*n*c.limit(),cudaMemcpyDeviceToHost));
+    out.write(reinterpret_cast<const char*>(c.solved.data()),4*c.solved.size());
+    if(!c.iterations()) return;
+    for(U iteration=0;iteration<c.iterations();++iteration)
+    {
+        if(iteration)
+        {
+            ps_calculateDensityAndPotentialLaunch<<<(n+255)/256,256>>>(instance.data,active.data,false);
+            check(cudaGetLastError());
+            ps_solveDensityLaunch<<<(n+255)/256,256>>>(instance.data,active.data,c.coefficient(),c.step());
+            check(cudaGetLastError());
+            ps_applyDeltaLaunch<<<(n+255)/256,256>>>(instance.data,active.data,c.step());
+            check(cudaGetLastError());
+        }
+        ps_updateParticleLaunch<<<(n+255)/256,256>>>(instance.data,active.data,1.f/c.step(),c.skipPosition());
+        check(cudaGetLastError());
+    }
+    check(cudaMemcpy(c.updated.data(),ps.mSortedPositions_InvMass,64*n,cudaMemcpyDeviceToHost));
+    check(cudaMemcpy(c.updated.data()+16*n,ps.mAccumDeltaP,16*n,cudaMemcpyDeviceToHost));
+    check(cudaMemcpy(c.updated.data()+20*n,ps.mDensityCollisionImpulses,8*n*c.limit(),cudaMemcpyDeviceToHost));
+    out.write(reinterpret_cast<const char*>(c.updated.data()),4*c.updated.size());
 }

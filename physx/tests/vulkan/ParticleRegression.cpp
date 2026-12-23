@@ -31,7 +31,7 @@ struct FluidChecks
         U checked=0,different=0,above=0;
         float maxAbs=0,maxScaled=0;
     };
-    Metric derived,normals,divergence,voidFraction,constraints,raw;
+    Metric derived,normals,divergence,voidFraction,constraints,raw,jacobi,accumulator,impulses;
     U adjusted=0,sticky=0;
     bool compare(Case& c,Case& ref,std::istream& input)
     {
@@ -53,6 +53,14 @@ struct FluidChecks
             metric.maxAbs=std::max(metric.maxAbs,diff);
             metric.maxScaled=std::max(metric.maxScaled,scaled);
         };
+        if(!input.read(reinterpret_cast<char*>(ref.solved.data()),4*ref.solved.size())) return false;
+        for(U i=0;i<c.solved.size();++i)
+        {
+            Metric& metric=i<4*n?jacobi:i<8*n?accumulator:impulses;
+            compareValue(metric,c.solved[i],ref.solved[i]);
+            if(c.solved[i]!=ref.solved[i] && metric.different<=3)
+                std::printf("Solve n=%u mode=%u i=%u got %08x expected %08x\n",n,c.mode,i,c.solved[i],ref.solved[i]);
+        }
         for(U i=0;i<c.fluid.size();++i)
         {
             const U value=c.fluid[i],expected=ref.fluid[i];
@@ -89,6 +97,9 @@ struct FluidChecks
         {
             std::printf("Particle %s: %u/%u differ, max %.9g scaled %.9g above %u\n",name,m.different,m.checked,m.maxAbs,m.maxScaled,m.above);
         };
+        print("Jacobi",jacobi);
+        print("accumulator",accumulator);
+        print("impulses",impulses);
         print("materials",derived);
         print("normals",normals);
         print("density",constraints);
@@ -96,7 +107,7 @@ struct FluidChecks
         print("corrected divergence",divergence);
         print("void fraction",voidFraction);
         std::printf("CUDA divergence correction changes %u slots, %u protected words\n",adjusted,sticky);
-        return adjusted && sticky && raw.different==adjusted && derived.checked && normals.checked &&
+        return !jacobi.different && !accumulator.different && !impulses.different && adjusted && sticky && raw.different==adjusted && derived.checked && normals.checked &&
                constraints.checked && divergence.checked && voidFraction.checked &&
                !derived.different && !normals.different && !constraints.different &&
                !divergence.different && !voidFraction.different;
@@ -107,14 +118,14 @@ struct Batch
 {
     vk::ParticlePredict& pass;
     vk::ParticleDensity& density;
-    vk::Buffer host[6],gpu[6];
+    vk::Buffer host[8],gpu[6];
     Batch(vk::ParticlePredict& p,vk::ParticleDensity& d):pass(p),density(d) {}
     ~Batch()
     {
         for(auto& b:gpu) b.destroy(pass.device);
         for(auto& b:host) b.destroy(pass.device);
     }
-    bool execute(Case& c)
+    bool execute(Case& c,bool repeat=false)
     {
         using G=vk::ParticleGrid;
         const U flags=c.diffuse() ? G::eDIFFUSE|(c.mode==4?0u:U(G::eDIFFUSE_CONTACTS)) : c.mode;
@@ -162,10 +173,37 @@ struct Batch
                 return density.record(pass.cmd,g,settings,gpu[3],gpu[1],gpu[2],job,dest);
             };
             if(simulate(gpu[4])) return false;
-            gpu[5].size-=20;
+            const auto fullSize=gpu[5].size;
+            gpu[5].size=4*(4+8*groups+15*c.n)-4;
             if(simulate(gpu[5])) return false;
-            gpu[5].size+=20;
-            if(!simulate(gpu[5])) return false;
+            gpu[5].size=fullSize;
+            // Preserve the pre-solve values for separate CUDA comparisons.
+            VkMemoryBarrier copyBarrier={};
+            copyBarrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            copyBarrier.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
+            copyBarrier.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+            vkCmdPipelineBarrier(pass.cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 0,1,&copyBarrier,0,nullptr,0,nullptr);
+            for(U j=0;j<2;++j)
+            {
+                const U src=j*4;
+                if(!host[6+j].create(pass.ctx,bytes[src],true,false,true)) return false;
+                const VkBufferCopy copy={0,0,bytes[src]};
+                vkCmdCopyBuffer(pass.cmd,gpu[src].handle,host[6+j].handle,1,&copy);
+            }
+            vk::ParticleIteration it={c.step(),c.coefficient(),c.relaxation()};
+            if(repeat)
+            {
+                it.updates=c.iterations();
+                it.skipPosition=c.skipPosition();
+            }
+            auto solve=[&](const vk::Buffer& state) {
+                return density.solve(pass.cmd,g,settings,it,gpu[3],gpu[1],gpu[2],job,gpu[5],state);
+            };
+            gpu[5].size=4*c.workspace()-4;
+            if(solve(gpu[0])) return false;
+            gpu[5].size=fullSize;
+            if(solve(gpu[3]) || !solve(gpu[0])) return false;
         }
         VkMemoryBarrier b={};
         b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -184,6 +222,32 @@ struct Batch
                              0,1,&b,0,nullptr,0,nullptr);
         if(!pass.finish() || std::memcmp(c.meta.data(),host[1].mapped,bytes[1])) return false;
         for(U i=0;i<6;++i) std::memcpy(streams[i],host[i].mapped,bytes[i]);
+        if(!c.diffuse())
+        {
+            const U capacity=c.n,forceWords=2*capacity*c.limit();
+            const auto* before=static_cast<const U*>(host[7].mapped);
+            if(std::memcmp(c.state.data(),host[6].mapped,48*capacity) ||
+               std::memcmp(c.state.data()+4*capacity,static_cast<const V*>(host[6].mapped)+4*capacity,16) ||
+               !std::equal(c.neighbors.begin()+forceWords,c.neighbors.end(),before+forceWords)) return false;
+            if(repeat)
+            {
+                if(c.fluid[0] || c.aux[0]) return false;
+                std::copy_n(c.sorted.data(),16*capacity,c.updated.data());
+                std::memcpy(c.updated.data()+16*capacity,c.state.data()+3*capacity,16*capacity);
+                std::copy_n(c.neighbors.data(),forceWords,c.updated.data()+20*capacity);
+                return true;
+            }
+            if(c.aux[0] || c.disabled())
+            {
+                if(std::memcmp(c.state.data(),host[6].mapped,bytes[0]) ||
+                   std::memcmp(c.neighbors.data(),before,bytes[4])) return false;
+            }
+            else std::copy_n(c.fluid.data()+4+4*groups+8*capacity,4*capacity,c.solved.data());
+            std::memcpy(c.solved.data()+4*capacity,c.state.data()+3*capacity,16*capacity);
+            std::copy_n(c.neighbors.data(),forceWords,c.solved.data()+8*capacity);
+            std::memcpy(c.state.data(),host[6].mapped,bytes[0]);
+            std::memcpy(c.neighbors.data(),before,bytes[4]);
+        }
         return true;
     }
 };
@@ -197,6 +261,7 @@ bool test(vk::Context& ctx,std::ifstream& input)
     if(!density.init() || !FluidFixture(density).run()) return false;
     U byMode[7][2]={};
     U entries=0,full=0,over32=0,neighborErrors=0;
+    U iterations=0,updated=0,changed=0,positionChanges=0,friction=0;
     U checkedGrid=0,gridMismatch=0;
     U compared=0,differ=0,gridErrors=0,above=0;
     float peak=0;
@@ -210,6 +275,29 @@ bool test(vk::Context& ctx,std::ifstream& input)
         std::fill(c.sorted.begin(),c.sorted.end()-4,0xbadf00du);
         Batch batch(pass,density);
         if(!batch.execute(c) || !fluid.compare(c,ref,input)) return false;
+        if(c.iterations())
+        {
+            if(!input.read(reinterpret_cast<char*>(ref.updated.data()),4*ref.updated.size())) return false;
+            Case repeated(n,m);
+            Batch again(pass,density);
+            if(!again.execute(repeated,true)) return false;
+            iterations+=c.iterations();
+            updated+=U(c.updated.size());
+            const U start=4+4*groups+4*n;
+            if(!std::equal(c.fluid.begin()+start,c.fluid.begin()+start+2*n,repeated.fluid.begin()+start) ||
+               !std::equal(c.sorted.begin()+16*n,c.sorted.end(),repeated.sorted.begin()+16*n)) return false;
+            for(U i=0;i<repeated.updated.size();++i)
+            {
+                if(i<4*n && repeated.updated[i]!=c.sorted[i])
+                {
+                    if(c.skipPosition() || i%4==3) return false;
+                    ++positionChanges;
+                }
+                if(i>=16*n && i<20*n && repeated.updated[i]) return false;
+                if(repeated.updated[i]!=ref.updated[i] && changed++<6)
+                    std::printf("Iteration n=%u m=%u i=%u %08x vs %08x\n",n,m,i,repeated.updated[i],ref.updated[i]);
+            }
+        }
         for(U i=0;i<c.neighbors.size();++i)
         {
             if(c.neighbors[i]!=ref.neighbors[i] && neighborErrors++<6)
@@ -225,6 +313,7 @@ bool test(vk::Context& ctx,std::ifstream& input)
             for(U k=0;k<count;++k)
             {
                 const U slot=k*n+i,other=c.neighbors[2*span+slot];
+                friction+=c.solved[8*n+2*slot+1]!=0;
                 if(other>=n || other==i || c.neighbors[2*slot] || c.neighbors[2*slot+1]) return false;
             }
         }
@@ -278,6 +367,8 @@ bool test(vk::Context& ctx,std::ifstream& input)
         }
     }
     for(U m=0;m<7;++m) std::printf("Particle mode %u position %u velocity %u\n",m,byMode[m][0],byMode[m][1]);
+    std::printf("Particle iterations: %u, %u/%u differ, %u position changes, %u friction impulses\n",
+                iterations,changed,updated,positionChanges,friction);
     const bool fluidOK=fluid.report();
     if(input.peek()!=std::ifstream::traits_type::eof()) return false;
     std::printf("Particle prediction: 56 cases, %u/%u differences, max %.9g, %u outliers, %u work differences\n",
@@ -298,14 +389,14 @@ bool test(vk::Context& ctx,std::ifstream& input)
         if(error==256) c.meta[c.restBase()+13]=word(INFINITY);
         Case ref=c;
         ref.aux[0]=error;
-        ref.fluid[0]=ref.fluid[1]=error;
+        ref.fluid[0]=ref.fluid[1]=ref.fluid[2]=error;
         Batch batch(pass,density);
         if(!batch.execute(c)) return false;
         if(c.fluid!=ref.fluid) { std::printf("Fluid upstream failure %u got %u %u\n",error,c.fluid[0],c.fluid[1]); return false; }
         if(c.aux!=ref.aux || c.sorted!=ref.sorted || c.neighbors!=ref.neighbors || std::memcmp(c.state.data(),ref.state.data(),16*c.state.size())) return false;
     }
     std::puts("Particle validation: 9 rejected batches, previous state and work retained");
-    return fluidOK && full && over32 && !neighborErrors && !gridMismatch && !differ && !above && !gridErrors;
+    return iterations && !changed && positionChanges && friction && fluidOK && full && over32 && !neighborErrors && !gridMismatch && !differ && !above && !gridErrors;
 }
 }
 
