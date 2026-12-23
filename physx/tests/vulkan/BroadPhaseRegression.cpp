@@ -926,22 +926,28 @@ int main(int argc,char** argv)
     ok &= testHeightField(*physics,*context,dynamics);
     ok &= testHeightField(*physics,*context,dynamics,true);
     ok &= testFieldUpdates(*physics,*context,dynamics);
-    for(auto kind : {thresholds::Single,thresholds::Dynamic,thresholds::Kinematic,thresholds::Many,thresholds::Compound,thresholds::Corner})
-    {
-        ok &= thresholds::test(*physics,*context,dynamics,kind);
+    for(auto solver : {PxSolverType::eTGS,PxSolverType::ePGS}) {
+        std::printf("Scene reports %s\n",solver==PxSolverType::ePGS ? "PGS" : "TGS");
+        for(auto kind : {thresholds::Single,thresholds::Dynamic,thresholds::Kinematic,
+                         thresholds::Many,thresholds::Compound,thresholds::Corner}) {
+            ok &= thresholds::test(*physics,*context,dynamics,kind,solver);
 #ifndef TEST_CUDA
-        if(kind!=thresholds::Dynamic) ok &= thresholds::test(*physics,*context,nullptr,kind);
+            if(kind!=thresholds::Dynamic) ok &= thresholds::test(*physics,*context,nullptr,kind,solver);
+#endif
+        }
+        for(unsigned mode=0;mode<5;mode++) {
+            if(mode==2 && solver==PxSolverType::ePGS) continue; // TGS substep forces only
+            ok &= accelerations::test(*physics,*context,dynamics,mode,solver);
+        }
+        modification::Motion baseline[12]={};
+        for(auto kind : {modification::Mixed,modification::Single,modification::Split,modification::Corner,
+                         modification::PaddedCorner,modification::AverageSplit,modification::Dynamic,modification::Swap})
+            ok &= modification::test(*physics,*context,dynamics,kind,baseline,errors,solver);
+#ifndef TEST_CUDA
+        for(auto kind : {modification::Churn,modification::AverageSplit,modification::Invalid})
+            ok &= modification::test(*physics,*context,nullptr,kind,baseline,errors,solver);
 #endif
     }
-    for(unsigned mode=0;mode<5;mode++) ok &= accelerations::test(*physics,*context,dynamics,mode);
-    modification::Motion baseline[12]={};
-    for(auto kind : {modification::Mixed,modification::Single,modification::Split,modification::Corner,
-                     modification::PaddedCorner,modification::AverageSplit,modification::Dynamic,modification::Swap})
-        ok &= modification::test(*physics,*context,dynamics,kind,baseline,errors);
-#ifndef TEST_CUDA
-    for(auto kind : {modification::Churn,modification::AverageSplit,modification::Invalid})
-        ok &= modification::test(*physics,*context,nullptr,kind,baseline,errors);
-#endif
     for(auto solver : {PxSolverType::eTGS,PxSolverType::ePGS}) {
         std::printf("Scene solver %s\n",solver==PxSolverType::ePGS ? "PGS" : "TGS");
         for(auto kind : {jointscene::WorldB,jointscene::WorldA,jointscene::Dynamic,jointscene::Moving,

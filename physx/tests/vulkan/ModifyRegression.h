@@ -134,7 +134,8 @@ struct Callback : ContactLog, PxContactModifyCallback
     }
 };
 struct Motion { PxVec3 impulse,linear,spin; };
-static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,Kind kind,Motion* baseline,Errors& errors)
+static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,Kind kind,Motion* baseline,Errors& errors,
+                 PxSolverType::Enum solver)
 {
     Callback callback;
     callback.kind=kind;
@@ -148,7 +149,7 @@ static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,Kind kind
     desc.bounceThresholdVelocity=0.5f;
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
     if(kind==PaddedCorner || kind==AverageSplit) desc.flags|=PxSceneFlag::eENABLE_AVERAGE_POINT;
-    desc.solverType=PxSolverType::eTGS;
+    desc.solverType=solver;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
 #ifdef TEST_CUDA
     desc.cudaContextManager=&context;
@@ -258,7 +259,8 @@ static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,Kind kind
             if(!good && ++failures<3) std::fprintf(stderr,"Modify mismatch %u/%u/%u: edits %u events %x expected %x points %u patches %u valid %u\n",
                 kind,f,i,r.edits,r.events,expected,r.points,r.patches,unsigned(callback.valid));
             if(trace) {
-                std::fprintf(trace,"m %u %u %u %u %u %u %u %u",kind,f,i,r.edits,r.events,r.points,r.patches,r.faces);
+                std::fprintf(trace,"%c %u %u %u %u %u %u %u %u",solver==PxSolverType::ePGS ? 'M' : 'm',
+                             kind,f,i,r.edits,r.events,r.points,r.patches,r.faces);
                 for(auto x : {r.impulse,v,w}) std::fprintf(trace," %.9g %.9g %.9g",x.x,x.y,x.z);
                 std::fprintf(trace,"\n");
             }

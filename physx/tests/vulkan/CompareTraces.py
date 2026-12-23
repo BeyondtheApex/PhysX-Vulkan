@@ -82,18 +82,19 @@ def compare_fields(expected, actual):
     print("30 mixed heightfield edit and triangle mesh records match")
 
 
-def compare_thresholds(expected, actual):
+def compare_thresholds(expected, actual, tag):
     cases = (1, 1, 1, 257, 2, 1)
     if len(expected) != 10*sum(cases) or len(actual) != len(expected):
         raise ValueError("Incomplete threshold trace")
-    index = anomalies = 0
+    index = 0
+    anomalies = set()
     worst = 0.0
     for kind, count in enumerate(cases):
         for frame in range(10):
             for pair in range(count):
                 a, b = expected[index].split(), actual[index].split()
                 index += 1
-                if (len(a) != 8 or len(b) != 8 or a[:4] != ["t", str(kind), str(frame), str(pair)]
+                if (len(a) != 8 or len(b) != 8 or a[:4] != [tag, str(kind), str(frame), str(pair)]
                         or a[:4] != b[:4] or a[5:7] != b[5:7]):
                     raise ValueError(f"Threshold contact mismatch {a} vs {b}")
                 diff = abs(float(a[7]) - float(b[7]))
@@ -102,20 +103,28 @@ def compare_thresholds(expected, actual):
                 worst = max(worst, diff)
                 cuda, vk = int(a[4]), int(b[4])
                 if cuda != vk:
-                    # Original TGS can emit two transitions for one shape interaction.
+                    # The original GPU solver can emit two transitions for one shape interaction.
                     # Vulkan must also pass independent analytic checks for EVERY row.
-                    if not ((kind in (4, 5) and (cuda, vk) == (0x148, 0x88)) or
-                            (kind == 5 and (cuda, vk) == (0xc8, 0x48))):
+                    # Which compound shape receives the duplicate varies
+                    # with scheduling. Never accept two for the same frame.
+                    known_persist = ((kind == 4 and frame in (2, 7)) or
+                                     (kind == 5 and frame in (2, 3, 4, 7)))
+                    known_start = kind == 5 and frame in (1, 6, 9)
+                    if (kind, frame) in anomalies or not (
+                            (known_persist and (cuda, vk) == (0x148, 0x88)) or
+                            (known_start and (cuda, vk) == (0xc8, 0x48))):
                         raise ValueError(f"Threshold event mismatch {a} vs {b}")
                     print(f"SDK duplicate threshold flags at {kind}/{frame}/{pair}: CUDA {cuda:#x} Vulkan {vk:#x}")
-                    anomalies += 1
-    print(f"{index} threshold samples, {anomalies} CUDA flag anomalies, max impulse delta {worst:.9g}")
+                    anomalies.add((kind, frame))
+    print(f"{index} threshold samples, {len(anomalies)} CUDA flag anomalies, max impulse delta {worst:.9g}")
 
 
-def compare_accelerations(expected, actual):
+def compare_accelerations(expected, actual, tag):
     index = 0
     maxima = [0.0]*4
     for mode, count in enumerate((8, 513, 513, 1, 513)):
+        if tag == "A" and mode == 2:
+            continue  # eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS
         for frame in range(12):
             inv_dt = 128 if frame % 3 == 1 or frame == 3 else 64
             n = 8 if mode == 4 and frame < 3 else count
@@ -125,7 +134,7 @@ def compare_accelerations(expected, actual):
                 a, b = expected[index].split(), actual[index].split()
                 index += 1
                 if (len(a) != 17 or len(b) != 17 or a[:5] != b[:5] or a[4] not in ("0", "1")
-                        or a[:4] != ["a", str(mode), str(frame), str(body)]):
+                        or a[:4] != [tag, str(mode), str(frame), str(body)]):
                     raise ValueError(f"Acceleration identity or sleep mismatch {a} vs {b}")
                 for k, (x, y) in enumerate(zip(a[5:], b[5:])):
                     # Only the multi-axis case performs non-exact inertia
@@ -141,7 +150,7 @@ def compare_accelerations(expected, actual):
     print(f"{index} body samples, max abs linear/angular acceleration and velocity: {maxima}")
 
 
-def compare_modifications(expected, actual):
+def compare_modifications(expected, actual, tag):
     index = 0
     worst = 0.0
     for kind, count in enumerate((259, 1, 1, 1, 1, 1, 1, 1)):
@@ -152,7 +161,7 @@ def compare_modifications(expected, actual):
                 a, b = expected[index].split(), actual[index].split()
                 index += 1
                 if (len(a) != 18 or len(b) != 18 or a[:9] != b[:9]
-                        or a[:4] != ["m", str(kind), str(frame), str(body)]):
+                        or a[:4] != [tag, str(kind), str(frame), str(body)]):
                     raise ValueError(f"Modified contact event or count mismatch {a} vs {b}")
                 for k, (x, y) in enumerate(zip(a[9:], b[9:])):
                     diff = abs(float(x) - float(y))
@@ -302,12 +311,16 @@ def compare_scenes(reference: Path, candidate: Path):
     print(f"{fields-frames} ordered convex contacts match, max abs {worst:.9g}")
     split = fields + 2*6*169 + 30
     compare_fields(expected[fields:split], actual[fields:split])
-    start = next((i for i in range(split, len(expected)) if expected[i].startswith("a ")), len(expected))
-    compare_thresholds(expected[split:start], actual[split:start])
-    end = next((i for i in range(start, len(expected)) if expected[i].startswith("m ")), len(expected))
-    compare_accelerations(expected[start:end], actual[start:end])
-    joints = next((i for i in range(end, len(expected)) if expected[i].startswith("j ")), len(expected))
-    compare_modifications(expected[end:joints], actual[end:joints])
+    start = split
+    for solver, threshold, accel, modify, following in (("TGS", "t", "a", "m", "T"), ("PGS", "T", "A", "M", "j")):
+        print(f"Scene reports {solver}")
+        for compare_group, tag, next_tag in ((compare_thresholds, threshold, accel),
+                                             (compare_accelerations, accel, modify),
+                                             (compare_modifications, modify, following)):
+            stop = next((i for i in range(start, len(expected)) if expected[i].startswith(next_tag + " ")), len(expected))
+            compare_group(expected[start:stop], actual[start:stop], tag)
+            start = stop
+    joints = start
     for solver in ("TGS", "PGS"):
         stop = joints + 12 * (13 + 942 + 943 + 150)
         print(f"Scene joints {solver}")

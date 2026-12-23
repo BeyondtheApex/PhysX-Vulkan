@@ -51,7 +51,7 @@ struct Log final : ContactLog
 };
 enum Kind { Single, Dynamic, Kinematic, Many, Compound, Corner };
 
-static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,Kind kind)
+static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,Kind kind,PxSolverType::Enum solver)
 {
     Dispatcher dispatcher;
     Log log;
@@ -60,7 +60,7 @@ static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,Kind kind
     desc.filterShader=report;
     desc.simulationEventCallback=&log;
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
-    desc.solverType=PxSolverType::eTGS;
+    desc.solverType=solver;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
 #ifdef TEST_CUDA
     desc.cudaContextManager=&context;
@@ -160,7 +160,8 @@ static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,Kind kind
                              kind,f,i,r.events,expected,r.patches,r.count,r.impulse);
                 ok=false;
             }
-            if(trace) std::fprintf(trace,"t %u %u %u %u %u %u %.9g\n",kind,f,i,r.events,r.patches,r.count,r.impulse);
+            if(trace) std::fprintf(trace,"%c %u %u %u %u %u %u %.9g\n",solver==PxSolverType::ePGS ? 'T' : 't',
+                                  kind,f,i,r.events,r.patches,r.count,r.impulse);
         }
     }
     if(ok && kind==Single) {

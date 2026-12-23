@@ -2,7 +2,7 @@
 #pragma once
 
 namespace accelerations {
-static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,unsigned mode)
+static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,unsigned mode,PxSolverType::Enum solver)
 {
     const bool enabled=mode!=0;
     Dispatcher dispatcher;
@@ -15,7 +15,7 @@ static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,unsigned 
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
     if(enabled) desc.flags|=PxSceneFlag::eENABLE_BODY_ACCELERATIONS;
     if(mode==2) desc.flags|=PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS;
-    desc.solverType=PxSolverType::eTGS;
+    desc.solverType=solver;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
 #ifdef TEST_CUDA
     desc.cudaContextManager=&context;
@@ -124,7 +124,7 @@ static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace,unsigned 
                 if(++failures<6) std::fprintf(stderr,"Accel %u/%u/%u got %.7g %.7g %.7g %.7g expected %.7g %.7g %.7g %.7g\n",
                     mode,f,i,a.x,a.y,a.z,w.z,expected.x,expected.y,expected.z,alpha.z);
             }
-            std::fprintf(trace,"a %u %u %u %u",mode,f,i,unsigned(b.isSleeping()));
+            std::fprintf(trace,"%c %u %u %u %u",solver==PxSolverType::ePGS ? 'A' : 'a',mode,f,i,unsigned(b.isSleeping()));
             for(auto v : {a,w,linear,angular}) std::fprintf(trace," %.9g %.9g %.9g",v.x,v.y,v.z);
             std::fprintf(trace,"\n");
         }
