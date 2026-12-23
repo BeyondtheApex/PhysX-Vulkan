@@ -82,7 +82,11 @@ void preview(uint common,uint last)
         if(i!=common)
         {
             Link l=links[i];
-            dv=translateParent(i,l,readPair(traversalBase(l.parent)+1));
+            // The SDK partition velocity kernel rounds the omega x r
+            // products in this order. Negating r and swapping the arguments
+            // changes which product is rounded before the fused subtraction.
+            dv=readPair(traversalBase(l.parent)+1);
+            dv.bottom+=orderedCross(dv.top,offsetOfLink(i,l));
             float3 rhs=projectedRhs(l,dv,read3(solverBase(i)+4));
             dv=jointVelocity(l,rhs,dv);
         }

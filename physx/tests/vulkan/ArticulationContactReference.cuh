@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "ArticulationContactCases.h"
+#include <memory>
 
 extern "C" __global__ void computeAverageSolverBodyVelocityTGS(const PxgSolverCoreDesc*,const PxgSolverSharedDesc<IterativeSolveDataTGS>*);
 extern "C" __global__ void computeAverageSolverBodyVelocity(const PxgSolverCoreDesc*,const PxgSolverSharedDesc<IterativeSolveData>*);
@@ -58,13 +59,13 @@ __global__ void prepContacts(ContactBlock* blocks,unsigned count,float dt,float 
 using regression::articulation::ContactSample;
 __global__ void markContacts(ContactBlock* blocks,unsigned count,float elapsed,unsigned pass,bool tgs,
                              PxgBlockConstraintBatch* batch,ContactSample* result,PxU32* bits,PxU32 stride,
-                             Cm::UnAlignedSpatialVector current)
+                             Cm::UnAlignedSpatialVector current,bool coupled)
 {
     const unsigned lane=threadIdx.x,i=blockIdx.x*32+lane;
     if(i>=count) return;
     ContactBlock& d=blocks[blockIdx.x];
     if(!d.input.contactData[lane].mNumContacts) return;
-    if(pass>=6)
+    if(coupled || pass>=6)
     {
         if(d.objects[lane].x==ContactCases::dynamicId) d.v0[lane]=current;
         if(d.objects[lane].y==ContactCases::dynamicId) d.v1[lane]=current;
@@ -99,7 +100,7 @@ __global__ void solveContacts(ContactBlock* blocks,unsigned count,float elapsed,
     Cm::UnAlignedSpatialVector imp0,imp1;
     const auto m=tgs?d.tFriction.numFrictionConstr[lane]:d.pFriction.numFrictionConstr[lane];
     const uint3 ids=d.objects[lane];
-    if(pass>=6)
+    if(split)
     {
         if(ids.x==ContactCases::dynamicId) v0=split[ids.z];
         if(ids.y==ContactCases::dynamicId) v1=split[ids.z];
@@ -108,7 +109,7 @@ __global__ void solveContacts(ContactBlock* blocks,unsigned count,float elapsed,
                                  ids.y==UINT32_MAX?1:countActiveSlabs(ids.y,slabs,stride,bits));
     result[i].ref0=active.x;
     result[i].ref1=active.y;
-    const uint2 refs=pass>=4?active:pass==3?d.references[lane]:make_uint2(1+i%3,1+i%4);
+    const uint2 refs=split || pass>=4?active:pass==3?d.references[lane]:make_uint2(1+i%3,1+i%4);
     const float ref0=float(refs.x),ref1=float(refs.y);
     const auto& delta0=d.delta0[lane];
     const auto& delta1=d.delta1[lane];
@@ -118,7 +119,7 @@ __global__ void solveContacts(ContactBlock* blocks,unsigned count,float elapsed,
     else
         solveExtContactsBlock(*batch,v0,v1,pass!=0,&d.pHeader,&d.pFriction,d.pPoints,d.pRows,d.response,
                               imp0,imp1,lane,ContactCases::bias,ref0,ref1);
-    if(pass>=6)
+    if(split)
     {
         if(ids.x==ContactCases::dynamicId) split[ids.z]=v0;
         if(ids.y==ContactCases::dynamicId) split[ids.z]=v1;
@@ -132,10 +133,21 @@ __global__ void solveContacts(ContactBlock* blocks,unsigned count,float elapsed,
 }
 struct ContactBatch { PxgBlockConstraintBatch batch; ContactBatch():batch(){} };
 
+#include "ArticulationContactPropagation.cuh"
+
 bool writeContacts(FILE* file,const regression::articulation::Batch& batch,const PxSpatialMatrix* matrices,
-                   const Cm::UnAlignedSpatialVector* flat,const float* cfm,bool oblique)
+                   const Cm::UnAlignedSpatialVector* flat,const float* cfm,bool oblique,
+                   const PxgArticulationCoreDesc* source=nullptr,bool raw=false)
 {
-    const ContactCases cases(batch,oblique);
+    const bool coupled=source!=nullptr;
+    const ContactCases cases(batch,oblique,coupled);
+    std::unique_ptr<ContactPropagation> propagation;
+    if(coupled)
+    {
+        if(source->nbArticulations>32) return false;
+        propagation.reset(new ContactPropagation(batch,cases,*source,flat));
+        if(!propagation->checkPaths(!raw)) return false;
+    }
     const PxU32 count=PxU32(cases.patches.size()),groups=(count+31)/32;
     Array<ContactBlock> storage(groups);
     auto populate=[&](PxgSolverExtBody2& dst,PxU32 id)
@@ -287,7 +299,7 @@ bool writeContacts(FILE* file,const regression::articulation::Batch& batch,const
             }
         }
     }
-    if(!writeArray(file,patches) || !writeArray(file,rows)) return false;
+    if(!raw && (!writeArray(file,patches) || !writeArray(file,rows))) return false;
     Array<ContactSample> result(count);
     Array<ContactBatch> descriptors;
     const PxU32 stride=PxU32(cases.bodies.size()+batch.trees.size()),words=stride*((cases.groups+31)/32);
@@ -319,28 +331,31 @@ bool writeContacts(FILE* file,const regression::articulation::Batch& batch,const
         v.p[at]=make_float4(l.x,l.y,l.z,batch.tgs?a.x:0);
         v.p[at+step]=batch.tgs?make_float4(a.y,a.z,displacement.bottom.x,displacement.bottom.y):make_float4(a.x,a.y,a.z,0);
     };
-    for(unsigned iter=0;iter<ContactCases::iterations;++iter)
+    for(unsigned iter=coupled?1:0;iter<(coupled?3:ContactCases::iterations);++iter)
     {
+        const bool packed=coupled || iter>=6;
+        if(coupled) propagation->begin(storage.p);
         std::memset(bits.p,0,words*sizeof(PxU32));
         if(iter==5) cases.seed(bits.p,stride);
         const float elapsed=PxMin(iter,4u)*batch.stepDt;
-        if(iter>=6) for(PxU32 i=0;i<cases.groups;++i) split.p[i]=current;
-        markContacts<<<groups,32>>>(storage.p,count,elapsed,iter,batch.tgs,&descriptors.p->batch,result.p,bits.p,stride,current);
+        if(packed) for(PxU32 i=0;i<cases.groups;++i) split.p[i]=current;
+        markContacts<<<groups,32>>>(storage.p,count,elapsed,iter,batch.tgs,&descriptors.p->batch,result.p,bits.p,stride,current,coupled);
         checkCuda(cudaGetLastError());
-        PxU32 first=0;
+        PxU32 first=0,round=0;
         for(PxU32 end:cases.ends)
         {
-            if(iter<6) end=count;
+            if(!packed) end=count;
             solveContacts<<<(end+31)/32-first/32,32>>>(storage.p,end,elapsed,iter,batch.tgs,&descriptors.p->batch,
-                result.p,bits.p,stride,cases.groups,first,split.p);
+                result.p,bits.p,stride,cases.groups,first,packed?split.p:nullptr);
             checkCuda(cudaGetLastError());
+            if(coupled && !propagation->advance(round++,storage.p,result.p,core.p,pgs.p,tgs.p)) return false;
             first=end;
-            if(iter<6) break;
+            if(!packed) break;
         }
         checkCuda(cudaDeviceSynchronize());
-        if(std::fwrite(bits.p,sizeof(PxU32),words,file)!=words) return false;
+        if(!raw && std::fwrite(bits.p,sizeof(PxU32),words,file)!=words) return false;
         if(std::fwrite(result.p,sizeof(ContactSample),count,file)!=count) return false;
-        if(iter<6) continue;
+        if(!packed) continue;
         put(base+id,nb,current);
         for(PxU32 i=0;i<cases.groups;++i)
         {
@@ -356,7 +371,8 @@ bool writeContacts(FILE* file,const regression::articulation::Batch& batch,const
         current=Cm::UnAlignedSpatialVector(batch.tgs?PxVec3(a.w,z.x,z.y):PxVec3(z.x,z.y,z.z),PxVec3(a.x,a.y,a.z));
         const Spatial finalVelocity=pack(current);
         if(std::fwrite(&finalVelocity,sizeof(Spatial),1,file)!=1 ||
-           std::fwrite(bits.p,sizeof(PxU32),words,file)!=words) return false;
+           (!raw && std::fwrite(bits.p,sizeof(PxU32),words,file)!=words)) return false;
+        if(coupled && !propagation->write(file)) return false;
     }
     return true;
 }

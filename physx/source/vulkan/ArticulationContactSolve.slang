@@ -204,10 +204,16 @@ bool claim(uint i,uint id,uint slot)
     if(slot>=p.slabs) return false;
     uint a=links[id-p.bodies].tree;
     uint4 span=slots.Load4(16*a);
-    if(span.x>slot || slot-span.x>=span.y || span.y>p.slabs-span.x ||
-       any(slots.Load2(16*slotBase(slot))!=unused)) return false;
+    if(span.x>slot || slot-span.x>=span.y || span.y>p.slabs-span.x) return false;
     uint old;
-    InterlockedCompareExchange(work[ownerBase(slot)].x,unused,i,old);
+    // A reader may reuse a currently occupied slot. The propagation
+    // pass must drain it before the next writer can claim that slot.
+    if(p.phase==41) InterlockedCompareExchange(work[ownerBase(slot)].y,unused,i,old);
+    else
+    {
+        if(any(slots.Load2(16*slotBase(slot))!=unused)) return false;
+        InterlockedCompareExchange(work[ownerBase(slot)].x,unused,i,old);
+    }
     return old==unused;
 }
 uint localLink(uint id)
@@ -306,11 +312,20 @@ void main(uint3 tid:SV_DispatchThreadID)
         if(index<p.slabs) work[ownerBase(index)]=uint4(unused);
         return;
     }
-    if(p.phase<35 && index>=p.patchCount) return;
+    if((p.phase<35 || p.phase==41) && index>=p.patchCount) return;
     uint status;
     InterlockedOr(scratch[0].x,0,status);
     if(status!=0) return;
-    if(p.phase>=35) { updateReferences(index); return; }
+    if(p.phase==40)
+    {
+        if(index>=p.slabs) return;
+        uint at=16*slotBase(index);
+        if((p.flags&1)!=0 && any(slots.Load2(at)!=unused)) { fail(8192); return; }
+        work[ownerBase(index)]=uint4(unused);
+        slots.Store2(at+8,uint2(unused));
+        return;
+    }
+    if(p.phase>=35 && p.phase<=39) { updateReferences(index); return; }
     uint i=p.firstPatch+index,h=contactBase(i),dst=resultBase(i);
     if(scratch[h+1].w==0)
     {
@@ -319,6 +334,20 @@ void main(uint3 tid:SV_DispatchThreadID)
     }
     uint2 ids=scratch[h].xy;
     uint4 task=work[taskBase(i)];
+    if(p.phase==41)
+    {
+        bool self=false;
+        if(min(ids.x,ids.y)>=p.bodies) self=links[ids.x-p.bodies].tree==links[ids.y-p.bodies].tree;
+        if(!claim(i,ids.x,task.z)) { fail(8192); return; }
+        if(self)
+        {
+            if(task.z!=task.w || task.x!=task.y) { fail(8192); return; }
+        }
+        else if(!claim(i,ids.y,task.w)) { fail(8192); return; }
+        if(ids.x>=p.bodies) slots.Store(16*slotBase(task.z)+8,localLink(ids.x));
+        if(ids.y>=p.bodies) slots.Store(16*slotBase(task.w)+(self?12:8),localLink(ids.y));
+        return;
+    }
     bool route=(p.flags&4)!=0;
     Pair a=contactMotion(ids.x,false),b=contactMotion(ids.y,false);
     Pair da=contactMotion(ids.x,true),db=contactMotion(ids.y,true);

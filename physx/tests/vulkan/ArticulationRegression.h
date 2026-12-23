@@ -718,15 +718,18 @@ struct ContactTrace
 {
     size_t patches=0,points=0,friction=0,torsion=0,values=0,different=0;
     float peak=0.f;
+    size_t linkValues=0,linkDifferences=0,rawDifferences=0,rawValues=0,rawBroken=0,preGap=0;
+    float rawPeak=0.f;
+    float linkPeak=0;
     size_t poolSteps=0,poolPartitions=0,poolEdges=0,terminalSlots=0;
     size_t originalMarks=0,originalHigh=0,originalBroken=0;
     size_t activeMarks=0,highMarks=0,maskWords=0;
     size_t routed=0,selfSlots=0,solves=0,broken=0,solvedValues=0,solveDifferences=0;
     float solvePeak=0;
-    bool run(unsigned mode,DeviceBatch& gpu,const Batch& b,std::istream& ref,bool oblique)
+    bool run(unsigned mode,DeviceBatch& gpu,const Batch& b,std::istream& ref,bool oblique,bool coupled=false)
     {
         auto& pass=gpu.pass;
-        const ContactCases cases(b,oblique);
+        const ContactCases cases(b,oblique,coupled);
         const uint32_t nt=uint32_t(b.trees.size()),nl=uint32_t(b.links.size()),nd=uint32_t(b.dofs.size());
         const uint32_t np=uint32_t(b.requests.size()),nb=uint32_t(cases.bodies.size());
         const uint32_t nc=uint32_t(cases.patches.size()),n=uint32_t(cases.points.size());
@@ -856,6 +859,54 @@ struct ContactTrace
         }
         if(!extra.dispatch(0)) return false;
         if(std::memcmp(extra.dofs.mapped,cases.firstLane.data(),size_t(extra.dofs.size))) return false;
+        struct Raw
+        {
+            std::vector<ContactSample> samples;
+            Spatial velocity;
+            std::vector<float> planes;
+        } raw[2];
+        uint32_t firstGap=nc;
+        if(coupled)
+        {
+            // Preserve the raw SDK trajectory alongside the replay with
+            // deferred paths. A discrepancy before any tree returns after
+            // a skipped partition cannot be attributed to the path table.
+            std::vector<uint32_t> last(nt,UINT32_MAX);
+            for(uint32_t i=0;i<nc;++i)
+            {
+                const auto& m=cases.patches[i];
+                if(!m.count) continue;
+                for(uint32_t body:{m.bodyA,m.bodyB})
+                {
+                    if(body<nb) continue;
+                    auto& prev=last[b.links[body-nb].tree];
+                    const uint32_t partition=i/cases.groups;
+                    if(prev!=UINT32_MAX && partition>prev+1) firstGap=std::min(firstGap,partition*cases.groups);
+                    prev=partition;
+                }
+            }
+            for(auto& trace:raw)
+            {
+                trace.samples.resize(nc);
+                trace.planes.resize(nl*(b.tgs?16:8));
+                if(!ref.read(reinterpret_cast<char*>(trace.samples.data()),nc*sizeof(ContactSample)) ||
+                   !ref.read(reinterpret_cast<char*>(&trace.velocity),sizeof(Spatial)) ||
+                   !ref.read(reinterpret_cast<char*>(trace.planes.data()),trace.planes.size()*4)) return false;
+            }
+        }
+        auto checkRaw=[&](float x,float y,bool exact)
+        {
+            if(!std::isfinite(x) || !std::isfinite(y)) return false;
+            ++rawValues;
+            if(exact) ++preGap;
+            if(x!=y)
+            {
+                ++rawDifferences;
+                rawPeak=std::max(rawPeak,std::abs(x-y));
+                if(exact) return false;
+            }
+            return true;
+        };
         std::vector<ContactPatch> headers(nc);
         std::vector<ContactRow> rows(size_t(n)+4*nc);
         if(!ref.read(reinterpret_cast<char*>(headers.data()),nc*sizeof(ContactPatch)) ||
@@ -892,13 +943,15 @@ struct ContactTrace
                 if(!check(data+j,rows.data()+j,sizeof(ContactRow),false,j)) return false;
         }
         std::vector<ContactSample> samples(nc);
-        for(unsigned iter=0;iter<ContactCases::iterations;++iter)
+        std::vector<float> referenceLinks(coupled?nl*(b.tgs?16:8):0);
+        for(unsigned iter=coupled?1:0;iter<(coupled?3:ContactCases::iterations);++iter)
         {
             if(!ref.read(reinterpret_cast<char*>(goldBits.data()),maskBytes) ||
                !ref.read(reinterpret_cast<char*>(samples.data()),nc*sizeof(ContactSample)) || !pass.begin()) return false;
-            if(iter==0)
+            if(iter==(coupled?1u:0u))
             {
-                if(pass.recordRigidContacts(pass.cmd,0,false,true,false) ||
+                if(pass.recordCoupledContacts(pass.cmd,0,false,true) ||
+                   pass.recordRigidContacts(pass.cmd,0,false,true,false) ||
                    pass.recordContactReferences(pass.cmd,0,false,true) ||
                    pass.recordContactIteration(pass.cmd,0,nc,0,false,true,false) ||
                    !pass.recordOutputVelocity(pass.cmd) ||
@@ -916,13 +969,20 @@ struct ContactTrace
                 cases.seed(mask,stride);
             }
             else std::memset(mask,0xff,maskBytes);
-            const bool packed=iter>=6;
+            const bool packed=coupled || iter>=6;
             Spatial expectedBody={};
             if(packed)
             {
                 if(!ref.read(reinterpret_cast<char*>(&expectedBody),sizeof(Spatial)) ||
-                   !ref.read(reinterpret_cast<char*>(goldBits.data()),maskBytes) ||
-                   !pass.recordRigidContacts(pass.cmd,elapsed,true,true,iter==7)) return false;
+                   !ref.read(reinterpret_cast<char*>(goldBits.data()),maskBytes)) return false;
+                if(coupled)
+                {
+                    if(!ref.read(reinterpret_cast<char*>(referenceLinks.data()),referenceLinks.size()*4) ||
+                       !pass.recordCoupledContacts(pass.cmd,elapsed,iter>=2,true) ||
+                       pass.recordCoupledContacts(pass.cmd,elapsed,iter>=2,true) ||
+                       !pass.recordOutputVelocity(pass.cmd)) return false;
+                }
+                else if(!pass.recordRigidContacts(pass.cmd,elapsed,true,true,iter==7)) return false;
             }
             else if(!pass.recordContactReferences(pass.cmd,elapsed,iter>=2,iter!=5)) return false;
             auto checkCounts=[&]()
@@ -953,7 +1013,7 @@ struct ContactTrace
                 }
                 return true;
             };
-            if(iter<4)
+            if(!coupled && iter<4)
             {
                 // Preserve the four independent reference-factor controls.
                 // The final two iterations consume GPU counts in the same submission.
@@ -971,7 +1031,30 @@ struct ContactTrace
             };
             if((!packed && (!solve(split,nc-split) || !solve(0,split))) || !pass.finish() ||
                *static_cast<const uint32_t*>(extra.scratch.mapped)) return false;
-            if(iter>=4 && !checkCounts()) return false;
+            if((coupled || iter>=4) && !checkCounts()) return false;
+            if(coupled)
+            {
+                const auto plane=pass.bytes(nt,nl,nd,b.local,np,0,true)+nl*(sizeof(SolverLink)+sizeof(SolverFeedback))+nd*sizeof(Vec);
+                const auto* output=static_cast<const float*>(extra.scratch.mapped)+plane/4;
+                for(size_t k=0;k<referenceLinks.size();++k)
+                {
+                    float x=output[k],y=referenceLinks[k];
+                    if(!std::isfinite(x) || !std::isfinite(y)) return false;
+                    if(!checkRaw(x,raw[iter-1].planes[k],false)) return false;
+                    ++linkValues;
+                    if(x==y) continue;
+                    linkPeak=std::max(linkPeak,std::abs(x-y));
+                    if(++linkDifferences<=8)
+                        std::fprintf(stderr,"Coupled links mode %u oblique %d iter %u scalar %zu: %.9g vs CUDA %.9g\n",
+                                     mode,int(oblique),iter,k,double(x),double(y));
+                }
+                for(uint32_t i=0;i<ns;++i)
+                {
+                    const auto& x=slabs[i];
+                    if(x.link0!=UINT32_MAX || x.link1!=UINT32_MAX || x.next0!=UINT32_MAX || x.next1!=UINT32_MAX)
+                        return false;
+                }
+            }
             auto compare=[&](float x,float y,uint32_t i,unsigned j)
             {
                 if(!std::isfinite(x) || !std::isfinite(y)) return false;
@@ -992,6 +1075,12 @@ struct ContactTrace
                 const auto& e=expectedBody;
                 const float gold[]={e.bottom.x,e.bottom.y,e.bottom.z,e.top.x,e.top.y,e.top.z};
                 for(unsigned j=0;j<6;++j) if(!compare(a[j],gold[j],nc,j)) return false;
+                if(coupled)
+                {
+                    const Spatial& r=raw[iter-1].velocity;
+                    const float control[]={r.bottom.x,r.bottom.y,r.bottom.z,r.top.x,r.top.y,r.top.z};
+                    for(unsigned j=0;j<6;++j) if(!checkRaw(a[j],control[j],false)) return false;
+                }
                 if(y.z!=d.bottom.x || y.w!=d.bottom.y || z.x!=d.bottom.z || z.y!=d.top.x ||
                    z.z!=d.top.y || z.w!=d.top.z) return false;
                 auto packedMatch=[&](uint32_t at,uint32_t owner)
@@ -1034,10 +1123,61 @@ struct ContactTrace
                 float x[32],y[32];
                 std::memcpy(x,solved+i,sizeof(x));
                 std::memcpy(y,&samples[i].result,sizeof(y));
+                if(coupled)
+                {
+                    const auto& baseline=raw[iter-1].samples[i];
+                    const bool exact=iter==1 && i<firstGap;
+                    if(actual[i].data.broken!=baseline.broken)
+                    {
+                        if(exact) return false;
+                        ++rawBroken;
+                    }
+                    float z[32];
+                    std::memcpy(z,&baseline.result,sizeof(z));
+                    for(unsigned j=0;j<32;++j) if(!checkRaw(x[j],z[j],exact)) return false;
+                    for(unsigned j=0;j<h.normalCount+h.frictionCount;++j)
+                        if(!checkRaw(data[h.firstRow+j].data.impulse,baseline.forces[j],exact)) return false;
+                }
                 for(unsigned j=0;j<32;++j) if(!compare(x[j],y[j],i,j)) return false;
                 for(unsigned j=0;j<h.normalCount+h.frictionCount;++j)
                     if(!compare(data[h.firstRow+j].data.impulse,samples[i].forces[j],i,j+32)) return false;
             }
+        }
+        if(coupled)
+        {
+            if(mode==8 || mode==9)
+            {
+                const Vec current[]={pool[outBase+id],pool[outBase+id+nb],pool[outBase+id+2*nb]};
+                auto reject=[&]()
+                {
+                    if(!pass.begin()) return false;
+                    pass.record(pass.cmd);
+                    if(!pass.recordOutputVelocity(pass.cmd) || !pass.recordCoupledContacts(pass.cmd,0,false,true) ||
+                       !pass.finish() || *static_cast<const uint32_t*>(extra.scratch.mapped)!=BadImpulse) return false;
+                    for(unsigned j=0;j<3;++j)
+                        if(std::memcmp(&current[j],pool+outBase+id+nb*j,sizeof(Vec))) return false;
+                    return true;
+                };
+                // A live slot cannot be discarded on entry, even for a
+                // tree with no pending readers in the first partition.
+                slabs[ns-1].link0=0;
+                if(!reject() || slabs[ns-1].link0!=0) return false;
+                slabs[ns-1].link0=UINT32_MAX;
+                // The first reader of partition two cannot claim a slot
+                // outside the owning tree's span. Catch it before preview.
+                const uint32_t next=cases.ends[0];
+                if(cases.patches[next].bodyA>=nb) task[next].slot0=ns;
+                else task[next].slot1=ns;
+                if(!reject()) return false;
+                task[next]=cases.tasks[next];
+                for(uint32_t i=0;i<ns;++i) slabs[i]={UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX,{},{}};
+                if(!pass.begin()) return false;
+                pass.record(pass.cmd);
+                if(!pass.recordOutputVelocity(pass.cmd) || !pass.recordCoupledContacts(pass.cmd,0,false,true) ||
+                   !pass.recordOutputVelocity(pass.cmd) || !pass.finish() ||
+                   *static_cast<const uint32_t*>(extra.scratch.mapped)) return false;
+            }
+            return gpu.bind(b,gpu.scratch);
         }
         // Compare every live external slot with the CUDA result before
         // the tree sweep consumes and clears it.
@@ -1167,6 +1307,19 @@ struct ContactTrace
             task[2]=cases.tasks[2];
         }
         return gpu.bind(b,gpu.scratch);
+    }
+    bool reportCoupled() const
+    {
+        std::printf("Coupled contact feedback: %zu steps, %zu partitions, %zu forwarded, %zu terminal, %zu patches, %zu broken, %zu/%zu differences, max %.9g\n",
+                    poolSteps,poolPartitions,poolEdges,terminalSlots,solves,broken,solveDifferences,solvedValues,double(solvePeak));
+        std::printf("Coupled link output: %zu/%zu differences, max %.9g, %zu active, %zu high, %zu words\n",
+                    linkDifferences,linkValues,double(linkPeak),activeMarks,highMarks,maskWords);
+        std::printf("Coupled raw SDK: %zu/%zu differences, max %.9g, %zu broken changes, %zu pre-gap equal\n",
+                    rawDifferences,rawValues,double(rawPeak),rawBroken,preGap);
+        return !different && !solveDifferences && !linkDifferences && poolSteps==28 &&
+               poolPartitions==518 && poolEdges==3626 && terminalSlots==630 && solves==21784 && broken==10953 &&
+               activeMarks==14625 && highMarks==3830 && maskWords==840 &&
+               solvedValues==826632 && linkValues==273856 && rawValues==solvedValues+linkValues && preGap>0;
     }
     bool report() const
     {
@@ -1531,7 +1684,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     uint32_t tracePhases=0,traceValues=0,traceBad=0;
     uint32_t stepPhases=0,stepValues=0,stepBad=0;
     FrameTrace trajectory;
-    ContactTrace contactTrace;
+    ContactTrace contactTrace,coupledTrace;
     ImpulseTrace external;
     PartitionTrace partitionTrace;
     uint32_t wrapped=0,unwrapped=0;
@@ -1556,7 +1709,8 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
         std::vector<float> expected(n);
         if(!ref.read(reinterpret_cast<char*>(expected.data()),n*4)) return false;
         for(bool oblique:{false,true})
-            if(!contactTrace.run(mode,gpu,b,ref,oblique))
+            if(!contactTrace.run(mode,gpu,b,ref,oblique) ||
+               (b.trees.size()==12 && !coupledTrace.run(mode,gpu,b,ref,oblique,true)))
             {
                 std::fprintf(stderr,"Contact trace failed mode %u oblique %d\n",mode,int(oblique));
                 return false;
@@ -1749,7 +1903,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
                 external.errors,external.values,external.slots,external.active,external.pairs,external.padded);
     std::printf("Articulation partitions: %zu/%zu differences, %zu readers, %zu non-root, %zu changes, %zu gaps\n",
                 partitionTrace.errors,partitionTrace.values,partitionTrace.readers,partitionTrace.held,partitionTrace.changes,partitionTrace.gaps);
-    return contactTrace.report() && !partitionTrace.errors && partitionTrace.values==12234348 && partitionTrace.readers==30846 &&
+    return contactTrace.report() && coupledTrace.reportCoupled() && !partitionTrace.errors && partitionTrace.values==12234348 && partitionTrace.readers==30846 &&
            partitionTrace.changes==3954 && partitionTrace.gaps==480 && partitionTrace.held==3965 &&
            external.values==16828740 && !external.errors && external.pairs==9546 && external.active==31405 &&
            external.slots==38433 && external.slots<external.padded && trajectory.check() &&

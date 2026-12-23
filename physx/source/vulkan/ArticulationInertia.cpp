@@ -361,20 +361,37 @@ void ArticulationInertia::recordRigid(VkCommandBuffer target,RigidStage stage,Px
 }
 bool ArticulationInertia::recordRigidContacts(VkCommandBuffer target,float elapsed,bool velocityPass,bool friction,bool route)
 {
+    return recordPool(target,elapsed,velocityPass,friction,route,false);
+}
+bool ArticulationInertia::recordCoupledContacts(VkCommandBuffer target,float elapsed,bool velocityPass,bool friction)
+{
+    return recordPool(target,elapsed,velocityPass,friction,true,true);
+}
+bool ArticulationInertia::recordPool(VkCommandBuffer target,float elapsed,bool velocityPass,bool friction,bool route,bool coupled)
+{
     if(!target || !output || !routesPrepared || ends.empty() || !velocityPublished || !PxIsFinite(elapsed) || elapsed<0 ||
        (route && !p.slabs) || (p.tgs && !friction)) return false;
     const PxU32 slots=(rp.bodies-rp.start)*rp.groups;
+    if(coupled && !recordSolver(target,contactSolve,40,1)) return false;
     recordRigid(target,Snapshot,0,rp.bodies);
     recordRigid(target,Scatter,0,slots);
     if(!recordContactReferences(target,elapsed,velocityPass,true)) return false;
     PxU32 first=0;
     for(PxU32 end:ends)
     {
+        if(coupled && first)
+        {
+            p.firstPatch=first;
+            p.patchCount=end-first;
+            if(!recordSolver(target,contactSolve,40,0) || !recordSolver(target,contactSolve,41,0) ||
+               !recordPartitionVelocities(target)) return false;
+        }
         recordRigid(target,Gather,first,end-first);
         if(!solvePartition(target,first,end-first,elapsed,velocityPass,friction,route,true)) return false;
         recordRigid(target,Forward,first,end-first);
         first=end;
     }
+    if(coupled && (!recordSolver(target,contactSolve,40,0) || !recordExternalImpulses(target))) return false;
     contactDependency(target);
     rigidAverage.record(target);
     contactDependency(target);
@@ -454,12 +471,12 @@ bool ArticulationInertia::recordSolver(VkCommandBuffer target,ComputePass& stage
 {
     p.phase=phase;
     const bool perLink=phase==19 || phase==22 || phase==23;
-    const bool perPatch=phase>=30 && phase<=39;
+    const bool perPatch=phase>=30 && phase<=41;
     const PxU32 lanes=perLink || perPatch?64u:solveLanes(p.trees);
     p.flags=flags|(lanes<<8);
     PxU32 items=perPatch?p.patches:perLink?p.links:p.trees;
-    if(phase==32) items=p.slabs;
-    if(phase==33 || phase==34) items=p.patchCount;
+    if(phase==32 || phase==40) items=p.slabs;
+    if(phase==33 || phase==34 || phase==41) items=p.patchCount;
     if(phase==35) items=PxMax(p.patches,p.bodies+p.trees);
     if(phase==36) items=PxU32(contactActiveBytes(p.bodies,p.trees,p.groups)/sizeof(PxU32));
     if(phase==38) items=p.bodies+p.trees;

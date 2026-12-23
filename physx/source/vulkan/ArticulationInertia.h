@@ -30,6 +30,7 @@ class ArticulationInertia final : public ComputePass
     PxArray<PxU32> ends;
     enum RigidStage { Clear,Link,Close,Snapshot,Scatter,Gather,Forward };
     void recordRigid(VkCommandBuffer target,RigidStage stage,PxU32 first,PxU32 count);
+    bool recordPool(VkCommandBuffer target,float elapsed,bool velocityPass,bool friction,bool route,bool coupled);
     bool solvePartition(VkCommandBuffer target,PxU32 first,PxU32 count,float elapsed,
                         bool velocityPass,bool friction,bool route,bool packed);
     bool routesPrepared=false,hasState=false,hasContactWork=false,velocityPublished=false;
@@ -162,6 +163,10 @@ public:
     // Run every partition from the prepared pool, then average the rigid
     // endpoints. Tree impulses, when routed, remain pending for the caller.
     bool recordRigidContacts(VkCommandBuffer target,float elapsed,bool velocityPass,bool friction,bool route);
+    // Coupled sweep owns the complete external slab pool. Start with empty
+    // slots and published velocities. Resolve dependencies at each partition
+    // and leave final tree impulses deferred for the internal solver or flush.
+    bool recordCoupledContacts(VkCommandBuffer target,float elapsed,bool velocityPass,bool friction);
     // Solve one contiguous partition of extended contacts, retaining the
     // applied forces for subsequent iterations. Publish velocities first.
     // When route is set, link impulses also populate the bound external

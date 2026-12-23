@@ -29,7 +29,7 @@ struct ContactCases
     std::vector<physx::vk::TgsManifold> patches;
     std::vector<physx::vk::TgsFrictionCache> anchors;
     std::vector<physx::vk::TgsPoint> points;
-    ContactCases(const Batch& b,bool oblique)
+    ContactCases(const Batch& b,bool oblique,bool coupled=false)
     {
         bodies.resize(3);
         rigid.resize(3);
@@ -147,6 +147,23 @@ struct ContactCases
                 firstLane[m.slab]=192*(i/32)+i%32+(m.bodyA==dynamicId?0:96);
         }
         ends.push_back(links);
+        if(coupled)
+        {
+            // One physical slot per tree and slab, reused on the next
+            // partition. Keep a true matching even across self pairs.
+            ends.clear();
+            for(uint32_t end=groups;end<links;end+=groups) ends.push_back(end);
+            ends.push_back(links);
+            slabs=groups*uint32_t(ranges.size());
+            for(uint32_t a=0;a<ranges.size();++a) ranges[a]={a*groups,groups,0,0};
+            for(uint32_t i=0;i<links;++i)
+            {
+                const auto& m=patches[i];
+                if(!m.count) continue;
+                auto slot=[&](uint32_t id){return id<rigid.size()?UINT32_MAX:tree(id)*groups+m.slab;};
+                tasks[i]={1,1,slot(m.bodyA),slot(m.bodyB)};
+            }
+        }
         for(uint32_t i=0;i<groups;++i)
         {
             uint32_t begin=i/ring*ring,end=begin+ring<groups?begin+ring:groups,next=i;
