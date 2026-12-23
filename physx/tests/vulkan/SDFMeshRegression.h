@@ -210,7 +210,7 @@ struct MeshReplay : MeshCases
         }
         return true;
     }
-    bool run(std::istream& ref,unsigned step)
+    bool run(std::istream& ref,unsigned step,SolverCheck solve)
     {
         frame(step);
         geometry.begin();
@@ -329,7 +329,8 @@ struct MeshReplay : MeshCases
         std::printf("SDF mesh %u: %u managers, %u directions, %u roots, %u resident poses, max error %.9g\n",
                     step,managers,n,k,builder.residentCount(),maxError);
         const auto* contacts=reinterpret_cast<const vk::SdfHit*>(&status+1);
-        return tree.check(status,8+step) && patches.compare(ref,frames,managers,contacts,status.published);
+        return tree.check(status,8+step) && patches.compare(ref,frames,managers,contacts,status.published) &&
+               solve(patches.world);
     }
 };
 } }

@@ -75,7 +75,7 @@ struct Replay
     }
 };
 
-inline bool run(vk::Context& ctx,std::istream& ref)
+inline bool run(vk::Context& ctx,std::istream& ref,SolverCheck solve)
 {
     Replay replay(ctx);
     if(!replay.init()) return false;
@@ -120,7 +120,7 @@ inline bool run(vk::Context& ctx,std::istream& ref)
         if(!tree.run(ref,replay.atlas,replay.input,replay.pairs,mode)) return false;
     }
     MeshReplay meshes(ctx);
-    if(!meshes.initialize() || !meshes.run(ref,0) || !meshes.run(ref,1) ||
+    if(!meshes.initialize() || !meshes.run(ref,0,solve) || !meshes.run(ref,1,solve) ||
        !meshes.overlapTest(ref,false) || !meshes.overlapTest(ref,true)) return false;
     for(unsigned i=0;i<2;++i)
     {
@@ -129,7 +129,7 @@ inline bool run(vk::Context& ctx,std::istream& ref)
     }
     {
         PatchReplay patches(ctx);
-        if(!patches.reports(ref)) return false;
+        if(!patches.reports(ref,solve)) return false;
     }
     Cases fault(0);
     fault.jobs[1].pair=pairCount;

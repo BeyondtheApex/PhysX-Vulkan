@@ -36,7 +36,7 @@ public:
     // report, 1024 invalid or duplicate entry, 2048 body conflict within a
     // partition, 4096 insufficient row capacity, 8192 invalid static contact,
     // 16384 invalid or duplicate node, 32768 invalid rigid body input,
-    // 65536 failed primitive generation or stale/incompatible manager,
+    // 65536 failed generation or stale/incompatible primitive, mesh or SDF manager,
     // 131072 invalid or unexpected joint lane, 262144 invalid raw joint input).
     // Bits 24-28 propagate DirectRigid validation errors when chained.
     // FrameStream also treats the solver bodies, generated prep frames and
@@ -45,7 +45,8 @@ public:
     // are scratch until status is checked. Previous cache is always read-only.
     static PxU64 primitiveWords(const PrepStream* raw)
     {
-        return raw && raw->primitives ? (PxU64(raw->primitives->managers)+31)/32 : 0;
+        return (raw && raw->primitives ? (PxU64(raw->primitives->managers)+31)/32 : 0)+
+               (raw && raw->sdf ? (PxU64(raw->sdf->patches)+31)/32 : 0);
     }
     static VkDeviceSize statusBytes(const AverageParams& p, const ContactStream* stream=NULL,const PrepStream* raw=NULL)
     {
@@ -70,7 +71,11 @@ public:
     void writeContactReports()
     {
         if(hasContacts) contacts.reports(cmd);
-        if(hasPrep) prep.dispatch(cmd,TgsPrep::Reports);
+        if(hasPrep)
+        {
+            prep.dispatch(cmd,TgsPrep::Reports);
+            if(prep.mesh.count) prep.dispatchSdf(cmd,TgsPrep::WriteSdf);
+        }
     }
     void finishFrame() { if(hasFrame) frame.integrate(cmd); }
     // Complete rigid contact iteration loop after initialize(). With substep

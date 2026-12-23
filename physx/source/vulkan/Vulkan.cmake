@@ -134,6 +134,7 @@ px_compile_compute(BoxPcmNphase -emit-spirv-via-glsl -capability GLSL_400+GL_ARB
 px_compile_compute(HullPcmNphase -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(PolyNphase -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(TgsPrimitive)
+px_compile_compute(TgsSDF)
 px_compile_compute(ContactChanges)
 target_sources(PhysX PRIVATE "${_vk_src}/Context.cpp" "${_vk_src}/DirectRigid.cpp" "${_vk_src}/ComputePass.cpp"
     "${_vk_src}/MeshMidphase.cpp" "${_vk_src}/ForceThreshold.cpp" "${_vk_src}/ContactModify.cpp"

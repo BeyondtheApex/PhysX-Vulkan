@@ -27,14 +27,14 @@ struct PatchReplay
         PatchCases cases(dense);
         return batch(ref,cases,dense,!dense);
     }
-    bool reports(std::istream& ref)
+    bool reports(std::istream& ref,SolverCheck solve)
     {
         ReportCases cases;
         if(!batch(ref,cases,false,false)) return false;
         const auto* loc=reinterpret_cast<const vk::SdfLocation*>(&world.status()+1);
         const unsigned n=cases.managers;
         return loc[n-1].patches==128 && loc[n-1].points==768 &&
-               world.retry({pass.result(),descriptors,stream,world.materials,n,materialSlots}) && carry();
+               world.retry({pass.result(),descriptors,stream,world.materials,n,materialSlots}) && solve(world) && carry();
     }
     bool carry()
     {

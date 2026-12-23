@@ -369,6 +369,7 @@ struct ContactStats
 #include "ThresholdKernelRegression.h"
 #include "IslandRegression.h"
 #include "TgsFrameRegression.h"
+#include "SDFSolverRegression.h"
 #include "ContactEventRegression.h"
 #include "PrimitiveManagerRegression.h"
 #include "PrimitiveRegression.h"
@@ -1225,7 +1226,7 @@ bool runBodies(vk::TgsBodies& pass,std::istream& ref)
            runMeshes(pass.ctx,ref,Kind::Capsule) && runMeshes(pass.ctx,ref,Kind::Capsule,true) &&
            runMeshes(pass.ctx,ref,Kind::Box) && runMeshes(pass.ctx,ref,Kind::Box,true) &&
            runMeshes(pass.ctx,ref,Kind::Hull) && runMeshes(pass.ctx,ref,Kind::Hull,true) &&
-           regression::sdf::run(pass.ctx,ref) &&
+           regression::sdf::run(pass.ctx,ref,checkSdfSolver) &&
            ref.peek()==std::char_traits<char>::eof();
 }
 }

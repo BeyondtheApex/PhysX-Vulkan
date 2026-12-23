@@ -100,6 +100,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]ContactModify.inl') -or
                 !($dependencies -match 'vulkan[/\\]ContactChanges.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrimitive.inl') -or
+                !($dependencies -match 'vulkan[/\\]TgsSDF.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrep.inl')) {
                 throw 'Ninja did not track embedded shader includes. Check MSVC /showIncludes encoding.'
             }
@@ -401,6 +402,11 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($mesh -match 'OpControlBarrier') -or !($mesh -match 'LocalSize 32 1 1') -or
         !($mesh -match 'OpAtomicOr') -or ($mesh -match 'OpGroupNonUniform')) {
         throw 'Mesh traversal requires workgroup synchronization independent of subgroup width'
+    }
+    $sdfGather = spirv-dis "$build/vulkan/TgsSDF.spv"
+    if ($LASTEXITCODE -or !($sdfGather -match 'OpAtomicOr') -or !($sdfGather -match 'LocalSize 128 1 1') -or
+        ($sdfGather -match 'OpGroupNonUniform|OpTypeInt 64|OpTypeFloat')) {
+        throw 'SDF solver gather lost ownership validation or bit-preserving transfer'
     }
     $gather = spirv-dis "$build/vulkan/TgsPrimitive.spv"
     if ($LASTEXITCODE -or !($gather -match 'OpAtomicOr')) {

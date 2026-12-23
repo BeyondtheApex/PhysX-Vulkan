@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "TgsBodies.h"
+#include "SDFContacts.h"
 
 namespace physx { namespace vk {
 namespace {
@@ -30,7 +31,7 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     const PxU64 total = PxU64(p.start)+p.bodies;
     // A conflicting status/velocity binding would let the preflight clear live
     // solver state. Reject aliases before recording any transfer or dispatch.
-    const Buffer* all[13] = {&velocities,&refs,&active,&bodies,&status};
+    const Buffer* all[14] = {&velocities,&refs,&active,&bodies,&status};
     PxU32 count=5;
     if(stream) all[count++]=&stream->data;
     if(raw)
@@ -38,6 +39,7 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
         if(!stream) return false;
         all[count++]=&raw->source;
         all[count++]=&raw->cache;
+        if(raw->sdf) all[count++]=&raw->sdf->contacts.result();
         if(raw->primitives)
         {
             all[count++]=&raw->primitives->contacts;
@@ -153,7 +155,13 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
         contacts.d6Prep.record(cmd,contacts.params.firstJoint);
         dependency(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT);
     }
+    if(raw && raw->sdf)
+    {
+        prep.dispatchSdf(cmd,TgsPrep::ValidateSdf);
+        if(raw->sdf->count!=raw->sdf->patches) prep.dispatchSdf(cmd,TgsPrep::CheckSdfSpan);
+    }
     if(raw && raw->primitives) prep.gatherPrimitives(cmd);
+    if(raw && raw->sdf) prep.dispatchSdf(cmd,TgsPrep::GatherSdf);
     if(plan) routing.record(cmd,*plan);
     if(stream)
     {

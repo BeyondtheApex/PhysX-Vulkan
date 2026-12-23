@@ -156,4 +156,5 @@ struct ContactReplay
         return pc==s.requiredPatches && nc==s.requiredPoints;
     }
 };
+using SolverCheck=bool (*)(ContactReplay&);
 } }

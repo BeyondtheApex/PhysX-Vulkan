@@ -5,6 +5,7 @@ struct Params {
     uint first,count,pointStart,pairs;
     uint bodies,entries,frameStatus,rowSize;
     uint stage,compactForces,forceBase,forceCount,pointLimit,meshPairs,reportStride;
+    uint sdfFirst,sdfCount;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> contacts;
@@ -91,6 +92,7 @@ void main(uint3 tid:SV_DispatchThreadID)
 {
     uint id=tid.x+p.rowSize*tid.y;
     if(id>=p.entries) return;
+    if(id-p.sdfFirst<p.sdfCount) return;
     uint m=p.bodies*8+id*7;
     if((source[m].w&0x80000000u)!=0) {
         if(p.stage==0 && id>=p.first && id-p.first<p.count) InterlockedOr(status[0],65536u);
