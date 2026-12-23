@@ -57,7 +57,7 @@ class RigidPartition
     IG::SimpleIslandManager& islands;
     IG::GPUExternalData* graph=NULL;
     PxArray<PxU32> dirty,counts;
-    PxArray<PxU32> byNode;
+    PxArray<PxU32> byNode,mappedNodes;
     PxBitMap marked;
     bool mark(PxU32 edge);
 public:

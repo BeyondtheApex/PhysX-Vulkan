@@ -19,7 +19,7 @@ class SceneBodies
     // Dense report owners, active first. Keep one frame of deactivation
     // IDs so a mostly sleeping scene never needs a full report-map clear.
     PxArray<PxU32> reportOwners,reportMap;
-    PxU32 priorActive=0;
+    PxU32 priorActive=0,previousSlots=0;
     PxU32 reportCount=0,inactiveBase=0;
     PxArray<TgsBodySlot> slots;
     PxU32 capacity=0,retained=0,start=0,staged=0,rows=0;
@@ -28,6 +28,8 @@ class SceneBodies
     {
         PxU32 capacity,start,total,retired;
         PxU32 retireBase,stage,rowSize,reportCount,inactiveBase;
+        PxU32 previousSlots;
+        float invDt;
     };
     struct Result
     {
@@ -37,7 +39,7 @@ class SceneBodies
     };
     VkDeviceSize resultsEnd() const;
     bool grow(Buffer&,VkDeviceSize bytes,bool host);
-    void dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count);
+    void dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count,float invDt=0.f);
 
 public:
     explicit SceneBodies(Context& ctx) : exchange(ctx) {}
@@ -50,7 +52,7 @@ public:
     TgsBodySlot* active() { return slots.begin(); }
     bool stage(PxU32 slot,const TgsBodySim& body);
     bool upload(VkCommandBuffer target);
-    void download(VkCommandBuffer target);
+    void download(VkCommandBuffer target,float dt);
     void publish();
     const Buffer& scene() const { return resident; }
     const TgsBodySim& body(PxU32 node) const { return mirror[node]; }

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "RigidMath.slangh"
 struct Params
 {
     uint capacity,start,total,retired;
     uint retireBase,stage,rowSize,reportCount,inactiveBase;
+    uint previousSlots;
+    float invDt;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<uint4> scene;
@@ -14,6 +17,14 @@ void main(uint3 tid:SV_DispatchThreadID)
     uint id=tid.x+p.rowSize*tid.y;
     if(p.stage==0)
     {
+        // Only slots validated in the preceding frame could have set an
+        // index. Slot zero is the static sentinel and has no inverse.
+        if(p.previousSlots==0) {
+            if(id<p.capacity) scene[p.capacity*14+id*3].x=0xffffffffu;
+        } else if(id+1<p.previousSlots) {
+            uint prior=scene[p.capacity*17+(id+1)*2].x;
+            if(prior<p.capacity) scene[p.capacity*14+prior*3].x=0xffffffffu;
+        }
         if(id>=p.retired) return;
         uint node=packet[p.retireBase+(id>>2)][id&3];
         if(node>=p.capacity) return;
@@ -48,9 +59,18 @@ void main(uint3 tid:SV_DispatchThreadID)
     {
         uint src=p.capacity*14+node*3;
         uint dst=activeCount*7+id*2;
-        bool dynamicSlot=id<activeCount || scene[src].x==0xffffffffu;
-        packet[dst]=dynamicSlot ? scene[src+1] : uint4(0);
-        packet[dst+1]=dynamicSlot ? scene[src+2] : uint4(0);
+        if(id<activeCount) {
+            packet[dst]=scene[src+1];
+            packet[dst+1]=scene[src+2];
+        } else if(scene[src].x==0xffffffffu) {
+            // Island deactivation zeros the public velocities after the
+            // previous solve. Account for this change exactly once.
+            packet[dst]=deactivationDelta(scene[node*14].xyz,p.invDt);
+            packet[dst+1]=deactivationDelta(scene[node*14+1].xyz,p.invDt);
+        } else {
+            packet[dst]=uint4(0);
+            packet[dst+1]=uint4(0);
+        }
     }
     if(id>=activeCount) return;
     uint b=node*14,outBase=id*7;

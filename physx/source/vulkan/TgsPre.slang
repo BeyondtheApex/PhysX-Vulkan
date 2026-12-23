@@ -61,7 +61,9 @@ void main(uint3 tid:SV_DispatchThreadID)
         if(id<p.capacity) scene[nodeBase(id)].x=0xffffffffu;
         return;
     }
-    if(p.stage==2)
+    // Stage 4 uses the same validation and frame construction, with
+    // deactivation reports handled separately by SceneBodies.
+    if(p.stage==2 || p.stage==4)
     {
         // Save validation before header generation starts reporting other errors.
         if(id==0 && p.frameStatus!=0) status[p.frameStatus]=status[0];
@@ -73,10 +75,8 @@ void main(uint3 tid:SV_DispatchThreadID)
     if(p.stage==2 && p.accelerationInvDt!=0 && id<p.capacity) {
         uint n=nodeBase(id);
         if(scene[n].x==0xffffffffu) {
-            precise float3 linear=(float3(0)-asfloat(scene[id*14].xyz))*p.accelerationInvDt;
-            precise float3 angular=(float3(0)-asfloat(scene[id*14+1].xyz))*p.accelerationInvDt;
-            scene[n+1]=asuint(float4(linear,0));
-            scene[n+2]=asuint(float4(angular,0));
+            scene[n+1]=deactivationDelta(scene[id*14].xyz,p.accelerationInvDt);
+            scene[n+2]=deactivationDelta(scene[id*14+1].xyz,p.accelerationInvDt);
         }
     }
     if(id>=p.total) return;

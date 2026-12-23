@@ -25,6 +25,9 @@ struct FrameStream
     // Optional DirectRigid tracking buffer. Copy the sticky error word to
     // the solver at entry and back at exit on this queue (transfer src/dst).
     const Buffer* directState=NULL;
+    // SceneBodies resets the index map and gathers deactivation deltas
+    // from compact lists. Standalone frames own the whole sparse array.
+    bool compactNodes=false;
 
     static VkDeviceSize bytes(PxU32 capacity,PxU32 total)
     {
@@ -37,6 +40,7 @@ class TgsFrame
     friend class TgsBodies;
     ComputePass pre,post;
     VkBuffer directState=VK_NULL_HANDLE,solverStatus=VK_NULL_HANDLE;
+    bool compactNodes=false;
     struct Params
     {
         PxU32 total,start,capacity,outputBase;

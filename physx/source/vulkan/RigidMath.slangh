@@ -1,4 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
+uint4 deactivationDelta(uint3 previous,float invDt)
+{
+    // Slang folds 0 - v to OpFNegate. Restore +0 for either zero input
+    // to match FP32 subtraction from the controller's zero velocity.
+    precise float3 delta=-asfloat(previous)*invDt;
+    return uint4(select((previous & 0x7fffffffu)==0,uint3(0),asuint(delta)),0);
+}
+
 float inner(float3 a,float3 b) {
     precise float y=a.y*b.y;
     return mad(a.z,b.z,mad(a.x,b.x,y));

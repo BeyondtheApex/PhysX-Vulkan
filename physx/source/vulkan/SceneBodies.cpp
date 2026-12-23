@@ -26,7 +26,7 @@ SceneBodies::~SceneBodies()
 
 bool SceneBodies::init()
 {
-    static_assert(sizeof(Result)==112 && sizeof(Params)==36,"scene exchange layout");
+    static_assert(sizeof(Result)==112 && sizeof(Params)==44,"scene exchange layout");
     static const PxU32 code[]={
 #include "SceneBodies.inl"
     };
@@ -63,6 +63,7 @@ bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accele
     if(sceneBytes>exchange.ctx.properties.limits.maxStorageBufferRange) return false;
     previous.destroy(exchange.device);
     retained=PxMin(capacity,nodes);
+    previousSlots=capacity==nodes ? slots.size() : 0;
     capacity=nodes;
     start=firstDynamic;
     rows=staged=0;
@@ -88,6 +89,7 @@ bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accele
     const PxU32 maxInactive=maxReports ? maxReports-activeCount : 0;
     const VkDeviceSize packetBytes=(VkDeviceSize(inactiveBase)+(maxInactive+3)/4)*16;
     if(!grow(resident,sceneBytes,false) || !grow(packet,packetBytes,true)) return false;
+    if(previous.handle) previousSlots=0;
     const Buffer* bindings[]={&resident,&packet};
     exchange.updateBindings(bindings,2);
     return true;
@@ -128,10 +130,11 @@ bool SceneBodies::stage(PxU32 slot,const TgsBodySim& body)
     return true;
 }
 
-void SceneBodies::dispatch(VkCommandBuffer target,PxU32 stageIndex,PxU32 count)
+void SceneBodies::dispatch(VkCommandBuffer target,PxU32 stageIndex,PxU32 count,float invDt)
 {
     const PxU32 groups=(count+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
-    const Params p={capacity,start,slots.size(),retired.size(),2*slots.size()+rows,stageIndex,width*128,reportCount,inactiveBase};
+    const Params p={capacity,start,slots.size(),retired.size(),2*slots.size()+rows,stageIndex,width*128,reportCount,inactiveBase,
+                    previousSlots,invDt};
     vkCmdPushConstants(target,exchange.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
     vkCmdDispatch(target,width,height,1);
 }
@@ -178,21 +181,20 @@ bool SceneBodies::upload(VkCommandBuffer target)
         vkCmdFillBuffer(target,resident.handle,prefix,VkDeviceSize(capacity-retained)*sizeof(TgsBodySim),0);
     if(previous.handle || retained<capacity) order(target);
     exchange.bind(target);
-    if(retired.size())
-    {
-        dispatch(target,0,retired.size());
-        order(target);
-    }
+    // Clear the old indices while the previous slot list is still intact.
+    // A new layout needs a single full initialization of the inverse map.
+    dispatch(target,0,PxMax(retired.size(),previousSlots ? previousSlots-1 : capacity));
+    order(target);
     dispatch(target,1,slots.size());
     order(target);
     return true;
 }
 
-void SceneBodies::download(VkCommandBuffer target)
+void SceneBodies::download(VkCommandBuffer target,float dt)
 {
     order(target);
     exchange.bind(target);
-    dispatch(target,2,PxMax(staged,reportCount));
+    dispatch(target,2,PxMax(staged,reportCount),1.f/dt);
     order(target,true);
 }
 

@@ -367,10 +367,13 @@ bool RigidPartition::gather(TgsBodySlot* slots,PxU32 slotCount,PxU32 start,PxU32
 {
     const IG::IslandSim& sim=islands.getAccurateIslandSim();
     if(!slots || !start || PxU64(start)+bodies>slotCount || start-1!=sim.getNbActiveKinematics() ||
-       bodies!=sim.getNbActiveNodes(IG::Node::eRIGID_BODY_TYPE) || !byNode.resize(sim.getNbNodes())) return false;
+       bodies!=sim.getNbActiveNodes(IG::Node::eRIGID_BODY_TYPE) || !byNode.resize(sim.getNbNodes(),none) ||
+       !mappedNodes.reserve(start+bodies-1)) return false;
     const PxNodeIndex* k=sim.getActiveKinematics();
     const PxNodeIndex* d=sim.getActiveNodes(IG::Node::eRIGID_BODY_TYPE);
-    for(PxU32 i=0;i<byNode.size();++i) byNode[i]=none;
+    for(PxU32 previous:mappedNodes)
+        if(previous<byNode.size()) byNode[previous]=none;
+    mappedNodes.clear();
     for(PxU32 i=1;i<start+bodies;++i)
     {
         const PxNodeIndex node=i<start ? k[i-1] : d[i-start];
@@ -378,6 +381,7 @@ bool RigidPartition::gather(TgsBodySlot* slots,PxU32 slotCount,PxU32 start,PxU32
            sim.getNode(node).mType!=IG::Node::eRIGID_BODY_TYPE ||
            bool(sim.getNode(node).isKinematic())!=(i<start)) return false;
         byNode[node.index()]=i;
+        mappedNodes.pushBack(node.index());
     }
     slots[0].node=none;
     slots[0].interactions=slots[0].staticTouches=0;

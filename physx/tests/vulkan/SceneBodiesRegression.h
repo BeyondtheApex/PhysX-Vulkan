@@ -13,6 +13,7 @@ static bool testSceneBodies(vk::Context& ctx)
     vk::DirectRigid direct(ctx);
     if(!storage.init() || !direct.init() ||
        !scratch.v.create(ctx,large*sizeof(Body),true) || !scratch.r.create(ctx,large*sizeof(Node),true) ||
+       !scratch.m.create(ctx,large*sizeof(Node),true) ||
        !commands.v.create(ctx,4,true) || !commands.r.create(ctx,12,true) ||
        !commands.m.create(ctx,direct.bytes(large,false),true)) return false;
     const auto source=std::make_unique<regression::DirectCase>();
@@ -28,6 +29,9 @@ static bool testSceneBodies(vk::Context& ctx)
         // rows as-is, as the solver would for eRETAIN_ACCELERATIONS.
         expected[node].flags|=256;
     }
+    // The deactivation report must implement 0 - v for both signs of zero.
+    expected[order[1]].linearMass.x=-0.f;
+    expected[order[1]].angularClamp.y=0.f;
     unsigned frame=0;
     auto run=[&](unsigned nodes,unsigned rows,unsigned reports,bool write=false)
     {
@@ -59,6 +63,10 @@ static bool testSceneBodies(vk::Context& ctx)
             return false;
         }
         if(!direct.begin() || !storage.upload(direct.cmd)) return false;
+        const VkBufferCopy resetCopy={nodes*sizeof(Body),0,nodes*sizeof(Node)};
+        vkCmdCopyBuffer(direct.cmd,scene.handle,scratch.m.handle,1,&resetCopy);
+        vkCmdPipelineBarrier(direct.cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0,0,nullptr,0,nullptr,0,nullptr);
         const VkBufferCopy nodeCopy={0,nodes*sizeof(Body),nodes*sizeof(Node)};
         vkCmdCopyBuffer(direct.cmd,scratch.r.handle,scene.handle,1,&nodeCopy);
         if(write)
@@ -75,7 +83,8 @@ static bool testSceneBodies(vk::Context& ctx)
         }
         const VkBufferCopy inspect={0,0,nodes*sizeof(Body)};
         vkCmdCopyBuffer(direct.cmd,scene.handle,scratch.v.handle,1,&inspect);
-        storage.download(direct.cmd);
+        const float invDt=frame%2 ? 128.f : 64.f;
+        storage.download(direct.cmd,1.f/invDt);
         if(!direct.finish() || (write && *static_cast<unsigned*>(commands.m.mapped))) return false;
         storage.publish();
         if(storage.reportedBodies()!=reports || std::memcmp(expected.data(),scratch.v.mapped,nodes*sizeof(Body)))
@@ -86,11 +95,35 @@ static bool testSceneBodies(vk::Context& ctx)
         }
         for(unsigned i=0;i<nodes;++i)
         {
+            const unsigned oldSlot=static_cast<const Node*>(scratch.m.mapped)[i].solverIndex;
+            if(oldSlot!=~0u) {
+                std::fprintf(stderr,"Resident frame %u: node %u retained slot %u\n",frame,i,oldSlot);
+                return false;
+            }
             if(active[i] && std::memcmp(&expected[i],&storage.body(i),sizeof(Body))) return false;
             const bool shouldReport=reports && (active[i] || (last[i]==i && storage.hasBody(i)));
             const auto* a=storage.acceleration(i,last[i]);
+            if(shouldReport && !active[i])
+            {
+                auto delta=[&](vk::TgsVector v)->vk::TgsVector {
+                    return {(0.f-v.x)*invDt,(0.f-v.y)*invDt,(0.f-v.z)*invDt,0};
+                };
+                accel[i].linearAcceleration=delta(expected[i].linearMass);
+                accel[i].angularAcceleration=delta(expected[i].angularClamp);
+            }
             if(bool(a)!=shouldReport || (a && std::memcmp(a,&accel[i].linearAcceleration,32)) ||
-               last[i]!=(active[i] && reports ? i : ~0u)) return false;
+               last[i]!=(active[i] && reports ? i : ~0u)) {
+                std::fprintf(stderr,"Resident frame %u: node %u report %u expected %u, last %u\n",
+                             frame,i,unsigned(a!=nullptr),unsigned(shouldReport),last[i]);
+                if(a) {
+                    unsigned actual[8],wanted[8];
+                    std::memcpy(actual,a,32);
+                    std::memcpy(wanted,&accel[i].linearAcceleration,32);
+                    for(unsigned j=0;j<8;++j) if(actual[j]!=wanted[j])
+                        std::fprintf(stderr,"Component %u got %08x expected %08x\n",j,actual[j],wanted[j]);
+                }
+                return false;
+            }
         }
         ++frame;
         return true;
@@ -116,6 +149,10 @@ static bool testSceneBodies(vk::Context& ctx)
     if(!run(large,0,initial-1) || !run(large,0,1)) return false;
     order=awake;
     if(!run(large,0,initial-1) || !run(large,0,0)) return false;
+    // Moving the node/slot boundary also invalidates the map when the
+    // device allocation itself is still large enough.
+    const auto allocation=storage.scene().handle;
+    if(!run(small,0,initial-1) || !run(large,0,initial-1) || allocation!=storage.scene().handle) return false;
     std::printf("Resident scene: %u frames, %u bodies, unchanged 0 rows, edit 1 row, recycled 14 rows, migration and sparse reports passed\n",
                 frame,initial);
     return true;

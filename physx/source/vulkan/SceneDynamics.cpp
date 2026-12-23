@@ -815,7 +815,8 @@ bool SceneDynamics::solve()
        !reserve(Velocities,(output+3*PxU64(total))*16) || !reserve(Refs,spans*4) ||
        !reserve(Active,PxU64(total)*((p.slabs+31)/32)*4) || !reserve(Bodies,PxU64(total)*sizeof(TgsBodyData)) ||
        (entries && !reserve(Cache,forceOffset+forceBytes))) return false;
-    const FrameStream frame={sceneBodies.scene(),buffers[Source],capacity,mDt,substeps,mEnableStabilization,true,reportAccelerations,pgs,frictionEveryIteration};
+    const FrameStream frame={sceneBodies.scene(),buffers[Source],capacity,mDt,substeps,mEnableStabilization,true,
+                             reportAccelerations,pgs,frictionEveryIteration,nullptr,true};
     TgsBodySlot* slots=sceneBodies.active();
     if(!partition.gather(slots,total,start,n)) return false;
     TgsPrepBody* frames=static_cast<TgsPrepBody*>(frame.frames.mapped);
@@ -1034,7 +1035,7 @@ bool SceneDynamics::solve()
             vkCmdDispatch(solver.cmd,width,rows,1);
         }
     }
-    sceneBodies.download(solver.cmd);
+    sceneBodies.download(solver.cmd,mDt);
     if(!solver.finish()) return false;
     const PxU32* status=static_cast<PxU32*>(buffers[Status].mapped);
     if(*status) { fail("rigid device validation",*status); return false; }
