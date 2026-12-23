@@ -43,9 +43,13 @@ struct Projection
 struct Acceleration { Spatial motion,internal,velocity,transmitted; };
 // Column-major PxSpatialMatrix layout (six columns, six floats each).
 struct Response { float column[6][6]; Vec cfm; };
+// Impulse top/bottom are linear/angular. Response top/bottom are angular/linear.
+struct SelfImpulse { uint32_t a,b,pathBegin,pathCount; Spatial impulse0,impulse1; };
+struct SelfDelta { Spatial velocity0,velocity1; };
+static_assert(sizeof(SelfImpulse)==80 && sizeof(SelfDelta)==64,"Link pair ABI");
 static_assert(sizeof(Response)==160,"Impulse response ABI");
 static_assert(sizeof(Acceleration)==128,"Acceleration ABI");
-enum InertiaStatus : uint32_t { BadTree=1, BadLink=2, BadDof=4, BadNumber=8, BadMass=16, BadJoint=32 };
+enum InertiaStatus : uint32_t { BadTree=1, BadLink=2, BadDof=4, BadNumber=8, BadMass=16, BadJoint=32, BadPair=64, PathOverflow=128 };
 static_assert(sizeof(WorldColumn)==32 && sizeof(Blocks)==144 && sizeof(Subtree)==208 && sizeof(Projection)==96,"Propagation ABI");
 static_assert(sizeof(Link)==176 && sizeof(Dof)==48 && sizeof(Tree)==16 && sizeof(Motion)==48 && sizeof(Inertia)==240,"Articulation ABI");
 

@@ -20,17 +20,8 @@ Pair parentVelocity(uint parent,uint first,Pair impulse)
             even=tile[at];
             odd=tile[at+1];
         }
-        else
-        {
-            uint at=responseBase(parent)+3*j;
-            float4 x=asfloat(scratch[at]),y=asfloat(scratch[at+1]),z=asfloat(scratch[at+2]);
-            even=pairOf(x.xyz,float3(x.w,y.xy));
-            odd=pairOf(float3(y.zw,z.x),z.yzw);
-        }
-        // PxSpatialMatrix multiplies columns in order, including the full
-        // lower-right block. Rounded columns need not be exactly symmetric.
-        result=accumulate(result,even,j==0?impulse.top.x:j==1?impulse.top.z:impulse.bottom.y);
-        result=accumulate(result,odd,j==0?impulse.top.y:j==1?impulse.bottom.x:impulse.bottom.z);
+        else readResponseColumns(parent,j,even,odd);
+        result=applyResponseColumns(result,even,odd,j,impulse);
     }
     return pairOf(-result.top,-result.bottom);
 }
@@ -38,36 +29,10 @@ Pair parentVelocity(uint parent,uint first,Pair impulse)
 Pair evaluate(uint i,uint first,Pair unit)
 {
     Link l=links[i];
-    float3 r=l.rw.xyz;
-    if(p.local!=0) r=read3(velocityBase(i)+2);
-    Pair impulse=pairOf(-unit.top,-unit.bottom);
-    float3 q=0;
-    [unroll] for(uint k=0;k<3;++k)
-    {
-        if(k<l.dofs)
-        {
-            uint j=l.dof+k;
-            q[k]=project(axis(j),unit);
-            impulse=accumulate(impulse,readPair(projectionBase(j)+2),q[k]);
-        }
-    }
-    impulse.bottom+=orderedCross(r,impulse.top);
-    Pair v=parentVelocity(l.parent,first,impulse);
-    // Translate the parent velocity by -r. Round the negative product
-    // first, matching the order used for the six unit responses.
-    v.bottom+=orderedCross(-r,v.top);
-    float3 rhs=0;
-    [unroll] for(uint k=0;k<3;++k)
-        if(k<l.dofs) rhs[k]=q[k]-project(readPair(projectionBase(l.dof+k)),v);
-    [unroll] for(uint k=0;k<3;++k)
-    {
-        if(k<l.dofs)
-        {
-            uint j=l.dof+k;
-            v=accumulate(v,axis(j),inner(read3(projectionBase(j)+4),rhs));
-        }
-    }
-    return v;
+    float3 q;
+    Pair impulse=parentImpulse(i,l,pairOf(-unit.top,-unit.bottom),q);
+    Pair v=translateParent(i,l,parentVelocity(l.parent,first,impulse));
+    return jointVelocity(l,projectedRhs(l,v,q),v);
 }
 
 [numthreads(6,1,1)]

@@ -5,7 +5,7 @@ struct Params
 {
     float4 gravityDt;
     uint trees,links,dofs,substeps;
-    uint phase,rowSize,local;
+    uint phase,rowSize,local,pairs,pathCapacity;
 };
 struct Tree { uint first,count,dof,dofs; };
 struct Link
@@ -17,7 +17,12 @@ struct Link
 };
 struct Dof { float4 angularSpeed,linear,armatureEffort; };
 [[vk::push_constant]] ConstantBuffer<Params> p;
+#ifdef ARTICULATION_PAIRS
+struct Request { uint4 ids; float4 linear0,angular0,linear1,angular1; };
+[[vk::binding(0,0)]] StructuredBuffer<Request> requests;
+#else
 [[vk::binding(0,0)]] StructuredBuffer<Tree> trees;
+#endif
 [[vk::binding(1,0)]] StructuredBuffer<Link> links;
 [[vk::binding(2,0)]] StructuredBuffer<Dof> motion;
 // Status and per-tree centers precede all per-link data. Offsets count uint4 elements.

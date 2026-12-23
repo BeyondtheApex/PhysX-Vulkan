@@ -13,6 +13,9 @@ struct Batch
     std::vector<Tree> trees;
     std::vector<Link> links;
     std::vector<Dof> dofs;
+    std::vector<SelfImpulse> requests;
+    std::vector<uint32_t> offsets;
+    uint32_t maxPath=0,pathCells=0;
     Vec gravityDt;
     bool substeps,local;
     explicit Batch(uint32_t mode) : gravityDt{0.75f,-9.81f,-1.25f,mode<2?1.f/60.f:1.f/120.f},substeps((mode&1)!=0),local(mode>=4)
@@ -110,6 +113,33 @@ struct Batch
                 links.push_back(b);
             }
             trees.push_back(t);
+        }
+        for(const auto t:trees)
+        {
+            offsets.push_back(uint32_t(requests.size()));
+            auto emit=[&](uint32_t i,uint32_t j)
+            {
+                uint32_t steps=0;
+                for(uint32_t u=i,v=j;u!=v;++steps)
+                    if(u>v) u=links[u].parent;
+                    else v=links[v].parent;
+                if(steps>maxPath) maxPath=steps;
+                requests.push_back({i,j,pathCells,steps,{vector(3),vector(1)},{vector(2),vector(4)}});
+                pathCells+=steps;
+            };
+            for(uint32_t i=t.first+1;i<t.first+t.count;++i)
+            {
+                emit(links[i].parent,i);
+                emit(i,links[i].parent);
+                if(i%7==0) emit(i,i);
+            }
+            if(t.count>2)
+            {
+                uint32_t last=t.first+t.count-1;
+                emit(t.first,last);
+                emit(t.first+1,last);
+                emit(last,last-t.count/2);
+            }
         }
     }
 };

@@ -4,6 +4,7 @@
 #include "PxgArticulationCoreDesc.h"
 #include "PxgBodySim.h"
 #include "PxSpatialMatrix.h"
+#include "internalConstraints2.cu"
 #include "ArticulationCases.h"
 #include <cstdio>
 #include <cstdlib>
@@ -17,7 +18,7 @@ extern "C" __global__ void computeUnconstrainedSpatialInertiaLaunchPartial1T(con
 
 extern "C" __global__ void computeUnconstrainedVelocities1TLaunch(const PxgArticulationCoreDesc*,bool,bool);
 
-namespace {
+namespace cudaArticulation {
 using namespace physx::vk::articulation;
 void checkCuda(cudaError_t rc)
 {
@@ -34,10 +35,64 @@ template<class T> struct Array
     ~Array(){ checkCuda(cudaFree(p)); }
     T& operator[](size_t i){return p[i];}
 };
-PxVec3 xyz(Vec v) {return PxVec3(v.x,v.y,v.z);}
+__host__ __device__ PxVec3 xyz(Vec v) {return PxVec3(v.x,v.y,v.z);}
 float4 xyzw(Vec v) {return make_float4(v.x,v.y,v.z,v.w);}
-Vec pack(PxVec3 v,float w=0){return {v.x,v.y,v.z,w};}
-Spatial pack(Cm::UnAlignedSpatialVector v){return {pack(v.top),pack(v.bottom)};}
+__host__ __device__ Vec pack(PxVec3 v,float w=0){return {v.x,v.y,v.z,w};}
+__host__ __device__ Spatial pack(Cm::UnAlignedSpatialVector v){return {pack(v.top),pack(v.bottom)};}
+
+// Call the SDK's private device routine with one lane per tree. Its slow
+// path owns the entire lane's temporary joint state, so queries in a lane
+// must run serially. Vulkan has no such restriction.
+__global__ void evaluatePairs(PxgArticulationCoreDesc* core,const Tree* ranges,
+                              const PxU32* offsets,const SelfImpulse* pairs,SelfDelta* output)
+{
+    const PxU32 a=blockIdx.x*32+threadIdx.x;
+    if(a>=core->nbArticulations) return;
+    const PxU32 lane=threadIdx.x,first=ranges[a].first;
+    const auto& tree=core->mArticulationBlocks[blockIdx.x];
+    auto* l=core->mArticulationLinkBlocks+blockIdx.x*core->mMaxLinksPerArticulation;
+    auto* d=core->mArticulationDofBlocks+blockIdx.x*core->mMaxDofsPerArticulation;
+    for(PxU32 index=offsets[a];index<offsets[a+1];++index)
+    {
+        SelfImpulse query=pairs[index];
+        PxU32 u=query.a-first,v=query.b-first;
+        Cm::UnAlignedSpatialVector i0(xyz(query.impulse0.top),xyz(query.impulse0.bottom));
+        Cm::UnAlignedSpatialVector i1(xyz(query.impulse1.top),xyz(query.impulse1.bottom)),dv0,dv1;
+        PxU32 x=u,y=v,steps=0;
+        while(x!=y)
+        {
+            if(x>y) x=l[x].mParents[lane];
+            else y=l[y].mParents[lane];
+            ++steps;
+        }
+        // Longer chains exceed the SDK's local tendon stack. Strip the
+        // distal part using the SDK propagation functions, evaluate the
+        // remaining pair unchanged, then restore the distal velocity.
+        PxU32 ids[64],n=0;
+        PxReal q[64][3];
+        while(steps>DY_ARTICULATION_TENDON_MAX_SIZE)
+        {
+            if(v==y || n==64) { asm("trap;"); return; }
+            const auto& link=l[v];
+            const PxVec3 r(link.mRw_x[lane],link.mRw_y[lane],link.mRw_z[lane]);
+            q[n][0]=q[n][1]=q[n][2]=0;
+            i1=-propagateImpulseW<WriteToProvidedQstZ>(r,d+link.mJointOffset[lane],-i1,
+                 link.mDofs[lane],lane,nullptr,0.f,q[n]);
+            ids[n++]=v;
+            v=link.mParents[lane];
+            --steps;
+        }
+        getImpulseSelfResponse(u,v,l[u],l[v],i0,i1,dv0,dv1,tree,l,d,lane);
+        while(n)
+        {
+            const auto& link=l[ids[--n]];
+            const PxVec3 r(link.mRw_x[lane],link.mRw_y[lane],link.mRw_z[lane]);
+            dv1=propagateAccelerationW_child2ParentPreLoaded<ReadFromProvidedQstZ>(
+                r,d+link.mJointOffset[lane],dv1,link.mDofs[lane],lane,q[n],nullptr);
+        }
+        output[index]={pack(dv0),pack(dv1)};
+    }
+}
 
 Blocks readBlocks(const PxgSpatialMatrixBlock& src,PxU32 lane)
 {
@@ -270,12 +325,23 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
             joint[t.dof+i]={d.mJointAccel[lane],d.mJointVelocities[lane],d.mJointUnconstrainedVelocities[lane],0};
         }
     }
-    return writeArray(file,acceleration) && writeArray(file,joint) && writeArray(file,responses);
+    if(!writeArray(file,acceleration) || !writeArray(file,joint) || !writeArray(file,responses)) return false;
+    Array<Tree> ranges(n);
+    Array<PxU32> offsets(n+1);
+    Array<SelfImpulse> queries(b.requests.size());
+    Array<SelfDelta> deltas(b.requests.size());
+    for(PxU32 i=0;i<n;++i) { ranges[i]=b.trees[i]; offsets[i]=b.offsets[i]; }
+    offsets[n]=PxU32(b.requests.size());
+    for(PxU32 i=0;i<offsets[n];++i) queries[i]=b.requests[i];
+    evaluatePairs<<<blocks,32>>>(core.p,ranges.p,offsets.p,queries.p,deltas.p);
+    checkCuda(cudaGetLastError());
+    checkCuda(cudaDeviceSynchronize());
+    return std::fwrite(deltas.p,sizeof(SelfDelta),b.requests.size(),file)==b.requests.size();
 }
 }
 bool writeArticulations(FILE* file)
 {
-    for(unsigned i=0;i<regression::articulation::batchCount;++i) if(!writeBatch(file,regression::articulation::Batch(i))) return false;
-    std::printf("Upstream forwardDynamics: 10 articulation batches, 6 with joint velocity propagation, all with reverse propagation, spatial response and acceleration\n");
+    for(unsigned i=0;i<regression::articulation::batchCount;++i) if(!cudaArticulation::writeBatch(file,regression::articulation::Batch(i))) return false;
+    std::printf("Upstream forwardDynamics: 10 articulation batches, 6 with joint velocity propagation, all with reverse propagation, spatial response, acceleration and pair impulses\n");
     return true;
 }

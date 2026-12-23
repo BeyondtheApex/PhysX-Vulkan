@@ -78,6 +78,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]TgsAverage.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationInertia.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationResponse.inl') -or
+                !($dependencies -match 'vulkan[/\\]ArticulationSelfResponse.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationAcceleration.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationPropagation.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsBodies.inl') -or
@@ -191,7 +192,7 @@ function New-TgsReference {
     if (!$art) { throw 'CUDA articulation compile information missing' }
     $artKernel = (Get-ChildItem $build -Recurse -Filter 'forwardDynamic2.cu.obj').FullName
     $artFlags = [regex]::Matches($art.command,'(?:-I|-D)(?:"[^"]+"|[^ ]+)') | ForEach-Object { $_.Value.Replace('"','') }
-    nvcc -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @artFlags -c "$PSScriptRoot/ArticulationReference.cu" -o "$build/art-driver.obj"
+    nvcc -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @artFlags -use_fast_math "-I$root/gpuarticulation/src/CUDA" -c "$PSScriptRoot/ArticulationReference.cu" -o "$build/art-driver.obj"
     if ($LASTEXITCODE) { throw 'Articulation reference driver compilation failed' }
     # Keep the shipped fast-math kernel. Compile a second copy of the pinned
     # source with a correctly rounded friction-cone sqrt for mixed joint graphs.
@@ -222,6 +223,12 @@ function Invoke-TgsRegression([string]$Reference) {
     $module = spirv-dis "$build/vulkan/TgsAverage.spv"
     if ($LASTEXITCODE -or !($module -match 'NoContraction')) {
         throw 'TGS shader lost NoContraction decorations'
+    }
+    $selfResponse = spirv-dis "$build/vulkan/ArticulationSelfResponse.spv"
+    if ($LASTEXITCODE -or !($selfResponse -match 'NoContraction') -or !($selfResponse -match ' Fma ') -or
+        !($selfResponse -match 'ArrayStride 80\z') -or !($selfResponse -match 'OpAtomicOr') -or
+        ($selfResponse -match 'OpGroupNonUniform|OpTypeFloat 16')) {
+        throw 'Articulation self response lost FP32 arithmetic, pair layout or validation'
     }
     $response = spirv-dis "$build/vulkan/ArticulationResponse.spv"
     if ($LASTEXITCODE -or !($response -match 'NoContraction') -or !($response -match ' Fma ') -or
