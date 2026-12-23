@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+// Packed Gu::SDF data. All coordinates stay in raw mesh space. Emulate
+// CUDA linear texture weights explicitly, independent of vendor-specific
+// texture filter precision and support for filterable FP32 images.
+struct SdfField
+{
+    float3 lower,upper;
+    float dx,invDx;
+    uint3 dims,textureSize;
+    uint block,coarse,starts,fine,bytes;
+    float minimum,range;
+};
+
+SdfField sdfLoad(uint k)
+{
+    SdfField s;
+    float3 origin=asfloat(uint3(atlas[k],atlas[k+1],atlas[k+2]));
+    s.dx=asfloat(atlas[k+3]);
+    s.invDx=1.0/s.dx;
+    s.dims=uint3(atlas[k+4],atlas[k+5],atlas[k+6]);
+    s.block=atlas[k+7];
+    float margin=s.block==0 ? 0.5 : 0.0;
+    s.lower=mad(margin,s.dx,origin);
+    s.upper=mad(float3(s.dims)-margin,s.dx,origin);
+    s.coarse=atlas[k+8];
+    s.starts=atlas[k+9];
+    s.fine=atlas[k+10];
+    s.bytes=atlas[k+11];
+    s.textureSize=uint3(atlas[k+12],atlas[k+13],atlas[k+14]);
+    s.minimum=asfloat(atlas[k+15]);
+    s.range=asfloat(atlas[k+16]);
+    return s;
+}
+uint sdfIndex(uint3 pos,uint3 dims)
+{
+    return pos.x+dims.x*(pos.y+dims.y*pos.z);
+}
+float sdfValue(uint base,uint i,uint bytes)
+{
+    if(bytes==4) return asfloat(atlas[base+i]);
+    // Normalized texture filtering accumulates in a common 16-bit
+    // domain. Every weighted sum is <= 65535 * 256, exact in FP32.
+    if(bytes==2) return float((atlas[base+(i>>1)]>>(16*(i&1)))&65535);
+    return float((atlas[base+(i>>2)]>>(8*(i&3)))&255)*257.0;
+}
+// A 2x2x2 impulse probe on the CUDA reference measures eight integer
+// weights with a total of 256. Split each z slice along x, then y.
+// Half ties go to the two diagonal texels in the last split.
+float sdfSlice(uint base,uint bytes,uint i,uint2 stride,uint2 f,uint weight)
+{
+    uint right=(weight*f.x+128)>>8,left=weight-right;
+    uint a=(left*(256-f.y)+128)>>8,d=(right*f.y+128)>>8;
+    float s=sdfValue(base,i,bytes)*float(a);
+    s=mad(sdfValue(base,i+stride.x,bytes),float(right-d),s);
+    s=mad(sdfValue(base,i+stride.y,bytes),float(left-a),s);
+    return mad(sdfValue(base,i+stride.y+stride.x,bytes),float(d),s);
+}
+float sdfLinear(uint base,uint bytes,uint3 dims,float3 pos)
+{
+    precise float3 tex=pos+0.5;
+    precise float3 centered=tex-0.5;
+    float3 lo=floor(centered);
+    uint3 f=uint3((centered-lo)*256.0+0.5);
+    uint3 a=min(uint3(lo),dims-1),b=min(a+1,dims-1);
+    uint i=sdfIndex(a,dims);
+    uint3 stride=(b-a)*uint3(1,dims.x,dims.x*dims.y);
+    float x=sdfSlice(base,bytes,i,stride.xy,f.xy,256-f.z);
+    float y=sdfSlice(base,bytes,i+stride.z,stride.xy,f.xy,f.z);
+    float filtered=(x+y)*(1.0/256.0);
+    if(bytes==4) return filtered;
+    return float((uint(x+y)+128u)>>8)*(1.0/65535.0);
+}
+float sdfSample(SdfField s,float3 f)
+{
+    uint address=s.coarse,bytes=4;
+    uint3 dims=s.dims;
+    float3 q=f;
+    bool fine=false;
+    if(s.block!=0)
+    {
+        uint3 cells=s.dims/s.block;
+        q=f*(1.0/float(s.block));
+        uint3 cell=min(uint3(q),cells-1);
+        uint slot=atlas[s.starts+sdfIndex(cell,cells)];
+        dims=cells+1;
+        if(slot!=0xffffffffu)
+        {
+            fine=true;
+            uint3 block=uint3(slot,slot>>10,slot>>20)&1023;
+            q=clamp(f-float3(cell*s.block),0.0,float(s.block+1));
+            q+=float3(block*(s.block+1));
+            address=s.fine;
+            bytes=s.bytes;
+            dims=s.textureSize;
+        }
+    }
+    float value=sdfLinear(address,bytes,dims,q);
+    return fine ? mad(value,s.range,s.minimum) : value;
+}
+float sdfLength(float3 v)
+{
+    precise float xx=v.x*v.x;
+    return sqrt(mad(v.z,v.z,mad(v.y,v.y,xx)));
+}
+float4 sdfEvaluate(SdfField s,float3 point)
+{
+    float3 edge=clamp(point,s.lower,s.upper);
+    float3 f=(edge-s.lower)*s.invDx;
+    bool interior=all(f>=1.0) && all(f<=float3(s.dims)-2.0);
+    float3 gradient=0;
+    float distance=0,positive=0;
+    // Near the support boundary use distances, including the length
+    // of the extrapolated segment, rather than clamped texture differences.
+    [loop] for(uint tap=0;tap<7;tap++)
+    {
+        uint axis=tap>>1;
+        float3 v=0,q=f;
+        if(tap<6) v[axis]=(tap&1)==0 ? 1.0 : -1.0;
+        float extra=0;
+        if(interior) q+=v;
+        else
+        {
+            float3 x=point+v*s.dx;
+            float3 boundary=clamp(x,s.lower,s.upper);
+            q=(boundary-s.lower)*s.invDx;
+            extra=sdfLength(x-boundary);
+        }
+        float value=sdfSample(s,q)+extra;
+        if(tap==6) distance=value;
+        else if((tap&1)==0) positive=value;
+        else gradient[axis]=positive-value;
+    }
+    float magnitude=sdfLength(gradient);
+    if(magnitude>=1.e-20) gradient*=1.0/magnitude;
+    return float4(gradient,distance);
+}

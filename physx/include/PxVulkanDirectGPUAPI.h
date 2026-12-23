@@ -128,6 +128,31 @@ struct PxVulkanContactRead
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxCopyVulkanContactData(
     PxScene& scene, PxVulkanContext& context, const PxVulkanContactRead& request);
 
+// Same scene, buffer lifetime and binary semaphore rules as rigid reads.
+// The input contains two count-element PxU32 arrays (PxShape::getGPUIndex()
+// and number of active points per row) and count * maxPointCount PxVec4
+// points. Coordinates are raw mesh-local xyz. The input w is ignored.
+// Output has the same row stride, with normalized gradient xyz and signed
+// distance w. Inactive entries and rejected batches leave results untouched.
+struct PxVulkanSDFQuery
+{
+    VkBuffer input = VK_NULL_HANDLE;
+    VkDeviceSize inputBytes = 0;
+    VkDeviceSize indices = 0, counts = 0, points = 0;
+    VkBuffer output = VK_NULL_HANDLE;
+    VkDeviceSize outputBytes = 0;
+    VkDeviceSize results = 0;
+    PxU32 count = 0, maxPointCount = 0;
+    // Optional separate PxU32 in output, required with signal. Bit 24 =
+    // missing SDF, 25 = excessive row length, 26 = nonfinite input/result.
+    VkDeviceSize statusOffset = VK_WHOLE_SIZE;
+    VkSemaphore wait = VK_NULL_HANDLE;
+    VkSemaphore signal = VK_NULL_HANDLE;
+};
+
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxEvaluateVulkanSDFDistances(
+    PxScene& scene, PxVulkanContext& context, const PxVulkanSDFQuery& request);
+
 // Same buffers, sizes, byte offsets and index lifetime as PxVulkanRigidRead.
 // Use PxRigidDynamicGPUAPIWriteType as indices into offsets. A batch applies
 // pose, velocities, force and torque in that order. Force and torque replace

@@ -4,6 +4,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "NpShape.h"
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "vulkan/SceneDynamics.h"
+#endif
 #include "NpRigidStatic.h"
 #include "NpRigidDynamic.h"
 #include "NpArticulationLink.h"
@@ -725,6 +728,11 @@ PxShapeGPUIndex NpShape::getGPUIndex() const
 	NP_READ_CHECK(getNpScene());
 	if(getNpScene())
 	{
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		Sc::Scene& sc = getNpScene()->getScScene();
+		if(sc.isUsingVulkanDynamics())
+			return vk::shapeIndex(*sc.getDynamicsContext(), mCore);
+#endif
 		PxsSimulationController* simulationController = getNpScene()->getSimulationController();
 		if(simulationController)
 		{

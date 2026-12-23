@@ -4,6 +4,7 @@
 #include "SceneRead.h"
 #include "SceneD6Read.h"
 #include "SceneContactRead.h"
+#include "SceneSDF.h"
 #include "SceneWrite.h"
 #include "SceneShapes.h"
 #include "ScenePoses.h"
@@ -146,6 +147,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     SceneJoints joints;
     SceneD6Read d6Reader;
     SceneContactRead contactReader;
+    SceneSDF sdf;
     TgsPartitionPlan plan;
     ContactEvents events;
     PartitionBucket bucket={};
@@ -209,7 +211,7 @@ public:
           ll(low),bp(broad),bounds(shapeBounds),np(sceneDevice(bp)),modify(np.ctx),thresholds(np.ctx),
           mesh(np.ctx),geometryCache(np.ctx),meshQueries(np.ctx),meshForces(np.ctx),solver(np.ctx),sceneBodies(np.ctx),reader(np.ctx),
           sceneShapes(np.ctx,shapeCache(bp)),writer(np.ctx),scenePoses(np.ctx),partition(islands),d6Reader(np.ctx),
-          contactReader(np.ctx),
+          contactReader(np.ctx),sdf(np.ctx),
           maxPartitions(desc.gpuMaxNumPartitions),staticWidth(desc.gpuMaxNumStaticPartitions),
           substeps(desc.flags & PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS),
           pgs(desc.solverType==PxSolverType::ePGS),
@@ -235,6 +237,15 @@ public:
                reader.submit(scene,sceneBodies,request,reportsReady,mIslandManager.getAccurateIslandSim().getNbNodes());
     }
     vk::Context& deviceContext() { return np.ctx; }
+    void trackShape(const PxsShapeCore& shape,bool added) override
+    {
+        if(!sdf.track(shape,added)) fail("shape identity table");
+    }
+    PxU32 indexOf(const PxsShapeCore& shape) const { return sdf.indexOf(shape); }
+    bool querySDF(PxVulkanContext& context,const PxVulkanSDFQuery& request)
+    {
+        return &context==&np.ctx && !hasBroadPhaseError(bp) && sdf.submit(request);
+    }
     void setD6(PxU32 id,bool live)
     {
         if(!d6Reader.setOwner(id,live)) fail("D6 identity table",id);
@@ -1169,6 +1180,16 @@ const RigidShapeResult* integratedShape(const Dy::Context& dynamics,PxU32 id)
 PxVulkanContext& dynamicsDevice(Dy::Context& dynamics)
 {
     return static_cast<SceneDynamics&>(dynamics).deviceContext();
+}
+
+PxU32 shapeIndex(const Dy::Context& dynamics,const PxsShapeCore& shape)
+{
+    return static_cast<const SceneDynamics&>(dynamics).indexOf(shape);
+}
+
+bool evaluateSDF(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanSDFQuery& request)
+{
+    return static_cast<SceneDynamics&>(dynamics).querySDF(context,request);
 }
 
 bool readContacts(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanContactRead& request)

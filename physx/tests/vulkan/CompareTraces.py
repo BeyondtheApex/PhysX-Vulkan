@@ -356,6 +356,38 @@ def compare_contact_reads(expected, actual):
           f"max abs patch/point/impulse/friction {maxima}")
 
 
+SDF_LENGTHS = (1027, 1026, 1025, 1024, 129, 0)
+
+
+def compare_sdf(expected, actual):
+    keys = [(str(mesh), str(row), str(j)) for mesh in range(2)
+            for row, length in enumerate(SDF_LENGTHS) for j in range(length)]
+    if len(expected) != len(keys) or len(actual) != len(keys):
+        raise ValueError("Incomplete SDF query trace")
+    gradient = distance = 0.0
+    for key, a, b in zip(keys, expected, actual):
+        left, right = a.split(), b.split()
+        if len(left) != 8 or len(right) != 8 or left[:4] != ["sd", *key] or left[:4] != right[:4]:
+            raise ValueError(f"SDF query identity differs: {a} / {b}")
+        ref, got = (list(map(float, row[4:])) for row in (left, right))
+        for v in (ref, got):
+            length = math.sqrt(sum(x*x for x in v[:3]))
+            if not all(map(math.isfinite, v)) or (length and abs(length-1.0) > 2**-20):
+                raise ValueError(f"Invalid SDF result: {a} / {b}")
+            if key[0] == "0" and key[2] in ("0", "1"):
+                center = -0.46875 if key[1] in ("0", "4") else -0.375
+                if v != ([0, 0, 0, center] if key[2] == "0" else [1, 0, 0, 0]):
+                    raise ValueError(f"Incorrect SDF center or face: {a} / {b}")
+        g = max(abs(x-y) for x, y in zip(ref[:3], got[:3]))
+        d = abs(ref[3]-got[3])
+        # Outside the grid the central difference subtracts two extrapolated distances.
+        scale = max(1.0, abs(ref[3]))
+        if g > 2**-19*scale or d > 2**-23*scale:
+            raise ValueError(f"SDF query differs: {a} / {b}")
+        gradient, distance = max(gradient, g), max(distance, d)
+    print(f"{len(keys)} SDF query samples match, max abs gradient {gradient:.9g}, distance {distance:.9g}")
+
+
 def compare_scenes(reference: Path, candidate: Path):
     # Event timing and multiplicity are exact. The remaining columns are
     # unrounded FP32 output printed with nine significant digits.
@@ -428,7 +460,8 @@ def compare_scenes(reference: Path, candidate: Path):
         print(f"Scene joints {solver}")
         compare_joints(expected[joints:stop], actual[joints:stop])
         joints = stop
-    contacts = len(expected)-2*3*(320+192)
+    sdf = len(expected)-2*sum(SDF_LENGTHS)
+    contacts = sdf-2*3*(320+192)
     d6 = contacts-2*6*513
     writes = d6-3*9*257
     end = writes-2*4*513
@@ -437,7 +470,8 @@ def compare_scenes(reference: Path, candidate: Path):
     compare_direct(expected[end:writes], actual[end:writes], 'dr', (1, 0), 4, 513)
     compare_direct(expected[writes:d6], actual[writes:d6], 'dw', (0, 1, 2), 9, 257)
     compare_d6_reads(expected[d6:contacts], actual[d6:contacts])
-    compare_contact_reads(expected[contacts:], actual[contacts:])
+    compare_contact_reads(expected[contacts:sdf], actual[contacts:sdf])
+    compare_sdf(expected[sdf:], actual[sdf:])
 
 
 if __name__ == "__main__":

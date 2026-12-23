@@ -59,6 +59,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]SceneRead.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneD6Read.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneContactRead.inl') -or
+                !($dependencies -match 'vulkan[/\\]SceneSDF.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneWrite.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneShapes.inl') -or
                 !($dependencies -match 'vulkan[/\\]ScenePoses.inl') -or
@@ -223,6 +224,12 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($contactRead -match 'OpControlBarrier') -or
         !($contactRead -match 'LocalSize 128 1 1') -or ($contactRead -match 'OpGroupNonUniform|OpTypeInt 64|OpTypeFloat')) {
         throw 'Contact scan lost workgroup ordering or integer payload copies'
+    }
+    $sdf = spirv-dis "$build/vulkan/SceneSDF.spv"
+    if ($LASTEXITCODE -or !($sdf -match 'OpAtomicOr') -or !($sdf -match 'OpLoopMerge') -or
+        !($sdf -match 'NoContraction') -or !($sdf -match ' Fma ') -or !($sdf -match 'LocalSize 128 1 1') -or
+        ($sdf -match 'OpGroupNonUniform|OpTypeInt 64|OpTypeFloat 16')) {
+        throw 'SDF query lost batch validation, explicit FP32 filtering or portable addressing'
     }
     $jointRead = spirv-dis "$build/vulkan/SceneD6Read.spv"
     if ($LASTEXITCODE -or !($jointRead -match 'OpAtomicCompareExchange') -or !($jointRead -match 'OpAtomicOr') -or

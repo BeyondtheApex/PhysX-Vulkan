@@ -55,6 +55,7 @@ private:
 struct PxsBatchNphase
 {
 	virtual void runNphase(PxsContactManagers& managers) = 0;
+	virtual void trackShape(const PxsShapeCore& shape, bool added) = 0;
 protected:
 	~PxsBatchNphase() {}
 };
@@ -84,8 +85,14 @@ public:
 	virtual void							unregisterContactManager(PxsContactManager* cm)	PX_OVERRIDE	PX_FINAL;
 	virtual void							refreshContactManager(PxsContactManager* cm)	PX_OVERRIDE	PX_FINAL;
 
-	virtual void							registerShape(const PxNodeIndex& /*nodeIndex*/, const PxsShapeCore& /*shapeCore*/, const PxU32 /*transformCacheID*/, PxActor* /*actor*/, const bool /*isDeformableSurface*/) PX_OVERRIDE	PX_FINAL	{}
-	virtual void							unregisterShape(const PxsShapeCore& /*shapeCore*/, const PxU32 /*transformCacheID*/, const bool /*isDeformableSurface*/)	PX_OVERRIDE	PX_FINAL		{}
+	virtual void							registerShape(const PxNodeIndex&, const PxsShapeCore& shape, const PxU32, PxActor*, const bool) PX_OVERRIDE PX_FINAL
+	{
+		if(mBatch) mBatch->trackShape(shape, true);
+	}
+	virtual void							unregisterShape(const PxsShapeCore& shape, const PxU32, const bool) PX_OVERRIDE PX_FINAL
+	{
+		if(mBatch) mBatch->trackShape(shape, false);
+	}
 
 	virtual void							registerAggregate(const PxU32 /*transformCacheID*/)		PX_OVERRIDE	PX_FINAL	{}
 
