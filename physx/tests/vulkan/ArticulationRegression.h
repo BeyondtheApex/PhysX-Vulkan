@@ -2,6 +2,8 @@
 #pragma once
 #include "ArticulationInertia.h"
 #include "TgsBodies.h"
+#include "TgsJointData.h"
+#include "PxConstraintDesc.h"
 #include "ArticulationCases.h"
 #include "ArticulationContactCases.h"
 #include <algorithm>
@@ -2185,6 +2187,103 @@ struct PartitionTrace
     }
 };
 
+// Exercise the entire Px1DConstraint capacity, including a degenerate
+// row. Solver storage is disjoint even if raw inputs are out of order.
+static bool validateLinkJoints(DeviceBatch& gpu,const Batch& b)
+{
+    using namespace physx::vk;
+    auto& pass=gpu.pass;
+    DeviceBatch batch(pass);
+    constexpr uint32_t count=2,rows=21;
+    const uint32_t nt=uint32_t(b.trees.size()),nl=uint32_t(b.links.size()),nd=uint32_t(b.dofs.size());
+    const uint32_t pairs=uint32_t(b.requests.size());
+    const auto head=pass.bytes(nt,nl,nd,b.local,pairs,b.pathCells,true,true,true);
+    const auto tail=pass.contactBytes(count,count,nl,0,rows);
+    const auto bytes=pass.contactInputBytes(nl,1,count,count);
+    if(!batch.joints.create(pass.ctx,bytes,true) || !batch.banks.create(pass.ctx,count*sizeof(TgsFrictionCache),true) ||
+       !batch.scratch.create(pass.ctx,head+tail,true) ||
+       !batch.queries.create(pass.ctx,count*sizeof(TgsJointInput)+rows*sizeof(physx::Px1DConstraint),true)) return false;
+    std::memset(batch.joints.mapped,0,size_t(bytes));
+    std::memset(batch.queries.mapped,0,size_t(batch.queries.size));
+    auto* world=static_cast<TgsPrepBody*>(batch.joints.mapped);
+    world->rotation.w=1;
+    auto* patches=reinterpret_cast<TgsManifold*>(reinterpret_cast<LinkContact*>(world+1)+nl);
+    auto* jobs=static_cast<TgsJointInput*>(batch.queries.mapped);
+    auto* input=reinterpret_cast<physx::Px1DConstraint*>(jobs+count);
+    for(uint32_t i=0;i<count;++i)
+    {
+        auto& m=patches[i];
+        m.bodyA=1;
+        m.partition=UINT32_MAX;
+        m.flags=TgsJointHeader::Joint;
+        m.firstPoint=m.jointIndex=i;
+        m.firstRow=i*20;
+        m.count=i?1:20;
+        jobs[i]={{0,0,0,100},{0,0,0,100},{1,1,1,1},1-i,m.count,0,i};
+    }
+    for(uint32_t j=0;j<rows;++j)
+    {
+        auto& row=input[j];
+        row.linear0=physx::PxVec3(j==1?0.f:float(j+1),0,0);
+        row.solveHint=physx::PxU16(j%4);
+        row.minImpulse=-10;
+        row.maxImpulse=10;
+    }
+    JointStream stream={batch.queries,batch.joints,count,rows,b.gravityDt.w,1.f/b.stepDt,1.f,.7f};
+    ArticulationInertia::ContactHistory history={batch.banks,0,0,0,0,0,0,.02f,.025f};
+    ArticulationInertia::ContactSetup contacts={batch.joints,1,count,count,-.5f,.75f};
+    contacts.pointStride=1;
+    contacts.staticCount=count;
+    contacts.history=&history;
+    contacts.joints=&stream;
+    ArticulationInertia::JointSetup setup={gpu.joints,b.stepDt,b.tgs,true,true};
+    setup.contacts=&contacts;
+    const auto bind=[&]() {
+        return pass.prepare(nt,nl,nd,b.gravityDt,b.substeps,b.local,gpu.ranges,gpu.links,gpu.dofs,batch.scratch,
+                            &gpu.queries,pairs,b.pathCells,&setup);
+    };
+    --batch.scratch.size;
+    if(bind()) return false;
+    ++batch.scratch.size;
+    --batch.queries.size;
+    if(bind()) return false;
+    ++batch.queries.size;
+    if(!bind() || !batch.dispatch(0)) return false;
+    auto* base=static_cast<unsigned char*>(batch.scratch.mapped);
+    const auto* h=reinterpret_cast<const ContactPatch*>(base+head);
+    if(h[0].data.outB!=19 || h[1].data.outB!=1 || h[1].data.firstRow-h[0].data.firstRow!=220) return false;
+    uint32_t k=0;
+    for(unsigned hint=0;hint<4;++hint)
+        for(unsigned j=2;j<=20;++j)
+            if(j%4==hint && reinterpret_cast<const Vec*>(base)[h[0].data.firstRow+11*k++].x!=float(j+1)) return false;
+    const auto reject=[&]() {
+        std::memset(base+head,0x5a,size_t(tail));
+        return batch.dispatch(BadContact) &&
+               std::all_of(base+head,base+head+tail,[](unsigned char v) { return v==0x5a; });
+    };
+    patches[1].firstRow=19;
+    if(!reject()) return false;
+    patches[1].firstRow=20;
+    jobs[1].reserved=UINT32_MAX;
+    if(!reject()) return false;
+    jobs[1].reserved=1;
+    jobs[0].first=2;
+    if(!reject()) return false;
+    jobs[0].first=1;
+    jobs[0].count=patches[0].count=21;
+    if(!reject()) return false;
+    jobs[0].count=patches[0].count=20;
+    input[7].linear0.x=std::numeric_limits<float>::quiet_NaN();
+    if(!reject()) return false;
+    input[7].linear0.x=8;
+    input[3].maxImpulse=-11;
+    if(!reject()) return false;
+    input[3].maxImpulse=10;
+    if(!batch.dispatch(0)) return false;
+    std::printf("Link joint %s: 20 rows, stable hints, 1 degenerate, 8 faults rejected before row writes\n",b.tgs?"TGS":"PGS");
+    return true;
+}
+
 inline bool run(physx::vk::Context& ctx,std::istream& ref)
 {
     physx::vk::ArticulationInertia pass(ctx);
@@ -2212,6 +2311,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
         if(!gpu.init(b) || !gpu.bind(b,gpu.scratch) || !gpu.dispatch(0)) return false;
         if(!b.controls.empty() && !gpu.withoutPairs(b)) return false;
         if((mode==0 || mode==4) && !gpu.invalid(b)) return false;
+        if((mode==10 || mode==11) && (!validateLinkJoints(gpu,b) || !gpu.bind(b,gpu.scratch))) return false;
         if(mode==11 && (!gpu.invalidStep(b) || !gpu.mimicGuards(b) || !gpu.tendonGuards(b))) return false;
         const size_t baseBytes=size_t(pass.bytes(uint32_t(b.trees.size()),uint32_t(b.links.size()),uint32_t(b.dofs.size()),
                                                b.local,uint32_t(b.requests.size()),0,true));

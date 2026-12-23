@@ -540,6 +540,28 @@ def compare_link_joints(expected, actual):
     del actual[-n:]
 
 
+def compare_joint_fans(expected, actual):
+    keys = [("jointfan", tgs, count, frame) for tgs in range(2)
+            for count in (3, 16, 17, 19, 24) for frame in range(6)]
+    n = len(keys)
+    if min(len(expected), len(actual)) < n:
+        raise ValueError("Missing external joint fan records")
+    worst = 0.0
+    for key, a, b in zip(keys, expected[-n:], actual[-n:]):
+        left, right = a.split(), b.split()
+        if (len(left) != 13+6*key[2] or len(left) != len(right) or left[:4] != right[:4]
+                or left[:4] != list(map(str, key))):
+            raise ValueError(f"External joint fan layout differs at {key}")
+        for field, (x, y) in enumerate(zip(left[4:], right[4:])):
+            diff = abs(float(x)-float(y))
+            if not math.isfinite(diff) or diff > 2e-6:
+                raise ValueError(f"External joint fan field {field} differs at {key}: {a} / {b}")
+            worst = max(worst, diff)
+    print(f"Public joint fans {n} frames, max abs {worst:.9g}")
+    del expected[-n:]
+    del actual[-n:]
+
+
 def compare_link_contacts(expected, actual):
     modes = (0, 1, 2, 3, 5, 7)
     layout = [(("coupled", mode, kind, frame), 10, 8)
@@ -676,6 +698,7 @@ def compare_scenes(reference: Path, candidate: Path):
     expected = reference.read_text(encoding="ascii").splitlines()
     actual = candidate.read_text(encoding="ascii").splitlines()
     compare_link_joints(expected, actual)
+    compare_joint_fans(expected, actual)
     compare_link_contacts(expected, actual)
     compare_articulations(expected, actual)
     frames = 31*160

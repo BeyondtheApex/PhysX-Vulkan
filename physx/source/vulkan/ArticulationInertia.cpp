@@ -2,6 +2,7 @@
 #include "ArticulationInertia.h"
 #include "TgsBodies.h"
 #include "TgsJointData.h"
+#include "PxConstraintDesc.h"
 
 namespace physx { namespace vk {
 // Expose independent trees to multiple compute units even in small
@@ -186,7 +187,7 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
         contactActiveBytes(bodies,trees,groups),
         packed?(PxU64(packed->layout.outputBase)+3*PxU64(bodies))*16:0,
         packed?PxU64(packed->layout.bodies)*groups*4:0,history?history->bytes(patches):0,
-        PxU64(linkJobs)*sizeof(TgsJointInput)+PxU64(linkRows)*80+(ext?PxU64(ext->d6)*sizeof(TgsD6Input):0)};
+        PxU64(linkJobs)*sizeof(TgsJointInput)+PxU64(linkRows)*sizeof(Px1DConstraint)+(ext?PxU64(ext->d6)*sizeof(TgsD6Input):0)};
     for(PxU32 i=0;i<15;++i)
     {
         if(!buffers[i]) continue;

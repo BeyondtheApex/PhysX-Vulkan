@@ -123,7 +123,19 @@ public:
         if(plan)
         {
             // Keep the inverse map on device for interleaved D6 jobs.
-            for(PxU32 i=0;i<count;++i) jobs[i].reserved=lane(i);
+            // Solver rows follow solve order. Raw D6 rows follow the
+            // callback pool, so their input offsets need not be monotone.
+            PxU32 offset=0;
+            for(PxU32 i=0;i<count;++i)
+            {
+                jobs[i].reserved=lane(i);
+                manifolds[lane(i)].firstRow=offset;
+                const PxU32 capacity=jobs[i].flags&PxConstraintFlag::eGPU_COMPATIBLE?
+                    PxU32(Dy::MAX_CONSTRAINT_ROWS):jobs[i].count;
+                if(capacity>rowCount-offset) return false;
+                offset+=capacity;
+            }
+            if(offset!=rowCount) return false;
         }
         return true;
     }

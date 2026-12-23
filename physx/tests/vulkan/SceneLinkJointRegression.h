@@ -181,8 +181,94 @@ static bool extJoint(PxPhysics& physics,DeviceContext& context,bool tgs,unsigned
     return ok;
 }
 
+// Each tree has 16 dedicated world-joint slots. Additional constraints
+// use dynamic colors, folded here into two physical solver partitions.
+static bool jointFan(PxPhysics& physics,DeviceContext& context,bool tgs,unsigned count,FILE* trace)
+{
+    Dispatcher dispatcher;
+    PxSceneDesc desc(physics.getTolerancesScale());
+    desc.cpuDispatcher=&dispatcher;
+    desc.gravity=PxVec3(0,-9.81f,0);
+    desc.filterShader=PxDefaultSimulationFilterShader;
+    desc.gpuMaxNumPartitions=2;
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.solverType=tgs?PxSolverType::eTGS:PxSolverType::ePGS;
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+#ifdef TEST_CUDA
+    desc.cudaContextManager=&context;
+    auto* scene=physics.createScene(desc);
+#else
+    auto* scene=PxCreateVulkanScene(physics,desc,context);
+#endif
+    if(!scene) return false;
+    auto* material=physics.createMaterial(0,0,0);
+    if(!material) return false;
+    auto* shape=physics.createShape(PxSphereGeometry(.25f),*material);
+    auto* tree=physics.createArticulationReducedCoordinate();
+    if(!shape || !tree || count>24) return false;
+    auto* link=tree->createLink(nullptr,PxTransform(PxIdentity));
+    if(!link || !link->attachShape(*shape) || !scene->addArticulation(*tree)) return false;
+    tree->setRootLinearVelocity(PxVec3(.5f,0,0));
+    tree->setRootAngularVelocity(PxVec3(0,.125f,.25f));
+    shape->release();
+    PxJoint* list[24]={};
+    bool ok=true;
+    for(unsigned k=0;k<count;k++)
+    {
+        PxTransform arm(PxVec3(0,.125f*float(k%3),0));
+        if(k%2) list[k]=PxD6JointCreate(physics,nullptr,arm,link,arm);
+        else list[k]=PxFixedJointCreate(physics,link,arm,nullptr,arm);
+        if(!list[k]) return false;
+    }
+#ifndef TEST_CUDA
+    sceneread::Client client;
+    if(!client.init(context)) return false;
+#endif
+    for(unsigned i=0;i<6;i++)
+    {
+        if(i==2) { list[0]->release();list[0]=nullptr; }
+        if(i==3) { list[1]->release();list[1]=nullptr; }
+        if(i==4) { list[0]=PxD6JointCreate(physics,link,PxTransform(PxIdentity),nullptr,PxTransform(PxIdentity)); }
+        if(i==5) { list[1]=PxFixedJointCreate(physics,nullptr,PxTransform(PxIdentity),link,PxTransform(PxIdentity)); }
+        if((i>=4 && !list[0]) || (i==5 && !list[1])) return false;
+        PxU32 status=0;
+        if(!scene->simulate(1.f/64.f) || !scene->fetchResults(true,&status) || status) { ok=false; break; }
+#ifndef TEST_CUDA
+        // The order of D6 packets changes on removal. Check the mapping
+        // even if the solver reuses both the graph and writeback IDs.
+        sceneread::Results data={};
+        std::vector<PxD6Joint*> active;
+        for(auto* j:list) if(j && j->is<PxD6Joint>()) active.push_back(static_cast<PxD6Joint*>(j));
+        if(!active.empty())
+        {
+            for(unsigned k=0;k<sceneread::count;++k) data.nodes[k]=active[k%active.size()]->getGPUIndex();
+            if(!client.read(context,*scene,data,i%2==0,false,3)) return false;
+            for(unsigned k=0;k<sceneread::count;++k)
+                if(!scened6::check(data,k,*active[k%active.size()],3)) return false;
+        }
+#endif
+        if(std::fprintf(trace,"jointfan %u %u %u",unsigned(tgs),count,i)<0) ok=false;
+        for(PxVec3 v:{link->getGlobalPose().p,link->getLinearVelocity(),link->getAngularVelocity()})
+            if(!v.isFinite() || std::fprintf(trace," %.9g %.9g %.9g",v.x,v.y,v.z)<0) ok=false;
+        for(unsigned k=0;k<count;k++)
+        {
+            PxVec3 f(0),t(0);
+            if(list[k]) list[k]->getConstraint()->getForce(f,t);
+            for(PxVec3 v:{f,t}) if(!v.isFinite() || std::fprintf(trace," %.9g %.9g %.9g",v.x,v.y,v.z)<0) ok=false;
+        }
+        if(std::fputc('\n',trace)==EOF) ok=false;
+    }
+    for(unsigned k=0;k<count;k++) if(list[k])list[k]->release();
+    tree->release();
+    material->release();
+    scene->release();
+    return ok;
+}
+
 static bool externalJoints(PxPhysics& physics,DeviceContext& context,FILE* trace)
 {
+    for(bool tgs:{false,true})
+        for(unsigned count:{3u,16u,17u,19u,24u}) if(!jointFan(physics,context,tgs,count,trace)) return false;
     for(bool tgs:{false,true})
         for(unsigned mode=0;mode<48;++mode)
             if((mode<16 || (mode&2) || mode>=32) && !extJoint(physics,context,tgs,mode,trace)) return false;
