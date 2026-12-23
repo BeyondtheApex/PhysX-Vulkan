@@ -122,12 +122,17 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
     if(packed)
     {
         const AverageParams& poolLayout=packed->layout;
-        if(!groups || !poolLayout.start || poolLayout.start>bodies || (!poolLayout.bodies && packed->mixed) || poolLayout.bodies!=bodies-poolLayout.start ||
+        // Removing a pair need not renumber any surviving island edge.
+        // Scene plans preserve empty partitions, including between trees
+        // when there are no dynamic rigid endpoints to scatter.
+        const bool sparse=packed->mixed || (!poolLayout.bodies && packed->generateSlots);
+        if(!groups || !poolLayout.start || poolLayout.start>bodies || (!poolLayout.bodies && packed->mixed) ||
+           poolLayout.bodies!=bodies-poolLayout.start ||
            poolLayout.articulations!=trees || poolLayout.slabs!=groups ||
            poolLayout.averageBase%96 || (!packed->mixed && poolLayout.bodies && poolLayout.averageBase<192*((PxU64(dynamicCount)+31)/32)) ||
            !packed->ring || packed->ring>32 || (packed->ring&(packed->ring-1)) ||
            !packed->ends || !packed->partitions ||
-           (packed->mixed?!setup->slabs:packed->partitions>dynamicCount) ||
+           (sparse?!setup->slabs:packed->partitions>dynamicCount) ||
            !ends.resize(packed->partitions)) return false;
         generateSlots=packed->generateSlots;
         if(generateSlots && PxU64(trees)*groups!=setup->slabs) return false;
@@ -135,7 +140,7 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
         for(PxU32 i=0;i<ends.size();++i)
         {
             ends[i]=packed->ends[i];
-            if(ends[i]<first || (ends[i]==first && !packed->mixed) || ends[i]>dynamicCount) return false;
+            if(ends[i]<first || (ends[i]==first && !sparse) || ends[i]>dynamicCount) return false;
             first=ends[i];
         }
         if(first!=dynamicCount) return false;

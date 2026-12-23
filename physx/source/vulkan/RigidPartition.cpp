@@ -269,6 +269,16 @@ bool RigidPartition::update(ContactEvents& events,const PartitionBucket* buckets
         return true;
     if(!marked.resizeAndClear(edges)) return false;
     dirty.clear();
+    // CUDA processes patch changes against the pre-second-pass active
+    // bitmap. Newly touching edges then enter in island activation order,
+    // which can be the reverse of narrow-phase manager order.
+    const PxU32 activated=sim.getNbActivatedEdges(Edge::eCONTACT_MANAGER);
+    const auto* activatedIds=sim.getActivatedEdges(Edge::eCONTACT_MANAGER);
+    for(PxU32 i=0;i<activated;++i)
+    {
+        if(activatedIds[i]>=edges) return false;
+        marked.set(activatedIds[i]);
+    }
     for(PxU32 i=0;i<events.getNbLostFoundPatchManagers();++i)
     {
         PxsContactManager& manager=*events.getLostFoundPatchManagers()[i];
@@ -284,6 +294,7 @@ bool RigidPartition::update(ContactEvents& events,const PartitionBucket* buckets
         const PxsContactManagerOutput* out=lookup(buckets,bucketCount,manager);
         if(!out || out->nbPatches!=events.getLostFoundPatchOutputCounts()[i].nbPatches) return false;
     }
+    for(PxU32 i=0;i<activated;++i) marked.reset(activatedIds[i]);
     for(PxU32 i=0;i<data->getNbDestroyedPartitionEdges();++i)
     {
         const PartitionEdge* e=data->getDestroyedPartitionEdges()[i];
@@ -298,8 +309,7 @@ bool RigidPartition::update(ContactEvents& events,const PartitionBucket* buckets
         if(!mark(sim.getActivatedEdges(Edge::eCONSTRAINT)[i])) return false;
     for(PxU32 i=0;i<deactivating;++i) if(!mark(sleeping[i])) return false;
     for(PxU32 i=0;i<refreshCount;++i) if(!mark(refreshed[i])) return false;
-    for(PxU32 i=0;i<sim.getNbActivatedEdges(Edge::eCONTACT_MANAGER);++i)
-        if(!mark(sim.getActivatedEdges(Edge::eCONTACT_MANAGER)[i])) return false;
+    for(PxU32 i=0;i<activated;++i) if(!mark(activatedIds[i])) return false;
     if(dirty.empty()) return true;
 
     // Never overwrite a foreign owner's lists or resurrect a detached

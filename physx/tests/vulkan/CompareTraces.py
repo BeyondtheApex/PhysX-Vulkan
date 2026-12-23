@@ -513,18 +513,21 @@ def compare_sdf_collisions(reference, candidate):
 
 
 def compare_link_contacts(expected, actual):
-    layout = [(mode, kind, frame) for mode in (0, 1, 2, 3, 5, 7)
-              for kind in range(7) for frame in range(16)]
+    modes = (0, 1, 2, 3, 5, 7)
+    layout = [(("coupled", mode, kind, frame), 10, 8)
+              for mode in modes for kind in range(7) for frame in range(16)]
+    layout += [(("hub", mode, width, ordinary, frame, 123456), 6, 40)
+               for mode in modes for width in (1, 2, 8) for ordinary in (0, 1) for frame in range(3)]
     n = len(layout)
     if min(len(expected), len(actual)) < n:
         raise ValueError("Missing public articulation contact records")
     worst = 0.0
-    for key, a, b in zip(layout, expected[-n:], actual[-n:]):
+    for (key, start, fields), a, b in zip(layout, expected[-n:], actual[-n:]):
         left, right = a.split(), b.split()
-        if (len(left) != 18 or len(right) != 18 or left[:10] != right[:10]
-                or left[:4] != ["coupled", *map(str, key)]):
+        if (len(left) != start+fields or len(right) != start+fields or left[:start] != right[:start]
+                or left[:len(key)] != list(map(str, key))):
             raise ValueError(f"Link contact counts or events differ at {key}: {a} / {b}")
-        for x, y in zip(left[10:], right[10:]):
+        for x, y in zip(left[start:], right[start:]):
             delta = abs(float(x)-float(y))
             if not math.isfinite(delta) or delta > 2e-6:
                 raise ValueError(f"Link contact state or impulses differ at {key}: {a} / {b}")

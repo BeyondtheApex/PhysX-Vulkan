@@ -500,6 +500,166 @@ static bool siblings(PxPhysics& physics,DeviceContext& context,unsigned mode,boo
     scene->release();
     return ok;
 }
+// A hub touching six incoming bodies in one frame. Reversing the
+// activation order changes the hub's signed velocity even though total
+// momentum and pair membership are unchanged.
+static bool spokes(PxPhysics& physics,DeviceContext& context,unsigned mode,unsigned width,bool ordinary,FILE* trace)
+{
+    Dispatcher dispatcher;
+    struct OrderedLog : ContactLog
+    {
+        unsigned order=0;
+        void onContact(const PxContactPairHeader& h,const PxContactPair* pairs,PxU32 count) override
+        {
+            const void* tag=h.actors[0]->userData?h.actors[0]->userData:h.actors[1]->userData;
+            order=order*10+unsigned(reinterpret_cast<uintptr_t>(tag));
+            ContactLog::onContact(h,pairs,count);
+        }
+    };
+    OrderedLog log;
+    PxSceneDesc desc(physics.getTolerancesScale());
+    desc.cpuDispatcher=&dispatcher;
+    desc.gravity=PxVec3(0);
+    desc.filterShader=notifyContacts;
+    desc.simulationEventCallback=&log;
+    desc.gpuMaxNumPartitions=width;
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.solverType=mode&1?PxSolverType::eTGS:PxSolverType::ePGS;
+    if(mode&2) desc.flags|=PxSceneFlag::eSOLVE_ARTICULATION_CONTACT_LAST;
+    if(mode&4) desc.flags|=PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS;
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+#ifdef TEST_CUDA
+    desc.cudaContextManager=&context;
+    auto* scene=physics.createScene(desc);
+#else
+    auto* scene=PxCreateVulkanScene(physics,desc,context);
+#endif
+    if(!scene) return false;
+    auto* material=physics.createMaterial(0,0,0);
+    if(!material) return false;
+    auto* shape=physics.createShape(PxSphereGeometry(.5f),*material);
+    auto* hub=physics.createRigidDynamic(PxTransform(PxIdentity));
+    if(!hub || !shape || !hub->attachShape(*shape)) return false;
+    hub->setLinearDamping(0);
+    hub->setSolverIterationCounts(8,2);
+    if(!scene->addActor(*hub)) return false;
+    PxArticulationReducedCoordinate* arms[6]={};
+    PxRigidBody* bodies[6]={};
+    PxRigidDynamic* rb=nullptr;
+    for(unsigned i=0;i<6;i++)
+    {
+        PxVec3 axis(0);
+        axis[i/2]=i%2?-1.f:1.f;
+        if(ordinary && !i)
+        {
+            bodies[i]=rb=physics.createRigidDynamic(PxTransform(axis));
+            if(!rb || !rb->attachShape(*shape)) return false;
+            rb->setLinearDamping(0);
+            rb->setLinearVelocity(-axis);
+            if(!scene->addActor(*rb)) return false;
+        }
+        else
+        {
+            auto* arm=arms[i]=physics.createArticulationReducedCoordinate();
+            if(!arm) return false;
+            auto* link=arm->createLink(nullptr,PxTransform(axis));
+            if(!link || !link->attachShape(*shape)) return false;
+            bodies[i]=link;
+            link->setLinearDamping(0);
+            if(!scene->addArticulation(*arm)) return false;
+            arm->setRootLinearVelocity(-axis);
+        }
+        bodies[i]->userData=reinterpret_cast<void*>(uintptr_t(i+1));
+    }
+    shape->release();
+    bool ok=true;
+    for(unsigned frame=0;frame<3 && ok;++frame)
+    {
+        log=OrderedLog();
+        PxU32 state=0;
+        ok=scene->simulate(1.f/64.f) && scene->fetchResults(true,&state) && !state && log.valid;
+        auto v=hub->getLinearVelocity();
+        PxVec3 momentum=v;
+        for(auto* b:bodies) momentum+=b->getLinearVelocity();
+        ok &= log.order==123456 && log.points==6 && log.found==(frame?0u:6u) && log.persist==(frame?6u:0u) &&
+              !log.lost && momentum.magnitude()<2e-6f && (frame || log.impulse>4);
+        if(!ok) std::printf("hub %u width %u ordinary %d frame %u status %u points %u order %u momentum %.9g\n",
+            mode,width,int(ordinary),frame,state,log.points,log.order,momentum.magnitude());
+        if(trace)
+        {
+            std::fprintf(trace,"hub %u %u %u %u %u %.9g %.9g %.9g %.9g",mode,width,unsigned(ordinary),frame,log.order,
+                         log.impulse,v.x,v.y,v.z);
+            for(auto* b:bodies)
+            {
+                const auto p=b->getGlobalPose().p,u=b->getLinearVelocity();
+                std::fprintf(trace," %.9g %.9g %.9g %.9g %.9g %.9g",p.x,p.y,p.z,u.x,u.y,u.z);
+            }
+            if(std::fputc('\n',trace)==EOF) ok=false;
+        }
+    }
+    if(rb) rb->release();
+    for(auto* a:arms) if(a) a->release();
+    hub->release();
+    material->release();
+    scene->release();
+    return ok;
+}
+// Removing the first of two contacts leaves an unoccupied partition
+// before the surviving edge. Repeat with both possible removal orders.
+static bool treeGap(PxPhysics& physics,DeviceContext& context,bool tgs,unsigned remove)
+{
+    Dispatcher dispatcher;
+    ContactLog log;
+    PxSceneDesc desc(physics.getTolerancesScale());
+    desc.cpuDispatcher=&dispatcher;
+    desc.gravity=PxVec3(0);
+    desc.filterShader=notifyContacts;
+    desc.simulationEventCallback=&log;
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.solverType=tgs?PxSolverType::eTGS:PxSolverType::ePGS;
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+#ifdef TEST_CUDA
+    desc.cudaContextManager=&context;
+    auto* scene=physics.createScene(desc);
+#else
+    auto* scene=PxCreateVulkanScene(physics,desc,context);
+#endif
+    if(!scene) return false;
+    auto* material=physics.createMaterial(0,0,0);
+    if(!material) return false;
+    auto* shape=physics.createShape(PxSphereGeometry(.5f),*material);
+    if(!shape) return false;
+    PxArticulationReducedCoordinate* trees[3];
+    PxArticulationLink* links[3];
+    for(unsigned i=0;i<3;i++)
+    {
+        auto* art=trees[i]=physics.createArticulationReducedCoordinate();
+        if(!art) return false;
+        auto* link=links[i]=art->createLink(nullptr,PxTransform(PxVec3(i==0?0.f:i==1?1.f:-1.f,0,0)));
+        if(!link || !link->attachShape(*shape)) return false;
+        link->setLinearDamping(0);
+        if(!scene->addArticulation(*art)) return false;
+    }
+    shape->release();
+    PxU32 status=0;
+    bool ok=scene->simulate(1.f/64.f) && scene->fetchResults(true,&status) && !status && log.found==2 && log.valid;
+    const unsigned keep=3-remove;
+    const float speed=keep==1?-1.f:1.f;
+    scene->removeArticulation(*trees[remove]);
+    trees[keep]->setRootLinearVelocity(PxVec3(speed,0,0));
+    log=ContactLog();
+    ok &= scene->simulate(1.f/64.f) && scene->fetchResults(true,&status) && !status && log.persist==1 && log.valid;
+    const float expected=tgs?.500002444f:.5f;
+    ok &= log.lost==1 && PxAbs(log.impulse-expected)<2e-6f &&
+          PxAbs(links[0]->getLinearVelocity().x-expected*speed)<2e-6f &&
+          PxAbs(links[keep]->getLinearVelocity().x-(1.f-expected)*speed)<2e-6f;
+    if(!ok) std::printf("tree gap tgs %d removed %u status %u events %u %u %u speed %.9g %.9g impulse %.9g\n",
+        int(tgs),remove,status,log.found,log.persist,log.lost,links[0]->getLinearVelocity().x,links[keep]->getLinearVelocity().x,log.impulse);
+    for(auto* tree:trees) tree->release();
+    material->release();
+    scene->release();
+    return ok;
+}
 static bool linkScenes(PxPhysics& physics,DeviceContext& context,FILE* trace)
 {
     bool ok=true;
@@ -514,7 +674,12 @@ static bool linkScenes(PxPhysics& physics,DeviceContext& context,FILE* trace)
         ok &= coupled(physics,context,mode,7,nullptr);
 #endif
     }
-    std::printf("public link contacts, 192 sibling frames and 672 shared contact frames %s\n",ok?"passed":"FAILED");
+    for(unsigned mode:{0u,1u,2u,3u,5u,7u})
+        for(unsigned width:{1u,2u,8u})
+            for(bool ordinary:{false,true}) ok &= spokes(physics,context,mode,width,ordinary,trace);
+    for(bool tgs:{false,true})
+        for(unsigned remove:{1u,2u}) ok &= treeGap(physics,context,tgs,remove);
+    std::printf("public link contacts, 192 sibling frames, 672 shared contact frames, 108 hub frames, 8 removal frames %s\n",ok?"passed":"FAILED");
     return ok;
 }
 static bool sleep(PxPhysics& physics,DeviceContext& context,bool tgs,FILE* trace)

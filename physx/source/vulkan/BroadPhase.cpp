@@ -5,6 +5,7 @@
 #include "SceneShapeCache.h"
 #include "BpBroadPhase.h"
 #include "PxSceneDesc.h"
+#include "foundation/PxSort.h"
 #include <atomic>
 
 namespace physx { namespace vk {
@@ -53,6 +54,22 @@ class GpuBroadPhase final : public Bp::BroadPhase, private ComputePass
     const PxU32 limit;
     const PxU32 shifts, envBits;
     const bool sceneOwned;
+    void publishPairs(const PxU32* counts)
+    {
+        created=counts[0];
+        deleted=counts[1];
+        if(!sceneOwned) return;
+        // PxgAABBManager consumes actor pairs after PxgCudaBroadPhaseSap's
+        // host ReportMore sort. Atomic append order changes island edge
+        // allocation and thus the solver order for simultaneous contacts.
+        auto* pairs=reinterpret_cast<Bp::BroadPhasePair*>(static_cast<PxU32*>(output.mapped)+4);
+        const auto descending=[](const Bp::BroadPhasePair& a,const Bp::BroadPhasePair& b)
+        {
+            return a.mVolA!=b.mVolA ? a.mVolA>b.mVolA : a.mVolB>b.mVolB;
+        };
+        if(created>1) PxSort(pairs,created,descending);
+        if(deleted>1) PxSort(pairs+limit,deleted,descending);
+    }
     // Multiple after-integration tasks may report a scene failure.
     std::atomic<bool> failed{false};
     bool pending = false;
@@ -245,8 +262,7 @@ void GpuBroadPhase::fetchBroadPhaseResults()
     const PxU32* counters=static_cast<const PxU32*>(output.mapped);
     if(counters[3]==0)
     {
-        created=counters[0];
-        deleted=counters[1];
+        publishPairs(counters);
     }
     const Buffer* buffers[]={&input,&history,&tree,&output};
     updateBindings(buffers,4);
@@ -366,8 +382,7 @@ void GpuBroadPhase::update(PxcScratchAllocator*, const Bp::BroadPhaseUpdateData&
         }
     for(PxU32 i=0; i<d.getNumRemovedHandles(); ++i)
         groups[d.getRemovedHandles()[i]] = PX_INVALID_BP_FILTER_GROUP;
-    created = counters[0];
-    deleted = counters[1];
+    publishPairs(counters);
 }
 
 void GpuBroadPhase::shiftOrigin(const PxVec3&, const PxBounds3* bounds, const PxReal* distances)
