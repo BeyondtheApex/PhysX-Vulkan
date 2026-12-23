@@ -330,6 +330,7 @@ static PxShape* triangleSurface(PxPhysics& physics,PxMaterial& material,unsigned
 #include "HeightFieldRegression.h"
 #include "ThresholdRegression.h"
 #include "AccelerationRegression.h"
+#include "ModifyRegression.h"
 
 enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest, HullRest, CapsuleRest, CapsuleImpact,
                  SphereOnHull, CapsuleOnHull, BoxOnHull, HullOnHull, SphereOnMesh, MeshCorner, MeshWake, MeshPocket, CapsuleOnMesh,
@@ -924,6 +925,14 @@ int main(int argc,char** argv)
 #endif
     }
     for(unsigned mode=0;mode<5;mode++) ok &= accelerations::test(*physics,*context,dynamics,mode);
+    modification::Motion baseline[12]={};
+    for(auto kind : {modification::Mixed,modification::Single,modification::Split,modification::Corner,
+                     modification::PaddedCorner,modification::AverageSplit,modification::Dynamic,modification::Swap})
+        ok &= modification::test(*physics,*context,dynamics,kind,baseline,errors);
+#ifndef TEST_CUDA
+    for(auto kind : {modification::Churn,modification::AverageSplit,modification::Invalid})
+        ok &= modification::test(*physics,*context,nullptr,kind,baseline,errors);
+#endif
     ok &= std::fclose(dynamics)==0;
     ok &= testManagerChurn(*physics,*context,BoxChurn);
     ok &= testManagerChurn(*physics,*context,PlaneChurn);

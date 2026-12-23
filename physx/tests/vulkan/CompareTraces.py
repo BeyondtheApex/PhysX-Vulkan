@@ -141,6 +141,29 @@ def compare_accelerations(expected, actual):
     print(f"{index} body samples, max abs linear/angular acceleration and velocity: {maxima}")
 
 
+def compare_modifications(expected, actual):
+    index = 0
+    worst = 0.0
+    for kind, count in enumerate((259, 1, 1, 1, 1, 1, 1, 1)):
+        for frame in range(12):
+            for body in range(count):
+                if index >= min(len(expected), len(actual)):
+                    raise ValueError("Missing modified contact results")
+                a, b = expected[index].split(), actual[index].split()
+                index += 1
+                if (len(a) != 18 or len(b) != 18 or a[:9] != b[:9]
+                        or a[:4] != ["m", str(kind), str(frame), str(body)]):
+                    raise ValueError(f"Modified contact event or count mismatch {a} vs {b}")
+                for k, (x, y) in enumerate(zip(a[9:], b[9:])):
+                    diff = abs(float(x) - float(y))
+                    if not math.isfinite(diff) or diff > 2e-6:
+                        raise ValueError(f"Modified contact column {k}: {a} vs {b}")
+                    worst = max(worst, diff)
+    if index != len(expected) or index != len(actual):
+        raise ValueError("Unexpected modified contact samples")
+    print(f"{index} contact modification samples match, max abs {worst:.9g}")
+
+
 def compare_scenes(reference: Path, candidate: Path):
     # Event timing and multiplicity are exact. The remaining columns are
     # unrounded FP32 output printed with nine significant digits.
@@ -200,7 +223,9 @@ def compare_scenes(reference: Path, candidate: Path):
     compare_fields(expected[fields:split], actual[fields:split])
     start = next((i for i in range(split, len(expected)) if expected[i].startswith("a ")), len(expected))
     compare_thresholds(expected[split:start], actual[split:start])
-    compare_accelerations(expected[start:], actual[start:])
+    end = next((i for i in range(start, len(expected)) if expected[i].startswith("m ")), len(expected))
+    compare_accelerations(expected[start:end], actual[start:end])
+    compare_modifications(expected[end:], actual[end:])
 
 
 if __name__ == "__main__":

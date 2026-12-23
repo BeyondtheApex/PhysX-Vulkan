@@ -61,6 +61,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]SphereFinish.inl') -or
                 !($dependencies -match 'vulkan[/\\]MeshImpulses.inl') -or
                 !($dependencies -match 'vulkan[/\\]ForceThreshold.inl') -or
+                !($dependencies -match 'vulkan[/\\]ContactModify.inl') -or
                 !($dependencies -match 'vulkan[/\\]ContactChanges.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrimitive.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrep.inl')) {
@@ -234,6 +235,11 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($threshold -match 'LocalSize 128 1 1') -or !($threshold -match 'OpControlBarrier') -or
         !($threshold -match 'NoContraction') -or ($threshold -match 'OpGroupNonUniform')) {
         throw 'Threshold accumulation lost precise arithmetic or workgroup synchronization'
+    }
+    $modify = spirv-dis "$build/vulkan/ContactModify.spv"
+    if ($LASTEXITCODE -or !($modify -match 'LocalSize 128 1 1') -or !($modify -match 'OpIsNan') -or
+        !($modify -match 'OpIsInf') -or ($modify -match 'OpGroupNonUniform')) {
+        throw 'Contact modification lost validation or requires a specific subgroup width'
     }
     $changes = spirv-dis "$build/vulkan/ContactChanges.spv"
     if ($LASTEXITCODE -or !($changes -match 'OpControlBarrier') -or ($changes -match 'OpAtomicIAdd')) {

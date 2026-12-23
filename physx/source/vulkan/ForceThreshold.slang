@@ -24,7 +24,7 @@ uint4 gather(uint id)
 {
     uint slot=1+2*p.jobs+id;
     uint4 job=work[slot];
-    if(job.x>=p.entries || job.y==0 || job.y>4 || job.y>p.entries-job.x ||
+    if(job.x>=p.entries || job.y==0 || job.y>28 || job.y>p.entries-job.x ||
        job.z>=p.managers || job.w>1) return reject(1,id);
     uint first=p.bodies*8+7*job.x;
     uint2 ids=source[first].xy;
@@ -38,7 +38,7 @@ uint4 gather(uint id)
     for(uint j=0;j<job.y;j++) {
         uint m=first+7*j;
         uint start=source[m+6].z,count=source[m+1].w;
-        if(any(source[m].xy!=ids) || (source[m].w&1)==0 || count==0 || count>6 ||
+        if(any(source[m].xy!=ids) || (source[m].w&1)==0 || count==0 || count>7 ||
            start>=p.forceCount || count>p.forceCount-start) return reject(4,id);
         precise float patchSum=0;
         for(uint k=0;k<count;k++) {
