@@ -45,6 +45,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]TgsBodies.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsContacts.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsJointSolve.inl') -or
+                !($dependencies -match 'vulkan[/\\]TgsJointPrep.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsRouting.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPre.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPost.inl') -or
@@ -171,6 +172,13 @@ function Invoke-TgsRegression([string]$Reference) {
         !($joint -match 'OpAtomicCompareExchange') -or !($joint -match 'OpAtomicOr') -or
         ($joint -match 'OpGroupNonUniform') -or ($joint -match ' Binding [4-9]')) {
         throw 'TGS joint shader lost arithmetic, ownership checks or portable binding layout'
+    }
+    $jointPrep = spirv-dis "$build/vulkan/TgsJointPrep.spv"
+    if ($LASTEXITCODE -or !($jointPrep -match 'LocalSize 32 1 1') -or !($jointPrep -match 'NoContraction') -or
+        !($jointPrep -match ' Fma ') -or !($jointPrep -match 'OpAtomicOr') -or !($jointPrep -match 'OpIsNan') -or
+        !($jointPrep -match 'OpIsInf') -or ($jointPrep -match 'OpGroupNonUniform') -or
+        ($jointPrep -match ' Binding ([4-9]|[1-9][0-9]+)\b')) {
+        throw 'TGS joint preparation lost input guards, FP32 arithmetic or portable workgroup layout'
     }
     $prepModule = spirv-dis "$build/vulkan/TgsPrep.spv"
     if ($LASTEXITCODE -or !($prepModule -match ' Fma ') -or !($prepModule -match 'OpAtomicExchange') -or

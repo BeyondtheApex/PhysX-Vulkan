@@ -13,6 +13,8 @@ struct alignas(16) TgsPrepBody
     float maxImpulse, slop;
     uint32_t kinematic, reserved;
 };
+// A TgsJointHeader::Joint tag selects a joint instead of contact points.
+// count is the raw 1D row count and jointIndex selects a TgsJointInput.
 struct alignas(16) TgsManifold
 {
     uint32_t bodyA, bodyB; // UINT32_MAX bodyA denotes padding in pre-routed streams
@@ -20,7 +22,8 @@ struct alignas(16) TgsManifold
     uint32_t flags;
     union { uint32_t outA, entry; };
     uint32_t outB, firstRow, count;
-    uint32_t firstPoint, firstPrevious, previousCount, patchIndex;
+    uint32_t firstPoint, firstPrevious, previousCount;
+    union { uint32_t patchIndex, jointIndex; };
     TgsVector normalRestitution;
     TgsVector material; // rest distance, static friction, dynamic friction, damping
     TgsVector scales;   // linear A, angular A, linear B, angular B

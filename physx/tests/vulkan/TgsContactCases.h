@@ -3,6 +3,9 @@
 #include "TgsCases.h"
 #include "../../source/vulkan/TgsContactData.h"
 #include "../../source/vulkan/TgsJointData.h"
+#include "../../source/vulkan/TgsPrepData.h"
+#include "PxConstraintDesc.h"
+#include "PxConstraint.h"
 #include <algorithm>
 #include <cstring>
 
@@ -20,6 +23,10 @@ struct ContactCase : BodyCase
     bool substepForces;
     uint32_t jointBatches=0;
     bool preciseCone=false;
+    std::vector<physx::vk::TgsPrepBody> jointFrames;
+    std::vector<physx::vk::TgsJointInput> jointInputs;
+    std::vector<physx::Px1DConstraint> jointSource;
+    float jointBias=0.625f,jointScale=1.5f;
 
     uint32_t destination(uint32_t body,uint32_t slab) const
     {
@@ -199,6 +206,8 @@ inline void addJoints(ContactCase& c,uint32_t batches)
     }
     c.rows.swap(arena);
 }
+
+#include "TgsJointPrepCases.h"
 
 template<typename Visitor> bool visitJoints(Visitor&& visit)
 {

@@ -4,6 +4,13 @@
 #include "TgsContactData.h"
 
 namespace physx { namespace vk {
+struct JointStream
+{
+    const Buffer &source,&frames;
+    PxU32 joints,rows;
+    float dt,invStep,lengthScale,bias;
+};
+
 struct ContactStream
 {
     const Buffer& data;
@@ -15,6 +22,7 @@ struct ContactStream
     // dynamic partition limit. Each body owns a contiguous run on the GPU.
     PxU32 staticCount = 0, staticWidth = 0;
     bool joints = false;
+    const JointStream* jointInput = NULL;
     PxU64 jointBase(const AverageParams& p) const { return staticBase(p)+staticWords(p); }
     PxU64 patches(const AverageParams& p) const { return PxU64(p.averageBase/192)*32+staticCount; }
     PxU64 staticBase(const AverageParams& p) const
@@ -55,10 +63,19 @@ class TgsContacts final : public ComputePass
     PxU32 partitions = 0;
     const PxU32* ends = NULL;
     ComputePass mixed;
+    ComputePass jointPrep;
+    struct PrepParams
+    {
+        PxU32 patches,jobs,rows,width;
+        float step,invStep,dt,invDt,lengthScale,bias;
+        PxU32 stage,bodies;
+    } prepParams = {};
+    bool prepareJoints(const ContactStream& stream,const Buffer& status,float step,float invDt);
+    void generateJoints(VkCommandBuffer target);
     bool joints=false;
     enum Stage { Claim, Check, Mark, Solve, ClaimStatic, SolveStatic, MergeStatic, Conclude, Reports };
     void dispatch(VkCommandBuffer target, Stage stage, PxU32 first, PxU32 end);
-    explicit TgsContacts(Context& context) : ComputePass(context),mixed(context) {}
+    explicit TgsContacts(Context& context) : ComputePass(context),mixed(context),jointPrep(context) {}
     bool init();
     bool prepare(const AverageParams& p, const ContactStream& stream, const Buffer& velocities,
                  const Buffer& active, const Buffer& status);

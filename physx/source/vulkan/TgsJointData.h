@@ -3,6 +3,16 @@
 #include "TgsContactData.h"
 
 namespace physx { namespace vk {
+// Input storage consists of these descriptors followed by Px1DConstraint
+// rows. The routed joint header's broken word names its descriptor until
+// preprocessing resets the word. Body indices select TgsPrepBody frames.
+struct alignas(16) TgsJointInput
+{
+    TgsVector anchorA,anchorB; // w: linear and angular break force
+    TgsVector scales;          // PxConstraintInvMassScale order
+    uint32_t first,count,flags,reserved;
+};
+static_assert(sizeof(TgsJointInput)==64,"joint input stride");
 // A tagged 128-byte lane shares routing and row ownership with contact lanes.
 // firstRow and units use the common 64-byte arena unit. The basis precedes
 // tightly packed 96-byte rows, with at most 32 bytes of trailing padding.
@@ -24,7 +34,7 @@ struct alignas(16) TgsJointBasis
 };
 struct alignas(16) TgsJointRow
 {
-    enum : uint32_t { OutputForce=2, KeepBias=4, OrthoTarget=16, Spring=32, Inequality=64 };
+    enum : uint32_t { OutputForce=2, KeepBias=4, RotEq=8, OrthoTarget=16, Spring=32, Inequality=64, AccelerationSpring=128 };
     TgsVector linearA,linearB,angularA,angularB; // w: initial bias, bias scale, velocity multiplier, target
     float lower,upper,maxBias,angularErrorScale;
     uint32_t flags;

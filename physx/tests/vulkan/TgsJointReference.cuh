@@ -3,6 +3,7 @@
 #include "PxgSolverConstraintBlock1D.h"
 #include "PxgConstraintWriteBack.h"
 extern "C" __global__ void concludeBlocksTGS(const PxgSolverCoreDesc*,const Shared*,PxU32);
+extern "C" __global__ void jointConstraintBlockPrepareParallelLaunchTGS(PxgConstraintPrepareDesc*,Shared*);
 
 // Layout conversion only. markActiveSlabTGS, solveBlockUnified, concludeBlocksTGS
 // and writebackBlocksTGS all come from the unmodified upstream CUDA object.
@@ -25,6 +26,7 @@ struct CudaJoints
         {
             auto& batch=batches[i];
             batch.constraintType=PxgSolverConstraintDesc::eCONSTRAINT_1D;
+            batch.mStartPartitionIndex=i*32;
             batch.startConstraintIndex=unsigned(rows.size());
             auto& h=heads[i];
             for(unsigned j=0;j<batch.mDescStride;j++)
@@ -70,6 +72,115 @@ struct CudaJoints
         core.constraintWriteBack=upload(reports.data(),reports.size());
         data.blockJointConstraintHeaders=upload(heads.data(),heads.size());
         data.blockJointConstraintRowsCon=upload(rows.data(),rows.size());
+    }
+
+    void generate(regression::ContactCase& c,const std::vector<PxgBlockConstraintBatch>& batches,
+                  PxgSolverCoreDesc& core,IterativeSolveDataTGS& data,Shared* shared,FILE* file)
+    {
+        const unsigned n=c.jointBatches;
+        std::vector<PxgBlockConstraint1DData> inputs(n);
+        std::vector<PxgBlockConstraint1DVelocities> velocity(n*H::MaxRows);
+        std::vector<PxgBlockConstraint1DParameters> params(n*H::MaxRows);
+        std::vector<PxgSolverConstraintManagerConstants> constants(n*32);
+        std::vector<unsigned> order(n),ids(n*32);
+        for(unsigned i=0;i<n;i++)
+        {
+            order[i]=i;
+            for(unsigned j=0;j<batches[i].mDescStride;j++)
+            {
+                const unsigned lane=32*i+j;
+                H h;
+                std::memcpy(&h,&c.patches[lane],sizeof(h));
+                const auto& job=c.jointInputs[h.broken];
+                ids[lane]=h.broken;
+                constants[h.broken].mConstraintWriteBackIndex=lane;
+                inputs[i].mNumRows[j]=job.count;
+                inputs[i].mFlags[j]=job.flags;
+                inputs[i].mInvMassScale[j].lin0X_ang0Y_lin1Z_ang1W=vec(job.scales);
+                inputs[i].mRAWorld_linBreakForce[j]=vec(job.anchorA);
+                inputs[i].mRBWorld_AngBreakForce[j]=vec(job.anchorB);
+                for(unsigned k=0;k<job.count;k++)
+                {
+                    const auto& row=c.jointSource[job.first+k];
+                    auto& v=velocity[i*H::MaxRows+k];
+                    auto& p=params[i*H::MaxRows+k];
+                    std::memcpy(&v.linear0XYZ_geometricErrorW[j],&row.linear0,16);
+                    std::memcpy(&v.angular0XYZ_velocityTargetW[j],&row.angular0,16);
+                    std::memcpy(&v.linear1XYZ_minImpulseW[j],&row.linear1,16);
+                    std::memcpy(&v.angular1XYZ_maxImpulseW[j],&row.angular1,16);
+                    p.flags[j]=row.flags;
+                    p.solveHint[j]=row.solveHint;
+                    p.mods.spring.stiffness[j]=row.mods.spring.stiffness;
+                    p.mods.spring.damping[j]=row.mods.spring.damping;
+                }
+            }
+        }
+        PxgConstraintPrepareDesc desc={};
+        desc.jointConstraintBatchIndices=upload(order.data(),n);
+        desc.num1dConstraintBatches=n;
+        desc.constraintUniqueIndices=upload(ids.data(),ids.size());
+        desc.solverConstantData=upload(constants.data(),constants.size());
+        desc.blockJointPrepPool=upload(inputs.data(),n);
+        desc.blockJointPrepPool0=upload(velocity.data(),velocity.size());
+        desc.blockJointPrepPool1=upload(params.data(),params.size());
+        desc.solverBodyDataPool=core.solverBodyDataPool;
+        desc.solverBodyTxIDataPool=core.solverBodyTxIDataPool;
+        desc.biasCoefficients.joint=c.jointBias;
+        auto* device=upload(&desc);
+        jointConstraintBlockPrepareParallelLaunchTGS<<<(n+1)/2,64>>>(device,shared);
+        CUDA_CALL(cudaGetLastError());
+        CUDA_CALL(cudaMemcpy(heads.data(),data.blockJointConstraintHeaders,heads.size()*sizeof(heads[0]),cudaMemcpyDeviceToHost));
+        CUDA_CALL(cudaMemcpy(rows.data(),data.blockJointConstraintRowsCon,rows.size()*sizeof(rows[0]),cudaMemcpyDeviceToHost));
+        CUDA_CALL(cudaFree(device));
+        CUDA_CALL(cudaFree(desc.jointConstraintBatchIndices));
+        CUDA_CALL(cudaFree(desc.constraintUniqueIndices));
+        CUDA_CALL(cudaFree(desc.solverConstantData));
+        CUDA_CALL(cudaFree(desc.blockJointPrepPool));
+        CUDA_CALL(cudaFree(desc.blockJointPrepPool0));
+        CUDA_CALL(cudaFree(desc.blockJointPrepPool1));
+        for(unsigned i=0;i<n;i++)
+        for(unsigned j=0;j<batches[i].mDescStride;j++)
+        {
+            auto unpack=[](float4 v) { return regression::Vec{v.x,v.y,v.z,v.w}; };
+            const auto& h=heads[i];
+            const auto meta=h.rowCounts_breakable_orthoAxisCount[j];
+            H out;
+            std::memcpy(&out,&c.patches[32*i+j],sizeof(out));
+            if(meta.x!=out.count || h.writeBackOffset[j]!=32*i+j) std::exit(5);
+            out.flags=H::Joint|unsigned(meta.y);
+            out.broken=0;
+            out.axisCount=meta.z;
+            out.anchorA=unpack(h.rAWorld_invMass0D0[j]);
+            out.anchorB=unpack(h.rBWorld_invMass1D1[j]);
+            out.scales={h.invInertiaScale0[j],h.invInertiaScale1[j],h.linBreakImpulse[j],h.angBreakImpulse[j]};
+            std::memcpy(&c.patches[32*i+j],&out,sizeof(out));
+            auto* address=reinterpret_cast<char*>(&c.rows[out.firstRow]);
+            B basis={};
+            for(unsigned k=0;k<3;k++)
+            {
+                basis.a[k]=unpack(h.angOrthoAxis0_recipResponseW[k][j]);
+                basis.b[k]=unpack(h.angOrthoAxis1_ErrorW[k][j]);
+            }
+            std::memcpy(address,&basis,sizeof(basis));
+            for(unsigned k=0;k<out.count;k++)
+            {
+                const auto& v=rows[batches[i].startConstraintIndex+k];
+                R r={};
+                r.linearA=unpack(v.lin0XYZ_initBiasOrCoeff0[j]);
+                r.linearB=unpack(v.lin1XYZ_biasScaleOrCoeff1[j]);
+                r.angularA=unpack(v.ang0XYZ_velMultiplierOrCoeff2[j]);
+                r.angularB=unpack(v.ang1XYZ_velTargetOrCoeff3[j]);
+                r.lower=v.minImpulse[j];
+                r.upper=v.maxImpulse[j];
+                r.maxBias=v.maxBias[j];
+                r.angularErrorScale=v.angularErrorScale[j];
+                r.flags=v.flags[j];
+                r.impulse=v.appliedForce[j];
+                std::memcpy(address+sizeof(B)+k*sizeof(R),&r,sizeof(r));
+            }
+        }
+        auto bytes=c.pack();
+        if(std::fwrite(bytes.data(),1,bytes.size(),file)!=bytes.size()) std::exit(5);
     }
 
     void read(regression::ContactCase& c,const std::vector<PxgBlockConstraintBatch>& batches,

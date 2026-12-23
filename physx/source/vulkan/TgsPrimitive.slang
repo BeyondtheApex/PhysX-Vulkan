@@ -92,6 +92,10 @@ void main(uint3 tid:SV_DispatchThreadID)
     uint id=tid.x+p.rowSize*tid.y;
     if(id>=p.entries) return;
     uint m=p.bodies*8+id*7;
+    if((source[m].w&0x80000000u)!=0) {
+        if(p.stage==0 && id>=p.first && id-p.first<p.count) InterlockedOr(status[0],65536u);
+        return;
+    }
     if(id<p.first || id-p.first>=p.count) {
         if(p.stage==0) {
             // Other buckets may share this source, but may not reference

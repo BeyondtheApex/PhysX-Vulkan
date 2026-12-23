@@ -36,7 +36,7 @@ public:
     // partition, 4096 insufficient row capacity, 8192 invalid static contact,
     // 16384 invalid or duplicate node, 32768 invalid rigid body input,
     // 65536 failed primitive generation or stale/incompatible manager,
-    // 131072 invalid or unexpected joint lane).
+    // 131072 invalid or unexpected joint lane, 262144 invalid raw joint input).
     // FrameStream also treats the solver bodies, generated prep frames and
     // node-to-solver map as scratch. Scene body state commits in finishFrame.
     // Generated references, headers and current cache

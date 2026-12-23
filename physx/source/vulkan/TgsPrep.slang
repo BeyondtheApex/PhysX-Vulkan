@@ -160,6 +160,17 @@ void prepareHeader(uint m,uint h,uint c,uint route,bool invalidFrame)
         routing.xy=uint2(status[route+1],status[route+2]);
     }
     uint count=routing.w;
+    if((ids.w&0x80000000u)!=0) {
+        // Express the basis and rows in the same 64-byte units as contact rows.
+        if(count>20) {
+            InterlockedOr(status[0],131072u);
+            return;
+        }
+        stream[h]=ids;
+        stream[h+1]=uint4(routing.xyz,2+(3*count+1)/2);
+        stream[h+2]=uint4(0,count,span.w,0);
+        return;
+    }
     if(ids.x>=p.bodies || ids.y>=p.bodies || count>255 || span.x>p.points || count>p.points-span.x ||
        ((ids.w&2u)!=0 && (ids.w&4u)==0)) {
         InterlockedOr(status[0],64u);
@@ -363,7 +374,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         prepareHeader(m,h,c,route,status[p.claimBase-1]!=0);
         return;
     }
-    if(status[0]!=0 || m==0) return;
+    if(status[0]!=0 || m==0 || (stream[h].w&0x80000000u)!=0) return;
     if(p.stage==1) prepareRows(m,h,c);
     else writeBack(h,c);
 }

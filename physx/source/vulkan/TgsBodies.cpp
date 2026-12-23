@@ -30,7 +30,7 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     const PxU64 total = PxU64(p.start)+p.bodies;
     // A conflicting status/velocity binding would let the preflight clear live
     // solver state. Reject aliases before recording any transfer or dispatch.
-    const Buffer* all[11] = {&velocities,&refs,&active,&bodies,&status};
+    const Buffer* all[13] = {&velocities,&refs,&active,&bodies,&status};
     PxU32 count=5;
     if(stream) all[count++]=&stream->data;
     if(raw)
@@ -50,6 +50,15 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
         if(!stream && p.averageBase!=0) return false;
         all[count++]=&input->scene;
         if(!raw) all[count++]=&input->frames;
+    }
+    const JointStream* jointInput=stream ? stream->jointInput : NULL;
+    if(raw && stream->joints && !jointInput) return false;
+    if(jointInput)
+    {
+        if(!stream->joints || jointInput->frames.size<total*sizeof(TgsPrepBody) ||
+           (input && (jointInput->frames.handle!=input->frames.handle || jointInput->dt!=input->dt))) return false;
+        all[count++]=&jointInput->source;
+        if(!input && (!raw || raw->source.handle!=jointInput->frames.handle)) all[count++]=&jointInput->frames;
     }
     for(PxU32 i=0;i<count;++i)
     {
@@ -88,6 +97,7 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
         return false;
     }
     const TgsPartitionPlan* plan = raw ? raw->plan : NULL;
+    if(jointInput && !contacts.prepareJoints(*stream,status,gravityStepDt.w,invDt)) return false;
     const VkDeviceSize clearBytes = statusBytes(p,stream,raw)-(plan ? plan->tableBytes() : 0);
     const PxU32 routeBase = plan ? PxU32(rowCountOffset(p,*stream,*raw)/4)+1 : 0;
     if(raw && !prep.prepare(*raw,*stream,p,status,frameStatus+1,routeBase,gravityStepDt.w,invDt))
@@ -96,8 +106,9 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
         return false;
     }
     const PxU32 width = plan ? plan->maxPartitions() : stream ? stream->partitions : 1;
-    if(raw && p.slabs>1 && (!width || width>32 || (width&(width-1)))) return false;
-    const PxU32 ring = raw && p.slabs>1 ? 32/width : 1;
+    const bool useRing=(raw || jointInput) && p.slabs>1;
+    if(useRing && (!width || width>32 || (width&(width-1)))) return false;
+    const PxU32 ring = useRing ? 32/width : 1;
     params = {PxU32(total),p.start,p.slabs,p.outputBase,p.averageBase,0,0,invDt,gravityStepDt,ring,
               stream && stream->joints ? PxU32(stream->jointBase(p)) : 0u};
     const Buffer* buffers[] = {&velocities,&refs,&bodies,&status};
@@ -122,6 +133,7 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
         if(plan) routing.allocateRows(cmd);
         contacts.validate(cmd);
         dispatch(CheckOutputs);
+        if(jointInput) contacts.generateJoints(cmd);
         // Row counts depend on friction correlation. Validate all ranges and
         // ownership on the device before any row writes or velocity updates.
         if(hasPrep) prep.dispatch(cmd,TgsPrep::Rows);

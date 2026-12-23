@@ -43,7 +43,8 @@ template<class T> static T* upload(const T* data, size_t count=1)
 static float4 vec(regression::Vec v) { return make_float4(v.x,v.y,v.z,v.w); }
 static PxVec3 xyz(regression::Vec v) { return PxVec3(v.x,v.y,v.z); }
 
-static void setupBodies(regression::BodyCase& c,PxgSolverCoreDesc& core,Shared& shared,regression::PrepCase* raw)
+static void setupBodies(regression::BodyCase& c,PxgSolverCoreDesc& core,Shared& shared,regression::PrepCase* raw,
+                        const regression::ContactCase* contacts)
 {
     const PxU32 n=c.p.start+c.p.bodies;
     std::vector<float4> initial(2*n),motion(2*n);
@@ -58,6 +59,13 @@ static void setupBodies(regression::BodyCase& c,PxgSolverCoreDesc& core,Shared& 
         motion[i]=vec(b.motionLinear);
         motion[i+n]=vec(b.motionAngular);
         data[i].islandNodeIndex=PxNodeIndex(i);
+        if(contacts && !contacts->jointInputs.empty())
+        {
+            const auto& f=contacts->jointFrames[i];
+            data[i].initialLinVelXYZ_invMassW=vec(f.linearMass);
+            data[i].initialAngVelXYZ_penBiasClamp=vec(f.angularClamp);
+            if(f.kinematic) data[i].flags|=PxRigidBodyFlag::eKINEMATIC;
+        }
         if(raw)
         {
             const auto& f=raw->frames[i];
@@ -314,16 +322,24 @@ static void run(regression::Case& c,regression::BodyCase* body=nullptr,bool velo
     auto& data=shared.iterativeData;
     data.solverBodyVelPool=reinterpret_cast<float4*>(upload(c.velocities.data(),c.velocities.size()));
     data.solverEncodedReferenceCount=upload(c.active.data(),c.active.size());
-    if(body) setupBodies(*body,core,shared,frame ? frame : raw);
+    if(body) setupBodies(*body,core,shared,frame ? frame : raw,contacts);
     CudaFrame frameDriver;
     if(frame) frameDriver.gather(*frame,core,shared);
     UpstreamContacts solver;
     if(contacts) solver.prepare(*contacts,core,shared,statics);
+    if(contacts && !contacts->jointInputs.empty())
+    {
+        shared.dt=1.f/contacts->invDt;
+        shared.stepInvDtF32=1.f/shared.stepDt;
+        shared.lengthScale=contacts->jointScale;
+    }
     if(raw) statics.setup(*raw,core,shared);
     CudaPrep prep;
     if(raw) prep.setup(*raw,solver,core,shared);
     auto* deviceCore=upload(&core);
     auto* deviceShared=upload(&shared);
+    if(contacts && !contacts->jointInputs.empty())
+        solver.joints.generate(*contacts,solver.batches,core,data,deviceShared,file);
     const unsigned grid=((p.bodies+p.start)*p.lanes+127)/128;
     const unsigned avgGrid=(p.bodies*p.lanes+127)/128;
     if(body)
@@ -438,6 +454,9 @@ int main(int argc,char** argv)
         return writeContacts(c,nullptr) && writeContacts(control,nullptr);
     })) return 5;
     std::printf("Upstream 1D joint solve, conclude and writeback including precise cone controls: %u runs\n",cases);
+    cases=0;
+    if(!regression::visitJointPrep([&](regression::ContactCase& c) { return writeContacts(c,nullptr); })) return 5;
+    std::printf("Upstream jointConstraintBlockPrepareParallelLaunchTGS and solve: %u cases\n",cases);
     cases=0;
     if(!regression::visitPrep([&](regression::PrepCase& c) {
         return writeContacts(c,&c) &&
