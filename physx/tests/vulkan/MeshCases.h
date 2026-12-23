@@ -2,6 +2,8 @@
 #pragma once
 #include "cooking/PxCooking.h"
 #include "geometry/PxMeshScale.h"
+#include "convex/GuConvexMesh.h"
+#include "GuBounds.h"
 #include "geometry/PxHeightField.h"
 #include "geometry/PxHeightFieldDesc.h"
 #include "../../source/vulkan/MeshData.h"
@@ -11,6 +13,7 @@
 
 namespace regression { namespace mesh {
 using namespace physx;
+enum class Kind { Candidates, Sphere, Capsule, Box, Hull };
 constexpr vk::PrimitiveMaterial materials[]={
     {0.5f,0.625f,0.2f,0,0,0,0,0},
     {0.75f,0.25f,0.8f,0,0,1,3,1},
@@ -200,6 +203,62 @@ inline vk::MeshQuery capsuleQuery(unsigned i,bool field)
     q.maximum=pack(center+ext,q.maximum.w);
     q.meshPos.w=half;
     q.shapeRotation=pack(rotation);
+    return q;
+}
+inline vk::MeshQuery boxQuery(unsigned i,bool field)
+{
+    auto q=field ? fieldQuery(i) : query(i,true);
+    const bool layer=!field && i>=gridQueries;
+    const float y=layer ? q.shapePos.w : !field && i<3 ? 1.25f : q.shapePos.w;
+    const PxVec3 scale(0.25f+(i%4)*0.125f,y,0.25f+(i%5)*0.0625f);
+    const PxQuat r=layer || i%3==0 ? PxQuat(PxIdentity) :
+                   i%3==1 ? PxQuat(0.5f,0.5f,0.5f,0.5f) : PxQuat(0,0.6f,0,0.8f);
+    const PxVec3 c(q.shapePos.x,q.shapePos.y,q.shapePos.z);
+    const PxVec3 ext=r.getBasisVector0().abs()*scale.x+r.getBasisVector1().abs()*scale.y+r.getBasisVector2().abs()*scale.z;
+    q.minimum=pack(c-ext,q.minimum.w);
+    q.maximum=pack(c+ext,q.maximum.w);
+    q.shapePos.w=PxMin(0.05f,0.25f*scale.minElement());
+    q.hull=PX_MAX_U32;
+    q.polyScale[0]=scale.x; q.polyScale[1]=scale.y; q.polyScale[2]=scale.z;
+    q.shapeRotation=pack(r);
+    q.polyRotation.w=1;
+    return q;
+}
+// Seventeen side faces force vertex and edge projections across tiles.
+// Offset the prism to distinguish the local origin from the center of mass.
+inline Gu::ConvexMesh* cookPrism()
+{
+    PxVec3 vertices[34];
+    for(unsigned i=0;i<17;i++) {
+        const float a=PxTwoPi*i/17;
+        vertices[i]=PxVec3(PxCos(a)+0.125f,-1.f,PxSin(a)-0.25f);
+        vertices[i+17]=vertices[i]+PxVec3(0,2,0);
+    }
+    PxCookingParams params{PxTolerancesScale()};
+    params.buildGPUData=true;
+    PxConvexMeshDesc desc;
+    desc.points.count=34;
+    desc.points.data=vertices;
+    desc.points.stride=sizeof(PxVec3);
+    desc.flags=PxConvexFlag::eCOMPUTE_CONVEX;
+    return static_cast<Gu::ConvexMesh*>(PxCreateConvexMesh(params,desc));
+}
+inline vk::MeshQuery prismQuery(unsigned i,bool field,Gu::ConvexMesh& hull)
+{
+    auto q=boxQuery(i,field);
+    const PxMeshScale scale(PxVec3(q.polyScale[0],q.polyScale[1],q.polyScale[2]),
+                            i%2 ? PxQuat(0,0.28f,0,0.96f) : PxQuat(PxIdentity));
+    const auto& r=q.shapeRotation;
+    const PxTransform pose(PxVec3(q.shapePos.x,q.shapePos.y,q.shapePos.z),PxQuat(r.x,r.y,r.z,r.w));
+    PxBounds3 bounds;
+    Gu::computeBounds(bounds,PxConvexMeshGeometry(&hull,scale),pose,0.f,1.f);
+    q.minimum=pack(bounds.minimum,q.minimum.w);
+    q.maximum=pack(bounds.maximum,q.maximum.w);
+    const auto& h=hull.getHull();
+    const auto c=scale.transform(h.mCenterOfMass);
+    q.localCenter[0]=c.x; q.localCenter[1]=c.y; q.localCenter[2]=c.z;
+    q.polyRotation=pack(scale.rotation);
+    q.shapePos.w=PxMin(0.05f,0.25f*h.mInternal.mInternalExtents.multiply(scale.scale).minElement());
     return q;
 }
 constexpr unsigned historyFrames=9;

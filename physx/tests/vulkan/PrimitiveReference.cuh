@@ -4,6 +4,9 @@
 #include <algorithm>
 #include "cudaNpCommon.h"
 #include "PxgPersistentContactManifold.h"
+#include "convex/GuConvexMesh.h"
+using physx::Gu::ConvexHullData;
+using physx::Gu::HullPolygonData;
 #include "ReferenceBoxHull.inl"
 #include "PxgConvexConvexShape.h"
 #include "PxgContactManager.h"

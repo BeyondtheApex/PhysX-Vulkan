@@ -49,6 +49,10 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     float3 anchor=q.shapePos.xyz;
     if(q.meshPos.w>0) anchor+=rotate(q.shapeQ,asfloat(candidates[localBase(job)+lane].xyz));
     float3 world=mad(-n,q.shapePos.w,anchor);
+    if(q.hull!=0) {
+        world=rotate(q.meshQ,asfloat(candidates[pt+1].xyz))+q.meshPos.xyz;
+        separation=asfloat(candidates[pt].w);
+    }
     candidates[dst+16+index]=asuint(float4(world,separation));
     uint faceSlot=candidates[src+52].w+index;
     candidates[dst+40+(index>>2)][index&3]=0;

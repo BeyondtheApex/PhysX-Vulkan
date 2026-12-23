@@ -189,7 +189,7 @@ void capsuleTriangle(Query q,uint id,uint triangle,uint cols,bool field,uint3 ad
     for(uint i=0;i<count;i++) {
         float4 hit=hits[i];
         depth=min(depth,hit.w);
-        candidates[4*p.capacity+2*id+i]=asuint(float4(rotate(r,hit.xyz)+offset,hit.w));
+        candidates[4*p.capacity+pointStride()*id+i]=asuint(float4(rotate(r,hit.xyz)+offset,hit.w));
     }
     normal=rotate(r,-dir);
     index|=count<<27;

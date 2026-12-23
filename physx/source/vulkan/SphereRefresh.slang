@@ -24,7 +24,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     float4 rotation=asfloat(geometry[src+1]);
     uint priorBase=q.previousBasePlusOne!=0 ? q.previousBasePlusOne-1 : q.base;
     bool invalid=header.x>4 || header.y!=q.manager || header.z!=priorBase ||
-                 asfloat(geometry[src].w)!=q.meshPos.w || (q.meshPos.w>0 && (p.level==0 || p.spheres!=2)) ||
+                 asfloat(geometry[src].w)!=q.meshPos.w || ((q.meshPos.w>0 || q.hull!=0) && (p.level==0 || p.layoutMode<2)) ||
                  header.w!=asuint(q.shapePos.w) || !all(isfinite(pos)) ||
                  !all(isfinite(rotation)) || abs(dot(rotation,rotation)-1)>0.02;
     for(uint i=0;i<4;i++)
@@ -38,7 +38,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     float3 delta=abs(center-pos);
     float4 r=relativeRotation(q);
     float alignment=mad(r.w,rotation.w,inner(r.xyz,rotation.xyz));
-    if(max(delta.x,max(delta.y,delta.z))>q.shapePos.w*0.02 || alignment<0.9998) return;
+    if(max(delta.x,max(delta.y,delta.z))>q.shapePos.w*(q.hull!=0 ? 0.2 : 0.02) || alignment<0.9998) return;
 
     GroupMemoryBarrierWithGroupSync();
     if(lane<24 && lane%6<counts[min(lane/6,3u)]) {
@@ -47,13 +47,13 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
         // Refresh uses the previous depth for the projection. The new
         // depth is published only after every query has passed validation.
         float3 anchor=center;
-        if(q.meshPos.w>0) {
+        if(q.meshPos.w>0 || q.hull!=0) {
             float3 pointA=asfloat(geometry[priorLocalBase(q)+lane].xyz);
             if(!all(isfinite(pointA))) InterlockedOr(scratch[0].x,8u);
             anchor+=rotate(r,pointA);
         }
         float3 diff=pointB-mad(-nd.xyz,nd.w,anchor);
-        float limit=q.shapePos.w*0.05;
+        float limit=q.shapePos.w*(q.hull!=0 ? 0.8 : 0.05);
         if(!all(isfinite(nd)) || !all(isfinite(pointB))) InterlockedOr(scratch[0].x,8u);
         if(inner(diff,diff)>limit*limit) InterlockedOr(rejected,1u);
     }

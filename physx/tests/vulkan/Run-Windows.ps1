@@ -54,6 +54,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]PolyNphase.inl') -or
                 !($dependencies -match 'vulkan[/\\]MeshMidphase.inl') -or
                 !($dependencies -match 'vulkan[/\\]SphereMesh.inl') -or
+                !($dependencies -match 'vulkan[/\\]PolyMesh.inl') -or
                 !($dependencies -match 'vulkan[/\\]MeshPost.inl') -or
                 !($dependencies -match 'vulkan[/\\]SphereMerge.inl') -or
                 !($dependencies -match 'vulkan[/\\]SphereRefresh.inl') -or
@@ -105,11 +106,11 @@ function New-TgsReference {
     $meshKernels = (Get-ChildItem $build -Recurse -Filter 'convexMeshMidphase.cu.obj').FullName
     $bin = (Get-ChildItem "$build/lib/bin/*/release/PhysXCommon_64.dll").DirectoryName
     $root = "$Workspace/upstream/PhysX/physx/source"
-    $flags += @("-I$root/gpunarrowphase/src/CUDA","-I$root/geomutils/src/mesh","-I$root/geomutils/src")
-    # Compile the pinned SDK's private box packing routines unchanged.
+    $flags += @("-I$root/gpunarrowphase/src/CUDA","-I$root/geomutils/src/mesh","-I$root/geomutils/src","-I$root/geomutils/include")
+    # Compile the pinned SDK's private box and convex packing routines unchanged.
     $geometry = Get-Content "$Workspace/upstream/PhysX/physx/source/gpunarrowphase/src/PxgGeometryManager.cpp" -Raw
-    $hull = [regex]::Matches($geometry,'(?ms)^static (?:PxU64 computeBoxHullByteSize\(\)|void layOutBoxHull\(void\* mem\))\s*\{.*?^\}')
-    if ($hull.Count -ne 2) { throw 'Cannot extract reference box hull packing functions' }
+    $hull = [regex]::Matches($geometry,'(?ms)^static (?:PxU64 compute(?:Box)?HullByteSize\([^;]*?\)|void layOut(?:Box)?Hull\([^;]*?\))\s*\{.*?^\}')
+    if ($hull.Count -ne 4) { throw 'Cannot extract reference hull packing functions' }
     $hull.Value | Set-Content "$build/ReferenceBoxHull.inl" -Encoding utf8NoBOM
     nvcc "-I$build" -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @flags "-I$Workspace/upstream/PhysX/physx/source/gpusolver/src/CUDA" -c "$PSScriptRoot/TgsReference.cu" -o "$build/tgs-driver.obj"
     if ($LASTEXITCODE) { throw 'TGS reference driver compilation failed' }
@@ -180,6 +181,12 @@ function Invoke-TgsRegression([string]$Reference) {
             throw "$shader arithmetic, group size, synchronization or subgroup independence changed"
         }
     }
+    $polyMesh = spirv-dis "$build/vulkan/PolyMesh.spv"
+    if ($LASTEXITCODE -or !($polyMesh -match 'NoContraction') -or !($polyMesh -match ' Fma ') -or
+        !($polyMesh -match 'OpControlBarrier') -or !($polyMesh -match 'OpAtomicExchange') -or
+        !($polyMesh -match 'LocalSize 32 1 1') -or ($polyMesh -match 'OpGroupNonUniform')) {
+        throw 'Convex triangle arithmetic, dispatch size or subgroup independence changed'
+    }
     $sphere = spirv-dis "$build/vulkan/SphereMesh.spv"
     if ($LASTEXITCODE -or !($sphere -match 'NoContraction') -or !($sphere -match ' Fma ') -or
         !($sphere -match 'OpAtomicExchange') -or !($sphere -match 'LocalSize 128 1 1') -or ($sphere -match 'OpGroupNonUniform')) {
@@ -231,7 +238,7 @@ function Invoke-TgsRegression([string]$Reference) {
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsIslandSim.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsSimpleIslandManager.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/PhysXTask.dir/__/__/task/src/TaskManager.cpp.obj"
-    $internal = 'lowlevel/software/include','lowlevel/common/include/pipeline','lowlevel/api/include','common/src','geomutils/src' | ForEach-Object { "/I$sdk/source/$_" }
+    $internal = 'lowlevel/software/include','lowlevel/common/include/pipeline','lowlevel/api/include','common/src','geomutils/src','geomutils/include' | ForEach-Object { "/I$sdk/source/$_" }
     cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" @internal "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/TgsRegression.cpp" "/Fo$build/tgs.obj" "/Fe$bin/tgs.exe" /link @kernels "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan TGS test compilation failed' }
     & "$bin/tgs.exe" $Reference 2>&1 | Tee-Object -FilePath "$build/tgs.log"

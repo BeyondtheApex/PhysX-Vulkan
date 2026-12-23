@@ -113,6 +113,31 @@ static bool testHeightField(PxPhysics& physics,DeviceContext& context,FILE* trac
         log.entries.push_back(e);
     }
     capsule->release();
+    // A third row shares one cooked, nonuniformly scaled hull across
+    // instances. Its bottom pentagon spans several field triangles.
+    PxVec3 vertices[10];
+    for(unsigned i=0;i<5;i++) {
+        const float angle=PxTwoPi*i/5;
+        vertices[i]=PxVec3(PxCos(angle),PxSin(angle),-1);
+        vertices[i+5]=PxVec3(PxCos(angle),PxSin(angle),1);
+    }
+    auto* hull=cookHull(physics,vertices,10);
+    if(!hull) return false;
+    auto* poly=physics.createShape(PxConvexMeshGeometry(hull,PxMeshScale(PxVec3(0.4f,0.3125f,0.375f))),*mat);
+    auto* box=physics.createShape(PxBoxGeometry(0.4f,0.3125f,0.375f),*mat);
+    hull->release();
+    for(unsigned i=0;i<13 && ok;i++)
+    {
+        const PxVec3 center(3.75f*sx,0.375f-4.f*sy,(2.375f+3*i)*sz);
+        auto* b=physics.createRigidDynamic(PxTransform(pose.transform(center)));
+        b->setSolverIterationCounts(8,3);
+        ok &= b->attachShape(i%2 ? *poly : *box) && scene->addActor(*b);
+        FieldLog::Entry e={};
+        e.actor=b;
+        log.entries.push_back(e);
+    }
+    poly->release();
+    box->release();
     unsigned points=0,patches=0;
     for(unsigned f=0;f<6 && ok;f++)
     {
@@ -126,7 +151,7 @@ static bool testHeightField(PxPhysics& physics,DeviceContext& context,FILE* trac
             const bool hole=i/13==2;
             if(i<65) ok &= hole ? e.count==0 && !e.events && vel.z<0 :
                                e.count>0 && e.patches==1 && PxAbs(vel.z)<1e-5f;
-            if(i>=143) ok &= e.count>=2 && e.patches==1;
+            if(i>=143) ok &= e.count>=(i>=156 ? 3u : 2u) && e.patches==1;
             ok &= pos.isFinite() && vel.isFinite();
             std::fprintf(trace,"g %u %u %u %u %u %.9g %.9g %.9g %.9g %.9g %.9g",f,i,e.events,e.patches,e.count,
                          pos.x,pos.y,pos.z,vel.x,vel.y,vel.z);
@@ -151,7 +176,7 @@ static bool testHeightField(PxPhysics& physics,DeviceContext& context,FILE* trac
     field->release();
     mat->release();
     scene->release();
-    std::printf("Heightfield: %u points, %u patches, 143 spheres + 13 capsules: %s\n",points,patches,ok ? "PASS" : "FAIL");
+    std::printf("Heightfield: %u points, %u patches, 143 spheres + 13 capsules + 7 boxes + 6 hulls: %s\n",points,patches,ok ? "PASS" : "FAIL");
     return ok;
 }
 

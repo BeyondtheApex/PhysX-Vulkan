@@ -65,6 +65,10 @@ public:
                 {
                     if(!packed.append(*field,bases[i])) return false;
                 }
+                else if(const auto* hull=pending[i]->is<PxConvexMesh>())
+                {
+                    if(!packed.append(*hull,bases[i])) return false;
+                }
                 else if(!packed.append(*static_cast<PxTriangleMesh*>(pending[i]),bases[i])) return false;
                 timestamps[i]=timestamp(pending[i]);
                 offsets[pending[i]].current=bases[i];

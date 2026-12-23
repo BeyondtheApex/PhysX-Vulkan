@@ -16,9 +16,6 @@ groupshared float3 faceV[64];
 groupshared uint2 sideMask[64];
 groupshared float4 clipPoints[128];
 
-static const uint2 boxEnds[12]={
-    uint2(0,1),uint2(3,0),uint2(5,0),uint2(1,2),uint2(7,1),uint2(2,3),
-    uint2(2,6),uint2(3,4),uint2(4,5),uint2(6,4),uint2(5,7),uint2(6,7)};
 struct Poly {
     uint base,offset,nv,nf,ne,planes,indices;
     float3 ext;

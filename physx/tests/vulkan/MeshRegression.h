@@ -110,7 +110,7 @@ static bool checkSpherePatches(const vk::SphereManifold* actual,const vk::Sphere
                           frame,patches,points,touches,changes,largest);
     else if(anchors) {
         if(n>=regression::mesh::queryCount(true)) {
-            std::printf("Capsule manifolds: %u patches, %u points, %u four-patch pairs, max abs %.9g\n",
+            std::printf("Extended manifolds: %u patches, %u points, %u four-patch pairs, max abs %.9g\n",
                         patches,points,full,largest);
             if(!full || points<=patches || !touches || !changes || materialsSeen!=0x1ffffffu) return false;
         }
@@ -311,10 +311,13 @@ static bool checkFieldResidency(PxHeightField& hf)
     return ok;
 }
 
-bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres,bool field=false,bool capsules=false)
+bool runMeshes(vk::Context& ctx,std::istream& ref,regression::mesh::Kind kind,bool field=false)
 {
+    using regression::mesh::Kind;
+    const bool withContacts=kind!=Kind::Candidates,withAnchors=kind>=Kind::Capsule,polytopes=kind>=Kind::Box;
+    const unsigned stride=polytopes ? 5u : 2u;
     namespace test=regression::mesh;
-    const unsigned queries=field ? test::fieldQueries : test::queryCount(spheres);
+    const unsigned queries=field ? test::fieldQueries : test::queryCount(withContacts);
     vk::MeshMidphase pass(ctx);
     if(!pass.init()) return false;
     vk::TriangleMeshes geometry;
@@ -326,7 +329,7 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres,bool field=false,
         hf->release();
         if(!ok) return false;
     }
-    else for(unsigned i=0;i<(spheres ? 4u : 3u);i++) {
+    else for(unsigned i=0;i<(withContacts ? 4u : 3u);i++) {
         auto* mesh=test::cook(i);
         if(!mesh) return false;
         const bool ok=geometry.append(*mesh,bases[i]);
@@ -336,6 +339,9 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres,bool field=false,
             return false;
         }
     }
+    unsigned hullBase=0;
+    auto* prism=kind==Kind::Hull ? test::cookPrism() : nullptr;
+    if(kind==Kind::Hull && (!prism || !geometry.append(*prism,hullBase))) return false;
     unsigned dummy=0,records=geometry.size();
     auto* noGpu=test::cook(0,false);
     if(!noGpu) return false;
@@ -344,38 +350,41 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres,bool field=false,
     if(accepted || geometry.size()!=records) return false;
     std::vector<vk::MeshQuery> data;
     for(unsigned i=0;i<queries;i++) {
-        auto q=capsules ? test::capsuleQuery(i,field) : field ? test::fieldQuery(i) : test::query(i,spheres);
+        auto q=prism ? test::prismQuery(i,field,*prism) : polytopes ? test::boxQuery(i,field) : withAnchors ? test::capsuleQuery(i,field) : field ? test::fieldQuery(i) : test::query(i,withContacts);
+        if(prism) q.hull=hullBase+1;
         q.meshBase=bases[field ? 0 : test::meshIndex(i)];
         data.push_back(q);
     }
+    if(prism) prism->release();
     unsigned total=0;
     if(!ref.read(reinterpret_cast<char*>(&total),4) || !total || total>1000000) return false;
     std::vector<vk::MeshCandidate> expected(total);
     if(!ref.read(reinterpret_cast<char*>(expected.data()),total*sizeof(expected[0]))) return false;
-    std::vector<vk::SphereTriangle> reference(spheres ? total : 0);
-    if(spheres && !ref.read(reinterpret_cast<char*>(reference.data()),total*sizeof(reference[0]))) return false;
-    std::vector<vk::SphereManifold> patches(spheres ? queries : 0);
-    if(spheres && !ref.read(reinterpret_cast<char*>(patches.data()),patches.size()*sizeof(patches[0]))) return false;
-    std::vector<vk::SphereReport> reports(spheres ? queries : 0);
-    if(spheres && !ref.read(reinterpret_cast<char*>(reports.data()),reports.size()*sizeof(reports[0]))) return false;
-    std::vector<vk::TgsVector> raw(capsules ? 2*total : 0),anchors(capsules ? 24*queries : 0);
-    if(capsules && (!ref.read(reinterpret_cast<char*>(raw.data()),raw.size()*sizeof(raw[0])) ||
+    std::vector<vk::SphereTriangle> reference(withContacts ? total : 0);
+    if(withContacts && !ref.read(reinterpret_cast<char*>(reference.data()),total*sizeof(reference[0]))) return false;
+    std::vector<vk::SphereManifold> patches(withContacts ? queries : 0);
+    if(withContacts && !ref.read(reinterpret_cast<char*>(patches.data()),patches.size()*sizeof(patches[0]))) return false;
+    std::vector<vk::SphereReport> reports(withContacts ? queries : 0);
+    if(withContacts && !ref.read(reinterpret_cast<char*>(reports.data()),reports.size()*sizeof(reports[0]))) return false;
+    std::vector<vk::TgsVector> raw(withAnchors ? stride*total : 0),anchors(withAnchors ? 24*queries : 0);
+    if(withAnchors && (!ref.read(reinterpret_cast<char*>(raw.data()),raw.size()*sizeof(raw[0])) ||
                     !ref.read(reinterpret_cast<char*>(anchors.data()),anchors.size()*sizeof(anchors[0])))) return false;
     DeviceBuffers io(ctx);
     auto* d=io.device;
     auto* h=io.host;
     const auto cmd=pass.cmd;
-    vk::MeshStream s={d[0],d[1],d[2],d[3],records,queries,total,spheres};
-    s.capsules=capsules;
-    if(spheres) { s.materials=d+4; s.materialCount=test::materialCount; }
+    vk::MeshStream s={d[0],d[1],d[2],d[3],records,queries,total,withContacts};
+    s.withAnchors=withAnchors;
+    s.polytopes=polytopes;
+    if(withContacts) { s.materials=d+4; s.materialCount=test::materialCount; }
     std::vector<unsigned char> initial(size_t(s.candidateBytes())+sizeof(expected[0]),0xcd);
     auto submit=[&](unsigned error,bool first,bool resetQueries) {
         const unsigned required=unsigned(std::lower_bound(expected.begin(),expected.end(),s.pairs,
             [](const vk::MeshCandidate& hit,unsigned count) { return hit.manager<count; })-expected.begin());
         if(!pass.begin()) return false;
-        if(first && spheres && !io.upload(cmd,4,test::materials,sizeof(test::materials))) return false;
+        if(first && withContacts && !io.upload(cmd,4,test::materials,sizeof(test::materials))) return false;
         if(first && (!io.upload(cmd,0,geometry.data(),records*16) ||
-                     !io.upload(cmd,2,nullptr,size_t(s.scratchBytes()),spheres) ||
+                     !io.upload(cmd,2,nullptr,size_t(s.scratchBytes()),withContacts) ||
                      !io.upload(cmd,3,initial.data(),initial.size()))) return false;
         if(resetQueries && !io.upload(cmd,1,data.data(),data.size()*sizeof(data[0]))) return false;
         if(first) {
@@ -387,8 +396,13 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres,bool field=false,
             if(pass.record(cmd,bad)) return false;
             vk::MeshStream alias={d[0],d[1],d[2],d[2],records,queries,0};
             if(pass.record(cmd,alias)) return false;
-            if(spheres) {
+            if(withContacts) {
                 bad.capacity=total;
+                if(polytopes) {
+                    bad.withAnchors=false;
+                    if(pass.record(cmd,bad)) return false;
+                    bad.withAnchors=true;
+                }
                 bad.toleranceLength=0;
                 if(pass.record(cmd,bad)) return false;
                 bad.toleranceLength=1.f;
@@ -443,7 +457,7 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres,bool field=false,
         const size_t used=size_t(s.candidateBytes());
         if(std::memcmp(static_cast<const unsigned char*>(h[3].mapped)+used,initial.data(),initial.size()-used))
             return false;
-        if(spheres) {
+        if(withContacts) {
             if(std::memcmp(results+k,initial.data(),(total-k)*sizeof(*results))) return false;
             const auto* local=reinterpret_cast<const vk::TgsVector*>(results+total);
             constexpr float limit=8*std::numeric_limits<float>::epsilon();
@@ -461,8 +475,8 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres,bool field=false,
                 maxDepth=std::max(maxDepth,dd);
                 const unsigned count=(b.index>>27)&15u;
                 doubles+=count==2;
-                if(capsules && a.index==b.index) for(unsigned l=0;l<count;l++) {
-                    const auto x=local[2*j+l],y=raw[2*j+l];
+                if(withAnchors && a.index==b.index) for(unsigned l=0;l<count;l++) {
+                    const auto x=local[stride*j+l],y=raw[stride*j+l];
                     const float delta=std::max({std::abs(x.x-y.x),std::abs(x.y-y.y),std::abs(x.z-y.z),std::abs(x.w-y.w)});
                     maxLocal=std::max(maxLocal,delta);
                     if(!std::isfinite(x.x+x.y+x.z+x.w) || delta>limit) {
@@ -470,8 +484,8 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres,bool field=false,
                             hits[j].manager,hits[j].triangle,l,y.x,y.y,y.z,y.w,x.x,x.y,x.z,x.w);
                     }
                 }
-                if(a.index!=b.index || a.searchKey!=b.searchKey || ((count || !capsules) && a.deferredFeature!=b.deferredFeature) ||
-                   a.filteredIndex!=b.filteredIndex || !std::isfinite(u.x+u.y+u.z) || !std::isfinite(u.w) || dn>limit ||
+                if(a.index!=b.index || a.searchKey!=b.searchKey || ((count || !withAnchors) && a.deferredFeature!=b.deferredFeature) ||
+                   a.filteredIndex!=b.filteredIndex || !std::isfinite(u.x) || !std::isfinite(u.y) || !std::isfinite(u.z) || !std::isfinite(u.w) || dn>limit ||
                    ((b.index>>27) ? dd>limit : dd!=0)) {
                     if(++errors<=5)
                         std::fprintf(stderr,"Mesh %u triangle %u: CUDA %08x/%08x/%08x/%08x %.9g %.9g %.9g %.9g, "
@@ -482,28 +496,28 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres,bool field=false,
                 if(hits[j].query==24 && !u.w && (a.index>>27)) zeroDepth=true;
                 if(hits[j].query==48) atLimit=true;
                 if(hits[j].query==72 && (a.index>>27)) inside=true;
-                if(!capsules && !field && (hits[j].query==48 || hits[j].query==96) && (a.index>>27)) return false;
+                if(!withAnchors && !field && (hits[j].query==48 || hits[j].query==96) && (a.index>>27)) return false;
                 kept+=(a.filteredIndex>>27)&15u;
                 contacts+=(a.index>>27)&15u;
                 deferred+=a.index>>31;
                 edges+=a.deferredFeature>>31;
             }
-            if(capsules && !field && s.pairs==queries) {
+            if(withAnchors && !polytopes && !field && s.pairs==queries) {
                 for(unsigned j=0;j<k;j++)
                     if(hits[j].query>=test::gridQueries && ((results[j].filteredIndex>>27)&15)!=2) return false;
             }
             if(errors || s.pairs==queries)
                 std::printf("%s: %u doubles, max local %.9g, %u contacts, %u deferred (%u edges), %u kept, %u mismatches, max |dN| %.9g |dD| %.9g\n",
-                            capsules ? "Capsules" : "Mesh spheres",doubles,maxLocal,contacts,deferred,edges,kept,errors,maxNormal,maxDepth);
-            if(errors || (capsules && s.pairs==queries && (!doubles || !kept))) return false;
+                            kind==Kind::Hull ? "Hulls" : polytopes ? "Boxes" : withAnchors ? "Capsules" : "Mesh spheres",doubles,maxLocal,contacts,deferred,edges,kept,errors,maxNormal,maxDepth);
+            if(errors || (withAnchors && s.pairs==queries && (!doubles || !kept))) return false;
             const auto* pcm=static_cast<const unsigned char*>(h[3].mapped)+s.history().offset;
             if(s.pairs && !checkSpherePatches(reinterpret_cast<const vk::SphereManifold*>(pcm),patches.data(),
-                        s.pairs,reports.data(),0,capsules ? anchors.data() : nullptr)) return false;
-            if(!capsules && !field && s.pairs==queries && (!zeroDepth || !atLimit || !inside)) {
+                        s.pairs,reports.data(),0,withAnchors ? anchors.data() : nullptr)) return false;
+            if(!withAnchors && !field && s.pairs==queries && (!zeroDepth || !atLimit || !inside)) {
                 std::fprintf(stderr,"Mesh boundary coverage: zero %d exact %d inside %d\n",zeroDepth,atLimit,inside);
                 return false;
             }
-            if(!capsules && (s.pairs==queries && (!edges || edges>=deferred || deferred>=contacts || !kept || kept>=contacts))) return false;
+            if(!withAnchors && (s.pairs==queries && (!edges || edges>=deferred || deferred>=contacts || !kept || kept>=contacts))) return false;
         }
         if(s.pairs==queries) {
             if(!empty) return false;
@@ -520,13 +534,13 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres,bool field=false,
         data.back().scale.x=-last.scale.x;
         if(!submit(1,false,true)) return false;
         data.back()=last;
-        // Header dimensions still describe the original samples. A
+        // Header dimensions still describe the original field or hull. A
         // truncated final block must fail before any candidate publication.
         --s.records;
         if(!submit(2,false,true)) return false;
         ++s.records;
     }
-    if(spheres) {
+    if(withContacts) {
         data.back()=last;
         data.back().shapePos.w=0;
         if(!submit(1,false,true)) return false;
@@ -534,12 +548,23 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres,bool field=false,
         data.back().meshMaterial=test::materialCount;
         if(!submit(16,false,true)) return false;
     }
-    if(spheres) {
+    if(withContacts) {
         data.back()=last;
-        data.back().meshPos.w=capsules ? -0.5f : 0.5f;
+        data.back().meshPos.w=withAnchors ? -0.5f : 0.5f;
         if(!submit(1,false,true)) return false;
     }
     data.back()=last;
+    if(polytopes) {
+        data.back().polyScale[1]=0;
+        if(!submit(1,false,true)) return false;
+        data.back()=last;
+        data.back().polyRotation={};
+        if(!submit(1,false,true)) return false;
+        data.back()=last;
+        data.back().hull=records+1;
+        if(!submit(2,false,true)) return false;
+        data.back()=last;
+    }
     data.back().meshBase=records-1;
     if(!submit(2,false,true)) return false;
     data.back()=last;
@@ -555,5 +580,5 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,bool spheres,bool field=false,
     s.pairs=queries;
     if(!submit(0,false,false)) return false;
     // Repeat in place and verify the exact same stream and ranks.
-    return submit(0,false,false) && (!spheres || capsules || field || replaySphereHistory(pass,io,s,ref,bases));
+    return submit(0,false,false) && (!withContacts || withAnchors || field || replaySphereHistory(pass,io,s,ref,bases));
 }

@@ -310,17 +310,19 @@ static PxShape* triangleSurface(PxPhysics& physics,PxMaterial& material,unsigned
 #include "HeightFieldRegression.h"
 
 enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest, HullRest, CapsuleRest, CapsuleImpact,
-                 SphereOnHull, CapsuleOnHull, BoxOnHull, HullOnHull, SphereOnMesh, MeshCorner, MeshWake, MeshPocket, CapsuleOnMesh };
+                 SphereOnHull, CapsuleOnHull, BoxOnHull, HullOnHull, SphereOnMesh, MeshCorner, MeshWake, MeshPocket, CapsuleOnMesh,
+                 BoxOnMesh, HullOnMesh };
 static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* trace,TraceCase mode)
 {
     const bool dynamicPair=mode==Elastic || mode==BoxImpact || mode==CapsuleImpact,slide=mode==Slide;
     const bool capsule=mode==CapsuleRest || mode==CapsuleImpact || mode==CapsuleOnHull || mode==CapsuleOnMesh;
     const bool hullFloor=mode==SphereOnHull || mode==CapsuleOnHull || mode==BoxOnHull || mode==HullOnHull;
-    const unsigned faces=mode==MeshPocket ? 4 : mode==MeshCorner ? 2 : mode==SphereOnMesh || mode==MeshWake || mode==CapsuleOnMesh ? 1 : 0;
+    const bool polyMesh=mode==BoxOnMesh || mode==HullOnMesh;
+    const unsigned faces=mode==MeshPocket ? 4 : mode==MeshCorner ? 2 : mode==SphereOnMesh || mode==MeshWake || mode==CapsuleOnMesh || polyMesh ? 1 : 0;
     const bool triangle=faces!=0;
     const bool wake=mode==Wake || mode==MeshWake;
     const bool plane=mode==PlaneRest || mode==HullRest;
-    const bool boxes=mode==BoxDrop || mode==BoxImpact || plane || mode==BoxOnHull || mode==HullOnHull;
+    const bool boxes=polyMesh || mode==BoxDrop || mode==BoxImpact || plane || mode==BoxOnHull || mode==HullOnHull;
     Dispatcher dispatcher;
     ContactLog log,totals;
     PxSceneDesc desc(physics.getTolerancesScale());
@@ -340,7 +342,7 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
 #endif
     if(!scene) return false;
     PxConvexMesh* mesh=nullptr;
-    if(mode==HullRest || hullFloor)
+    if(mode==HullRest || mode==HullOnMesh || hullFloor)
     {
         PxVec3 vertices[8];
         for(unsigned i=0;i<8;++i) vertices[i]=PxVec3(i&1 ? 0.5f : -0.5f,i&2 ? 0.5f : -0.5f,i&4 ? 0.5f : -0.5f);
@@ -355,10 +357,10 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
                                         PxTransform(PxVec3(0,-0.5f,0));
     auto* ground=dynamicPair ? nullptr : physics.createRigidStatic(floorPose);
     auto* shape=capsule ? physics.createShape(PxCapsuleGeometry(0.5f,0.75f),*material)
-                     : (mode==HullRest || mode==HullOnHull) ? physics.createShape(PxConvexMeshGeometry(mesh),*material)
+                     : (mode==HullRest || mode==HullOnHull || mode==HullOnMesh) ? physics.createShape(PxConvexMeshGeometry(mesh),*material)
                      : boxes ? physics.createShape(PxBoxGeometry(0.5f,0.5f,0.5f),*material)
                       : physics.createShape(PxSphereGeometry(0.5f),*material);
-    if(mode==HullRest) mesh->release();
+    if(mode==HullRest || mode==HullOnMesh) mesh->release();
     a->attachShape(*shape);
     a->setSolverIterationCounts(8,3);
     a->setLinearVelocity(PxVec3(slide ? 1.5f : 0.f,dynamicPair ? -2.f : 0.f,0));
@@ -398,7 +400,7 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
             a->setLinearVelocity(PxVec3(0,2,0));
         }
         log=ContactLog();
-        log.expectedPoints=capsule ? 2 : triangle ? faces : boxes ? 4 : 1;
+        log.expectedPoints=capsule ? 2 : boxes ? 4 : triangle ? faces : 1;
         log.meshFaces=faces;
         PxU32 error=0;
         ok &= scene->simulate(1.f/60.f) && scene->fetchResults(true,&error) && !error && log.valid;
@@ -425,6 +427,7 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
     else if(b) ok &= a->getLinearVelocity().y>0 && b->getLinearVelocity().y<0;
     else ok &= a->isSleeping() && totals.persist>0 && totals.anchors>0;
     std::printf("Scene TGS %s found/persist/lost %u/%u/%u, points %u, anchors %u, impulse %.9g: %s\n",
+        mode==BoxOnMesh ? "box mesh" : mode==HullOnMesh ? "hull mesh" :
         mode==CapsuleOnMesh ? "capsule mesh" : mode==MeshPocket ? "mesh pocket" : mode==MeshWake ? "mesh wake" : mode==SphereOnMesh ? "sphere mesh" : mode==MeshCorner ? "mesh corner" :
         mode==BoxOnHull ? "box hull" : mode==HullOnHull ? "hull hull" :
         hullFloor ? (capsule ? "capsule hull" : "sphere hull") : capsule ? (b ? "capsule impact" : "capsule box") :
@@ -852,6 +855,8 @@ int main(int argc,char** argv)
     ok &= testDynamicsTrace(*physics,*context,dynamics,MeshWake);
     ok &= testDynamicsTrace(*physics,*context,dynamics,MeshPocket);
     ok &= testDynamicsTrace(*physics,*context,dynamics,CapsuleOnMesh);
+    ok &= testDynamicsTrace(*physics,*context,dynamics,BoxOnMesh);
+    ok &= testDynamicsTrace(*physics,*context,dynamics,HullOnMesh);
     ok &= testHullBatch(*physics,*context,dynamics);
     ok &= testHeightField(*physics,*context,dynamics);
     ok &= testFieldUpdates(*physics,*context,dynamics);

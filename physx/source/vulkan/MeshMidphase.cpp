@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "MeshMidphase.h"
-#include "PrimitiveData.h"
+#include "ConvexHull.h"
 #include "mesh/GuTriangleMesh.h"
 #include "mesh/GuBV32.h"
 
@@ -9,7 +9,7 @@ namespace {
 struct Params
 {
     PxU32 records,pairs,capacity,rowSize;
-    PxU32 stage,entries,level,parent,spheres;
+    PxU32 stage,entries,level,parent,layoutMode;
     float clusterBias;
 };
 MeshRecord point(const PxVec3& v,PxU32 w)
@@ -20,6 +20,16 @@ MeshRecord point(const PxVec3& v,PxU32 w)
     return r;
 }
 PxU32 groups(PxU32 n) { return n/32+PxU32(n%32!=0); }
+}
+
+bool TriangleMeshes::append(const PxConvexMesh& hull,PxU32& base)
+{
+    ConvexHulls packed;
+    if(!packed.collect(&hull)) return false;
+    base=size();
+    if(packed.size()>PX_MAX_U32/sizeof(MeshRecord)-base || !records.resize(base+packed.size())) return false;
+    packed.copyTo(records.begin()+base);
+    return true;
 }
 
 bool TriangleMeshes::append(const PxHeightField& field,PxU32& base)
@@ -157,7 +167,7 @@ VkDeviceSize MeshStream::scratchBytes() const
 {
     VkDeviceSize entries=pairs;
     for(PxU32 n=pairs;n>32;) { n=groups(n); entries+=n; }
-    return sizeof(MeshStatus)+(entries+(spheres ? capacity : 0))*sizeof(MeshRange);
+    return sizeof(MeshStatus)+(entries+PxU32(polytopes)+(withContacts ? capacity : 0))*sizeof(MeshRange);
 }
 bool MeshMidphase::init()
 {
@@ -166,6 +176,9 @@ bool MeshMidphase::init()
     };
     static const PxU32 sphereCode[]={
 #include "SphereMesh.inl"
+    };
+    static const PxU32 polyCode[]={
+#include "PolyMesh.inl"
     };
     static const PxU32 postCode[]={
 #include "MeshPost.inl"
@@ -181,6 +194,7 @@ bool MeshMidphase::init()
     };
     return create(code,sizeof(code),sizeof(Params),4) &&
            sphere.create(sphereCode,sizeof(sphereCode),sizeof(Params),4) &&
+           poly.create(polyCode,sizeof(polyCode),sizeof(Params),4) &&
            post.create(postCode,sizeof(postCode),sizeof(Params),4) &&
            merge.create(mergeCode,sizeof(mergeCode),sizeof(Params),4) &&
            refresh.create(refreshCode,sizeof(refreshCode),sizeof(Params),4) &&
@@ -190,20 +204,20 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
 {
     const Buffer* buffers[]={&s.geometry,&s.queries,&s.scratch,&s.candidates};
     const auto& history=s.previous;
-    if(s.capsules && !s.spheres) return false;
+    if((s.withAnchors && !s.withContacts) || (s.polytopes && !s.withAnchors)) return false;
     if(history.buffer)
     {
         const auto& prior=*history.buffer;
-        if(!s.spheres || !history.pairs || !prior.handle || history.offset%16 ||
-           (history.capsules && history.offset<VkDeviceSize(history.pairs)*24*sizeof(TgsVector)) ||
+        if(!s.withContacts || !history.pairs || !prior.handle || history.offset%16 ||
+           (history.withAnchors && history.offset<VkDeviceSize(history.pairs)*24*sizeof(TgsVector)) ||
            prior.size>ctx.properties.limits.maxStorageBufferRange || history.offset>prior.size ||
            history.pairs>(prior.size-history.offset)/sizeof(SphereManifold)) return false;
         for(const auto* b:buffers) if(b->handle==prior.handle) return false;
     }
-    else if(history.pairs || history.offset || history.capsules) return false;
+    else if(history.pairs || history.offset || history.withAnchors) return false;
     if(s.materials)
     {
-        if(!s.spheres || !s.materialCount || !s.materials->handle ||
+        if(!s.withContacts || !s.materialCount || !s.materials->handle ||
            s.materials->size>ctx.properties.limits.maxStorageBufferRange ||
            s.materials->size<VkDeviceSize(s.materialCount)*sizeof(PrimitiveMaterial) ||
            (history.buffer && history.buffer->handle==s.materials->handle)) return false;
@@ -212,17 +226,17 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
     else if(s.materialCount) return false;
     if(s.changes)
     {
-        if(!s.spheres || !s.changes->handle || s.changes->size<ContactChanges::bytes(s.pairs) ||
+        if(!s.withContacts || !s.changes->handle || s.changes->size<ContactChanges::bytes(s.pairs) ||
            s.changes->size>ctx.properties.limits.maxStorageBufferRange ||
            (history.buffer && s.changes->handle==history.buffer->handle) ||
            (s.materials && s.changes->handle==s.materials->handle)) return false;
         for(const auto* b:buffers) if(b->handle==s.changes->handle) return false;
     }
     if(!target || !s.scratch.handle || s.scratch.size<s.scratchBytes()) return false;
-    if(s.spheres && (!PxIsFinite(s.toleranceLength) || s.toleranceLength<=0)) return false;
+    if(s.withContacts && (!PxIsFinite(s.toleranceLength) || s.toleranceLength<=0)) return false;
     if(s.pairs && (!s.records || s.geometry.size<VkDeviceSize(s.records)*16 ||
        s.queries.size<VkDeviceSize(s.pairs)*sizeof(MeshQuery) ||
-       s.candidates.size<s.candidateBytes() || (s.spheres && !s.scratch.indirect))) return false;
+       s.candidates.size<s.candidateBytes() || (s.withContacts && !s.scratch.indirect))) return false;
     for(PxU32 i=0;i<4;i++)
     {
         if(s.pairs && (!buffers[i]->handle || !buffers[i]->size ||
@@ -263,7 +277,7 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
     {
         refresh.updateBindings(cacheBuffers,4);
         refresh.bind(target);
-        const Params params={s.records,s.pairs,s.capacity,pairWidth,6,history.pairs,PxU32(history.capsules),historyBase,s.mode(),0.f};
+        const Params params={s.records,s.pairs,s.capacity,pairWidth,6,history.pairs,PxU32(history.withAnchors),historyBase,s.mode(),0.f};
         vkCmdPushConstants(target,refresh.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
         vkCmdDispatch(target,pairWidth,pairRows,1);
         vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
@@ -295,9 +309,9 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
         --depth;
         dispatch(2,counts[depth],levels[depth],levels[depth+1]);
     }
-    const PxU32 table=s.spheres ? PxU32(s.scratchBytes()/sizeof(MeshRange))-s.capacity : 0;
+    const PxU32 table=s.withContacts ? PxU32(s.scratchBytes()/sizeof(MeshRange))-s.capacity : 0;
     dispatch(3,s.pairs,2,table);
-    if(s.spheres)
+    if(s.withContacts)
     {
         dep.dstAccessMask=VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
         vkCmdPipelineBarrier(target,compute,VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,0,1,&dep,0,NULL,0,NULL);
@@ -310,6 +324,14 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
         // The hash entries share a buffer with the indirect arguments.
         dep.dstAccessMask|=VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
         vkCmdPipelineBarrier(target,compute,compute|VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,0,1,&dep,0,NULL,0,NULL);
+        if(s.polytopes)
+        {
+            poly.updateBindings(buffers,4);
+            poly.bind(target);
+            vkCmdPushConstants(target,poly.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
+            vkCmdDispatchIndirect(target,s.scratch.handle,VkDeviceSize(table-1)*sizeof(MeshRange));
+            vkCmdPipelineBarrier(target,compute,compute|VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,0,1,&dep,0,NULL,0,NULL);
+        }
         post.updateBindings(buffers,4);
         post.bind(target);
         vkCmdPushConstants(target,post.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);

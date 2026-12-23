@@ -27,7 +27,11 @@ public:
 
     bool collect(const PxConvexMeshGeometry& geo)
     {
-        const PxConvexMesh* mesh=geo.convexMesh;
+        return collect(geo.convexMesh);
+    }
+
+    bool collect(const PxConvexMesh* mesh)
+    {
         if(!mesh) return false;
         if(offsets.find(mesh)) return true;
         if(!mesh->isGpuCompatible()) return false;
@@ -38,6 +42,18 @@ public:
         // Every edge is visited by two faces. Keep the cooked winding,
         // adjacency and vertex numbering, including ties between faces.
         const PxU32 count=2*ne;
+        const PxU8* faces=h.getFacesByEdges8();
+        const PxU8* indices=h.getVertexData8();
+        // Validate before publishing the offset. The device uses these
+        // indices directly in shared memory, including face support minima.
+        for(PxU32 i=0;i<nf;++i)
+        {
+            const Gu::HullPolygonData& face=h.mPolygons[i];
+            if(face.mNbVerts<3 || face.mNbVerts>32 || face.mMinIndex>=nv ||
+               PxU32(face.mVRef8)+face.mNbVerts>count) return false;
+        }
+        for(PxU32 i=0;i<count;++i)
+            if(indices[i]>=nv || vertices[i]>=nv || faces[i]>=nf) return false;
         const PxU32 required=3+nv+2*nf+ne+(count+3)/4;
         if(size()>PX_MAX_U32/sizeof(HullRecord)-required || !records.reserve(size()+required)) return false;
         if(!offsets.insert(mesh,size())) return false;
@@ -49,19 +65,16 @@ public:
         for(PxU32 i=0;i<nf;++i)
         {
             const Gu::HullPolygonData& face=h.mPolygons[i];
-            if(face.mNbVerts<3 || face.mNbVerts>32 || PxU32(face.mVRef8)+face.mNbVerts>count) return false;
             records.pushBack({face.mVRef8,face.mNbVerts,face.mMinIndex,0});
         }
-        const PxU8* faces=h.getFacesByEdges8();
         for(PxU32 i=0;i<2*ne;i+=2)
             records.pushBack({faces[i],faces[i+1],vertices[i],vertices[i+1]});
-        const PxU8* indices=h.getVertexData8();
         for(PxU32 i=0;i<count;i+=4)
             records.pushBack({indices[i],indices[i+1],i+2<count ? PxU32(indices[i+2]) : 0u,
                                                        i+3<count ? PxU32(indices[i+3]) : 0u});
         return true;
     }
-    void copyTo(HullRecord* dst) const
+    void copyTo(void* dst) const
     {
         if(size()) PxMemCopy(dst,records.begin(),sizeof(HullRecord)*size());
     }

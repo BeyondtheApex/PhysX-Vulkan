@@ -54,6 +54,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     uint triangle=candidates[2*id].y;
     uint4 meta=candidates[2*id+1];
     Query q=queries[meta.w];
+    if(q.hull!=0) return;
     uint4 header=geometry[q.base];
     bool field=header.x==fieldTag;
     float3 a,b,c;

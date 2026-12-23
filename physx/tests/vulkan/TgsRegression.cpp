@@ -945,12 +945,16 @@ bool runBodies(vk::TgsBodies& pass,std::istream& ref)
     std::printf("Static work: %u slots for %u patches, %u loaded kinematic patches, history %u reused, %u rebuilt\n",
                 statics.staticJobs,statics.staticLanes,movingLoaded,staticReused,staticRebuilt);
     std::printf("Moving platform: %u retained anchors, %u rejected after separation\n",platformReused,platformSeparated);
+    using regression::mesh::Kind;
     return platformReused && platformSeparated && staticReused && staticRebuilt && movingLoaded && statics.staticJobs<statics.staticLanes &&
            statics.valid && statics.loaded && generated.valid && routed.valid && routed.compared==generated.compared && routed.differing==generated.differing &&
            one && two && reused && rebuilt && lastPoint && testFrames(pass,ref) && runPrimitives(pass.ctx,ref) &&
-           runMeshes(pass.ctx,ref,false) && runMeshes(pass.ctx,ref,true) &&
-           runMeshes(pass.ctx,ref,true,true) && runMeshes(pass.ctx,ref,true,false,true) &&
-           runMeshes(pass.ctx,ref,true,true,true) && ref.peek()==std::char_traits<char>::eof();
+           runMeshes(pass.ctx,ref,Kind::Candidates) &&
+           runMeshes(pass.ctx,ref,Kind::Sphere) && runMeshes(pass.ctx,ref,Kind::Sphere,true) &&
+           runMeshes(pass.ctx,ref,Kind::Capsule) && runMeshes(pass.ctx,ref,Kind::Capsule,true) &&
+           runMeshes(pass.ctx,ref,Kind::Box) && runMeshes(pass.ctx,ref,Kind::Box,true) &&
+           runMeshes(pass.ctx,ref,Kind::Hull) && runMeshes(pass.ctx,ref,Kind::Hull,true) &&
+           ref.peek()==std::char_traits<char>::eof();
 }
 }
 

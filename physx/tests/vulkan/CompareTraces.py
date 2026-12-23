@@ -43,13 +43,13 @@ def compare(reference: Path, candidate: Path):
 
 
 def compare_fields(expected, actual):
-    total = 6*156
+    total = 6*169
     if len(expected) != total+30 or len(expected) != len(actual):
         raise ValueError("Incomplete heightfield trace")
     worst = points = patches = 0
     for index, (a, b) in enumerate(zip(expected[:total], actual[:total])):
         left, right = a.split(), b.split()
-        frame, actor = divmod(index, 156)
+        frame, actor = divmod(index, 169)
         if left[:3] != ["g", str(frame), str(actor)] or left[:6] != right[:6] or len(left) != len(right):
             raise ValueError(f"Heightfield event differs: {a} / {b}")
         count = int(left[5])
@@ -85,7 +85,7 @@ def compare_scenes(reference: Path, candidate: Path):
              "face 0 impulse", "face 1 impulse", "face 2 impulse", "face 3 impulse")
     expected = reference.read_text(encoding="ascii").splitlines()
     actual = candidate.read_text(encoding="ascii").splitlines()
-    frames = 18*160
+    frames = 20*160
     if len(expected) <= frames or len(expected) != len(actual):
         raise ValueError("Incomplete scene trace")
     maxima = [0.0] * len(names)

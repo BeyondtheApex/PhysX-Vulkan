@@ -140,7 +140,7 @@ void traverseField(Query q,uint4 h,uint job,uint lane,bool emit)
         if(emit && hit) {
             uint rank=found+countbits(mask&((1u<<lane)-1));
             uint outId=2*(start+rank);
-            if(p.spheres!=0) scratch[p.parent+start+rank]=0;
+            if(p.layoutMode!=0) scratch[p.parent+start+rank]=0;
             candidates[outId]=uint4(q.manager,tri,rank,q.meshShape);
             candidates[outId+1]=uint4(tri,material,tri,job);
         }
@@ -154,13 +154,30 @@ void traverse(uint job,uint lane)
     // During the count pass the error word is an atomic destination.
     // Read it only after the dispatch barrier that precedes emission.
     if(emit) {
+        if(p.layoutMode==3 && job==0 && lane==0) {
+            uint n=scratch[0].x==0 ? scratch[0].y : 0;
+            scratch[p.parent-1]=uint4(min(n,65535u),(n+65534)/65535,1,0);
+        }
         if(scratch[0].x!=0) return;
     }
     Query q=queries[job];
     if(!emit && p.entries==0 && lane==0) scratch[2+job]=0;
-    if(!valid(q) || (p.spheres!=0 && (!(q.shapePos.w>0) || !isfinite(q.shapePos.w) ||
-       !isfinite(q.meshPos.w) || q.meshPos.w<0 || (q.meshPos.w!=0 && p.spheres!=2)))) {
+    if(!valid(q) || (p.layoutMode!=0 && (!(q.shapePos.w>0) || !isfinite(q.shapePos.w) ||
+       !isfinite(q.meshPos.w) || q.meshPos.w<0 || (q.meshPos.w!=0 && p.layoutMode<2)))) {
         fail(1,lane); return;
+    }
+    if(q.hull!=0) {
+        if(p.layoutMode!=3 || q.meshPos.w!=0 || !all(isfinite(q.polyScale)) ||
+           any(q.polyScale<=0) || !unit(q.polyQ)) { fail(1,lane); return; }
+        if(q.hull!=0xffffffffu) {
+            uint base=q.hull-1;
+            if(base>=p.records) { fail(2,lane); return; }
+            uint4 dims=geometry[base];
+            if(any(dims.xy<4) || any(dims.xy>64) || dims.z!=dims.x+dims.y-2 ||
+               dims.w!=2*dims.z || 3+dims.x+2*dims.y+dims.z+(dims.w+3)/4>p.records-base) {
+                fail(2,lane); return;
+            }
+        }
     }
     uint4 h=geometry[q.base];
     if(h.x==fieldTag) { traverseField(q,h,job,lane,emit); return; }
@@ -168,7 +185,7 @@ void traverse(uint job,uint lane)
     if(any(h.xyz==0) || h.x>=h.w || h.w>=left || h.y>left-h.w || h.z>(left-h.w-h.y)/3) {
         fail(2,lane); return;
     }
-    if(p.spheres!=0 && (3*h.z+3)/4>left-h.w-h.y-3*h.z) { fail(2,lane); return; }
+    if(p.layoutMode!=0 && (3*h.z+3)/4>left-h.w-h.y-3*h.z) { fail(2,lane); return; }
     if(p.entries!=0) {
         if(scratch[2+job].w!=0) return;
     }
@@ -178,7 +195,7 @@ void traverse(uint job,uint lane)
     float3 center=(q.hi.xyz+q.lo.xyz)*0.5,extent=(q.hi.xyz-q.lo.xyz)*0.5+margin;
     float4 meshInv=inv(q.meshQ);
     float3 local=rotate(meshInv,q.shapePos.xyz-q.meshPos.xyz);
-    float3 com=vertexSpace(q,local+rotate(meshInv,rotate(q.shapeQ,q.localCenter.xyz)));
+    float3 com=vertexSpace(q,local+rotate(relativeRotation(q),q.localCenter.xyz));
     float3 mid=vertexSpace(q,rotate(meshInv,center-q.meshPos.xyz));
     float3 radius=abs(vertexSpace(q,rotate(meshInv,float3(extent.x,0,0))))+
                   abs(vertexSpace(q,rotate(meshInv,float3(0,extent.y,0))))+
@@ -236,7 +253,7 @@ void traverse(uint job,uint lane)
             if(count>h.z-found) { fail(2,lane); return; }
             if(hit && emit) {
                 uint rank=found+countbits(mask&((1u<<lane)-1));
-                if(p.spheres!=0) scratch[p.parent+start+rank]=0;
+                if(p.layoutMode!=0) scratch[p.parent+start+rank]=0;
                 uint outId=2*(start+rank);
                 uint2 info=geometry[faces+3*t+2].xy;
                 candidates[outId]=uint4(q.manager,t,rank,q.meshShape);
