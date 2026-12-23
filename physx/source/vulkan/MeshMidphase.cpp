@@ -2,6 +2,7 @@
 #include "MeshMidphase.h"
 #include "ConvexHull.h"
 #include "mesh/GuTriangleMesh.h"
+#include "mesh/GuTriangleMeshBV4.h"
 #include "mesh/GuBV32.h"
 
 namespace physx { namespace vk {
@@ -50,6 +51,55 @@ bool TriangleMeshes::append(const PxHeightField& field,PxU32& base)
     if(field.saveCells(records.begin()+first+1,n*4)!=n*4) return false;
     base=first;
     return true;
+}
+
+// Build a static permutation when packing topology. In Gu's unordered
+// BV4 walk a rejected node removes a subsequence without reordering any
+// survivors. No queries, transforms or contact decisions are made here.
+static bool editRanks(const Gu::TriangleMesh& m,PxArray<PxU32>& rank)
+{
+    const PxU32 n=m.getNbTrianglesFast();
+    if(!rank.reserve(n)) return false;
+    rank.resize(n,PX_MAX_U32);
+    if(m.getMidphaseID()!=PxMeshMidPhase::eBVH34) return true;
+    const auto& tree=static_cast<const Gu::BV4TriangleMesh&>(m).getBV4Tree();
+    if(!tree.mNodes)
+    {
+        for(PxU32 i=0;i<n;i++) rank[i]=i;
+        return true;
+    }
+    // Both swizzled layouts end each four-child slab with four data words.
+    const PxU32 stride=tree.mQuantized ? sizeof(Gu::BVDataPackedQ) : sizeof(Gu::BVDataPackedNQ);
+    const auto* bytes=reinterpret_cast<const PxU8*>(tree.mNodes);
+    PxArray<PxU32> stack;
+    if(!stack.reserve(tree.mNbNodes/4+1)) return false;
+    stack.pushBack(tree.mInitData);
+    PxU32 cursor=0,visited=0;
+    while(!stack.empty())
+    {
+        const PxU32 code=stack.popBack(),base=Gu::getChildOffset(code),type=Gu::getChildType(code);
+        if(++visited>tree.mNbNodes/4 || type>2 || (base&3) || base>tree.mNbNodes-4) return false;
+        PxU32 data[4];
+        PxMemCopy(data,bytes+size_t(base+4)*stride-sizeof(data),sizeof(data));
+        for(PxU32 j=type+2;j>0;j--)
+        {
+            const PxU32 word=data[j-1];
+            if(!(word&1))
+            {
+                if(stack.size()>=tree.mNbNodes/4) return false;
+                stack.pushBack(word);
+                continue;
+            }
+            const PxU32 first=word>>5,count=(word>>1)&15;
+            if(!count || first>=n || count>n-first) return false;
+            for(PxU32 k=first;k<first+count;k++)
+            {
+                if(rank[k]!=PX_MAX_U32) return false;
+                rank[k]=cursor++;
+            }
+        }
+    }
+    return cursor==n;
 }
 
 bool TriangleMeshes::append(const PxTriangleMesh& mesh,PxU32& base)
@@ -118,6 +168,14 @@ bool TriangleMeshes::append(const PxTriangleMesh& mesh,PxU32& base)
         if(!seen[nn+i] || m.mGRB_faceRemap[i]>=nt) return false;
         for(PxU32 j=3*i;j<3*i+3;j++) if((small ? small[j] : large[j])>=nv) return false;
     }
+    PxArray<PxU32> rank;
+    if(!editRanks(m,rank)) return false;
+    for(PxU32 i=0;i<nt;i++)
+    {
+        PxU8& unique=seen[nn+m.mGRB_faceRemap[i]];
+        if(!unique) return false;
+        unique=0;
+    }
     const PxU32 pos=size(),verts=1+nn+2*PxU32(slots);
     if(!records.reserve(pos+PxU32(required))) return false;
     records.pushBack({nn,nv,nt,verts});
@@ -151,7 +209,8 @@ bool TriangleMeshes::append(const PxTriangleMesh& mesh,PxU32& base)
         MeshRecord adj;
         PxMemCopy(&adj,adjacency+i*16,16);
         records.pushBack(adj);
-        records.pushBack({materials ? PxU32(materials[face]) : 0u,remap ? remap[face] : PX_MAX_U32,0,0});
+        records.pushBack({materials ? PxU32(materials[face]) : 0u,remap ? remap[face] : PX_MAX_U32,
+                          rank[face]==PX_MAX_U32 ? i : rank[face],0});
     }
     for(PxU32 i=0;i<3*nt;i+=4)
     {

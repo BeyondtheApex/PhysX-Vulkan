@@ -43,7 +43,7 @@ bool SDFMeshes::begin(PxU32 managers)
     recorded=false;
     owner=nullptr;
     poseCache=nullptr;
-    expected=directions=triangles=0;
+    expected=directions=triangles=kernels=0;
     if(VkDeviceSize(managers)*sizeof(Job)>assemble.ctx.properties.limits.maxStorageBufferRange ||
        !jobs.reserve(managers)) return false;
     expected=managers;
@@ -51,7 +51,7 @@ bool SDFMeshes::begin(PxU32 managers)
 }
 
 bool SDFMeshes::add(const SceneMeshes& geometry,const SceneShapeCache& cache,
-                    const SdfInstance& a,const SdfInstance& b,PxU32 manager,PxU32 seed)
+                    const SdfInstance& a,const SdfInstance& b,PxU32 manager,PxU32 seed,bool modifiable)
 {
     if(recorded || jobs.size()>=expected || a.id==b.id ||
        (owner && (owner!=&geometry || revision!=geometry.revision() || poseCache!=&cache))) return false;
@@ -93,6 +93,8 @@ bool SDFMeshes::add(const SceneMeshes& geometry,const SceneShapeCache& cache,
     job.firstPair=directions;
     job.manager=manager;
     job.seed=seed;
+    job.shapes[0].modifiable=PxU32(modifiable);
+    kernels|=modifiable ? SDFQueue::eMODIFIABLE : SDFQueue::eREGULAR;
     owner=&geometry;
     revision=geometry.revision();
     poseCache=&cache;
@@ -185,6 +187,6 @@ bool SDFMeshes::retryRoots(VkCommandBuffer cmd,const SceneMeshes& geometry,const
 bool SDFMeshes::traverse(VkCommandBuffer cmd,SDFQueue& queue,const Buffer& atlas,PxU32 slots) const
 {
     return recorded && atlas.handle==field && atlas.size==fieldBytes && slots==fieldSlots && &queue.ctx==&assemble.ctx &&
-           queue.record(cmd,atlas,slots,roots,capacity(),pairs,directions,PxU32(dispatchOffset()/4)+3);
+           queue.record(cmd,atlas,slots,roots,capacity(),pairs,directions,PxU32(dispatchOffset()/4)+3,kernels);
 }
 } }

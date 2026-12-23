@@ -5,6 +5,8 @@
 #include "SDFTriangles.h"
 #include "SDFQueueRegression.h"
 #include "SDFMeshRegression.h"
+#include "contact/GuContactMeshMesh.h"
+#include "mesh/GuTriangleRefinement.h"
 #include <istream>
 #include <cstring>
 #include <cstdio>
@@ -14,7 +16,7 @@ struct Replay
 {
     vk::SDFTriangles pass;
     vk::Buffer input,pairs,output,atlas;
-    explicit Replay(vk::Context& ctx):pass(ctx) {}
+    explicit Replay(vk::Context& ctx,bool edit=false):pass(ctx,edit) {}
     ~Replay()
     {
         input.destroy(pass.device);
@@ -75,6 +77,102 @@ struct Replay
     }
 };
 
+// The SDK dispatches modifiable mesh pairs through Gu, even in CUDA
+// scenes. Gu supplies the oracle here only, never the Vulkan simulation.
+inline vk::SdfCandidate editOracle(const Gu::CollisionSDF& field,const vk::SdfPair& pair,vk::SdfTriangle t)
+{
+    using C=vk::SdfCandidate;
+    C out={PxVec3(0),0,PxVec3(0),0};
+    const auto depth=t.sub>>26;
+    const PxMeshScale scale(pair.scale,pair.rotation);
+    const auto inverse=scale.getInverse().toMat33();
+    const PxTransform toB(pair.offset,pair.toB);
+    for(auto* v:{&t.a,&t.b,&t.c})
+        *v=inverse*(pair.mode==3 ? toB.transformInv(*v) : *v);
+    Gu::getSubTriangle(t.a,t.b,t.c,t.sub,depth);
+    const float cutoff=pair.distance/pair.scale.abs().minElement();
+    if(!Gu::sdfTriangleSphericalCull(field,t.a,t.b,t.c,cutoff)) return out;
+    out.flags=C::eNEAR;
+    const auto diag=field.mSdfBoxUpper-field.mSdfBoxLower;
+    const float limit=diag.magnitudeSquared()/256;
+    if(pair.mode==1 && depth<8 && ((t.a-t.b).magnitudeSquared()>limit ||
+        (t.b-t.c).magnitudeSquared()>limit || (t.c-t.a).magnitudeSquared()>limit))
+    {
+        out.flags|=C::eREFINE;
+        return out;
+    }
+    PxVec3 point,dir;
+    float separation=Gu::sdfTriangleCollision(field,t.a,t.b,t.c,point,dir,cutoff);
+    if(separation>=cutoff) return out;
+    dir=inverse*dir;
+    const float mag=dir.magnitudeSquared();
+    if(mag<1.e-6f) return out;
+    const float inv=PxRecipSqrt(mag);
+    dir*=inv;
+    if(pair.mode==1 && depth)
+    {
+        const auto n=(t.b-t.a).getNormalized().cross(t.c-t.a).getNormalized();
+        const auto center=(field.mSdfBoxLower+field.mSdfBoxUpper)*0.5f;
+        const auto face=(inverse*n*(-PxSign((center-t.a).dot(n)))).getNormalized();
+        if(!face.isZero()) dir=face;
+    }
+    out.flags|=C::eHIT;
+    out.point=scale.toMat33()*point;
+    out.normal=pair.mode>=2 ? toB.q.rotate(dir) : -dir;
+    if(pair.mode>=2) out.point=toB.transform(out.point);
+    out.separation=separation*inv;
+    return out;
+}
+
+inline bool editTriangles(vk::Context& ctx)
+{
+    Replay replay(ctx,true);
+    if(!replay.init()) return false;
+    unsigned hits=0,refined=0,errors=0;
+    float point=0,normal=0,depth=0;
+    for(unsigned mode=0;mode<8;mode++)
+    {
+        if(mode%4==0 && !replay.load(mode>=4)) return false;
+        Cases cases(mode%4);
+        // Isolate the triangle stage from matrix fusion in mesh assembly.
+        for(auto& p:cases.pairs)
+        {
+            p.rotation=PxQuat(PxIdentity);
+            p.scale=p.manager<3 ? PxVec3(1) : PxVec3(2.f,0.5f,1.f);
+            p.toB=PxQuat(PxIdentity);
+        }
+        cases.pairs[5].mode=vk::SdfPair::eREVERSE_LOCAL;
+        auto* mesh=static_cast<Gu::TriangleMesh*>(scenesdf::cook(mode%4,mode>=4,*PxGetStandaloneInsertionCallback()));
+        if(!mesh) return false;
+        const Gu::CollisionSDF field(mesh->getSdfDataFast());
+        if(!replay.execute(cases)) { mesh->release(); return false; }
+        const auto* results=static_cast<const vk::SdfCandidate*>(replay.output.mapped);
+        for(unsigned j=0;j<count;j++)
+        {
+            const auto& t=cases.jobs[j];
+            const auto a=editOracle(field,cases.pairs[t.pair],t);
+            const auto& b=results[j];
+            const float p=(a.point-b.point).abs().maxElement(),n=(a.normal-b.normal).abs().maxElement();
+            const float d=PxAbs(a.separation-b.separation);
+            if(a.flags!=b.flags || !b.point.isFinite() || !b.normal.isFinite() ||
+               !PxIsFinite(b.separation) || p>2.e-6f || n>2.e-6f || d>2.e-6f)
+            {
+                if(++errors<=8) std::fprintf(stderr,"Edit SDF %u/%u flags %u/%u point %.8g normal %.8g depth %.8g\n",
+                                             mode,j,a.flags,b.flags,p,n,d);
+            }
+            point=PxMax(point,p);
+            normal=PxMax(normal,n);
+            depth=PxMax(depth,d);
+            hits+=!!(a.flags&vk::SdfCandidate::eHIT);
+            refined+=!!(a.flags&vk::SdfCandidate::eREFINE);
+        }
+        mesh->release();
+    }
+    std::printf("Edit SDF: %u triangles, %u hits, %u refinements, max %.8g %.8g %.8g, %u errors\n",
+                count*8,hits,refined,point,normal,depth,errors);
+    return hits && refined && !errors;
+}
+
 // Reflection in the target's scale axes is an isometry. Reflecting both
 // the target and the scaled triangle preserves the vertex-space query.
 // Test all sign masks plus central inversion with rotated scale axes.
@@ -130,6 +228,7 @@ inline bool reflections(Replay& replay,unsigned slot)
 
 inline bool run(vk::Context& ctx,std::istream& ref,SolverCheck solve)
 {
+    if(!editTriangles(ctx)) return false;
     Replay replay(ctx);
     if(!replay.init()) return false;
     std::vector<vk::SdfCandidate> expected(count);

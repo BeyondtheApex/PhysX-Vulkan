@@ -7,6 +7,7 @@ namespace physx {
 class PxsContext;
 namespace vk {
 struct PartitionBucket;
+class SDFContacts;
 
 class ContactModify final : public ComputePass
 {
@@ -28,7 +29,8 @@ public:
     explicit ContactModify(Context& ctx) : ComputePass(ctx) {}
     const Buffer& reports() const { return packet; }
     ~ContactModify() { packet.destroy(device); }
-    bool run(PxsContext& ll,const PartitionBucket& bucket,const Buffer& reports,PxU32 candidates);
+    bool run(PxsContext& ll,const PartitionBucket& bucket,const Buffer& reports,PxU32 candidates,
+             const SDFContacts* sdf,PxU64 pointBase);
     void gather(VkCommandBuffer target,const Buffer& source,VkDeviceSize pointOffset);
     void scatter(VkCommandBuffer target,const Buffer& cache,VkDeviceSize forceOffset);
 };

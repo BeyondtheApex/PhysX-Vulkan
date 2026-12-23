@@ -23,7 +23,7 @@ class SDFMeshes
         PxVec3 scale; PxU32 pose;
         PxQuat rotation;
         PxU32 base,slot,vertices,triangles;
-        PxU32 material,prefer,pad[2];
+        PxU32 material,prefer,modifiable,pad;
     };
     struct Job
     {
@@ -35,7 +35,7 @@ class SDFMeshes
     ScenePoses poses;
     PxArray<Job> jobs;
     Buffer packet,poseUpload,transforms,pairs,roots;
-    PxU32 expected=0,directions=0,triangles=0;
+    PxU32 expected=0,directions=0,triangles=0,kernels=0;
     bool recorded=false;
     const SceneMeshes* owner=nullptr;
     const SceneShapeCache* poseCache=nullptr;
@@ -50,7 +50,9 @@ public:
     explicit SDFMeshes(Context& ctx):filter(ctx),scan(ctx),assemble(ctx),expand(ctx),poses(ctx) {}
     ~SDFMeshes();
     bool begin(PxU32 managers);
-    bool add(const SceneMeshes&,const SceneShapeCache&,const SdfInstance&,const SdfInstance&,PxU32 manager,PxU32 seed);
+    bool hasEdits() const { return (kernels&SDFQueue::eMODIFIABLE)!=0; }
+    bool add(const SceneMeshes&,const SceneShapeCache&,const SdfInstance&,const SdfInstance&,
+             PxU32 manager,PxU32 seed,bool modifiable=false);
     bool record(VkCommandBuffer cmd,const SceneMeshes&,const SceneShapeCache&,const Buffer& atlas,PxU32 slots);
     // After the recording fence, a root shortage only requires another
     // scan and expansion. Keep the same mesh pack and field for this retry.

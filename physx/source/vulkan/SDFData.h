@@ -6,6 +6,8 @@ namespace physx { namespace vk {
 // Scaled vertices in the SDF shape frame, except eREVERSE_LOCAL where
 // the two inverse transforms need the original scaled source vertices.
 // sub encodes the four-way subdivision path using GuTriangleRefinement.
+// For editable mesh pairs face carries the traversal rank instead of the
+// SDK face index. The original BV32 triangle is still identified by root.
 struct SdfTriangle
 {
     PxVec3 a; PxU32 face;

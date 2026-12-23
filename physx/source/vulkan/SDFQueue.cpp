@@ -68,10 +68,12 @@ bool SDFQueue::grow(const SdfQueueStatus& status)
 }
 
 bool SDFQueue::record(VkCommandBuffer target,const Buffer& atlas,PxU32 slots,
-                      const Buffer& roots,PxU32 count,const Buffer& pairs,PxU32 pairCount,PxU32 countWord)
+                      const Buffer& roots,PxU32 count,const Buffer& pairs,PxU32 pairCount,PxU32 countWord,PxU32 kernels)
 {
     if(!target || !capacity || (countWord && countWord>=pairs.size/4) || hits.handle==atlas.handle || hits.handle==pairs.handle ||
-       hits.handle==roots.handle || !triangles.prepare(atlas,slots,roots,count,pairs,pairCount,work)) return false;
+       hits.handle==roots.handle || !kernels || (kernels&~PxU32(eREGULAR|eMODIFIABLE)) ||
+       ((kernels&eREGULAR) && !triangles.prepare(atlas,slots,roots,count,pairs,pairCount,work)) ||
+       ((kernels&eMODIFIABLE) && !edited.prepare(atlas,slots,roots,count,pairs,pairCount,work))) return false;
     const Buffer* bindings[]={&atlas,&work,&hits,&pairs};
     updateBindings(bindings,4);
     const PxU32 keys=header+12*capacity,blocks=keys+2*capacity,tiles=blocks+3*PxU32(groups(capacity));
@@ -87,11 +89,18 @@ bool SDFQueue::record(VkCommandBuffer target,const Buffer& atlas,PxU32 slots,
     schedule(0,false);
     for(PxU32 level=0;level<SdfQueueStatus::eLEVELS;level++,params.level+=12)
     {
-        const SDFTriangles::Params p={count,pairCount,slots,0,params.level,keys};
-        triangles.bind(target);
-        vkCmdPushConstants(target,triangles.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
-        vkCmdDispatchIndirect(target,work.handle,4*params.level);
-        order(target);
+        // Queued dispatches read their width from the indirect command.
+        // Reuse that push word to select the writers. Both keep the same
+        // frontier indices, so no CPU partition or extra merge is needed.
+        const SDFTriangles::Params p={count,pairCount,slots,kernels,params.level,keys};
+        auto evaluate=[&](SDFTriangles& pass) {
+            pass.bind(target);
+            vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+            vkCmdDispatchIndirect(target,work.handle,4*params.level);
+            order(target);
+        };
+        if(kernels&eREGULAR) evaluate(triangles);
+        if(kernels&eMODIFIABLE) evaluate(edited);
         bind(target);
         schedule(1,true);  // rank hit, child and near flags in each group
         schedule(2,true);  // rank groups in each tile

@@ -7,7 +7,7 @@ namespace physx { namespace vk {
 // reusing or resizing it. The whole tree is traversed in one command buffer.
 class SDFQueue final : public ComputePass
 {
-    SDFTriangles triangles;
+    SDFTriangles triangles,edited;
     Buffer work,hits;
     PxU32 capacity=0,hitCapacity=0;
     struct Params
@@ -16,7 +16,8 @@ class SDFQueue final : public ComputePass
         PxU32 tiles,capacity,hitCapacity,roots,countWord;
     };
 public:
-    explicit SDFQueue(Context& context):ComputePass(context),triangles(context) {}
+    enum { eREGULAR=1, eMODIFIABLE=2 };
+    explicit SDFQueue(Context& context):ComputePass(context),triangles(context),edited(context,true) {}
     ~SDFQueue();
     bool reserve(PxU32 frontier,PxU32 contacts);
     // Pass back the status from a completed recording. A larger frontier
@@ -29,7 +30,8 @@ public:
     // A nonzero countWord selects a device-produced active count within
     // pairs. In that case count bounds the allocation, not the dispatch.
     bool record(VkCommandBuffer target,const Buffer& atlas,PxU32 slots,
-                const Buffer& roots,PxU32 count,const Buffer& pairs,PxU32 pairCount,PxU32 countWord=0);
+                const Buffer& roots,PxU32 count,const Buffer& pairs,PxU32 pairCount,PxU32 countWord=0,
+                PxU32 kernels=eREGULAR);
     const Buffer& statusBuffer() const { return work; }
     const Buffer& contacts() const { return hits; }
 };

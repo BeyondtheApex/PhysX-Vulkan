@@ -27,15 +27,10 @@ bool SceneSDFPairs::allocate(Buffer& buffer,VkDeviceSize bytes)
 bool SceneSDFPairs::begin(PxU32 count)
 {
     if(!meshes.begin(count)) return false;
-    const PxU32 p=patchCount,n=pointCount;
-    patchCount=pointCount=0;
-    if(!count) return true;
-    // Initial reservations are hints only. Every retry must either grow
-    // the exhausted resource or fail without publishing partial results.
+    if(!count) { patchCount=pointCount=0; return true; }
     return allocate(metadata,sizeof(Header)+VkDeviceSize(count)*sizeof(SdfLocation)) &&
            allocate(changes,ContactChanges::bytes(count)) &&
-           (events.pipeline || events.init()) &&
-           (stream.reserve(count,PxMax(count,p),PxMax(count,n)) || stream.reserve(count,0,0));
+           (events.pipeline || events.init());
 }
 
 bool SceneSDFPairs::run(SceneSDF& atlas,SceneMeshes& geometry,const SceneShapeCache& poses,
@@ -43,6 +38,12 @@ bool SceneSDFPairs::run(SceneSDF& atlas,SceneMeshes& geometry,const SceneShapeCa
 {
     const PxU32 count=meshes.managerCount();
     if(!count) return true;
+    // Only edited batches need the original per-point normals. Treat the
+    // previous frame's counts as hints and retry with exact sizes on demand.
+    const bool edits=meshes.hasEdits();
+    if(!stream.reserve(count,PxMax(count,patchCount),PxMax(count,pointCount),edits) &&
+       !stream.reserve(count,0,0,edits)) return false;
+    patchCount=pointCount=0;
     const PxU32 initial=PxMin(65536u,meshes.rootCount());
     if(!queue.pipeline && !queue.reserve(initial,initial)) return false;
     const auto& header=*static_cast<const Header*>(metadata.mapped);

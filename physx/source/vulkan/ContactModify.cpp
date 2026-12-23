@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ContactModify.h"
+#include "SDFContacts.h"
 #include "RigidPartition.h"
 #include "PxsContext.h"
 #include "PxsContactManager.h"
@@ -60,7 +61,8 @@ bool ContactModify::dispatch(PxU32 stage)
     return finish();
 }
 
-bool ContactModify::run(PxsContext& ll,const PartitionBucket& bucket,const Buffer& reports,PxU32 candidates)
+bool ContactModify::run(PxsContext& ll,const PartitionBucket& bucket,const Buffer& reports,PxU32 candidates,
+                        const SDFContacts* sdf,PxU64 pointBase)
 {
     typedef PxcNpWorkUnitFlag U;
     points=0;
@@ -80,11 +82,11 @@ bool ContactModify::run(PxsContext& ll,const PartitionBucket& bucket,const Buffe
         if(!(u.mFlags&U::eMODIFIABLE_CONTACT) || !out.nbPatches) continue;
         // Reserve one possible patch per point, all callback contacts, and
         // the force/face area following the contacts. Each job is aligned.
-        const bool sdf=u.getGeomType0()==PxGeometryType::eTRIANGLEMESH && u.getGeomType1()==PxGeometryType::eTRIANGLEMESH;
-        if(!out.contactPatches || !out.contactPoints || out.nbPatches>(sdf ? 128 : 4) ||
+        const bool field=u.getGeomType0()==PxGeometryType::eTRIANGLEMESH && u.getGeomType1()==PxGeometryType::eTRIANGLEMESH;
+        if(!out.contactPatches || !out.contactPoints || out.nbPatches>(field ? 128 : 4) ||
            out.nbPatches>out.nbContacts) return false;
         const PxU32 n=capacity(u,out,ll.getCreateAveragePoint());
-        if(n>(sdf ? 896u : 28u)) return false;
+        if(n>(field ? 896u : 28u)) return false;
         vectors+=2+8*n+(n+1)/2;
         ++active;
     }
@@ -97,7 +99,7 @@ bool ContactModify::run(PxsContext& ll,const PartitionBucket& bucket,const Buffe
         static const PxU32 code[]={
 #include "ContactModify.inl"
         };
-        if(!create(code,sizeof(code),12,2)) return false;
+        if(!create(code,sizeof(code),12,3)) return false;
     }
     if(packet.size<vectors*16)
     {
@@ -125,8 +127,17 @@ bool ContactModify::run(PxsContext& ll,const PartitionBucket& bucket,const Buffe
         const PxU64 faceByte=faces ? PxU64(reinterpret_cast<const PxU8*>(out.getInternalFaceIndice())-base) : 0;
         if(!real || patchByte+64*out.nbPatches>reports.size || pointByte+16*real>reports.size ||
            ((patchByte|pointByte)&15) || (faces && ((faceByte&3) || faceByte+4*real>reports.size))) return false;
-        jobs[id]={PxU32(patchByte/16),PxU32(pointByte/16),faces ? PxU32(faceByte/4) : PX_MAX_U32,
-                  cursor,out.nbPatches,real,flags,0};
+        const bool field=u.getGeomType0()==PxGeometryType::eTRIANGLEMESH &&
+                         u.getGeomType1()==PxGeometryType::eTRIANGLEMESH;
+        PxU32 aux=faces ? PxU32(faceByte/4) : PX_MAX_U32;
+        if(field)
+        {
+            if(faces || !sdf || pointByte<pointBase ||
+               pointByte-pointBase+16ull*real>sdf->resultBytes()-sdf->normalOffset()) return false;
+            aux=PxU32((sdf->normalOffset()+pointByte-pointBase)/16);
+        }
+        jobs[id]={PxU32(patchByte/16),PxU32(pointByte/16),aux,
+                  cursor,out.nbPatches,real,flags|(field ? 512u : 0u),0};
         PxMemCopy(&jobs[id].result,&limit,4);
         cursor+=8*n+(n+1)/2;
         auto& pair=pairs[id++];
@@ -134,8 +145,8 @@ bool ContactModify::run(PxsContext& ll,const PartitionBucket& bucket,const Buffe
         pair.transform[0]=ll.getTransformCache().getTransformCache(u.mTransformCache0).transform;
         pair.transform[1]=ll.getTransformCache().getTransformCache(u.mTransformCache1).transform;
     }
-    const Buffer* bindings[]={&reports,&packet};
-    updateBindings(bindings,2);
+    const Buffer* bindings[]={&reports,&packet,sdf ? &sdf->result() : &reports};
+    updateBindings(bindings,3);
     if(!dispatch(0)) return false;
     auto* data=static_cast<PxU8*>(packet.mapped);
     for(PxU32 j=0;j<active;j++)

@@ -3,13 +3,13 @@
 #include "PxContact.h"
 
 namespace physx { namespace vk {
-bool SDFContacts::reserve(PxU32 n,PxU32 patches,PxU32 points)
+bool SDFContacts::reserve(PxU32 n,PxU32 patches,PxU32 points,bool edits)
 {
     static_assert(sizeof(PxContactPatch)==64 && sizeof(PxContact)==16 &&
                   offsetof(PxContactPatch,startContactIndex)==44 && offsetof(PxContactPatch,materialIndex0)==50,
                   "SDF contact ABI");
     const auto bytes=16+64ull*n+16*((VkDeviceSize(n)+127)/128)+64ull*patches+
-                     16ull*points+16*((VkDeviceSize(points)+3)/4);
+                     (edits ? 32ull : 16ull)*points+16*((VkDeviceSize(points)+3)/4);
     if(!n || n>PX_MAX_U32/768 || bytes>ctx.properties.limits.maxStorageBufferRange) return false;
     if(!pipeline)
     {
@@ -32,6 +32,7 @@ bool SDFContacts::reserve(PxU32 n,PxU32 patches,PxU32 points)
     count=n;
     patchCapacity=patches;
     pointCapacity=points;
+    normals=edits;
     return true;
 }
 
@@ -45,7 +46,7 @@ bool SDFContacts::grow(const SdfContactStatus& status)
     // The scan reports both exact sizes even if only one region ran out.
     // Repartition the same allocation before growing it. Combining the
     // maxima of two frames can needlessly exceed maxStorageBufferRange.
-    return reserve(count,status.requiredPatches,status.requiredPoints);
+    return reserve(count,status.requiredPatches,status.requiredPoints,normals);
 }
 
 bool SDFContacts::record(VkCommandBuffer target,const SDFMeshes& meshes,const SDFQueue& queue,
@@ -83,11 +84,11 @@ bool SDFContacts::record(VkCommandBuffer target,const SdfContactInput& in)
     b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_READ_BIT;
     auto order=[&]() { vkCmdPipelineBarrier(target,compute|transfer,compute|transfer,0,1,&b,0,nullptr,0,nullptr); };
     vkCmdFillBuffer(target,output.handle,0,sizeof(SdfContactStatus),0);
-    if(pointCapacity) vkCmdFillBuffer(target,output.handle,forceOffset(),resultBytes()-forceOffset(),0);
+    if(pointCapacity) vkCmdFillBuffer(target,output.handle,forceOffset(),normalOffset()-forceOffset(),0);
     order();
     Params p={0,0,count,in.directions,in.materialCount,PxU32((in.patches.size-prefix)/sizeof(SdfPatch)),
               PxU32(in.hits.size/sizeof(SdfHit)),(count+127)/128,patchCapacity,pointCapacity,
-              PxU32(patchOffset()/4),PxU32(pointOffset()/4)};
+              PxU32(patchOffset()/4),PxU32(pointOffset()/4),normals ? PxU32(normalOffset()/4) : 0};
     bind(target);
     for(;p.stage<4;++p.stage)
     {

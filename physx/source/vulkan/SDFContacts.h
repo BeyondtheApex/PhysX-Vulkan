@@ -28,15 +28,16 @@ class SDFContacts final : public ComputePass
     {
         PxU32 stage,width,managers,directions;
         PxU32 materials,maxPatches,maxHits,groups;
-        PxU32 patches,points,patchBase,pointBase;
+        PxU32 patches,points,patchBase,pointBase,normalBase;
     };
     Buffer output;
     VkDescriptorSet hitSet=VK_NULL_HANDLE;
+    bool normals=false;
     PxU32 count=0,patchCapacity=0,pointCapacity=0;
 public:
     explicit SDFContacts(Context& context):ComputePass(context) {}
     ~SDFContacts() { output.destroy(device); }
-    bool reserve(PxU32 managers,PxU32 patches,PxU32 points);
+    bool reserve(PxU32 managers,PxU32 patches,PxU32 points,bool edits=false);
     bool grow(const SdfContactStatus& status);
     bool record(VkCommandBuffer cmd,const SdfContactInput& input);
     bool record(VkCommandBuffer cmd,const SDFMeshes&,const SDFQueue&,const SDFPatches&,
@@ -47,6 +48,7 @@ public:
     VkDeviceSize patchOffset() const { return locationOffset()+64ull*count+16ull*((count+127)/128); }
     VkDeviceSize pointOffset() const { return patchOffset()+64ull*patchCapacity; }
     VkDeviceSize forceOffset() const { return pointOffset()+16ull*pointCapacity; }
-    VkDeviceSize resultBytes() const { return forceOffset()+16ull*((pointCapacity+3)/4); }
+    VkDeviceSize resultBytes() const { return normalOffset()+(normals ? 16ull*pointCapacity : 0); }
+    VkDeviceSize normalOffset() const { return forceOffset()+16ull*((pointCapacity+3)/4); }
 };
 } }

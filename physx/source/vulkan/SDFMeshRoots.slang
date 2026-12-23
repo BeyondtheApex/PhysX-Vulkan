@@ -33,6 +33,14 @@ void main(uint3 tid:SV_DispatchThreadID)
     if(h.y>pc.limit-pos || h.z>(pc.limit-pos-h.y)/3) { InterlockedOr(atlas[0],128u); return; }
     uint4 ids=meshes[pos+h.y+3*local];
     if(any(ids.xyz>=h.y) || ids.w>=h.z) { InterlockedOr(atlas[0],128u); return; }
+    if((range.x&4)!=0)
+    {
+        uint rank=meshes[pos+h.y+3*local+2].z;
+        if(rank>=range.w) { InterlockedOr(atlas[0],128u); return; }
+        // Keep BV32 storage order for the streaming reduction. Only the
+        // compact reducer consumes this key. Mesh pairs have no face stream.
+        ids.w=rank;
+    }
 
     float4 r=asfloat(descriptors[src+1]),q=asfloat(descriptors[5*lo+2]);
     float3 t=asfloat(descriptors[5*lo+3].xyz);
@@ -41,7 +49,7 @@ void main(uint3 tid:SV_DispatchThreadID)
     {
         float3 p=asfloat(meshes[pos+ids[k]].xyz);
         float3 v=rotateInv(r,rotate(r,p)*asfloat(s.xyz));
-        float3 point=range.x==3 ? v : rotate(q,v)+t;
+        float3 point=(range.x&3)==3 ? v : rotate(q,v)+t;
         if(!all(isfinite(point))) InterlockedOr(atlas[0],128u);
         roots[3*i+k]=uint4(asuint(point),tags[k]);
     }

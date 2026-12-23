@@ -31,7 +31,12 @@ float3 shape(float3 x,Pair p) { return rotateInv(p.rotation,rotate(p.rotation,x)
 float3 projectBary(float3 x)
 {
     // Orthogonal projection onto u+v+w=1, followed by edge/vertex clamping.
+#ifdef PX_SDF_EDIT
+    precise float3 projected=x-(1.0/3.0)*(x.x+x.y+x.z-1.0);
+    x=projected;
+#else
     x=mad(-(1.0/3.0),x.x+x.y+x.z-1.0,x);
+#endif
     if(x.y<0 && x.z<0) return float3(1,0,0);
     if(x.x<0 && x.z<0) return float3(0,1,0);
     if(x.x<0 && x.y<0) return float3(0,0,1);
@@ -47,6 +52,22 @@ float3 projectBary(float3 x)
     return x;
 }
 
+void subdivide(inout float3 a,inout float3 b,inout float3 c,uint sub,uint depth)
+{
+    [loop] for(uint j=depth;j>0;j--)
+    {
+        uint child=(sub>>(2*(j-1)))&3;
+        float3 ab=(a+b)*0.5,bc=(b+c)*0.5,ca=(c+a)*0.5;
+        if(child==0) { b=ab; c=ca; }
+        else if(child==1) { a=ab; c=bc; }
+        else if(child==2) { a=ca; b=bc; }
+        else { a=ab; b=bc; c=ca; }
+    }
+}
+
+#ifdef PX_SDF_EDIT
+#include "SDFEdit.slangh"
+#else
 float3 search(SdfField s,float3 a,float3 b,float3 c)
 {
     const float third=1.0/3.0;
@@ -96,15 +117,7 @@ Candidate collide(SdfField s,Triangle t,Pair p)
         c=rotateInv(p.toB,c)+offset;
     }
     uint depth=t.sub>>26;
-    [loop] for(uint j=depth;j>0;j--)
-    {
-        uint child=(t.sub>>(2*(j-1)))&3;
-        float3 ab=(a+b)*0.5,bc=(b+c)*0.5,ca=(c+a)*0.5;
-        if(child==0) { b=ab; c=ca; }
-        else if(child==1) { a=ab; c=bc; }
-        else if(child==2) { a=ca; b=bc; }
-        else { a=ab; b=bc; c=ca; }
-    }
+    subdivide(a,b,c,t.sub,depth);
     // Radii transform by the largest singular value of the inverse
     // scale. Keep the signs in vertex(), shape() and normal transforms.
     float3 extent=abs(p.scale);
@@ -158,6 +171,7 @@ Candidate collide(SdfField s,Triangle t,Pair p)
     r.separation=sep;
     return r;
 }
+#endif
 
 [numthreads(128,1,1)]
 void main(uint3 tid:SV_DispatchThreadID)
@@ -171,7 +185,11 @@ void main(uint3 tid:SV_DispatchThreadID)
     if(queued)
     {
         dst=112+12*i+4;
+#ifdef PX_SDF_EDIT
+        if((pc.width&1)==0) results[dst+7]=0;
+#else
         results[dst+7]=0;
+#endif
         if(pc.level!=4) root=results[pc.keys+2*i];
         if(root>=pc.count) { InterlockedOr(atlas[0],1); return; }
     }
@@ -182,13 +200,32 @@ void main(uint3 tid:SV_DispatchThreadID)
        !all(isfinite(t.a)) || !all(isfinite(t.b)) || !all(isfinite(t.c)))
     { InterlockedOr(atlas[0],1); return; }
     Pair p=pairs[t.pair];
+    if(queued)
+    {
+        uint kernel=(p.mode&4)==0 ? 1u : 2u;
+        if((pc.width&kernel)==0) { InterlockedOr(atlas[0],2); return; }
+#ifdef PX_SDF_EDIT
+        if(kernel!=2) return;
+#else
+        if(kernel!=1) return;
+#endif
+        p.mode&=~4u;
+    }
     uint address=0;
     if(p.slot<pc.slots) address=atlas[1+p.slot];
     if(address==0 || p.mode>3 || (p.mode!=1 && depth!=0) || any(p.scale==0) ||
        !all(isfinite(p.scale)) || !isfinite(p.distance) || !all(isfinite(p.rotation)) ||
        !all(isfinite(p.toB)) || !all(isfinite(p.offset)))
     { InterlockedOr(atlas[0],2); return; }
-    Candidate r=collide(sdfLoad(address),t,p);
+    SdfField field=sdfLoad(address);
+#ifdef PX_SDF_EDIT
+    // The callback path measures grid positions from the cooked origin,
+    // applying the dense half-cell shift only when sampling.
+    field.lower=asfloat(uint3(atlas[address],atlas[address+1],atlas[address+2]));
+    precise float3 upper=field.lower+field.dx*float3(field.dims-uint(field.block==0));
+    field.upper=upper;
+#endif
+    Candidate r=collide(field,t,p);
     if(!all(isfinite(r.point)) || !all(isfinite(r.normal)) || !isfinite(r.separation))
     { InterlockedOr(atlas[0],4); return; }
     if(queued)

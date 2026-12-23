@@ -48,6 +48,9 @@ struct Collision : ContactLog, PxContactModifyCallback
 {
     unsigned calls=0,edited=0,patches=0,zeroNormals=0;
     float deepest=0,maxError=0;
+    struct Sample { PxVec3 point,normal; float separation; };
+    bool capture=false;
+    std::vector<Sample> samples;
     void onContactModify(PxContactModifyPair* pairs,PxU32 n) override
     {
         ++calls;
@@ -58,6 +61,7 @@ struct Collision : ContactLog, PxContactModifyCallback
             for(unsigned k=0;k<set.size();k++)
             {
                 valid &= set.getPoint(k).isFinite() && set.getNormal(k).isNormalized();
+                if(capture) samples.push_back({set.getPoint(k),set.getNormal(k),set.getSeparation(k)});
                 set.setMaxImpulse(k,0.125f);
             }
         }
@@ -151,6 +155,7 @@ static bool collide(PxPhysics& physics,DeviceContext& ctx,PxSolverType::Enum sol
     for(unsigned i=0;i<6;++i)
     {
         log=Collision();
+        log.capture=modify && (i==0 || i==4);
         if(i==3) body->setGlobalPose(PxTransform(0,4,0));
         if(i==0 || i==4)
         {
@@ -190,10 +195,14 @@ static bool collide(PxPhysics& physics,DeviceContext& ctx,PxSolverType::Enum sol
 #endif
         const auto w=body->getAngularVelocity();
         std::fprintf(trace,"SDF_COLLIDE %u %u %u %u %u %u %u %u %u %u %u %.9g %.9g %.9g %.9g"
-                     " %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n",
+                     " %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g",
                      unsigned(solver),unsigned(modify),mode,i,log.found,log.persist,log.lost,log.patches,
                      log.points,log.edited,log.zeroNormals,log.deepest,log.impulse,pose.p.y,v.y,pose.p.x,pose.p.z,
                      pose.q.x,pose.q.y,pose.q.z,pose.q.w,v.x,v.z,w.x,w.y,w.z);
+        for(const auto& s:log.samples)
+            std::fprintf(trace," %.9g %.9g %.9g %.9g %.9g %.9g %.9g",s.point.x,s.point.y,s.point.z,
+                         s.normal.x,s.normal.y,s.normal.z,s.separation);
+        std::fputc('\n',trace);
         ok &= log.valid && pose.isValid() && v.isFinite();
         if(!log.valid || !pose.isValid() || !v.isFinite())
             std::fprintf(stderr,"SDF invalid at %u valid %d normal deviation %.9g pose %d v %d\n",

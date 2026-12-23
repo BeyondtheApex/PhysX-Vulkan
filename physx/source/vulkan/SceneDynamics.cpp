@@ -348,7 +348,8 @@ bool SceneDynamics::collideSdf(PxU32 materials)
         const PxU32 slot=sdfPairs.slots[i];
         if(u.mTransformCache0>=bounds.size() || u.mTransformCache1>=bounds.size() ||
            !sdfContacts.meshes.add(geometryCache,sceneShapes.output(),instance(a,u.mTransformCache0),
-                instance(b,u.mTransformCache1),slot,seed(cm,bucket.outputs[slot]))) return false;
+                instance(b,u.mTransformCache1),slot,seed(cm,bucket.outputs[slot]),
+                (u.mFlags&PxcNpWorkUnitFlag::eMODIFIABLE_CONTACT)!=0)) return false;
     }
     if(!sdfContacts.run(sdf,geometryCache,sceneShapes.output(),buffers[MeshMaterials],materials,getLengthScale()))
         return false;
@@ -723,7 +724,9 @@ bool SceneDynamics::collide()
            buffers[Reports].size,NULL,0,bucket.outputs,n,pointLimit,primitives.slots.begin()) || !bindMeshes() ||
        !sdfContacts.bind(bucket.outputs,sdfPairs.slots.begin(),static_cast<PxU8*>(buffers[Reports].mapped)+sdfBase))
         return false;
-    if(!modify.run(ll,bucket,buffers[Reports],candidates)) { fail("contact modification"); return false; }
+    if(!modify.run(ll,bucket,buffers[Reports],candidates,
+                   sdfContacts.meshes.hasEdits() ? &sdfContacts.stream : nullptr,
+                   sdfBase+64ull*sdfContacts.patches())) { fail("contact modification"); return false; }
     refresh.clear();
     if(!refresh.reserve(candidates)) return false;
     // Size the extra writeback area by the actual regenerated patch counts.

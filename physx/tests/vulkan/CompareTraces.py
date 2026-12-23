@@ -434,12 +434,23 @@ def compare_sdf_collisions(reference, candidate):
     numeric = [0]*3
     initial = {}
     singular = False
+    samples, sample_error = 0, 0.0
     for key, a, b in zip(order, reference, candidate):
         left, right = a.split(), b.split()
-        if (len(left) != 27 or len(right) != 27 or left[0] != "SDF_COLLIDE" or
+        if (len(left) < 27 or len(right) != len(left) or left[0] != "SDF_COLLIDE" or
                 left[:8] != right[:8] or tuple(map(int, left[1:5])) != key):
             raise ValueError(f"SDF scene identity or event mismatch: {a} / {b}")
-        solver, edit, _, step = key
+        solver, edit, mode, step = key
+        reset = step in (0, 4)
+        size = int(left[10]) if reset and edit else 0
+        if len(left) != 27 + 7*size:
+            raise ValueError(f"Invalid SDF callback sample count: {key}")
+        samples += size
+        for j, (x, y) in enumerate(zip(left[27:], right[27:])):
+            diff = abs(float(x)-float(y))
+            if not math.isfinite(diff) or diff > 2e-6:
+                raise ValueError(f"SDF callback {key}, point {j//7}, field {j%7}: {x} / {y}")
+            sample_error = max(sample_error, diff)
         for source, row in (("CUDA", left), ("Vulkan", right)):
             patches, points, edited, zero = map(int, row[8:12])
             impulse = float(row[13])
@@ -470,16 +481,18 @@ def compare_sdf_collisions(reference, candidate):
         counts[category] += 1
         if left[8:11] != right[8:11]:
             differences[category] += 1
-            if category == 0:
+            if category != 1:
                 raise ValueError(f"SDF manifold count mismatch: {a} / {b}")
         outside = False
-        for j, (x, y) in enumerate(zip(left[12:], right[12:])):
+        strict = category == 0 or (solver == 0 and not edit) or (edit and (reset or mode == 2))
+        for j, (x, y) in enumerate(zip(left[12:27], right[12:27])):
             diff = abs(float(x)-float(y))
             outside |= diff > 2e-6
-            if not math.isfinite(diff) or ((category == 0 or (solver == 0 and not edit)) and diff > 2e-6):
+            if not math.isfinite(diff) or (strict and diff > 2e-6):
                 raise ValueError(f"SDF scene field {j} differs: {a} / {b}")
             worst[category][j] = max(worst[category][j], diff)
         numeric[category] += int(outside)
+    print(f"SDF callback: {samples} ordered points, max abs {sample_error:.9g}")
     for i, name in enumerate(("regular GPU", "after CUDA zero normal", "modified")):
         w = worst[i]
         print(f"SDF scene {name}: {counts[i]} frames, {differences[i]} manifold count differences, "

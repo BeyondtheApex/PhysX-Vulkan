@@ -5,6 +5,7 @@ struct Params { uint jobs,width,stage; };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> input;
 [[vk::binding(1,0)]] RWStructuredBuffer<uint4> packet;
+[[vk::binding(2,0)]] StructuredBuffer<uint4> sdfNormals;
 
 uint faceAt(uint word)
 {
@@ -18,7 +19,7 @@ void putWord(uint word,uint value)
 void expand(uint id,uint4 a,uint4 b)
 {
     packet[2*id+1].w=0;
-    // a: first patch, first point, face index word (or none), output base.
+    // a: first patch, first point, face word or SDF normal vector, output base.
     // b: patch count, point count, flags, pair impulse limit.
     uint total=0;
     for(uint i=0;i<b.x;i++) {
@@ -29,6 +30,7 @@ void expand(uint id,uint4 a,uint4 b)
     }
     if(total!=b.y) return;
     bool average=(b.z&256)!=0;
+    bool field=(b.z&512)!=0;
     uint count=total;
     if(average) for(uint i=0;i<b.x;i++)
         if(((input[a.x+4*i+2].w>>16)&255)>1) count++;
@@ -51,10 +53,12 @@ void expand(uint id,uint4 a,uint4 b)
             uint pt=pts+4*cursor;
             packet[pt]=j<extra ? asuint(sum*(1.0/float(n))) : input[a.y+src];
             packet[pt+1]=uint4(0,0,0,b.w);
-            packet[pt+2]=normal;
+            // An inserted average inherits the first point's normal.
+            if(field) packet[pt+2]=uint4(sdfNormals[a.z+src].xyz,normal.w);
+            else packet[pt+2]=normal;
             packet[pt+3]=uint4(mat.w>>24,(meta.x>>16)|(meta.y<<16),mat.y,mat.x);
             putWord(force+cursor,0);
-            if(a.z!=0xffffffffu) putWord(force+count+cursor,faceAt(a.z+src));
+            if(!field && a.z!=0xffffffffu) putWord(force+count+cursor,faceAt(a.z+src));
             cursor++;
         }
     }

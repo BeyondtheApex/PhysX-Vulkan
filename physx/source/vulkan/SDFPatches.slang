@@ -24,6 +24,7 @@ float3 normalAt(uint i)
     return asfloat(uint3(hits[k],hits[k+1],hits[k+2]));
 }
 #include "SDFReduction.slangh"
+#include "SDFEditReduction.slangh"
 
 uint lowerBound(uint lo,uint hi,uint pair)
 {
@@ -85,6 +86,46 @@ uint process(uint lane,uint manager,uint4 frame,out uint first,out uint count)
         startDir=prev.x+prev.y;
     }
     if(frame.x!=startDir || (manager+1==pc.managers && frame.x+frame.y!=pc.directions)) return 2048;
+    if((descriptors[5*frame.x+4].x&4)!=0)
+    {
+        uint total=0,next=0;
+        bool bad=false;
+        for(uint depth=0;depth<9;depth++)
+        {
+            uint level=4+12*depth;
+            uint start=status[level+7],n=status[level+8];
+            if(start!=next || start>status[1] || n>status[1]-start) return 1024;
+            next+=n;
+            if(n==0) continue;
+            if(hits[12*(next-1)+3]>=pc.directions) return 1024;
+            uint lo=lowerBound(start,next,frame.x),hi=lowerBound(lo,next,frame.x+frame.y);
+            first+=lo-start;
+            if(frame.y==2 && depth!=0 && lo!=hi) return 1024;
+            if(total+hi-lo<=1024)
+            {
+                for(uint j=lo+lane;j<hi;j+=32)
+                {
+                    uint sub=hits[12*j+1];
+                    if((sub>>26)!=depth || !all(isfinite(pointAt(j))) || !all(isfinite(normalAt(j))) ||
+                       (j>lo && hits[12*j+3]==hits[12*(j-1)+3] && nearRank(j-1)>=nearRank(j))) bad=true;
+                    ids[total+(j-lo)]=j;
+                }
+            }
+            total+=hi-lo;
+        }
+        if(next!=status[1] || voteMask(bad,lane)!=0) return 1024;
+        if(total==0) return 0;
+        if(total<=1024)
+        {
+            uint error=editLeaves(lane,total,7*pc.directions+4*manager,count);
+            if(error!=512) return error;
+            // More than 128 provisional groups can still fit after the
+            // streaming reducer coalesces neighbors. Replay all hits.
+            count=0;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        first=0;
+    }
     uint next=0;
     for(uint depth=0;depth<9;depth++)
     {

@@ -51,10 +51,11 @@ void main(uint3 tid:SV_DispatchThreadID)
     bool keep=filter.x>0 && filter.x<4;
     job.x=filter.w+descriptors[header+1+i/128].y;
     uint roots=keep ? packet[a+2].w : 0;
-    direction(a,b,job.y,job.x,dual?0:1,job.z,q,t,distance,keep);
+    uint edit=mx.z<<2;
+    direction(a,b,job.y,job.x,edit|(dual?0u:1u),job.z,q,t,distance,keep);
     if(dual)
     {
-        direction(b,a,job.y+1,job.x+roots,3,job.z,q,t,distance,keep);
+        direction(b,a,job.y+1,job.x+roots,edit|3u,job.z,q,t,distance,keep);
         if(keep) roots+=packet[b+2].w;
     }
     uint frame=7*pc.directions+4*i;

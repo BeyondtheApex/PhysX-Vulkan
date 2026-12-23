@@ -1,0 +1,202 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// GuCollisionSDF and GuContactMeshMesh use analytic gradients for the
+// search but central differences for the final contact. Keep those rules
+// separate from the quantized texture weights of the CUDA narrow phase.
+float editValue(SdfField s,uint base,uint index,uint bytes)
+{
+    if(bytes==4) return asfloat(atlas[base+index]);
+    uint code=bytes==1 ? ((atlas[base+(index>>2)]>>(8*(index&3)))&255) :
+                        ((atlas[base+(index>>1)]>>(16*(index&1)))&65535);
+    precise float scale=s.range*(bytes==1 ? 1.0/255.0 : 1.0/65535.0);
+    precise float value=float(code)*scale+s.minimum;
+    return value;
+}
+
+float4 editSample(SdfField s,float3 f)
+{
+    uint3 dims=s.dims,base=0;
+    uint address=s.coarse,bytes=4;
+    precise float3 q=f;
+    if(s.block==0) q-=0.5;
+    else
+    {
+        uint3 cells=s.dims/s.block;
+        q=f*(1.0/float(s.block));
+        uint3 cell=min(uint3(q),cells-1);
+        uint slot=atlas[s.starts+sdfIndex(cell,cells)];
+        dims=cells+1;
+        if(slot!=0xffffffffu)
+        {
+            uint3 block=uint3(slot,slot>>10,slot>>20)&1023;
+            base=block*(s.block+1);
+            q=max(float3(0),f-float3(cell*s.block));
+            dims=s.block+1;
+            address=s.fine;
+            bytes=s.bytes;
+        }
+    }
+    uint3 lo=min(uint3(max(q,0.0)),max(dims,2u)-2);
+    precise float3 t=q-float3(lo);
+    // A one-sample dimension contributes no derivative. Do not read the
+    // following field when handling such a degenerate dense axis.
+    uint3 stride=min(dims-1,1u);
+    uint3 pitch=address==s.fine ? s.textureSize : dims;
+    precise float4 row0,row1;
+    [unroll] for(uint j=0;j<4;j++)
+    {
+        uint3 at=base+lo+uint3(0,j&1,j>>1)*stride;
+        uint index=sdfIndex(at,pitch);
+        row0[j]=editValue(s,address,index,bytes);
+        row1[j]=editValue(s,address,index+stride.x,bytes);
+    }
+    precise float4 dx=row1-row0;
+    precise float4 x=row0+t.x*dx;
+    precise float2 dy=x.yw-x.xz;
+    precise float2 y=x.xz+t.y*dy;
+    precise float2 gx=dx.xz+(dx.yw-dx.xz)*t.y;
+    precise float dz=y.y-y.x;
+    precise float4 result=float4(gx.x+(gx.y-gx.x)*t.z,dy.x+(dy.y-dy.x)*t.z,dz,y.x+t.z*dz);
+    return result;
+}
+
+float editDot(float3 a,float3 b)
+{
+    precise float v=a.x*b.x+a.y*b.y+a.z*b.z;
+    return v;
+}
+float editSq(float3 a) { return editDot(a,a); }
+// Correct the final rounding of sqrt and reciprocal separately. Even a
+// single ULP in a descent step can move a later tap across a sparse block.
+float editReciprocal(float x)
+{
+    precise float q=1.0/x;
+    return mad(mad(-q,x,1.0),q,q);
+}
+float editLength(float3 a)
+{
+    precise float v=editSq(a);
+    precise float r=sqrt(v);
+    if(!(r>0)) return 0;
+    return mad(mad(-r,r,v),0.5/r,r);
+}
+float3 editUnit(float3 a)
+{
+    precise float n=editLength(a);
+    return n>0.0 ? a*editReciprocal(n) : float3(0);
+}
+
+float3 editGrid(SdfField s,float3 position,out float3 diff)
+{
+    precise float margin=s.block==0 ? s.dx*0.5 : 0.0;
+    precise float3 clamped=clamp(position,s.lower+margin,s.upper+margin);
+    diff=position-clamped;
+    precise float3 f=(clamped-s.lower)*s.invDx;
+    return f;
+}
+
+float4 editDistance(SdfField s,float3 position)
+{
+    float3 diff;
+    float3 f=editGrid(s,position,diff);
+    float edge=s.block==0 ? 0.5 : 0.0;
+    float4 r=editSample(s,clamp(f,edge,float3(s.dims)+edge));
+    float d=editLength(diff);
+    return float4(d>0 ? diff : r.xyz,r.w+d);
+}
+
+float3 editNormal(SdfField s,float3 position,float3 f)
+{
+    bool interior=all(f>=1.0) && all(f<=float3(s.dims)-2.0);
+    float3 g;
+    [loop] for(uint axis=0;axis<3;axis++)
+    {
+        float3 u=0;
+        u[axis]=1;
+        if(interior) g[axis]=editSample(s,f+u).w-editSample(s,f-u).w;
+        else g[axis]=editDistance(s,position+s.dx*u).w-editDistance(s,position-s.dx*u).w;
+    }
+    return editUnit(g*(0.5/s.dx));
+}
+
+float3 editSearch(SdfField s,float3 a,float3 b,float3 c,float3 center)
+{
+    precise float3 uvw=1.0/3.0;
+    float4 d;
+    [loop] for(uint i=0;i<4;i++) d[i]=editDistance(s,i==0 ? a : i==1 ? b : i==2 ? c : center).w;
+    if(d.x<min(d.y,min(d.z,d.w))) uvw=float3(1,0,0);
+    else if(d.y<min(d.z,d.w)) uvw=float3(0,1,0);
+    else if(d.z<d.w) uvw=float3(0,0,1);
+    precise float stepSize=0.25;
+    [loop] for(uint iter=0;iter<32;iter++)
+    {
+        precise float3 x=a*uvw.x+b*uvw.y+c*uvw.z;
+        float3 grad=editDistance(s,x).xyz;
+        precise float n=editLength(grad);
+        precise float3 g=n>0 ? grad*editReciprocal(n) : float3(0.571846586,0.705545099,0.418566116);
+        precise float3 deriv=float3(editDot(g,a-x),editDot(g,b-x),editDot(g,c-x));
+        precise float3 next=projectBary(uvw-stepSize*deriv);
+        float change=editSq(uvw-next);
+        uvw=next;
+        if(change<1.e-10) break;
+        stepSize*=0.8;
+    }
+    precise float3 point=a*uvw.x+b*uvw.y+c*uvw.z;
+    return point;
+}
+
+Candidate collide(SdfField s,Triangle t,Pair p)
+{
+    Candidate r=(Candidate)0;
+    float3 a=t.a,b=t.b,c=t.c;
+    if(p.mode==3)
+    {
+        a=rotateInv(p.toB,a-p.offset);
+        b=rotateInv(p.toB,b-p.offset);
+        c=rotateInv(p.toB,c-p.offset);
+    }
+    a=vertex(a,p); b=vertex(b,p); c=vertex(c,p);
+    uint depth=t.sub>>26;
+    subdivide(a,b,c,t.sub,depth);
+    float3 extent=abs(p.scale);
+    float tolerance=p.distance/min(extent.x,min(extent.y,extent.z));
+    precise float3 center=(a+b+c)*(1.0/3.0);
+    float radius=sqrt(max(editSq(a-center),max(editSq(b-center),editSq(c-center))));
+    if(editDistance(s,center).w>=radius+tolerance) return r;
+    r.flags=1;
+    if(p.mode==1 && depth<8 && 256.0*max(editSq(b-a),max(editSq(c-b),editSq(a-c)))>editSq(s.upper-s.lower))
+    {
+        r.flags|=4;
+        return r;
+    }
+    float3 point=editSearch(s,a,b,c,center);
+    float3 diff;
+    float3 f=editGrid(s,point,diff);
+    float edge=s.block==0 ? 0.5 : 0.0;
+    float sep=editSample(s,clamp(f,edge,float3(s.dims)+edge)).w;
+    if(sep>tolerance) return r;
+    precise float3 grad=editNormal(s,point,f);
+    float3 dir=editUnit(grad*abs(sep)+diff);
+    sep+=editDot(dir,diff);
+    if(sep>=tolerance) return r;
+    dir=vertex(dir,p);
+    float n2=editSq(dir);
+    if(n2<1.e-6) return r;
+    float inv=editReciprocal(editLength(dir));
+    dir*=inv;
+    if(p.mode==1 && depth!=0)
+    {
+        float3 n=editUnit(cross(editUnit(b-a),c-a));
+        float side=editDot((s.lower+s.upper)*0.5-a,n);
+        float3 face=editUnit(vertex(n,p)*(side<0 ? 1.0 : -1.0));
+        if(editSq(face)>0) dir=face;
+    }
+    r.flags|=2;
+    r.point=shape(point,p);
+    if(p.mode>=2) r.point=rotate(p.toB,r.point)+p.offset;
+    r.normal=p.mode>=2 ? rotate(p.toB,dir) : -dir;
+    r.separation=sep*inv;
+    return r;
+}

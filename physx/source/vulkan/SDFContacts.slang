@@ -6,7 +6,7 @@ struct Params
 {
     uint stage,width,managers,directions;
     uint materials,maxPatches,maxHits,groups;
-    uint patches,points,patchBase,pointBase;
+    uint patches,points,patchBase,pointBase,normalBase;
 };
 [[vk::push_constant]] ConstantBuffer<Params> pc;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> reduced;
@@ -187,7 +187,15 @@ void writeManager(uint i,uint lane)
             InterlockedOr(report[0],32768u);
             continue;
         }
-        store4(pc.pointBase+4*(base.y+start+j),asuint(float4(world,v.w)));
+        uint offset=4*(base.y+start+j);
+        store4(pc.pointBase+offset,asuint(float4(world,v.w)));
+        if(pc.normalBase!=0 && (frames[5*dirs.x+4].x&4)!=0)
+        {
+            float3 axis=rotate(q,asfloat(inputData[hit+2].xyz));
+            if(frames[f+1].w==0) axis=-axis;
+            if(!all(isfinite(axis))) InterlockedOr(report[0],32768u);
+            store4(pc.normalBase+offset,uint4(asuint(axis),0));
+        }
     }
 }
 

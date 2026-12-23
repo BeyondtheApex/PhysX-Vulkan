@@ -7,11 +7,12 @@ namespace physx { namespace vk {
 class SDFTriangles final : public ComputePass
 {
     friend class SDFQueue;
+    const bool modifiable;
     struct Params { PxU32 count,pairs,slots,width,level,keys; };
     bool prepare(const Buffer& atlas,PxU32 slots,const Buffer& jobs,PxU32 count,
                  const Buffer& pairs,PxU32 pairCount,const Buffer& output);
 public:
-    explicit SDFTriangles(Context& context):ComputePass(context) {}
+    explicit SDFTriangles(Context& context,bool edit=false):ComputePass(context),modifiable(edit) {}
     bool init();
     // Caller owns barriers, lifetime and the atlas header. Clear atlas[0]
     // before recording and discard the batch if the GPU sets any error bit.

@@ -61,6 +61,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]SceneContactRead.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneSDF.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFTriangles.inl') -or
+                !($dependencies -match 'vulkan[/\\]SDFEditTriangles.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFQueue.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFPatches.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFContacts.inl') -or
@@ -257,6 +258,12 @@ function Invoke-TgsRegression([string]$Reference) {
         ($sdf -match 'OpGroupNonUniform|OpTypeInt 64|OpTypeFloat 16')) {
         throw 'SDF query lost batch validation, explicit FP32 filtering or portable addressing'
     }
+    $edit = spirv-dis "$build/vulkan/SDFEditTriangles.spv"
+    if ($LASTEXITCODE -or !($edit -match 'OpAtomicOr') -or !($edit -match 'OpLoopMerge') -or
+        !($edit -match 'NoContraction') -or !($edit -match 'LocalSize 128 1 1') -or
+        ($edit -match 'OpGroupNonUniform|OpTypeInt 64|OpTypeFloat (16|64)')) {
+        throw 'Modifiable SDF collision lost validation, FP32 arithmetic or portable addressing'
+    }
     $triangles = spirv-dis "$build/vulkan/SDFTriangles.spv"
     if ($LASTEXITCODE -or !($triangles -match 'OpAtomicOr') -or !($triangles -match 'OpLoopMerge') -or
         !($triangles -match 'NoContraction') -or !($triangles -match ' Fma ') -or !($triangles -match 'LocalSize 128 1 1') -or
@@ -437,7 +444,7 @@ function Invoke-TgsRegression([string]$Reference) {
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsSimpleIslandManager.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/PhysXTask.dir/__/__/task/src/TaskManager.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevelAABB.dir/__/__/lowlevelaabb/src/BpFiltering.cpp.obj"
-    $internal = 'lowlevelaabb/include','lowlevel/software/include','lowlevel/common/include/pipeline','lowlevel/api/include','lowleveldynamics/include','common/src','geomutils/src','geomutils/include' | ForEach-Object { "/I$sdk/source/$_" }
+    $internal = 'lowlevelaabb/include','lowlevel/software/include','lowlevel/common/include/pipeline','lowlevel/api/include','lowleveldynamics/include','common/src','geomutils/src','geomutils/src/mesh','geomutils/include' | ForEach-Object { "/I$sdk/source/$_" }
     cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" @internal "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/TgsRegression.cpp" "/Fo$build/tgs.obj" "/Fe$bin/tgs.exe" /link @kernels "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan TGS test compilation failed' }
     & "$bin/tgs.exe" $Reference 2>&1 | Tee-Object -FilePath "$build/tgs.log"

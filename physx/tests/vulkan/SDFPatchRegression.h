@@ -96,6 +96,7 @@ struct PatchReplay
         if(!world.init(n) || pass.begin() || pass.finish() || !pass.init() || !header.create(pass.ctx,sizeof(vk::SdfQueueStatus),true) ||
            !stream.create(pass.ctx,(cases.hits.size()+1)*sizeof(vk::SdfHit),true) ||
            !descriptors.create(pass.ctx,offset+sizeof(cases.frames),true)) return false;
+        std::memset(descriptors.mapped,0,offset);
         auto* frames=reinterpret_cast<vk::SdfFrame*>(static_cast<PxU8*>(descriptors.mapped)+offset);
         auto submit=[&](unsigned error) {
             auto& queue=*static_cast<vk::SdfQueueStatus*>(header.mapped);

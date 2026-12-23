@@ -1,0 +1,240 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// GuContactReduction keeps a rolling buffer of 32 contacts per normal.
+// The child frontiers arrive breadth first. Order each direction by
+// descending BV4 rank and child path to reconstruct stack traversal.
+bool laterLeaf(uint a,uint b)
+{
+    if(a==0xffffffffu || b==0xffffffffu) return b>a;
+    uint pa=hits[12*a+3],pb=hits[12*b+3];
+    if(pa!=pb) return pa<pb;
+    uint x=hits[12*a+2],y=hits[12*b+2];
+    if(x!=y) return x>y;
+    uint u=hits[12*a+1],v=hits[12*b+1];
+    return ((u&65535)<<(16-2*(u>>26)))>((v&65535)<<(16-2*(v>>26)));
+}
+
+void sortLeaves(uint lane,uint n)
+{
+    uint m=1;
+    while(m<n) m*=2;
+    for(uint i=n+lane;i<m;i+=32) ids[i]=0xffffffffu;
+    GroupMemoryBarrierWithGroupSync();
+    for(uint span=2;span<=m;span*=2)
+    {
+        for(uint step=span/2;step>0;step/=2)
+        {
+            for(uint j=lane;j<m/2;j+=32)
+            {
+                uint i=j+(j&~(step-1)),a=ids[i],b=ids[i+step];
+                if(laterLeaf(a,b)!=((i&span)==0))
+                {
+                    ids[i]=b;
+                    ids[i+step]=a;
+                }
+            }
+            GroupMemoryBarrierWithGroupSync();
+        }
+    }
+}
+
+float guDot(float3 a,float3 b)
+{
+    precise float v=a.x*b.x+a.y*b.y+a.z*b.z;
+    return v;
+}
+float planarDistance(float3 p,float3 axis)
+{
+    precise float h=guDot(p,axis);
+    precise float d=guDot(p,p)-h*h;
+    return d;
+}
+uint reduceAnchors(uint lane,uint n,float3 axis,float4 q,float3 t)
+{
+    if(n<=5) return n;
+    uint all=n==32 ? 0xffffffffu : (1u<<n)-1;
+    uint id=lane<n ? merged[lane] : merged[0];
+    float4 point=pointAt(id);
+    float3 v=rotate(q,point.xyz)+t;
+    projected[lane]=v;
+    uint a=highest(all,planarDistance(v,axis),lane);
+    float3 delta=v-projected[a];
+    uint b=highest(all,planarDistance(delta,axis),lane);
+    if(a==b) return 1;
+    precise float3 edge=cross(projected[a]-projected[b],axis);
+    float side=guDot(delta,edge);
+    uint others=all^(1u<<a)^(1u<<b);
+    uint c=highest(others,side,lane);
+    // The minimum uses <=, so the last tied lane wins.
+    uint d=31-highest(reversebits(others),guDot(projected[31-lane]-projected[a],edge)*(-1.0),lane);
+    uint4 anchors=uint4(a,b,c,d);
+    float best=asfloat(0x7f7fffffu);
+    uint cluster=0;
+    for(uint j=0;j<4;j++)
+    {
+        float3 w=projected[anchors[j]]-v;
+        float dist=guDot(w,w);
+        if(dist<best) { cluster=j; best=dist; }
+    }
+    scores[lane]=point.w;
+    labels[lane]=cluster;
+    GroupMemoryBarrierWithGroupSync();
+    if(lane<4)
+    {
+        uint winner=anchors[lane];
+        float depth=scores[winner]-0.001;
+        for(uint i=0;i<n;i++)
+            if(labels[i]==lane && scores[i]<depth) { depth=scores[i]; winner=i; }
+        masks[lane]=winner;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint rest=all;
+    for(uint j=0;j<4;j++) rest&=~(1u<<masks[j]);
+    uint extra=highest(rest,-point.w,lane);
+    if(lane<4) labels[lane]=merged[masks[lane]];
+    if(lane==4) labels[4]=merged[extra];
+    GroupMemoryBarrierWithGroupSync();
+    if(lane<5) merged[lane]=labels[lane];
+    GroupMemoryBarrierWithGroupSync();
+    return 5;
+}
+
+groupshared uint acceptedBits[32];
+groupshared float editDepth[128];
+
+// PxSort's pivot and selection tie rules determine patch order, which
+// affects sequential constraint impulses. Only sort seed IDs, never payload.
+void swapGroup(uint i,uint j)
+{
+    uint v=merged[i]; merged[i]=merged[j]; merged[j]=v;
+}
+void sortGroups(uint n)
+{
+    for(uint i=0;i<n;i++) merged[i]=i;
+    if(n<2) return;
+    // Each partition leaves the pivot in its final position. Both smaller
+    // subranges are independent, reuse the leaf scratch for the stack.
+    uint sp=0;
+    ids[sp++]=(n-1)<<8;
+    while(sp>0)
+    {
+        uint range=ids[--sp];
+        uint lo=range&255,hi=range>>8;
+        if(hi-lo<5)
+        {
+            for(uint i=lo;i<hi;i++)
+            {
+                uint best=i;
+                for(uint j=i+1;j<=hi;j++)
+                    if(editDepth[merged[j]]<editDepth[merged[best]]) best=j;
+                swapGroup(i,best);
+            }
+            continue;
+        }
+        uint mid=(lo+hi)/2;
+        if(editDepth[merged[mid]]<editDepth[merged[lo]]) swapGroup(mid,lo);
+        if(editDepth[merged[hi]]<editDepth[merged[lo]]) swapGroup(hi,lo);
+        if(editDepth[merged[hi]]<editDepth[merged[mid]]) swapGroup(hi,mid);
+        swapGroup(mid,hi-1);
+        float pivot=editDepth[merged[hi-1]];
+        uint a=lo,b=hi-1;
+        for(;;)
+        {
+            do { a++; } while(editDepth[merged[a]]<pivot);
+            do { b--; } while(editDepth[merged[b]]>pivot);
+            if(a>=b) break;
+            swapGroup(a,b);
+        }
+        swapGroup(a,hi-1);
+        if(a>lo+1) ids[sp++]=lo|((a-1)<<8);
+        if(hi>a+1) ids[sp++]=(a+1)|(hi<<8);
+    }
+}
+
+uint editLeaves(uint lane,uint n,uint frame,out uint count)
+{
+    count=0;
+    sortLeaves(lane,n);
+    float4 q=asfloat(descriptors[frame]);
+    float3 t=asfloat(descriptors[frame+1].xyz);
+    float sign=descriptors[frame+1].w==0 ? -1.0 : 1.0;
+    uint live=0;
+    for(uint i=32*lane;i<min(n,32*lane+32);i++) live|=1u<<(i&31);
+    uint active=voteMask(live!=0,lane);
+    while(active!=0)
+    {
+        if(count>=128) return 512;
+        labels[lane]=lane*32+firstbitlow(live|0x80000000u);
+        GroupMemoryBarrierWithGroupSync();
+        uint seed=ids[labels[firstbitlow(active)]];
+        float3 normal=normalAt(seed);
+        uint match=0;
+        float deepest=asfloat(0x7f7fffffu);
+        for(uint bits=live;bits!=0;bits&=bits-1)
+        {
+            uint i=ids[lane*32+firstbitlow(bits)];
+            if(i==seed || guDot(normalAt(i),normal)>=0.9995)
+            {
+                match|=bits&(~bits+1);
+                deepest=min(deepest,pointAt(i).w);
+            }
+        }
+        live&=~match;
+        acceptedBits[lane]=match;
+        uint chunks=voteMask(match!=0,lane);
+        uint best=highest(chunks,-deepest,lane);
+        if(lane==0) editDepth[count]=-scores[best];
+        uint used=0;
+        float3 worldNormal=rotate(q,normal)*sign;
+        for(uint parts=chunks;parts!=0;parts&=parts-1)
+        {
+            uint chunk=firstbitlow(parts);
+            uint remaining=acceptedBits[chunk];
+            while(remaining!=0)
+            {
+                uint at=used+before(remaining,lane);
+                if(at<32 && ((remaining>>lane)&1)!=0) merged[at]=ids[chunk*32+lane];
+                uint take=min(32-used,countbits(remaining));
+                for(uint j=0;j<take;j++) remaining&=remaining-1;
+                used+=take;
+                GroupMemoryBarrierWithGroupSync();
+                if(used==32) used=reduceAnchors(lane,used,worldNormal,q,t);
+            }
+        }
+        used=reduceAnchors(lane,used,worldNormal,q,t);
+        if(lane<5) retained[count*6+lane]=lane<used ? merged[lane] : 0;
+        if(lane==0) { sizes[count]=used; normals[count]=normal; }
+        count++;
+        active=voteMask(live!=0,lane);
+    }
+    if(lane==0) sortGroups(count);
+    GroupMemoryBarrierWithGroupSync();
+    uint kept=0;
+    for(uint j=0;j<count;j++)
+    {
+        uint slot=merged[j];
+        if(editDepth[slot]==asfloat(0x7f7fffffu)) continue;
+        float3 selected=normals[slot];
+        if(lane<5) ids[6*kept+lane]=retained[6*slot+lane];
+        if(lane==0) ids[6*kept+5]=sizes[slot];
+        kept++;
+        for(uint i=j+1+lane;i<count;i+=32)
+        {
+            uint other=merged[i];
+            if(guDot(selected,normals[other])>0.85) editDepth[other]=asfloat(0x7f7fffffu);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    GroupMemoryBarrierWithGroupSync();
+    for(uint i=lane;i<kept;i+=32)
+    {
+        sizes[i]=ids[6*i+5];
+        normals[i]=normalAt(ids[6*i]);
+        for(uint k=0;k<sizes[i];k++) retained[6*i+k]=ids[6*i+k];
+    }
+    GroupMemoryBarrierWithGroupSync();
+    count=kept;
+    return 0;
+}

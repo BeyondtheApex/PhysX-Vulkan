@@ -5,6 +5,13 @@ namespace physx { namespace vk {
 bool SDFTriangles::init()
 {
     if(pipeline) return true;
+    if(modifiable)
+    {
+        static const PxU32 edit[]={
+#include "SDFEditTriangles.inl"
+        };
+        return !pool && create(edit,sizeof(edit),sizeof(Params),4);
+    }
     static const PxU32 code[]={
 #include "SDFTriangles.inl"
     };
