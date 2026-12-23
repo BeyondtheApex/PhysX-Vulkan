@@ -77,6 +77,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]DirectRigid.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsAverage.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationInertia.inl') -or
+                !($dependencies -match 'vulkan[/\\]ArticulationAcceleration.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationPropagation.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsBodies.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsContacts.inl') -or
@@ -220,6 +221,11 @@ function Invoke-TgsRegression([string]$Reference) {
     $module = spirv-dis "$build/vulkan/TgsAverage.spv"
     if ($LASTEXITCODE -or !($module -match 'NoContraction')) {
         throw 'TGS shader lost NoContraction decorations'
+    }
+    $acceleration = spirv-dis "$build/vulkan/ArticulationAcceleration.spv"
+    if ($LASTEXITCODE -or !($acceleration -match 'NoContraction') -or !($acceleration -match ' Fma ') -or
+        !($acceleration -match 'OpAtomicOr') -or ($acceleration -match 'OpGroupNonUniform|OpTypeFloat 16')) {
+        throw 'Articulation acceleration lost FP32 arithmetic, validation or subgroup independence'
     }
     $propagation = spirv-dis "$build/vulkan/ArticulationPropagation.spv"
     if ($LASTEXITCODE -or !($propagation -match 'NoContraction') -or !($propagation -match ' Fma ') -or

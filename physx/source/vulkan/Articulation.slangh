@@ -46,4 +46,6 @@ uint worldBase(uint j) { return velocityBase(p.links)+2*j; }
 uint subtreeBase(uint i) { return (p.local!=0?worldBase(p.dofs):base(p.links))+13*i; }
 uint projectionBase(uint j) { return subtreeBase(p.links)+6*j; }
 uint inverseBase(uint a) { return projectionBase(p.dofs)+9*a; }
+uint accelBase(uint i) { return inverseBase(p.trees)+8*i; }
+uint jointBase(uint j) { return accelBase(p.links)+j; }
 float3 read3(uint dst) { return asfloat(scratch[dst].xyz); }

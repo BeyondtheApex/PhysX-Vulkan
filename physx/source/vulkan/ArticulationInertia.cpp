@@ -11,8 +11,12 @@ bool ArticulationInertia::init()
     static const PxU32 reverse[]={
 #include "ArticulationPropagation.inl"
     };
+    static const PxU32 forward[]={
+#include "ArticulationAcceleration.inl"
+    };
     return create(code,sizeof(code),sizeof(Params),4) &&
-           propagation.create(reverse,sizeof(reverse),sizeof(Params),4);
+           propagation.create(reverse,sizeof(reverse),sizeof(Params),4) &&
+           acceleration.create(forward,sizeof(forward),sizeof(Params),4);
 }
 
 bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulation::Vec g,bool substeps,bool local,
@@ -32,6 +36,7 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
     }
     updateBindings(buffers,4);
     propagation.updateBindings(buffers,4);
+    acceleration.updateBindings(buffers,4);
     p={g,trees,links,dofs,substeps?1u:0u,0,0,local?1u:0u};
     output=scratch.handle;
     return true;
@@ -40,12 +45,23 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
 void ArticulationInertia::record(VkCommandBuffer target)
 {
     PX_ASSERT(output);
+    // A previous recording may still be checking the status or exporting
+    // results. Order the transfer before it resets the same status words.
+    VkBufferMemoryBarrier reset={};
+    reset.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    reset.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+    reset.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+    reset.srcQueueFamilyIndex=reset.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    reset.buffer=output;
+    reset.size=16;
+    vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,NULL,1,&reset,0,NULL);
     vkCmdFillBuffer(target,output,0,16,0);
     bind(target);
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
-    for(p.phase=p.local?0u:2u;p.phase<5;++p.phase)
+    for(p.phase=p.local?0u:2u;p.phase<6;++p.phase)
     {
         b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
         vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -54,8 +70,9 @@ void ArticulationInertia::record(VkCommandBuffer target)
         const PxU32 rows=(groups+65534)/65535;
         const PxU32 width=(groups+rows-1)/rows;
         p.rowSize=width*128;
-        if(p.phase==4) propagation.bind(target);
-        vkCmdPushConstants(target,p.phase==4?propagation.pipelineLayout:pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        ComputePass& stage=p.phase==5?acceleration:p.phase==4?propagation:*this;
+        if(p.phase>=4) stage.bind(target);
+        vkCmdPushConstants(target,stage.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
         vkCmdDispatch(target,width,rows,1);
     }
 }

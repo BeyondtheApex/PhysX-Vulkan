@@ -38,6 +38,9 @@ struct Projection
     Vec inverseRow; // row of inverse (S^T I S + armature)
     Vec forces; // qstZ, qstZIcInternal, external effort
 };
+// The SDK combines accelerations in the root's first field only.
+struct Acceleration { Spatial motion,internal,velocity,transmitted; };
+static_assert(sizeof(Acceleration)==128,"Acceleration ABI");
 enum InertiaStatus : uint32_t { BadTree=1, BadLink=2, BadDof=4, BadNumber=8, BadMass=16, BadJoint=32 };
 static_assert(sizeof(WorldColumn)==32 && sizeof(Blocks)==144 && sizeof(Subtree)==208 && sizeof(Projection)==96,"Propagation ABI");
 static_assert(sizeof(Link)==176 && sizeof(Dof)==48 && sizeof(Tree)==16 && sizeof(Motion)==48 && sizeof(Inertia)==240,"Articulation ABI");
