@@ -12,7 +12,7 @@ static PxU32 solveLanes(PxU32 trees)
 
 bool ArticulationInertia::init()
 {
-    static_assert(sizeof(Params)==80,"Inertia constants");
+    static_assert(sizeof(Params)==84,"Inertia constants");
     static const PxU32 code[]={
 #include "ArticulationInertia.inl"
     };
@@ -40,6 +40,9 @@ bool ArticulationInertia::init()
     static const PxU32 velocityCode[]={
 #include "ArticulationVelocity.inl"
     };
+    static const PxU32 mimicCode[]={
+#include "ArticulationMimic.inl"
+    };
     static const PxU32 solveCode[]={
 #include "ArticulationSolve.inl"
     };
@@ -58,6 +61,7 @@ bool ArticulationInertia::init()
            publish.create(publishCode,sizeof(publishCode),sizeof(Params),4) &&
            advance.create(advanceCode,sizeof(advanceCode),sizeof(Params),4) &&
            velocity.create(velocityCode,sizeof(velocityCode),sizeof(Params),4) &&
+           mimic.create(mimicCode,sizeof(mimicCode),sizeof(Params),4) &&
            solver.create(solveCode,sizeof(solveCode),sizeof(Params),4) &&
            joints.create(jointCode,sizeof(jointCode),sizeof(Params),4) &&
            acceleration.create(forward,sizeof(forward),sizeof(Params),4);
@@ -69,7 +73,8 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
 {
     output=VK_NULL_HANDLE;
     hasState=false;
-    if(setup && setup->state && !setup->integrate) return false;
+    const PxU32 mimics=setup?setup->mimics:0;
+    if(setup && (setup->state || mimics) && !setup->integrate) return false;
     if(!trees || links<trees || !(g.w>0) || !PxIsFinite(g.w) || !PxIsFinite(1.f/g.w) ||
        !PxIsFinite(g.x) || !PxIsFinite(g.y) || !PxIsFinite(g.z)) return false;
     if((requests!=NULL)!=(pairs!=0) || (!pairs && pathCapacity)) return false;
@@ -78,9 +83,9 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
                  (!setup->tgs && setup->stepDt!=g.w))) return false;
     const Buffer* buffers[]={&ranges,&input,&motion,&scratch,requests,setup?&setup->input:NULL,setup?setup->state:NULL};
     const PxU64 sizes[]={PxU64(trees)*sizeof(articulation::Tree),PxU64(links)*sizeof(articulation::Link),
-        PxU64(PxMax(1u,dofs))*sizeof(articulation::Dof),bytes(trees,links,dofs,local,pairs,pathCapacity,setup!=NULL,setup && setup->solve,setup && setup->integrate),
+        PxU64(PxMax(1u,dofs))*sizeof(articulation::Dof),bytes(trees,links,dofs,local,pairs,pathCapacity,setup!=NULL,setup && setup->solve,setup && setup->integrate,mimics),
         PxU64(pairs)*sizeof(articulation::SelfImpulse),
-        PxU64(links)*sizeof(articulation::Frame)+PxU64(dofs)*sizeof(articulation::Control),stateBytes(trees,links)};
+        inputBytes(trees,links,dofs,mimics),stateBytes(trees,links)};
     for(PxU32 i=0;i<7;++i)
     {
         if(!buffers[i]) continue;
@@ -104,6 +109,7 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
         if(setup->solve)
         {
             solver.updateBindings(buffers,4);
+            if(mimics) mimic.updateBindings(buffers,4);
             velocity.updateBindings(buffers,4);
             if(setup->integrate)
             {
@@ -121,7 +127,7 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
     }
     p={g,trees,links,dofs,substeps?1u:0u,0,0,local?1u:0u,pairs,pathCapacity,
        setup?setup->stepDt:0.f,setup && setup->tgs?1u:0u,setup?(setup->integrate?3u:setup->solve?2u:1u):0u,
-       0.f,0.f,setup?1.f/setup->stepDt:0.f,0};
+       0.f,0.f,setup?1.f/setup->stepDt:0.f,0,mimics};
     output=scratch.handle;
     return true;
 }
@@ -194,6 +200,7 @@ void ArticulationInertia::recordPreparation(VkCommandBuffer target,bool continui
         vkCmdPushConstants(target,stage.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
         vkCmdDispatch(target,width,rows,1);
     }
+    if(p.mimics) recordSolver(target,mimic,24,0);
 }
 bool ArticulationInertia::recordIteration(VkCommandBuffer target,const articulation::Iteration& it)
 {
@@ -201,7 +208,9 @@ bool ArticulationInertia::recordIteration(VkCommandBuffer target,const articulat
        !PxIsFinite(it.bias) || it.bias<0 || it.order>articulation::AfterContacts) return false;
     p.elapsed=it.elapsed;
     p.bias=it.bias;
-    return recordSolver(target,solver,11,PxU32(it.order)|(it.velocity?4u:0u));
+    const PxU32 flags=PxU32(it.order)|(it.velocity?4u:0u);
+    if(p.mimics && it.order!=articulation::AfterContacts && !recordSolver(target,mimic,25,flags)) return false;
+    return recordSolver(target,solver,11,flags);
 }
 bool ArticulationInertia::recordSubstepForces(VkCommandBuffer target)
 {

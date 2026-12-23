@@ -111,6 +111,7 @@ px_compile_compute(ForceThreshold -emit-spirv-via-glsl -capability GLSL_400+GL_A
 # the SDK's separate FP32 multiply and add through Slang's GLSL emission path.
 px_compile_compute(TgsAverage -emit-spirv-via-glsl -capability GLSL_330+GL_ARB_gpu_shader5)
 px_compile_compute(ArticulationAcceleration -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
+px_compile_compute(ArticulationMimic -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(ArticulationSolve -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(ArticulationVelocity -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(ArticulationStep -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)

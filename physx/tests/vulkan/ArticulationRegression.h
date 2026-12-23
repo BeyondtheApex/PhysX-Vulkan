@@ -229,6 +229,62 @@ struct DeviceBatch
         return dispatch(0) && !std::memcmp(raw+offset,reference.data(),reference.size()) &&
                bind(b,scratch) && dispatch(0);
     }
+    bool mimicGuards(const Batch& b)
+    {
+        // Keep the existing pair stack live and address a distant ancestor
+        // on a 128-link chain. Both tables have their exact required sizes.
+        const uint32_t nt=uint32_t(b.trees.size()),nl=uint32_t(b.links.size()),nd=uint32_t(b.dofs.size());
+        const uint32_t np=uint32_t(b.requests.size()),tree=9;
+        const auto& t=b.trees[tree];
+        const uint32_t a=t.first+1,z=t.first+t.count-1;
+        if(t.count!=128 || !b.links[a].dofs || !b.links[z].dofs) return false;
+        DeviceBatch extra(pass);
+        if(!extra.joints.create(pass.ctx,pass.inputBytes(nt,nl,nd,1),true) ||
+           !extra.scratch.create(pass.ctx,pass.bytes(nt,nl,nd,true,np,b.pathCells,true,true,true,1),true)) return false;
+        std::memcpy(extra.joints.mapped,joints.mapped,size_t(joints.size));
+        auto* table=reinterpret_cast<MimicRange*>(static_cast<unsigned char*>(extra.joints.mapped)+joints.size);
+        for(uint32_t i=0;i<nt;++i) table[i]={uint32_t(i>tree),uint32_t(i==tree),0,0};
+        auto& m=*reinterpret_cast<Mimic*>(table+nt);
+        const Mimic valid={a,b.controls[b.links[a].dof].axis,z,b.controls[b.links[z].dof].axis,{-1,.25f,7,.5f}};
+        m=valid;
+        auto prepare=[&](const physx::vk::Buffer& input,const physx::vk::Buffer& output,bool integrate)
+        {
+            physx::vk::ArticulationInertia::JointSetup setup={input,b.stepDt,b.tgs,true,integrate,nullptr,1};
+            return pass.prepare(nt,nl,nd,b.gravityDt,b.substeps,true,ranges,links,dofs,output,
+                                &queries,np,b.pathCells,&setup);
+        };
+        auto shortInput=extra.joints,shortOutput=extra.scratch;
+        --shortInput.size;
+        --shortOutput.size;
+        if(prepare(shortInput,extra.scratch,true) || prepare(extra.joints,shortOutput,true) ||
+           prepare(extra.joints,extra.scratch,false) || !prepare(extra.joints,extra.scratch,true) ||
+           !extra.dispatch(0)) return false;
+        auto* end=static_cast<const unsigned char*>(extra.scratch.mapped)+extra.scratch.size;
+        const auto* response=reinterpret_cast<const Vec*>(end)-1;
+        if(!(response->z>0) || !std::isfinite(response->z)) return false;
+        table[tree+1].first=0; // overlapping output ranges
+        if(!extra.dispatch(BadMimic)) return false;
+        table[tree+1].first=1;
+        m.linkB=z+1; // other tree
+        if(!extra.dispatch(BadMimic)) return false;
+        m.linkB=t.first; // root
+        if(!extra.dispatch(BadMimic)) return false;
+        m.linkB=a;
+        m.axisB=m.axisA;
+        if(!extra.dispatch(BadMimic)) return false;
+        m=valid;
+        m.axisB=m.axisB>=3?0u:3u; // locked axis
+        if(!extra.dispatch(BadMimic)) return false;
+        m=valid;
+        m.parameters.w=std::numeric_limits<float>::quiet_NaN();
+        if(!extra.dispatch(BadMimic)) return false;
+        m=valid;
+        if(!extra.dispatch(0) || !pass.begin() ||
+           !pass.recordIteration(pass.cmd,{0,.8f,Combined,false}) || !pass.recordStep(pass.cmd) ||
+           !pass.finish() || *static_cast<const uint32_t*>(extra.scratch.mapped)) return false;
+        std::puts("Mimic joint ranges, DOFs, 128-link traversal and recovery passed");
+        return bind(b,scratch) && dispatch(0);
+    }
     bool invalidStep(const Batch& b)
     {
         auto small=scratch;
@@ -581,7 +637,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
         if(!gpu.init(b) || !gpu.bind(b,gpu.scratch) || !gpu.dispatch(0)) return false;
         if(!b.controls.empty() && !gpu.withoutPairs(b)) return false;
         if((mode==0 || mode==4) && !gpu.invalid(b)) return false;
-        if(mode==11 && !gpu.invalidStep(b)) return false;
+        if(mode==11 && (!gpu.invalidStep(b) || !gpu.mimicGuards(b))) return false;
         const size_t baseBytes=size_t(pass.bytes(uint32_t(b.trees.size()),uint32_t(b.links.size()),uint32_t(b.dofs.size()),
                                                b.local,uint32_t(b.requests.size()),0,true));
         const size_t stateBytes=b.links.size()*sizeof(SolverLink)+b.dofs.size()*sizeof(Vec);

@@ -9,7 +9,7 @@ struct Params
     float stepDt;
     uint tgs,setup;
     float elapsed,bias,invDt;
-    uint flags;
+    uint flags,mimics;
 };
 struct Tree { uint first,count,dof,dofs; };
 struct Link

@@ -516,10 +516,12 @@ def compare_articulations(expected, actual):
     # Each active tree reports sleep, three scalars per DOF and 25 per link.
     layout = [("art", mode, frame, tree, 108 if tree < 2 else 114)
               for mode in (0, 1, 2, 3, 5, 7) for frame in range(12) for tree in range(3)]
+    layout += [("art", mode, frame, tree, 111 if tree < 2 else 117)
+               for mode in (8, 9, 10, 11, 13, 15) for frame in range(12) for tree in range(3)]
     layout += [("idle", tgs, frame, 0, 6) for tgs in range(2) for frame in range(10)]
     if min(len(expected), len(actual)) < len(layout):
         raise ValueError("Missing articulation trace")
-    total = differences = 0
+    total = differences = coupled = 0
     worst = 0.0
     for (tag, mode, frame, tree, fields), a, b in zip(layout, expected[-len(layout):], actual[-len(layout):]):
         key = [tag, str(mode), str(frame), str(tree)]
@@ -528,13 +530,18 @@ def compare_articulations(expected, actual):
             raise ValueError(f"Malformed articulation record at {key}")
         for index, (x, y) in enumerate(zip(left[4:], right[4:])):
             delta = abs(float(x)-float(y))
-            # Wake state is exact. Only the spherical tree uses rotation-vector math.
-            tolerance = 1e-8 if tree == 2 and index >= 2 else 0
+            # Keep mimic joint comparisons exact, including the spherical
+            # tree. The original uncoupled spherical fixture has a small
+            # rotation-vector discrepancy on the reference device.
+            if mode & 8:
+                coupled += 1
+            tolerance = 1e-8 if mode < 8 and tree == 2 and index >= 2 else 0
             if not math.isfinite(delta) or delta > tolerance:
                 raise ValueError(f"Articulation {key} field {index} differs: {x} vs {y}")
             total += 1
             differences += int(delta != 0)
             worst = max(worst, delta)
+    print(f"Public mimic joints {coupled} fields match exactly")
     print(f"Public articulations {total} fields, {differences} differences, max abs {worst:.9g}")
     del expected[-len(layout):]
     del actual[-len(layout):]

@@ -6,6 +6,7 @@
 #include "ScBodySim.h"
 #include "PxsSimpleIslandManager.h"
 #include "DyArticulationJointCore.h"
+#include "DyArticulationMimicJointCore.h"
 #include "lowleveldynamics/shared/DyCpuGpuBiasCoefficient.h"
 
 namespace physx { namespace vk {
@@ -48,7 +49,9 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
     auto* controls=reinterpret_cast<a::Control*>(frames+links);
     auto* states=reinterpret_cast<a::TreeSleep*>(base+offsets[State]);
     auto* previous=reinterpret_cast<a::PublishedLink*>(states+owners.size());
-    PxU32 index=0,cursor=0;
+    auto* ranges=reinterpret_cast<a::MimicRange*>(controls+dofs);
+    auto* rows=mimics?reinterpret_cast<a::Mimic*>(ranges+owners.size()):nullptr;
+    PxU32 index=0,cursor=0,row=0;
     if(!dofs) motion[0]={};
     for(PxU32 t=0;t<owners.size();++t)
     {
@@ -58,6 +61,18 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
         const auto flags=core.flags;
         const a::Tree tree={index,data.getLinkCount(),cursor,data.getDofs()};
         trees[t]=tree;
+        if(mimics)
+        {
+            const PxU32 count=data.getMimicJointCount();
+            ranges[t]={row,count,0,0};
+            for(PxU32 k=0;k<count;++k)
+            {
+                const auto& m=*data.getMimicJointCores()[k];
+                if(m.linkA>=tree.count || m.linkB>=tree.count) { error=a::BadMimic; return false; }
+                rows[row++]={tree.first+m.linkA,m.axisA,tree.first+m.linkB,m.axisB,
+                             {m.gearRatio,m.offset,m.naturalFrequency,m.dampingRatio}};
+            }
+        }
         states[t]={core.sleepThreshold,core.wakeCounter,0,0};
         for(PxU32 i=0;i<tree.count;++i,++index)
         {
@@ -131,7 +146,7 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
 bool SceneArticulations::solve(SceneShapes& shapes,const IG::IslandSim& sim,const PxVec3& gravity,float timestep,float scale,
                                bool tgs,bool substeps,bool split,bool disableSleep,PxU32& pos,PxU32& vel)
 {
-    error=links=dofs=0;
+    error=links=dofs=mimics=0;
     dt=timestep;
     owners.clear();
     const PxU32 count=sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE);
@@ -143,10 +158,12 @@ bool SceneArticulations::solve(SceneShapes& shapes,const IG::IslandSim& sim,cons
         auto* owner=Sc::getArticulationSim(sim,nodes[i]);
         if(!owner) return false;
         const auto& data=owner->getArticulationData();
-        if(data.getSpatialTendonCount() || data.getFixedTendonCount() || data.getMimicJointCount())
+        if(data.getSpatialTendonCount() || data.getFixedTendonCount())
         { error=0x20000; return false; }
         if(!data.getLinkCount() || data.getLinkCount()!=owner->getNbBodies() ||
            data.getLinkCount()>PX_MAX_U32-links || data.getDofs()>PX_MAX_U32-dofs) return false;
+        if(data.getMimicJointCount()>PX_MAX_U32-mimics) return false;
+        mimics+=data.getMimicJointCount();
         links+=data.getLinkCount();
         dofs+=data.getDofs();
         pos=PxMax(pos,PxU32(owner->getIterationCounts())&255u);
@@ -158,7 +175,7 @@ bool SceneArticulations::solve(SceneShapes& shapes,const IG::IslandSim& sim,cons
     const PxU64 bank=pass.stateBytes(count,links)/2,jointBytes=PxU64(dofs)*sizeof(a::Vec);
     const PxU64 sizes[]={PxU64(count)*sizeof(a::Tree),PxU64(links)*sizeof(a::Link),
                          PxU64(PxMax(1u,dofs))*sizeof(a::Dof),
-                         PxU64(links)*sizeof(a::Frame)+PxU64(dofs)*sizeof(a::Control),bank};
+                         pass.inputBytes(count,links,dofs,mimics),bank};
     PxU64 offsets[State+1],total=0;
     for(PxU32 i=0;i<=State;++i)
     {
@@ -166,11 +183,11 @@ bool SceneArticulations::solve(SceneShapes& shapes,const IG::IslandSim& sim,cons
         total+=sizes[i];
         if(!reserve(Slot(i),i==State?2*bank:sizes[i])) return false;
     }
-    if(!reserve(Scratch,pass.bytes(count,links,dofs,true,0,0,true,true,true)) ||
+    if(!reserve(Scratch,pass.bytes(count,links,dofs,true,0,0,true,true,true,mimics)) ||
        !reserve(Upload,total) || !reserve(Download,16+bank+jointBytes) || !pack(shapes,1.f/scale,offsets)) return false;
     shapes.endLinks(buffers[State],count,links);
     const float step=tgs?dt/float(pos):dt;
-    const ArticulationInertia::JointSetup setup={buffers[Joints],step,tgs,true,true,&buffers[State]};
+    const ArticulationInertia::JointSetup setup={buffers[Joints],step,tgs,true,true,&buffers[State],mimics};
     if(!pass.prepare(count,links,dofs,vec(gravity,dt),tgs && substeps,true,buffers[Trees],buffers[Links],
                      buffers[Motion],buffers[Scratch],nullptr,0,0,&setup) || !pass.begin()) return false;
     const auto cmd=pass.cmd;

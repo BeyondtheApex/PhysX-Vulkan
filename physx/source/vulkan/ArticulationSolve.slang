@@ -275,7 +275,20 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     InterlockedOr(scratch[0].x,0,status);
     if(status!=0) return;
     uint4 t=scratch[treeBase(a)];
-    if(p.phase==10) initialize(t);
+    if(p.phase==10)
+    {
+        // Validate every range before a separate dispatch writes any
+        // per-mimic results. Corrupt ranges cannot alias another tree.
+        if(p.mimics!=0)
+        {
+            uint base=6*p.links+5*p.dofs+a;
+            uint2 range=controls[base].xy;
+            uint end=a+1==p.trees?p.mimics:controls[base+1].x;
+            if((a==0 && range.x!=0) || range.x>end || end>p.mimics || range.y!=end-range.x)
+            { fail(2048); return; }
+        }
+        initialize(t);
+    }
     else if(scratch[traversalBase(t.x)].w>=2) fail(512);
     else solve(a,t);
 }

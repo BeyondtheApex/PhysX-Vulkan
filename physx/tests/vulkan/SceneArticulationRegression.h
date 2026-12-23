@@ -32,6 +32,8 @@ static bool run(PxPhysics& physics,DeviceContext& context,unsigned mode,FILE* tr
         rigid->setSolverIterationCounts(6,3);
         box->release();
     }
+    const bool coupled=(mode&8)!=0;
+    PxArticulationMimicJoint* edited=nullptr;
     constexpr unsigned trees=3,n=4;
     PxArticulationReducedCoordinate* arts[trees]={};
     PxArticulationLink* links[trees][n]={};
@@ -65,7 +67,7 @@ static bool run(PxPhysics& physics,DeviceContext& context,unsigned mode,FILE* tr
             auto* j=link->getInboundJoint();
             j->setParentPose(PxTransform(PxVec3(.5f,0,0)));
             j->setChildPose(PxTransform(PxVec3(-.5f,0,0)));
-            if(i==3) { j->setJointType(Type::eFIX); continue; }
+            if(i==3 && !coupled) { j->setJointType(Type::eFIX); continue; }
             if(t==2 && i==1)
             {
                 j->setJointType(Type::eSPHERICAL);
@@ -88,9 +90,26 @@ static bool run(PxPhysics& physics,DeviceContext& context,unsigned mode,FILE* tr
             j->setDriveParams(axis,PxArticulationDrive(20.f,2.f,12.f));
             j->setDriveTarget(axis,.1f);
         }
+        if(coupled)
+        {
+            const auto& a=*links[t][1]->getInboundJoint();
+            const auto& b=*links[t][2]->getInboundJoint();
+            const auto& c=*links[t][3]->getInboundJoint();
+            // Siblings on a floating base, a descendant and its ancestor,
+            // and two axes of one spherical joint. Additional rows reuse
+            // the preceding impulses along a partly shared path.
+            if(!t)
+            {
+                edited=art->createMimicJoint(a,Axis::eSWING2,b,Axis::eY,-1.25f,.015f);
+                if(!edited) return false;
+            }
+            if(t==1 && !art->createMimicJoint(c,Axis::eY,a,Axis::eSWING2,.5f,-.01f,8.f,.7f)) return false;
+            if(t==2 && !art->createMimicJoint(a,Axis::eTWIST,a,Axis::eSWING1,-.75f,.005f)) return false;
+            if(t && !art->createMimicJoint(b,Axis::eY,c,Axis::eY,-.8f,.002f,15.f,1.f)) return false;
+        }
         if(!scene->addArticulation(*art)) return false;
         cache[t]=art->createCache();
-        if(!cache[t] || art->getDofs()!=(t==2?4u:2u)) return false;
+        if(!cache[t] || art->getDofs()!=(t==2?4u:2u)+unsigned(coupled)) return false;
     }
     bool ok=true;
     for(unsigned frame=0;frame<12 && ok;++frame)
@@ -101,6 +120,13 @@ static bool run(PxPhysics& physics,DeviceContext& context,unsigned mode,FILE* tr
             arts[2]->copyInternalStateToCache(*cache[2],PxArticulationCacheFlag::eFORCE);
             cache[2]->jointForce[1]=.35f;
             arts[2]->applyCache(*cache[2],PxArticulationCacheFlag::eFORCE);
+        }
+        if(edited && frame==5)
+        {
+            edited->setOffset(-.0075f);
+            edited->setGearRatio(.625f);
+            edited->setNaturalFrequency(12.f);
+            edited->setDampingRatio(.5f);
         }
         if(frame==6) links[0][2]->addForce(PxVec3(1,2,3));
         scene->simulate(1.f/60.f);
@@ -242,11 +268,118 @@ static bool sleep(PxPhysics& physics,DeviceContext& context,bool tgs,FILE* trace
     std::printf("public articulation zero DOF sleep %d %s\n",int(tgs),ok?"passed":"FAILED");
     return ok;
 }
+// Two independent sliders on a fixed root. With gravity, damping and
+// initial constraint error zero, lambda=-(vA+g*vB)/(1/mA+g*g/mB).
+// Check the projection independently of either implementation's trace.
+static bool projection(PxPhysics& physics,DeviceContext& context,bool tgs,bool explicitVelocity)
+{
+    Dispatcher dispatcher;
+    PxSceneDesc desc(physics.getTolerancesScale());
+    desc.cpuDispatcher=&dispatcher;
+    desc.gravity=PxVec3(0);
+    desc.filterShader=filter;
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.solverType=tgs?PxSolverType::eTGS:PxSolverType::ePGS;
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+#ifdef TEST_CUDA
+    desc.cudaContextManager=&context;
+    auto* scene=physics.createScene(desc);
+#else
+    auto* scene=PxCreateVulkanScene(physics,desc,context);
+#endif
+    if(!scene) return false;
+    using Axis=PxArticulationAxis;
+    constexpr unsigned count=67;
+    PxArticulationReducedCoordinate* trees[count]={};
+    PxArticulationJointReducedCoordinate* joints[count][2]={};
+    bool ok=true;
+    for(unsigned i=0;i<count && ok;++i)
+    {
+        auto* tree=trees[i]=physics.createArticulationReducedCoordinate();
+        if(!tree) { ok=false; break; }
+        tree->setArticulationFlag(PxArticulationFlag::eFIX_BASE,true);
+        auto* root=tree->createLink(nullptr,PxTransform(PxIdentity));
+        if(!root) { ok=false; break; }
+        for(unsigned k=0;k<2;++k)
+        {
+            auto* child=tree->createLink(root,PxTransform(PxIdentity));
+            if(!child) { ok=false; break; }
+            child->setMass(k?4.f:2.f);
+            child->setLinearDamping(0);
+            child->setAngularDamping(0);
+            auto* j=joints[i][k]=child->getInboundJoint();
+            j->setJointType(PxArticulationJointType::ePRISMATIC);
+            j->setMotion(Axis::eX,PxArticulationMotion::eFREE);
+            j->setJointVelocity(Axis::eX,k?0.f:1.f);
+        }
+        if(!ok) break;
+        if(i%5 && !tree->createMimicJoint(*joints[i][0],Axis::eX,*joints[i][1],Axis::eX,i%2?2.f:-2.f,0))
+        { ok=false; break; }
+        ok=scene->addArticulation(*tree);
+    }
+    float worst=0;
+    unsigned restored=0;
+    for(unsigned frame=0;frame<5 && ok;++frame)
+    {
+        // Exercise compaction, reactivation and empty ranges between rows.
+        if(frame==1) for(unsigned i=0;i<count;i+=3) trees[i]->putToSleep();
+        if(frame==3)
+        {
+            for(unsigned i=0;i<count;i+=3)
+            {
+                trees[i]->wakeUp();
+                if(!explicitVelocity) continue;
+                // Independent control: request the velocity upload explicitly.
+                auto* cache=trees[i]->createCache();
+                if(!cache) { ok=false; break; }
+                cache->jointVelocity[0]=cache->jointVelocity[1]=0.f;
+                trees[i]->applyCache(*cache,PxArticulationCacheFlag::eVELOCITY);
+                cache->release();
+            }
+            if(!ok) break;
+        }
+        PxU32 state=0;
+        if(!scene->simulate(1.f/64.f) || !scene->fetchResults(true,&state) || state) { ok=false; break; }
+        for(unsigned i=0;i<count;++i)
+        {
+            const float g=i%2?2.f:-2.f;
+            const float speed=frame && i%3==0?0.f:1.f;
+            const float lambda=i%5?-speed/(.5f+g*g*.25f):0.f;
+            const float va=joints[i][0]->getJointVelocity(Axis::eX);
+            const float vb=joints[i][1]->getJointVelocity(Axis::eX);
+            float error=PxMax(PxAbs(va-(speed+.5f*lambda)),PxAbs(vb-.25f*g*lambda));
+#ifdef TEST_CUDA
+            // Some upstream GPU builds restore pre-sleep velocities on wake.
+            // Keep this case visible, and accept only that specific projection.
+            if(!explicitVelocity && frame>=3 && i%3==0 && error>1.e-6f)
+            {
+                const float prior=i%5?-1.f/(.5f+g*g*.25f):0.f;
+                error=PxMax(PxAbs(va-(1.f+.5f*prior)),PxAbs(vb-.25f*g*prior));
+                ++restored;
+            }
+#endif
+            if(!PxIsFinite(va) || !PxIsFinite(vb) || error>1.e-6f)
+            {
+                std::printf("projection failure frame %u tree %u speeds %.9g %.9g\n",frame,i,double(va),double(vb));
+                ok=false;
+                break;
+            }
+            worst=PxMax(worst,error);
+        }
+    }
+    for(auto* tree:trees) if(tree) tree->release();
+    scene->release();
+    std::printf("Mimic projection %s %s 67 trees max error %.9g, %u pre-sleep restorations %s\n",
+                tgs?"TGS":"PGS",explicitVelocity?"cache":"wake",double(worst),restored,ok?"passed":"FAILED");
+    return ok;
+}
 static bool test(PxPhysics& physics,DeviceContext& context,FILE* trace)
 {
     bool ok=true;
-    for(unsigned mode:{0u,1u,2u,3u,5u,7u})
+    for(unsigned mode:{0u,1u,2u,3u,5u,7u,8u,9u,10u,11u,13u,15u})
         if(!run(physics,context,mode,trace)) { ok=false; break; }
+    for(bool tgs:{false,true})
+        for(bool explicitVelocity:{false,true}) ok &= projection(physics,context,tgs,explicitVelocity);
     for(bool tgs:{false,true}) ok &= sleep(physics,context,tgs,trace);
     return ok;
 }

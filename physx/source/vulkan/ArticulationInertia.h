@@ -14,9 +14,9 @@ class ArticulationInertia final : public ComputePass
         float stepDt;
         PxU32 tgs,setup;
         float elapsed,bias,invDt;
-        PxU32 flags;
+        PxU32 flags,mimics;
     } p={};
-    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish,advance;
+    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish,advance,mimic;
     bool hasState=false;
     VkBuffer output=VK_NULL_HANDLE;
     void recordPreparation(VkCommandBuffer target,bool continuing);
@@ -30,8 +30,9 @@ public:
         bool solve=false;
         bool integrate=false;
         const Buffer* state=nullptr; // optional double-buffered frame output
+        PxU32 mimics=0; // optional MimicRange and Mimic tables after Control[]
     };
-    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner) {}
+    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner),mimic(owner) {}
     bool init();
     // Scratch layout. Check status before consuming COM or link results. Bindings must
     // remain unchanged until all recorded commands complete.
@@ -48,11 +49,12 @@ public:
     // or PGS position-iteration velocities after recordSaveVelocity.
     // Optional StepState[links] stores accumulated poses and deltas.
     // Tree[trees] and five Vec per link for DFS follow.
-    // The final pathCapacity Vec entries are shared
+    // The next pathCapacity Vec entries are shared
     // by ordered, disjoint [pathBegin,pathBegin+pathCount) slices. Reserve
     // one entry per edge between endpoints, across both branches.
     // The stack is transient and its unused entries are unspecified.
-    static PxU64 bytes(PxU32 trees,PxU32 links,PxU32 dofs,bool local,PxU32 pairs=0,PxU32 pathCapacity=0,bool setup=false,bool solve=false,bool integrate=false)
+    // One Vec per mimic joint follows the path stack (DOFs and response).
+    static PxU64 bytes(PxU32 trees,PxU32 links,PxU32 dofs,bool local,PxU32 pairs=0,PxU32 pathCapacity=0,bool setup=false,bool solve=false,bool integrate=false,PxU32 mimics=0)
     {
         const PxU64 base=(1+PxU64(trees))*sizeof(articulation::Vec)+PxU64(links)*sizeof(articulation::Inertia)
               +(local?PxU64(links)*sizeof(articulation::Motion)+PxU64(dofs)*sizeof(articulation::WorldColumn):0)
@@ -63,7 +65,12 @@ public:
               +(solve?PxU64(links)*sizeof(articulation::SolverLink)+
                       PxU64(links)*sizeof(articulation::SolverFeedback)+
                       (PxU64(trees)+dofs+9*PxU64(links))*sizeof(articulation::Vec):0)
-              +PxU64(pathCapacity)*sizeof(articulation::Vec);
+              +(PxU64(pathCapacity)+mimics)*sizeof(articulation::Vec);
+    }
+    static PxU64 inputBytes(PxU32 trees,PxU32 links,PxU32 dofs,PxU32 mimics)
+    {
+        return PxU64(links)*sizeof(articulation::Frame)+PxU64(dofs)*sizeof(articulation::Control)+
+               (mimics?PxU64(trees)*sizeof(articulation::MimicRange)+PxU64(mimics)*sizeof(articulation::Mimic):0);
     }
     bool prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulation::Vec gravityDt,bool substeps,bool local,
                  const Buffer& ranges,const Buffer& input,const Buffer& motion,const Buffer& scratch,
