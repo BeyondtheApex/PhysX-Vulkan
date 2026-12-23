@@ -235,6 +235,11 @@ bool ArticulationInertia::recordIteration(VkCommandBuffer target,const articulat
     if(p.mimics && it.order!=articulation::AfterContacts && !recordSolver(target,mimic,25,flags)) return false;
     return recordSolver(target,solver,11,flags);
 }
+bool ArticulationInertia::recordPartitionVelocities(VkCommandBuffer target)
+{
+    if(!target || !output || !p.slabs) return false;
+    return recordSolver(target,external,28,1) && recordSolver(target,external,29,1);
+}
 bool ArticulationInertia::recordExternalImpulses(VkCommandBuffer target)
 {
     if(!target || !output || !p.slabs) return false;

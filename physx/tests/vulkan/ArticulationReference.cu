@@ -12,7 +12,15 @@
 #include <cstdlib>
 #include <new>
 
+#include "PxgIslandContext.h"
 using namespace physx;
+extern "C" __global__ void artiComputeDependencies(PxgArticulationCoreDesc*,PxU32);
+extern "C" __global__ void artiPropagateImpulses2PGS(PxgArticulationCoreDesc*,const PxgSolverCoreDesc*,
+                                                     const PxgSolverSharedDesc<IterativeSolveData>*,PxU32);
+extern "C" __global__ void artiPropagateImpulses2TGS(PxgArticulationCoreDesc*,const PxgSolverCoreDesc*,
+                                                     const PxgSolverSharedDesc<IterativeSolveDataTGS>*,PxU32);
+extern "C" __global__ void artiPropagateVelocity(PxgArticulationCoreDesc*,PxU32,float4*);
+extern "C" __global__ void artiPropagateVelocityTGS(PxgArticulationCoreDesc*,PxU32,float4*);
 extern "C" __global__ void updateBodiesLaunch_Part2(const PxgArticulationCoreDesc*,PxReal,bool);
 extern "C" __global__ void updateBodiesLaunch_Part3(const PxgArticulationCoreDesc*,PxReal,bool);
 extern "C" __global__ void updateBodiesLaunch1T(const PxgArticulationCoreDesc*,PxReal,bool);
@@ -324,6 +332,198 @@ bool applySlabs(PxgArticulationCoreDesc& c,const regression::articulation::SlabC
     c.impulses=nullptr;
     for(PxU32 i=0;i<n*batch.width;++i)
         if(dirty[i].x!=PX_MAX_U32 || dirty[i].y!=PX_MAX_U32) return false;
+    return true;
+}
+
+// Build the SDK's native dependency input, then let forwardDynamic2
+// select the common links, reduce slabs and emit partition velocities.
+template<class State,class Output>
+bool partitionTrace(FILE* file,PxgArticulationCoreDesc& c,const regression::articulation::Batch& b,
+                    State writeState,Output writeOutput)
+{
+    using regression::articulation::PartitionCases;
+    const PartitionCases batch(b);
+    const PxU32 n=c.nbArticulations,nl=c.mMaxLinksPerArticulation,blocks=(n+31)/32;
+    const PxU32 rounds=batch.rounds,width=batch.width,words=(nl+63)/64,step=blocks*words;
+    Array<PxgArticulationBitFieldData> paths(step*nl),temporary(3*step),up(step*rounds);
+    Array<PxU32> holding(n*rounds),refs(n*((width+31)/32));
+    Array<float> scales(n*rounds);
+    Array<uint4> masks(n*rounds*width);
+    Array<uint2> dirty(n*width);
+    Array<Cm::UnAlignedSpatialVector> z(size_t(n)*nl*width);
+    Array<float4> velocities(2*width*blocks*96);
+    Array<PxgSolverCoreDesc> solver;
+    Array<PxgSolverSharedDesc<IterativeSolveData>> pgs(blocks);
+    Array<PxgSolverSharedDesc<IterativeSolveDataTGS>> tgs(blocks);
+    Array<PxgIslandContext> island;
+    Array<ImpulseRange> spans(n);
+    island[0].mBodyCount=island[0].mBodyStartIndex=0;
+    solver[0].islandContextPool=island.p;
+    c.nbSlabs=width;
+    c.slabHasChanges=dirty.p;
+    c.impulses=z.p;
+    c.slabDirtyMasks=masks.p;
+    c.mTempPathToRootBitFieldBlocks=temporary.p;
+    c.mTempSharedBitFieldBlocks=temporary.p+step;
+    c.mTempRootBitFieldBlocks=temporary.p+2*step;
+    c.mPathToRootsPerPartition=up.p;
+    c.mPathToRootBitFieldBlocks=paths.p;
+    c.mImpulseHoldingLink=holding.p;
+    c.mPartitionAverageScale=scales.p;
+    auto outputIndex=[=](PxU32 s,PxU32 a,PxU32 side){return ((2*s+side)*blocks+a/32)*96+a%32;};
+    for(PxU32 i=0;i<n*width;++i) dirty[i]=make_uint2(PX_MAX_U32,PX_MAX_U32);
+    for(PxU32 i=0;i<n*width*rounds;++i) masks[i]=make_uint4(PX_MAX_U32,0,PX_MAX_U32,0);
+    for(PxU32 a=0;a<n;++a)
+    {
+        const Tree t=b.trees[a];
+        for(PxU32 i=0;i<t.count;++i)
+        {
+            for(PxU32 j=i;;j=b.links[t.first+j].parent-t.first)
+            {
+                paths[(a/32*nl+i)*words+j/64].bitField[a%32]|=PxU64(1)<<(j%64);
+                if(!j) break;
+            }
+        }
+        spans[a]=batch.spans[a];
+        spans[a].references=0; // final SDK sweep counts dirty slabs
+        for(PxU32 s=0;s<spans[a].count;++s)
+        {
+            refs[a+(s/32)*n]|=1u<<(s%32);
+            for(PxU32 r=0;r<rounds;++r)
+            {
+                const auto& slot=batch.slots[r][spans[a].first+s];
+                masks[(r*width+s)*n+a]=make_uint4(slot.link0,outputIndex(s,a,0),slot.link1,outputIndex(s,a,1));
+            }
+        }
+    }
+    auto sync=[](){checkCuda(cudaGetLastError());checkCuda(cudaDeviceSynchronize());};
+    artiComputeDependencies<<<blocks,32>>>(&c,rounds);
+    sync();
+    // The pinned SDK indexes a partition's multiword path table at
+    // warp + word, so adjacent warps can write different bits to the
+    // same address. Measure the raw discrepancy before isolating those
+    // two kernels. Keep the global tree stride and unmodified kernels.
+    const bool overlap=blocks>1 && words>1;
+    const PxU32 launches=overlap?blocks:1;
+    Array<PxgArticulationCoreDesc> views(launches);
+    for(PxU32 i=0;i<launches;++i)
+    {
+        auto& d=views[i];
+        d=c;
+        d.slabHasChanges+=32*i;
+        d.impulses+=32*i;
+        d.slabDirtyMasks+=32*i;
+        d.mTempPathToRootBitFieldBlocks+=i*words;
+        d.mTempSharedBitFieldBlocks+=i*words;
+        d.mTempRootBitFieldBlocks+=i*words;
+        d.mPathToRootsPerPartition+=i*words;
+        d.mPathToRootBitFieldBlocks+=i*words*nl;
+        d.mImpulseHoldingLink+=32*i;
+        d.mPartitionAverageScale+=32*i;
+        d.mArticulationBlocks+=i;
+        d.mArticulationLinkBlocks+=i*nl;
+        d.mArticulationDofBlocks+=i*c.mMaxDofsPerArticulation;
+        pgs[i].iterativeData.solverEncodedReferenceCount=refs.p+32*i;
+        tgs[i].iterativeData.solverEncodedReferenceCount=refs.p+32*i;
+    }
+    auto pathErrors=[&](bool raw)
+    {
+        PxU32 errors=0;
+        for(PxU32 r=1;r<rounds;++r)
+            for(PxU32 a=0;a<n;++a)
+                for(PxU32 w=0;w<words;++w)
+                {
+                    PxU64 expected=0;
+                    const auto& span=spans[a];
+                    for(PxU32 s=0;s<span.count;++s)
+                    {
+                        const auto& slot=batch.slots[r-1][span.first+s];
+                        if(slot.link0!=PX_MAX_U32) expected|=paths[(a/32*nl+slot.link0)*words+w].bitField[a%32];
+                        if(slot.link1!=PX_MAX_U32) expected|=paths[(a/32*nl+slot.link1)*words+w].bitField[a%32];
+                    }
+                    if(up[r*step+a/32*(raw?1:words)+w].bitField[a%32]!=expected) ++errors;
+                }
+        return errors;
+    };
+    if(overlap)
+    {
+        std::printf("CUDA partition dependencies: %u raw path mismatches for %u blocks, %u words\n",
+                    pathErrors(true),blocks,words);
+        for(PxU32 i=0;i<blocks;++i)
+            artiComputeDependencies<<<1,PxMin(32u,n-32*i)>>>(views.p+i,rounds);
+        sync();
+    }
+    if(pathErrors(false)) return false;
+    for(PxU32 r=0;r<rounds;++r)
+    {
+        for(PxU32 a=0;a<n;++a)
+        {
+            if(PartitionCases::gap(a,r)) continue;
+            c.mArticulationBlocks[a/32].mStateDirty[a%32]|=PxgArtiStateDirtyFlag::eHAS_IMPULSES;
+            for(PxU32 s=0;s<spans[a].count;++s)
+            {
+                const auto& slot=batch.slots[r][spans[a].first+s];
+                if(dirty[s*n+a].x!=PX_MAX_U32 || dirty[s*n+a].y!=PX_MAX_U32) return false;
+                dirty[s*n+a]=make_uint2(slot.link0,slot.link1);
+                if(slot.link0!=PX_MAX_U32) z[(s*nl+slot.link0)*n+a]=Cm::UnAlignedSpatialVector(xyz(slot.z0.top),xyz(slot.z0.bottom));
+                if(slot.link1!=PX_MAX_U32) z[(s*nl+slot.link1)*n+a]=Cm::UnAlignedSpatialVector(xyz(slot.z1.top),xyz(slot.z1.bottom));
+            }
+        }
+        if(r+1==rounds)
+        {
+            reduceSlabs<<<blocks,32>>>(&c,spans.p);
+            sync();
+            if(!writeState() || !writeOutput() || !writeOutput()) return false;
+            break;
+        }
+        checkCuda(cudaMemset(velocities.p,0xff,2*width*blocks*96*sizeof(float4)));
+        for(PxU32 i=0;i<launches;++i)
+        {
+            const PxU32 grid=overlap?1:blocks,lanes=overlap?PxMin(32u,n-32*i):32u;
+            if(b.tgs) artiPropagateImpulses2TGS<<<grid,lanes>>>(views.p+i,solver.p,tgs.p+i,r+1);
+            else artiPropagateImpulses2PGS<<<grid,lanes>>>(views.p+i,solver.p,pgs.p+i,r+1);
+        }
+        if(b.tgs) artiPropagateVelocityTGS<<<dim3(blocks,width),32>>>(&c,r+1,velocities.p);
+        else artiPropagateVelocity<<<dim3(blocks,width),32>>>(&c,r+1,velocities.p);
+        sync();
+        if(!writeState()) return false;
+        std::vector<PxU32> ids(n,PX_MAX_U32);
+        std::vector<Spatial> samples;
+        for(PxU32 a=0;a<n;++a)
+        {
+            if(PartitionCases::gap(a,r+1)) continue;
+            const PxU32 link=holding[(r+1)*n+a];
+            if(link>=b.trees[a].count || c.mArticulationBlocks[a/32].mLinkWithDeferredImpulse[a%32]!=link)
+                return false;
+            ids[a]=link;
+            samples.push_back(pack(loadSpatialVector(c.mArticulationLinkBlocks[a/32*nl+link].mScratchImpulse,a%32)));
+            for(PxU32 s=0;s<spans[a].count;++s)
+            {
+                const auto& slot=batch.slots[r+1][spans[a].first+s];
+                for(PxU32 k=0;k<2;++k)
+                {
+                    if((k?slot.link1:slot.link0)==PX_MAX_U32) continue;
+                    const auto at=outputIndex(s,a,k);
+                    const auto x=velocities[at],y=velocities[at+32];
+                    samples.push_back({b.tgs?Vec{x.w,y.x,y.y,0}:Vec{y.x,y.y,y.z,0},{x.x,x.y,x.z,0}});
+                    if(b.tgs)
+                    {
+                        const auto d=velocities[at+64];
+                        samples.push_back({{d.y,d.z,d.w,0},{y.z,y.w,d.x,0}});
+                    }
+                }
+            }
+        }
+        if(!writeArray(file,ids) || !writeArray(file,samples)) return false;
+    }
+    c.nbSlabs=0;
+    c.slabHasChanges=nullptr;
+    c.impulses=nullptr;
+    c.slabDirtyMasks=nullptr;
+    c.mTempPathToRootBitFieldBlocks=c.mTempSharedBitFieldBlocks=c.mTempRootBitFieldBlocks=nullptr;
+    c.mPathToRootsPerPartition=c.mPathToRootBitFieldBlocks=nullptr;
+    c.mImpulseHoldingLink=nullptr;
+    c.mPartitionAverageScale=nullptr;
     return true;
 }
 
@@ -846,6 +1046,7 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
                 if(r==1) iterate(b.iterations.back());
                 if(!writeOutput() || !writeOutput()) return false;
             }
+            if(!partitionTrace(file,c,b,writeState,writeOutput)) return false;
         }
         if(finalize)
         {
@@ -936,6 +1137,6 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
 bool writeArticulations(FILE* file)
 {
     for(unsigned i=0;i<regression::articulation::batchCount;++i) if(!cudaArticulation::writeBatch(file,regression::articulation::Batch(i))) return false;
-    std::printf("Upstream forwardDynamics: 16 articulation batches, 12 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, external solver slabs, internal rows, PGS/TGS sweeps, velocity output, PGS position velocity save, TGS substep forces pose integration, eight consecutive frame updates, link forces and sleep\n");
+    std::printf("Upstream forwardDynamics: 16 articulation batches, 12 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, external solver slabs, partition dependencies and velocity previews, internal rows, PGS/TGS sweeps, velocity output, PGS position velocity save, TGS substep forces pose integration, eight consecutive frame updates, link forces and sleep\n");
     return true;
 }

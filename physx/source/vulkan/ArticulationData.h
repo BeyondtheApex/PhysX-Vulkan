@@ -98,9 +98,11 @@ struct SolverLink { Spatial impulse,internal; Vec deferred; };
 // sweep convention of counting nonempty slabs. Endpoints are tree-local.
 // A slot with two endpoints (self contact or joint) counts only once.
 struct ImpulseRange { uint32_t first,count,references,reserved; };
+// next0/next1 specify readers of the next partition. Only used by
+// recordPartitionVelocities. Consumption leaves these fields intact.
 struct ImpulseSlab
 {
-    uint32_t link0,link1,pad0,pad1; // UINT32_MAX means unused
+    uint32_t link0,link1,next0,next1; // UINT32_MAX means unused
     Spatial z0,z1; // negative applied impulse, linear then angular, world space
 };
 static_assert(sizeof(ImpulseRange)==16 && sizeof(ImpulseSlab)==80,"External solver impulse ABI");

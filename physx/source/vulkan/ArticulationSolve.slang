@@ -298,6 +298,6 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
         }
         initialize(t);
     }
-    else if(scratch[traversalBase(t.x)].w>=2) fail(512);
+    else if(partitionPending(t.x) || scratch[traversalBase(t.x)].w>=2) fail(512);
     else solve(a,t);
 }

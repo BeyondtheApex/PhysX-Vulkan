@@ -143,7 +143,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     uint state=scratch[traversalBase(t.x)].w;
     // Frozen poses allow only the final flush. A completed frame may
     // still publish its velocity planes, but cannot accept new impulses.
-    if((state==2 && p.phase!=15) || (state>=3 && p.phase!=12) ||
+    if(partitionPending(t.x) || (state==2 && p.phase!=15) || (state>=3 && p.phase!=12) ||
        (state!=0 && p.phase==14)) fail(512);
     else if(p.phase==13) applySubstepForces(t);
     else flushVelocity(a,t,p.phase==14);

@@ -86,3 +86,8 @@ uint treeBase(uint a) { return stepBase(p.setup==3?p.links:0)+a; }
 uint tendonTable() { return 6*p.links+5*p.dofs+(p.mimics!=0?p.trees+2*p.mimics:0); }
 uint traversalBase(uint i) { return treeBase(p.trees)+5*i; }
 float3 read3(uint dst) { return asfloat(scratch[dst].xyz); }
+// Root .z is zero for a clean tree, one for deferred root state,
+// or 2 + the local link retaining an inter-partition impulse.
+// The high bit marks unconsumed slabs for a skipped partition.
+static const uint skippedSlabs=0x80000000u;
+bool partitionPending(uint root) { return scratch[traversalBase(root)].z>=2; }

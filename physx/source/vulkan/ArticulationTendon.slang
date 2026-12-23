@@ -214,7 +214,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     InterlockedOr(scratch[0].x,0,status);
     if(status!=0) return;
     uint4 t=scratch[treeBase(tree)];
-    if(scratch[traversalBase(t.x)].w>=2) { fail(512); return; }
+    if(partitionPending(t.x) || scratch[traversalBase(t.x)].w>=2) { fail(512); return; }
     uint4 range=controls[tendonTable()+tree];
     uint cursor=range.z,end=cursor+range.w;
     uint previousKind=0;

@@ -183,7 +183,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     uint root=traversalBase(t.x);
     uint state=scratch[root].w;
     // 0 initial, 1 position solution exists, 2 poses frozen, 3 complete.
-    if(state>=2 || (p.phase==17 && state!=1)) { fail(512); return; }
+    if(partitionPending(t.x) || state>=2 || (p.phase==17 && state!=1)) { fail(512); return; }
     if(p.phase==17 && p.tgs!=0) enforce(t);
     else step(t);
     scratch[root].w=p.phase==17?2:1;

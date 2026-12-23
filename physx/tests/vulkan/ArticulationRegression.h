@@ -836,6 +836,216 @@ struct ImpulseTrace
     }
 };
 
+struct PartitionTrace
+{
+    size_t values=0,errors=0,gaps=0,held=0,readers=0,changes=0;
+    bool run(unsigned mode,DeviceBatch& gpu,const Batch& b,std::istream& ref,size_t baseBytes,
+             size_t motionOffset,size_t motionBytes,size_t stateBytes,std::vector<float>& reference)
+    {
+        PartitionCases batch(b);
+        auto& pass=gpu.pass;
+        if(pass.recordPartitionVelocities(pass.cmd)) return false;
+        const uint32_t nt=uint32_t(b.trees.size()),nl=uint32_t(b.links.size()),nd=uint32_t(b.dofs.size());
+        const uint32_t count=uint32_t(batch.slots[0].size());
+        const size_t head=nt*sizeof(ImpulseRange),body=count*sizeof(ImpulseSlab),bytes=head+body;
+        const size_t plane=baseBytes+stateBytes+nl*sizeof(SolverFeedback);
+        const size_t stack=plane+4*nl*sizeof(Vec)+nt*sizeof(Tree);
+        const size_t capture=stack+5*nl*sizeof(Vec);
+        const unsigned rounds=batch.rounds;
+        DeviceBatch extra(pass);
+        if(capture>gpu.scratch.size ||
+           !extra.queries.create(pass.ctx,bytes,false) ||
+           !extra.joints.create(pass.ctx,rounds*bytes,true) ||
+           !extra.dofs.create(pass.ctx,rounds*bytes,true) ||
+           !extra.scratch.create(pass.ctx,(rounds+2)*capture,true)) return false;
+        physx::vk::ArticulationInertia::JointSetup setup={gpu.joints,b.stepDt,b.tgs,true};
+        setup.externalImpulses=&extra.queries;
+        setup.slabs=count;
+        if(!pass.prepare(nt,nl,nd,b.gravityDt,b.substeps,b.local,gpu.ranges,gpu.links,gpu.dofs,gpu.scratch,
+                         &gpu.queries,uint32_t(b.requests.size()),b.pathCells,&setup)) return false;
+        auto* upload=static_cast<unsigned char*>(extra.joints.mapped);
+        auto* result=static_cast<const unsigned char*>(extra.scratch.mapped);
+        for(unsigned r=0;r<rounds;++r)
+        {
+            // No solver writes during the gap. Keep the pending endpoint
+            // values and supply just the new readers on the next transition.
+            for(uint32_t a=0;a<nt;++a)
+            {
+                if(!batch.gap(a,r)) continue;
+                const auto& span=batch.spans[a];
+                for(uint32_t s=span.first;s<span.first+span.count;++s)
+                {
+                    auto& slot=batch.slots[r][s];
+                    const auto prior=batch.slots[r-1][s];
+                    slot.link0=prior.link0;
+                    slot.link1=prior.link1;
+                    slot.z0=prior.z0;
+                    slot.z1=prior.z1;
+                }
+            }
+            std::memcpy(upload+r*bytes,batch.spans.data(),head);
+            std::memcpy(upload+r*bytes+head,batch.slots[r].data(),body);
+        }
+        auto copy=[&](const physx::vk::Buffer& from,size_t src,const physx::vk::Buffer& to,size_t dst,size_t size)
+        {
+            const VkBufferCopy region={src,dst,size};
+            vkCmdCopyBuffer(pass.cmd,from.handle,to.handle,1,&region);
+        };
+        auto barrier=[&]()
+        {
+            VkMemoryBarrier memory={};
+            memory.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            memory.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+            memory.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+            vkCmdPipelineBarrier(pass.cmd,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&memory,0,nullptr,0,nullptr);
+        };
+        const auto* initial=static_cast<const unsigned char*>(gpu.scratch.mapped);
+        const auto* initialPlanes=reinterpret_cast<const Vec*>(initial+plane);
+        std::vector<Vec> expectedPlanes(initialPlanes,initialPlanes+(b.tgs?4:2)*nl);
+        const std::vector<unsigned char> unconstrained(initial+motionOffset,initial+motionOffset+motionBytes);
+        // One submission covers every partition, terminal reduction and
+        // both velocity exports. Snapshot in-stream without a host wait.
+        if(!pass.begin()) return false;
+        for(unsigned r=0;r<rounds+2;++r)
+        {
+            if(r<rounds)
+            {
+                if(r) barrier();
+                copy(extra.joints,r*bytes,extra.queries,0,bytes);
+                if(r+1<rounds?!pass.recordPartitionVelocities(pass.cmd):!pass.recordExternalImpulses(pass.cmd))
+                    return false;
+            }
+            else if(!pass.recordOutputVelocity(pass.cmd)) return false;
+            barrier();
+            if(r<rounds) copy(extra.queries,0,extra.dofs,r*bytes,bytes);
+            copy(gpu.scratch,0,extra.scratch,r*capture,capture);
+        }
+        if(!pass.finish()) return false;
+        std::vector<uint32_t> holding(nt),prior(nt,UINT32_MAX);
+        for(unsigned r=0;r<rounds+2;++r)
+        {
+            const auto* raw=result+r*capture;
+            if(*reinterpret_cast<const uint32_t*>(raw)) return false;
+            auto check=[&](const float* x,const float* y,size_t size,const char* field)
+            {
+                for(size_t j=0;j<size;++j)
+                    if(!std::isfinite(x[j]) || !std::isfinite(y[j]) || x[j]!=y[j])
+                    {
+                        if(++errors<=12) std::fprintf(stderr,"Partition mode %u round %u %s slot %zu: %.9g vs CUDA %.9g\n",
+                            mode,r,field,j,double(x[j]),double(y[j]));
+                    }
+                values+=size;
+            };
+            const bool output=r>=rounds;
+            const size_t n=output?reference.size()*4:stateBytes;
+            if(!ref.read(reinterpret_cast<char*>(reference.data()),n)) return false;
+            if(output) check(reinterpret_cast<const float*>(raw+motionOffset),reference.data(),motionBytes/4,"motion");
+            const size_t start=output?motionBytes:0;
+            check(reinterpret_cast<const float*>(raw+baseBytes),reference.data()+start/4,(n-start)/4,"state");
+            if(output) continue;
+            if(std::memcmp(raw+motionOffset,unconstrained.data(),motionBytes)) return false;
+            const bool preview=r+1<rounds;
+            if(preview && !ref.read(reinterpret_cast<char*>(holding.data()),nt*4)) return false;
+            const auto* planes=reinterpret_cast<const Vec*>(raw+plane);
+            const auto* frames=reinterpret_cast<const uint32_t*>(raw+stack);
+            const auto* consumed=static_cast<const unsigned char*>(extra.dofs.mapped)+r*bytes;
+            if(std::memcmp(consumed,batch.spans.data(),head)) return false;
+            std::vector<Spatial> samples;
+            for(uint32_t a=0;a<nt;++a)
+            {
+                const auto& span=batch.spans[a];
+                const uint32_t first=b.trees[a].first;
+                const uint32_t dirty=frames[first*20+2];
+                const bool skipped=preview && batch.gap(a,r+1);
+                if(skipped)
+                {
+                    if(holding[a]!=UINT32_MAX || dirty!=0x80000000u) return false;
+                    ++gaps;
+                    continue;
+                }
+                if(preview)
+                {
+                    const uint32_t link=holding[a];
+                    if(link>=b.trees[a].count || dirty!=link+2)
+                    {
+                        std::fprintf(stderr,"Partition mode %u round %u tree %u tag %u CUDA link %u\n",mode,r,a,dirty,link);
+                        return false;
+                    }
+                    if(prior[a]!=UINT32_MAX && prior[a]!=link) ++changes;
+                    prior[a]=link;
+                    if(link) ++held;
+                    Spatial impulse;
+                    std::memcpy(&impulse,frames+20*(first+link)+12,sizeof(impulse));
+                    samples.push_back(impulse);
+                }
+                else if(dirty!=1) return false;
+                for(uint32_t s=span.first;s<span.first+span.count;++s)
+                {
+                    auto& slot=batch.slots[r][s];
+                    slot.link0=slot.link1=UINT32_MAX;
+                    slot.z0=slot.z1={};
+                    if(!preview) continue;
+                    for(uint32_t i:{slot.next0,slot.next1})
+                    {
+                        if(i==UINT32_MAX) continue;
+                        ++readers;
+                        expectedPlanes[first+i]=planes[first+i];
+                        expectedPlanes[nl+first+i]=planes[nl+first+i];
+                        samples.push_back({planes[nl+first+i],planes[first+i]});
+                        if(b.tgs) samples.push_back({planes[3*nl+first+i],planes[2*nl+first+i]});
+                    }
+                }
+            }
+            if(std::memcmp(planes,expectedPlanes.data(),expectedPlanes.size()*sizeof(Vec)) ||
+               std::memcmp(consumed+head,batch.slots[r].data(),body)) return false;
+            if(!preview) continue;
+            std::vector<float> expected(samples.size()*sizeof(Spatial)/4);
+            if(!ref.read(reinterpret_cast<char*>(expected.data()),expected.size()*4)) return false;
+            check(reinterpret_cast<const float*>(samples.data()),expected.data(),expected.size(),"preview");
+        }
+        if(mode==11 || mode==12)
+        {
+            // Start a fresh batch for each negative test. An invalid
+            // reader on the final tree cannot consume earlier valid slots.
+            auto* slot=reinterpret_cast<ImpulseSlab*>(upload+head);
+            auto& last=slot[batch.spans.back().first];
+            const auto good=last;
+            for(unsigned test=0;test<8;++test)
+            {
+                last=good;
+                if(test>=6)
+                    for(uint32_t i=0;i<count;++i) slot[i].next0=slot[i].next1=UINT32_MAX;
+                if(test==0) last.next1=b.trees.back().count;
+                if(!pass.begin()) return false;
+                pass.record(pass.cmd);
+                if(!pass.recordOutputVelocity(pass.cmd)) return false;
+                copy(extra.joints,0,extra.queries,0,bytes);
+                if(test==1 && !pass.recordIteration(pass.cmd,b.iterations.back())) return false;
+                if(!pass.recordPartitionVelocities(pass.cmd)) return false;
+                if((test==2 || test==6) && !pass.recordOutputVelocity(pass.cmd)) return false;
+                if(test==7)
+                {
+                    // Simulate a producer that loses a skipped tree's
+                    // endpoints before the final sweep.
+                    barrier();
+                    vkCmdFillBuffer(pass.cmd,extra.queries.handle,head,8,UINT32_MAX);
+                    if(!pass.recordExternalImpulses(pass.cmd)) return false;
+                }
+                if(test==3 && !pass.recordIteration(pass.cmd,b.iterations.back())) return false;
+                if(test==4 && !(b.tgs?pass.recordSubstepForces(pass.cmd):pass.recordSaveVelocity(pass.cmd))) return false;
+                if(test==5 && (!pass.recordExternalImpulses(pass.cmd) || !pass.recordOutputVelocity(pass.cmd))) return false;
+                barrier();
+                copy(extra.queries,0,extra.dofs,0,bytes);
+                const uint32_t expected=(test==0 || test==7)?uint32_t(BadImpulse):test==5?0u:uint32_t(BadSequence);
+                if(!pass.finish() || *static_cast<const uint32_t*>(gpu.scratch.mapped)!=expected ||
+                   (test<=1 && std::memcmp(upload,extra.dofs.mapped,bytes))) return false;
+            }
+        }
+        return gpu.bind(b,gpu.scratch);
+    }
+};
+
 inline bool run(physx::vk::Context& ctx,std::istream& ref)
 {
     physx::vk::ArticulationInertia pass(ctx);
@@ -849,6 +1059,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     uint32_t stepPhases=0,stepValues=0,stepBad=0;
     FrameTrace trajectory;
     ImpulseTrace external;
+    PartitionTrace partitionTrace;
     uint32_t wrapped=0,unwrapped=0;
     float peakRest=0;
     for(unsigned mode=0;mode<batchCount;++mode)
@@ -976,6 +1187,8 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
         }
         if(resident && !gpu.bind(b,gpu.scratch)) return false;
         if(!external.run(mode,gpu,b,ref,baseBytes,motionOffset,motionBytes,stateBytes,reference)) return false;
+        if(!partitionTrace.run(mode,gpu,b,ref,baseBytes,motionOffset,motionBytes,stateBytes,reference))
+        { std::fprintf(stderr,"Partition regression failed in mode %u\n",mode); return false; }
         if(b.tgs && pass.recordSaveVelocity(pass.cmd)) return false;
         if(!b.substeps && pass.recordSubstepForces(pass.cmd)) return false;
         if(pass.recordStep(pass.cmd)) return false;
@@ -1054,7 +1267,11 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     std::printf("Articulation revolute: %u wrapped, %u continued beyond two pi\n",wrapped,unwrapped);
     std::printf("Articulation external impulses: %zu/%zu differences, %zu slabs (%zu active, %zu double), %zu padded\n",
                 external.errors,external.values,external.slots,external.active,external.pairs,external.padded);
-    return external.values==16828740 && !external.errors && external.pairs==9546 && external.active==31405 &&
+    std::printf("Articulation partitions: %zu/%zu differences, %zu readers, %zu non-root, %zu changes, %zu gaps\n",
+                partitionTrace.errors,partitionTrace.values,partitionTrace.readers,partitionTrace.held,partitionTrace.changes,partitionTrace.gaps);
+    return !partitionTrace.errors && partitionTrace.values==12234348 && partitionTrace.readers==30846 &&
+           partitionTrace.changes==3954 && partitionTrace.gaps==480 && partitionTrace.held==3965 &&
+           external.values==16828740 && !external.errors && external.pairs==9546 && external.active==31405 &&
            external.slots==38433 && external.slots<external.padded && trajectory.check() &&
            wrapped && unwrapped && stepPhases==47 && !stepBad && tracePhases==187 && !traceBad &&
            reads==38 && !outputBad && bad==0 && singular==2 && solveBad==0 && nonfinite==250 && peakRest>0;

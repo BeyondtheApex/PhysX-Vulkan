@@ -117,6 +117,11 @@ public:
     // Consume pending impulses once, update joint and link speeds in place
     // and export solver planes. Can also be called on a clean tree.
     bool recordOutputVelocity(VkCommandBuffer target);
+    // After recordOutputVelocity, preview just the next partition's
+    // readers in the two velocity planes. A tree with no readers keeps
+    // its pending slots. Finish with recordExternalImpulses before
+    // recording internal constraints, substeps or another flush.
+    bool recordPartitionVelocities(VkCommandBuffer target);
     // Consume pending solver slabs and propagate their impulses to the
     // root. Does not flush velocities or discard earlier deferred impulses.
     bool recordExternalImpulses(VkCommandBuffer target);

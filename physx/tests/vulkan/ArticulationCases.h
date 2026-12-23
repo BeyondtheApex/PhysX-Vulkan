@@ -286,6 +286,54 @@ struct Batch
             for(auto& frame:frames) frame.deltaMotion={vector(.016f),vector(.012f)};
     }
 };
+// Consecutive partitions first reuse a distal link, then reach a
+// sibling, an ancestor and the root. One cohort skips a partition.
+// The pending slab survives the gap until this tree is read again.
+struct PartitionCases
+{
+    static constexpr uint32_t rounds=5;
+    std::vector<ImpulseRange> spans;
+    std::vector<ImpulseSlab> slots[rounds];
+    uint32_t width=0;
+    static bool gap(uint32_t a,uint32_t r) { return a%5==2 && r==1; }
+    explicit PartitionCases(const Batch& b)
+    {
+        for(uint32_t a=0;a<b.trees.size();++a)
+        {
+            const uint32_t n=b.trees[a].count,count=a==1?37:1+a%4;
+            if(count>width) width=count;
+            spans.push_back({uint32_t(slots[0].size()),count,count,0});
+            for(uint32_t s=0;s<count;++s)
+            {
+                auto ids=[=](uint32_t r)
+                {
+                    ImpulseSlab v={};
+                    v.link0=v.link1=UINT32_MAX;
+                    if(r>=rounds || gap(a,r)) return v;
+                    v.link0=r==3?n/2:r==4?0:n-1;
+                    if(n>1 && s%3==0)
+                    {
+                        if(r==2 && !gap(a,1)) v.link1=n-2;
+                        if(r==4) v.link1=n-1;
+                    }
+                    if(s%3==1) { v.link1=v.link0; v.link0=UINT32_MAX; }
+                    return v;
+                };
+                for(uint32_t r=0;r<rounds;++r)
+                {
+                    ImpulseSlab slot=ids(r);
+                    const auto next=ids(r+1);
+                    slot.next0=next.link0;
+                    slot.next1=next.link1;
+                    const float f=float(1+(7*a+11*s+5*r)%23)/8192.f;
+                    if(slot.link0!=UINT32_MAX) slot.z0={{f,-.25f*f,.5f*f,0},{-f,.75f*f,1.5f*f,0}};
+                    if(slot.link1!=UINT32_MAX) slot.z1={{-.5f*f,f,-f,0},{.875f*f,-f,.5f*f,0}};
+                    slots[r].push_back(slot);
+                }
+            }
+        }
+    }
+};
 // Sparse solver output. Several slabs may target the same link, with
 // both endpoints in a single slab counting as a single reference.
 struct SlabCases
