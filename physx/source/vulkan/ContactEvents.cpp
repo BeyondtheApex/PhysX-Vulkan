@@ -82,7 +82,8 @@ bool ContactEvents::publish(const ContactBucket* buckets,PxU32 size,PxBitMap& ch
         if(!b.header || b.bytes<sizeof(ContactChangeHeader) || (b.pairs && !b.managers)) return false;
         const ContactChangeHeader& h=*b.header;
         if(h.status || h.pairs!=b.pairs || h.touches>b.pairs || h.total<h.touches || h.total-h.touches>b.pairs ||
-           h.active>b.pairs || h.points<h.active || (b.pointLimit!=2 && b.pointLimit!=6 && b.pointLimit!=24) ||
+           h.active>b.pairs || h.points<h.active ||
+           (b.pointLimit!=2 && b.pointLimit!=6 && b.pointLimit!=24 && b.pointLimit!=768) ||
            h.points>PxU64(b.pointLimit)*h.active ||
            sizeof(h)+PxU64(h.total)*sizeof(ContactChange)>b.bytes) return false;
         patchCount+=h.total-h.touches;

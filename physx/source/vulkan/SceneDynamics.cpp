@@ -5,6 +5,7 @@
 #include "SceneD6Read.h"
 #include "SceneContactRead.h"
 #include "SceneSDF.h"
+#include "SceneSDFPairs.h"
 #include "SceneWrite.h"
 #include "SceneShapes.h"
 #include "ScenePoses.h"
@@ -115,7 +116,8 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
             slots.pushBack(slot);
             managers.pushBack(cm);
         }
-    } primitives,meshes;
+    } primitives,meshes,sdfPairs;
+    PxArray<PxU32> sdfIndices;
     // Stable work-unit indices and transient solver patch slots are separate.
     static constexpr PxU32 meshTag=0x80000000u;
     // Zero means no event. The other states also detect duplicate GPU outputs.
@@ -130,7 +132,9 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     PxArray<PxU32> firstSolver;
     PxArray<Lanes> history[2];
     PxU32 historyIndex=0;
-    PxU32 solverSlots() const { return primitives.size()+4*meshes.size(); }
+    PxU32 regularSlots() const { return primitives.size()+4*meshes.size(); }
+    PxU32 solverSlots() const { return regularSlots()+sdfContacts.patches(); }
+    PxU32 forceSlots() const { return regularSlots()*pointLimit+sdfContacts.points(); }
     bool meshReady=false;
     MeshHistory previousMesh;
     PxU32 meshCapacity=0;
@@ -148,6 +152,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     SceneD6Read d6Reader;
     SceneContactRead contactReader;
     SceneSDF sdf;
+    SceneSDFPairs sdfContacts;
     TgsPartitionPlan plan;
     ContactEvents events;
     PartitionBucket bucket={};
@@ -165,7 +170,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     VkDeviceSize impulseBytes(PxU32 extraPoints,PxU32 extraPatches) const
     {
         static_assert(sizeof(PxFrictionPatch)==13*4,"GPU friction report");
-        return ((PxU64(solverSlots())*(pointLimit+13)+extraPoints+PxU64(extraPatches)*13+3)/4)*16;
+        return ((PxU64(forceSlots())+extraPoints+(PxU64(solverSlots())+extraPatches)*13+3)/4)*16;
     }
     PxU32 previousPairs=0,previousPatches=0,previousBase=0;
     bool reserve(Index id,VkDeviceSize bytes,bool host=false,VkDeviceSize preserve=0)
@@ -195,6 +200,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     }
     bool collide();
     bool collideMeshes(PxU32 materials);
+    bool collideSdf(PxU32 materials);
     bool bindMeshes();
     static PxU32 seed(const PxsContactManager& cm,const PxsContactManagerOutput& out)
     {
@@ -211,7 +217,7 @@ public:
           ll(low),bp(broad),bounds(shapeBounds),np(sceneDevice(bp)),modify(np.ctx),thresholds(np.ctx),
           mesh(np.ctx),geometryCache(np.ctx),meshQueries(np.ctx),meshForces(np.ctx),solver(np.ctx),sceneBodies(np.ctx),reader(np.ctx),
           sceneShapes(np.ctx,shapeCache(bp)),writer(np.ctx),scenePoses(np.ctx),partition(islands),d6Reader(np.ctx),
-          contactReader(np.ctx),sdf(np.ctx),
+          contactReader(np.ctx),sdf(np.ctx),sdfContacts(np.ctx),
           maxPartitions(desc.gpuMaxNumPartitions),staticWidth(desc.gpuMaxNumStaticPartitions),
           substeps(desc.flags & PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS),
           pgs(desc.solverType==PxSolverType::ePGS),
@@ -314,9 +320,47 @@ public:
     }
 };
 
+bool SceneDynamics::collideSdf(PxU32 materials)
+{
+    if(!sdfContacts.begin(sdfPairs.size())) return false;
+    if(!sdfPairs.size()) return true;
+    if(!reserve(MeshMaterials,PxU64(materials)*sizeof(PrimitiveMaterial),true)) return false;
+    auto* table=static_cast<PrimitiveMaterial*>(buffers[MeshMaterials].mapped);
+    for(PxU32 i=0;i<sdfPairs.size();++i)
+    {
+        const auto& cm=*sdfPairs.managers[i];
+        const auto& u=cm.getWorkUnit();
+        const auto& a=*u.getShapeCore0();
+        const auto& b=*u.getShapeCore1();
+        const PxsShapeCore* shapes[]={&a,&b};
+        for(auto* shape:shapes)
+        {
+            if(shape->mMaterialIndex>=materials) return false;
+            const auto& m=*ll.getMaterialManager()->getMaterial(shape->mMaterialIndex);
+            table[shape->mMaterialIndex]={m.dynamicFriction,m.staticFriction,m.restitution,m.damping,
+                PxU32(m.flags),m.fricCombineMode,m.restCombineMode,m.dampingCombineMode};
+        }
+        auto instance=[&](const PxsShapeCore& shape,PxU32 id) -> SdfInstance {
+            return {static_cast<const PxTriangleMeshGeometry&>(shape.mGeometry.getGeometry()),
+                    ll.getTransformCache().getTransformCache(id).transform,ll.getContactDistances()[id],
+                    id,sdf.indexOf(shape),shape.mMaterialIndex};
+        };
+        const PxU32 slot=sdfPairs.slots[i];
+        if(u.mTransformCache0>=bounds.size() || u.mTransformCache1>=bounds.size() ||
+           !sdfContacts.meshes.add(geometryCache,sceneShapes.output(),instance(a,u.mTransformCache0),
+                instance(b,u.mTransformCache1),slot,seed(cm,bucket.outputs[slot]))) return false;
+    }
+    if(!sdfContacts.run(sdf,geometryCache,sceneShapes.output(),buffers[MeshMaterials],materials,getLengthScale()))
+        return false;
+    for(PxU32 i=0;i<sdfPairs.size();++i)
+        firstSolver[sdfPairs.slots[i]]=regularSlots()+sdfContacts.location(i).patch;
+    return true;
+}
+
 bool SceneDynamics::collideMeshes(PxU32 materials)
 {
     if(!geometryCache.prepare()) { fail("GPU mesh cooking data"); return false; }
+    if(!collideSdf(materials)) { fail("SDF mesh contact generation"); return false; }
     const PxU32 n=meshes.size();
     if(!meshQueries.begin(n)) return false;
     if(!n)
@@ -432,7 +476,8 @@ bool SceneDynamics::collideMeshes(PxU32 materials)
            !mesh.begin()) return false;
         if(!assembled)
         {
-            if(!geometryCache.record(mesh.cmd) || !meshQueries.record(mesh.cmd,sceneShapes.output(),getLengthScale())) return false;
+            if((!sdfPairs.size() && !geometryCache.record(mesh.cmd)) ||
+               !meshQueries.record(mesh.cmd,sceneShapes.output(),getLengthScale())) return false;
             assembled=true;
         }
         if(!mesh.record(mesh.cmd,stream)) return false;
@@ -493,7 +538,8 @@ bool SceneDynamics::bindMeshes()
 bool SceneDynamics::collide()
 {
     if(!contactReader.nextFrame(bucket.count)) return false;
-    if(!primitives.reset(bucket.count) || !meshes.reset(bucket.count) || !firstSolver.resize(bucket.count)) return false;
+    if(!primitives.reset(bucket.count) || !meshes.reset(bucket.count) || !sdfPairs.reset(bucket.count) ||
+       !firstSolver.resize(bucket.count) || !sdfIndices.resize(bucket.count)) return false;
     geometryCache.begin();
     PxU32 candidates=0;
     for(PxU32 i=0;i<bucket.count;i++)
@@ -511,6 +557,14 @@ bool SceneDynamics::collide()
         {
             firstSolver[i]=primitives.size();
             primitives.add(i,cm);
+            continue;
+        }
+        if(u.getGeomType0()==PxGeometryType::eTRIANGLEMESH && u.getGeomType1()==PxGeometryType::eTRIANGLEMESH)
+        {
+            if(!geometryCache.collect(surfaceData(u.getShapeCore0()->mGeometry.getGeometry())) ||
+               !geometryCache.collect(surfaceData(u.getShapeCore1()->mGeometry.getGeometry()))) return false;
+            sdfIndices[i]=sdfPairs.size();
+            sdfPairs.add(i,cm);
             continue;
         }
         const auto primitiveType=flip ? u.getGeomType1() : u.getGeomType0();
@@ -582,7 +636,7 @@ bool SceneDynamics::collide()
     stream.transforms=scenePoses.count();
     if(!reserve(Input,inputBytes,true) || !reserve(Poses,scenePoses.bytes()) || !reserve(PoseUpload,scenePoses.uploadBytes(),true) ||
        !reserve(Changes,ContactChanges::bytes(n),true)) return false;
-    pointLimit=stream.pcmPairs || meshes.size() ? 6 : 2;
+    pointLimit=stream.pcmPairs || meshes.size() || sdfPairs.size() ? 6 : 2;
     HullRecord* geometry=reinterpret_cast<HullRecord*>(static_cast<PxU8*>(buffers[Input].mapped)+bytes);
     hulls.copyTo(geometry);
     PxU32 rotation=hulls.size();
@@ -624,9 +678,11 @@ bool SceneDynamics::collide()
     stream.previousPcmPairs=stream.pcmPairs ? previousPcmPairs : 0;
     stream.lengthScale=getLengthScale();
     if(!reserve(NpStatus,stream.statusBytes(),true)) return false;
-    if(!reserve(Reports,ContactChanges::reportBytes(n,pointLimit)+
-       PxU64(meshes.size())*meshReportBytes(ll.getCreateAveragePoint()),true)) return false;
     if(!collideMeshes(materials)) return false;
+    const PxU64 sdfBase=ContactChanges::reportBytes(n,pointLimit)+
+        PxU64(meshes.size())*meshReportBytes(ll.getCreateAveragePoint());
+    if(sdfBase+sdfContacts.reportBytes()>np.ctx.properties.limits.maxStorageBufferRange ||
+       !reserve(Reports,sdfBase+sdfContacts.reportBytes(),true)) return false;
     const PxU64 contactBytes=stream.contactBytes();
     Buffer old;
     if(buffers[Contacts].size<contactBytes)
@@ -647,32 +703,41 @@ bool SceneDynamics::collide()
             ContactChanges::reportBytes(n,pointLimit),PxU64(meshes.size())*meshReportBytes(ll.getCreateAveragePoint())};
         vkCmdCopyBuffer(np.cmd,buffers[OldMesh].handle,buffers[Reports].handle,1,&copy);
     }
+    if(ok && sdfContacts.patches())
+    {
+        makeVisible(np.cmd);
+        sdfContacts.copyReports(np.cmd,buffers[Reports],sdfBase);
+    }
     ok=ok && np.finish();
     old.destroy(np.device);
     if(!ok) return false;
     const PxU32 status=*static_cast<PxU32*>(buffers[NpStatus].mapped);
     if(status) { fail("primitive generation",status); return false; }
     const ContactChangeHeader& header=*static_cast<ContactChangeHeader*>(buffers[Changes].mapped);
-    const ContactBucket packets[]={{&header,buffers[Changes].size,primitives.managers.begin(),n,NULL,pointLimit},
-        {static_cast<ContactChangeHeader*>(buffers[MeshChanges].mapped),buffers[MeshChanges].size,
-         meshes.managers.begin(),meshes.size(),NULL,24}};
+    ContactBucket packets[3]={{&header,buffers[Changes].size,primitives.managers.begin(),n,NULL,pointLimit}};
+    PxU32 packetCount=1;
+    if(meshes.size()) packets[packetCount++]={static_cast<ContactChangeHeader*>(buffers[MeshChanges].mapped),
+        buffers[MeshChanges].size,meshes.managers.begin(),meshes.size(),NULL,24};
+    if(sdfPairs.size()) packets[packetCount++]=sdfContacts.packet(sdfPairs.managers.begin());
     if(!ContactEvents::bindReports(header,packets[0].bytes,static_cast<PxU8*>(buffers[Reports].mapped),
-           buffers[Reports].size,NULL,0,bucket.outputs,n,pointLimit,primitives.slots.begin()) || !bindMeshes()) return false;
+           buffers[Reports].size,NULL,0,bucket.outputs,n,pointLimit,primitives.slots.begin()) || !bindMeshes() ||
+       !sdfContacts.bind(bucket.outputs,sdfPairs.slots.begin(),static_cast<PxU8*>(buffers[Reports].mapped)+sdfBase))
+        return false;
     if(!modify.run(ll,bucket,buffers[Reports],candidates)) { fail("contact modification"); return false; }
     refresh.clear();
     if(!refresh.reserve(candidates)) return false;
     // Size the extra writeback area by the actual regenerated patch counts.
     // Bind primitive impulse pointers only after the final allocation.
     const PxU64 writebackBytes=impulseBytes(modify.points,modify.owners.size());
-    if(!reserve(Impulses,writebackBytes,true)) return false;
+    if(writebackBytes>np.ctx.properties.limits.maxStorageBufferRange || !reserve(Impulses,writebackBytes,true)) return false;
     PxReal* forces=static_cast<PxReal*>(buffers[Impulses].mapped);
     if(writebackBytes) PxMemZero(forces,size_t(writebackBytes));
     const auto* locations=reinterpret_cast<const ContactLocation*>(
         reinterpret_cast<const PxU8*>(&header)+ContactChanges::locationOffset(n));
-    const PxU32 forceCount=pointLimit*solverSlots()+modify.points;
+    const PxU32 forceCount=forceSlots()+modify.points;
     PxcNpThreadContext* thread=ll.getNpThreadContext();
     if(!thread) return false;
-    ok=events.publish(packets,meshes.size() ? 2u : 1u,*thread);
+    ok=events.publish(packets,packetCount,*thread);
     // Touching belongs to the original manifold. Only partition counts follow
     // the callback, including cases where the user ignored every point.
     if(ok && candidates) for(PxU32 j=0;j<events.getNbLostFoundPatchManagers();j++)
@@ -694,9 +759,12 @@ bool SceneDynamics::collide()
         const PxcNpWorkUnit& u=bucket.managers[i]->getWorkUnit();
         const bool modified=(u.mFlags&PxcNpWorkUnitFlag::eMODIFIABLE_CONTACT)!=0;
         if(!modified && slot<n && out.nbContacts) out.contactForces=forces+locations[slot].firstPoint;
+        const bool field=slot>=regularSlots();
+        if(!modified && field && out.nbContacts)
+            out.contactForces=forces+pointLimit*regularSlots()+sdfContacts.location(sdfIndices[i]).firstPoint;
         const PxU32 friction=modified && out.nbPatches ? solverSlots()+modify.ranges[i].firstPatch : slot;
         out.frictionPatches=out.nbPatches ? reinterpret_cast<PxU8*>(forces+forceCount+13*friction) : NULL;
-        if(!contactReader.capture(bucket,i,slot>=n,modified,modified ? modify.reports() : buffers[Reports],
+        if(!contactReader.capture(bucket,i,slot>=n && !field,modified,modified ? modify.reports() : buffers[Reports],
                                   buffers[Impulses])) { ok=false; break; }
         History h=History::read(out);
         // An edited normal can split a persistent manifold without a raw
@@ -707,7 +775,7 @@ bool SceneDynamics::collide()
             if(h.friction>prior.size()) { ok=false; break; }
             if((h.friction ? prior[h.friction-1].count : 0u)!=out.nbPatches) refresh.pushBack(u.mEdgeIndex);
         }
-        h.contact=slot<n ? slot+1 : meshTag|((slot-n)/4+1);
+        h.contact=field ? 0 : slot<n ? slot+1 : meshTag|((slot-n)/4+1);
         if(!out.nbPatches) h.friction=0;
         h.write(out);
 #if PX_ENABLE_SIM_STATS
@@ -805,7 +873,7 @@ bool SceneDynamics::solve()
     if(jointCount!=sim.getNbActiveEdges(IG::Edge::eCONSTRAINT) || jointCount>entries) return false;
     const PxU32 contacts=entries-jointCount;
     const PxU32 solverCount=solverSlots()+modify.owners.size();
-    const PxU32 forceCount=pointLimit*solverSlots()+modify.points;
+    const PxU32 forceCount=forceSlots()+modify.points;
     if(!n)
     {
         previousPatches=0;
@@ -897,7 +965,7 @@ bool SceneDynamics::solve()
     auto& nextIds=laneIds[historyIndex^1];
     if(!nextIds.resize(contacts)) return false;
     for(PxU32 i=0;i<contacts;i++) nextIds[i]=PX_MAX_U32;
-    PxU32 used=0,tail=contacts,laneCount=0;
+    PxU32 used=0,tail=contacts,sdfFirst=gathered,laneCount=0;
     const auto& previous=history[historyIndex];
     auto& next=history[historyIndex^1];
     thresholdJobs.clear();
@@ -915,13 +983,16 @@ bool SceneDynamics::solve()
         if(h.friction>previous.size()) return false;
         const PxU32 first=firstSolver[i];
         const bool isMesh=first>=primitives.size();
+        const bool field=first>=regularSlots();
         const bool modified=(u.mFlags&PxcNpWorkUnitFlag::eMODIFIABLE_CONTACT)!=0;
-        if(out.nbPatches>tail-used || (!modified && out.nbPatches>(isMesh ? 4 : 1))) return false;
+        if(!modified && out.nbPatches>(field ? 128 : isMesh ? 4 : 1)) return false;
         // Keep the device-gathered records contiguous. Modification output
         // uses the same partition plan but owns the tail of the source.
+        if(out.nbPatches>(modified ? tail-gathered : sdfFirst-used)) return false;
         if(modified) tail-=out.nbPatches;
-        PxU32 at=modified ? tail : used;
-        if(!modified) used+=out.nbPatches;
+        else if(field) sdfFirst-=out.nbPatches;
+        PxU32 at=modified ? tail : field ? sdfFirst : used;
+        if(!modified && !field) used+=out.nbPatches;
         next[i].first=laneCount;
         next[i].count=out.nbPatches;
         laneCount+=out.nbPatches;
@@ -955,7 +1026,12 @@ bool SceneDynamics::solve()
                 if(!m.count || m.count>7 || m.count+patch->startContactIndex>out.nbContacts) return false;
                 m.patchIndex=m.manager=solverSlots()+r.firstPatch+k-1;
                 m.firstPoint=pointLimit*gathered+index;
-                m.writeback=pointLimit*solverSlots()+index;
+                m.writeback=forceSlots()+index;
+            }
+            else if(field)
+            {
+                const PxU32 slot=sdfIndices[i];
+                SdfSolverRange::route(m,sdfContacts.location(slot),slot,k-1);
             }
             else if(isMesh)
             {
@@ -974,7 +1050,7 @@ bool SceneDynamics::solve()
         }
         if(edge) return false;
     }
-    if(used!=tail || used!=gathered || laneCount!=contacts) { fail("incomplete contact list",laneCount); return false; }
+    if(used!=sdfFirst || tail!=gathered || laneCount!=contacts) { fail("incomplete contact list",laneCount); return false; }
     const PxU32 jobs=thresholdJobs.size();
     const PxU32 zeroCount=modify.zeroThresholds.size();
     if((jobs || zeroCount) && !getForceChangedThresholdStream().reserve(jobs+zeroCount)) return false;
@@ -1015,11 +1091,13 @@ bool SceneDynamics::solve()
     }
     if(entries && !reserve(Rows,PxU64(patches)*sizeof(TgsContactPatch)+PxU64(stream.rows)*sizeof(TgsContactRow)))
         return false;
-    const PrimitiveRange range={buffers[meshes.size() ? Reports : Contacts],buffers[Changes],solverSlots(),
+    const PrimitiveRange range={buffers[meshes.size() ? Reports : Contacts],buffers[Changes],regularSlots(),
         0,used,0,true,0,pointLimit,meshes.size(),ll.getCreateAveragePoint()};
+    const SdfSolverRange fields={sdfContacts.stream,sdfContacts.patches(),sdfContacts.points(),sdfFirst,
+        gathered-sdfFirst,pointLimit*sdfFirst,pointLimit*regularSlots()};
     const PrepStream prep={buffers[Source],buffers[Cache],pointCount,indexCount,0,previousPatches,previousPatches,
         forceCount,solverCount,mDt,1.f/step,getBounceThreshold(),getFrictionOffsetThreshold(),getCorrelationDistance(),
-        bias.rigidContact,&plan,used ? &range : NULL,getCCDSeparationThreshold()};
+        bias.rigidContact,&plan,used ? &range : NULL,getCCDSeparationThreshold(),fields.count ? &fields : nullptr};
     const ContactStream* cs=entries ? &stream : NULL;
     const PrepStream* raw=entries ? &prep : NULL;
     if(!reserve(Status,TgsBodies::statusBytes(p,cs,raw),true) || !solver.begin()) return false;
@@ -1047,7 +1125,7 @@ bool SceneDynamics::solve()
     {
         makeVisible(solver.cmd);
         if(jobs && !thresholds.record(solver.cmd,limits)) return false;
-        modify.scatter(solver.cmd,buffers[Cache],forceOffset+PxU64(pointLimit)*solverSlots()*4);
+        modify.scatter(solver.cmd,buffers[Cache],forceOffset+PxU64(forceSlots())*4);
         if(!meshes.size())
         {
             const VkBufferCopy copy={forceOffset,0,forceBytes};
@@ -1061,6 +1139,12 @@ bool SceneDynamics::solve()
             const PxU64 friction=PxU64(forceCount)*4;
             const VkBufferCopy copies[]={{forceOffset+friction,friction,forceBytes-friction},{forceOffset,0,prefix}};
             vkCmdCopyBuffer(solver.cmd,buffers[Cache].handle,buffers[Impulses].handle,prefix ? 2u : 1u,copies);
+            if(sdfContacts.points())
+            {
+                const PxU64 offset=PxU64(pointLimit)*regularSlots()*4;
+                const VkBufferCopy sdfCopy={forceOffset+offset,offset,PxU64(sdfContacts.points())*4};
+                vkCmdCopyBuffer(solver.cmd,buffers[Cache].handle,buffers[Impulses].handle,1,&sdfCopy);
+            }
             const PxU32 groups=(meshes.size()+127)/128,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
             const ImpulseParams params={meshes.size(),width*128,PxU32(previousMesh.offset/16)+52,
                 PxU32((forceOffset+prefix)/4),PxU32((ContactChanges::reportBytes(primitives.size(),pointLimit)+
@@ -1097,12 +1181,15 @@ bool SceneDynamics::solve()
                 ++jointReports;
                 continue;
             }
-            const PxU32 manager=manifolds[index-1].manager;
+            const auto& m=manifolds[index-1];
+            const PxU32 manager=m.patchIndex;
             if(manager>=solverCount) return false;
             const PxU32 nprim=primitives.size();
             const bool modified=manager>=solverSlots();
             const PxU32 owner=modified ? modify.owners[manager-solverSlots()] :
-                manager<nprim ? primitives.slots[manager] : meshes.slots[(manager-nprim)/4];
+                manager<nprim ? primitives.slots[manager] :
+                manager<regularSlots() ? meshes.slots[(manager-nprim)/4] : m.outB;
+            if(owner>=bucket.count) return false;
             const PxU32 first=modified ? solverSlots()+modify.ranges[owner].firstPatch : firstSolver[owner];
             if(manager<first || manager-first>=next[owner].count) return false;
             auto& id=nextIds[next[owner].first+manager-first];

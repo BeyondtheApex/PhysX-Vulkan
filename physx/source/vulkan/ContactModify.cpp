@@ -80,9 +80,11 @@ bool ContactModify::run(PxsContext& ll,const PartitionBucket& bucket,const Buffe
         if(!(u.mFlags&U::eMODIFIABLE_CONTACT) || !out.nbPatches) continue;
         // Reserve one possible patch per point, all callback contacts, and
         // the force/face area following the contacts. Each job is aligned.
-        if(!out.contactPatches || !out.contactPoints || out.nbPatches>4 || out.nbPatches>out.nbContacts) return false;
+        const bool sdf=u.getGeomType0()==PxGeometryType::eTRIANGLEMESH && u.getGeomType1()==PxGeometryType::eTRIANGLEMESH;
+        if(!out.contactPatches || !out.contactPoints || out.nbPatches>(sdf ? 128 : 4) ||
+           out.nbPatches>out.nbContacts) return false;
         const PxU32 n=capacity(u,out,ll.getCreateAveragePoint());
-        if(n>28) return false;
+        if(n>(sdf ? 896u : 28u)) return false;
         vectors+=2+8*n+(n+1)/2;
         ++active;
     }
@@ -139,7 +141,7 @@ bool ContactModify::run(PxsContext& ll,const PartitionBucket& bucket,const Buffe
     for(PxU32 j=0;j<active;j++)
     {
         const auto& job=jobs[j];
-        if(job.result!=1 || !job.count || job.count>28 || job.base+8*job.count+(job.count+1)/2>
+        if(job.result!=1 || !job.count || job.count>896 || job.base+8*job.count+(job.count+1)/2>
            (j+1<active ? jobs[j+1].base : cursor)) return false;
         auto* contacts=reinterpret_cast<PxModifiableContact*>(data+16*job.base+64*job.count);
         pairs[j].contacts=ContactSet(job.count,contacts);
@@ -153,7 +155,7 @@ bool ContactModify::run(PxsContext& ll,const PartitionBucket& bucket,const Buffe
         auto& out=bucket.outputs[i];
         if(!(u.mFlags&U::eMODIFIABLE_CONTACT) || !out.nbPatches) continue;
         const auto& job=jobs[id++];
-        if(job.result!=1 || job.patches>job.count) return false;
+        if(job.result!=1 || job.patches>job.count || job.patches>255) return false;
         out.nbPatches=PxU8(job.patches);
         out.nbContacts=job.patches ? PxU16(job.count) : 0;
         out.contactPatches=data+16*job.base;

@@ -62,6 +62,17 @@ void ContactChanges::record(VkCommandBuffer target,const MeshStream& s)
     scan(target);
 }
 
+void ContactChanges::recordSdf(VkCommandBuffer target,const Buffer& reports,Buffer& changes,PxU32 managers)
+{
+    const Buffer* buffers[]={&reports,&reports,&changes,&changes};
+    updateBindings(buffers,4);
+    bind(target);
+    params.pairs=managers;
+    params.emitReports=0;
+    params.reserved=PX_MAX_U32;
+    scan(target);
+}
+
 void ContactChanges::scan(VkCommandBuffer target)
 {
     // A uint32 count has at most five base-128 digits. Offsets are words.

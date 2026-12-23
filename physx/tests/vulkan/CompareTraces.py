@@ -388,6 +388,50 @@ def compare_sdf(expected, actual):
     print(f"{len(keys)} SDF query samples match, max abs gradient {gradient:.9g}, distance {distance:.9g}")
 
 
+def compare_sdf_collisions(reference, candidate):
+    order = [(solver, edit, mode, step) for solver in (1, 0) for mode in range(3)
+             for edit in range(2) for step in range(6)]
+    if len(reference) != len(order) or len(candidate) != len(order):
+        raise ValueError("Missing SDF mesh frames")
+    worst = [[0.0]*15 for _ in range(3)]
+    counts = [0]*3
+    differences = [0]*3
+    singular = False
+    for key, a, b in zip(order, reference, candidate):
+        left, right = a.split(), b.split()
+        if (len(left) != 27 or len(right) != 27 or left[0] != "SDF_COLLIDE" or
+                left[:8] != right[:8] or tuple(map(int, left[1:5])) != key):
+            raise ValueError(f"SDF scene identity or event mismatch: {a} / {b}")
+        solver, edit, _, step = key
+        if step in (0, 4):
+            singular = False
+        if int(right[11]):
+            raise ValueError(f"Vulkan produced a zero SDF normal: {b}")
+        if int(left[11]):
+            if int(left[8]) != 128 or edit:
+                raise ValueError(f"Unexpected reference degeneracy: {a}")
+            singular = True
+        # CUDA sends modified pairs to host contact generation. A CUDA
+        # zero-normal patch also changes the state of subsequent TGS steps.
+        # Keep both deviations distinct from comparable GPU-only frames.
+        category = 2 if edit else 1 if singular else 0
+        counts[category] += 1
+        if left[8:11] != right[8:11]:
+            differences[category] += 1
+            if category == 0:
+                raise ValueError(f"SDF manifold count mismatch: {a} / {b}")
+        for j, (x, y) in enumerate(zip(left[12:], right[12:])):
+            diff = abs(float(x)-float(y))
+            if not math.isfinite(diff) or ((category == 0 or (solver == 0 and not edit)) and diff > 2e-6):
+                raise ValueError(f"SDF scene field {j} differs: {a} / {b}")
+            worst[category][j] = max(worst[category][j], diff)
+    for i, name in enumerate(("regular GPU", "after CUDA zero normal", "modified")):
+        w = worst[i]
+        print(f"SDF scene {name}: {counts[i]} frames, {differences[i]} manifold count differences, "
+              f"max depth {w[0]:.9g} impulse {w[1]:.9g} position {max(w[2], w[4], w[5]):.9g} "
+              f"rotation {max(w[6:10]):.9g} velocity {max(w[3], *w[10:]):.9g}")
+
+
 def compare_scenes(reference: Path, candidate: Path):
     # Event timing and multiplicity are exact. The remaining columns are
     # unrounded FP32 output printed with nine significant digits.
@@ -460,7 +504,8 @@ def compare_scenes(reference: Path, candidate: Path):
         print(f"Scene joints {solver}")
         compare_joints(expected[joints:stop], actual[joints:stop])
         joints = stop
-    sdf = len(expected)-2*sum(SDF_LENGTHS)
+    collision = len(expected)-72
+    sdf = collision-2*sum(SDF_LENGTHS)
     contacts = sdf-2*3*(320+192)
     d6 = contacts-2*6*513
     writes = d6-3*9*257
@@ -471,7 +516,8 @@ def compare_scenes(reference: Path, candidate: Path):
     compare_direct(expected[writes:d6], actual[writes:d6], 'dw', (0, 1, 2), 9, 257)
     compare_d6_reads(expected[d6:contacts], actual[d6:contacts])
     compare_contact_reads(expected[contacts:sdf], actual[contacts:sdf])
-    compare_sdf(expected[sdf:], actual[sdf:])
+    compare_sdf(expected[sdf:collision], actual[sdf:collision])
+    compare_sdf_collisions(expected[collision:], actual[collision:])
 
 
 if __name__ == "__main__":

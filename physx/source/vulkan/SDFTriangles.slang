@@ -129,6 +129,10 @@ Candidate collide(SdfField s,Triangle t,Pair p)
     if(sep>=tolerance) return r;
     float3 grad=unitOrZero(sdfRaw(s,point,false).xyz);
     float3 dir=unitOrZero(mad(grad,abs(sep),diff));
+    // Exactly on the zero isosurface the displacement vanishes even
+    // when the SDF has a well-defined normal. Use its limiting direction
+    // before transforming to shape space and grouping contact patches.
+    if(sep==0 && sq(diff)==0) dir=grad;
     sep+=inner(dir,diff);
     if(sep>=tolerance) return r;
     dir=vertex(dir,p);

@@ -343,6 +343,7 @@ static PxShape* triangleSurface(PxPhysics& physics,PxMaterial& material,unsigned
 #include "SceneD6ReadRegression.h"
 #include "SceneContactReadRegression.h"
 #include "SceneSDFRegression.h"
+#include "SceneSDFCollision.h"
 
 enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest, HullRest, CapsuleRest, CapsuleImpact,
                  SphereOnHull, CapsuleOnHull, BoxOnHull, HullOnHull, SphereOnMesh, MeshCorner, MeshWake, MeshPocket, CapsuleOnMesh,
@@ -981,6 +982,14 @@ int main(int argc,char** argv)
             if(!scenecontacts::run(*physics,*context,dynamics,solver,mixed)) { std::puts("direct contacts failed"); ok=false; }
     for(bool skew:{false,true})
         if(!scenesdf::run(*physics,*context,dynamics,skew)) { std::puts("direct SDF failed"); ok=false; }
+    for(auto solver:{PxSolverType::eTGS,PxSolverType::ePGS})
+        for(unsigned mode=0;mode<3;++mode)
+            for(bool edit:{false,true})
+                if(!scenesdf::collide(*physics,*context,solver,edit,dynamics,mode))
+                {
+                    std::fprintf(stderr,"SDF collision failed solver %u mode %u edit %d\n",unsigned(solver),mode,edit);
+                    ok=false;
+                }
     ok &= std::fclose(dynamics)==0;
     ok &= testManagerChurn(*physics,*context,BoxChurn);
     ok &= testManagerChurn(*physics,*context,PlaneChurn);

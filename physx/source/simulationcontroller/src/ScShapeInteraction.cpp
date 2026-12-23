@@ -448,7 +448,9 @@ void Sc::ShapeInteraction::processUserNotificationAsync(PxU32 contactEvent, PxU1
 				PX_ASSERT(0==(reinterpret_cast<const uintptr_t>(output->contactPatches) & 0x0f));  // check 16Byte alignment
 				contactPatchData =  output->contactPatches;
 				contactPointData = output->contactPoints;
-				cDataSize = sizeof(PxContactPatch)*output->nbPatches + sizeof(PxContact)*output->nbContacts;
+				const bool extended = getScene().isUsingVulkanDynamics() &&
+					(reinterpret_cast<const PxContactPatch*>(contactPatchData)->internalFlags & PxContactPatch::eCOMPRESSED_MODIFIED_CONTACT);
+				cDataSize = sizeof(PxContactPatch)*output->nbPatches + (extended ? sizeof(PxExtendedContact) : sizeof(PxContact))*output->nbContacts;
 				alignedContactDataSize = (cDataSize + 0xf) & 0xfffffff0;
 				impulses = output->contactForces;
 			}
@@ -477,7 +479,13 @@ void Sc::ShapeInteraction::processUserNotificationAsync(PxU32 contactEvent, PxU1
 			cp->contactPatches = contactPatchData;
 			cp->contactPoints = contactPointData;
 			cp->frictionPatches = frictionPatches;
-			cp->contactCount = PxTo8(nbPoints);
+			if(nbPoints>255 && getScene().isUsingVulkanDynamics())
+			{
+				infoFlags |= PxContactPairFlag::eINTERNAL_EXTENDED_CONTACT_COUNT;
+				cp->contactCount = 255;
+			}
+			else
+				cp->contactCount = PxTo8(nbPoints);
 			cp->patchCount = PxTo8(contactPatchCount);
 			cp->constraintStreamSize = PxTo16(cDataSize);
 			cp->requiredBufferSize = alignedContactDataSize + impulseSize;

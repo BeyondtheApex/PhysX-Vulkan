@@ -10,6 +10,7 @@ class ContactChanges final : public ComputePass
 {
     friend class PrimitiveNphase;
     friend class MeshMidphase;
+    friend class SceneSDFPairs;
     struct Params
     {
         PxU32 pairs,stage,count,rowSize;
@@ -19,6 +20,7 @@ class ContactChanges final : public ComputePass
     bool init();
     void record(VkCommandBuffer target,const PrimitiveStream& input);
     void record(VkCommandBuffer target,const MeshStream& input);
+    void recordSdf(VkCommandBuffer target,const Buffer& reports,Buffer& changes,PxU32 managers);
     void scan(VkCommandBuffer target);
     void dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count,PxU32 level,PxU32 parent);
 public:

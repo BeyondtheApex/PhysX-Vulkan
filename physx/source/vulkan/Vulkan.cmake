@@ -120,7 +120,7 @@ px_compile_compute(SDFMeshRoots -emit-spirv-via-glsl -capability GLSL_400+GL_ARB
 target_sources(PhysX PRIVATE "${_vk_src}/SDFMeshes.cpp" "${_vk_src}/SDFPatches.cpp")
 target_sources(PhysX PRIVATE "${_vk_src}/SDFQueue.cpp")
 target_sources(PhysX PRIVATE "${_vk_src}/SDFTriangles.cpp")
-target_sources(PhysX PRIVATE "${_vk_src}/SceneSDF.cpp")
+target_sources(PhysX PRIVATE "${_vk_src}/SceneSDF.cpp" "${_vk_src}/SceneSDFPairs.cpp")
 target_sources(PhysX PRIVATE "${_vk_src}/SceneContactRead.cpp")
 target_sources(PhysX PRIVATE "${_vk_src}/SceneD6Read.cpp")
 px_compile_compute(SceneWrite -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)

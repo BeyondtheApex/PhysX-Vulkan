@@ -29,10 +29,12 @@ void storeChange(uint index,uint slot,uint flags)
 }
 uint4 managerState(uint i)
 {
+    if(p.reserved==0xffffffffu) return contacts[2+2*i];
     return contacts[p.reserved!=0 ? p.reserved+i*53 : i*6+5];
 }
 uint managerPoints(uint i,uint4 state)
 {
+    if(p.reserved==0xffffffffu) return contacts[1+2*i].w;
     return p.reserved!=0 ? state.w : contacts[i*6+4].w;
 }
 void scatter(uint i,uint4 base,uint split)

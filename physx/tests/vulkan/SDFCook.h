@@ -4,7 +4,7 @@
 
 namespace scenesdf {
 using namespace physx;
-inline PxTriangleMesh* cook(unsigned mode,bool skew,PxInsertionCallback& insertion)
+inline PxTriangleMesh* cook(unsigned mode,bool skew,PxInsertionCallback& insertion,bool field=true)
 {
     // Closed outward oriented rectangular mesh, with non-cubic grid.
     PxVec3 v[8];
@@ -30,7 +30,7 @@ inline PxTriangleMesh* cook(unsigned mode,bool skew,PxInsertionCallback& inserti
     desc.triangles.count=12;
     desc.triangles.stride=3*sizeof(unsigned);
     desc.triangles.data=faces;
-    desc.sdfDesc=&sdf;
+    desc.sdfDesc=field ? &sdf : nullptr;
     PxCookingParams params{PxTolerancesScale()};
     params.buildGPUData=true;
     return PxCreateTriangleMesh(params,desc,insertion);

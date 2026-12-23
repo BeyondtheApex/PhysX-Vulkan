@@ -22,6 +22,10 @@ public:
     ~SceneSDF();
     bool track(const PxsShapeCore&,bool added);
     PxU32 indexOf(const PxsShapeCore&) const;
+    bool recordAtlas(VkCommandBuffer cmd);
+    void publishAtlas() { dirty=false; }
+    const Buffer& fields() const { return atlas; }
+    PxU32 fieldSlots() const { return tableSize; }
     bool submit(const PxVulkanSDFQuery&);
 };
 } }

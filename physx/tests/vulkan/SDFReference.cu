@@ -69,6 +69,10 @@ __global__ void evaluate(PxgTriangleMesh mesh,const vk::SdfTriangle* jobs,const 
     PxVec3 dir,point;
     float sep=doTriangleSDFCollision(s,a,b,c,point,dir,tolerance);
     if(!(sep<tolerance)) return;
+    // The displacement used by the CUDA writer degenerates on the
+    // isosurface. Check the limiting direction independently with CUDA's
+    // gradient sampler. The public scene trace keeps the unmodified SDK.
+    if(sep==0.f && dir.isZero()) dir=PxVolumeGrad(s,point).getNormalized();
     dir=vertex2ShapeNormalVector(dir,p.scale,p.rotation);
     float m=dir.magnitudeSquared();
     if(p.mode==1)

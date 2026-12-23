@@ -416,7 +416,10 @@ struct PxContactPairFlag
 
 		The provided contact point information is flipped with regards to the shapes of the contact pair. This mainly concerns the order of the internal triangle indices.
 		*/
-		eINTERNAL_CONTACTS_ARE_FLIPPED	= (1<<5)
+		eINTERNAL_CONTACTS_ARE_FLIPPED	= (1<<5),
+
+		//! Vulkan mesh pairs with more than 255 points. Use PxContactPair::getContactCount().
+		eINTERNAL_EXTENDED_CONTACT_COUNT = (1<<6)
 	};
 };
 
@@ -542,7 +545,8 @@ struct PxContactPair
 	PxU32					requiredBufferSize;
 
 	/**
-	\brief Number of contact points stored in the contact stream
+	\brief Number of contact points stored in the contact stream, saturated at 255 for large Vulkan mesh pairs.
+	Use getContactCount() for the full count.
 	*/
 	PxU8					contactCount;
 
@@ -589,6 +593,15 @@ struct PxContactPair
 
 	PxU32					internalData[2];	// For internal use only
 
+	//! Full count, including large mesh manifolds. Preserves the public structure layout.
+	PX_INLINE PxU32 getContactCount() const
+	{
+		if(!(flags & PxContactPairFlag::eINTERNAL_EXTENDED_CONTACT_COUNT) || !patchCount || !contactPatches)
+			return contactCount;
+		const PxContactPatch& last = reinterpret_cast<const PxContactPatch*>(contactPatches)[patchCount-1];
+		return PxU32(last.startContactIndex) + last.nbContacts;
+	}
+
 	/**
 	\brief Extracts the contact points from the stream and stores them in a convenient format.
 	
@@ -632,7 +645,7 @@ PX_INLINE PxU32 PxContactPair::extractContacts(PxContactPairPoint* userBuffer, P
 
 	if(contactCount && bufferSize)
 	{
-		PxContactStreamIterator iter(contactPatches, contactPoints, getInternalFaceIndices(), patchCount, contactCount);
+		PxContactStreamIterator iter(contactPatches, contactPoints, getInternalFaceIndices(), patchCount, getContactCount());
 
 		const PxReal* impulses = contactImpulses;
 
@@ -718,9 +731,9 @@ PX_INLINE void PxContactPair::bufferContacts(PxContactPair* newPair, PxU8* buffe
 		PxMemCopy(contacts, contactPoints, contactStreamSize - (sizeof(PxContactPatch)*patchCount));
 	}
 
-	if(contactImpulses)
+	if(contactImpulses && bufferMemory)
 	{
-		PxMemCopy(bufferMemory + ((contactStreamSize + 15) & (~15)), contactImpulses, sizeof(PxReal) * contactCount);
+		PxMemCopy(bufferMemory + ((contactStreamSize + 15) & (~15)), contactImpulses, sizeof(PxReal) * getContactCount());
 	}
 
 	if (newPair)
@@ -728,13 +741,15 @@ PX_INLINE void PxContactPair::bufferContacts(PxContactPair* newPair, PxU8* buffe
 		*newPair = *this;
 		newPair->contactPatches = patches;
 		newPair->contactPoints = contacts;
+		if(contactImpulses && bufferMemory && (flags & PxContactPairFlag::eINTERNAL_EXTENDED_CONTACT_COUNT))
+			newPair->contactImpulses = reinterpret_cast<const PxReal*>(bufferMemory + ((contactStreamSize + 15) & (~15)));
 	}
 }
 
 
 PX_INLINE const PxU32* PxContactPair::getInternalFaceIndices() const
 {
-	return reinterpret_cast<const PxU32*>(contactImpulses + contactCount);
+	return contactImpulses ? reinterpret_cast<const PxU32*>(contactImpulses + getContactCount()) : NULL;
 }
 
 /**
