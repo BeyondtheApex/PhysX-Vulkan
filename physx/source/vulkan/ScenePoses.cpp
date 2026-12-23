@@ -17,18 +17,11 @@ bool ScenePoses::collect(const SceneShapeCache& cache,PxU32 id,const PxTransform
     if(indices[id]!=PX_MAX_U32) return true;
     if(bytes()+sizeof(PrimitiveTransform)>gather.ctx.properties.limits.maxStorageBufferRange ||
        !append(used,id)) return false;
-    const PxU32 index=cache.find(id);
+    const PxU32 index=cache.matchPose(id,pose);
     if(index!=PX_MAX_U32)
     {
-        const auto& last=cache.result(index);
-        // An SDK pose edit can leave bounds unchanged, e.g. rotating a
-        // symmetric object. Test both pose fields independently of bounds.
-        if(!std::memcmp(&last.rotation,&pose.q,sizeof(PxQuat)) &&
-           !std::memcmp(last.position,&pose.p,sizeof(PxVec3)))
-        {
-            indices[id]=deviceBit|resident.size();
-            return append(resident,Reference{index,distance});
-        }
+        indices[id]=deviceBit|resident.size();
+        return append(resident,Reference{index,distance});
     }
     indices[id]=host.size();
     return append(host,PrimitiveTransform{{pose.q.x,pose.q.y,pose.q.z,pose.q.w},

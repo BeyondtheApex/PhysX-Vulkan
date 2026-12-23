@@ -276,22 +276,55 @@ static bool replaySphereHistory(vk::MeshMidphase& pass,DeviceBuffers& io,const v
     return cached && rebuilt;
 }
 
-static bool checkFieldResidency(PxHeightField& hf)
+static bool checkFieldResidency(vk::Context& ctx,vk::MeshMidphase& pass,PxHeightField& hf)
 {
     namespace test=regression::mesh;
     auto* mesh=test::cook(0);
     if(!mesh) return false;
     const unsigned refs=hf.getReferenceCount(),other=mesh->getReferenceCount();
     auto check=[&]() {
-        vk::SceneMeshes cache;
+        vk::SceneMeshes cache(ctx);
+        Inputs read(ctx);
+        vk::TriangleMeshes initial;
+        unsigned start=0,base=0;
+        if(!initial.append(*mesh,base) || !initial.append(hf,start)) return false;
+        const VkDeviceSize total=initial.size()*sizeof(vk::MeshRecord);
+        const VkDeviceSize meshBytes=start*sizeof(vk::MeshRecord),fieldBytes=total-meshBytes;
+        const VkDeviceSize samples=sizeof(PxHeightFieldSample)*test::fieldRows*test::fieldCols;
+        if(!read.v.create(ctx,total,true)) return false;
+        unsigned steps=0;
+        auto verify=[&](bool hasMesh,bool hasField,bool meshFirst) {
+            vk::TriangleMeshes expected;
+            unsigned m=0,h=0;
+            if(hasMesh && meshFirst && !expected.append(*mesh,m)) return false;
+            if(hasField && !expected.append(hf,h)) return false;
+            if(hasMesh && !meshFirst && !expected.append(*mesh,m)) return false;
+            if((hasField && cache.base(&hf)!=h) || (hasMesh && cache.base(mesh)!=m) ||
+               cache.size()!=expected.size() || cache.buffer().mapped || cache.publish() ||
+               !pass.begin() || !cache.record(pass.cmd) || cache.record(pass.cmd)) return false;
+            const VkBufferCopy copy={0,0,VkDeviceSize(expected.size())*sizeof(vk::MeshRecord)};
+            vkCmdCopyBuffer(pass.cmd,cache.buffer().handle,read.v.handle,1,&copy);
+            VkMemoryBarrier b={};
+            b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+            b.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+            vkCmdPipelineBarrier(pass.cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+                                 0,1,&b,0,nullptr,0,nullptr);
+            if(!pass.finish() || !cache.publish() || cache.publish()) return false;
+            if(std::memcmp(read.v.mapped,expected.data(),size_t(copy.size)) ||
+               hf.getReferenceCount()!=refs+unsigned(hasField) || mesh->getReferenceCount()!=other+unsigned(hasMesh)) {
+                std::fprintf(stderr,"Resident geometry mismatch at step %u\n",steps);
+                return false;
+            }
+            ++steps;
+            return true;
+        };
         cache.begin();
         if(!cache.collect(mesh) || !cache.collect(&hf) || !cache.collect(&hf) || !cache.prepare() ||
-           cache.uploadBytes()!=cache.size()*sizeof(vk::MeshRecord) ||
-           hf.getReferenceCount()!=refs+1 || mesh->getReferenceCount()!=other+1) return false;
-        const unsigned start=cache.base(&hf);
+           cache.uploadBytes()!=total || cache.migrationBytes() || !verify(true,true,true)) return false;
         cache.begin();
         if(!cache.collect(&hf) || !cache.collect(mesh) || !cache.prepare() || cache.uploadBytes() ||
-           cache.base(&hf)!=start || cache.previous(&hf)!=start) return false;
+           cache.migrationBytes() || cache.previous(&hf)!=start || !verify(true,true,true)) return false;
         PxHeightFieldSample edit[4]={};
         edit[0].height=-119;
         edit[0].setTessFlag();
@@ -301,25 +334,42 @@ static bool checkFieldResidency(PxHeightField& hf)
         grid.samples.stride=sizeof(edit[0]);
         if(!hf.modifySamples(0,0,grid,true)) return false;
         cache.begin();
-        const unsigned samples=test::fieldRows*test::fieldCols;
-        std::vector<PxHeightFieldSample> staged(samples);
-        if(!cache.collect(&hf) || !cache.collect(mesh) || !cache.prepare() ||
+        if(!cache.collect(&hf) || !cache.collect(mesh) || !cache.prepare() || cache.migrationBytes() ||
            cache.previous(&hf)!=PX_MAX_U32 || cache.previous(mesh)!=cache.base(mesh) ||
-           cache.uploadBytes()!=samples*sizeof(edit[0]) || !cache.stage(staged.data()) ||
-           staged[0].height!=-119 || !staged[0].tessFlag()) return false;
-        // A subsequent relocation must pack the latest data, not a stale
-        // copy of the samples from the first allocation.
+           cache.uploadBytes()!=samples || !verify(true,true,true)) return false;
+        const auto* saved=reinterpret_cast<const PxHeightFieldSample*>(
+            static_cast<const vk::MeshRecord*>(read.v.mapped)+start+1);
+        if(saved[0].height!=-119 || !saved[0].tessFlag()) return false;
+        // Remove the leading mesh. Move the latest field directly on the device.
         cache.begin();
-        if(!cache.collect(&hf) || !cache.prepare() || cache.base(&hf)!=0 || cache.previous(&hf)!=start ||
-           mesh->getReferenceCount()!=other) return false;
-        std::vector<vk::MeshRecord> moved(cache.size());
-        if(!cache.stage(moved.data()) || std::memcmp(moved.data()+1,staged.data(),samples*sizeof(edit[0]))) return false;
+        if(!cache.collect(&hf) || !cache.prepare() || cache.previous(&hf)!=start || cache.uploadBytes() ||
+           cache.migrationBytes()!=fieldBytes || !verify(false,true,false)) return false;
+        // Include both kinds of host upload in one batch without replacing
+        // the field header, then exercise moving a retained BV32 pack.
+        edit[0].height=183;
+        if(!hf.modifySamples(0,0,grid,true)) return false;
         cache.begin();
-        return cache.prepare() && !cache.uploadBytes() && !cache.size() && hf.getReferenceCount()==refs;
+        if(!cache.collect(mesh) || !cache.collect(&hf) || !cache.prepare() ||
+           cache.uploadBytes()!=meshBytes+samples || !verify(true,true,false)) return false;
+        cache.begin();
+        if(!cache.collect(mesh) || !cache.prepare() || cache.uploadBytes() ||
+           cache.migrationBytes()!=meshBytes || !verify(true,false,true)) return false;
+        cache.begin();
+        if(!cache.collect(mesh) || !cache.collect(&hf) || !cache.prepare() ||
+           cache.uploadBytes()!=fieldBytes || !verify(true,true,true)) return false;
+        edit[0].height=-289;
+        if(!hf.modifySamples(0,0,grid,true)) return false;
+        cache.begin();
+        if(!cache.collect(&hf) || !cache.prepare() || cache.previous(&hf)!=PX_MAX_U32 ||
+           cache.uploadBytes()!=samples || cache.migrationBytes()!=fieldBytes ||
+           !verify(false,true,false)) return false;
+        cache.begin();
+        return steps==8 && cache.prepare() && !cache.uploadBytes() && !cache.size() && cache.publish() &&
+               !cache.buffer().handle && hf.getReferenceCount()==refs && mesh->getReferenceCount()==other;
     };
     const bool ok=check();
     mesh->release();
-    if(ok) std::printf("Heightfield residency: shared references, edit-only upload, relocation and release verified\n");
+    if(ok) std::puts("Heightfield residency: 8 device snapshots, BV32 relocation, simultaneous edits and release verified");
     return ok;
 }
 
@@ -337,7 +387,7 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,regression::mesh::Kind kind,bo
     if(field) {
         auto* hf=test::cookField();
         if(!hf) return false;
-        const bool ok=geometry.append(*hf,bases[0]) && checkFieldResidency(*hf);
+        const bool ok=geometry.append(*hf,bases[0]) && checkFieldResidency(ctx,pass,*hf);
         hf->release();
         if(!ok) return false;
     }

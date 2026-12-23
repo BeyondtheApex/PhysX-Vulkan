@@ -3,6 +3,7 @@
 #include "Context.h"
 #include "RigidShapeData.h"
 #include "foundation/PxBounds3.h"
+#include "foundation/PxTransform.h"
 #include <cstring>
 
 namespace physx { namespace vk {
@@ -33,6 +34,15 @@ struct SceneShapeCache
     const RigidShapeResult& result(PxU32 index) const
     {
         return static_cast<const RigidShapeResult*>(host.mapped)[index];
+    }
+    PxU32 matchPose(PxU32 id,const PxTransform& pose) const
+    {
+        const PxU32 index=find(id);
+        if(index==PX_MAX_U32) return index;
+        const auto& last=result(index);
+        // Bounds alone cannot distinguish rotations of a symmetric object.
+        return !std::memcmp(&last.rotation,&pose.q,sizeof(PxQuat)) &&
+               !std::memcmp(last.position,&pose.p,sizeof(PxVec3)) ? index : PX_MAX_U32;
     }
     PxU32 match(PxU32 id,const PxBounds3& bounds) const
     {

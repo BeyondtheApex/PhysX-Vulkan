@@ -864,7 +864,7 @@ Sc::Scene::Scene(const PxSceneDesc& desc, PxU64 contextID, Bp::BroadPhase* exter
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 		if(mUseVulkanDynamics)
 			mDynamicsContext = vk::createSceneDynamics(*mLLContext, *cpuNphaseImplementation, *mSimpleIslandManager,
-				*allocator, *externalBP, desc, contextID);
+				*allocator, *externalBP, *mBoundsArray, desc, contextID);
 		else
 #endif
 		if (desc.solverType == PxSolverType::ePGS)
