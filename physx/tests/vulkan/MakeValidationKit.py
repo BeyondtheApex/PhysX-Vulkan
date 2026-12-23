@@ -38,7 +38,7 @@ def main():
                   "LICENSE-repo.md": ENGINE / "LICENSE.md"})
     if files.keys() != FILES:
         raise SystemExit("Validation kit file list mismatch")
-    for program in ("bp", "tgs"):
+    for program in ("bp", "resources", "tgs"):
         log = args.build / f"{program}.log"
         if (log.stat().st_mtime_ns < files[f"bin/{program}.exe"].stat().st_mtime_ns or
                 "Regression GPU " not in log.read_text(encoding="utf-8", errors="replace")):

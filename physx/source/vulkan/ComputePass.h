@@ -4,13 +4,8 @@
 
 namespace physx { namespace vk {
 
-// One queue submission stream per owner. Independent owners may share a device.
-class ComputePass
+struct ComputeHandles
 {
-    PX_NOCOPY(ComputePass)
-public:
-    Context& ctx;
-    VkDevice device;
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
@@ -19,7 +14,16 @@ public:
     VkDescriptorSet set = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
+};
 
+// One queue submission stream per owner. Independent owners may share a device.
+class ComputePass : public ComputeHandles
+{
+    PX_NOCOPY(ComputePass)
+    bool build(const PxU32*,size_t,PxU32,PxU32,VkDescriptorSet*,PxU32);
+public:
+    Context& ctx;
+    VkDevice device;
     explicit ComputePass(Context& context) : ctx(context), device(ctx.device) { ctx.acquireReference(); }
     ~ComputePass();
     bool create(const PxU32* code, size_t bytes, PxU32 paramsSize, PxU32 numBuffers,VkDescriptorSet* alternate=nullptr,

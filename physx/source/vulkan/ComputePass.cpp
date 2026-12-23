@@ -17,10 +17,24 @@ bool ComputePass::create(const PxU32* shaderCode, size_t bytes, PxU32 paramsSize
                          PxU32 alternateCount)
 {
     if((alternate && alternateCount>=PX_MAX_U32/4) || !numBuffers || numBuffers>4 || paramsSize>ctx.properties.limits.maxPushConstantsSize) return false;
+    // A later pass in a composite setup can fail. A retry must leave the
+    // old pass and all its alternate bindings usable until fully replaced.
+    ComputePass next(ctx);
+    PxArray<VkDescriptorSet> sets;
+    if(alternate && alternateCount && !sets.resize(alternateCount)) return false;
+    if(!next.build(shaderCode,bytes,paramsSize,numBuffers,sets.begin(),alternate ? alternateCount : 0)) return false;
+    PxSwap(static_cast<ComputeHandles&>(*this),static_cast<ComputeHandles&>(next));
+    for(PxU32 i=0;i<sets.size();++i) alternate[i]=sets[i];
+    return true;
+}
+
+bool ComputePass::build(const PxU32* shaderCode,size_t bytes,PxU32 paramsSize,PxU32 numBuffers,
+                        VkDescriptorSet* alternate,PxU32 alternateCount)
+{
     VkCommandPoolCreateInfo cp = {};
     cp.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
     cp.queueFamilyIndex = ctx.family;
-    if(!check(vkCreateCommandPool(device,&cp,NULL,&pool), "create command pool")) return false;
+    if(!checkedOutput(vkCreateCommandPool(device,&cp,NULL,&pool),pool, "create command pool")) return false;
     VkCommandBufferAllocateInfo ca = {};
     ca.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     ca.commandPool = pool;
@@ -28,7 +42,7 @@ bool ComputePass::create(const PxU32* shaderCode, size_t bytes, PxU32 paramsSize
     if(!check(vkAllocateCommandBuffers(device,&ca,&cmd), "allocate command buffer")) return false;
     VkFenceCreateInfo fi = {};
     fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    if(!check(vkCreateFence(device,&fi,NULL,&fence), "create completion fence")) return false;
+    if(!checkedOutput(vkCreateFence(device,&fi,NULL,&fence),fence, "create completion fence")) return false;
 
     VkDescriptorSetLayoutBinding bindings[4] = {};
     for(PxU32 i=0; i<numBuffers; ++i)
@@ -37,7 +51,7 @@ bool ComputePass::create(const PxU32* shaderCode, size_t bytes, PxU32 paramsSize
     li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     li.bindingCount = numBuffers;
     li.pBindings = bindings;
-    if(!check(vkCreateDescriptorSetLayout(device,&li,NULL,&layout), "create descriptor layout")) return false;
+    if(!checkedOutput(vkCreateDescriptorSetLayout(device,&li,NULL,&layout),layout, "create descriptor layout")) return false;
     const PxU32 sets=alternate ? 1u+alternateCount : 1u;
     VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,numBuffers*sets};
     VkDescriptorPoolCreateInfo pi = {};
@@ -45,7 +59,7 @@ bool ComputePass::create(const PxU32* shaderCode, size_t bytes, PxU32 paramsSize
     pi.poolSizeCount = 1;
     pi.maxSets = sets;
     pi.pPoolSizes = &size;
-    if(!check(vkCreateDescriptorPool(device,&pi,NULL,&descriptors), "create descriptor pool")) return false;
+    if(!checkedOutput(vkCreateDescriptorPool(device,&pi,NULL,&descriptors),descriptors, "create descriptor pool")) return false;
     VkDescriptorSetAllocateInfo ai = {};
     ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
     ai.descriptorPool = descriptors;
@@ -60,7 +74,7 @@ bool ComputePass::create(const PxU32* shaderCode, size_t bytes, PxU32 paramsSize
     pl.setLayoutCount = pl.pushConstantRangeCount = 1;
     pl.pSetLayouts = &layout;
     pl.pPushConstantRanges = &push;
-    if(!check(vkCreatePipelineLayout(device,&pl,NULL,&pipelineLayout), "create pipeline layout")) return false;
+    if(!checkedOutput(vkCreatePipelineLayout(device,&pl,NULL,&pipelineLayout),pipelineLayout, "create pipeline layout")) return false;
     VkShaderModuleCreateInfo sm = {};
     sm.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     sm.codeSize = bytes;
@@ -76,7 +90,7 @@ bool ComputePass::create(const PxU32* shaderCode, size_t bytes, PxU32 paramsSize
     ci.stage.pName = "main";
     VkResult rc = vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&ci,NULL,&pipeline);
     vkDestroyShaderModule(device,module,NULL);
-    return check(rc, "create compute pipeline");
+    return checkedOutput(rc,pipeline,"create compute pipeline");
 }
 
 bool ComputePass::begin()

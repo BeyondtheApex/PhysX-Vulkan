@@ -13,6 +13,14 @@ python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validatio
 
 [目标机说明](tests/vulkan/ValidationKit.md)包含运行环境、选卡方法及结果字段。包内使用现有场景比较程序和求解器测试二进制。默认模式保留隐式设备选择，带 `--device N` 时显式创建独立上下文。两种模式都拒绝软件 CPU 设备。包内没有 CUDA DLL 或工具链。
 
+## Vulkan 创建失败与重试
+
+[上下文和缓冲区](source/vulkan/Context.cpp)在 Vulkan 调用失败时不保留驱动写入的无效句柄。分配、绑定或映射失败均释放此前取得的资源，只有整次创建成功才设置容量与间接调度标志。已有缓冲区须先完成使用再显式释放或通过临时对象替换。
+
+[计算管线](source/vulkan/ComputePass.cpp)在临时对象中构建命令池、同步对象、描述符和管线。只有全部成功后才一起替换旧资源及备用描述符，便于多管线初始化在中途失败后重试。调用方仍须确保替换前旧管线没有未完成的提交。
+
+[独立故障注入](tests/vulkan/ResourceRegression.cpp)覆盖实例与设备创建、四个缓冲区创建步骤和十一个计算管线步骤。测试在指定调用返回内存不足并改写输出，核对错误回调和失败后状态。每次重试后通过主描述符执行真实 TGS 速度归约，有旧管线时还分别通过两个旧备用描述符执行，共 31 次，检查速度和活跃位清零。钩子只在独立测试中编译。尚需验证真实内存压力、运行中设备丢失与跨线程资源竞争。
+
 ## 复现
 
 在工作区根目录使用 PowerShell 7。默认使用 VS 中的 v143 14.44、Ninja、CMake、CUDA 12.8、Vulkan SDK 1.4.341.1 和 Python。`out/cuda` 与 `out/vk` 为两个独立 Release 构建目录。测试在独立进程加载各自的 DLL。

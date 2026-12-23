@@ -12,7 +12,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parent
-PROGRAMS = ("bp.exe", "tgs.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
+PROGRAMS = ("bp.exe", "tgs.exe", "resources.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
             "PhysXFoundation_64.dll", "PhysXCooking_64.dll")
 REFERENCES = ("bp.trace", "scene.trace", "tgs.ref")
 BASE = "4f5f47733d72bc0966af6b1e469eb76acbae7d69"
@@ -61,6 +61,7 @@ def main():
         ("bp", [ROOT / "bin/bp.exe", "bp.trace", "scene.trace", *device]),
         ("compare", [sys.executable, "-I", ROOT / "CompareTraces.py", "../ref/bp.trace",
                      "bp.trace", "--scenes", "../ref/scene.trace", "scene.trace"]),
+        ("resources", [ROOT / "bin/resources.exe", *device]),
         ("tgs", [ROOT / "bin/tgs.exe", "../ref/tgs.ref", *device]),
     ]
     report = {"package": digest(ROOT / "manifest.json"), "candidate": meta["candidate"],
@@ -88,7 +89,7 @@ def main():
                                   "seconds": round(time.monotonic() - start, 3),
                                   "devices": gpu, "passed": passed}
         print(label, "passed" if passed else "FAILED", *gpu, flush=True)
-    report["same_device"] = len(gpus) == 2 and gpus[0] == gpus[1]
+    report["same_device"] = len(gpus) == 3 and len(set(gpus)) == 1
     ok = report["same_device"] and all(s["passed"] for s in report["steps"].values())
     report["regression_passed"] = ok
     (out / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

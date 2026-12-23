@@ -23,7 +23,7 @@ bool Context::init(const PxVulkanContextDesc& desc)
     const char* layer = "VK_LAYER_KHRONOS_validation";
     ci.enabledLayerCount = desc.enableValidation ? 1u : 0u;
     ci.ppEnabledLayerNames = &layer;
-    if(!check(vkCreateInstance(&ci, NULL, &instance), "create instance")) return false;
+    if(!checkedOutput(vkCreateInstance(&ci, NULL, &instance),instance, "create instance")) return false;
 
     PxU32 count = 0;
     if(!check(vkEnumeratePhysicalDevices(instance, &count, NULL), "enumerate devices")) return false;
@@ -71,7 +71,7 @@ bool Context::init(const PxVulkanContextDesc& desc)
     di.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     di.queueCreateInfoCount = 1;
     di.pQueueCreateInfos = &qi;
-    if(!check(vkCreateDevice(selected, &di, NULL, &device), "create compute device")) return false;
+    if(!checkedOutput(vkCreateDevice(selected, &di, NULL, &device),device, "create compute device")) return false;
     vkGetDeviceQueue(device, family, 0, &queue);
     return true;
 }
@@ -105,8 +105,8 @@ bool Buffer::create(Context& ctx, VkDeviceSize bytes, bool host, bool indirectDi
     bi.size = bytes;
     bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     if(indirectDispatch) bi.usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
-    indirect=indirectDispatch;
-    if(!check(vkCreateBuffer(ctx.device, &bi, NULL, &handle), "create storage buffer")) return false;
+    if(handle || memory || mapped || size) return false;
+    if(!checkedOutput(vkCreateBuffer(ctx.device, &bi, NULL, &handle),handle, "create storage buffer")) return false;
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(ctx.device, handle, &req);
     const VkMemoryPropertyFlags required = host
@@ -133,13 +133,20 @@ bool Buffer::create(Context& ctx, VkDeviceSize bytes, bool host, bool indirectDi
     }
     if(ai.memoryTypeIndex == ctx.memory.memoryTypeCount)
     {
+        destroy(ctx.device);
         PxGetFoundation().error(PxErrorCode::eINTERNAL_ERROR, PX_FL, "No compatible Vulkan memory type");
         return false;
     }
-    if(!check(vkAllocateMemory(ctx.device, &ai, NULL, &memory), "allocate storage") ||
-       !check(vkBindBufferMemory(ctx.device, handle, memory, 0), "bind storage")) return false;
-    size = bytes;
-    return !host || check(vkMapMemory(ctx.device, memory, 0, VK_WHOLE_SIZE, 0, &mapped), "map staging memory");
+    if(!checkedOutput(vkAllocateMemory(ctx.device, &ai, NULL, &memory),memory, "allocate storage") ||
+       !check(vkBindBufferMemory(ctx.device, handle, memory, 0), "bind storage") ||
+       (host && !checkedOutput(vkMapMemory(ctx.device, memory, 0, VK_WHOLE_SIZE, 0, &mapped),mapped,"map staging memory")))
+    {
+        destroy(ctx.device);
+        return false;
+    }
+    indirect=indirectDispatch;
+    size=bytes;
+    return true;
 }
 
 void Buffer::destroy(VkDevice device)

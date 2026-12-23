@@ -21,6 +21,16 @@ inline bool check(VkResult result, const char* operation)
     return false;
 }
 
+// A failed Vulkan call can leave its output undefined. Only publish a
+// handle that is valid to unmap, destroy or free on a later rollback.
+template<typename T>
+inline bool checkedOutput(VkResult result,T& output,const char* operation)
+{
+    if(result==VK_SUCCESS) return true;
+    output=T();
+    return check(result,operation);
+}
+
 class Context final : public PxVulkanContext, public PxUserAllocated
 {
     volatile PxI32 refs = 1;

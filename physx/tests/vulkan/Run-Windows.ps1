@@ -242,6 +242,13 @@ function Invoke-TgsRegression([string]$Reference) {
     $sdk = "$Workspace/engine/physx"
     $bin = (Get-ChildItem "$build/lib/bin/*/release/PhysX_64.dll").DirectoryName
     $objects = "$build/sdk_source_bin/CMakeFiles/PhysX.dir/__/__/vulkan"
+
+    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$build/vulkan" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ResourceRegression.cpp" "/Fo$build/resources.obj" "/Fe$bin/resources.exe" /link "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
+    if ($LASTEXITCODE) { throw 'Vulkan resource regression compilation failed' }
+    & "$bin/resources.exe" 2>&1 | Tee-Object -FilePath "$build/resources.log"
+    if ($LASTEXITCODE -or (Select-String -Path "$build/resources.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
+        throw "See $build/resources.log"
+    }
     $module = spirv-dis "$build/vulkan/TgsAverage.spv"
     if ($LASTEXITCODE -or !($module -match 'NoContraction')) {
         throw 'TGS shader lost NoContraction decorations'
