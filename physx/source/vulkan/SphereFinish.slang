@@ -24,7 +24,20 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     }
     if(scratch[0].x!=0 || lane>=24) return;
     uint src=manifoldBase()+53*job;
-    uint dst=manifoldBase()+53*p.pairs+52*job;
+    // In this pass level and parent are report stride and force offset
+    // in uint4s. Padded reports expose one reserved slot per patch in
+    // the public count without adding phantom solver contacts.
+    uint dst=manifoldBase()+53*p.pairs+p.level*job;
+    uint forceBase=dst+p.parent;
+    uint count=candidates[src+52].w;
+    uint padding=p.parent>40 ? candidates[src+51].x : 0;
+    uint reported=count+padding;
+    if(lane<padding) {
+        uint tail=count+lane,face=reported+tail;
+        candidates[dst+16+tail]=0;
+        candidates[forceBase+(tail>>2)][tail&3]=0;
+        candidates[forceBase+(face>>2)][face&3]=0xffffffffu;
+    }
     uint4 counts=candidates[src+50];
     uint patch=lane/6,local=lane%6;
     if(local>=counts[patch]) return;
@@ -54,7 +67,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
         separation=asfloat(candidates[pt].w);
     }
     candidates[dst+16+index]=asuint(float4(world,separation));
-    uint faceSlot=candidates[src+52].w+index;
-    candidates[dst+40+(index>>2)][index&3]=0;
-    candidates[dst+40+(faceSlot>>2)][faceSlot&3]=candidates[pt+1].w;
+    uint faceSlot=reported+index;
+    candidates[forceBase+(index>>2)][index&3]=0;
+    candidates[forceBase+(faceSlot>>2)][faceSlot&3]=candidates[pt+1].w;
 }

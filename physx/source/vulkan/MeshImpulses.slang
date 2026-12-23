@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-// The SDK places n face IDs immediately after n forces. Scatter only the
+// The SDK places face IDs after all force slots, including padding. Scatter the
 // valid prefix of each solver slot, even when not all patches are active.
 struct Params {
     uint pairs,rowSize,firstState,firstForce;
-    uint firstReport;
+    uint firstReport,reportWords;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> manifolds;
@@ -18,5 +18,5 @@ void main(uint3 tid : SV_DispatchThreadID)
     uint count=manifolds[p.firstState+53*i].w;
     // bindMeshes has checked that count is at most 24.
     for(uint j=0;j<count;j++)
-        reports[p.firstReport+208*i+j]=forces[p.firstForce+24*i+j];
+        reports[p.firstReport+p.reportWords*i+j]=forces[p.firstForce+24*i+j];
 }

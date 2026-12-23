@@ -17,9 +17,10 @@ struct PrimitiveRange
     bool compactForces=false;
     PxU32 forceBase=0,pointLimit=2;
     // With meshes, contacts holds the compact primitive SDK reports then
-    // SphereReport[meshPairs]. Each mesh owns four consecutive solver IDs.
+    // MeshReport<24 or 28>[meshPairs]. Each mesh owns four consecutive solver IDs.
     // On entry, count and firstPoint give the manager patch and point counts.
     PxU32 meshPairs=0;
+    bool paddedMeshes=false;
 };
 struct PrepStream
 {
@@ -49,7 +50,7 @@ class TgsPrep final : public ComputePass
     struct PrimitiveParams
     {
         PxU32 first,count,pointStart,pairs,bodies,entries,frameStatus,rowSize,stage;
-        PxU32 compactForces,forceBase,forceCount,pointLimit,meshPairs;
+        PxU32 compactForces,forceBase,forceCount,pointLimit,meshPairs,reportStride;
     } input = {};
     struct Params
     {

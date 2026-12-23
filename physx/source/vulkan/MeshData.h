@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "TgsBodyData.h"
+#include <stddef.h>
 
 namespace physx { namespace vk {
 struct alignas(16) MeshRecord { uint32_t x,y,z,w; };
@@ -51,13 +52,25 @@ struct SphereManifold
     float radius;
     uint32_t state,touchChanged,patchChanged,contacts;
 };
-struct SphereReport
+template<unsigned Slots> struct MeshReport
 {
     MeshRecord patches[16]; // PxContactPatch[4]
-    TgsVector points[24]; // PxContact[24]
-    uint32_t forcesAndFaces[48]; // contacts forces followed immediately by contacts face indices
+    TgsVector points[Slots];
+    uint32_t forcesAndFaces[2*Slots]; // contacts forces followed immediately by contacts face indices
 };
-static_assert(sizeof(SphereReport)==52*16 && sizeof(SphereManifold)==53*16 && sizeof(SpherePoint)==32,"Sphere manifold layout");
+using SphereReport=MeshReport<24>;
+// With eENABLE_AVERAGE_POINT the SDK reserves one extra point per mesh
+// patch. The solver reads the patch counts, not the padded manager count.
+using PaddedMeshReport=MeshReport<28>;
+constexpr uint32_t meshReportBytes(bool padded)
+{
+    return padded ? sizeof(PaddedMeshReport) : sizeof(SphereReport);
+}
+constexpr uint32_t meshForcesOffset(bool padded)
+{
+    return padded ? offsetof(PaddedMeshReport,forcesAndFaces) : offsetof(SphereReport,forcesAndFaces);
+}
+static_assert(sizeof(PaddedMeshReport)==58*16 && sizeof(SphereReport)==52*16 && sizeof(SphereManifold)==53*16 && sizeof(SpherePoint)==32,"Sphere manifold layout");
 static_assert(sizeof(MeshQuery)==208 && sizeof(MeshCandidate)==32 && sizeof(MeshRange)==16 &&
               sizeof(MeshStatus)==32 && sizeof(MeshRecord)==16 && sizeof(SphereTriangle)==32,"Mesh midphase layout");
 } }

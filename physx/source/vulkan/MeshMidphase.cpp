@@ -211,10 +211,12 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
         if(!s.withContacts || !history.pairs || !prior.handle || history.offset%16 ||
            (history.withAnchors && history.offset<VkDeviceSize(history.pairs)*24*sizeof(TgsVector)) ||
            prior.size>ctx.properties.limits.maxStorageBufferRange || history.offset>prior.size ||
-           history.pairs>(prior.size-history.offset)/sizeof(SphereManifold)) return false;
+           (history.reportStride && history.reportStride!=sizeof(SphereReport) &&
+            history.reportStride!=sizeof(PaddedMeshReport)) ||
+           history.pairs>(prior.size-history.offset)/(sizeof(SphereManifold)+history.reportStride)) return false;
         for(const auto* b:buffers) if(b->handle==prior.handle) return false;
     }
-    else if(history.pairs || history.offset || history.withAnchors) return false;
+    else if(history.pairs || history.offset || history.reportStride || history.withAnchors) return false;
     if(s.materials)
     {
         if(!s.withContacts || !s.materialCount || !s.materials->handle ||
@@ -262,7 +264,8 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
     auto report=[&](PxU32 stage)
     {
         reports.bind(target);
-        const Params params={s.records,s.pairs,s.capacity,pairWidth,stage,s.materialCount,0,0,s.mode(),0.f};
+        const Params params={s.records,s.pairs,s.capacity,pairWidth,stage,s.materialCount,
+            meshReportBytes(s.averagePoint)/16,meshForcesOffset(s.averagePoint)/16,s.mode(),0.f};
         vkCmdPushConstants(target,reports.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
         vkCmdDispatch(target,pairWidth,pairRows,1);
         vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);

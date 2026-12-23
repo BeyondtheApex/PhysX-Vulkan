@@ -10,7 +10,7 @@ struct PrimitiveParams
     PxU32 rowSize,stage,bodyCapacity,remapOffset,previousPairs,pointLimit;
     PxU32 pcmPairs,oldPcmPairs,pcmScratch;
     float lengthScale;
-    PxU32 hullBase,hullRecords,hullPairs,hullJobs,polyPairs;
+    PxU32 hullBase,hullRecords,hullPairs,hullJobs,polyPairs,averagePoint;
 };
 }
 bool PrimitiveNphase::init()
@@ -84,7 +84,7 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
                             s.remap ? PxU32(bytes/16) : 0,s.previousPairs,s.pointLimit,
                             s.pcmPairs,s.previousPcmPairs,1+(s.remap ? s.pairs+(s.previousPairs+31)/32 : 0),
                             s.lengthScale,PxU32(hullBase/16),s.hullRecords,s.hullPairs,
-                            s.hullPairs ? PxU32(s.statusBytes()/4)-s.hullPairs-2 : 0,s.polyPairs};
+                            s.hullPairs ? PxU32(s.statusBytes()/4)-s.hullPairs-2 : 0,s.polyPairs,PxU32(s.averagePoint)};
     dep.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
     for(;params.stage<2;++params.stage)
     {

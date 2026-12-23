@@ -9,7 +9,7 @@ struct Params {
     uint pairs,shapes,materials,transforms,rowSize,stage,bodyCapacity,remapOffset,previousPairs,pointLimit;
     uint pcmPairs,oldPcmPairs,pcmScratch;
     float lengthScale;
-    uint hullBase,hullRecords,hullPairs,hullJobs,polyPairs;
+    uint hullBase,hullRecords,hullPairs,hullJobs,polyPairs,averagePoint;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> data;
@@ -232,6 +232,35 @@ void capsules(inout Patch h,Shape a,Shape b,float margin)
 #include "BoxContacts.slangh"
 #endif
 #if defined(BOX_PCM_NPHASE) || defined(HULL_PCM_NPHASE) || defined(POLY_NPHASE)
+// finishContactsKernel computes its average over the first N manifold
+// lanes, where N is the number passing the separation test. Keep the
+// original lanes until after the XOR-2, XOR-1 reduction. The added point
+// participates in solving and reports but never enters the PCM history.
+void finishConvex(inout Patch h,uint id,Shape solid,float4 localB[4],uint count,float radius,float limit)
+{
+    float4 points[4];
+    uint keep=0;
+    for(uint i=0;i<count;i++) {
+        float sep=localB[i].w-radius;
+        points[i]=float4(rotate(solid.q,localB[i].xyz)+solid.pos,sep);
+        if(sep<=limit) keep|=1u<<i;
+    }
+    uint valid=countbits(keep);
+    if(p.averagePoint!=0 && valid>1) {
+        precise float4 even=points[0]+(valid>2 ? points[2] : float4(0));
+        precise float4 odd=points[1]+(valid>3 ? points[3] : float4(0));
+        precise float4 sum=even+odd;
+        h.first=sum*rcp(float(valid));
+        h.count=1;
+    }
+    for(uint mask=keep;mask!=0;mask&=mask-1) {
+        float4 pt=points[firstbitlow(mask)];
+        uint j=h.count++;
+        if(j==0) h.first=pt;
+        else if(j==1) h.second=pt;
+        else output[6*p.pairs+4*id+j-2]=asuint(pt);
+    }
+}
 #include "BoxPlaneContacts.slangh"
 #ifdef POLY_NPHASE
 #include "PolyContacts.slangh"

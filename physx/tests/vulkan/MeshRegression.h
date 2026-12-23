@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+template<class Report=vk::SphereReport>
 static bool checkSpherePatches(const vk::SphereManifold* actual,const vk::SphereManifold* expected,unsigned n,
                                const vk::SphereReport* reports,unsigned frame=0,const vk::TgsVector* anchors=nullptr)
 {
-    const auto* generated=reinterpret_cast<const vk::SphereReport*>(actual+n);
+    const auto* generated=reinterpret_cast<const Report*>(actual+n);
+    constexpr bool padded=sizeof(Report)==sizeof(vk::PaddedMeshReport);
     unsigned patches=0,points=0,full=0,iterated=0,touches=0,changes=0,materialsSeen=0;
     float largest=0;
     auto compare=[&](vk::TgsVector a,vk::TgsVector b) {
@@ -40,13 +42,20 @@ static bool checkSpherePatches(const vk::SphereManifold* actual,const vk::Sphere
         const auto& e=reports[i];
         touches+=a.touchChanged;
         changes+=a.patchChanged;
-        if(std::memcmp(r.forcesAndFaces,e.forcesAndFaces,a.contacts*8)) {
+        const unsigned reported=a.contacts+(padded ? a.patches : 0);
+        for(unsigned j=a.contacts;j<reported;++j) {
+            const vk::TgsVector zero={};
+            if(std::memcmp(&r.points[j],&zero,sizeof(zero)) || r.forcesAndFaces[j]!=0 ||
+               r.forcesAndFaces[reported+j]!=PX_MAX_U32) return false;
+        }
+        if(std::memcmp(r.forcesAndFaces,e.forcesAndFaces,a.contacts*4) ||
+           std::memcmp(r.forcesAndFaces+reported,e.forcesAndFaces+a.contacts,a.contacts*4)) {
             std::fprintf(stderr,"Mesh %u face indices or initial forces differ\n",i);
             return false;
         }
         if(a.patches) {
             PxContactStreamIterator it(reinterpret_cast<const PxU8*>(r.patches),
-                reinterpret_cast<const PxU8*>(r.points),r.forcesAndFaces+a.contacts,a.patches,a.contacts);
+                reinterpret_cast<const PxU8*>(r.points),r.forcesAndFaces+reported,a.patches,reported);
             unsigned j=0,patch=0;
             while(it.hasNextPatch()) {
                 it.nextPatch();
@@ -203,7 +212,10 @@ static bool replaySphereHistory(vk::MeshMidphase& pass,DeviceBuffers& io,const v
                 bad.previous.offset+=4;
                 if(pass.record(cmd,bad)) return false;
                 bad.previous.offset=prior.offset;
-                bad.previous.pairs+=n;
+                ++bad.previous.reportStride;
+                if(pass.record(cmd,bad)) return false;
+                bad.previous=prior;
+                ++bad.previous.pairs;
                 if(pass.record(cmd,bad)) return false;
             }
             if(!pass.record(cmd,s)) return false;
@@ -398,6 +410,11 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,regression::mesh::Kind kind,bo
             if(pass.record(cmd,alias)) return false;
             if(withContacts) {
                 bad.capacity=total;
+                if(!s.averagePoint) {
+                    bad.averagePoint=true;
+                    if(pass.record(cmd,bad)) return false;
+                    bad.averagePoint=false;
+                }
                 if(polytopes) {
                     bad.withAnchors=false;
                     if(pass.record(cmd,bad)) return false;
@@ -511,7 +528,8 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,regression::mesh::Kind kind,bo
                             kind==Kind::Hull ? "Hulls" : polytopes ? "Boxes" : withAnchors ? "Capsules" : "Mesh spheres",doubles,maxLocal,contacts,deferred,edges,kept,errors,maxNormal,maxDepth);
             if(errors || (withAnchors && s.pairs==queries && (!doubles || !kept))) return false;
             const auto* pcm=static_cast<const unsigned char*>(h[3].mapped)+s.history().offset;
-            if(s.pairs && !checkSpherePatches(reinterpret_cast<const vk::SphereManifold*>(pcm),patches.data(),
+            const auto check=s.averagePoint ? checkSpherePatches<vk::PaddedMeshReport> : checkSpherePatches<>;
+            if(s.pairs && !check(reinterpret_cast<const vk::SphereManifold*>(pcm),patches.data(),
                         s.pairs,reports.data(),0,withAnchors ? anchors.data() : nullptr)) return false;
             if(!withAnchors && !field && s.pairs==queries && (!zeroDepth || !atLimit || !inside)) {
                 std::fprintf(stderr,"Mesh boundary coverage: zero %d exact %d inside %d\n",zeroDepth,atLimit,inside);
@@ -580,5 +598,14 @@ bool runMeshes(vk::Context& ctx,std::istream& ref,regression::mesh::Kind kind,bo
     s.pairs=queries;
     if(!submit(0,false,false)) return false;
     // Repeat in place and verify the exact same stream and ranks.
-    return submit(0,false,false) && (!withContacts || withAnchors || field || replaySphereHistory(pass,io,s,ref,bases));
+    if(!submit(0,false,false)) return false;
+    if(!withContacts) return true;
+    // Reuse the same unpadded CUDA patch, point and face oracle. Padding
+    // must change only the manager count, public offsets and reserved tail.
+    s.averagePoint=true;
+    d[3].destroy(ctx.device);
+    h[3].destroy(ctx.device);
+    initial.resize(size_t(s.candidateBytes())+sizeof(expected[0]),0xcd);
+    if(!submit(0,true,true)) return false;
+    return withAnchors || field || replaySphereHistory(pass,io,s,ref,bases);
 }

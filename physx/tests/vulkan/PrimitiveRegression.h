@@ -51,7 +51,7 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
            !checkBytes(empty.host[4].mapped,&header,sizeof(header),"empty event header")) return false;
     }
     auto submit=[&](DeviceBuffers& io,regression::primitive::Case& c,bool first,unsigned expectedStatus,
-                    unsigned limit=2u,bool pcm=false,unsigned meshCase=0) {
+                    unsigned limit=2u,bool pcm=false,unsigned meshCase=0,bool averagePoint=false) {
         const bool hullBatch=c.shapes.size()>=2 && c.shapes[1].type==5;
         auto geometry=meshCase || hullBatch ? unitHull() : std::vector<vk::HullRecord>();
         if(hullBatch)
@@ -82,6 +82,7 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
                                    uint32_t(c.materials.size()),uint32_t(c.poses.size()),0,&d[4],&d[5]};
         input.pointLimit=limit;
         input.pcmPairs=pcm ? n : 0;
+        input.averagePoint=averagePoint;
         input.previousPcmPairs=first ? 0 : input.pcmPairs;
         if(pcm)
         {
@@ -350,6 +351,7 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
             total=single=dual=touches=patches=types=reported=0;
         }
     }
+    for(bool average : {false,true})
     for(unsigned mode=0;mode<5;++mode)
     {
         using namespace regression::primitive;
@@ -366,20 +368,21 @@ bool runPrimitives(vk::Context& ctx,std::istream& ref)
             else capsuleBoxCases(c,step);
             if(!step && !mode && !submit(io,c,true,32,6,true)) return false;
             if(!step && mode>=3 && !submit(io,c,true,64,6,true,10)) return false;
-            if(!scene.init(c) || !submit(io,c,!step,0,6,true))
+            if(!scene.init(c) || !submit(io,c,!step,0,6,true,0,average))
             {
                 std::fprintf(stderr,"%s PCM mismatch at step %u\n",label,step);
                 return false;
             }
             for(const auto& contact:c.results)
             {
-                if(contact.count>4) return false;
-                seen[contact.count]=true;
+                const unsigned added=unsigned(average && contact.count>1);
+                if(contact.count>4+added || (added && contact.count<3)) return false;
+                seen[contact.count-added]=true;
             }
         }
         if(!seen[0] || !seen[1] || (mode<2 && (!seen[2] || !seen[3])) ||
            (mode>=3 && (!seen[2] || !seen[4])) || (mode==2 && (seen[2] || seen[3] || seen[4]))) return false;
-        std::printf("%s PCM: %u pairs, %u points, max abs %.9g\n",label,total,reported,double(stats.maxAbs));
+        std::printf("%s PCM%s: %u pairs, %u points, max abs %.9g\n",label,average ? " + average" : "",total,reported,double(stats.maxAbs));
         stats=ContactStats();
         total=single=dual=touches=patches=types=reported=0;
     }

@@ -476,12 +476,6 @@ void polyContacts(inout Patch h,Shape sa,Shape sb,uint id,uint slot,uint lane)
         }
     }
     if(lane!=0) return;
-    for(uint i=0;i<count;i++) if(points[i].w<=limit) {
-        float4 pt=float4(rotate(sb.q,points[i].xyz)+sb.pos,points[i].w);
-        uint j=h.count++;
-        if(j==0) h.first=pt;
-        else if(j==1) h.second=pt;
-        else output[6*p.pairs+4*id+j-2]=asuint(pt);
-    }
+    finishConvex(h,id,sb,points,count,0,limit);
     if(h.count!=0) h.normal=rotate(sb.q,normalize(n*float(count)));
 }

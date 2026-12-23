@@ -4,7 +4,7 @@
 struct Params {
     uint first,count,pointStart,pairs;
     uint bodies,entries,frameStatus,rowSize;
-    uint stage,compactForces,forceBase,forceCount,pointLimit,meshPairs;
+    uint stage,compactForces,forceBase,forceCount,pointLimit,meshPairs,reportStride;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> contacts;
@@ -36,7 +36,7 @@ void gatherReports(uint m,uint manager,uint id)
         force=first;
     } else {
         uint slot=(manager-primitives)/4,local=(manager-primitives)%4;
-        uint base=10*primitives+52*slot;
+        uint base=10*primitives+p.reportStride*slot;
         uint patches=source[m+1].w,points=source[m+2].x;
         if(patches>4 || local>=patches || points>24) {
             InterlockedOr(status[0],65536u);

@@ -113,7 +113,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     MeshHistory previousMesh;
     PxU32 meshCapacity=0;
     PxArray<MeshQuery> oldQueries;
-    struct ImpulseParams { PxU32 pairs,rowSize,firstState,firstForce,firstReport; };
+    struct ImpulseParams { PxU32 pairs,rowSize,firstState,firstForce,firstReport,reportWords; };
     ComputePass meshForces;
     TgsBodies solver;
     RigidPartition partition;
@@ -356,12 +356,12 @@ bool SceneDynamics::collideMeshes(PxU32 materials)
     // The capacity is a reservation, never a contact limit. A failed count
     // reports the exact demand without committing any output or history.
     const PxU64 limit=np.ctx.properties.limits.maxStorageBufferRange;
-    const PxU64 fixed=PxU64(n)*(MeshStream::perPair(extended)+sizeof(SphereReport));
+    const PxU64 fixed=PxU64(n)*(MeshStream::perPair(extended)+meshReportBytes(ll.getCreateAveragePoint()));
     if(fixed>limit) return false;
     const PxU32 available=PxU32((limit-fixed)/MeshStream::perCandidate(extended,polytopes));
     MeshStream stream={buffers[MeshGeometry],buffers[MeshQueries],buffers[MeshScratch],buffers[MeshOutput],
         geometryCache.size(),n,PxMin(available,PxMax(meshCapacity,8*n)),true,getLengthScale(),previousMesh,
-        &buffers[MeshMaterials],materials,&buffers[MeshChanges],extended,polytopes};
+        &buffers[MeshMaterials],materials,&buffers[MeshChanges],extended,polytopes,ll.getCreateAveragePoint()};
     if(!reserve(MeshReadback,sizeof(MeshStatus),true)) return false;
     for(;;)
     {
@@ -402,8 +402,8 @@ bool SceneDynamics::bindMeshes()
     const auto* data=static_cast<const PxU8*>(buffers[MeshChanges].mapped);
     const auto& header=*reinterpret_cast<const ContactChangeHeader*>(data);
     const auto* map=reinterpret_cast<const ContactLocation*>(data+ContactChanges::locationOffset(n));
-    auto* reports=reinterpret_cast<SphereReport*>(static_cast<PxU8*>(buffers[Reports].mapped)+
-        ContactChanges::reportBytes(primitives.size(),pointLimit));
+    const bool padded=ll.getCreateAveragePoint();
+    auto* reports=static_cast<PxU8*>(buffers[Reports].mapped)+ContactChanges::reportBytes(primitives.size(),pointLimit);
     if(header.status || header.pairs!=n || header.active>n) return false;
     PxU32 active=0,points=0;
     for(PxU32 i=0;i<n;i++)
@@ -419,10 +419,11 @@ bool SceneDynamics::bindMeshes()
         }
         PxsContactManagerOutput& out=bucket.outputs[meshes.slots[i]];
         PxMemCopy(&out.allflagsStart,&loc.state,sizeof(loc.state));
-        out.nbContacts=PxU16(loc.count);
-        out.contactPatches=loc.count ? reinterpret_cast<PxU8*>(reports[i].patches) : NULL;
-        out.contactPoints=loc.count ? reinterpret_cast<PxU8*>(reports[i].points) : NULL;
-        out.contactForces=loc.count ? reinterpret_cast<PxReal*>(reports[i].forcesAndFaces) : NULL;
+        PxU8* report=reports+PxU64(i)*meshReportBytes(padded);
+        out.nbContacts=PxU16(loc.count+(padded ? patches : 0));
+        out.contactPatches=loc.count ? report : NULL;
+        out.contactPoints=loc.count ? report+offsetof(SphereReport,points) : NULL;
+        out.contactForces=loc.count ? reinterpret_cast<PxReal*>(report+meshForcesOffset(padded)) : NULL;
     }
     return active==header.active && points==header.points;
 }
@@ -453,11 +454,6 @@ bool SceneDynamics::collide()
            primitiveType!=PxGeometryType::eBOX && primitiveType!=PxGeometryType::eCONVEXMESH)
         {
             fail("unsupported mesh or heightfield pair",i);
-            return false;
-        }
-        if(ll.getCreateAveragePoint())
-        {
-            fail("unsupported surface average contacts",i);
             return false;
         }
         const auto& core=*(flip ? u.getShapeCore0() : u.getShapeCore1());
@@ -555,10 +551,11 @@ bool SceneDynamics::collide()
         remap[i]={keep ? h.contact-1 : PX_MAX_U32,keep ? 0 : seed(cm,out)};
     }
     stream.pointLimit=pointLimit;
+    stream.averagePoint=ll.getCreateAveragePoint();
     stream.previousPcmPairs=stream.pcmPairs ? previousPcmPairs : 0;
     stream.lengthScale=getLengthScale();
     if(!reserve(NpStatus,stream.statusBytes(),true)) return false;
-    if(!reserve(Reports,ContactChanges::reportBytes(n,pointLimit)+PxU64(meshes.size())*sizeof(SphereReport),true) || !reserve(Impulses,impulseBytes(),true)) return false;
+    if(!reserve(Reports,ContactChanges::reportBytes(n,pointLimit)+PxU64(meshes.size())*meshReportBytes(ll.getCreateAveragePoint()),true) || !reserve(Impulses,impulseBytes(),true)) return false;
     if(!collideMeshes(materials)) return false;
     const PxU64 contactBytes=stream.contactBytes();
     Buffer old;
@@ -577,7 +574,7 @@ bool SceneDynamics::collide()
     {
         makeVisible(np.cmd);
         const VkBufferCopy copy={previousMesh.offset+PxU64(meshes.size())*sizeof(SphereManifold),
-            ContactChanges::reportBytes(n,pointLimit),PxU64(meshes.size())*sizeof(SphereReport)};
+            ContactChanges::reportBytes(n,pointLimit),PxU64(meshes.size())*meshReportBytes(ll.getCreateAveragePoint())};
         vkCmdCopyBuffer(np.cmd,buffers[OldMesh].handle,buffers[Reports].handle,1,&copy);
     }
     ok=ok && np.finish();
@@ -793,7 +790,11 @@ bool SceneDynamics::solve()
             }
             m.firstRow=m.writeback=PX_MAX_U32;
             m.patchIndex=m.manager=first+k-1;
-            if(isMesh) { m.count=out.nbPatches; m.firstPoint=out.nbContacts; }
+            if(isMesh)
+            {
+                m.count=out.nbPatches;
+                m.firstPoint=out.nbContacts-(ll.getCreateAveragePoint() ? out.nbPatches : 0);
+            }
             m.firstPrevious=used*historyWidth;
             if(h.friction)
             {
@@ -811,7 +812,7 @@ bool SceneDynamics::solve()
     bias.set(true,true,pos);
     const float step=mDt/float(pos);
     const PrimitiveRange range={buffers[meshes.size() ? Reports : Contacts],buffers[Changes],solverCount,
-        0,entries,0,true,0,pointLimit,meshes.size()};
+        0,entries,0,true,0,pointLimit,meshes.size(),ll.getCreateAveragePoint()};
     const PrepStream prep={buffers[Source],buffers[Cache],pointLimit*entries,indexCount,0,previousPatches,previousPatches,
         pointLimit*solverCount,solverCount,mDt,1.f/step,getBounceThreshold(),getFrictionOffsetThreshold(),getCorrelationDistance(),
         bias.rigidContact,&plan,&range};
@@ -854,7 +855,7 @@ bool SceneDynamics::solve()
             const PxU32 groups=(meshes.size()+127)/128,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
             const ImpulseParams params={meshes.size(),width*128,PxU32(previousMesh.offset/16)+52,
                 PxU32((forceOffset+prefix)/4),PxU32((ContactChanges::reportBytes(primitives.size(),pointLimit)+
-                offsetof(SphereReport,forcesAndFaces))/4)};
+                meshForcesOffset(ll.getCreateAveragePoint()))/4),meshReportBytes(ll.getCreateAveragePoint())/4};
             const Buffer* src[]={&buffers[OldMesh],&buffers[Cache],&buffers[Reports]};
             meshForces.updateBindings(src,3);
             meshForces.bind(solver.cmd);

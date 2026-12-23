@@ -28,6 +28,7 @@ struct MeshHistory
     const Buffer* buffer=nullptr;
     VkDeviceSize offset=0;
     PxU32 pairs=0;
+    PxU32 reportStride=0; // reserve the trailing reports when validating history
     bool withAnchors=false;
 };
 
@@ -50,6 +51,7 @@ struct MeshStream
     // local points A precede the unchanged manifold and SDK report arrays.
     bool withAnchors=false;
     bool polytopes=false;
+    bool averagePoint=false;
     PxU32 mode() const { return polytopes ? 3u : withAnchors ? 2u : PxU32(withContacts); }
     static VkDeviceSize perCandidate(bool extended,bool poly=false)
     {
@@ -63,14 +65,15 @@ struct MeshStream
     {
         if(!withContacts || !pairs) return {};
         return {&candidates,VkDeviceSize(capacity)*perCandidate(withAnchors,polytopes)+
-                (withAnchors ? VkDeviceSize(pairs)*24*sizeof(TgsVector) : 0),pairs,withAnchors};
+                (withAnchors ? VkDeviceSize(pairs)*24*sizeof(TgsVector) : 0),pairs,
+                materials ? meshReportBytes(averagePoint) : 0,withAnchors};
     }
     VkDeviceSize scratchBytes() const;
     VkDeviceSize candidateBytes() const
     {
         return VkDeviceSize(capacity)*(withContacts ? perCandidate(withAnchors,polytopes) : sizeof(MeshCandidate)) +
                (withContacts ? VkDeviceSize(pairs)*perPair(withAnchors) : 0) +
-               (materials ? VkDeviceSize(pairs)*sizeof(SphereReport) : 0);
+               (materials ? VkDeviceSize(pairs)*meshReportBytes(averagePoint) : 0);
     }
 };
 class MeshMidphase final : public ComputePass

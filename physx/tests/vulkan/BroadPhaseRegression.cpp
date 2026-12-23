@@ -197,6 +197,7 @@ struct ContactLog : PxSimulationEventCallback
 {
     unsigned found=0,persist=0,lost=0,points=0,anchors=0;
     unsigned expectedPoints=1;
+    bool padded=false,averagePoint=false;
     unsigned meshFaces=0,faceOrder=0;
     float faceImpulse[4]={};
     PxShape* meshSlab=nullptr;
@@ -224,11 +225,29 @@ struct ContactLog : PxSimulationEventCallback
             const auto m=pair.extractFrictionAnchors(patch,8);
             const bool box=boxShape && (pair.shapes[0]==boxShape || pair.shapes[1]==boxShape);
             if(box) ++boxPatches;
-            valid &= n==(box ? boxPoints : expectedPoints) && n==pair.contactCount;
+            valid &= n==(box ? boxPoints : expectedPoints) && n+(padded ? pair.patchCount : 0)==pair.contactCount;
+            if(averagePoint) {
+                if(n<3 || n>5) { valid=false; continue; }
+                PxVec3 sum(0);
+                float depth=0;
+                for(unsigned j=1;j<n;j++) { sum+=contacts[j].position; depth+=contacts[j].separation; }
+                const float scale=1.f/float(n-1);
+                valid &= (sum*scale-contacts[0].position).magnitude()<2e-6f &&
+                         PxAbs(depth*scale-contacts[0].separation)<2e-6f;
+            }
             if(meshFaces) {
+                // The CUDA mesh kernel writes secondary face IDs at
+                // unpadded offsets. Compare impulses in extraction order
+                // and check Vulkan IDs against the ordinary CUDA trace.
+                bool checkIds=true;
+#ifdef TEST_CUDA
+                checkIds=!padded || meshFaces==1;
+#endif
                 unsigned mask=0;
                 for(unsigned j=0;j<n;j++) {
                     const auto& hit=contacts[j];
+                    if(padded && j<4) faceImpulse[j]=hit.impulse.magnitude();
+                    if(!checkIds) continue;
                     unsigned face=hit.internalFaceIndex0!=PX_MAX_U32 ? hit.internalFaceIndex0 : hit.internalFaceIndex1;
                     if(face>=meshFaces) valid=false;
                     else {
@@ -237,10 +256,10 @@ struct ContactLog : PxSimulationEventCallback
                         valid &= (side ? hit.internalFaceIndex0 : hit.internalFaceIndex1)==PX_MAX_U32 &&
                                  pair.shapes[side]->getGeometry().getType()==PxGeometryType::eTRIANGLEMESH;
                         faceOrder=faceOrder*10+face*2+side+1;
-                        faceImpulse[meshFaces==1 && j<4 ? j : face]=hit.impulse.magnitude();
+                        if(!padded) faceImpulse[meshFaces==1 && j<4 ? j : face]=hit.impulse.magnitude();
                     }
                 }
-                valid &= mask==(1u<<meshFaces)-1 && pair.patchCount==meshFaces;
+                valid &= (!checkIds || mask==(1u<<meshFaces)-1) && pair.patchCount==meshFaces;
             }
             if(meshSlab && !box && n==1) {
                 const auto& hit=contacts[0];
@@ -312,7 +331,7 @@ static PxShape* triangleSurface(PxPhysics& physics,PxMaterial& material,unsigned
 enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest, HullRest, CapsuleRest, CapsuleImpact,
                  SphereOnHull, CapsuleOnHull, BoxOnHull, HullOnHull, SphereOnMesh, MeshCorner, MeshWake, MeshPocket, CapsuleOnMesh,
                  BoxOnMesh, HullOnMesh };
-static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* trace,TraceCase mode)
+static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* trace,TraceCase mode,int averageTrace=-1,bool replicate=true)
 {
     const bool dynamicPair=mode==Elastic || mode==BoxImpact || mode==CapsuleImpact,slide=mode==Slide;
     const bool capsule=mode==CapsuleRest || mode==CapsuleImpact || mode==CapsuleOnHull || mode==CapsuleOnMesh;
@@ -320,6 +339,10 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
     const bool polyMesh=mode==BoxOnMesh || mode==HullOnMesh;
     const unsigned faces=mode==MeshPocket ? 4 : mode==MeshCorner ? 2 : mode==SphereOnMesh || mode==MeshWake || mode==CapsuleOnMesh || polyMesh ? 1 : 0;
     const bool triangle=faces!=0;
+    const bool average=averageTrace>=0;
+    const bool gjkAverage=average && !triangle;
+    const bool batch=gjkAverage && replicate;
+    const int traceId=average ? averageTrace : int(mode);
     const bool wake=mode==Wake || mode==MeshWake;
     const bool plane=mode==PlaneRest || mode==HullRest;
     const bool boxes=polyMesh || mode==BoxDrop || mode==BoxImpact || plane || mode==BoxOnHull || mode==HullOnHull;
@@ -331,6 +354,7 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
     desc.filterShader=notifyContacts;
     desc.simulationEventCallback=&log;
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    if(average) desc.flags|=PxSceneFlag::eENABLE_AVERAGE_POINT;
     if(slide) desc.flags|=PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS;
     desc.solverType=PxSolverType::eTGS;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
@@ -364,7 +388,17 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
     a->attachShape(*shape);
     a->setSolverIterationCounts(8,3);
     a->setLinearVelocity(PxVec3(slide ? 1.5f : 0.f,dynamicPair ? -2.f : 0.f,0));
+    // The reference finish kernel shuffles across a full warp inside
+    // the average branch. Use eight identical, isolated environments.
+    PxRigidDynamic* peers[7]={};
+    if(batch && !a->setEnvironmentID(1)) return false;
     scene->addActor(*a);
+    if(batch) for(unsigned i=0;i<7;i++) {
+        auto* peer=physics.createRigidDynamic(a->getGlobalPose());
+        peer->setSolverIterationCounts(8,3);
+        if(!peer->setEnvironmentID(i+2) || !peer->attachShape(*shape) || !scene->addActor(*peer)) return false;
+        peers[i]=peer;
+    }
     if(b)
     {
         if(capsule)
@@ -402,17 +436,23 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
         log=ContactLog();
         log.expectedPoints=capsule ? 2 : boxes ? 4 : triangle ? faces : 1;
         log.meshFaces=faces;
+        log.padded=average && triangle;
+        log.averagePoint=gjkAverage;
+        log.expectedPoints+=unsigned(gjkAverage);
         PxU32 error=0;
         ok &= scene->simulate(1.f/60.f) && scene->fetchResults(true,&error) && !error && log.valid;
-        std::fprintf(trace,"%d %u %u %u %u %u %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g ",int(mode),frame,
-            unsigned(a->isSleeping()),log.found,log.persist,log.lost,log.points,log.anchors,
-            a->getGlobalPose().p.y,a->getLinearVelocity().y,a->getWakeCounter(),b ? b->getGlobalPose().p.y : 0.f,
-            b ? b->getLinearVelocity().y : 0.f,log.impulse,log.friction,a->getGlobalPose().p.x,
-            a->getLinearVelocity().x,a->getAngularVelocity().z,log.tangent,a->getGlobalPose().q.z,a->getGlobalPose().q.w);
-        std::fprintf(trace,"%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u\n",
-            a->getGlobalPose().p.z,a->getLinearVelocity().z,a->getAngularVelocity().x,a->getAngularVelocity().y,
-            a->getGlobalPose().q.x,a->getGlobalPose().q.y,
-            log.faceImpulse[0],log.faceImpulse[1],log.faceImpulse[2],log.faceImpulse[3],log.faceOrder);
+        if(trace)
+        {
+            std::fprintf(trace,"%d %u %u %u %u %u %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g ",traceId,frame,
+                unsigned(a->isSleeping()),log.found,log.persist,log.lost,log.points,log.anchors,
+                a->getGlobalPose().p.y,a->getLinearVelocity().y,a->getWakeCounter(),b ? b->getGlobalPose().p.y : 0.f,
+                b ? b->getLinearVelocity().y : 0.f,log.impulse,log.friction,a->getGlobalPose().p.x,
+                a->getLinearVelocity().x,a->getAngularVelocity().z,log.tangent,a->getGlobalPose().q.z,a->getGlobalPose().q.w);
+            std::fprintf(trace,"%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u\n",
+                a->getGlobalPose().p.z,a->getLinearVelocity().z,a->getAngularVelocity().x,a->getAngularVelocity().y,
+                a->getGlobalPose().q.x,a->getGlobalPose().q.y,
+                log.faceImpulse[0],log.faceImpulse[1],log.faceImpulse[2],log.faceImpulse[3],log.faceOrder);
+        }
         totals.found+=log.found;
         totals.persist+=log.persist;
         totals.lost+=log.lost;
@@ -421,13 +461,18 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
         totals.impulse+=log.impulse;
         totals.friction+=log.friction;
     }
-    ok &= totals.found==(wake ? 2u : 1u) && totals.lost==(slide || mode==BoxDrop || resting ? 0u : 1u) &&
+    ok &= totals.found==(batch ? 8u : wake ? 2u : 1u) && totals.lost==(slide || mode==BoxDrop || resting ? 0u : 1u) &&
           totals.points && totals.impulse>0.f;
     if(slide) ok &= totals.friction>1.f && a->getAngularVelocity().z<0 && a->getLinearVelocity().x>0;
     else if(b) ok &= a->getLinearVelocity().y>0 && b->getLinearVelocity().y<0;
     else ok &= a->isSleeping() && totals.persist>0 && totals.anchors>0;
-    std::printf("Scene TGS %s found/persist/lost %u/%u/%u, points %u, anchors %u, impulse %.9g: %s\n",
-        mode==BoxOnMesh ? "box mesh" : mode==HullOnMesh ? "hull mesh" :
+    if(gjkAverage) {
+        const unsigned bodies=batch ? 8u : 1u;
+        ok &= totals.persist==23*bodies && totals.points==24*bodies*(capsule ? 3u : 5u) &&
+              totals.anchors==48*bodies;
+    }
+    std::printf("Scene TGS %s%s found/persist/lost %u/%u/%u, points %u, anchors %u, impulse %.9g: %s\n",
+        average ? "average " : "",mode==BoxOnMesh ? "box mesh" : mode==HullOnMesh ? "hull mesh" :
         mode==CapsuleOnMesh ? "capsule mesh" : mode==MeshPocket ? "mesh pocket" : mode==MeshWake ? "mesh wake" : mode==SphereOnMesh ? "sphere mesh" : mode==MeshCorner ? "mesh corner" :
         mode==BoxOnHull ? "box hull" : mode==HullOnHull ? "hull hull" :
         hullFloor ? (capsule ? "capsule hull" : "sphere hull") : capsule ? (b ? "capsule impact" : "capsule box") :
@@ -435,6 +480,10 @@ static bool testDynamicsTrace(PxPhysics& physics,DeviceContext& context,FILE* tr
         boxes ? (b ? "box impact" : "box drop") : slide ? "slide" : b ? "dynamic" : "wake",
         totals.found,totals.persist,totals.lost,totals.points,totals.anchors,
         totals.impulse,ok ? "PASS" : "FAIL");
+    for(auto* peer:peers) if(peer) {
+        ok &= peer->isSleeping() && (peer->getGlobalPose().p-a->getGlobalPose().p).magnitude()<2e-6f;
+        peer->release();
+    }
     a->release();
     if(b) b->release();
     if(ground) ground->release();
@@ -709,7 +758,6 @@ static bool testRejectedPair(PxPhysics& physics,DeviceContext& context,Errors& e
     desc.cpuDispatcher=&dispatcher;
     desc.filterShader=filter;
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
-    if(mode==AverageMesh) desc.flags|=PxSceneFlag::eENABLE_AVERAGE_POINT;
     desc.solverType=PxSolverType::eTGS;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
     auto* scene=PxCreateVulkanScene(physics,desc,context);
@@ -722,7 +770,7 @@ static bool testRejectedPair(PxPhysics& physics,DeviceContext& context,Errors& e
         auto* mesh=cookHull(physics,vertices,4,false);
         if(mesh) { shape=physics.createShape(PxConvexMeshGeometry(mesh),*material); mesh->release(); }
     }
-    else shape=triangleSurface(physics,*material,1,mode==AverageMesh);
+    else shape=triangleSurface(physics,*material,1,false);
     if(!shape) { material->release(); scene->release(); return false; }
     PxRigidActor* a=mode==CpuHull ? static_cast<PxRigidActor*>(physics.createRigidDynamic(PxTransform(PxIdentity))) :
                                    static_cast<PxRigidActor*>(physics.createRigidStatic(PxTransform(PxIdentity)));
@@ -738,7 +786,7 @@ static bool testRejectedPair(PxPhysics& physics,DeviceContext& context,Errors& e
     PxU32 state=0;
     errors.expectedCode=PxErrorCode::eINTERNAL_ERROR;
     errors.expectedError=mode==CpuHull ? "incompatible convex hull or allocation failure" :
-                         mode==CpuMesh ? "GPU mesh cooking data" : "unsupported surface average contacts";
+                         "GPU mesh cooking data";
     bool ok=scene->simulate(1.f/60.f) && scene->fetchResults(true,&state);
     ok &= !errors.expectedError && state==PxU32(PxErrorCode::eINTERNAL_ERROR);
     errors.expectedCode=PxErrorCode::eINVALID_OPERATION;
@@ -857,8 +905,13 @@ int main(int argc,char** argv)
     ok &= testDynamicsTrace(*physics,*context,dynamics,CapsuleOnMesh);
     ok &= testDynamicsTrace(*physics,*context,dynamics,BoxOnMesh);
     ok &= testDynamicsTrace(*physics,*context,dynamics,HullOnMesh);
+    int traceId=20;
+    for(auto mode : {SphereOnMesh,MeshCorner,MeshWake,MeshPocket,CapsuleOnMesh,BoxOnMesh,HullOnMesh,
+                     CapsuleRest,CapsuleOnHull,BoxOnHull,HullOnHull})
+        ok &= testDynamicsTrace(*physics,*context,dynamics,mode,traceId++);
     ok &= testHullBatch(*physics,*context,dynamics);
     ok &= testHeightField(*physics,*context,dynamics);
+    ok &= testHeightField(*physics,*context,dynamics,true);
     ok &= testFieldUpdates(*physics,*context,dynamics);
     ok &= std::fclose(dynamics)==0;
     ok &= testManagerChurn(*physics,*context,BoxChurn);
@@ -866,9 +919,13 @@ int main(int argc,char** argv)
     ok &= testManagerChurn(*physics,*context,CapsuleChurn);
     ok &= testManagerChurn(*physics,*context,MeshChurn);
 #ifndef TEST_CUDA
+    // No use of full-warp intrinsics in Vulkan. Exercise an isolated
+    // manager too, including the scene that stalls the CUDA reference.
+    for(auto mode : {CapsuleRest,CapsuleOnHull,BoxOnHull,HullOnHull})
+        ok &= testDynamicsTrace(*physics,*context,nullptr,mode,0,false);
     if(!testRollback(*context,errors)) { std::puts("rollback failed"); ok=false; }
     if(!testNoFallback(*physics,errors)) { std::puts("CPU substitution guard failed"); ok=false; }
-    for(auto mode : {CpuHull,CpuMesh,AverageMesh})
+    for(auto mode : {CpuHull,CpuMesh})
         if(!testRejectedPair(*physics,*context,errors,mode)) { std::puts("geometry guard failed"); ok=false; }
     if(!testSceneOverflow(*physics,errors)) { std::puts("scene overflow guard failed"); ok=false; }
     // A live broadphase holds a strong context reference.

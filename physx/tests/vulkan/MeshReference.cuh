@@ -107,7 +107,7 @@ static bool finishMesh(const ConvexMeshPair* meta,const PxsCachedTransform* tran
         m.dampingCombineMode=PxU8(src.dampingMode);
     }
     std::vector<PxsContactManagerOutput> outputs(n);
-    std::vector<PxU8> streams(n*256),points(n*384),forces(n*192);
+    std::vector<PxU8> streams(n*256),points(n*448),forces(n*224);
     std::vector<unsigned> changes(2*n);
     PxgPatchAndContactCounters totals={};
     auto* count=upload(&totals);
@@ -116,6 +116,8 @@ static bool finishMesh(const ConvexMeshPair* meta,const PxsCachedTransform* tran
     auto* point=upload(points.data(),points.size());
     auto* force=upload(forces.data(),forces.size());
     auto* flags=upload(changes.data(),changes.size());
+    auto* padded=upload(outputs.data(),n);
+    CUDA_CALL(cudaMemcpy(padded,out,n*sizeof(outputs[0]),cudaMemcpyDeviceToDevice));
     convexTrimeshFinishContacts<<<(n+1)/2,64>>>(meta,transform,geom,pairs,out,pcm,n,table,point,stream,force,false,
         count,flags,flags+n,stream,point,force,n*256,n*384,n*192);
     CUDA_CALL(cudaGetLastError());
@@ -149,8 +151,40 @@ static bool finishMesh(const ConvexMeshPair* meta,const PxsCachedTransform* tran
         std::memcpy(reports[i].points,points.data()+b,16*dst.contacts);
         std::memcpy(reports[i].forcesAndFaces,forces.data()+c,8*dst.contacts);
     }
-    for(void* ptr:std::initializer_list<void*>{count,table,stream,point,force,flags}) CUDA_CALL(cudaFree(ptr));
-    return pc*64==totals.patchesBytes && nc*16==totals.contactsBytes && nc*8==totals.forceAndIndiceBytes;
+    if(pc*64!=totals.patchesBytes || nc*16!=totals.contactsBytes || nc*8!=totals.forceAndIndiceBytes) return false;
+
+    // Run the actual average-enabled kernel from the same previous state.
+    // It reserves one slot per patch, but the iterator and solver see
+    // exactly the same ordered patches and points. Do not read the extra
+    // unwritten points or rely on face offsets from nonzero CUDA lanes.
+    CUDA_CALL(cudaMemset(count,0,sizeof(totals)));
+    CUDA_CALL(cudaMemset(stream,0,streams.size()));
+    CUDA_CALL(cudaMemset(point,0xcd,points.size()));
+    convexTrimeshFinishContacts<<<(n+1)/2,64>>>(meta,transform,geom,pairs,padded,pcm,n,table,point,stream,force,true,
+        count,flags,flags+n,stream,point,force,n*256,n*448,n*224);
+    CUDA_CALL(cudaGetLastError());
+    CUDA_CALL(cudaMemcpy(&totals,count,sizeof(totals),cudaMemcpyDeviceToHost));
+    if(totals.overflowError || totals.patchesBytes!=pc*64 || totals.contactsBytes!=(nc+pc)*16 ||
+       totals.forceAndIndiceBytes!=(nc+pc)*8) return false;
+    CUDA_CALL(cudaMemcpy(outputs.data(),padded,n*sizeof(outputs[0]),cudaMemcpyDeviceToHost));
+    CUDA_CALL(cudaMemcpy(changes.data(),flags,n*8,cudaMemcpyDeviceToHost));
+    CUDA_CALL(cudaMemcpy(streams.data(),stream,totals.patchesBytes,cudaMemcpyDeviceToHost));
+    CUDA_CALL(cudaMemcpy(points.data(),point,totals.contactsBytes,cudaMemcpyDeviceToHost));
+    for(unsigned i=0;i<n;i++) {
+        const auto& o=outputs[i];
+        const auto& dst=patches[i];
+        if(o.nbContacts!=dst.contacts+dst.patches || std::memcmp(&dst.state,&o.allflagsStart,4) ||
+           dst.touchChanged!=changes[i] || dst.patchChanged!=changes[n+i]) return false;
+        if(!o.nbContacts) continue;
+        const size_t a=uintptr_t(o.contactPatches)-uintptr_t(stream);
+        const size_t b=uintptr_t(o.contactPoints)-uintptr_t(point);
+        if(a>totals.patchesBytes || 64*dst.patches>totals.patchesBytes-a ||
+           b>totals.contactsBytes || 16u*o.nbContacts>totals.contactsBytes-b ||
+           std::memcmp(reports[i].patches,streams.data()+a,64*dst.patches) ||
+           std::memcmp(reports[i].points,points.data()+b,16*dst.contacts)) return false;
+    }
+    for(void* ptr:std::initializer_list<void*>{count,table,stream,point,force,flags,padded}) CUDA_CALL(cudaFree(ptr));
+    return true;
 }
 static bool writeMeshFrame(FILE* file,Kind kind,unsigned frame,Gu::TriangleMesh** meshes,
     PxU8** gpu,PxU8* hull,PxgPersistentContactMultiManifold* pcm,PxsContactManagerOutput* out,

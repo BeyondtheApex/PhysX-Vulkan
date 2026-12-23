@@ -30,6 +30,7 @@ struct PrimitiveStream
     PxU32 pcmPairs=0,previousPcmPairs=0;
     float lengthScale=1.f;
     PxU32 hullRecords=0,hullPairs=0,polyPairs=0;
+    bool averagePoint=false; // GJK output only. PCM retains at most four source points.
     VkDeviceSize contactBytes() const
     {
         return primitiveContactBytes(pairs,pointLimit,pcmPairs);

@@ -88,12 +88,16 @@ static void writeChanges(FILE* file,unsigned n,PxU32* flags,PxsContactManagerOut
 // Allocation order may vary across CUDA launches.
 static void cudaPrimitives(regression::primitive::Case& c,FILE* events=nullptr,
                            std::vector<vk::TgsVector>* extra=nullptr,
-                           PxgPersistentContactManifold* pcm=nullptr,void* hull=nullptr)
+                           PxgPersistentContactManifold* pcm=nullptr,void* hull=nullptr,bool averagePoint=false)
 {
     using namespace regression::primitive;
-    const unsigned n=unsigned(c.pairs.size());
+    // finishContactsKernel uses FULL_MASK shuffles in its conditional
+    // four-lane average. Keep all eight groups on the same branch, even
+    // for a partial final batch. Only the CUDA oracle needs replication.
+    const unsigned copies=averagePoint ? 8u : 1u;
+    const unsigned logical=unsigned(c.pairs.size()),n=copies*logical;
     const unsigned limit=extra ? 6 : 2;
-    if(extra) extra->resize(4*n);
+    if(extra) extra->resize(4*logical);
     std::vector<PxgContactManagerInput> pairs(n);
     std::vector<PxsContactManagerOutput> outputs(n);
     std::vector<PxgShape> shapes(c.shapes.size());
@@ -105,9 +109,9 @@ static void cudaPrimitives(regression::primitive::Case& c,FILE* events=nullptr,
     std::vector<PxU32> touches(n),changes(n);
     for(unsigned i=0;i<n;++i)
     {
-        const auto& p=c.pairs[i];
+        const auto& p=c.pairs[i/copies];
         pairs[i]={p.shape0,p.shape1,p.transform0,p.transform1};
-        std::memcpy(&outputs[i].allflagsStart,&c.results[i].state,4);
+        std::memcpy(&outputs[i].allflagsStart,&c.results[i/copies].state,4);
     }
     for(unsigned i=0;i<poses.size();++i)
     {
@@ -159,7 +163,7 @@ static void cudaPrimitives(regression::primitive::Case& c,FILE* events=nullptr,
         convexConvexNphase_stage2Kernel<<<n,32>>>(n,1.f,touch,inputs,pcm,geom,transforms,offsets);
         CUDA_CALL(cudaGetLastError());
         finishContactsKernel<<<(n+127)/128,dim3(32,4)>>>(n,inputs,out,pcm,geom,transforms,offsets,mats,
-            contacts,stream,false,count,touch,change,stream,contacts,force,n*sizeof(PxContactPatch),
+            contacts,stream,averagePoint,count,touch,change,stream,contacts,force,n*sizeof(PxContactPatch),
             6*n*sizeof(PxContact),6*n*sizeof(float));
     }
     else if(pcm)
@@ -174,7 +178,24 @@ static void cudaPrimitives(regression::primitive::Case& c,FILE* events=nullptr,
     CUDA_CALL(cudaGetLastError());
     CUDA_CALL(cudaMemcpy(&counters,count,sizeof(counters),cudaMemcpyDeviceToHost));
     if(counters.overflowError) std::exit(8);
-    if(events) writeChanges(events,n,touch,out,counters);
+    if(events && averagePoint)
+    {
+        PxsContactManagerOutput* compact=nullptr;
+        PxU32* flags=nullptr;
+        constexpr auto bytes=sizeof(PxsContactManagerOutput);
+        CUDA_CALL(cudaMalloc(&compact,logical*bytes));
+        CUDA_CALL(cudaMalloc(&flags,2*logical*sizeof(PxU32)));
+        CUDA_CALL(cudaMemcpy2D(compact,bytes,out,copies*bytes,bytes,logical,cudaMemcpyDeviceToDevice));
+        CUDA_CALL(cudaMemcpy2D(flags,4,touch,copies*4,4,2*logical,cudaMemcpyDeviceToDevice));
+        auto reduced=counters;
+        reduced.patchesBytes/=copies;
+        reduced.contactsBytes/=copies;
+        reduced.forceAndIndiceBytes/=copies;
+        writeChanges(events,logical,flags,compact,reduced);
+        CUDA_CALL(cudaFree(compact));
+        CUDA_CALL(cudaFree(flags));
+    }
+    else if(events) writeChanges(events,n,touch,out,counters);
     CUDA_CALL(cudaMemcpy(outputs.data(),out,n*sizeof(outputs[0]),cudaMemcpyDeviceToHost));
     CUDA_CALL(cudaMemcpy(touches.data(),touch,n*4,cudaMemcpyDeviceToHost));
     CUDA_CALL(cudaMemcpy(changes.data(),change,n*4,cudaMemcpyDeviceToHost));
@@ -184,7 +205,25 @@ static void cudaPrimitives(regression::primitive::Case& c,FILE* events=nullptr,
     for(unsigned i=0;i<n;++i)
     {
         const auto& o=outputs[i];
-        auto& r=c.results[i];
+        if(i%copies)
+        {
+            const unsigned first=i-i%copies;
+            const auto& prev=outputs[first];
+            if(o.nbContacts!=prev.nbContacts || o.nbPatches!=prev.nbPatches ||
+               touches[i]!=touches[first] || changes[i]!=changes[first] ||
+               std::memcmp(&o.allflagsStart,&prev.allflagsStart,4)) std::exit(8);
+            if(o.nbContacts)
+            {
+                const size_t a=uintptr_t(o.contactPoints)-uintptr_t(contacts);
+                const size_t b=uintptr_t(prev.contactPoints)-uintptr_t(contacts);
+                const size_t length=o.nbContacts*sizeof(PxContact);
+                if(a>counters.contactsBytes || length>counters.contactsBytes-a ||
+                   std::memcmp(reinterpret_cast<const PxU8*>(points.data())+a,
+                               reinterpret_cast<const PxU8*>(points.data())+b,length)) std::exit(8);
+            }
+            continue;
+        }
+        auto& r=c.results[i/copies];
         r={};
         std::memcpy(&r.state,&o.allflagsStart,4);
         r.touchChanged=touches[i];
@@ -206,14 +245,14 @@ static void cudaPrimitives(regression::primitive::Case& c,FILE* events=nullptr,
         for(unsigned j=0;j<r.count;++j)
         {
             const auto& pt=points[start+j];
-            auto& target=j<2 ? r.points[j] : (*extra)[4*i+j-2];
+            auto& target=j<2 ? r.points[j] : (*extra)[4*(i/copies)+j-2];
             target={pt.contact.x,pt.contact.y,pt.contact.z,pt.separation};
         }
         total+=r.count;
         ++loaded;
     }
-    if(counters.patchesBytes!=loaded*sizeof(PxContactPatch) || counters.contactsBytes!=total*sizeof(PxContact) ||
-       counters.forceAndIndiceBytes!=total*sizeof(float)) std::exit(8);
+    if(counters.patchesBytes!=copies*loaded*sizeof(PxContactPatch) || counters.contactsBytes!=copies*total*sizeof(PxContact) ||
+       counters.forceAndIndiceBytes!=copies*total*sizeof(float)) std::exit(8);
     for(void* ptr:std::initializer_list<void*>{inputs,out,geom,transforms,offsets,mats,contacts,stream,force,touch,count})
         CUDA_CALL(cudaFree(ptr));
 }
@@ -232,11 +271,12 @@ static bool writePrimitives(FILE* file)
         std::vector<PxU8> blob(computeBoxHullByteSize());
         layOutBoxHull(blob.data());
         auto* hull=upload(blob.data(),blob.size());
-        for(unsigned mode=0;mode<6;++mode)
+        for(bool average : {false,true})
+        for(unsigned mode=average ? 1u : 0u;mode<6;++mode)
         {
             const unsigned pairs=mode>=4 ? polyCount : mode ? capsuleBoxCount : planeCount;
             const unsigned frames=mode ? capsuleBoxSteps : planeSteps;
-            std::vector<PxgPersistentContactManifold> history(pairs);
+            std::vector<PxgPersistentContactManifold> history(pairs*(average ? 8u : 1u));
             for(auto& h:history) h.clear();
             auto* pcm=upload(history.data(),history.size());
             Case c(pairs);
@@ -246,15 +286,15 @@ static bool writePrimitives(FILE* file)
                 if(step)
                 {
                     std::reverse(c.results.begin(),c.results.end());
-                    CUDA_CALL(cudaMemcpy(history.data(),pcm,pairs*sizeof(history[0]),cudaMemcpyDeviceToHost));
+                    CUDA_CALL(cudaMemcpy(history.data(),pcm,history.size()*sizeof(history[0]),cudaMemcpyDeviceToHost));
                     std::reverse(history.begin(),history.end());
-                    CUDA_CALL(cudaMemcpy(pcm,history.data(),pairs*sizeof(history[0]),cudaMemcpyHostToDevice));
+                    CUDA_CALL(cudaMemcpy(pcm,history.data(),history.size()*sizeof(history[0]),cudaMemcpyHostToDevice));
                 }
                 if(mode>=4) polyCases(c,step,mode==5);
                 else if(mode>=2) roundedHullCases(c,step,mode==3);
                 else if(mode) capsuleBoxCases(c,step);
                 else planeCases(c,step);
-                cudaPrimitives(c,file,&extra,pcm,hull);
+                cudaPrimitives(c,file,&extra,pcm,hull,average);
                 if(!mode && step==1 && (c.results.back().count!=4 || c.results.back().points[0].w<=0.03125f)) return false;
                 if(std::fwrite(c.results.data(),sizeof(c.results[0]),pairs,file)!=pairs ||
                    std::fwrite(extra.data(),sizeof(extra[0]),extra.size(),file)!=extra.size()) return false;
@@ -262,7 +302,7 @@ static bool writePrimitives(FILE* file)
             CUDA_CALL(cudaFree(pcm));
         }
         CUDA_CALL(cudaFree(hull));
-        std::printf("Upstream convexConvexNphase and finishContactsKernel: %u box-hull and %u hull-hull pairs\n",
+        std::printf("Upstream convexConvexNphase and finishContactsKernel with and without average point: %u box-hull and %u hull-hull pairs\n",
                     polyCount*capsuleBoxSteps,polyCount*capsuleBoxSteps);
         std::printf("Upstream convexPlaneNphase_Kernel: %u pairs\n",planeCount*planeSteps);
         std::printf("Upstream convexConvexNphase and finishContactsKernel: %u capsule-box pairs\n",

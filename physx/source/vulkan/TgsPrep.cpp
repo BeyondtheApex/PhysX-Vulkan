@@ -44,14 +44,14 @@ bool TgsPrep::prepare(const PrepStream& s, const ContactStream& stream, const Av
                             PxU64(r.forceBase)+6*PxU64(r.managers)>s.forceCount)) return false;
         const PxU32 primitives=r.managers-4*r.meshPairs;
         const PxU64 inputBytes=r.meshPairs ? ContactChanges::reportBytes(primitives,6)+
-            PxU64(r.meshPairs)*sizeof(SphereReport) : primitiveContactBytes(r.managers,r.pointLimit);
+            PxU64(r.meshPairs)*meshReportBytes(r.paddedMeshes) : primitiveContactBytes(r.managers,r.pointLimit);
         if(!s.plan || !r.managers || !r.count || PxU64(r.first)+r.count>entries ||
            (r.pointLimit!=2 && r.pointLimit!=6) || PxU64(r.firstPoint)+r.pointLimit*PxU64(r.count)>s.points || r.status.size<4 ||
            r.contacts.size<inputBytes) return false;
         if(r.compactForces && (r.status.size<ContactChanges::dataBytes(primitives) || r.forceBase>s.forceCount))
             return false;
         input={r.first,r.count,r.firstPoint,r.managers,PxU32(total),entries,claimBase-1,0,0,
-               PxU32(r.compactForces),r.forceBase,s.forceCount,r.pointLimit,r.meshPairs};
+               PxU32(r.compactForces),r.forceBase,s.forceCount,r.pointLimit,r.meshPairs,meshReportBytes(r.paddedMeshes)/16};
         const Buffer* src[]={&r.contacts,&r.status,&s.source,&status};
         primitive.updateBindings(src,4);
     }

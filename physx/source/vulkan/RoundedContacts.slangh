@@ -114,15 +114,6 @@ void roundedContacts(inout Patch h,Shape rounded,Shape solid,uint id,uint slot,u
             output[dst+8+i]=asuint(patch.localB[i]);
         }
     }
-    for(uint i=0;i<patch.count;i++) {
-        float sep=patch.localB[i].w-radius;
-        if(sep<=limit) {
-            float4 pt=float4(rotate(solid.q,patch.localB[i].xyz)+solid.pos,sep);
-            uint j=h.count++;
-            if(j==0) h.first=pt;
-            else if(j==1) h.second=pt;
-            else output[6*p.pairs+4*id+j-2]=asuint(pt);
-        }
-    }
+    finishConvex(h,id,solid,patch.localB,patch.count,radius,limit);
     if(h.count>0) h.normal=rotate(solid.q,normalize(n));
 }
