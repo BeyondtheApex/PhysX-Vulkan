@@ -811,6 +811,7 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
         // One SDK block avoids the unrelated multi-warp path alias.
         if(n==12 && !writeContacts(file,b,matrices.p,flat.p,cfm.p,oblique,core.p,true)) return false;
         if(n==12 && !writeContacts(file,b,matrices.p,flat.p,cfm.p,oblique,core.p)) return false;
+        if(n==12 && !writeContacts(file,b,matrices.p,flat.p,cfm.p,oblique,core.p,false,true)) return false;
     }
     Array<PxgArticulationTraversalStackData> stack(blocks*nl);
     Array<PxgSolverSharedDesc<IterativeSolveData>> pgs;

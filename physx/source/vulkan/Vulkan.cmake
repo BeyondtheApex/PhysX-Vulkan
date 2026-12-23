@@ -118,6 +118,7 @@ px_compile_compute(ContactModify -emit-spirv-via-glsl -capability GLSL_400+GL_AR
 px_compile_compute(ForceThreshold -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 # Slang 2026.1's direct emitter drops NoContraction for this shader. Preserve
 # the SDK's separate FP32 multiply and add through Slang's GLSL emission path.
+px_compile_compute(TgsMixed)
 px_compile_compute(TgsAverage -emit-spirv-via-glsl -capability GLSL_330+GL_ARB_gpu_shader5)
 px_compile_compute(ArticulationAcceleration -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(ArticulationRigid)

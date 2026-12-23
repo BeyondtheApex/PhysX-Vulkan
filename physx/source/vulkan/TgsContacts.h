@@ -77,7 +77,7 @@ class TgsContacts final : public ComputePass
         PxU32 stage, rowSize;
         float elapsed, minPen;
         PxU32 staticCount, staticWidth, staticBase, patches;
-        PxU32 jobs,jointBase,routeBase,firstJoint,reportJoints,wholeIsland,pgs,skipFriction;
+        PxU32 jobs,jointBase,routeBase,firstJoint,reportJoints,wholeIsland,pgs,skipFriction,inPlace;
     } params = {};
     PxU32 partitions = 0;
     const PxU32* ends = NULL;

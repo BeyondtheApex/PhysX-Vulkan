@@ -5,9 +5,24 @@
 
 namespace physx { namespace vk {
 struct ArticulationIterations;
+class ArticulationInertia;
 class TgsBodies final : public ComputePass
 {
+    friend class ArticulationInertia;
     TgsAverage average;
+    ComputePass merge;
+    ArticulationInertia* coupled=nullptr;
+    PxU64 routeGeneration=0;
+    struct MergeParams
+    {
+        PxU32 total,start,slabs,headers,averageBase,ring,phase,partition;
+        PxU32 rigidFirst,rigidCount,extFirst,extCount,rowSize;
+    } mp={};
+    enum MergeStage { Reset,Claim,Remap,Publish,Sync };
+    void mergeStage(MergeStage phase,PxU32 count);
+    void mergeRoutes();
+    void solveRigidPartition(PxU32 partition);
+    PxU32 rigidPartitions() const { return contacts.partitions; }
     TgsContacts contacts;
     TgsRouting routing;
     TgsPrep prep;
@@ -24,10 +39,10 @@ class TgsBodies final : public ComputePass
         TgsVector gravityDt;
         PxU32 ringSize,jointBase,pgs;
     } params = {};
-    enum Stage { Validate, Initialize, Accelerate, Integrate, Scatter, WriteBack, ClaimInputs, CheckOutputs };
+    enum Stage { Validate, Initialize, Accelerate, Integrate, Scatter, WriteBack, ClaimInputs, CheckOutputs, AccelerateGlobal };
     void dispatch(Stage stage);
 public:
-    explicit TgsBodies(Context& context) : ComputePass(context), average(context), contacts(context), routing(context), prep(context), frame(context) {}
+    explicit TgsBodies(Context& context) : ComputePass(context), average(context), merge(context), contacts(context), routing(context), prep(context), frame(context) {}
     bool init();
     // Record into cmd after begin() and uploads. Bindings and references are
     // immutable for this submission. status[0] must be zero before committing
@@ -38,7 +53,8 @@ public:
     // partition, 4096 insufficient row capacity, 8192 invalid static contact,
     // 16384 invalid or duplicate node, 32768 invalid rigid body input,
     // 65536 failed generation or stale/incompatible primitive, mesh or SDF manager,
-    // 131072 invalid or unexpected joint lane, 262144 invalid raw joint input).
+    // 131072 invalid or unexpected joint lane, 262144 invalid raw joint input,
+    // 524288 mixed routing or articulation failure).
     // Bits 24-28 propagate DirectRigid validation errors when chained.
     // FrameStream also treats the solver bodies, generated prep frames and
     // node-to-solver map as scratch. Scene body state commits in finishFrame.
@@ -66,7 +82,11 @@ public:
     }
     bool initialize(const AverageParams& p, const Buffer& velocities, const Buffer& refs, const Buffer& active,
                     const Buffer& bodies, const Buffer& status, TgsVector gravityStepDt, float invDt,
-                    const ContactStream* stream=NULL, const PrepStream* raw=NULL,const FrameStream* input=NULL);
+                    const ContactStream* stream=NULL, const PrepStream* raw=NULL,const FrameStream* input=NULL,
+                    ArticulationInertia* shared=nullptr);
+    // Record after publishing link velocities. Both streams contribute to
+    // one active mask and one average. Static rigid jobs execute last.
+    bool solveMixedContacts(float elapsed,bool velocityIteration,bool friction);
     void markContacts(float elapsed, float minPen) { if(hasContacts) contacts.mark(cmd,elapsed,minPen); }
     void solveContacts() { if(hasContacts) contacts.solve(cmd); }
     void writeContactReports()

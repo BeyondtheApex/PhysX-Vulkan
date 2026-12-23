@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ArticulationInertia.h"
+#include "TgsBodies.h"
 
 namespace physx { namespace vk {
 // Expose independent trees to multiple compute units even in small
@@ -93,6 +94,7 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
                                   const Buffer* requests,PxU32 pairs,PxU32 pathCapacity,const JointSetup* setup)
 {
     output=VK_NULL_HANDLE;
+    sharedPool=false;
     routesPrepared=hasState=false;
     ends.clear();
     hasContactWork=velocityPublished=false;
@@ -110,15 +112,16 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
         const AverageParams& poolLayout=packed->layout;
         if(!groups || !poolLayout.start || poolLayout.start>=bodies || poolLayout.bodies!=bodies-poolLayout.start ||
            poolLayout.articulations!=trees || poolLayout.slabs!=groups ||
-           poolLayout.averageBase%96 || poolLayout.averageBase<192*((PxU64(patches)+31)/32) ||
+           poolLayout.averageBase%96 || (!packed->mixed && poolLayout.averageBase<192*((PxU64(patches)+31)/32)) ||
            !packed->ring || packed->ring>32 || (packed->ring&(packed->ring-1)) ||
-           !packed->ends || !packed->partitions || packed->partitions>patches ||
+           !packed->ends || !packed->partitions ||
+           (packed->mixed?!setup->slabs:packed->partitions>patches) ||
            !ends.resize(packed->partitions)) return false;
         PxU32 first=0;
         for(PxU32 i=0;i<ends.size();++i)
         {
             ends[i]=packed->ends[i];
-            if(ends[i]<=first || ends[i]>patches) return false;
+            if(ends[i]<first || (ends[i]==first && !packed->mixed) || ends[i]>patches) return false;
             first=ends[i];
         }
         if(first!=patches) return false;
@@ -156,6 +159,13 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
     if(packed)
     {
         const AverageParams& poolLayout=packed->layout;
+        if(packed->mixed)
+        {
+            sharedPool=true;
+            sharedScratch=scratch;
+            sharedRefs=packed->references;
+            for(PxU32 i=0;i<13;++i) sharedHandles[i]=buffers[i]?buffers[i]->handle:VK_NULL_HANDLE;
+        }
         if(!rigidAverage.prepare(packed->velocities,packed->references,*contacts->active,poolLayout,&scratch)) return false;
         rp={bodies,poolLayout.start,groups,patches,PxU32((sizes[3]-contactBytes(patches,points))/16),
             PxU32(contactWorkBytes(bodies,patches,slabs,trees)/16),poolLayout.averageBase,poolLayout.outputBase,
@@ -300,7 +310,14 @@ void ArticulationInertia::recordPreparation(VkCommandBuffer target,bool continui
     {
         recordSolver(target,contactPrep,30,0);
         recordSolver(target,contactPrep,31,0);
-        if(!ends.empty())
+        if(sharedPool)
+        {
+            // A fresh preparation can change slab ownership even when
+            // all buffer handles and partition counts are unchanged.
+            ++routeGeneration;
+            routesPrepared=true;
+        }
+        else if(!ends.empty())
         {
             recordRigid(target,Clear,0,(rp.bodies-rp.start)*rp.groups);
             for(PxU32 j=ends.size();j>0;--j)
@@ -367,31 +384,43 @@ bool ArticulationInertia::recordCoupledContacts(VkCommandBuffer target,float ela
 {
     return recordPool(target,elapsed,velocityPass,friction,true,true);
 }
-bool ArticulationInertia::recordPool(VkCommandBuffer target,float elapsed,bool velocityPass,bool friction,bool route,bool coupled)
+bool ArticulationInertia::recordPool(VkCommandBuffer target,float elapsed,bool velocityPass,bool friction,bool route,bool coupled,TgsBodies* scene)
 {
+    if(sharedPool!=(scene!=nullptr)) return false;
     if(!target || !output || !routesPrepared || ends.empty() || !velocityPublished || !PxIsFinite(elapsed) || elapsed<0 ||
        (route && !p.slabs) || (p.tgs && !friction)) return false;
     const PxU32 slots=(rp.bodies-rp.start)*rp.groups;
     if(coupled && !recordSolver(target,contactSolve,40,1)) return false;
     recordRigid(target,Snapshot,0,rp.bodies);
     recordRigid(target,Scatter,0,slots);
-    if(!recordContactReferences(target,elapsed,velocityPass,true)) return false;
-    PxU32 first=0;
-    for(PxU32 end:ends)
+    if(scene)
     {
-        if(coupled && first)
+        if(!recordSolver(target,contactSolve,36,0)) return false;
+        scene->mergeStage(TgsBodies::Sync,1);
+        scene->markContacts(elapsed,velocityPass?0.f:-PX_MAX_F32);
+    }
+    if(!recordContactReferences(target,elapsed,velocityPass,!scene)) return false;
+    PxU32 first=0;
+    const PxU32 count=scene?PxMax(ends.size(),scene->rigidPartitions()):ends.size();
+    for(PxU32 i=0;i<count;++i)
+    {
+        const PxU32 end=i<ends.size()?ends[i]:first;
+        if(coupled && first && end>first)
         {
             p.firstPatch=first;
             p.patchCount=end-first;
             if(!recordSolver(target,contactSolve,40,0) || !recordSolver(target,contactSolve,41,0) ||
                !recordPartitionVelocities(target)) return false;
         }
-        recordRigid(target,Gather,first,end-first);
+        if(scene) scene->solveRigidPartition(i);
+        if(first==end) continue;
+        recordRigid(target,scene?GatherShared:Gather,first,end-first);
         if(!solvePartition(target,first,end-first,elapsed,velocityPass,friction,route,true)) return false;
-        recordRigid(target,Forward,first,end-first);
+        recordRigid(target,scene?ForwardShared:Forward,first,end-first);
         first=end;
     }
     if(coupled && (!recordSolver(target,contactSolve,40,0) || !recordExternalImpulses(target))) return false;
+    if(scene) scene->mergeStage(TgsBodies::Sync,1);
     contactDependency(target);
     rigidAverage.record(target);
     contactDependency(target);

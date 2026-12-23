@@ -16,6 +16,8 @@ struct ContactCases
     static constexpr unsigned iterations=8;
     static constexpr uint32_t dynamicId=2;
     std::vector<uint32_t> ends,firstLane,successor;
+    std::vector<uint32_t> ordinary;
+    static constexpr float target=2.5f,cap=.625f;
     uint32_t ring=1;
     // Simulate rigid constraints already marked in a shared mask.
     void seed(uint32_t* mask,uint32_t stride) const
@@ -29,7 +31,7 @@ struct ContactCases
     std::vector<physx::vk::TgsManifold> patches;
     std::vector<physx::vk::TgsFrictionCache> anchors;
     std::vector<physx::vk::TgsPoint> points;
-    ContactCases(const Batch& b,bool oblique,bool coupled=false)
+    ContactCases(const Batch& b,bool oblique,bool coupled=false,bool mixed=false)
     {
         bodies.resize(3);
         rigid.resize(3);
@@ -133,7 +135,6 @@ struct ContactCases
         std::swap(bodies[1],bodies[2]);
         ring=oblique?8u:1u;
         firstLane.assign(groups,UINT32_MAX);
-        successor.resize(groups);
         std::vector<uint32_t> seen(groups,UINT32_MAX);
         for(uint32_t i=0;i<links;++i)
         {
@@ -164,9 +165,37 @@ struct ContactCases
                 tasks[i]={1,1,slot(m.bodyA),slot(m.bodyB)};
             }
         }
-        for(uint32_t i=0;i<groups;++i)
+        if(mixed)
         {
-            uint32_t begin=i/ring*ring,end=begin+ring<groups?begin+ring:groups,next=i;
+            // Insert a second rigid body before the links. It only has
+            // ordinary contacts, while body 2 belongs to both streams.
+            bodies.push_back(bodies[dynamicId]);
+            rigid.push_back({{{.125f,-.375f,.875f,0},{-.625f,.0625f,.25f,0}},{}});
+            for(auto& m:patches)
+            {
+                if(m.bodyA>=3) ++m.bodyA;
+                if(m.bodyB>=3) ++m.bodyB;
+            }
+            firstLane.resize(2*groups,UINT32_MAX);
+            for(uint32_t r=0;r<ends.size();++r)
+            {
+                const uint32_t preferred[]={1,6,groups-1,2,0};
+                uint32_t s=preferred[r%5];
+                while(r*groups+s<ends[r])
+                {
+                    const auto& m=patches[r*groups+s];
+                    if(!m.count || (m.bodyA!=dynamicId && m.bodyB!=dynamicId)) break;
+                    s=(s+1)%groups;
+                }
+                ordinary.push_back(s);
+                firstLane[s]=firstLane[s+groups]=0;
+            }
+        }
+        successor.resize(firstLane.size());
+        for(uint32_t i=0;i<firstLane.size();++i)
+        {
+            const uint32_t origin=i-i%groups,limit=origin+groups;
+            uint32_t begin=origin+i%groups/ring*ring,end=begin+ring<limit?begin+ring:limit,next=i;
             do {next=next+1==end?begin:next+1;} while(next!=i && firstLane[next]==UINT32_MAX);
             successor[i]=next;
         }

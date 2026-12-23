@@ -85,6 +85,21 @@ void main(uint3 tid:SV_DispatchThreadID)
     { fail(16384); return; }
     if(id<p.start) return;
     uint key=(id-p.start)*p.groups+ids.z;
+    if(p.stage>=7)
+    {
+        // The mixed scheduler has already checked exclusivity across
+        // both streams. The displacement stays in the same packed lane.
+        uint at=result(i)+2*side;
+        uint sharedLane=refs[key];
+        if(p.stage==7) unpack(sharedLane,32,at,at+4);
+        else
+        {
+            float3 omega=asfloat(work[at].xyz);
+            v[sharedLane]=float4(asfloat(work[at+1].xyz),omega.x);
+            v[sharedLane+32]=float4(omega.yz,v[sharedLane+32].zw);
+        }
+        return;
+    }
     uint src=lane(i,side);
     if(p.stage==1)
     {

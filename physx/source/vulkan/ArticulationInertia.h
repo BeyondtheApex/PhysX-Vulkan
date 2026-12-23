@@ -4,8 +4,10 @@
 #include "TgsAverage.h"
 
 namespace physx { namespace vk {
+class TgsBodies;
 class ArticulationInertia final : public ComputePass
 {
+    friend class TgsBodies;
     struct Params
     {
         articulation::Vec gravityDt;
@@ -28,9 +30,13 @@ class ArticulationInertia final : public ComputePass
         PxU32 first,count,stage,rowSize,ring,tgs;
     } rp={};
     PxArray<PxU32> ends;
-    enum RigidStage { Clear,Link,Close,Snapshot,Scatter,Gather,Forward };
+    enum RigidStage { Clear,Link,Close,Snapshot,Scatter,Gather,Forward,GatherShared,ForwardShared };
+    bool sharedPool=false;
+    PxU64 routeGeneration=0;
+    Buffer sharedScratch,sharedRefs;
+    VkBuffer sharedHandles[13]={};
     void recordRigid(VkCommandBuffer target,RigidStage stage,PxU32 first,PxU32 count);
-    bool recordPool(VkCommandBuffer target,float elapsed,bool velocityPass,bool friction,bool route,bool coupled);
+    bool recordPool(VkCommandBuffer target,float elapsed,bool velocityPass,bool friction,bool route,bool coupled,TgsBodies* scene=nullptr);
     bool solvePartition(VkCommandBuffer target,PxU32 first,PxU32 count,float elapsed,
                         bool velocityPass,bool friction,bool route,bool packed);
     bool routesPrepared=false,hasState=false,hasContactWork=false,velocityPublished=false;
@@ -50,6 +56,9 @@ public:
         const PxU32* ends; // exclusive patch counts, copied at prepare
         PxU32 partitions;
         PxU32 ring=1; // 32 / gpuMaxNumPartitions for incremental remapping
+        // Use the rigid solver's velocity pool and active mask. The refs
+        // buffer stays independent of the ordinary rigid scatter table.
+        bool mixed=false;
     };
     struct ContactSetup
     {

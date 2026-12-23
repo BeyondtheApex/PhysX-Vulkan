@@ -94,6 +94,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]ArticulationAdvance.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationAcceleration.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationPropagation.inl') -or
+                !($dependencies -match 'vulkan[/\\]TgsMixed.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsBodies.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsContacts.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsJointSolve.inl') -or

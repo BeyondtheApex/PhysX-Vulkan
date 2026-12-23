@@ -176,7 +176,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         v[outIdx+p.total] = float4(angular.yz,0.0,0.0);
         v[outIdx+2*p.total] = 0.0;
     }
-    if (p.op == 2 && i >= p.start) accelerate(i,outIdx,p.total);
+    if ((p.op == 2 || p.op == 8) && i >= p.start) accelerate(i,outIdx,p.total);
     if (p.op == 3 && i != 0) integrate(i,outIdx);
     // Coalesced snapshots for joint lanes keep the descriptor count at four.
     // Inertia is immutable throughout a solve, delta rotation is not.
