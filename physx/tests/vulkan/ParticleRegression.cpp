@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ParticleDensity.h"
 #include "ParticleFrame.h"
+#include "ParticleTransfer.h"
+#include "ParticleTransferCases.h"
 #include "RegressionDevice.h"
 #include "ParticleCases.h"
 #include "extensions/PxDefaultAllocator.h"
@@ -25,6 +27,7 @@ struct Errors : PxErrorCallback
 
 #include "ParticleDensityRegression.h"
 #include "ParticleFrameRegression.h"
+#include "ParticleTransferRegression.h"
 
 struct FluidChecks
 {
@@ -135,14 +138,25 @@ struct Batch
         G g={c.n,groups,materials,stride,c.x(),c.y(),c.z(),flags,c.gravity.x,c.gravity.y,c.gravity.z,c.dt,c.cell};
         const size_t bytes[]={16*c.state.size(),4*c.meta.size(),4*c.aux.size(),4*c.sorted.size(),4*c.neighbors.size(),4*c.fluid.size()};
         void* streams[]={c.state.data(),c.meta.data(),c.aux.data(),c.sorted.data(),c.neighbors.data(),c.fluid.data()};
+        ParticleUsers users(pass.ctx);
         if(!pass.begin()) return false;
         for(U i=0;i<6;++i)
         {
             if(!host[i].create(pass.ctx,bytes[i],true,false,true) || !gpu[i].create(pass.ctx,bytes[i],false)) return false;
             std::memcpy(host[i].mapped,streams[i],bytes[i]);
+            if(mode==Frame)
+            {
+                if(i==0) std::memset(host[i].mapped,0xee,32*c.n);
+                if(i==1)
+                {
+                    std::memset(host[i].mapped,0xdd,4*(1+c.n));
+                    if(c.hasRest()) std::memset(static_cast<U*>(host[i].mapped)+c.restBase(),0xcc,16*c.n);
+                }
+            }
             const VkBufferCopy copy={0,0,bytes[i]};
             vkCmdCopyBuffer(pass.cmd,host[i].handle,gpu[i].handle,1,&copy);
         }
+        if(mode==Frame && !users.frame(pass.cmd,c,g,gpu)) return false;
         vk::ParticlePredict::Neighborhood job={gpu[4],c.limit(),.0625f,c.hasRest()};
         auto record=[&]() { return pass.record(pass.cmd,g,gpu[0],gpu[1],gpu[2],&gpu[3],c.diffuse()?nullptr:&job); };
         if(!c.diffuse())
@@ -208,6 +222,7 @@ struct Batch
             if(solve(gpu[0])) return false;
             gpu[5].size=fullSize;
             if(solve(gpu[3]) || !solve(gpu[0])) return false;
+            if(mode==Frame) users.transfer.publish();
         }
         VkMemoryBarrier b={};
         b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -233,7 +248,7 @@ struct Batch
             if((mode!=Frame && std::memcmp(c.state.data(),host[6].mapped,48*capacity)) ||
                std::memcmp(c.state.data()+4*capacity,static_cast<const V*>(host[6].mapped)+4*capacity,16) ||
                !std::equal(c.neighbors.begin()+forceWords,c.neighbors.end(),before+forceWords)) return false;
-            if(mode==Frame) return !c.fluid[0] && !c.aux[0];
+            if(mode==Frame) return !c.fluid[0] && !c.aux[0] && users.published(c);
             if(mode==Repeat)
             {
                 if(c.fluid[0] || c.aux[0]) return false;
@@ -403,6 +418,7 @@ bool test(vk::Context& ctx,std::ifstream& input)
     std::printf("Particle iterations: %u, %u/%u differ, %u position changes, %u friction impulses\n",
                 iterations,changed,updated,positionChanges,friction);
     const bool fluidOK=fluid.report();
+    if(!TransferChecks(ctx).run(pass,input)) { std::puts("Particle transfers failed"); return false; }
     if(input.peek()!=std::ifstream::traits_type::eof()) return false;
     std::printf("Particle prediction: 56 cases, %u/%u differences, max %.9g, %u outliers, %u work differences\n",
                 differ,compared,peak,above,gridErrors);

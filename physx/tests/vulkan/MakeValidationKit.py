@@ -60,7 +60,7 @@ def main():
         if not f.read(32).startswith(b"PhysX-4f5f4773/TGS/68\0"):
             raise SystemExit("Unexpected TGS reference format")
     with files["ref/particles.ref"].open("rb") as f:
-        if not f.read(32).startswith(b"PhysX-4f5f4773/Particles/9\0"):
+        if not f.read(32).startswith(b"PhysX-4f5f4773/Particles/10\0"):
             raise SystemExit("Unexpected particle reference format")
     manifest = {"format": 2, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}

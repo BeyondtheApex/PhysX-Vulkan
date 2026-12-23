@@ -53,6 +53,7 @@ extern "C" __global__ void ps_reorderDataAndFindCellStartLaunch(const PxgParticl
 #include "ParticlePotentialProbe.cuh"
 #include "ParticleFrameReference.cuh"
 #include "ParticleFluidReference.cuh"
+#include "ParticleTransferReference.cuh"
 
 static void order(Case& c,PxgParticleSystem& ps,std::ofstream& out)
 {
@@ -183,8 +184,9 @@ int main(int argc,char** argv)
         Case c(n,flags);
         run(c,out);
     }
+    transferReference(out);
     out.close();
     if(!out) return 3;
-    std::puts("Particle CUDA reference: pre-integrate, hash, sort, reorder, self collision, density, solve, apply, TGS step, vorticity and integration, 56 cases");
+    std::puts("Particle CUDA reference: pre-integrate, hash, sort, reorder, self collision, density, solve, apply, TGS step, vorticity and integration, 56 cases + buffer transfers");
     return 0;
 }
