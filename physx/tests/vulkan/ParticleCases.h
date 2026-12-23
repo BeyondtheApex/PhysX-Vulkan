@@ -7,7 +7,7 @@
 namespace particleFixture
 {
 using U=uint32_t;
-constexpr char version[]="PhysX-4f5f4773/Particles/4";
+constexpr char version[]="PhysX-4f5f4773/Particles/5";
 constexpr U groups=17,materials=5,stride=15;
 constexpr U sizes[]={1,31,128,129,1025,65539,8193,4095};
 struct V { float x,y,z,w; };
@@ -22,17 +22,32 @@ struct Case
     U limit() const { return n==8193?96:n==4095?33:n==65539?8:48; }
     U restBase() const { return 1+n+groups+materials*stride; }
     bool hasRest() const { return mode>0 && mode<4; }
+    bool potentials() const { return (mode&1)!=0; }
+    bool enableDiffuse() const { return n!=129; }
+    bool disabled() const { return n==128 && mode==1; }
+    float radius() const { return n==4095?.31f:cell; }
+    float restOffset() const { return .31f*radius(); }
+    float restDensity() const { return 2.3f; }
+    float surfaceScale() const { return 3.1f; }
+    float lambda() const { return .078125f; }
+    float spiky1() const { return 15.f/(3.14159265f*radius()*radius()*radius()); }
+    float spiky2() const { return 30.f/(3.14159265f*radius()*radius()*radius()*radius()); }
+    float boundary() const { return (mode&2)?.375f:0.f; }
     float dt,cell;
     V gravity;
     std::vector<V> state;
     std::vector<U> meta,aux;
-    std::vector<U> sorted,neighbors;
+    std::vector<U> sorted,neighbors,fluid;
     bool diffuse() const { return mode>=4; }
     Case(U size,U flags) : n(size),live(flags==6?0:flags==5?n*2/3:n),mode(flags),
         dt(n%2?1.f/60.f:1.f/128.f),cell(n%2?.375f:.125f),gravity{.172f,-9.81f,1.37f,0},
         state(4*n+1,V{9,8,7,6}),meta(restBase()+(hasRest()?4*n:0)),aux(4+(flags>=4?3:27)*n+1,0xbaadf00d),
         sorted(20*n+2*cells()+4,0xffffffff),neighbors(diffuse()?4:n*(3*limit()+1)+4,0xabcdef01)
     {
+        fluid.resize(diffuse()?4:4+8*groups+15*n+4,0xbaadf00du);
+        fluid[0]=fluid[1]=fluid[2]=0;
+        if(!diffuse()) for(U i=0;i<n;++i)
+            fluid[4+4*groups+7*n+i]=word(.03125f*float(i%11));
         meta[0]=live;
         aux[0]=0;
         for(U i=0;i<groups;++i) meta[1+n+i]=(i*7+1)%materials;
@@ -40,6 +55,8 @@ struct Case
         {
             U* material=meta.data()+1+n+groups+stride*i;
             material[1]=word(i==4?256.f:.176f*float(i));
+            material[8]=word(i%2?.64f:0.f);
+            material[9]=word(.03f*float(i));
             material[3]=word(.67f*(float(i)-1.f));
         }
         U seed=0x12345678;

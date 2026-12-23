@@ -47,7 +47,11 @@ extern "C" __global__ void radixSortMultiCalculateRanksLaunchWithoutCount(PxgRad
 extern "C" __global__ void ps_selfCollisionLaunch(const PxgParticleSystem*,PxU32);
 extern "C" __global__ void ps_reorderDataAndFindCellStartLaunch(const PxgParticleSystem*,PxU32);
 
+#include "particleSystem.cuh"
+#include "copy.cuh"
+#include "ParticleDensityControl.inl"
 #include "ParticlePotentialProbe.cuh"
+#include "ParticleFluidReference.cuh"
 
 static void order(Case& c,PxgParticleSystem& ps,std::ofstream& out)
 {
@@ -106,6 +110,7 @@ static void order(Case& c,PxgParticleSystem& ps,std::ofstream& out)
         ps_selfCollisionLaunch<<<(n+63)/64,64>>>(self.data,0);
         check(cudaGetLastError());
         contacts.save(c.neighbors,out);
+        fluidReference(c,ps,out);
     }
 }
 
@@ -178,6 +183,6 @@ int main(int argc,char** argv)
     }
     out.close();
     if(!out) return 3;
-    std::puts("Particle CUDA reference: pre-integrate, hash, sort, reorder and self collision, 56 cases");
+    std::puts("Particle CUDA reference: pre-integrate, hash, sort, reorder, self collision and density, 56 cases");
     return 0;
 }

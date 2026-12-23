@@ -185,7 +185,19 @@ function New-ParticleReference {
     $objects = (Get-ChildItem $build -Recurse -Filter 'particlesystem.cu.obj').FullName
     $radix = (Get-ChildItem $build -Recurse -Filter 'radixSortImpl.cu.obj').FullName
     $bin = (Get-ChildItem "$build/lib/bin/*/release/PhysXCommon_64.dll").DirectoryName
-    nvcc -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @flags -c "$PSScriptRoot/ParticleReference.cu" -o "$build/particle-driver.obj"
+    # Retain the original object for raw results. In the diagnostic kernel
+    # change only the first velocity lookup to use the first neighbor.
+    $source = Get-Content -Raw -LiteralPath $unit.file
+    $start = $source.IndexOf('template <bool shouldComputePotentials>')
+    $end = $source.IndexOf('__device__ inline PxReal WCohesion')
+    if ($start -lt 0 -or $end -le $start) { throw 'Missing pinned density kernel' }
+    $control = $source.Substring($start,$end-$start)
+    $first = 'vjNext = PxLoad3(sortedNewVelocities[collisionIndex[offset]])'
+    if ($control.Split($first,[StringSplitOptions]::None).Count -ne 2) { throw 'Unexpected first velocity lookup' }
+    $control.Replace($first,'vjNext = PxLoad3(sortedNewVelocities[collisionIndex[p]])').Replace('ps_calculateDensityAndPotentialLaunch','controlDensityLaunch') |
+        Set-Content "$build/ParticleDensityControl.inl" -Encoding utf8NoBOM
+    $particleDir = Split-Path -Parent $unit.file
+    nvcc "-I$build" "-I$particleDir" -use_fast_math -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @flags -c "$PSScriptRoot/ParticleReference.cu" -o "$build/particle-driver.obj"
     if ($LASTEXITCODE) { throw 'CUDA particle driver compilation failed' }
     link /nologo "$build/particle-driver.obj" $objects $radix "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib "/out:$bin/particle-reference.exe"
     if ($LASTEXITCODE) { throw 'Particle reference link failed' }
@@ -203,6 +215,12 @@ function Invoke-ParticleRegression {
     $sdk = "$Workspace/engine/physx"
     $bin = (Get-ChildItem "$build/lib/bin/*/release/PhysX_64.dll").DirectoryName
     $objects = "$build/sdk_source_bin/CMakeFiles/PhysX.dir/__/__/vulkan"
+    $density = spirv-dis "$build/vulkan/ParticleDensity.spv"
+    if ($LASTEXITCODE -or !($density -match 'OpLoopMerge') -or !($density -match ' Fma ') -or
+        !($density -match 'OpAtomicOr') -or !($density -match 'NoContraction') -or
+        ($density -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
+        throw 'Particle density lost validation, FP32 arithmetic or ordered traversal'
+    }
     $neighbors = spirv-dis "$build/vulkan/ParticleNeighbors.spv"
     if ($LASTEXITCODE -or !($neighbors -match 'OpLoopMerge') -or !($neighbors -match ' Fma ') -or
         ($neighbors -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform|OpAtomicIAdd')) {
@@ -218,7 +236,7 @@ function Invoke-ParticleRegression {
         !($predict -match 'OpAtomicOr') -or ($predict -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
         throw 'Particle prediction lost FP32 projection, validation or subgroup independence'
     }
-    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/ParticlePredict.cpp.obj" "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
+    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/ParticlePredict.cpp.obj" "$objects/ParticleDensity.cpp.obj" "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan particle regression compilation failed' }
     & "$bin/particles.exe" $ParticleReference 2>&1 | Tee-Object -FilePath "$build/particles.log"
     if ($LASTEXITCODE -or (Select-String -Path "$build/particles.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
