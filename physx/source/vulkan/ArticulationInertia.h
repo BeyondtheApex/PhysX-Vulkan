@@ -16,14 +16,23 @@ class ArticulationInertia final : public ComputePass
         float elapsed,bias,invDt;
         PxU32 flags;
     } p={};
-    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame;
+    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish;
+    bool hasState=false;
     VkBuffer output=VK_NULL_HANDLE;
     bool recordSolver(VkCommandBuffer target,ComputePass& stage,PxU32 phase,PxU32 flags);
 public:
-    struct JointSetup { const Buffer& input; float stepDt; bool tgs; bool solve=false; bool integrate=false; };
-    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner) {}
+    struct JointSetup
+    {
+        const Buffer& input;
+        float stepDt;
+        bool tgs;
+        bool solve=false;
+        bool integrate=false;
+        const Buffer* state=nullptr; // optional double-buffered frame output
+    };
+    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner) {}
     bool init();
-    // Scratch only. Check status before consuming COM or link results. Bindings must
+    // Scratch layout. Check status before consuming COM or link results. Bindings must
     // remain unchanged until all recorded commands complete.
     // status (16 bytes), tree centers, inertia, then in local mode per-link
     // Motion and per-DOF world columns. World mode skips forward propagation.
@@ -75,6 +84,13 @@ public:
     // Replaces joint .x/.w with total acceleration/position and, when
     // using substep forces, isolated Z with its projection up the tree.
     bool recordFinalize(VkCommandBuffer target);
+    static PxU64 stateBytes(PxU32 trees,PxU32 links)
+    {
+        return 2*(PxU64(trees)*sizeof(articulation::TreeSleep)+PxU64(links)*sizeof(articulation::PublishedLink));
+    }
+    // Read the selected bank and write the other after recordFinalize.
+    // Never promote the result if the scratch status is nonzero.
+    bool recordPublish(VkCommandBuffer target,bool secondBank,bool disableSleep);
     // Consume pending impulses once, update joint and link speeds in place
     // and export solver planes. Can also be called on a clean tree.
     bool recordOutputVelocity(VkCommandBuffer target);

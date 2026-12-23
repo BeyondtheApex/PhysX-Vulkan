@@ -25,14 +25,6 @@ bool valid(Control c,bool linear)
            (c.motionType!=1 || (all(isfinite(c.limits)) && c.limits.x<c.limits.y));
 }
 
-// Frame composition and relative rotation start the scalar part with
-// the rounded x product before fusing the two w components.
-float4 frameProduct(float4 a,float4 b)
-{
-    precise float x=a.x*b.x;
-    float w=mad(-a.z,b.z,mad(-a.y,b.y,mad(a.w,b.w,-x)));
-    return float4(product(a,b).xyz,w);
-}
 float4 conjugated(float4 q) { return float4(-q.xyz,q.w); }
 float3 sphericalError(float4 qa,float4 qb,float3 target)
 {

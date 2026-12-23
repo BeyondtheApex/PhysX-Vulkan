@@ -30,7 +30,11 @@ struct Request { uint4 ids; float4 linear0,angular0,linear1,angular1; };
 [[vk::binding(0,0)]] StructuredBuffer<Tree> trees;
 #endif
 [[vk::binding(1,0)]] StructuredBuffer<Link> links;
+#ifdef ARTICULATION_PUBLISH
+[[vk::binding(2,0)]] RWStructuredBuffer<uint4> banks;
+#else
 [[vk::binding(2,0)]] StructuredBuffer<Dof> motion;
+#endif
 // Status and per-tree centers precede all per-link data. Offsets count uint4 elements.
 #ifdef ARTICULATION_SHARED_RESPONSE
 [[vk::binding(3,0)]] globallycoherent RWStructuredBuffer<uint4> scratch;

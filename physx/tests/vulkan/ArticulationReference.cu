@@ -6,12 +6,15 @@
 #include "PxSpatialMatrix.h"
 #include "internalConstraints2.cu"
 #include "PxgSolverCoreDesc.h"
+#include "PxgSolverBody.h"
 #include "ArticulationCases.h"
 #include <cstdio>
 #include <cstdlib>
 #include <new>
 
 using namespace physx;
+extern "C" __global__ void updateBodiesLaunch_Part2(const PxgArticulationCoreDesc*,PxReal,bool);
+extern "C" __global__ void updateBodiesLaunch_Part3(const PxgArticulationCoreDesc*,PxReal,bool);
 extern "C" __global__ void updateBodiesLaunch1T(const PxgArticulationCoreDesc*,PxReal,bool);
 extern "C" __global__ void stepArticulation1TTGS(const PxgArticulationCoreDesc*,float);
 extern "C" __global__ void artiSaveVelocity1TPGS(PxgArticulationCoreDesc*);
@@ -202,6 +205,70 @@ bool isolatedPositions(const regression::articulation::Batch& b,PxU32 nl,PxU32 n
         for(PxU32 j=0;j<l.dofs;++j) positions[l.dof+j]=p[3*k+j];
     }
     return true;
+}
+
+bool publish(FILE* file,const regression::articulation::Batch& b,Array<PxgArticulationCoreDesc>& core,
+             Array<PxgArticulation>& arts,Array<PxgArticulationBlockData>& trees)
+{
+    const PxU32 n=PxU32(b.trees.size()),count=PxU32(b.links.size()),groups=(n+127)/128;
+    Array<PxgSolverBodySleepData> sleep(n);
+    Array<PxgArticulationLinkSleepData> linkSleep(count);
+    Array<PxgArticulationLink> bodies(count);
+    Array<float> counters(count);
+    Array<PxTransform> poses(count);
+    Array<Cm::UnAlignedSpatialVector> acceleration(count),incoming(count);
+    auto& c=core[0];
+    c.articulationSleepData=sleep.p;
+    c.isSleepingDisabled=b.disableSleep;
+    for(PxU32 a=0;a<n;++a)
+    {
+        const PxU32 first=b.trees[a].first;
+        auto& art=arts[a];
+        art.links=bodies.p+first;
+        art.linkBody2Worlds=poses.p+first;
+        art.linkWakeCounters=counters.p+first;
+        art.linkSleepData=linkSleep.p+first;
+        art.motionAccelerations=acceleration.p+first;
+        art.linkIncomingJointForces=incoming.p+first;
+        trees[a/32].mSleepThreshold[a%32]=b.sleep[a].threshold;
+        sleep[a].wakeCounter=b.sleep[a].wake;
+        sleep[a].internalFlags=b.sleep[a].flags;
+    }
+    for(PxU32 i=0;i<count;++i)
+    {
+        const auto& v=b.initial[i];
+        bodies[i].initialAngVelXYZ_penBiasClamp=xyzw(v.angularClamp);
+        bodies[i].initialLinVelXYZ_invMassW=xyzw(v.linearInvMass);
+        counters[i]=v.sleepLinearWake.w;
+        linkSleep[i].sleepLinVelAccXYZ=xyzw(v.sleepLinearWake);
+        linkSleep[i].sleepLinVelAccXYZ.w=0;
+        linkSleep[i].sleepAngVelAccXYZ=xyzw(v.sleepAngular);
+    }
+    updateBodiesLaunch_Part2<<<dim3(groups,1,(c.mMaxLinksPerArticulation+3)/4),dim3(32,4,4)>>>(core.p,b.gravityDt.w,!b.tgs);
+    checkCuda(cudaGetLastError());
+    updateBodiesLaunch_Part3<<<groups,dim3(32,4)>>>(core.p,b.gravityDt.w,!b.tgs);
+    checkCuda(cudaGetLastError());
+    checkCuda(cudaDeviceSynchronize());
+    std::vector<TreeSleep> state(n);
+    std::vector<PublishedLink> results(count);
+    for(PxU32 a=0;a<n;++a)
+    {
+        state[a]={b.sleep[a].threshold,sleep[a].wakeCounter,sleep[a].internalFlags,0};
+        const auto t=b.trees[a];
+        for(PxU32 j=0;j<t.count;++j)
+        {
+            const PxU32 i=t.first+j;
+            const auto& q=poses[i].q;
+            const auto w=bodies[i].initialAngVelXYZ_penBiasClamp,v=bodies[i].initialLinVelXYZ_invMassW;
+            const auto lin=linkSleep[i].sleepLinVelAccXYZ,ang=linkSleep[i].sleepAngVelAccXYZ;
+            const auto velocity=pack(arts[a].motionVelocities[j]);
+            if(w.x!=velocity.top.x || w.y!=velocity.top.y || w.z!=velocity.top.z ||
+               v.x!=velocity.bottom.x || v.y!=velocity.bottom.y || v.z!=velocity.bottom.z) return false;
+            results[i]={pack(poses[i].p),{q.x,q.y,q.z,q.w},{w.x,w.y,w.z,w.w},{v.x,v.y,v.z,v.w},
+                        pack(acceleration[i]),pack(incoming[i]),{lin.x,lin.y,lin.z,counters[i]},{ang.x,ang.y,ang.z,ang.w}};
+        }
+    }
+    return writeArray(file,state) && writeArray(file,results);
 }
 
 bool writeBatch(FILE* file,const regression::articulation::Batch& b)
@@ -748,7 +815,7 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
                 for(PxU32 i=t.dof;i<t.dof+t.dofs;++i)
                     results[i]={b.tgs && t.dofs>256?corrected[i]:jp[i],jv[i],ja[i],jp[i]};
             }
-            if(!writeArray(file,samples) || !writeArray(file,results)) return false;
+            if(!writeArray(file,samples) || !writeArray(file,results) || !publish(file,b,core,arts,trees)) return false;
         }
     }
     return true;
@@ -757,6 +824,6 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
 bool writeArticulations(FILE* file)
 {
     for(unsigned i=0;i<regression::articulation::batchCount;++i) if(!cudaArticulation::writeBatch(file,regression::articulation::Batch(i))) return false;
-    std::printf("Upstream forwardDynamics: 16 articulation batches, 12 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, internal rows, PGS/TGS sweeps, velocity output, PGS position velocity save, TGS substep forces pose integration and frame update\n");
+    std::printf("Upstream forwardDynamics: 16 articulation batches, 12 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, internal rows, PGS/TGS sweeps, velocity output, PGS position velocity save, TGS substep forces pose integration, frame update, link forces and sleep\n");
     return true;
 }

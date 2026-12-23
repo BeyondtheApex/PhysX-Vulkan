@@ -31,6 +31,9 @@ bool ArticulationInertia::init()
     static const PxU32 frameCode[]={
 #include "ArticulationFrame.inl"
     };
+    static const PxU32 publishCode[]={
+#include "ArticulationPublish.inl"
+    };
     static const PxU32 velocityCode[]={
 #include "ArticulationVelocity.inl"
     };
@@ -49,6 +52,7 @@ bool ArticulationInertia::init()
            selfResponse.create(selfCode,sizeof(selfCode),sizeof(Params),4) &&
            step.create(stepCode,sizeof(stepCode),sizeof(Params),4) &&
            frame.create(frameCode,sizeof(frameCode),sizeof(Params),4) &&
+           publish.create(publishCode,sizeof(publishCode),sizeof(Params),4) &&
            velocity.create(velocityCode,sizeof(velocityCode),sizeof(Params),4) &&
            solver.create(solveCode,sizeof(solveCode),sizeof(Params),4) &&
            joints.create(jointCode,sizeof(jointCode),sizeof(Params),4) &&
@@ -60,18 +64,20 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
                                   const Buffer* requests,PxU32 pairs,PxU32 pathCapacity,const JointSetup* setup)
 {
     output=VK_NULL_HANDLE;
+    hasState=false;
+    if(setup && setup->state && !setup->integrate) return false;
     if(!trees || links<trees || !(g.w>0) || !PxIsFinite(g.w) || !PxIsFinite(1.f/g.w) ||
        !PxIsFinite(g.x) || !PxIsFinite(g.y) || !PxIsFinite(g.z)) return false;
     if((requests!=NULL)!=(pairs!=0) || (!pairs && pathCapacity)) return false;
     if(setup && setup->integrate && (!local || !setup->solve)) return false;
     if(setup && (!PxIsFinite(setup->stepDt) || !(setup->stepDt>0) || !PxIsFinite(1.f/setup->stepDt) || setup->stepDt>g.w ||
                  (!setup->tgs && setup->stepDt!=g.w))) return false;
-    const Buffer* buffers[]={&ranges,&input,&motion,&scratch,requests,setup?&setup->input:NULL};
+    const Buffer* buffers[]={&ranges,&input,&motion,&scratch,requests,setup?&setup->input:NULL,setup?setup->state:NULL};
     const PxU64 sizes[]={PxU64(trees)*sizeof(articulation::Tree),PxU64(links)*sizeof(articulation::Link),
         PxU64(PxMax(1u,dofs))*sizeof(articulation::Dof),bytes(trees,links,dofs,local,pairs,pathCapacity,setup!=NULL,setup && setup->solve,setup && setup->integrate),
         PxU64(pairs)*sizeof(articulation::SelfImpulse),
-        PxU64(links)*sizeof(articulation::Frame)+PxU64(dofs)*sizeof(articulation::Control)};
-    for(PxU32 i=0;i<6;++i)
+        PxU64(links)*sizeof(articulation::Frame)+PxU64(dofs)*sizeof(articulation::Control),stateBytes(trees,links)};
+    for(PxU32 i=0;i<7;++i)
     {
         if(!buffers[i]) continue;
         if(!buffers[i]->handle || buffers[i]->size<sizes[i] ||
@@ -99,6 +105,12 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
             {
                 step.updateBindings(buffers,4);
                 frame.updateBindings(buffers,4);
+                if(setup->state)
+                {
+                    buffers[2]=setup->state;
+                    publish.updateBindings(buffers,4);
+                    hasState=true;
+                }
             }
         }
     }
@@ -187,6 +199,12 @@ bool ArticulationInertia::recordFinalize(VkCommandBuffer target)
     return recordSolver(target,step,17,0) && recordSolver(target,velocity,15,0) &&
            recordSolver(target,frame,18,0);
 }
+bool ArticulationInertia::recordPublish(VkCommandBuffer target,bool secondBank,bool disableSleep)
+{
+    if(!target || !output || !hasState) return false;
+    const PxU32 flags=(secondBank?1u:0u)|(disableSleep?2u:0u);
+    return recordSolver(target,publish,19,flags) && recordSolver(target,publish,20,flags);
+}
 bool ArticulationInertia::recordOutputVelocity(VkCommandBuffer target)
 {
     if(!target || !output || p.setup<2) return false;
@@ -195,9 +213,10 @@ bool ArticulationInertia::recordOutputVelocity(VkCommandBuffer target)
 bool ArticulationInertia::recordSolver(VkCommandBuffer target,ComputePass& stage,PxU32 phase,PxU32 flags)
 {
     p.phase=phase;
-    const PxU32 lanes=solveLanes(p.trees);
+    const PxU32 lanes=phase==19?64u:solveLanes(p.trees);
     p.flags=flags|(lanes<<8);
-    const PxU32 groups=(p.trees+lanes-1)/lanes;
+    const PxU32 items=phase==19?p.links:p.trees;
+    const PxU32 groups=(items+lanes-1)/lanes;
     const PxU32 rows=(groups+65534)/65535;
     const PxU32 width=(groups+rows-1)/rows;
     p.rowSize=width*lanes;

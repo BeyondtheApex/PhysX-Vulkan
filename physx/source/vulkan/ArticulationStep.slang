@@ -10,19 +10,13 @@ float4 normalizedQ(float4 q)
     if(m<=0 || !isfinite(m)) { fail(8); return 0; }
     return q*rsqrt(m);
 }
-// Round the first x product in the scalar component. For pose
-// propagation the vector part also starts with the other w product.
-float4 compose(float4 a,float4 b)
-{
-    precise float x=a.x*b.x;
-    return float4(product(a,b).xyz,mad(-a.z,b.z,mad(-a.y,b.y,mad(a.w,b.w,-x))));
-}
+// Pose propagation starts the vector part with the opposite w product.
 float4 composePose(float4 a,float4 b)
 {
     precise float3 v=mad(b.www,a.xyz,a.www*b.xyz);
     v=mad(a.yzx,b.zxy,v);
     v=mad(-b.yzx,a.zxy,v);
-    return float4(v,compose(a,b).w);
+    return float4(v,frameProduct(a,b).w);
 }
 float4 turn(float3 unit,float angle)
 {
@@ -60,8 +54,8 @@ float wrapAngle(float q)
 }
 float4 spherical(Link l,float4 world,float4 pq,float4 relative)
 {
-    float4 local=shortest(normalizedQ(compose(conjugateQ(world),pq)));
-    float3 r=rotationVector(shortest(compose(local,conjugateQ(relative))));
+    float4 local=shortest(normalizedQ(frameProduct(conjugateQ(world),pq)));
+    float3 r=rotationVector(shortest(frameProduct(local,conjugateQ(relative))));
     for(uint j=l.dof;j<l.dof+l.dofs;++j)
     {
         float4 joint=asfloat(scratch[jointBase(j)]);
@@ -101,7 +95,7 @@ void childPose(uint i,Link l,Pair v,inout float3 pos,inout float4 rot)
         if(angle>1e-6)
         {
             precise float3 direction=v.top*(1.0/max(speed,1.17549435e-38));
-            world=compose(turn(direction,angle),world);
+            world=frameProduct(turn(direction,angle),world);
         }
         local=spherical(l,world,pq,relative);
     }

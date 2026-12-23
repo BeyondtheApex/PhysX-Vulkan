@@ -29,6 +29,9 @@ struct Batch
     std::vector<uint32_t> offsets;
     uint32_t maxPath=0,pathCells=0;
     Vec gravityDt;
+    bool disableSleep=false,secondBank=false;
+    std::vector<TreeSleep> sleep;
+    std::vector<PublishedLink> initial;
     bool substeps,local;
     explicit Batch(uint32_t mode) : gravityDt{0.75f,-9.81f,-1.25f,mode<2?1.f/60.f:1.f/120.f},substeps((mode&1)!=0),local(mode>=4)
     {
@@ -215,6 +218,10 @@ struct Batch
             frames.push_back({vector(.5f),i%3?id:links[l.parent].rotation,
                               vector(.35f),i%5?id:l.rotation,{}});
             if(mode>=10) frames.back()={{.125f,0,0,0},id,{-.125f,0,0,0},id,{}};
+            // Cycle joint-frame XYZ to YZX on single-axis links. Local Z
+            // now points along the same body X motion column as before.
+            const bool cycle=(mode==12 || mode==13) && l.dofs==1;
+            if(cycle) frames.back().parentQ=frames.back().childQ={.5f,.5f,.5f,.5f};
             if(mode==15 && l.parent!=i) frames.back().parentQ={1,0,0,0};
             for(uint32_t k=0;k<l.dofs;++k)
             {
@@ -231,7 +238,7 @@ struct Batch
                 c.friction={j%3==0?.8f:0.f,j%3==0?.65f:0.f,j%4?.025f:0.f,3.f+float(j%9)};
                 if(mode>=10)
                 {
-                    c.axis=l.jointType==1?3:k;
+                    c.axis=(l.jointType==1?3:k)+(cycle?2u:0u);
                     c.state.x=0;
                     c.state.y*=.1f;
                     c.state.z*=.2f;
@@ -245,6 +252,33 @@ struct Batch
                     }
                 }
                 controls.push_back(c);
+            }
+        }
+        if(finalize)
+        {
+            disableSleep=mode==12 || mode==13;
+            secondBank=mode==11 || mode==12 || mode==14;
+            initial.resize(links.size());
+            for(uint32_t a=0;a<trees.size();++a)
+            {
+                const auto t=trees[a];
+                const float threshold=a%5==0?0.f:a%5==1?1.e4f:a%5==2?.02f:a%5==3?.2f:1.f;
+                const float old=a%3==0?0.f:.25f;
+                sleep.push_back({threshold,old,0x18u|(a%8)|0x40u,0});
+                for(uint32_t i=t.first;i<t.first+t.count;++i)
+                {
+                    auto& v=initial[i];
+                    const auto& l=links[i];
+                    v.position=l.position;
+                    v.rotation=l.rotation;
+                    v.angularClamp=l.angular;
+                    v.angularClamp.w=-.25f*float(1+i%9);
+                    v.linearInvMass=l.linear;
+                    v.linearInvMass.w=l.inverseInertiaMass.w;
+                    const float counter=a%5==1?gravityDt.w*.5f:i%4==0?0.f:i%4==1?.06f:i%4==2?.2f:.4f;
+                    v.sleepLinearWake={.0625f,-.09375f,.125f,counter};
+                    v.sleepAngular={-.125f,.03125f,.0625f,0.f};
+                }
             }
         }
         if(tgs && mode<10)

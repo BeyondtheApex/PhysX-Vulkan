@@ -12,7 +12,7 @@ namespace regression { namespace articulation {
 struct DeviceBatch
 {
     physx::vk::ArticulationInertia& pass;
-    physx::vk::Buffer ranges,links,dofs,scratch,queries,joints;
+    physx::vk::Buffer ranges,links,dofs,scratch,queries,joints,banks;
     VkQueryPool timestamps=VK_NULL_HANDLE;
     explicit DeviceBatch(physx::vk::ArticulationInertia& owner):pass(owner){}
     ~DeviceBatch()
@@ -24,6 +24,14 @@ struct DeviceBatch
         scratch.destroy(pass.device);
         queries.destroy(pass.device);
         joints.destroy(pass.device);
+        banks.destroy(pass.device);
+    }
+    void resetBanks(const Batch& b)
+    {
+        std::memset(banks.mapped,0xff,size_t(banks.size));
+        auto* dest=static_cast<unsigned char*>(banks.mapped)+(b.secondBank?size_t(banks.size)/2:0);
+        std::memcpy(dest,b.sleep.data(),b.sleep.size()*sizeof(TreeSleep));
+        std::memcpy(dest+b.sleep.size()*sizeof(TreeSleep),b.initial.data(),b.initial.size()*sizeof(PublishedLink));
     }
     bool init(const Batch& b)
     {
@@ -34,6 +42,11 @@ struct DeviceBatch
            !queries.create(pass.ctx,b.requests.size()*sizeof(SelfImpulse),true) ||
            !scratch.create(pass.ctx,pass.bytes(uint32_t(b.trees.size()),uint32_t(b.links.size()),uint32_t(b.dofs.size()),
                                               b.local,uint32_t(b.requests.size()),b.pathCells,true,true,b.integrate || b.finalize),true)) return false;
+        if(b.finalize)
+        {
+            if(!banks.create(pass.ctx,pass.stateBytes(uint32_t(b.trees.size()),uint32_t(b.links.size())),true)) return false;
+            resetBanks(b);
+        }
         std::memcpy(joints.mapped,b.frames.data(),b.frames.size()*sizeof(Frame));
         if(!b.controls.empty()) std::memcpy(static_cast<Frame*>(joints.mapped)+b.frames.size(),b.controls.data(),b.controls.size()*sizeof(Control));
         std::memcpy(queries.mapped,b.requests.data(),size_t(queries.size));
@@ -42,9 +55,9 @@ struct DeviceBatch
         if(!b.dofs.empty()) std::memcpy(dofs.mapped,b.dofs.data(),size_t(dofs.size));
         return true;
     }
-    bool bind(const Batch& b,const physx::vk::Buffer& output,bool integrate=false)
+    bool bind(const Batch& b,const physx::vk::Buffer& output,bool integrate=false,const physx::vk::Buffer* state=nullptr)
     {
-        physx::vk::ArticulationInertia::JointSetup setup={joints,b.stepDt,b.tgs,true,integrate};
+        physx::vk::ArticulationInertia::JointSetup setup={joints,b.stepDt,b.tgs,true,integrate,state};
         return pass.prepare(uint32_t(b.trees.size()),uint32_t(b.links.size()),uint32_t(b.dofs.size()),
                             b.gravityDt,b.substeps,b.local,ranges,links,dofs,output,
                             &queries,uint32_t(b.requests.size()),b.pathCells,&setup);
@@ -77,7 +90,7 @@ struct DeviceBatch
                ((integrate && !pass.recordStep(pass.cmd)) ||
                 (!finalize && (!pass.recordOutputVelocity(pass.cmd) || !check("velocity",true,false))))) return false;
         }
-        if(finalize && !pass.recordFinalize(pass.cmd)) return false;
+        if(finalize && (!pass.recordFinalize(pass.cmd) || !pass.recordPublish(pass.cmd,b.secondBank,b.disableSleep))) return false;
         return pass.recordOutputVelocity(pass.cmd) && check("final",true,true);
     }
     bool resident(const Batch& b,const DeviceBatch& staging,const std::vector<unsigned char>& prior,
@@ -88,7 +101,8 @@ struct DeviceBatch
            !joints.create(pass.ctx,staging.joints.size,false) ||
            !queries.create(pass.ctx,staging.queries.size,false) ||
            !dofs.create(pass.ctx,staging.dofs.size,false) || !scratch.create(pass.ctx,staging.scratch.size,false) ||
-           !bind(b,scratch,integrate)) return false;
+           (finalize && !banks.create(pass.ctx,staging.banks.size,false)) ||
+           !bind(b,scratch,integrate,finalize?&banks:nullptr)) return false;
         uint32_t count=0;
         vkGetPhysicalDeviceQueueFamilyProperties(pass.ctx.physical,&count,nullptr);
         std::vector<VkQueueFamilyProperties> families(count);
@@ -114,6 +128,7 @@ struct DeviceBatch
         copy(staging.dofs,dofs);
         copy(staging.queries,queries);
         copy(staging.joints,joints);
+        if(finalize) copy(staging.banks,banks);
         auto download=[&]()
         {
             VkMemoryBarrier barrier={};
@@ -123,6 +138,7 @@ struct DeviceBatch
             vkCmdPipelineBarrier(pass.cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
                                  VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
             copy(scratch,staging.scratch);
+            if(finalize) copy(banks,staging.banks);
         };
         if(sequence)
         {
@@ -332,6 +348,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     uint32_t exported=0,outputBad=0,reads=0;
     uint32_t tracePhases=0,traceValues=0,traceBad=0;
     uint32_t stepPhases=0,stepValues=0,stepBad=0;
+    uint32_t activated=0,deactivated=0,partialWake=0,publishedValues=0;
     uint32_t frames=0,frameValues=0,frameBad=0,aliases=0;
     uint32_t wrapped=0,unwrapped=0;
     float peakRest=0;
@@ -520,13 +537,32 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
         }
         if(b.finalize)
         {
-            if(!gpu.bind(b,gpu.scratch,true)) return false;
+            auto small=gpu.banks;
+            --small.size;
+            if(gpu.bind(b,gpu.scratch,true,&small) || gpu.bind(b,gpu.scratch,true,&gpu.scratch) ||
+               gpu.bind(b,gpu.scratch,false,&gpu.banks) || !gpu.bind(b,gpu.scratch,true,&gpu.banks)) return false;
             auto rejectFinalize=[&]()
             {
                 return pass.begin() && pass.recordFinalize(pass.cmd) && pass.finish() &&
                        *static_cast<const uint32_t*>(gpu.scratch.mapped)==BadSequence;
             };
-            if(mode<=11 && (!gpu.dispatch(0) || !rejectFinalize())) return false;
+            if(mode==10 || mode==11)
+            {
+                if(!gpu.dispatch(0) || !rejectFinalize() || !gpu.dispatch(0) || !pass.begin() ||
+                   !pass.recordPublish(pass.cmd,b.secondBank,b.disableSleep) || !pass.finish() ||
+                   *static_cast<const uint32_t*>(gpu.scratch.mapped)!=BadSequence) return false;
+                const size_t bankBytes=size_t(gpu.banks.size)/2;
+                auto* input=static_cast<unsigned char*>(gpu.banks.mapped)+(b.secondBank?bankBytes:0);
+                auto* tree=reinterpret_cast<TreeSleep*>(input);
+                auto* link=reinterpret_cast<PublishedLink*>(tree+b.trees.size());
+                if(mode==10) link[1].sleepLinearWake.w=-1;
+                else tree[1].wake=std::numeric_limits<float>::infinity();
+                std::vector<unsigned char> untouched(input,input+bankBytes);
+                if(!pass.begin() || !gpu.solverSequence(b,true,[](const char*,bool,bool){return true;},true) ||
+                   !pass.finish() || *static_cast<const uint32_t*>(gpu.scratch.mapped)!=BadSleep ||
+                   std::memcmp(input,untouched.data(),bankBytes)) return false;
+                gpu.resetBanks(b);
+            }
             if(!pass.begin() || !gpu.solverSequence(b,true,[](const char*,bool,bool){return true;},true) ||
                !pass.finish() || *static_cast<const uint32_t*>(gpu.scratch.mapped)) return false;
             const size_t poseOffset=resultBytes+feedbackBytes+4*linkCount*sizeof(Vec);
@@ -579,8 +615,57 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
                     ++aliases;
                 }
             }
-            ++frames;
+            const uint32_t startValues=frameValues;
+            std::vector<TreeSleep> sleep(b.trees.size());
+            std::vector<PublishedLink> bodies(linkCount);
+            if(!ref.read(reinterpret_cast<char*>(sleep.data()),sleep.size()*sizeof(TreeSleep)) ||
+               !ref.read(reinterpret_cast<char*>(bodies.data()),linkCount*sizeof(PublishedLink))) return false;
+            const auto* state=static_cast<const unsigned char*>(gpu.banks.mapped);
+            const size_t stride=size_t(gpu.banks.size)/2;
+            const auto* original=state+(b.secondBank?stride:0);
+            const auto* output=state+(b.secondBank?0:stride);
+            const auto* actualTree=reinterpret_cast<const TreeSleep*>(output);
+            const auto* actualBody=reinterpret_cast<const PublishedLink*>(actualTree+sleep.size());
+            if(std::memcmp(original,b.sleep.data(),sleep.size()*sizeof(TreeSleep)) ||
+               std::memcmp(original+sleep.size()*sizeof(TreeSleep),b.initial.data(),linkCount*sizeof(PublishedLink))) return false;
+            for(size_t i=0;i<sleep.size();++i)
+            {
+                const auto& r=sleep[i];
+                if(actualTree[i].flags!=r.flags || actualTree[i].reserved!=r.reserved) return false;
+                compare("tree",i,0,actualTree[i].threshold,r.threshold);
+                compare("tree",i,1,actualTree[i].wake,r.wake);
+                float maximum=0;
+                const Tree& t=b.trees[i];
+                for(uint32_t j=t.first;j<t.first+t.count;++j)
+                    maximum=std::max(maximum,actualBody[j].sleepLinearWake.w);
+                const uint32_t transition=b.sleep[i].wake==0 ? (maximum!=0 ? 8u : 0u) : (maximum==0 ? 16u : 0u);
+                if(actualTree[i].wake!=maximum || r.flags!=((b.sleep[i].flags&~24u)|transition)) return false;
+                if(r.flags&8u) ++activated;
+                if(r.flags&16u) ++deactivated;
+            }
+            for(size_t i=0;i<linkCount;++i)
+            {
+                float x[sizeof(PublishedLink)/4],y[sizeof(PublishedLink)/4];
+                std::memcpy(x,&actualBody[i],sizeof(x));
+                std::memcpy(y,&bodies[i],sizeof(y));
+                for(size_t k=0;k<sizeof(x)/4;++k) compare("body",i,k,x[k],y[k]);
+                if(b.disableSleep && (std::memcmp(&actualBody[i].sleepLinearWake,&b.initial[i].sleepLinearWake,sizeof(Vec)) ||
+                                      std::memcmp(&actualBody[i].sleepAngular,&b.initial[i].sleepAngular,sizeof(Vec)))) return false;
+                const float wake=bodies[i].sleepLinearWake.w;
+                if(wake>b.initial[i].sleepLinearWake.w && wake<20.f*.02f) ++partialWake;
+            }
             std::vector<unsigned char> finalState(data,data+poseOffset+linkCount*sizeof(StepState));
+            std::vector<unsigned char> published(state,state+2*stride);
+            if(mode==15)
+            {
+                // Reject a second publication even with the opposite bank selected.
+                if(!pass.begin() || !pass.recordPublish(pass.cmd,!b.secondBank,false) || !pass.finish() ||
+                   *static_cast<const uint32_t*>(gpu.scratch.mapped)!=BadSequence) return false;
+                if(std::memcmp(state,published.data(),2*stride)) return false;
+            }
+            std::memset(static_cast<unsigned char*>(gpu.banks.mapped)+(b.secondBank?0:stride),0xff,stride);
+            publishedValues+=frameValues-startValues;
+            ++frames;
             if(mode<=11 && !rejectFinalize()) return false;
             if(mode==12 || mode==13)
             {
@@ -589,7 +674,8 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
             }
             std::memset(gpu.scratch.mapped,0xff,finalState.size());
             DeviceBatch device(pass);
-            if(!device.resident(b,gpu,finalState,true,true,true)) return false;
+            if(!device.resident(b,gpu,finalState,true,true,true) ||
+               std::memcmp(published.data(),gpu.banks.mapped,published.size())) return false;
         }
         compared+=uint32_t(n);
         links+=uint32_t(b.links.size());
@@ -614,7 +700,9 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     std::printf("Articulation TGS integration: %u phases, %u/%u differences\n",stepPhases,stepBad,stepValues);
     std::printf("Articulation revolute: %u wrapped, %u continued beyond two pi\n",wrapped,unwrapped);
     std::printf("Articulation frame: %u batches, %u/%u differences, %u raw CUDA offset aliases\n",frames,frameBad,frameValues,aliases);
-    return frames==6 && frameValues==896033 && !frameBad && aliases &&
+    std::printf("Articulation publication: %u values, %u activated, %u deactivated, %u partial resets\n",
+                publishedValues,activated,deactivated,partialWake);
+    return frames==6 && frameValues-publishedValues==896033 && publishedValues==815498 && activated && deactivated && partialWake && !frameBad && aliases &&
            wrapped && unwrapped && stepPhases==47 && !stepBad && tracePhases==187 && !traceBad &&
            reads==38 && !outputBad && bad==0 && singular==2 && solveBad==0 && nonfinite==250 && peakRest>0;
 }

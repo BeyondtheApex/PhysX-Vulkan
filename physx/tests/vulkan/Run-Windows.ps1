@@ -84,6 +84,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]ArticulationVelocity.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationStep.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationFrame.inl') -or
+                !($dependencies -match 'vulkan[/\\]ArticulationPublish.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationAcceleration.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationPropagation.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsBodies.inl') -or
@@ -229,7 +230,7 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($module -match 'NoContraction')) {
         throw 'TGS shader lost NoContraction decorations'
     }
-    foreach ($shader in 'ArticulationSolve','ArticulationVelocity','ArticulationStep','ArticulationFrame') {
+    foreach ($shader in 'ArticulationSolve','ArticulationVelocity','ArticulationStep','ArticulationFrame','ArticulationPublish') {
         $jointSolve = spirv-dis "$build/vulkan/$shader.spv"
         if ($LASTEXITCODE -or !($jointSolve -match 'NoContraction') -or !($jointSolve -match ' Fma ') -or
             !($jointSolve -match 'OpLoopMerge') -or !($jointSolve -match 'OpAtomicOr') -or

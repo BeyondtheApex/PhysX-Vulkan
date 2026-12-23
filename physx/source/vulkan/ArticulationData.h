@@ -71,6 +71,20 @@ struct StepState
     Spatial deltaMotion,positionMotion;
 };
 static_assert(sizeof(StepState)==112,"Articulation pose ABI");
+// Each bank holds TreeSleep[trees], then PublishedLink[links]. The
+// previous bank stays valid until the new scratch status has been checked.
+struct TreeSleep
+{
+    float threshold,wake;
+    uint32_t flags,reserved;
+};
+struct PublishedLink
+{
+    Vec position,rotation,angularClamp,linearInvMass;
+    Spatial acceleration,incoming; // world acceleration, child joint frame wrench
+    Vec sleepLinearWake,sleepAngular;
+};
+static_assert(sizeof(TreeSleep)==16 && sizeof(PublishedLink)==160,"Articulation publication ABI");
 struct SolverFeedback { Spatial deltaVelocity,constraintForces; };
 static_assert(sizeof(SolverFeedback)==64,"Solver velocity ABI");
 enum SolveOrder : uint32_t { Combined, BeforeContacts, AfterContacts };
@@ -88,7 +102,7 @@ struct SelfDelta { Spatial velocity0,velocity1; };
 static_assert(sizeof(SelfImpulse)==80 && sizeof(SelfDelta)==64,"Link pair ABI");
 static_assert(sizeof(Response)==160,"Impulse response ABI");
 static_assert(sizeof(Acceleration)==128,"Acceleration ABI");
-enum InertiaStatus : uint32_t { BadTree=1, BadLink=2, BadDof=4, BadNumber=8, BadMass=16, BadJoint=32, BadPair=64, PathOverflow=128, BadControl=256, BadSequence=512 };
+enum InertiaStatus : uint32_t { BadTree=1, BadLink=2, BadDof=4, BadNumber=8, BadMass=16, BadJoint=32, BadPair=64, PathOverflow=128, BadControl=256, BadSequence=512, BadSleep=1024 };
 static_assert(sizeof(WorldColumn)==32 && sizeof(Blocks)==144 && sizeof(Subtree)==208 && sizeof(Projection)==96,"Propagation ABI");
 static_assert(sizeof(Link)==176 && sizeof(Dof)==48 && sizeof(Tree)==16 && sizeof(Motion)==48 && sizeof(Inertia)==240,"Articulation ABI");
 

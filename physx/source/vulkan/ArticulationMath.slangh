@@ -82,6 +82,14 @@ float3 angularCorrection(Mat compound,float3 preAngular,float3 postAngular)
     return apply(inverseJoint(compound),postAngular*ratioDelta);
 }
 #ifdef ARTICULATION_JOINTS
+// Frame composition and relative rotation start the scalar part with
+// the rounded x product before fusing the two w components.
+float4 frameProduct(float4 a,float4 b)
+{
+    precise float x=a.x*b.x;
+    float w=mad(-a.z,b.z,mad(-a.y,b.y,mad(a.w,b.w,-x)));
+    return float4(product(a,b).xyz,w);
+}
 Pair neg(Pair a) { return pairOf(-a.top,-a.bottom); }
 void storePair(uint at,Pair a) { spatial(at,a.top,a.bottom); }
 Pair displacement(uint i)
@@ -120,6 +128,7 @@ void writeMatrix(uint i,Matrix m)
     writeMat(i,m.a); writeMat(i+3,m.b); writeMat(i+6,m.c);
 }
 Pair readPair(uint i) { return pairOf(read3(i),read3(i+1)); }
+#ifndef ARTICULATION_PUBLISH
 Pair axis(uint j)
 {
     if(p.local!=0) return readPair(worldBase(j));
@@ -196,3 +205,4 @@ Pair jointVelocity(Link l,float3 rhs,Pair v)
     }
     return v;
 }
+#endif
