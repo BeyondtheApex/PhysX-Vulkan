@@ -1258,7 +1258,7 @@ int main(int argc,char** argv)
         vk::TgsBodies pipeline(*static_cast<vk::Context*>(context));
         ok=testSceneMeshQueries(kernel.ctx) && testSceneBodies(kernel.ctx) &&
            testDirectRigid(kernel.ctx,reference) && testRigidShapes(kernel.ctx,reference) &&
-           testD6(kernel.ctx,reference) && testThresholdKernel(kernel.ctx) && testSleepingContacts() && testJointIslands() &&
+           testD6(kernel.ctx,reference) && testThresholdKernel(kernel.ctx) && testSleepingContacts() && testJointIslands() && testLinkIslands(kernel.ctx) &&
            run(kernel,reference) && runBodies(pipeline,reference);
     }
     context->release();

@@ -40,9 +40,12 @@ bool RigidPartition::State::copy(const State& other,PxU32 edges,PxU32 nodeCount)
     if(!copyList(slots,other.slots) || !copyList(indices,other.indices) || !copyList(joints,other.joints) ||
        !copyList(heads,other.heads) || !heads.resize(PxMax(edges,heads.size()),none) ||
        !copyList(freeIds,other.freeIds) || !freeIds.reserve(slots.size()) ||
-       !nodes.resize(PxMax(nodeCount,other.nodes.size())) || !groups.resize(other.groups.size())) return false;
+       !nodes.resize(PxMax(nodeCount,other.nodes.size())) || !groups.resize(other.groups.size()) ||
+       !linkGroups.resize(other.linkGroups.size())) return false;
     for(PxU32 i=0;i<groups.size();++i)
         if(!copyList(groups[i],other.groups[i])) return false;
+    for(PxU32 i=0;i<linkGroups.size();++i)
+        if(!copyList(linkGroups[i],other.linkGroups[i])) return false;
     for(PxU32 i=0;i<nodes.size();++i)
     {
         Node& n=nodes[i];
@@ -50,12 +53,13 @@ bool RigidPartition::State::copy(const State& other,PxU32 edges,PxU32 nodeCount)
         {
             const Node& old=other.nodes[i];
             if(!copyList(n.mask,old.mask) || !copyList(n.statics,old.statics) ||
-               !copyList(n.staticJoints,old.staticJoints)) return false;
+               !copyList(n.staticJoints,old.staticJoints) || !copyList(n.selfContacts,old.selfContacts)) return false;
             n.interactions=old.interactions;
         }
-        else { n.mask.clear(); n.statics.clear(); n.staticJoints.clear(); n.interactions=0; }
+        else { n.mask.clear(); n.statics.clear(); n.staticJoints.clear(); n.selfContacts.clear(); n.interactions=0; }
     }
     staticCount=other.staticCount;
+    linkCount=other.linkCount;
     return true;
 }
 
@@ -74,12 +78,25 @@ bool RigidPartition::State::trim(PxU32 edge,PxU32 count)
             if(a.isValid()) --nodes[a.index()].interactions;
             if(b.isValid()) --nodes[b.index()].interactions;
         }
-        PxArray<PxU32>& group=s.partition!=none ? groups[s.partition] :
-            (s.edge.isContact() ? nodes[a.index()].statics : nodes[a.index()].staticJoints);
+        const bool link=a.isArticulation() || b.isArticulation();
+        if(link) --linkCount;
+        const PxU32 owner=a.isArticulation() || !link?a.index():b.index();
+        PxArray<PxU32>& group=s.partition!=none ? (link?linkGroups:groups)[s.partition] :
+            !s.edge.isContact() ? nodes[owner].staticJoints :
+            a.index()==b.index() ? nodes[owner].selfContacts : nodes[owner].statics;
         if(s.entry>=group.size() || group[s.entry]!=id) return false;
-        slots[group.back()].entry=s.entry;
-        group.replaceWithLast(s.entry);
-        if(s.partition==none) --staticCount;
+        if(link && s.partition==none)
+        {
+            // SDK articulation lists preserve order even on removal.
+            group.remove(s.entry);
+            for(PxU32 i=s.entry;i<group.size();++i) slots[group[i]].entry=i;
+        }
+        else
+        {
+            slots[group.back()].entry=s.entry;
+            group.replaceWithLast(s.entry);
+        }
+        if(s.partition==none) { if(!link) --staticCount; }
         else
         {
             const PxU32 mask=~(1u<<(s.partition%32));
@@ -140,6 +157,41 @@ bool RigidPartition::State::add(PxU32 edge,PxU32 patch,PxNodeIndex a,PxNodeIndex
         if(a.isValid()) ++nodes[a.index()].interactions;
         if(b.isValid()) ++nodes[b.index()].interactions;
     }
+    const bool link=a.isArticulation() || b.isArticulation();
+    if(link)
+    {
+        ++linkCount;
+        const bool self=a.index()==b.index();
+        if(self || fixedA || fixedB)
+        {
+            const PxNodeIndex owner=a.isArticulation()?a:b;
+            Node& node=nodes[owner.index()];
+            PxArray<PxU32>& list=self?node.selfContacts:node.statics;
+            // PxgBodySimManager limits the dedicated lists per tree.
+            // Excess contacts continue through ordinary graph coloring.
+            if(list.size()<(self?32u:16u))
+            {
+                if(!room(list)) return false;
+                s.edge.setSpecialHandled();
+                s.entry=list.size();
+                list.pushBack(id);
+                if(!self)
+                {
+                    // Insert before equal link ids, matching the SDK.
+                    while(s.entry)
+                    {
+                        Slot& prev=slots[list[s.entry-1]];
+                        const PxNodeIndex other=prev.edge.isArticulation0()?prev.edge.mNode0:prev.edge.mNode1;
+                        if(other.articulationLinkId()<owner.articulationLinkId()) break;
+                        prev.entry=s.entry;
+                        list[s.entry--]=prev.edge.mUniqueIndex;
+                    }
+                    list[s.entry]=id;
+                }
+                return true;
+            }
+        }
+    }
     if(special)
     {
         PxArray<PxU32>& list=joint ? nodes[a.index()].staticJoints : nodes[a.index()].statics;
@@ -164,8 +216,9 @@ bool RigidPartition::State::add(PxU32 edge,PxU32 patch,PxNodeIndex a,PxNodeIndex
         if(first) first->mask[slab]|=1u<<bit;
         if(second) second->mask[slab]|=1u<<bit;
         s.partition=slab*32+bit;
-        if(s.partition>=groups.size() && !groups.resize(s.partition+1)) return false;
-        PxArray<PxU32>& group=groups[s.partition];
+        auto& partitions=link?linkGroups:groups;
+        if(s.partition>=partitions.size() && !partitions.resize(s.partition+1)) return false;
+        PxArray<PxU32>& group=partitions[s.partition];
         if(!room(group)) return false;
         s.entry=group.size();
         group.pushBack(id);
@@ -279,6 +332,8 @@ bool RigidPartition::update(ContactEvents& events,const PartitionBucket* buckets
             if(!output || unit.mEdgeIndex!=id) return false;
             if(published && published->isContact() && active.boundedTest(id) && islands.isEdgeConnected(id) &&
                old.indices[head]==unit.mNpIndex &&
+               published->mNode0==sim.mCpuData.getNodeIndex1(id) && published->mNode1==sim.mCpuData.getNodeIndex2(id) &&
+               bool(published->hasInfiniteMass0())==bool(sim.getNode(published->mNode0).isKinematic()) &&
                bool(published->hasThreshold())==bool(unit.mFlags&PxcNpWorkUnitFlag::eFORCE_THRESHOLD) &&
                bool(published->hasInfiniteMass1())==(!published->mNode1.isValid() || sim.getNode(published->mNode1).isKinematic()))
                 retain=getVulkanPatchCount(*output);
@@ -313,15 +368,20 @@ bool RigidPartition::update(ContactEvents& events,const PartitionBucket* buckets
         const PxcNpWorkUnit& unit=manager->getWorkUnit();
         if(unit.mFlags&PxcNpWorkUnitFlag::eDISABLE_RESPONSE) continue;
         const PxNodeIndex a=sim.mCpuData.getNodeIndex1(id),b=sim.mCpuData.getNodeIndex2(id);
-        if(!a.isValid() || a.index()>=sim.getNbNodes() || a.isArticulation() || sim.getNode(a).isKinematic() ||
-           sim.getNode(a).mType!=IG::Node::eRIGID_BODY_TYPE ||
-           (b.isValid() && (b.index()>=sim.getNbNodes() || b.index()==a.index() || b.isArticulation() ||
-                            sim.getNode(b).mType!=IG::Node::eRIGID_BODY_TYPE))) return false;
-        const bool fixed=!b.isValid() || sim.getNode(b).isKinematic();
+        const bool link=a.isArticulation() || b.isArticulation();
+        const auto valid=[&](PxNodeIndex node)
+        {
+            return node.index()<sim.getNbNodes() && sim.getNode(node).mType==
+                (node.isArticulation()?IG::Node::eARTICULATION_TYPE:IG::Node::eRIGID_BODY_TYPE);
+        };
+        if((link && !acceptLinks) || !valid(a) || (b.isValid() && !valid(b)) || a==b) return false;
+        const bool fixedA=sim.getNode(a).isKinematic(),fixedB=!b.isValid() || sim.getNode(b).isKinematic();
+        if(fixedA && (!link || fixedB)) return false;
         const PxU32 patches=getVulkanPatchCount(*lookup(buckets,bucketCount,*manager));
         const PxU32 start=next.heads[id]==none ? 0 : next.slots[next.heads[id]].patch+1;
         for(PxU32 j=start;j<patches;++j)
-            if(!next.add(id,j,a,b,fixed,unit.mNpIndex,(unit.mFlags&PxcNpWorkUnitFlag::eFORCE_THRESHOLD)!=0))
+            if(!next.add(id,j,a,b,!link && fixedB,unit.mNpIndex,(unit.mFlags&PxcNpWorkUnitFlag::eFORCE_THRESHOLD)!=0,
+                         false,fixedA,fixedB))
                 return false;
     }
 
@@ -352,16 +412,67 @@ bool RigidPartition::update(ContactEvents& events,const PartitionBucket* buckets
     return true;
 }
 
-bool RigidPartition::plan(TgsPartitionPlan& result,PxU32 limit)
+const PartitionEdge* RigidPartition::linkEdge(PxU32 id) const
+{
+    const State& s=states[front];
+    if(id>=s.slots.size() || s.indices[id]==none) return NULL;
+    const PartitionEdge& e=s.slots[id].edge;
+    return e.isContact() && (e.isArticulation0() || e.isArticulation1()) ? &e : NULL;
+}
+
+PxU32 RigidPartition::patchIndex(PxU32 id) const
+{
+    return linkEdge(id) ? states[front].slots[id].patch : none;
+}
+
+bool RigidPartition::plan(TgsPartitionPlan& result,PxU32 limit,LinkPlan* links)
 {
     if(!limit || limit>32 || (limit&(limit-1))) return false;
     const State& s=states[front];
+    if(s.linkCount && !links) return false;
     PxU32 n=s.groups.size();
     while(n && s.groups[n-1].empty()) --n;
-    if(!n) { result.staticOnly(); return true; }
-    if(!counts.resize(n)) return false;
-    for(PxU32 i=0;i<n;++i) counts[i]=s.groups[i].size();
-    return result.build(counts.begin(),n,limit);
+    PxU32 m=s.linkGroups.size();
+    while(m && s.linkGroups[m-1].empty()) --m;
+    const PxU32 total=PxMax(n,m);
+    if(!n) result.staticOnly();
+    else
+    {
+        if(!counts.resize(total)) return false;
+        for(PxU32 i=0;i<total;++i) counts[i]=i<n?s.groups[i].size():0;
+        if(!result.build(counts.begin(),total,limit)) return false;
+    }
+    if(!links) return true;
+    links->width=limit;
+    links->slabs=PxMax(1u,(total+limit-1)/limit);
+    links->ids.clear();
+    links->ends.clear();
+    links->selfCount=links->staticCount=0;
+    if(!s.linkCount) return true;
+    if(!links->ids.reserve(s.linkCount) || !links->ends.reserve(PxMin(total,limit))) return false;
+    for(PxU32 i=0;i<PxMin(total,limit);++i)
+    {
+        for(PxU32 j=i;j<m;j+=limit)
+            for(PxU32 id:s.linkGroups[j]) links->ids.pushBack(id);
+        links->ends.pushBack(links->ids.size());
+    }
+    // SceneArticulations flattens the active trees in island order.
+    const IG::IslandSim& sim=islands.getAccurateIslandSim();
+    const PxU32 trees=sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE);
+    const auto* active=sim.getActiveNodes(IG::Node::eARTICULATION_TYPE);
+    for(PxU32 pass=0;pass<2;++pass)
+    {
+        const PxU32 first=links->ids.size();
+        for(PxU32 i=0;i<trees;++i)
+        {
+            if(active[i].index()>=s.nodes.size()) continue;
+            const auto& node=s.nodes[active[i].index()];
+            const auto& list=pass?node.statics:node.selfContacts;
+            for(PxU32 id:list) links->ids.pushBack(id);
+        }
+        (pass?links->staticCount:links->selfCount)=links->ids.size()-first;
+    }
+    return links->ids.size()==s.linkCount;
 }
 
 bool RigidPartition::gather(TgsBodySlot* slots,PxU32 slotCount,PxU32 start,PxU32 bodies)
@@ -397,7 +508,8 @@ bool RigidPartition::gather(TgsBodySlot* slots,PxU32 slotCount,PxU32 start,PxU32
 }
 
 bool RigidPartition::route(const PartitionEdge& e,const PxU32* mapping,PxU32 count,PxU32 start,
-                           PxU32 bodies,TgsManifold& m,const PxContactPatch* patch) const
+                           PxU32 bodies,TgsManifold& m,const PxContactPatch* patch,
+                           const LinkRange* links,PxU32 width) const
 {
     const State& s=states[front];
     const PxU32 uid=e.mUniqueIndex;
@@ -409,13 +521,27 @@ bool RigidPartition::route(const PartitionEdge& e,const PxU32* mapping,PxU32 cou
     if((u.mFlags&PxcNpWorkUnitFlag::eDISABLE_RESPONSE) ||
        (!patch && (u.mFlags&PxcNpWorkUnitFlag::eMODIFIABLE_CONTACT)) ||
        (patch && (patch->internalFlags&PxContactPatch::eREGENERATE_PATCHES))) return false;
-    const PxU32 a=mapping[e.mNode0.index()],b=e.mNode1.isValid() ? mapping[e.mNode1.index()] : 0;
-    if(a<start || a-start>=bodies || (e.mNode1.isValid() && !b) ||
-       (e.hasInfiniteMass1() ? b>=start : (b<start || b-start>=bodies || a==b)))
-        return false;
+    const bool extended=e.isArticulation0() || e.isArticulation1();
+    if(extended && (!links || !width || width>32 || (width&(width-1)))) return false;
+    auto solverId=[&](PxNodeIndex node,bool fixed)
+    {
+        if(!node.isValid()) return 0u;
+        if(node.isArticulation())
+        {
+            const LinkRange range=links[node.index()];
+            const PxU32 local=node.articulationLinkId();
+            const PxU64 index=PxU64(start)+bodies+range.first+local;
+            return local<range.count && index<none?PxU32(index):none;
+        }
+        const PxU32 id=mapping[node.index()];
+        return (fixed ? id && id<start : id>=start && id-start<bodies) ? id : none;
+    };
+    const PxU32 a=solverId(e.mNode0,e.hasInfiniteMass0()!=0),b=solverId(e.mNode1,e.hasInfiniteMass1()!=0);
+    if(!start || a==none || b==none || a==b) return false;
     m.bodyA=a;
     m.bodyB=b;
-    m.partition=s.slots[uid].partition;
+    const PxU32 partition=s.slots[uid].partition;
+    m.partition=extended && partition!=none ? partition/width : partition;
     m.entry=s.slots[uid].entry;
     m.manager=PxsContactManagerBase::computeIndexFromId(u.mNpIndex);
     m.flags=PxU32(e.hasThreshold()!=0) | ((u.mFlags&PxcNpWorkUnitFlag::eDISABLE_STRONG_FRICTION) ? 4u : 0u);

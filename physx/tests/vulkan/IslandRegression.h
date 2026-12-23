@@ -109,6 +109,250 @@ bool denseIslandRoutes(const regression::PrepCase& c,vk::TgsPartitionPlan& plan,
     return true;
 }
 
+// Consume routes from the real graph. Geometry and the single ordinary
+// solver row are fixtures. The graph determines every extended endpoint,
+// ordinal, partition, physical group and dedicated range.
+bool solveLinkIsland(vk::Context& ctx, const vk::RigidPartition& partition,
+                     const vk::RigidPartition::LinkPlan& plan,const vk::TgsPartitionPlan& rigid,
+                     const PartitionEdge& ordinary,const std::vector<PxU32>& mapping,
+                     PxU32 firstTree,PxU32 secondTree,unsigned mode)
+{
+    using namespace regression::articulation;
+    using namespace physx::vk;
+    Batch b(mode);
+    ArticulationInertia pass(ctx);
+    TgsBodies scene(ctx);
+    DeviceBatch gpu(pass),ext(pass),rb(pass);
+    if(!pass.init() || !scene.init() || !gpu.init(b) || b.trees.size()!=12 ||
+       rigid.count()!=1 || rigid.batches()!=1 || plan.ends.empty()) return false;
+    const PxU32 nb=4,nt=PxU32(b.trees.size()),nl=PxU32(b.links.size()),nd=PxU32(b.dofs.size());
+    const PxU32 np=PxU32(b.requests.size()),nc=plan.ids.size(),ns=nt*plan.slabs;
+    std::vector<RigidPartition::LinkRange> ranges(mapping.size());
+    for(PxU32 i=0;i<2;++i)
+    {
+        const auto& tree=b.trees[5+i];
+        ranges[i?secondTree:firstTree]={tree.first,tree.count};
+    }
+    auto route=[&](const PartitionEdge& e,TgsManifold& m)
+    {
+        return partition.route(e,mapping.data(),PxU32(mapping.size()),2,2,m,nullptr,ranges.data(),plan.width);
+    };
+    ContactCases cases(b,true);
+    cases.bodies.push_back(cases.bodies[ContactCases::dynamicId]);
+    cases.patches.resize(nc);
+    cases.anchors.assign(nc,{});
+    cases.points.resize(nc);
+    for(PxU32 i=0;i<nc;++i)
+    {
+        auto& m=cases.patches[i];
+        const auto* edge=partition.linkEdge(plan.ids[i]);
+        m={};
+        if(!edge || !route(*edge,m)) return false;
+        m.count=1;
+        m.firstPoint=i;
+        m.firstRow=5*i;
+        const float sign=(partition.patchIndex(plan.ids[i])&1)?-1.f:1.f;
+        m.normalRestitution={2*sign/7,-3*sign/7,6*sign/7,0};
+        m.material={0,.7f,.5f,0};
+        m.flags|=8;
+        const auto at=b.links[PxMax(m.bodyA,m.bodyB)-nb].position;
+        cases.points[i]={{at.x+.0625f,at.y-.125f,at.z+.05f,-.03f-.005f*float(i%7)},{0,0,0,.125f}};
+    }
+    const PxU32 slots=2*plan.slabs,base=192,output=base+96*((slots+31)/32);
+    const auto head=pass.bytes(nt,nl,nd,b.local,np,b.pathCells,true,true,true);
+    if(!ext.joints.create(ctx,pass.contactInputBytes(nl,nb,nc,nc),true) ||
+       !ext.scratch.create(ctx,head+pass.contactBytes(nc,nc,nl,nt),true) ||
+       !ext.links.create(ctx,(output+3*nb)*sizeof(Vec),true) ||
+       !ext.dofs.create(ctx,slots*sizeof(PxU32),true) ||
+       !ext.queries.create(ctx,pass.contactActiveBytes(nb,nt,plan.slabs),true) ||
+       !ext.banks.create(ctx,pass.contactWorkBytes(nb,nc,ns,nt,true),true) ||
+       !ext.ranges.create(ctx,nt*sizeof(ImpulseRange)+ns*sizeof(ImpulseSlab),true)) return false;
+    auto* dst=static_cast<unsigned char*>(ext.joints.mapped);
+    auto append=[&](const auto& items)
+    {
+        const size_t bytes=items.size()*sizeof(items[0]);
+        std::memcpy(dst,items.data(),bytes);
+        dst+=bytes;
+    };
+    append(cases.bodies); append(cases.properties); append(cases.patches); append(cases.points); append(cases.anchors);
+    ArticulationInertia::RigidPool pool={ext.links,ext.dofs,{2,2,nt,plan.slabs,base,output,4},
+        plan.ends.begin(),plan.ends.size(),plan.width,true,true};
+    ArticulationInertia::ContactSetup contacts={ext.joints,nb,nc,nc,cases.bounce,cases.bias,&ext.banks,
+        &ext.queries,plan.slabs,&pool,plan.staticCount,plan.selfCount};
+    ArticulationInertia::JointSetup setup={gpu.joints,b.stepDt,b.tgs,true,true,&gpu.banks};
+    setup.contacts=&contacts;
+    setup.externalImpulses=&ext.ranges;
+    setup.slabs=ns;
+    if(!pass.prepare(nt,nl,nd,b.gravityDt,b.substeps,b.local,gpu.ranges,gpu.links,gpu.dofs,
+                     ext.scratch,&gpu.queries,np,b.pathCells,&setup)) return false;
+    ContactStream stream={rb.links,1,rigid.partitions(),rigid.ends()};
+    const auto& layout=pool.layout;
+    if(!rb.links.create(ctx,32*sizeof(TgsContactPatch)+sizeof(TgsContactRow),true) ||
+       !rb.dofs.create(ctx,ext.dofs.size,true) || !rb.banks.create(ctx,nb*sizeof(TgsBodyData),true) ||
+       !rb.scratch.create(ctx,TgsBodies::statusBytes(layout,&stream),true)) return false;
+    std::memset(rb.links.mapped,0,size_t(rb.links.size));
+    std::memset(rb.dofs.mapped,0xff,size_t(rb.dofs.size));
+    std::memset(rb.banks.mapped,0,size_t(rb.banks.size));
+    auto* patches=static_cast<TgsContactPatch*>(rb.links.mapped);
+    for(unsigned i=1;i<32;++i) patches[i].bodyA=PX_MAX_U32;
+    auto* refs=static_cast<PxU32*>(rb.dofs.mapped);
+    TgsManifold m={};
+    if(!route(ordinary,m) || m.partition!=0 || m.entry!=0) return false;
+    auto& h=patches[0];
+    h.bodyA=m.bodyA; h.bodyB=m.bodyB;
+    h.outA=base; h.outB=base+plan.slabs;
+    refs[0]=0; refs[plan.slabs]=96;
+    h.normalCount=1; h.normal={1,0,0,0};
+    h.mass={.5f,.5f,1,1}; h.bias={-10,0,cases.bias,0};
+    auto& row=*reinterpret_cast<TgsContactRow*>(patches+32);
+    row.responseA=row.responseB=.5f;
+    if(b.tgs) { row.rb.w=cases.target; row.maxImpulse=cases.cap; }
+    else { row.ra.w=row.separation=row.maxImpulse=cases.target; row.rb.w=cases.cap; }
+    auto* bodies=static_cast<TgsBodyData*>(rb.banks.mapped);
+    for(PxU32 i=0;i<nb;++i)
+    {
+        bodies[i].rotation.w=bodies[i].deltaScale.w=1;
+        bodies[i].inertia0.x=bodies[i].inertia1.y=bodies[i].inertia2.z=1;
+    }
+    const ArticulationIterations schedule={&pass,b.tgs?.7f:.8f,b.tgs,b.substeps,mode>=12};
+    if(!scene.begin()) return false;
+    pass.record(scene.cmd);
+    if(!scene.initialize(layout,ext.links,rb.dofs,ext.queries,rb.banks,rb.scratch,
+                         {0,0,0,b.stepDt},1.f/b.gravityDt.w,&stream,nullptr,nullptr,&pass) ||
+       !scene.solveContactIsland(4,2,b.substeps,&schedule) || !pass.recordOutputVelocity(scene.cmd) ||
+       !scene.finish() || *static_cast<PxU32*>(ext.scratch.mapped) || *static_cast<PxU32*>(rb.scratch.mapped)) return false;
+    const auto* headers=reinterpret_cast<const ContactPatch*>(static_cast<unsigned char*>(ext.scratch.mapped)+head);
+    const auto* rows=reinterpret_cast<const ContactRow*>(headers+nc);
+    unsigned active[3]={};
+    for(PxU32 i=0;i<nc;++i)
+    {
+        const auto& patch=headers[i].data;
+        if(patch.normalCount!=1 || patch.firstRow!=5*i) return false;
+        const float f=rows[patch.firstRow].data.impulse;
+        if(!std::isfinite(f)) return false;
+        if(f!=0) ++active[i<plan.ends.back()?0:i<nc-plan.staticCount?1:2];
+    }
+    std::printf("Link island GPU mode %u: %u dynamic, %u self, %u static nonzero, rigid %.7g\n",
+                mode,active[0],active[1],active[2],double(row.impulse));
+    return active[0] && active[1]==plan.selfCount && active[2] && std::isfinite(row.impulse) && row.impulse!=0;
+}
+
+// Exercise the SDK island graph with true node+link handles, including
+// overflow of both dedicated lists. No precomputed solver routing.
+bool testLinkIslands(vk::Context& ctx)
+{
+    auto fail=[](int line) { std::fprintf(stderr,"Link island failed at line %d\n",line); return false; };
+    constexpr PxU32 count=7;
+    std::vector<PxsContactManager> managers;
+    managers.reserve(count);
+    PxsContactManager* slots[count];
+    PxsContactManagerOutput outputs[count]={};
+    PxU32 edges[count];
+    IG::SimpleIslandManager graph(true,true,0);
+    vk::RigidPartition partition(graph,true);
+    const auto a=graph.addNode(true,false,IG::Node::eRIGID_BODY_TYPE,nullptr);
+    const auto b=graph.addNode(true,false,IG::Node::eRIGID_BODY_TYPE,nullptr);
+    const auto k=graph.addNode(true,true,IG::Node::eRIGID_BODY_TYPE,nullptr);
+    const auto t=graph.addNode(true,false,IG::Node::eARTICULATION_TYPE,nullptr);
+    const auto u=graph.addNode(true,false,IG::Node::eARTICULATION_TYPE,nullptr);
+    auto add=[&](PxU32 index,PxNodeIndex x,PxNodeIndex y,PxU8 patches)
+    {
+        managers.emplace_back(index);
+        slots[index]=&managers.back();
+        auto& w=slots[index]->getWorkUnit();
+        w.mNpIndex=index<<7;
+        w.mFlags=0;
+        w.mStatusFlags=PxcNpWorkUnitStatusFlag::eHAS_TOUCH;
+        w.mTorsionalPatchRadius=w.mMinTorsionalPatchRadius=w.mRestDistance=0;
+        outputs[index].nbPatches=patches;
+        edges[index]=graph.addContactManager(slots[index],x,y,nullptr,IG::Edge::eCONTACT_MANAGER);
+    };
+    add(0,a,b,1);
+    add(1,a,PxNodeIndex(t.index(),3),1);
+    add(2,PxNodeIndex(t.index(),5),PxNodeIndex(),10);
+    add(3,PxNodeIndex(t.index(),2),PxNodeIndex(),8);
+    add(4,PxNodeIndex(t.index(),5),PxNodeIndex(t.index(),1),35);
+    add(5,PxNodeIndex(t.index(),1),PxNodeIndex(u.index(),0),1);
+    add(6,PxNodeIndex(u.index(),2),k,1);
+    graph.firstPassIslandGen();
+    for(auto id:edges) graph.setEdgeConnected(id,IG::Edge::eCONTACT_MANAGER);
+    graph.secondPassIslandGen();
+    const auto& sim=graph.getAccurateIslandSim();
+    const auto& data=*sim.mGpuData;
+    const vk::PartitionBucket bucket={slots,outputs,count};
+    vk::ContactEvents empty;
+    vk::TgsPartitionPlan rigid;
+    vk::RigidPartition::LinkPlan links;
+    auto update=[&]() { return partition.update(empty,&bucket,1,edges,count); };
+    if(!update() || partition.plan(rigid,2) || !partition.plan(rigid,2,&links) ||
+       partition.size()!=57 || partition.staticCount()!=0 || rigid.count()!=1 ||
+       rigid.slabs()!=4 || rigid.partitions()!=2 || links.slabs!=4 || links.width!=2 ||
+       links.ends.size()!=2 || links.ends[0]!=4 || links.ends[1]!=7 || links.ids.size()!=56 ||
+       links.selfCount!=32 || links.staticCount!=17) return fail(__LINE__);
+    std::vector<PxU32> mapping(sim.getNbNodes(),PX_MAX_U32);
+    mapping[a.index()]=2; mapping[b.index()]=3; mapping[k.index()]=1;
+    std::vector<vk::RigidPartition::LinkRange> ranges(sim.getNbNodes());
+    ranges[t.index()]={0,6}; ranges[u.index()]={6,3};
+    auto match=[&](PxU32 i,PxU32 manager,PxU32 patch,PxU32 bodyA,PxU32 bodyB,PxU32 slab=PX_MAX_U32)
+    {
+        if(i>=links.ids.size()) return false;
+        const PxU32 id=links.ids[i];
+        const auto* edge=partition.linkEdge(id);
+        vk::TgsManifold m={};
+        return edge && edge->getEdgeIndex()==edges[manager] && partition.patchIndex(id)==patch &&
+            bool(edge->isSpecialHandled())==(slab==PX_MAX_U32) &&
+            !partition.route(*edge,mapping.data(),sim.getNbNodes(),2,2,m) &&
+            partition.route(*edge,mapping.data(),sim.getNbNodes(),2,2,m,nullptr,ranges.data(),links.width) &&
+            m.manager==manager && m.bodyA==bodyA && m.bodyB==bodyB && m.slab==slab;
+    };
+    if(!match(0,3,6,6,0,0) || !match(1,3,7,6,0,1) || !match(2,4,33,9,5,2) ||
+       !match(3,5,0,5,10,3) || !match(4,1,0,2,7,0) || !match(5,4,32,9,5,1) ||
+       !match(6,4,34,9,5,2)) return fail(__LINE__);
+    for(PxU32 i=0;i<32;++i) if(!match(7+i,4,i,9,5)) return fail(__LINE__);
+    for(PxU32 i=0;i<6;++i) if(!match(39+i,3,5-i,6,0)) return fail(__LINE__);
+    for(PxU32 i=0;i<10;++i) if(!match(45+i,2,9-i,9,0)) return fail(__LINE__);
+    if(!match(55,6,0,12,1)) return fail(__LINE__);
+    for(unsigned mode=10;mode<=13;++mode)
+        if(!solveLinkIsland(ctx,partition,links,rigid,*data.getFirstPartitionEdge(edges[0]),mapping,
+                            t.index(),u.index(),mode)) return fail(__LINE__);
+    ranges[t.index()].count=5;
+    if(match(7,4,0,9,5)) return fail(__LINE__);
+    ranges[t.index()].count=6;
+    // Invalid manager binding must not publish the staged topology.
+    const auto* head=data.getFirstPartitionEdge(edges[2]);
+    outputs[2].nbPatches=7;
+    outputs[4].nbPatches=30;
+    slots[5]=slots[1];
+    if(update() || partition.size()!=57 || data.getFirstPartitionEdge(edges[2])!=head ||
+       !match(45,2,9,9,0)) return fail(__LINE__);
+    slots[5]=&managers[5];
+    if(!update() || !partition.plan(rigid,2,&links) || links.staticCount!=14 ||
+       links.selfCount!=30 || links.ids.size()!=48 || !match(4,4,0,9,5) ||
+       !match(34,3,5,6,0) || !match(40,2,6,9,0)) return fail(__LINE__);
+    // Existing overflow remains colored. Only newly added patches can
+    // claim released positions, and all surviving ordinals remain stable.
+    outputs[3].nbPatches=11;
+    outputs[4].nbPatches=34;
+    if(!update() || !partition.plan(rigid,2,&links) || links.staticCount!=17 ||
+       links.selfCount!=32 || links.ids.size()!=55 || !match(6,4,0,9,5) ||
+       !match(37,4,31,9,5) || !match(38,3,10,6,0) || !match(41,3,5,6,0) ||
+       !match(47,2,6,9,0)) return fail(__LINE__);
+    // Remove the ordinary stream and all overflow. The remaining
+    // dedicated batches must not require a dynamic task or a rigid slot.
+    for(auto& out:outputs) out.nbPatches=0;
+    outputs[2].nbPatches=1;
+    outputs[4].nbPatches=1;
+    if(!update() || !partition.plan(rigid,2,&links) || rigid.count() || !links.ends.empty() ||
+       links.ids.size()!=2 || links.selfCount!=1 || links.staticCount!=1 ||
+       !match(0,4,0,9,5) || !match(1,2,0,9,0)) return fail(__LINE__);
+    outputs[2].nbPatches=outputs[4].nbPatches=0;
+    if(!update() || partition.size() || !partition.plan(rigid,2,&links) || !links.ids.empty() ||
+       links.staticCount || links.selfCount || partition.interactions(t.index()) ||
+       !partition.plan(rigid,2)) return fail(__LINE__);
+    std::printf("Link island: 57 patches, 4 slabs, 16 static and 32 self slots, overflow, removal and reuse passed\n");
+    return true;
+}
+
 // Replay the edge insertion sequence through both island managers. The
 // physical body ordering and row identifiers are inputs, all routes come
 // from the partitioner, including edges which share a prescribed endpoint.
