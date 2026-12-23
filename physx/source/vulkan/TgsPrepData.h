@@ -11,7 +11,7 @@ struct alignas(16) TgsPrepBody
     TgsVector linearMass, angularClamp;
     TgsVector inertia0, inertia1, inertia2;
     float maxImpulse, slop;
-    uint32_t kinematic, reserved;
+    uint32_t kinematic, kinematicLocks;
 };
 // A TgsJointHeader::Joint tag selects a joint instead of contact points.
 // count is the raw 1D row count and jointIndex selects a TgsJointInput.

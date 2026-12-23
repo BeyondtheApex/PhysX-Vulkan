@@ -7,7 +7,7 @@ struct Params {
     uint stage, rowSize;
     float elapsed, minPen;
     uint staticCount, staticWidth, staticBase, patches;
-    uint jobs,jointBase;
+    uint jobs,jointBase,routeBase,firstJoint,reportJoints,wholeIsland;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<float4> velocities;
@@ -400,6 +400,14 @@ void main(uint3 tid : SV_DispatchThreadID)
     State a=(State)0,b=(State)0;
     if(ids.x>=p.start) a=readState(marking ? outputBase+ids.x : src,stride);
     if(ids.y>=p.start) b=readState(marking ? outputBase+ids.y : src+96,stride);
+#ifdef TGS_JOINTS
+    // solveWholeIslandTGS reads both endpoints from the integrated state.
+    // The partition kernel instead has zeroed lanes for infinite mass.
+    if(!marking && p.wholeIsland!=0 && p.minPen<0) {
+        if(ids.x!=0 && ids.x<p.start) a=readState(outputBase+ids.x,p.total);
+        if(ids.y!=0 && ids.y<p.start) b=readState(outputBase+ids.y,p.total);
+    }
+#endif
     float2 refs=float2(1,1);
     if(!marking) {
         if(ids.x>=p.start) refs.x=countSlabs(ids.x);

@@ -51,8 +51,7 @@ public:
         // One immutable frame validation result precedes the report claims.
         const PxU64 claims = raw ? 1+(PxU64(raw->forceCount)+raw->reportCount+31)/32 : 0;
         const PxU64 routingBytes = raw && raw->plan ? 4+stream->patches(p)*12+raw->plan->tableBytes() : 0;
-        const PxU64 jointWords=stream->joints ? PxU64(p.bodies)*13 : 0;
-        return (stream->jointBase(p)+jointWords+primitiveWords(raw)+claims)*sizeof(PxU32)+routingBytes;
+        return (stream->reportBase(p)+PxU64(stream->reportJoints)*8+primitiveWords(raw)+claims)*sizeof(PxU32)+routingBytes;
     }
     // Only for compact streams. Returns the byte offset of a uint32 GPU
     // result, the exact row requirement (UINT32_MAX if unrepresentable).

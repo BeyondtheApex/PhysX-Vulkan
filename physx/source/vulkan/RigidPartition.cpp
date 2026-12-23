@@ -36,7 +36,7 @@ PxsContactManagerOutput* lookup(const PartitionBucket* buckets,PxU32 count,PxsCo
 bool RigidPartition::State::copy(const State& other,PxU32 edges,PxU32 nodeCount)
 {
     // Stage a topology change without relocating any published PartitionEdge.
-    if(!copyList(slots,other.slots) || !copyList(indices,other.indices) ||
+    if(!copyList(slots,other.slots) || !copyList(indices,other.indices) || !copyList(joints,other.joints) ||
        !copyList(heads,other.heads) || !heads.resize(PxMax(edges,heads.size()),none) ||
        !copyList(freeIds,other.freeIds) || !freeIds.reserve(slots.size()) ||
        !nodes.resize(PxMax(nodeCount,other.nodes.size())) || !groups.resize(other.groups.size())) return false;
@@ -85,6 +85,12 @@ bool RigidPartition::State::trim(PxU32 edge,PxU32 count)
             if(!s.edge.hasInfiniteMass0()) nodes[a.index()].mask[s.partition/32]&=mask;
             if(!s.edge.hasInfiniteMass1()) nodes[b.index()].mask[s.partition/32]&=mask;
         }
+        if(!s.edge.isContact())
+        {
+            if(s.jointSlot>=joints.size() || joints[s.jointSlot]!=id) return false;
+            slots[joints.back()].jointSlot=s.jointSlot;
+            joints.replaceWithLast(s.jointSlot);
+        }
         heads[edge]=s.next;
         indices[id]=none;
         freeIds.pushBack(id);
@@ -116,6 +122,12 @@ bool RigidPartition::State::add(PxU32 edge,PxU32 patch,PxNodeIndex a,PxNodeIndex
     s.edge.mNode0=a;
     s.edge.mNode1=b;
     if(!joint) s.edge.setIsContact();
+    else
+    {
+        if(!room(joints)) return false;
+        s.jointSlot=joints.size();
+        joints.pushBack(id);
+    }
     if(fixedA) s.edge.setInfiniteMass0();
     if(special || fixedB) s.edge.setInfiniteMass1();
     if(threshold) s.edge.setHasThreshold();

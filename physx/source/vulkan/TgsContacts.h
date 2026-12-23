@@ -24,6 +24,11 @@ struct ContactStream
     PxU32 staticCount = 0, staticWidth = 0;
     bool joints = false;
     const JointStream* jointInput = NULL;
+    // Scene writeback uses one record per joint at the tail of the
+    // unordered input. Internal solver tests can inspect headers instead.
+    PxU32 reportJoints = 0;
+    bool wholeIsland = false;
+    PxU64 reportBase(const AverageParams& p) const { return jointBase(p)+(joints ? PxU64(p.bodies)*13+PxU64(p.start)*4 : 0); }
     PxU64 jointBase(const AverageParams& p) const { return staticBase(p)+staticWords(p); }
     PxU64 patches(const AverageParams& p) const { return PxU64(p.averageBase/192)*32+staticCount; }
     PxU64 staticBase(const AverageParams& p) const
@@ -59,7 +64,7 @@ class TgsContacts final : public ComputePass
         PxU32 stage, rowSize;
         float elapsed, minPen;
         PxU32 staticCount, staticWidth, staticBase, patches;
-        PxU32 jobs,jointBase;
+        PxU32 jobs,jointBase,routeBase,firstJoint,reportJoints,wholeIsland;
     } params = {};
     PxU32 partitions = 0;
     const PxU32* ends = NULL;

@@ -8,6 +8,7 @@
 #include "PxContact.h"
 #include <cstring>
 #include "RigidPartition.h"
+#include "SceneJoints.h"
 #include "TgsBodies.h"
 #include "ForceThreshold.h"
 #include "ContactModify.h"
@@ -128,6 +129,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     ComputePass meshForces;
     TgsBodies solver;
     RigidPartition partition;
+    SceneJoints joints;
     TgsPartitionPlan plan;
     ContactEvents events;
     PartitionBucket bucket={};
@@ -141,7 +143,8 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     bool ready=false;
     enum Index { Input,Poses,Contacts,Changes,Reports,NpStatus,Scene,Source,Velocities,Refs,
                  Active,Bodies,Status,Rows,Cache,OldCache,Impulses,ThresholdWork,ThresholdPacket,
-                 MeshGeometry,MeshUpload,MeshQueries,MeshMaterials,MeshScratch,MeshReadback,MeshOutput,OldMesh,MeshChanges,Count };
+                 MeshGeometry,MeshUpload,MeshQueries,MeshMaterials,MeshScratch,MeshReadback,MeshOutput,OldMesh,MeshChanges,
+                 JointInput,Count };
     Buffer buffers[Count];
     VkDeviceSize impulseBytes(PxU32 extraPoints,PxU32 extraPatches) const
     {
@@ -149,7 +152,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
         return ((PxU64(solverSlots())*(pointLimit+13)+extraPoints+PxU64(extraPatches)*13+3)/4)*16;
     }
     PxU32 previousPairs=0,previousPatches=0,previousBase=0;
-    bool reserve(Index id,VkDeviceSize bytes,bool host=false)
+    bool reserve(Index id,VkDeviceSize bytes,bool host=false,VkDeviceSize preserve=0)
     {
         Buffer& b=buffers[id];
         if(b.handle && b.size>=bytes) return true;
@@ -166,6 +169,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
         // step after deactivation. Keep the sparse prefix when growing.
         if(id==Scene && reportCapacity)
             PxMemCopy(tmp.mapped,b.mapped,sizeof(TgsBodySim)*reportCapacity);
+        if(preserve) PxMemCopy(tmp.mapped,b.mapped,size_t(preserve));
         b.destroy(np.device);
         b=tmp;
         return true;
@@ -756,7 +760,7 @@ bool SceneDynamics::solve()
     const IG::IslandSim& sim=mIslandManager.getAccurateIslandSim();
     for(PxU32 t=IG::Node::eARTICULATION_TYPE;t<IG::Node::eTYPE_COUNT;++t)
         if(sim.getNbActiveNodes(IG::Node::NodeType(t))) { fail("unsupported node",t); return false; }
-    for(PxU32 t=IG::Edge::eCONSTRAINT;t<IG::Edge::eEDGE_TYPE_COUNT;++t)
+    for(PxU32 t=IG::Edge::eCONSTRAINT+1;t<IG::Edge::eEDGE_TYPE_COUNT;++t)
         if(sim.getNbActiveEdges(IG::Edge::EdgeType(t))) { fail("unsupported constraint",t); return false; }
     if(!partition.update(events,&bucket,1,refresh.begin(),refresh.size()) || !partition.plan(plan,maxPartitions))
     {
@@ -765,6 +769,9 @@ bool SceneDynamics::solve()
     }
     const PxU32 n=sim.getNbActiveNodes(IG::Node::eRIGID_BODY_TYPE),start=1+sim.getNbActiveKinematics();
     const PxU32 total=n+start,capacity=sim.getNbNodes(),entries=plan.count()+partition.staticCount();
+    const PxU32 jointCount=partition.jointCount();
+    if(jointCount!=sim.getNbActiveEdges(IG::Edge::eCONSTRAINT) || jointCount>entries) return false;
+    const PxU32 contacts=entries-jointCount;
     const PxU32 solverCount=solverSlots()+modify.owners.size();
     const PxU32 forceCount=pointLimit*solverSlots()+modify.points;
     if(!n)
@@ -780,14 +787,14 @@ bool SceneDynamics::solve()
     }
     const PxU64 spans=PxU64(n)*plan.slabs();
     const PxU64 base=PxU64(plan.batches())*192,output=base+96*((spans+31)/32);
-    if(output>PX_MAX_U32 || entries>solverCount || entries>(PX_MAX_U32-modify.points)/(pointLimit+5)) return false;
+    if(output>PX_MAX_U32 || contacts>solverCount || contacts>(PX_MAX_U32-modify.points)/(pointLimit+5)) return false;
     PxU32 lanes=1;
     while(lanes<plan.slabs() && lanes<32) lanes*=2;
     const AverageParams p={n,start,0,plan.slabs(),PxU32(base),PxU32(output),lanes};
     // Modified manifolds get exactly their packet's points. Reserve fixed
     // primitive slots only for the other entries in the partition plan.
     const IG::GPUExternalData& graph=*sim.mGpuData;
-    PxU32 gathered=entries;
+    PxU32 gathered=contacts;
     for(PxU32 j=0;j<modify.owners.size();)
     {
         const PxU32 i=modify.owners[j],count=bucket.outputs[i].nbPatches;
@@ -801,7 +808,7 @@ bool SceneDynamics::solve()
         gathered-=count;
     }
     const PxU32 pointCount=pointLimit*gathered+modify.points;
-    const ContactStream stream={buffers[Rows],pointCount+5*entries,plan.partitions(),plan.ends(),partition.staticCount(),staticWidth};
+    ContactStream stream={buffers[Rows],pointCount+5*contacts,plan.partitions(),plan.ends(),partition.staticCount(),staticWidth};
     const PxU32 patches=PxU32(stream.patches(p));
     const PxU32 indexCount=laneIds[historyIndex].size();
     const PxU64 sourceBytes=PxU64(total)*sizeof(TgsPrepBody)+PxU64(entries)*sizeof(TgsManifold)+PxU64(pointCount)*sizeof(TgsPoint)+
@@ -811,8 +818,7 @@ bool SceneDynamics::solve()
     if(!reserve(Scene,FrameStream::bytes(capacity,total),true) || !reserve(Source,sourceBytes,true) ||
        !reserve(Velocities,(output+3*PxU64(total))*16) || !reserve(Refs,spans*4) ||
        !reserve(Active,PxU64(total)*((p.slabs+31)/32)*4) || !reserve(Bodies,PxU64(total)*sizeof(TgsBodyData)) ||
-       (entries && (!reserve(Rows,PxU64(patches)*sizeof(TgsContactPatch)+PxU64(stream.rows)*sizeof(TgsContactRow)) ||
-                   !reserve(Cache,forceOffset+forceBytes)))) return false;
+       (entries && !reserve(Cache,forceOffset+forceBytes))) return false;
     const FrameStream frame={buffers[Scene],buffers[Source],capacity,mDt,substeps,mEnableStabilization,true,reportAccelerations};
     TgsBodySim* sims=static_cast<TgsBodySim*>(frame.scene.mapped);
     if(reportAccelerations && capacity>reportCapacity)
@@ -842,6 +848,7 @@ bool SceneDynamics::solve()
             frames[i].maxImpulse=c.maxContactImpulse;
             frames[i].slop=c.offsetSlop;
             frames[i].kinematic=1;
+            frames[i].kinematicLocks=c.lockFlags;
         }
         else
         {
@@ -857,9 +864,9 @@ bool SceneDynamics::solve()
     auto* indices=reinterpret_cast<PxU32*>(points+pointCount);
     if(indexCount) PxMemCopy(indices,laneIds[historyIndex].begin(),indexCount*sizeof(PxU32));
     auto& nextIds=laneIds[historyIndex^1];
-    if(!nextIds.resize(entries)) return false;
-    for(PxU32 i=0;i<entries;i++) nextIds[i]=PX_MAX_U32;
-    PxU32 used=0,tail=entries,laneCount=0;
+    if(!nextIds.resize(contacts)) return false;
+    for(PxU32 i=0;i<contacts;i++) nextIds[i]=PX_MAX_U32;
+    PxU32 used=0,tail=contacts,laneCount=0;
     const auto& previous=history[historyIndex];
     auto& next=history[historyIndex^1];
     thresholdJobs.clear();
@@ -902,7 +909,7 @@ bool SceneDynamics::solve()
         {
             TgsManifold m={};
             const auto* patch=modified ? reinterpret_cast<const PxContactPatch*>(out.contactPatches)+k-1 : NULL;
-            if(!edge || at>=entries ||
+            if(!edge || at>=contacts ||
                !partition.route(*edge,partition.solverIndices(),partition.nodeCount(),start,n,m,patch) || m.manager!=i)
             {
                 fail("manifold routing",i);
@@ -936,7 +943,7 @@ bool SceneDynamics::solve()
         }
         if(edge) return false;
     }
-    if(used!=tail || used!=gathered || laneCount!=entries) { fail("incomplete contact list",laneCount); return false; }
+    if(used!=tail || used!=gathered || laneCount!=contacts) { fail("incomplete contact list",laneCount); return false; }
     const PxU32 jobs=thresholdJobs.size();
     const PxU32 zeroCount=modify.zeroThresholds.size();
     if((jobs || zeroCount) && !getForceChangedThresholdStream().reserve(jobs+zeroCount)) return false;
@@ -952,6 +959,30 @@ bool SceneDynamics::solve()
     Dy::BiasCoefficientCollection bias;
     bias.set(true,true,pos);
     const float step=mDt/float(pos);
+    JointStream jointStream={buffers[JointInput],buffers[Source],jointCount,0,mDt,1.f/step,getLengthScale(),bias.joint};
+    if(jointCount)
+    {
+        PxU32 units=0;
+        auto allocate=[&](PxU64 bytes,PxU64 preserve)->void* {
+            if(bytes>np.ctx.properties.limits.maxStorageBufferRange || !reserve(JointInput,bytes,true,preserve))
+                return nullptr;
+            return buffers[JointInput].mapped;
+        };
+        if(!joints.prepare(mIslandManager,partition,start,n,manifolds+contacts,allocate,
+                           getConstraintWriteBackPool().size(),jointStream.rows,units) || units>PX_MAX_U32-stream.rows)
+        {
+            fail("joint preparation",jointCount);
+            return false;
+        }
+        stream.rows+=units;
+        stream.joints=true;
+        stream.jointInput=&jointStream;
+        stream.reportJoints=jointCount;
+        // Match PxgTGSCudaSolverCore::solvePartitions for rigid islands.
+        stream.wholeIsland=PxU64(total)*p.slabs<=944;
+    }
+    if(entries && !reserve(Rows,PxU64(patches)*sizeof(TgsContactPatch)+PxU64(stream.rows)*sizeof(TgsContactRow)))
+        return false;
     const PrimitiveRange range={buffers[meshes.size() ? Reports : Contacts],buffers[Changes],solverSlots(),
         0,used,0,true,0,pointLimit,meshes.size(),ll.getCreateAveragePoint()};
     const PrepStream prep={buffers[Source],buffers[Cache],pointCount,indexCount,0,previousPatches,previousPatches,
@@ -971,7 +1002,7 @@ bool SceneDynamics::solve()
                                      PxU64(previousPatches)*sizeof(TgsFrictionCache)};
             vkCmdCopyBuffer(solver.cmd,buffers[OldCache].handle,buffers[Cache].handle,1,&copy);
         }
-        vkCmdFillBuffer(solver.cmd,buffers[Cache].handle,forceOffset,forceBytes,0);
+        if(forceBytes) vkCmdFillBuffer(solver.cmd,buffers[Cache].handle,forceOffset,forceBytes,0);
         modify.gather(solver.cmd,buffers[Source],PxU64(total)*sizeof(TgsPrepBody)+
                       PxU64(entries)*sizeof(TgsManifold)+PxU64(gathered)*pointLimit*sizeof(TgsPoint));
     }
@@ -979,7 +1010,7 @@ bool SceneDynamics::solve()
     if(!solver.initialize(p,buffers[Velocities],buffers[Refs],buffers[Active],buffers[Bodies],buffers[Status],
                           pack(mGravity,step),mInvDt,cs,raw,&frame) ||
        !solver.solveContactIsland(pos,vel,substeps)) return false;
-    if(entries)
+    if(entries && forceBytes)
     {
         makeVisible(solver.cmd);
         if(jobs && !thresholds.record(solver.cmd,limits)) return false;
@@ -1017,12 +1048,19 @@ bool SceneDynamics::solve()
     if(entries)
     {
         const PxU32* routes=status+TgsBodies::rowCountOffset(p,stream,prep)/4+1;
-        PxU32 routed=0;
+        const PxU32* jointRecords=status+stream.reportBase(p);
+        PxU32 routed=0,jointReports=0;
         for(PxU32 lane=0;lane<patches;++lane)
         {
             const PxU32 index=routes[3*lane];
             if(!index) continue;
             if(index>entries) return false;
+            if(index>contacts)
+            {
+                if(!SceneJoints::valid(jointRecords,index-1-contacts,lane)) return false;
+                ++jointReports;
+                continue;
+            }
             const PxU32 manager=manifolds[index-1].manager;
             if(manager>=solverCount) return false;
             const PxU32 nprim=primitives.size();
@@ -1036,7 +1074,7 @@ bool SceneDynamics::solve()
             id=lane;
             ++routed;
         }
-        if(routed!=entries) return false;
+        if(routed!=contacts || jointReports!=jointCount) return false;
         if(jobs)
         {
             const auto& header=*static_cast<const ThresholdHeader*>(limits.packet.mapped);
@@ -1082,6 +1120,7 @@ bool SceneDynamics::solve()
         History{History::read(out).contact,next[i].count ? i+1 : 0}.write(out);
     }
     historyIndex^=1;
+    if(jointCount) joints.publish(status+stream.reportBase(p),getConstraintWriteBackPool().begin());
     previousBase=previousPatches;
     previousPatches=patches;
     if(reportAccelerations)

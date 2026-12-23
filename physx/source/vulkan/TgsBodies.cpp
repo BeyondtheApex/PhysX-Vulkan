@@ -102,6 +102,13 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     if(jointInput && !contacts.prepareJoints(*stream,status,gravityStepDt.w,invDt)) return false;
     const VkDeviceSize clearBytes = statusBytes(p,stream,raw)-(plan ? plan->tableBytes() : 0);
     const PxU32 routeBase = plan ? PxU32(rowCountOffset(p,*stream,*raw)/4)+1 : 0;
+    if(stream && stream->reportJoints)
+    {
+        if(!plan || !jointInput || stream->reportJoints!=jointInput->joints ||
+           PxU64(plan->count())+stream->staticCount<stream->reportJoints) return false;
+        contacts.params.routeBase=routeBase;
+        contacts.params.firstJoint=plan->count()+stream->staticCount-stream->reportJoints;
+    }
     if(raw && !prep.prepare(*raw,*stream,p,status,frameStatus+1,routeBase,gravityStepDt.w,invDt))
     {
         PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Invalid TGS preparation input or cache span");

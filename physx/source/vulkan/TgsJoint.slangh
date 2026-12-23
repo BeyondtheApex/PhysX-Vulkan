@@ -11,7 +11,11 @@ static const uint outputForce=2,keepBias=4,orthoTarget=16,isSpring=32,inequality
 
 float3 jointRotate(uint body,float3 v)
 {
-    float4 q=float4(jointVector(body,0),asfloat(status[p.jointBase+body-p.start+3*(p.total-p.start)]));
+    float4 q;
+    if(body<p.start) {
+        uint kin=p.jointBase+13*(p.total-p.start)+4*body;
+        q=asfloat(uint4(status[kin],status[kin+1],status[kin+2],status[kin+3]));
+    } else q=float4(jointVector(body,0),asfloat(status[p.jointBase+body-p.start+3*(p.total-p.start)]));
     v*=2.0;
     return mad(q.xyz,inner(q.xyz,v),mad(v,mad(q.w,q.w,-0.5),cross(q.xyz,v)*q.w));
 }
@@ -31,10 +35,10 @@ void solveJoint(uint h,inout State a,inout State b,float2 refs)
     float2 mass=float2(r0.w,r1.w)*refs;
     bool fixedA=ids.x<p.start;
     float3 ra=r0.xyz;
-    if(!fixedA) ra=jointRotate(ids.x,r0.xyz);
+    if(ids.x!=0) ra=jointRotate(ids.x,r0.xyz);
     bool fixedB=ids.y<p.start;
     float3 rb=r1.xyz;
-    if(!fixedB) rb=jointRotate(ids.y,r1.xyz);
+    if(ids.y!=0 && ids.z!=0xffffffffu) rb=jointRotate(ids.y,r1.xyz);
     precise float3 ma=(ra+a.dp)-r0.xyz;
     precise float3 mb=(rb+b.dp)-r1.xyz;
     float4 u[3],v[3];
@@ -120,5 +124,20 @@ void finishJoint(uint h,bool conclude)
         stream[h+2].z=uint(broken);
         stream[h+6]=asuint(float4(linear,0));
         stream[h+7]=asuint(float4(angular,0));
+        // Routing is a validated permutation. Only publish the two impulse
+        // vectors, break flag and lane identity, never the full solver arena.
+        if(p.reportJoints!=0) {
+            uint lane=h/8;
+            uint job=status[p.routeBase+3*lane]-1-p.firstJoint;
+            if(job<p.reportJoints) {
+                uint dst=p.jointBase+13*(p.total-p.start)+4*p.start+8*job;
+                for(uint k=0;k<3;k++) {
+                    status[dst+k]=asuint(linear[k]);
+                    status[dst+4+k]=asuint(angular[k]);
+                }
+                status[dst+3]=uint(broken);
+                status[dst+7]=lane+1;
+            }
+        }
     }
 }

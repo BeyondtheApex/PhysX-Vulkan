@@ -106,6 +106,7 @@ void main(uint3 tid:SV_DispatchThreadID)
         // initStaticKinematics copies world velocities; inertia stays zero.
         bodies[b]=frames[f+2];
         bodies[b+1]=frames[f+3];
+        bodies[b+9].x=frames[f+7].w;
         return;
     }
     uint k=node*14;

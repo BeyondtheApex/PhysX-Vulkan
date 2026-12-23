@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include "RigidPartition.h"
+#include "TgsJointData.h"
+#include "PxsSimpleIslandManager.h"
+#include "PxsRigidBody.h"
+#include "lowleveldynamics/src/DyConstraintPrep.h"
+
+namespace physx { namespace vk {
+// As in PxgCpuJointPrePrepTask, user and extension callbacks produce raw
+// rows only. GPU-compatible shaders must use their own device producer.
+class SceneJoints
+{
+    PxArray<PxU32> indices;
+public:
+    template<typename Allocate>
+    bool prepare(IG::SimpleIslandManager& graph,const RigidPartition& partition,PxU32 start,PxU32 bodies,
+                 TgsManifold* manifolds,Allocate allocate,PxU32 poolSize,PxU32& rowCount,PxU32& units)
+    {
+        static_assert(TgsJointHeader::MaxRows==Dy::MAX_CONSTRAINT_ROWS,"1D row capacity");
+        const PxU32 count=partition.jointCount();
+        if(!indices.resize(count)) return false;
+        // Validate the entire batch before invoking application code.
+        for(PxU32 i=0;i<count;++i)
+        {
+            const PartitionEdge& edge=partition.jointEdge(i);
+            const Dy::Constraint* c=graph.getConstraint(edge.getEdgeIndex());
+            if(!c || c->index>=poolSize || !c->solverPrep ||
+               !partition.routeJoint(edge,partition.solverIndices(),partition.nodeCount(),start,bodies,i,0,manifolds[i]))
+                return false;
+            if(c->flags&PxConstraintFlag::eGPU_COMPATIBLE)
+            {
+                PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,
+                    "Vulkan: GPU joint row generation unavailable for constraint %u",c->index);
+                return false;
+            }
+            indices[i]=c->index;
+        }
+        // Grow only the packed row tail. Preserve all prior callbacks without replay.
+        const PxU64 headers=PxU64(count)*sizeof(TgsJointInput);
+        auto* jobs=static_cast<TgsJointInput*>(allocate(headers,0));
+        if(!jobs) return false;
+        rowCount=units=0;
+        for(PxU32 i=0;i<count;++i)
+        {
+            const auto& c=*graph.getConstraint(partition.jointEdge(i).getEdgeIndex());
+            const PxTransform pose0=c.body0 ? c.body0->getPose() : PxTransform(PxIdentity);
+            const PxTransform pose1=c.body1 ? c.body1->getPose() : PxTransform(PxIdentity);
+            PX_ALIGN(16,Px1DConstraint temp[Dy::MAX_CONSTRAINT_ROWS]);
+            PxMemZero(temp,sizeof(temp));
+            for(Px1DConstraint& row:temp)
+            {
+                row.minImpulse=-PX_MAX_F32;
+                row.maxImpulse=PX_MAX_F32;
+            }
+            PxConstraintInvMassScale scales(1,1,1,1);
+            PxVec3p offset(0.f),ra(0.f),rb(0.f);
+            const PxU32 n=(c.flags&PxConstraintFlag::eDISABLE_CONSTRAINT) ? 0 :
+                c.solverPrep(temp,offset,Dy::MAX_CONSTRAINT_ROWS,scales,c.constantBlock,pose0,pose1,
+                             (c.flags&PxConstraintFlag::eENABLE_EXTENDED_LIMITS)!=0,ra,rb);
+            if(n>Dy::MAX_CONSTRAINT_ROWS) return false;
+            if(n)
+            {
+                const PxU64 used=headers+PxU64(rowCount)*sizeof(Px1DConstraint);
+                jobs=static_cast<TgsJointInput*>(allocate(used+PxU64(n)*sizeof(Px1DConstraint),used));
+                if(!jobs) return false;
+                auto* rows=reinterpret_cast<Px1DConstraint*>(jobs+count);
+                ra-=pose0.p;
+                rb-=pose1.p;
+                PxMemCopy(rows+rowCount,temp,n*sizeof(Px1DConstraint));
+            }
+            jobs[i]={{ra.x,ra.y,ra.z,c.linBreakForce},{rb.x,rb.y,rb.z,c.angBreakForce},
+                     {scales.linear0,scales.angular0,scales.linear1,scales.angular1},rowCount,n,c.flags,0};
+            manifolds[i].count=n;
+            rowCount+=n;
+            units+=TgsJointHeader::storage(n);
+        }
+        return true;
+    }
+
+    static bool valid(const PxU32* records,PxU32 job,PxU32 lane)
+    {
+        Dy::ConstraintWriteback report;
+        PxMemCopy(&report,records+8*job,sizeof(report));
+        return report.pad==lane+1 && report.broken<=1 && report.linearImpulse.isFinite() && report.angularImpulse.isFinite();
+    }
+
+    void publish(const PxU32* records,Dy::ConstraintWriteback* pool) const
+    {
+        static_assert(sizeof(Dy::ConstraintWriteback)==32 && offsetof(Dy::ConstraintWriteback,broken)==12 &&
+                      offsetof(Dy::ConstraintWriteback,angularImpulse)==16,"joint report layout");
+        for(PxU32 i=0;i<indices.size();++i)
+        {
+            auto& dst=pool[indices[i]];
+            PxMemCopy(&dst,records+8*i,sizeof(dst));
+            dst.pad=0;
+        }
+    }
+};
+} }

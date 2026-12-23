@@ -29,7 +29,7 @@ class RigidPartition
     struct Slot
     {
         PartitionEdge edge;
-        PxU32 next,patch,partition,entry;
+        PxU32 next,patch,partition,entry,jointSlot=PX_MAX_U32;
         Slot() : edge(0),next(PX_MAX_U32),patch(0),partition(PX_MAX_U32),entry(0)
         {
             edge.mUniqueIndex=PX_MAX_U32;
@@ -43,7 +43,7 @@ class RigidPartition
     struct State
     {
         PxArray<Slot> slots;
-        PxArray<PxU32> indices,heads,freeIds;
+        PxArray<PxU32> indices,heads,freeIds,joints;
         PxArray<Node> nodes;
         PxArray<PxArray<PxU32> > groups;
         PxU32 staticCount=0;
@@ -74,6 +74,12 @@ public:
     const PxU32* solverIndices() const { return byNode.begin(); }
     PxU32 nodeCount() const { return byNode.size(); }
     PxU32 staticCount() const { return states[front].staticCount; }
+    PxU32 jointCount() const { return states[front].joints.size(); }
+    const PartitionEdge& jointEdge(PxU32 i) const
+    {
+        const State& s=states[front];
+        return s.slots[s.joints[i]].edge;
+    }
     PxU32 size() const { return capacity()-states[front].freeIds.size(); }
     PxU32 capacity() const { return states[front].indices.size(); }
     PxU32 interactions(PxU32 node) const

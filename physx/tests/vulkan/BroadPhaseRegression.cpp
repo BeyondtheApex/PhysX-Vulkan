@@ -331,6 +331,7 @@ static PxShape* triangleSurface(PxPhysics& physics,PxMaterial& material,unsigned
 #include "ThresholdRegression.h"
 #include "AccelerationRegression.h"
 #include "ModifyRegression.h"
+#include "JointSceneRegression.h"
 
 enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest, HullRest, CapsuleRest, CapsuleImpact,
                  SphereOnHull, CapsuleOnHull, BoxOnHull, HullOnHull, SphereOnMesh, MeshCorner, MeshWake, MeshPocket, CapsuleOnMesh,
@@ -933,6 +934,10 @@ int main(int argc,char** argv)
     for(auto kind : {modification::Churn,modification::AverageSplit,modification::Invalid})
         ok &= modification::test(*physics,*context,nullptr,kind,baseline,errors);
 #endif
+    for(auto kind : {jointscene::WorldB,jointscene::WorldA,jointscene::Dynamic,jointscene::Moving,
+                     jointscene::Break,jointscene::Loaded,jointscene::Custom,jointscene::Churn,jointscene::MovingRow})
+        ok &= jointscene::test(*physics,*context,dynamics,kind);
+    for(unsigned count : {942u,943u}) ok &= jointscene::batch(*physics,*context,dynamics,count);
     ok &= std::fclose(dynamics)==0;
     ok &= testManagerChurn(*physics,*context,BoxChurn);
     ok &= testManagerChurn(*physics,*context,PlaneChurn);

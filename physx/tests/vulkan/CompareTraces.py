@@ -164,6 +164,37 @@ def compare_modifications(expected, actual):
     print(f"{index} contact modification samples match, max abs {worst:.9g}")
 
 
+def compare_joints(expected, actual):
+    index = 0
+    worst = 0.0
+
+    def sample(key, prefix, size):
+        nonlocal index, worst
+        if index >= min(len(expected), len(actual)):
+            raise ValueError(f"Missing joint sample {key}")
+        a, b = expected[index].split(), actual[index].split()
+        index += 1
+        if (len(a) != size or len(b) != size or a[:prefix] != b[:prefix]
+                or a[:len(key)] != list(map(str, key))):
+            raise ValueError(f"Joint event or identity mismatch {a} vs {b}")
+        for k, (x, y) in enumerate(zip(a[prefix:], b[prefix:])):
+            diff = abs(float(x) - float(y))
+            if not math.isfinite(diff) or diff > 2e-6:
+                raise ValueError(f"Joint column {k}: {a} vs {b}")
+            worst = max(worst, diff)
+
+    for kind in range(9):
+        for frame in range(12):
+            sample(("j", kind, frame), 8, 33)
+    for count in (942, 943):
+        for frame in range(12):
+            for body in range(count):
+                sample(("k", count, frame, body), 7, 19)
+    if index != len(expected) or index != len(actual):
+        raise ValueError("Unexpected joint samples")
+    print(f"{index} joint samples match, max abs {worst:.9g}")
+
+
 def compare_scenes(reference: Path, candidate: Path):
     # Event timing and multiplicity are exact. The remaining columns are
     # unrounded FP32 output printed with nine significant digits.
@@ -225,7 +256,9 @@ def compare_scenes(reference: Path, candidate: Path):
     compare_thresholds(expected[split:start], actual[split:start])
     end = next((i for i in range(start, len(expected)) if expected[i].startswith("m ")), len(expected))
     compare_accelerations(expected[start:end], actual[start:end])
-    compare_modifications(expected[end:], actual[end:])
+    joints = next((i for i in range(end, len(expected)) if expected[i].startswith("j ")), len(expected))
+    compare_modifications(expected[end:joints], actual[end:joints])
+    compare_joints(expected[joints:], actual[joints:])
 
 
 if __name__ == "__main__":

@@ -169,7 +169,12 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (p.op == 3 && i != 0) integrate(i,outIdx);
     // Coalesced snapshots for joint lanes keep the descriptor count at four.
     // Inertia is immutable throughout a solve, delta rotation is not.
-    if(p.jointBase!=0 && i>=p.start && (p.op==1 || p.op==3)) {
+    if(p.jointBase!=0 && (p.op==1 || p.op==3)) {
+        if(i<p.start) {
+            uint kin=p.jointBase+13*(p.total-p.start)+4*i;
+            [unroll] for(uint k=0;k<4;k++) status[kin+k]=asuint(bodies[i].rotation[k]);
+            return;
+        }
         uint dst=p.jointBase+i-p.start,stride=p.total-p.start;
         [unroll] for(uint k=0;k<4;k++) status[dst+k*stride]=asuint(bodies[i].rotation[k]);
         if(p.op==1) {
