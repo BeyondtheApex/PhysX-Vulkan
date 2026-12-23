@@ -86,6 +86,18 @@ bool validate(uint i,uint m,uint c,uint4 ids,uint first,uint n,uint anchors)
             if(max(prev.x,prev.y)>max(ids.x,ids.y)) return false;
         }
     }
+    else if(i>=p.firstPatch)
+    {
+        if(min(ids.x,ids.y)<p.bodies) return false;
+        uint a=links[ids.x-p.bodies].tree;
+        if(a!=links[ids.y-p.bodies].tree) return false;
+        if(i>p.firstPatch)
+        {
+            uint prev=source[m-7].x;
+            if(prev<p.bodies || prev>=p.bodies+p.links) return false;
+            if(links[prev-p.bodies].tree>a) return false;
+        }
+    }
     if(!valid(endpoint(ids.x)) || !valid(endpoint(ids.y))) return false;
     if(n==0) return true;
     float4 normal=load(m+3),material=load(m+4),factor=load(m+5);
@@ -276,6 +288,18 @@ uint lowerBound(uint id)
     return lo;
 }
 
+uint lowerTree(uint id)
+{
+    uint lo=p.firstPatch,hi=p.patches-p.patchCount;
+    while(lo<hi)
+    {
+        uint mid=(lo+hi)/2;
+        if(links[source[manifold(mid)].x-p.bodies].tree<id) lo=mid+1;
+        else hi=mid;
+    }
+    return lo;
+}
+
 [numthreads(64,1,1)]
 void main(uint3 tid:SV_DispatchThreadID)
 {
@@ -287,7 +311,9 @@ void main(uint3 tid:SV_DispatchThreadID)
     if(p.phase==43)
     {
         uint id=p.bodies+i;
-        scratch[staticRange(i)]=uint4(lowerBound(id),lowerBound(id+1),0,0);
+        if(p.patchCount!=0) scratch[staticRange(i)]=uint4(lowerBound(id),lowerBound(id+1),0,0);
+        if(i<p.trees && p.firstPatch<p.patches-p.patchCount)
+            scratch[staticRange((p.patchCount!=0?p.links:0)+i)]=uint4(lowerTree(i),lowerTree(i+1),0,0);
         return;
     }
     uint m=manifold(i),c=cache(i);

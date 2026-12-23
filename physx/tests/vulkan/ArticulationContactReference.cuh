@@ -178,13 +178,13 @@ __global__ void ordinaryContact(ContactBlock* data,PxgBlockConstraintBatch* batc
 // Exercise the upstream internal traversal itself, including root,
 // sibling and velocity-limit handling. One occupied warp lane per
 // batch keeps the fixture independent of the Vulkan range generator.
-__global__ void concludeStatic(PxgBlockConstraintBatch* batches,IterativeSolveData p)
+__global__ void concludeInternalContacts(PxgBlockConstraintBatch* batches,IterativeSolveData p)
 {
     concludeContactBlock(batches[blockIdx.x],0,p.blockContactHeaders,p.blockFrictionHeaders,
                          p.blockContactPoints,p.blockFrictions);
 }
 
-struct StaticContacts
+struct InternalContacts
 {
     static constexpr PxU32 normal=ContactCases::maximum;
     static constexpr PxU32 span=normal+4;
@@ -199,10 +199,10 @@ struct StaticContacts
     Array<PxgTGSBlockSolverFrictionHeader> tf;
     Array<PxgTGSBlockSolverContactPoint> tp;
     Array<PxgTGSBlockSolverContactFriction> tr;
-    StaticContacts(PxU32 count):n(count),batches(n),response(n*span),ph(n),pf(n),pp(n*normal),pr(n*4),
+    InternalContacts(PxU32 count):n(count),batches(n),response(n*span),ph(n),pf(n),pp(n*normal),pr(n*4),
                                  th(n),tf(n),tp(n*normal),tr(n*4) {}
     bool bind(const regression::articulation::Batch& b,const ContactCases& cases,ContactBlock* data,
-              PxgArticulationBlockLinkData* links,IterativeSolveData& p,IterativeSolveDataTGS& t)
+              PxgArticulationBlockLinkData* links,IterativeSolveData& p,IterativeSolveDataTGS& t,bool self)
     {
         if(b.trees.size()>32 || cases.patches.size()!=n) return false;
         p.blockConstraintBatch=t.blockConstraintBatch=batches.p;
@@ -217,8 +217,11 @@ struct StaticContacts
             const PxU32 link=PxMax(m.bodyA,m.bodyB)-PxU32(cases.bodies.size());
             const PxU32 a=b.links[link].tree;
             auto& l=links[link-b.trees[a].first];
-            if(!l.mNbStaticContacts[a]) l.mStaticContactStartIndex[a]=i;
-            ++l.mNbStaticContacts[a];
+            if(!self)
+            {
+                if(!l.mNbStaticContacts[a]) l.mStaticContactStartIndex[a]=i;
+                ++l.mNbStaticContacts[a];
+            }
             auto& d=data[i];
             auto& batch=batches[i];
             batch.mDescStride=1;
@@ -261,21 +264,22 @@ struct StaticContacts
     }
 };
 
-struct StaticInput
+struct InternalContactInput
 {
-    StaticContacts& rows;
+    InternalContacts& rows;
     PxgArticulationBlockLinkData* links;
     IterativeSolveData& pgs;
     IterativeSolveDataTGS& tgs;
+    bool self;
 };
 
 bool writeContacts(FILE* file,const regression::articulation::Batch& batch,const PxSpatialMatrix* matrices,
                    const Cm::UnAlignedSpatialVector* flat,const float* cfm,bool oblique,
-                   const PxgArticulationCoreDesc* source=nullptr,bool raw=false,bool mixed=false,StaticInput* statics=nullptr)
+                   const PxgArticulationCoreDesc* source=nullptr,bool raw=false,bool mixed=false,InternalContactInput* internalContacts=nullptr)
 {
     const bool coupled=source!=nullptr;
     ContactCases cases(batch,oblique,coupled,mixed);
-    if(statics) cases.makeStatic(batch);
+    if(internalContacts) cases.makeInternal(batch,internalContacts->self);
     std::unique_ptr<ContactPropagation> propagation;
     if(coupled)
     {
@@ -283,7 +287,7 @@ bool writeContacts(FILE* file,const regression::articulation::Batch& batch,const
         propagation.reset(new ContactPropagation(batch,cases,*source,flat));
         if(!propagation->checkPaths(!raw)) return false;
     }
-    const PxU32 count=PxU32(cases.patches.size()),groups=statics?count:(count+31)/32;
+    const PxU32 count=PxU32(cases.patches.size()),groups=internalContacts?count:(count+31)/32;
     Array<ContactBlock> storage(groups);
     auto populate=[&](PxgSolverExtBody2& dst,PxU32 id)
     {
@@ -338,10 +342,10 @@ bool writeContacts(FILE* file,const regression::articulation::Batch& batch,const
     auto f4=[](TgsVector v){return make_float4(v.x,v.y,v.z,v.w);};
     for(PxU32 i=0;i<count;++i)
     {
-        auto& d=storage[statics?i:i/32];
+        auto& d=storage[internalContacts?i:i/32];
         const auto& m=cases.patches[i];
         const auto& f=cases.anchors[i];
-        const unsigned k=statics?0:i%32;
+        const unsigned k=internalContacts?0:i%32;
         populate(d.a[k],m.bodyA);
         populate(d.b[k],m.bodyB);
         motion(m.bodyA,d.v0[k],d.delta0[k]);
@@ -372,7 +376,7 @@ bool writeContacts(FILE* file,const regression::articulation::Batch& batch,const
             d.points[j].targetVel_maxImpulseW[k]=f4(pt.targetImpulse);
         }
     }
-    prepContacts<<<groups,statics?1:32>>>(storage.p,count,batch.gravityDt.w,batch.stepDt,batch.tgs);
+    prepContacts<<<groups,internalContacts?1:32>>>(storage.p,count,batch.gravityDt.w,batch.stepDt,batch.tgs);
     checkCuda(cudaGetLastError());
     checkCuda(cudaDeviceSynchronize());
     std::vector<ContactPatch> patches(count);
@@ -381,8 +385,8 @@ bool writeContacts(FILE* file,const regression::articulation::Batch& batch,const
     for(PxU32 i=0;i<count;++i)
     {
         const auto& m=cases.patches[i];
-        const auto& d=storage[statics?i:i/32];
-        const unsigned k=statics?0:i%32;
+        const auto& d=storage[internalContacts?i:i/32];
+        const unsigned k=internalContacts?0:i%32;
         const bool t=batch.tgs;
         auto& patch=patches[i];
         auto& h=patch.data;
@@ -392,7 +396,7 @@ bool writeContacts(FILE* file,const regression::articulation::Batch& batch,const
         h.frictionCount=t?d.tFriction.numFrictionConstr[k]:d.pFriction.numFrictionConstr[k];
         if(h.normalCount!=m.count) return false;
         if(!m.count) continue;
-        h.reserved1=statics?0:d.a[k].isKinematic|(d.b[k].isKinematic<<1);
+        h.reserved1=internalContacts?0:d.a[k].isKinematic|(d.b[k].isKinematic<<1);
         h.mass=packed(t?d.tHeader.invMass0_1_angDom0_1[k]:d.pHeader.invMass0_1_angDom0_1[k]);
         h.normal=packed(t?d.tHeader.normal_staticFriction[k]:d.pHeader.normal_staticFriction[k]);
         h.tangent0=packed(t?d.tFriction.frictionNormals[0][k]:d.pFriction.frictionNormals[0][k]);
@@ -435,7 +439,7 @@ bool writeContacts(FILE* file,const regression::articulation::Batch& batch,const
         }
     }
     if(!raw && (!writeArray(file,patches) || !writeArray(file,rows))) return false;
-    if(statics) return statics->rows.bind(batch,cases,storage.p,statics->links,statics->pgs,statics->tgs);
+    if(internalContacts) return internalContacts->rows.bind(batch,cases,storage.p,internalContacts->links,internalContacts->pgs,internalContacts->tgs,internalContacts->self);
     Array<ContactSample> result(count);
     Array<ContactBatch> descriptors;
     const PxU32 stride=PxU32(cases.bodies.size()+batch.trees.size()),words=stride*((cases.groups+31)/32);

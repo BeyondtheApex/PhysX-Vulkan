@@ -31,9 +31,9 @@ struct ContactCases
     std::vector<physx::vk::TgsManifold> patches;
     std::vector<physx::vk::TgsFrictionCache> anchors;
     std::vector<physx::vk::TgsPoint> points;
-    // Generate an ordered suffix of contacts against the world or a
-    // prescribed body. Include roots, repeated links and sparse children.
-    void makeStatic(const Batch& b)
+    // Generate link-static or same-tree contacts in traversal order.
+    // Include roots, repeated links and sparse children.
+    void makeInternal(const Batch& b,bool self=false)
     {
         const auto oldPatches=patches;
         const auto oldAnchors=anchors;
@@ -42,14 +42,23 @@ struct ContactCases
         for(uint32_t a=0;a<b.trees.size();++a)
         {
             const auto& t=b.trees[a];
-            const uint32_t count=a==0?16u:3u+a%7;
+            const uint32_t count=a==0?(self?32u:16u):3u+a%7;
             for(uint32_t j=0;j<count;++j)
             {
                 const uint32_t link=t.first+(j<2?0:1+(j-2)*(t.count-1)/(count-2));
                 uint32_t index=(13*a+7*j+1)%uint32_t(oldPatches.size());
                 if(!oldPatches[index].count) ++index;
                 auto m=oldPatches[index];
-                const uint32_t id=uint32_t(bodies.size())+link,other=(a+j/2)%2;
+                const uint32_t id=uint32_t(bodies.size())+link;
+                uint32_t other=(a+j/2)%2;
+                if(self)
+                {
+                    // Both orientations, repeated pairs, common ancestors
+                    // other than the root, and paths spanning multiple words.
+                    uint32_t local=j%3==0?t.count-1:j%3==1?0:t.count/2;
+                    if(link==t.first+local) local=(local+1)%t.count;
+                    other=uint32_t(bodies.size())+t.first+local;
+                }
                 m.bodyA=j%2?other:id;
                 m.bodyB=j%2?id:other;
                 m.slab=UINT32_MAX;

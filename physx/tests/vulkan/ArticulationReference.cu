@@ -825,11 +825,11 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
     const unsigned controlRuns=b.guarded?2u:1u;
     const unsigned fixedRuns=controlRuns+unsigned(b.substeps || !b.tgs);
     const unsigned traceRuns=fixedRuns+unsigned(b.integrate);
-    const unsigned staticRuns=n==12 && b.finalize?2:0;
-    for(unsigned sample=0;sample<staticRuns+traceRuns+unsigned(b.finalize);++sample)
+    const unsigned internalRuns=n==12 && b.finalize?4:0;
+    for(unsigned sample=0;sample<internalRuns+traceRuns+unsigned(b.finalize);++sample)
     {
-        const bool inTree=sample<staticRuns;
-        const unsigned run=inTree?0:sample-staticRuns;
+        const bool inTree=sample<internalRuns;
+        const unsigned run=inTree?0:sample-internalRuns;
         const bool sequence=run>=controlRuns;
         const bool finalize=run==traceRuns;
         const bool integrate=run>=fixedRuns;
@@ -938,26 +938,72 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
         };
         if(inTree)
         {
-            ContactCases fixture(b,sample!=0);
-            fixture.makeStatic(b);
-            StaticContacts rowsStatic(PxU32(fixture.patches.size()));
-            StaticInput input={rowsStatic,links.p,pgs.p->iterativeData,tgs.p->iterativeData};
-            if(!writeContacts(file,b,matrices.p,flat.p,cfm.p,sample!=0,nullptr,false,false,&input)) return false;
+            const bool self=sample>=2,oblique=(sample&1)!=0;
+            ContactCases fixture(b,oblique);
+            fixture.makeInternal(b,self);
+            InternalContacts internalRows(PxU32(fixture.patches.size()));
+            InternalContactInput input={internalRows,links.p,pgs.p->iterativeData,tgs.p->iterativeData,self};
+            if(!writeContacts(file,b,matrices.p,flat.p,cfm.p,oblique,nullptr,false,false,&input)) return false;
+            // Use the SDK's actual same-tree batch mask and ancestor
+            // bitfields, independently from the Vulkan DFS scratch.
+            const PxU32 words=(nl+63)/64;
+            Array<PxgArticulationBitFieldData> path(nl*words),temp(3*words);
+            Array<PxgSolverCoreDesc> selfSolver;
+            Array<PxgIslandContext> island;
+            if(self)
+            {
+                selfSolver.p->islandContextPool=island.p;
+                c.mPathToRootBitFieldBlocks=path.p;
+                c.mTempPathToRootBitFieldBlocks=temp.p;
+                c.mTempSharedBitFieldBlocks=temp.p+words;
+                c.mTempRootBitFieldBlocks=temp.p+2*words;
+                trees[0].mSelfConstraintOffset=0;
+                trees[0].mTotalSelfConstraintCount=internalRows.n;
+                for(PxU32 a=0;a<n;++a)
+                {
+                    const auto& tree=b.trees[a];
+                    for(PxU32 i=0;i<tree.count;++i)
+                    {
+                        for(PxU32 j=i;;j=b.links[tree.first+j].parent-tree.first)
+                        {
+                            path[i*words+j/64].bitField[a]|=PxU64(1)<<(j%64);
+                            if(!j) break;
+                        }
+                    }
+                }
+            }
             unsigned step=0;
             bool concluded=false;
             for(const auto it:b.iterations)
             {
                 if(it.velocity && !b.tgs && !concluded)
                 {
-                    concludeStatic<<<rowsStatic.n,1>>>(rowsStatic.batches.p,pgs.p->iterativeData);
+                    concludeInternalContacts<<<internalRows.n,1>>>(internalRows.batches.p,pgs.p->iterativeData);
                     checkCuda(cudaGetLastError());
                     checkCuda(cudaDeviceSynchronize());
                     concluded=true;
                 }
                 friction=b.tgs || step!=0;
+                if(self && it.order!=BeforeContacts)
+                {
+                    if(b.tgs)
+                        artiPropagateRigidImpulsesAndSolveSelfConstraintsTGS1T<<<1,32>>>(core.p,selfSolver.p,
+                            it.velocity,it.elapsed,tgs.p,true,0.f);
+                    else
+                        artiPropagateRigidImpulsesAndSolveSelfConstraints1T<<<1,32>>>(core.p,selfSolver.p,
+                            it.velocity,it.elapsed,pgs.p,friction,ContactCases::bias);
+                    checkCuda(cudaGetLastError());
+                    checkCuda(cudaDeviceSynchronize());
+                }
                 iterate(it);
-                if(!writeState() || !rowsStatic.write(file,b.tgs)) return false;
+                if(!writeState() || !internalRows.write(file,b.tgs)) return false;
                 if(it.order!=BeforeContacts) ++step;
+            }
+            if(self)
+            {
+                trees[0].mTotalSelfConstraintCount=0;
+                c.mPathToRootBitFieldBlocks=nullptr;
+                c.mTempPathToRootBitFieldBlocks=c.mTempSharedBitFieldBlocks=c.mTempRootBitFieldBlocks=nullptr;
             }
             pgs.p->iterativeData={};
             tgs.p->iterativeData={};

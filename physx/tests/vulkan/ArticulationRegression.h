@@ -715,21 +715,21 @@ struct FrameTrace
     }
 };
 
-struct StaticTrace
+struct InternalContactTrace
 {
     size_t batches=0,sweeps=0,patches=0,normal=0,friction=0,broken=0,active=0;
     size_t values=0,differences=0,prepValues=0,prepDiff=0;
     float peak=0;
-    bool run(unsigned mode,DeviceBatch& gpu,const Batch& b,std::istream& ref,bool oblique)
+    bool run(unsigned mode,DeviceBatch& gpu,const Batch& b,std::istream& ref,bool oblique,bool self=false)
     {
         auto& pass=gpu.pass;
         ContactCases cases(b,oblique);
-        cases.makeStatic(b);
+        cases.makeInternal(b,self);
         const uint32_t nt=uint32_t(b.trees.size()),nl=uint32_t(b.links.size()),nd=uint32_t(b.dofs.size());
         const uint32_t np=uint32_t(b.requests.size()),nb=uint32_t(cases.bodies.size());
         const uint32_t nc=uint32_t(cases.patches.size()),n=uint32_t(cases.points.size());
         const auto head=pass.bytes(nt,nl,nd,b.local,np,b.pathCells,true,true);
-        const auto tail=pass.contactBytes(nc,n,nl);
+        const auto tail=pass.contactBytes(nc,n,self?0:nl,self?nt:0);
         const auto stateOffset=pass.bytes(nt,nl,nd,b.local,np,0,true);
         const auto stateBytes=nl*sizeof(SolverLink)+nd*sizeof(Vec);
         DeviceBatch extra(pass);
@@ -758,14 +758,26 @@ struct StaticTrace
             return pass.prepare(nt,nl,nd,b.gravityDt,b.substeps,b.local,gpu.ranges,gpu.links,gpu.dofs,
                                 extra.scratch,&gpu.queries,np,b.pathCells,&setup);
         };
-        contacts.staticCount=nc+1;
+        uint32_t& count=self?contacts.selfCount:contacts.staticCount;
+        count=nc+1;
         if(prepare()) return false;
-        contacts.staticCount=nc;
+        count=nc;
         --extra.scratch.size;
         if(prepare()) return false;
         ++extra.scratch.size;
         if(!prepare()) return false;
-        if(mode==10 || mode==11)
+        if(self && (mode==10 || mode==11))
+        {
+            stream[0].bodyB=nb+b.trees[1].first;
+            if(!extra.dispatch(BadContact)) return false;
+            stream[0].bodyA=stream[0].bodyB+1;
+            if(!extra.dispatch(BadContact)) return false;
+            stream[0]=cases.patches[0];
+            stream[0].bodyB=0;
+            if(!extra.dispatch(BadContact)) return false;
+            stream[0]=cases.patches[0];
+        }
+        else if(mode==10 || mode==11)
         {
             stream[0].bodyB=ContactCases::dynamicId;
             if(!extra.dispatch(BadContact)) return false;
@@ -795,8 +807,8 @@ struct StaticTrace
                 if(!std::isfinite(x[k]) || !std::isfinite(y[k])) return false;
                 ++prepValues;
                 if(x[k]!=y[k] && ++prepDiff<=10)
-                    std::fprintf(stderr,"Static prep mode %u ob %d patch %u row %u component %zu: %.9g vs CUDA %.9g\n",
-                                 mode,int(oblique),patch,row,k,double(x[k]),double(y[k]));
+                    std::fprintf(stderr,"%s prep mode %u ob %d patch %u row %u component %zu: %.9g vs CUDA %.9g\n",
+                                 self?"Self":"Static",mode,int(oblique),patch,row,k,double(x[k]),double(y[k]));
             }
             return true;
         };
@@ -810,10 +822,15 @@ struct StaticTrace
         }
         auto* indices=reinterpret_cast<const uint32_t*>(rows+n+4*nc);
         uint32_t next=0;
-        for(uint32_t i=0;i<nl;++i)
+        for(uint32_t i=0;i<(self?nt:nl);++i)
         {
             if(indices[4*i]!=next) return false;
-            while(next<nc && std::max(stream[next].bodyA,stream[next].bodyB)==nb+i) ++next;
+            while(next<nc)
+            {
+                uint32_t link=std::max(stream[next].bodyA,stream[next].bodyB)-nb;
+                if((self?b.links[link].tree:link)!=i) break;
+                ++next;
+            }
             if(indices[4*i+1]!=next) return false;
         }
         if(next!=nc) return false;
@@ -826,8 +843,8 @@ struct StaticTrace
             if(x==y) return true;
             peak=std::max(peak,std::abs(x-y));
             if(++differences<=12)
-                std::fprintf(stderr,"Static contacts mode %u oblique %d phase %u slot %zu: %.9g vs CUDA %.9g\n",
-                             mode,int(oblique),phase,at,double(x),double(y));
+                std::fprintf(stderr,"%s contacts mode %u oblique %d phase %u slot %zu: %.9g vs CUDA %.9g\n",
+                             self?"Self":"Static",mode,int(oblique),phase,at,double(x),double(y));
             return true;
         };
         for(const auto& it:b.iterations)
@@ -861,11 +878,14 @@ struct StaticTrace
         }
         return gpu.bind(b,gpu.scratch);
     }
-    bool report() const
+    bool report(bool self=false) const
     {
-        std::printf("Static contact prep: %zu/%zu differences\n",prepDiff,prepValues);
-        std::printf("Static link contacts: %zu batches, %zu sweeps, %zu patches, %zu normals, %zu friction, %zu nonzero, %zu broken, %zu/%zu differences, max %.9g\n",
-                    batches,sweeps,patches,normal,friction,active,broken,differences,values,double(peak));
+        const char* label=self?"Self":"Static";
+        std::printf("%s contact prep: %zu/%zu differences\n",label,prepDiff,prepValues);
+        std::printf("%s link contacts: %zu batches, %zu sweeps, %zu patches, %zu normals, %zu friction, %zu nonzero, %zu broken, %zu/%zu differences, max %.9g\n",
+                    label,batches,sweeps,patches,normal,friction,active,broken,differences,values,double(peak));
+        if(self) return batches==10 && sweeps==84 && patches==8064 && normal==28812 && friction==16560 &&
+                        active==26979 && broken==3519 && values==1737132 && prepValues==196032 && !prepDiff && !differences;
         return batches==10 && sweeps==84 && patches==6720 && normal==26124 && friction==13560 &&
                active==21154 && broken==3004 && values==1731444 && prepValues==170496 && !prepDiff && !differences;
     }
@@ -1101,38 +1121,44 @@ struct ContactTrace
             }
             if(mode>=10 && mode<=13)
             {
-                // Add the static suffix to the same solver and preserve the
-                // original partition plan. Its headers must not participate
-                // in the dynamic activation mask or impulse slots.
-                DeviceBatch both(pass);
-                ContactCases statics=cases;
-                statics.makeStatic(b);
-                for(auto& h:statics.patches) h.firstPoint+=n;
-                const uint32_t allPatches=nc+uint32_t(statics.patches.size());
-                const uint32_t allPoints=n+uint32_t(statics.points.size());
-                if(!both.joints.create(pass.ctx,pass.contactInputBytes(nl,nb,allPatches,allPoints),true) ||
-                   !both.scratch.create(pass.ctx,head+pass.contactBytes(allPatches,allPoints,nl),true) ||
-                   !both.banks.create(pass.ctx,pass.contactWorkBytes(nb,allPatches,ns,nt,true),true)) return false;
-                auto* combined=static_cast<unsigned char*>(both.joints.mapped);
-                size_t used=0;
-                auto copy=[&](const auto& xs)
+                // Internal contacts must not change dynamic activation or slot
+                // ownership. Exercise both index tables in the same allocation.
+                std::vector<unsigned char> previousLinks;
+                auto checkSchedule=[&](bool withStatic,bool withSelf)
                 {
-                    std::memcpy(combined+used,xs.data(),xs.size()*sizeof(xs[0]));
-                    used+=xs.size()*sizeof(xs[0]);
-                };
-                copy(cases.bodies); copy(cases.properties);
-                copy(cases.patches); copy(statics.patches);
-                copy(cases.points); copy(statics.points);
-                copy(cases.anchors); copy(statics.anchors);
-                if(used!=both.joints.size) return false;
-                std::vector<unsigned char> dynamicLinks;
-                auto checkSchedule=[&](bool withStatic)
-                {
+                    DeviceBatch both(pass);
                     auto& batch=withStatic?both:extra;
+                    uint32_t allPatches=nc,selfEnd=nc;
                     if(withStatic)
                     {
+                        ContactCases statics=cases;
+                        statics.makeInternal(b);
+                        ContactCases pairs=cases;
+                        if(withSelf) pairs.makeInternal(b,true);
+                        const uint32_t pairCount=withSelf?uint32_t(pairs.patches.size()):0;
+                        const uint32_t pairPoints=withSelf?uint32_t(pairs.points.size()):0;
+                        selfEnd+=pairCount;
+                        allPatches=selfEnd+uint32_t(statics.patches.size());
+                        const uint32_t allPoints=n+pairPoints+uint32_t(statics.points.size());
+                        if(withSelf) for(auto& h:pairs.patches) h.firstPoint+=n;
+                        for(auto& h:statics.patches) h.firstPoint+=n+pairPoints;
+                        if(!both.joints.create(pass.ctx,pass.contactInputBytes(nl,nb,allPatches,allPoints),true) ||
+                           !both.scratch.create(pass.ctx,head+pass.contactBytes(allPatches,allPoints,nl,withSelf?nt:0),true) ||
+                           !both.banks.create(pass.ctx,pass.contactWorkBytes(nb,allPatches,ns,nt,true),true)) return false;
+                        auto* combined=static_cast<unsigned char*>(both.joints.mapped);
+                        size_t used=0;
+                        auto copy=[&](const auto& xs)
+                        {
+                            std::memcpy(combined+used,xs.data(),xs.size()*sizeof(xs[0]));
+                            used+=xs.size()*sizeof(xs[0]);
+                        };
+                        copy(cases.bodies); copy(cases.properties);
+                        copy(cases.patches); if(withSelf) copy(pairs.patches); copy(statics.patches);
+                        copy(cases.points); if(withSelf) copy(pairs.points); copy(statics.points);
+                        copy(cases.anchors); if(withSelf) copy(pairs.anchors); copy(statics.anchors);
+                        if(used!=both.joints.size) return false;
                         ArticulationInertia::ContactSetup desc={both.joints,nb,allPatches,allPoints,cases.bounce,cases.bias,
-                            &both.banks,&extra.queries,cases.groups,&layout,allPatches-nc};
+                            &both.banks,&extra.queries,cases.groups,&layout,allPatches-selfEnd,pairCount};
                         ArticulationInertia::JointSetup joint={gpu.joints,b.stepDt,b.tgs,true,true,&gpu.banks};
                         joint.contacts=&desc;
                         joint.externalImpulses=&extra.ranges;
@@ -1203,14 +1229,14 @@ struct ContactTrace
                         const auto* speeds=reinterpret_cast<const float*>(exportedLinks);
                         for(uint32_t j=0;j<nl*(b.tgs?16u:8u);++j) if(!std::isfinite(speeds[j])) return false;
                         const auto linkBytes=nl*(b.tgs?4:2)*sizeof(Vec);
-                        if(!withStatic) dynamicLinks.assign(exportedLinks,exportedLinks+linkBytes);
-                        else if(!std::memcmp(dynamicLinks.data(),exportedLinks,linkBytes)) return false;
+                        if(!single && withStatic && !std::memcmp(previousLinks.data(),exportedLinks,linkBytes)) return false;
+                        if(single) previousLinks.assign(exportedLinks,exportedLinks+linkBytes);
                         capture(exportedLinks,linkBytes);
                         if(withStatic)
                         {
                             const auto* h=reinterpret_cast<const ContactPatch*>(static_cast<unsigned char*>(batch.scratch.mapped)+head);
                             const auto* r=reinterpret_cast<const ContactRow*>(h+allPatches);
-                            unsigned nonzero=0;
+                            unsigned nonzero=0,selfActive=0;
                             for(uint32_t j=nc;j<allPatches;++j)
                             {
                                 const auto& patch=h[j].data;
@@ -1220,10 +1246,10 @@ struct ContactTrace
                                     const float f=r[patch.firstRow+k].data.impulse;
                                     if(!std::isfinite(f)) return false;
                                     capture(&f,sizeof(f));
-                                    if(f!=0) ++nonzero;
+                                    if(f!=0) ++(j<selfEnd?selfActive:nonzero);
                                 }
                             }
-                            if(!nonzero) return false;
+                            if(!nonzero || (withSelf && !selfActive)) return false;
                         }
                         capture(pool+outBase,nb*3*sizeof(Vec));
                         capture(regular.banks.mapped,size_t(regular.banks.size));
@@ -1243,7 +1269,8 @@ struct ContactTrace
                     ++schedules;
                     return true;
                 };
-                if(!checkSchedule(false) || !checkSchedule(true) || !prepare(extra.joints,extra.scratch)) return false;
+                if(!checkSchedule(false,false) || !checkSchedule(true,false) || !checkSchedule(true,true) ||
+                   !prepare(extra.joints,extra.scratch)) return false;
                 for(uint32_t i=0;i<rounds;++i) rowsRigid[i].impulse=0;
                 if(!extra.dispatch(0)) return false;
             }
@@ -1759,7 +1786,7 @@ struct ContactTrace
         return !different && !solveDifferences && !linkDifferences && poolSteps==28 &&
                poolPartitions==518 && ordinaryActive==237 && terminalSlots==798 && solves==21784 &&
                broken==10963 && solvedValues==832106 && linkValues==273856 && activeMarks==14625 &&
-               highMarks==3828 && maskWords==896 && schedules==16;
+               highMarks==3828 && maskWords==896 && schedules==24;
     }
     bool reportCoupled() const
     {
@@ -2137,7 +2164,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     uint32_t tracePhases=0,traceValues=0,traceBad=0;
     uint32_t stepPhases=0,stepValues=0,stepBad=0;
     FrameTrace trajectory;
-    StaticTrace staticTrace;
+    InternalContactTrace staticTrace,selfTrace;
     ContactTrace contactTrace,coupledTrace,mixedTrace;
     physx::vk::TgsBodies mixedSolver(ctx);
     if(!mixedSolver.init()) return false;
@@ -2173,8 +2200,9 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
                 return false;
             }
         if(b.trees.size()==12 && b.finalize)
-            for(bool oblique:{false,true})
-                if(!staticTrace.run(mode,gpu,b,ref,oblique)) return false;
+            for(bool self:{false,true})
+                for(bool oblique:{false,true})
+                    if(!(self?selfTrace:staticTrace).run(mode,gpu,b,ref,oblique,self)) return false;
         std::vector<float> expectedState(stateBytes/4),unmodified;
         if(b.guarded)
         {
@@ -2363,7 +2391,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
                 external.errors,external.values,external.slots,external.active,external.pairs,external.padded);
     std::printf("Articulation partitions: %zu/%zu differences, %zu readers, %zu non-root, %zu changes, %zu gaps\n",
                 partitionTrace.errors,partitionTrace.values,partitionTrace.readers,partitionTrace.held,partitionTrace.changes,partitionTrace.gaps);
-    return staticTrace.report() && contactTrace.report() && coupledTrace.reportCoupled() && mixedTrace.reportMixed() && !partitionTrace.errors && partitionTrace.values==12234348 && partitionTrace.readers==30846 &&
+    return staticTrace.report() && selfTrace.report(true) && contactTrace.report() && coupledTrace.reportCoupled() && mixedTrace.reportMixed() && !partitionTrace.errors && partitionTrace.values==12234348 && partitionTrace.readers==30846 &&
            partitionTrace.changes==3954 && partitionTrace.gaps==480 && partitionTrace.held==3965 &&
            external.values==16828740 && !external.errors && external.pairs==9546 && external.active==31405 &&
            external.slots==38433 && external.slots<external.padded && trajectory.check() &&
