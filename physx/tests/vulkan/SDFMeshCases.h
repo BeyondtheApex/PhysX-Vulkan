@@ -5,6 +5,12 @@
 #include "geometry/PxMeshScale.h"
 
 namespace regression { namespace sdf {
+struct PatchReference
+{
+    PxVec4 normal,points[6];
+    unsigned count;
+};
+static_assert(sizeof(PatchReference)==116,"SDF patch reference ABI");
 struct MeshCases
 {
     static constexpr unsigned slots=4,objects=5,managers=9;

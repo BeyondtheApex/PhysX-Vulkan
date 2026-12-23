@@ -56,7 +56,30 @@ struct SdfHit
 {
     PxU32 root,sub,face,pair;
     SdfCandidate contact;
+    // Rank among near triangles, including those that missed the surface.
+    // Mesh jobs reset the counter per direction at each subdivision level.
+    // Use the high 29 bits of the existing word. The frontier needs at
+    // least 56 bytes per task and fits one 32-bit storage binding.
+    PxU32 ordinal() const { return contact.flags>>3; }
+    void setOrdinal(PxU32 rank) { contact.flags=(contact.flags&7u)|(rank<<3); }
 };
+struct SdfPatch
+{
+    PxVec3 normal; float deepest;
+    PxU32 hits[6],count,pad;
+};
+struct SdfManifold
+{
+    SdfRange patches;
+    PxU32 points,error;
+    PxU32 manager,material0,material1,seed;
+};
+struct SdfPatchStatus
+{
+    enum { ePATCH_LIMIT=512,eINVALID_HIT=1024,eINVALID_FRAME=2048 };
+    PxU32 error,patches,points,managers;
+};
+static_assert(sizeof(SdfPatch)==48 && sizeof(SdfManifold)==32 && sizeof(SdfPatchStatus)==16,"SDF patches ABI");
 // Each frontier is ordered by root and then by subdivision path. Retain
 // independent ranges per depth so a hit on a refined parent remains visible.
 struct SdfLevel

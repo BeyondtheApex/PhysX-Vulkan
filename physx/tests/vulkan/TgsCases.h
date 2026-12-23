@@ -5,7 +5,7 @@
 #include "../../source/vulkan/TgsBodyData.h"
 
 namespace regression {
-constexpr char referenceFormat[]="PhysX-4f5f4773/TGS/40";
+constexpr char referenceFormat[]="PhysX-4f5f4773/TGS/42";
 using Vec = physx::vk::TgsVector;
 struct Parameters
 {

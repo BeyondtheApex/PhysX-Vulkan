@@ -106,7 +106,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
         uint3 rank=scan(lane,uint3((v>>1)&1,(v>>2)&1,v&1),total);
         if(lane==0) writeCounts(pc.blocks+3*block,total);
         // The exclusive local ranks are at most 127.
-        if(i<count) work[flag]=v|(rank.x<<8)|(rank.y<<16);
+        if(i<count) work[flag]=v|(rank.x<<8)|(rank.y<<16)|(rank.z<<24);
         return;
     }
     if(pc.stage==2)
@@ -161,7 +161,24 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     {
         uint dst=12*(work[base+7]+offset.x+((flags>>8)&127));
         for(uint j=0;j<11;j++) hits[dst+j]=work[src+j];
-        hits[dst+11]=flags&7;
+
+        uint ordinal=offset.z+(flags>>24);
+        if(pc.countWord!=0)
+        {
+            // Scene roots (and thus children) are ordered by direction.
+            // Recover the prefix at its first task, even if every preceding
+            // near triangle for this direction missed the final SDF test.
+            uint pair=work[src+3],lo=0,hi=i;
+            while(lo<hi)
+            {
+                uint mid=(lo+hi)>>1;
+                if(work[112+12*mid+3]<pair) lo=mid+1;
+                else hi=mid;
+            }
+            uint b=lo/128;
+            ordinal-=work[pc.blocks+3*b+2]+work[pc.tiles+3*(b/128)+2]+(work[112+12*lo+11]>>24);
+        }
+        hits[dst+11]=(flags&7)|(ordinal<<3);
     }
     if((flags&4)!=0)
     {

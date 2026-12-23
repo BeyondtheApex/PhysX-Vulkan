@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Compile the pinned device routines with the SDK's fast math settings.
-// This driver captures candidates before CUDA warp-level patch reduction.
-#include <cuda.h>
-#include <cuda_runtime.h>
-#include "PxgCommonDefines.h"
-#include "PxgContactManager.h"
-#include "cudaNpCommon.h"
-#include "utils.cuh"
-using namespace physx;
-#include "sdfCollision.cuh"
-#include "nputils.cuh"
-#include "schlockShared.h"
-#include "gjk.cuh"
-#include "SDFMeshCases.h"
+// Include the actual mesh kernel to call its device-only patch reducers.
+// Keep the SDK object linked separately for the existing midphase oracle.
+#define reduceContactsSingleWarp sdfReduceContactsSingleWarp
+#define doTriangleTriangleCollision sdfDoTriangleTriangleCollision
+#define initNarrowphaseKernels4 sdfInitKernels
+#define midphaseGeneratePairs sdfMidphaseGeneratePairs
+#define evaluatePointDistancesSDFBatch sdfEvaluatePointDistances
+#define triangleTriangleCollision sdfTriangleTriangleCollision
+#define triangleTriangleOverlaps sdfTriangleTriangleOverlaps
+#include "convexMeshMidphase.cu"
+#undef triangleTriangleOverlaps
+#undef triangleTriangleCollision
+#undef evaluatePointDistancesSDFBatch
+#undef midphaseGeneratePairs
+#undef initNarrowphaseKernels4
+#undef doTriangleTriangleCollision
+#undef reduceContactsSingleWarp
+#include "SDFPatchCases.h"
 #include "extensions/PxDefaultAllocator.h"
 #include "foundation/PxPhysicsVersion.h"
 #include "foundation/PxErrorCallback.h"
@@ -118,11 +123,13 @@ template<typename T> T* copy(const T* src,unsigned n)
     SDF_CUDA(cudaMemcpy(result,src,sizeof(T)*n,cudaMemcpyHostToDevice));
     return result;
 }
+#include "SDFPatchReference.cuh"
 // The replay oracle enumerates every child with the pinned subdivision
 // helpers. It does not inherit the fixed size of CUDA's shared work list.
 static bool recordTree(FILE* file,PxgTriangleMesh mesh,const vk::SdfPair* pairs,std::vector<vk::SdfTriangle>& input,
-                       unsigned mode,const PxgTriangleMesh* table=nullptr)
+                       unsigned mode,const PxgTriangleMesh* table=nullptr,const vk::SdfFrame* frames=nullptr)
 {
+    std::vector<vk::SdfHit> all;
     std::vector<unsigned> roots(input.size());
     for(unsigned i=0;i<roots.size();++i) roots[i]=i;
     unsigned total=0,hits=0,peak=0;
@@ -145,13 +152,18 @@ static bool recordTree(FILE* file,PxgTriangleMesh mesh,const vk::SdfPair* pairs,
         std::vector<vk::SdfTriangle> next;
         std::vector<unsigned> nextRoots;
         std::vector<vk::SdfHit> accepted;
-        unsigned nearCount=0;
+        unsigned nearCount=0,base=0;
         for(unsigned i=0;i<n;++i)
         {
             const auto& r=candidates[i];
             const auto& t=input[i];
+            if(frames && (!i || input[i-1].pair!=t.pair)) base=nearCount;
             if(r.flags&vk::SdfCandidate::eNEAR) ++nearCount;
-            if(r.flags&vk::SdfCandidate::eHIT) accepted.push_back({roots[i],t.sub,t.face,t.pair,r});
+            if(r.flags&vk::SdfCandidate::eHIT)
+            {
+                accepted.push_back({roots[i],t.sub,t.face,t.pair,r});
+                accepted.back().setOrdinal(nearCount-base-1);
+            }
             if(r.flags&vk::SdfCandidate::eREFINE)
             {
                 if(level>=8) return false;
@@ -167,12 +179,13 @@ static bool recordTree(FILE* file,PxgTriangleMesh mesh,const vk::SdfPair* pairs,
         if(std::fwrite(counts,sizeof(counts),1,file)!=1 ||
            (!accepted.empty() && std::fwrite(accepted.data(),sizeof(vk::SdfHit),accepted.size(),file)!=accepted.size()))
             return false;
+        if(frames) all.insert(all.end(),accepted.begin(),accepted.end());
         hits+=unsigned(accepted.size());
         input.swap(next);
         roots.swap(nextRoots);
     }
     std::printf("SDF tree %u: %u jobs, %u hits, peak %u\n",mode,total,hits,peak);
-    return input.empty();
+    return input.empty() && (!frames || patchReference(file,frames,MeshCases::managers,all,1.e-5f));
 }
 struct Field
 {
@@ -248,6 +261,11 @@ bool writeSdfTriangles(FILE* file)
     bool ok=true;
     for(unsigned i=0;i<8 && ok;++i) ok=record(file,i%4,i>=4);
     if(ok) ok=meshReference(file);
+    for(unsigned i=0;ok && i<2;++i)
+    {
+        PatchCases cases(i==1);
+        ok=patchReference(file,cases.frames,cases.managers,cases.hits,i ? 1.e-3f : 1.e-5f);
+    }
     foundation->release();
     std::printf("Upstream doTriangleSDFCollision: %u inputs\n",count*8);
     return ok;

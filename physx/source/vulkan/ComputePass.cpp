@@ -79,6 +79,7 @@ bool ComputePass::create(const PxU32* shaderCode, size_t bytes, PxU32 paramsSize
 
 bool ComputePass::begin()
 {
+    if(!pool || !cmd) return false;
     VkCommandBufferBeginInfo bi = {};
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -88,6 +89,7 @@ bool ComputePass::begin()
 
 bool ComputePass::finish()
 {
+    if(!cmd || !fence) return false;
     return check(vkEndCommandBuffer(cmd), "end recording") &&
            check(vkResetFences(device,1,&fence), "reset fence") && ctx.submit(cmd,fence) &&
            check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX), "wait for compute");

@@ -180,7 +180,7 @@ static bool meshReference(FILE* file)
         SDF_CUDA(cudaMemcpy(roots.data(),r,k*sizeof(*r),cudaMemcpyDeviceToHost));
         ok=std::fwrite(counts,sizeof(counts),1,file)==1 && std::fwrite(pairs.data(),sizeof(*p),n,file)==n &&
            std::fwrite(frames,sizeof(frames),1,file)==1 && std::fwrite(roots.data(),sizeof(*r),k,file)==k &&
-           recordTree(file,{},p,roots,8+step,device);
+           recordTree(file,{},p,roots,8+step,device,frames);
         SDF_CUDA(cudaFree(shapes));
         SDF_CUDA(cudaFree(f));
         SDF_CUDA(cudaFree(p));

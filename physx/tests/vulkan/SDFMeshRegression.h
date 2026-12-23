@@ -2,6 +2,7 @@
 #pragma once
 #include "SDFMeshCases.h"
 #include "SDFMeshes.h"
+#include "SDFPatchRegression.h"
 #include "SDFPacking.h"
 #include "SDFQueueRegression.h"
 
@@ -224,6 +225,7 @@ struct MeshReplay : MeshCases
         vk::SdfFrame frames[managers];
         const auto bytes=sizeof(roots[0])*k;
         TreeTest tree(ctx);
+        PatchReplay patches(ctx);
         if(!ref.read(reinterpret_cast<char*>(counts),sizeof(counts)) || counts[0]!=n || counts[1]!=k ||
            counts[2]!=managers || !ref.read(reinterpret_cast<char*>(pairs.data()),n*sizeof(pairs[0])) ||
            !ref.read(reinterpret_cast<char*>(frames),sizeof(frames)) ||
@@ -244,6 +246,7 @@ struct MeshReplay : MeshCases
                (!reuse && !builder.record(cmd,geometry,cache,atlas,slots)) ||
                builder.traverse(cmd,pass,atlas,slots-1) ||
                !builder.traverse(cmd,pass,atlas,slots)) return false;
+            if(!patches.pass.record(cmd,builder,pass,1.f) || !patches.capture(cmd)) return false;
             VkBufferCopy cp={0,0,sizeof(vk::SdfQueueStatus)};
             vkCmdCopyBuffer(cmd,pass.statusBuffer().handle,tree.readback.handle,1,&cp);
             if(!fault)
@@ -261,7 +264,8 @@ struct MeshReplay : MeshCases
             b.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
             vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                  VK_PIPELINE_STAGE_HOST_BIT,0,1,&b,0,nullptr,0,nullptr);
-            return pass.finish();
+            if(!pass.finish()) return false;
+            return !fault || patches.failed(static_cast<const vk::SdfQueueStatus*>(tree.readback.mapped)->error);
         };
         const auto& status=*static_cast<const vk::SdfQueueStatus*>(tree.readback.mapped);
         if(!step)
@@ -320,7 +324,8 @@ struct MeshReplay : MeshCases
         }
         std::printf("SDF mesh %u: %u managers, %u directions, %u roots, %u resident poses, max error %.9g\n",
                     step,managers,n,k,builder.residentCount(),maxError);
-        return tree.check(status,8+step);
+        const auto* contacts=reinterpret_cast<const vk::SdfHit*>(&status+1);
+        return tree.check(status,8+step) && patches.compare(ref,frames,managers,contacts,status.published);
     }
 };
 } }

@@ -62,6 +62,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]SceneSDF.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFTriangles.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFQueue.inl') -or
+                !($dependencies -match 'vulkan[/\\]SDFPatches.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFOverlap.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFMeshScan.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFMeshPairs.inl') -or
@@ -275,6 +276,12 @@ function Invoke-TgsRegression([string]$Reference) {
             throw "$kernel lost portable GJK arithmetic or stable workgroup placement"
         }
     }
+    $sdfPatches = spirv-dis "$build/vulkan/SDFPatches.spv"
+    if ($LASTEXITCODE -or !($sdfPatches -match 'OpControlBarrier') -or !($sdfPatches -match 'LocalSize 32 1 1') -or
+        !($sdfPatches -match ' Fma ') -or !($sdfPatches -match 'OpAtomicOr') -or
+        ($sdfPatches -match 'OpGroupNonUniform|OpTypeInt 64|OpTypeFloat (16|64)')) {
+        throw 'SDF patch reduction lost logical slot order, shared votes or portable arithmetic'
+    }
     $queue = spirv-dis "$build/vulkan/SDFQueue.spv"
     if ($LASTEXITCODE -or !($queue -match 'OpControlBarrier') -or !($queue -match 'LocalSize 128 1 1') -or
         ($queue -match 'OpGroupNonUniform|OpTypeInt 64|OpTypeFloat|OpAtomic')) {
@@ -411,7 +418,7 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($changes -match 'OpControlBarrier') -or ($changes -match 'OpAtomicIAdd')) {
         throw 'Contact compaction lost workgroup barriers or stable indexing'
     }
-    $kernels = 'Context','ComputePass','SDFTriangles','SDFQueue','SDFMeshes','SceneBodies','ScenePoses','SceneMeshQueries','SceneMeshes','BroadPhase','DirectRigid','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ForceThreshold','PrimitiveNphase','MeshMidphase','PrimitiveManagers','RigidPartition','ContactChanges','ContactEvents' | ForEach-Object { "$objects/$_.cpp.obj" }
+    $kernels = 'Context','ComputePass','SDFTriangles','SDFQueue','SDFMeshes','SDFPatches','SceneBodies','ScenePoses','SceneMeshQueries','SceneMeshes','BroadPhase','DirectRigid','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ForceThreshold','PrimitiveNphase','MeshMidphase','PrimitiveManagers','RigidPartition','ContactChanges','ContactEvents' | ForEach-Object { "$objects/$_.cpp.obj" }
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsContactManager.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsIslandSim.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsSimpleIslandManager.cpp.obj"

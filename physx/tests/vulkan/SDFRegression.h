@@ -122,6 +122,11 @@ inline bool run(vk::Context& ctx,std::istream& ref)
     MeshReplay meshes(ctx);
     if(!meshes.initialize() || !meshes.run(ref,0) || !meshes.run(ref,1) ||
        !meshes.overlapTest(ref,false) || !meshes.overlapTest(ref,true)) return false;
+    for(unsigned i=0;i<2;++i)
+    {
+        PatchReplay patches(ctx);
+        if(!patches.stress(ref,i!=0)) return false;
+    }
     Cases fault(0);
     fault.jobs[1].pair=pairCount;
     fault.jobs[2].sub=9u<<26;

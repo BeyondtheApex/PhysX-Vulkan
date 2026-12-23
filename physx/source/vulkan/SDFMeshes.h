@@ -56,6 +56,7 @@ public:
     // scan and expansion. Keep the same mesh pack and field for this retry.
     bool retryRoots(VkCommandBuffer cmd,const SceneMeshes&,const Buffer& atlas,const SdfQueueStatus&);
     bool traverse(VkCommandBuffer cmd,SDFQueue& queue,const Buffer& atlas,PxU32 slots) const;
+    bool ready(const Context& context) const { return recorded && &assemble.ctx==&context; }
     PxU32 managerCount() const { return jobs.size(); }
     PxU32 pairCount() const { return directions; }
     // Upper bound. The active count follows the indirect command at
