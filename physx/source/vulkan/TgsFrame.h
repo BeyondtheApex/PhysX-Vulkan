@@ -22,6 +22,9 @@ struct FrameStream
     // In-place node acceleration reports consume the velocity snapshots.
     bool reportAccelerations=false;
     bool pgs=false,frictionEveryIteration=false;
+    // Optional DirectRigid tracking buffer. Copy the sticky error word to
+    // the solver at entry and back at exit on this queue (transfer src/dst).
+    const Buffer* directState=NULL;
 
     static VkDeviceSize bytes(PxU32 capacity,PxU32 total)
     {
@@ -33,6 +36,7 @@ class TgsFrame
 {
     friend class TgsBodies;
     ComputePass pre,post;
+    VkBuffer directState=VK_NULL_HANDLE,solverStatus=VK_NULL_HANDLE;
     struct Params
     {
         PxU32 total,start,capacity,outputBase;

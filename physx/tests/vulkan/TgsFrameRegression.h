@@ -91,6 +91,69 @@ struct IslandPlatform
     }
 };
 
+struct FrameDirectIO
+{
+    using C=regression::DirectCase;
+    Inputs buffers;
+    vk::DirectRigid api;
+    explicit FrameDirectIO(vk::Context& ctx) : buffers(ctx),api(ctx) {}
+
+    bool begin(VkCommandBuffer cmd,const vk::Buffer& scene,const regression::FrameCase& c,unsigned fault)
+    {
+        const auto n=c.p.bodies,cap=unsigned(c.nodes.size());
+        const auto input=std::make_unique<C>();
+        if(!api.init() || !buffers.v.create(api.ctx,n*4,true) ||
+           !buffers.r.create(api.ctx,sizeof(C::Data),true) ||
+           !buffers.m.create(api.ctx,api.bytes(cap,true),true)) return false;
+        std::memcpy(buffers.r.mapped,&input->writes,sizeof(C::Data));
+        std::memset(buffers.m.mapped,0,size_t(buffers.m.size));
+        auto* ids=static_cast<unsigned*>(buffers.v.mapped);
+        auto* flags=static_cast<unsigned*>(buffers.m.mapped)+api.flagsOffset(cap)/4;
+        for(unsigned i=0;i<n;++i)
+        {
+            ids[i]=c.slots[i+c.p.start].node;
+            flags[ids[i]]=api.live;
+        }
+        if(fault==api.duplicate) ids[n-1]=ids[0];
+        return api.prepare(scene,buffers.v,buffers.r,buffers.m,cap,true) &&
+               api.resetStatus(cmd) && (fault==32768 || transfer(cmd,n,true));
+    }
+    bool failed(unsigned error)
+    {
+        const auto input=std::make_unique<C>();
+        return *static_cast<unsigned*>(buffers.m.mapped)==error &&
+               !std::memcmp(buffers.r.mapped,&input->writes,sizeof(C::Data));
+    }
+    bool transfer(VkCommandBuffer cmd,unsigned n,bool write)
+    {
+        VkDeviceSize offset=0;
+        for(unsigned field=0;field<5;++field)
+        {
+            if(write ? !api.write(cmd,PxRigidDynamicGPUAPIWriteType::Enum(field),n,0,offset) :
+                       !api.read(cmd,PxRigidDynamicGPUAPIReadType::Enum(field),n,0,offset)) return false;
+            offset+=C::count*(field ? 12 : 28);
+        }
+        return true;
+    }
+    bool check(const regression::FrameCase& c,const vk::TgsBodySim* sims,const vk::TgsNode* nodes)
+    {
+        if(*static_cast<unsigned*>(buffers.m.mapped)) return false;
+        const auto& out=*static_cast<const C::Data*>(buffers.r.mapped);
+        // The COM frame is identity here. Check every packed getter against
+        // the exact GPU results, then the full frame against CUDA below.
+        for(unsigned i=0;i<c.p.bodies;++i)
+        {
+            const unsigned id=c.slots[i+c.p.start].node;
+            const auto& s=sims[id];
+            if(std::memcmp(out.pose[i],&s.rotation,16) || std::memcmp(out.pose[i]+4,&s.position,12) ||
+               std::memcmp(out.vectors[0][i],&s.linearMass,12) || std::memcmp(out.vectors[1][i],&s.angularClamp,12) ||
+               std::memcmp(out.vectors[2][i],&nodes[id].linearAcceleration,12) ||
+               std::memcmp(out.vectors[3][i],&nodes[id].angularAcceleration,12)) return false;
+        }
+        return true;
+    }
+};
+
 struct FrameState
 {
     DeviceBuffers retained;
@@ -171,7 +234,14 @@ bool runFrame(vk::TgsBodies& pass,std::istream& ref,regression::FrameCase& c,Con
             }
         }
     }
-    const vk::FrameStream frame={d[8],d[6],uint32_t(c.nodes.size()),1.f/c.invDt,c.substepForces,c.stabilize,fromGraph};
+    std::unique_ptr<FrameDirectIO> direct;
+    if(c.direct)
+    {
+        direct=std::make_unique<FrameDirectIO>(pass.ctx);
+        if(!direct->begin(cmd,d[8],c,expectedStatus)) return false;
+    }
+    const vk::FrameStream frame={d[8],d[6],uint32_t(c.nodes.size()),1.f/c.invDt,c.substepForces,c.stabilize,fromGraph,
+                                 c.direct,false,false,direct ? &direct->buffers.m : nullptr};
     if(!buf.upload(cmd,0,c.velocities.data(),c.velocities.size()*16) ||
        !buf.upload(cmd,1,input ? nullptr : c.refs.data(),c.refs.size()*4) ||
        !buf.upload(cmd,2,c.active.data(),c.active.size()*4) ||
@@ -182,6 +252,7 @@ bool runFrame(vk::TgsBodies& pass,std::istream& ref,regression::FrameCase& c,Con
                   (c.historyStep<=1 && !buf.upload(cmd,7,cache.data(),cache.size())))) ||
        !pass.initialize(layout,d[0],d[1],d[2],d[3],d[4],c.accelerationStep,c.invDt,input,source,&frame) ||
        !pass.solveContactIsland(c.positions,c.velocitiesCount,c.substepForces)) return false;
+    if(direct && !direct->transfer(cmd,c.p.bodies,false)) return false;
     barrier(cmd,compute|copy,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,copy,VK_ACCESS_TRANSFER_READ_BIT);
     for(unsigned i:{3u,4u,6u,8u}) buf.download(cmd,i,i);
     if(input) buf.download(cmd,7,7);
@@ -193,6 +264,7 @@ bool runFrame(vk::TgsBodies& pass,std::istream& ref,regression::FrameCase& c,Con
     const auto status=*static_cast<const uint32_t*>(h[4].mapped);
     if(expectedStatus)
     {
+        if(direct && !direct->failed(expectedStatus)) return false;
         if(status!=expectedStatus) std::fprintf(stderr,"TGS validation status %u\n",status);
         const size_t first=expectedStatus==65536 ? c.frames.size()*sizeof(c.frames[0]) : 0;
         return status==expectedStatus && checkBytes(h[8].mapped,scene.data(),c.sims.size()*sizeof(c.sims[0]),"saved bodies") &&
@@ -236,6 +308,7 @@ bool runFrame(vk::TgsBodies& pass,std::istream& ref,regression::FrameCase& c,Con
     if(!read(c.sims) || !read(c.nodes) || !read(c.slots) || !read(c.frames)) return false;
     const auto* sims=static_cast<const vk::TgsBodySim*>(h[8].mapped);
     const auto* nodes=reinterpret_cast<const vk::TgsNode*>(sims+c.sims.size());
+    if(direct && !direct->check(c,sims,nodes)) return false;
     const auto* slots=reinterpret_cast<const vk::TgsBodySlot*>(nodes+c.nodes.size());
     const auto* frames=static_cast<const vk::TgsPrepBody*>(h[6].mapped);
     const auto* bodies=static_cast<const vk::TgsBodyData*>(h[3].mapped);

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "RigidMath.slangh"
 struct Body {
     float4 linearVelocity, angularVelocity, rotation, deltaScale;
     float4 inertia0, inertia1, inertia2, externalLinear, externalAngular;
@@ -28,11 +29,19 @@ float3 solverAcceleration(uint id, float3 accel)
     float3 x = bodies[id].inertia0.xyz;
     float3 y = bodies[id].inertia1.xyz;
     float3 z = bodies[id].inertia2.xyz;
-    float3 r = cross(y,z);
-    float det = dot(x,r);
+    // PxMat33::getDeterminant uses x dot (y cross z). Preserve which
+    // product rounds first. Reassociation can switch the singular branch
+    // when the body has a zero principal moment and a rotated mass frame.
+    precise float3 yz=y.zxy*z.yzx;
+    float3 r=mad(y.yzx,z.zxy,-yz);
+    precise float det=mad(x.z,r.z,mad(x.y,r.y,x.x*r.x));
     if (det == 0.0) return accel; // PxMat33::getInverse returns identity.
     float scale = 1.0 / det;
-    return float3(dot(r*scale,accel),dot(cross(z,x)*scale,accel),dot(cross(x,y)*scale,accel));
+    precise float3 xz=x.zzy*z.yxx,xy=x.zzy*y.yxx;
+    float3 second=mad(x.yxx,z.zzy,-xz)*float3(-1,1,-1);
+    float3 third=mad(x.yxx,y.zzy,-xy)*float3(1,-1,1);
+    precise float3 a=r*scale,b=second*scale,c=third*scale;
+    return float3(inner(a,accel),inner(b,accel),inner(c,accel));
 }
 
 void accelerate(uint id, uint dst, uint stride)

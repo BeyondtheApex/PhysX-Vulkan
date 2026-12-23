@@ -22,6 +22,8 @@ bool TgsFrame::prepare(const FrameStream& frame,const AverageParams& p,const Buf
     if(!p.bodies || frame.capacity<total-1 || frame.scene.size<FrameStream::bytes(frame.capacity,total) ||
        frame.frames.size<VkDeviceSize(total)*sizeof(TgsPrepBody) || !PxIsFinite(frame.dt) || frame.dt<=0)
         return false;
+    directState=frame.directState ? frame.directState->handle : VK_NULL_HANDLE;
+    solverStatus=status.handle;
     gravity.w=frame.dt;
     params={total,p.start,frame.capacity,p.outputBase,0,0,PxU32(frame.substepForces),PxU32(frame.stabilization),
             gravity,frameStatus,PxU32(frame.islandCounts),frame.reportAccelerations ? 1.f/frame.dt : 0.f,PxU32(frame.pgs)};
@@ -61,5 +63,16 @@ void TgsFrame::integrate(VkCommandBuffer cmd)
 {
     post.bind(cmd);
     dispatch(cmd,post,3,params.total-params.start);
+    if(directState)
+    {
+        VkMemoryBarrier barrier={};
+        barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&barrier,0,NULL,0,NULL);
+        const VkBufferCopy word={0,0,sizeof(PxU32)};
+        vkCmdCopyBuffer(cmd,solverStatus,directState,1,&word);
+    }
 }
 } }

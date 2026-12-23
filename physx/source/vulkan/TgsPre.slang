@@ -2,25 +2,7 @@
 #include "TgsFrame.slangh"
 [[vk::binding(2,0)]] RWStructuredBuffer<uint4> frames;
 
-struct Tensor { float3 x,y,z; };
-Tensor inertia(float4 q,float3 diagonal)
-{
-    float3 d=2.0*q.xyz;
-    // Match PxMat33(q), keeping the two diagonal subtractions in order.
-    // Form each signed cross term with the same rounded w product.
-    float3 oneMinus=mad(-d,q.xyz,float3(1));
-    float3 scaled=d.zyx*q.www;
-    float3 plus=mad(d.xxy,q.yzz,scaled);
-    float3 minus=mad(d.xxy,q.yzz,-scaled);
-    float3 rx=float3(mad(-d.z,q.z,oneMinus.y),minus.x,plus.y);
-    float3 ry=float3(plus.x,mad(-d.z,q.z,oneMinus.x),minus.z);
-    float3 rz=float3(minus.y,plus.z,mad(-d.y,q.y,oneMinus.x));
-    Tensor t;
-    t.x=float3(inner(diagonal*rx,rx),inner(diagonal*rx,ry),inner(diagonal*rx,rz));
-    t.y=float3(t.x.y,inner(diagonal*ry,ry),inner(diagonal*ry,rz));
-    t.z=float3(t.x.z,t.y.z,inner(diagonal*rz,rz));
-    return t;
-}
+#include "RigidInertia.slangh"
 float3 safeInverse(float3 v)
 {
     return float3(v.x==0 ? 0 : 1.0/v.x,v.y==0 ? 0 : 1.0/v.y,v.z==0 ? 0 : 1.0/v.z);
@@ -35,9 +17,11 @@ float3 gyroscopic(float4 q,float3 omega,float3 inverse,float dt)
 {
     float3 local=rotateInv(q,omega);
     float3 momentum=safeInverse(inverse)*local;
-    float3 next=mad(-cross(local,momentum),dt,momentum);
-    float denom=sqrt(inner(next,next));
-    next*=denom>0.0 ? sqrt(inner(momentum,momentum))/denom : 0.0;
+    float3 next=mad(-orderedCross(local,momentum),dt,momentum);
+    // The reciprocal consumes the rounded momentum length, not rsqrt.
+    precise float denom=sqrt(inner(next,next));
+    precise float ratio=denom>0.0 ? sqrt(inner(momentum,momentum))*(1.0/max(denom,1.17549435e-38)) : 0.0;
+    next*=ratio;
     return omega+rotate(q,mad(inverse,next,-local));
 }
 void validate(uint id,uint node)
@@ -77,6 +61,12 @@ void main(uint3 tid:SV_DispatchThreadID)
         if(id<p.capacity) scene[nodeBase(id)].x=0xffffffffu;
         return;
     }
+    if(p.stage==2)
+    {
+        // Save validation before header generation starts reporting other errors.
+        if(id==0 && p.frameStatus!=0) status[p.frameStatus]=status[0];
+        if(status[0]!=0) return;
+    }
     // The scene controller sets the public velocity to zero on deactivation
     // after the solver has integrated. CUDA includes this velocity change at
     // the next solve. Inactive nodes do not need the usual pre-solve snapshot.
@@ -96,9 +86,6 @@ void main(uint3 tid:SV_DispatchThreadID)
         validate(id,node);
         return;
     }
-    // Save validation before header generation starts reporting other errors.
-    if(id==0 && p.frameStatus!=0) status[p.frameStatus]=status[0];
-    if(status[0]!=0) return;
     uint f=id*8,b=id*12;
     for(uint j=0;j<12;++j) bodies[b+j]=0;
     bodies[b+2]=asuint(float4(0,0,0,1));
@@ -142,7 +129,10 @@ void main(uint3 tid:SV_DispatchThreadID)
     frames[f+6]=asuint(float4(tx.z,0));
     frames[f+7]=uint4(scene[k+10].w,meta.w,0,0);
     bodies[b]=asuint(lin);
-    bodies[b+1]=p.pgs!=0 ? asuint(ang) : asuint(float4(transform(mass.x,mass.y,mass.z,ang.xyz),ang.w));
+    // The pre-integration momentum product rounds the X column first.
+    precise float3 xTerm=mass.x*ang.x;
+    float3 momentum=mad(mass.z,ang.z,mad(mass.y,ang.y,xTerm));
+    bodies[b+1]=p.pgs!=0 ? asuint(ang) : asuint(float4(momentum,ang.w));
     bodies[b+3].w=asuint(scale);
     bodies[b+4]=frames[f+4];
     bodies[b+5]=frames[f+5];

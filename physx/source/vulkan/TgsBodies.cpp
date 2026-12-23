@@ -30,7 +30,7 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     const PxU64 total = PxU64(p.start)+p.bodies;
     // A conflicting status/velocity binding would let the preflight clear live
     // solver state. Reject aliases before recording any transfer or dispatch.
-    const Buffer* all[12] = {&velocities,&refs,&active,&bodies,&status};
+    const Buffer* all[13] = {&velocities,&refs,&active,&bodies,&status};
     PxU32 count=5;
     if(stream) all[count++]=&stream->data;
     if(raw)
@@ -50,6 +50,11 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
         if(raw && (input->frames.handle!=raw->source.handle || input->dt!=raw->dt)) return false;
         if(!stream && p.averageBase!=0) return false;
         all[count++]=&input->scene;
+        if(input->directState)
+        {
+            if(input->directState->size<sizeof(PxU32)) return false;
+            all[count++]=input->directState;
+        }
         if(!raw) all[count++]=&input->frames;
     }
     const JointStream* jointInput=stream ? stream->jointInput : NULL;
@@ -131,7 +136,15 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
         PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Invalid TGS partition plan");
         return false;
     }
-    vkCmdFillBuffer(cmd,status.handle,0,clearBytes,0);
+    if(input && input->directState)
+    {
+        // DirectRigid makes its status visible to transfer reads. Keep it
+        // intact until the frame's validation and integration finish.
+        const VkBufferCopy word={0,0,sizeof(PxU32)};
+        vkCmdCopyBuffer(cmd,input->directState->handle,status.handle,1,&word);
+        if(clearBytes>word.size) vkCmdFillBuffer(cmd,status.handle,word.size,clearBytes-word.size,0);
+    }
+    else vkCmdFillBuffer(cmd,status.handle,0,clearBytes,0);
     dependency(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
     hasFrame=input!=NULL;
     if(hasFrame) frame.gather(cmd);

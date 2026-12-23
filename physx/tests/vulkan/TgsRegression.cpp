@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "TgsFrameCases.h"
+#include "DirectRigid.h"
+#include "DirectRigidCases.h"
 #include "TgsBodies.h"
 #include "ForceThreshold.h"
 #include "PrimitiveCases.h"
@@ -49,6 +51,7 @@ struct Inputs
     ~Inputs() { v.destroy(ctx.device); r.destroy(ctx.device); m.destroy(ctx.device); }
 };
 
+#include "DirectRigidRegression.h"
 #include "TgsD6Regression.h"
 static bool run(vk::TgsAverage& kernel,std::istream& reference)
 {
@@ -781,6 +784,16 @@ bool testFrames(vk::TgsBodies& pass,std::istream& ref)
         if(fault==8) s.limitsDamping.z=-1;
         if(!test(c,fault>=3 ? 32768 : 16384)) return false;
     }
+    {
+        regression::FrameCase c(65,0,true,true,false);
+        c.direct=true;
+        // A rejected setter aborts the frame. A rejected frame must in turn
+        // suppress a valid getter instead of publishing stale device data.
+        if(!test(c,vk::DirectRigid::duplicate)) return false;
+        c.sims[c.slots[c.p.start].node].slop=std::numeric_limits<float>::infinity();
+        if(!test(c,32768)) return false;
+        std::printf("Direct rigid frame validation: both directions passed\n");
+    }
     if(!regression::visitFrames([&](regression::FrameCase& c) {
         if(c.mode==3 && c.step==1)
         {
@@ -1227,7 +1240,7 @@ int main(int argc,char** argv)
     {
         vk::TgsAverage kernel(*static_cast<vk::Context*>(context));
         vk::TgsBodies pipeline(*static_cast<vk::Context*>(context));
-        ok=testD6(kernel.ctx,reference) && testThresholdKernel(kernel.ctx) && testSleepingContacts() && testJointIslands() &&
+        ok=testDirectRigid(kernel.ctx,reference) && testD6(kernel.ctx,reference) && testThresholdKernel(kernel.ctx) && testSleepingContacts() && testJointIslands() &&
            run(kernel,reference) && runBodies(pipeline,reference);
     }
     context->release();

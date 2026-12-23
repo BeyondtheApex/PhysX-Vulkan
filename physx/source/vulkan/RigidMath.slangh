@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+float inner(float3 a,float3 b) {
+    precise float y=a.y*b.y;
+    return mad(a.z,b.z,mad(a.x,b.x,y));
+}
+float3 orderedCross(float3 a,float3 b)
+{
+    precise float3 term=a.zxy*b.yzx;
+    return mad(a.yzx,b.zxy,-term);
+}
+float3 rotate(float4 q,float3 v)
+{
+    float3 d=2.0*v;
+    return mad(q.xyz,inner(q.xyz,d),mad(d,mad(q.w,q.w,-0.5),orderedCross(q.xyz,d)*q.w));
+}
+float3 rotateInv(float4 q,float3 v) { return rotate(float4(-q.xyz,q.w),v); }
+float3 transform(float3 x,float3 y,float3 z,float3 v)
+{
+    precise float3 middle=y*v.y;
+    return mad(z,v.z,mad(x,v.x,middle));
+}

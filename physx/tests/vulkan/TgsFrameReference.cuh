@@ -39,6 +39,18 @@ struct CudaFrame
         CUDA_CALL(cudaMalloc(&core.solverBodySleepDataPool,n*sizeof(PxgSolverBodySleepData)));
         CUDA_CALL(cudaMalloc(&core.mBodySimPrevVelocitiesBufferDeviceData,capacity*sizeof(PxgBodySimVelocities)));
         CUDA_CALL(cudaMemset(core.mBodySimPrevVelocitiesBufferDeviceData,0,capacity*sizeof(PxgBodySimVelocities)));
+        if(c.direct)
+        {
+            regression::DirectCase input;
+            for(unsigned i=0;i<c.p.bodies;++i) input.ids[i]=c.slots[i+c.p.start].node;
+            auto* nodes=upload(input.ids,c.p.bodies);
+            auto* data=upload(&input.writes);
+            PxgUpdateActorDataDesc desc{};
+            desc.mBodySimBufferDeviceData=core.mBodySimBufferDeviceData;
+            auto* update=upload(&desc);
+            scatterDirect(data,nodes,update,core.mBodySimPrevVelocitiesBufferDeviceData,c.p.bodies);
+            CUDA_CALL(cudaFree(data)); CUDA_CALL(cudaFree(nodes)); CUDA_CALL(cudaFree(update));
+        }
         core.enableStabilization=c.stabilize;
         shared.dt=1.0f/c.invDt;
         preIntegrationLaunchTGS<<<(c.p.bodies+127)/128,128>>>(c.p.start,n,shared.dt,xyz(c.accelerationStep),
@@ -61,6 +73,24 @@ struct CudaFrame
         integrateCoreParallelLaunchTGS<<<(c.p.bodies+127)/128,128>>>(c.p.start,d,shared,islands,touches,interactions);
         CUDA_CALL(cudaGetLastError());
         const unsigned n=core.numSolverBodies,capacity=unsigned(c.nodes.size());
+        if(c.direct)
+        {
+            PxgRigidBodyAcceleration* accel;
+            const auto bytes=capacity*sizeof(regression::DirectCase::Pair);
+            CUDA_CALL(cudaMalloc(&accel,bytes));
+            CUDA_CALL(cudaMemset(accel,0,bytes));
+            computeRigidBodyAccelerations<<<(capacity+127)/128,128>>>(accel,core.mBodySimBufferDeviceData,
+                core.mBodySimPrevVelocitiesBufferDeviceData,capacity,c.invDt);
+            CUDA_CALL(cudaGetLastError());
+            std::vector<regression::DirectCase::Pair> results(capacity);
+            CUDA_CALL(cudaMemcpy(results.data(),accel,bytes,cudaMemcpyDeviceToHost));
+            CUDA_CALL(cudaFree(accel));
+            for(unsigned i=0;i<capacity;++i)
+            {
+                c.nodes[i].linearAcceleration=results[i].linear;
+                c.nodes[i].angularAcceleration=results[i].angular;
+            }
+        }
         std::vector<unsigned> inverse(capacity);
         std::vector<PxgSolverBodyData> prep(n);
         std::vector<PxgSolverTxIData> tx(n);
@@ -75,6 +105,7 @@ struct CudaFrame
         for(unsigned i=0;i<capacity;++i)
         {
             c.nodes[i].solverIndex=inverse[i];
+            if(c.direct) continue;
             c.nodes[i].previousLinear=unpack(previous[i].linearVelocity);
             c.nodes[i].previousAngular=unpack(previous[i].angularVelocity);
         }

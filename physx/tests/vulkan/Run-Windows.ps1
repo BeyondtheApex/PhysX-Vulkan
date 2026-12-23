@@ -55,6 +55,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
         if (!$cuda) {
             $dependencies = ninja -C $build -t deps
             if ($LASTEXITCODE -or !($dependencies -match 'vulkan[/\\]BroadPhase.inl') -or
+                !($dependencies -match 'vulkan[/\\]DirectRigid.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsAverage.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsBodies.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsContacts.inl') -or
@@ -108,6 +109,7 @@ function New-TgsReference {
     if (!$unit) { throw 'CUDA solver compile information missing' }
     # Use the upstream descriptor types and build defines, and link its actual kernel.
     $flags = [regex]::Matches($unit.command,'(?:-I|-D)(?:"[^"]+"|[^ ]+)') | ForEach-Object { $_.Value.Replace('"','') }
+    $direct = (Get-ChildItem $build -Recurse -Filter 'updateBodiesAndShapes.cu.obj').FullName
     $solver = (Get-ChildItem $build -Recurse -Filter 'solverMultiBlockTGS.cu.obj').FullName
     $prep = (Get-ChildItem $build -Recurse -Filter 'constraintBlockPrepTGS.cu.obj').FullName
     $d6 = (Get-ChildItem $build -Recurse -Filter 'constraintBlockPrePrep.cu.obj').FullName
@@ -143,7 +145,7 @@ function New-TgsReference {
                '-DsolveBlockPartitionTGSInternal=accurate_solveBlockPartitionTGSInternal'
     nvcc "-arch=sm_$CudaArch" -use_fast_math -ftz=true -prec-div=false -prec-sqrt=true -std=c++14 -Xcompiler=-MD @flags @rename -c $unit.file -o "$build/cone-control.obj"
     if ($LASTEXITCODE) { throw 'Friction cone control compilation failed' }
-    link /nologo "$build/tgs-driver.obj" "$build/cone-control.obj" $solver $prep $d6 $pre $initStatic $post $primitive $box $changeKernels $meshKernels $narrowKernels $hfMid $hfNarrow $postMeshKernels $mergeMeshKernels $finishMeshKernels "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib "/out:$bin/tgs-reference.exe"
+    link /nologo "$build/tgs-driver.obj" "$build/cone-control.obj" $solver $direct $prep $d6 $pre $initStatic $post $primitive $box $changeKernels $meshKernels $narrowKernels $hfMid $hfNarrow $postMeshKernels $mergeMeshKernels $finishMeshKernels "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib "/out:$bin/tgs-reference.exe"
     if ($LASTEXITCODE) { throw 'TGS reference link failed' }
     # A concurrent replay must never see a truncated or partially written file.
     $pending = Join-Path $build ("tgs-" + [Guid]::NewGuid().ToString('N') + ".partial")
@@ -168,6 +170,11 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($bodyModule -match 'NoContraction') -or !($bodyModule -match ' Fma ') -or
         !($bodyModule -match 'ArrayStride 192$')) {
         throw 'TGS body shader lost FP32 arithmetic or storage layout requirements'
+    }
+    $direct = spirv-dis "$build/vulkan/DirectRigid.spv"
+    if ($LASTEXITCODE -or !($direct -match 'OpAtomicOr') -or !($direct -match ' Fma ') -or
+        !($direct -match 'NoContraction') -or ($direct -match 'OpGroupNonUniform|OpTypeFloat 16')) {
+        throw 'Direct rigid validation, FP32 arithmetic or subgroup independence lost'
     }
     $pre = spirv-dis "$build/vulkan/TgsPre.spv"
     if ($LASTEXITCODE -or !($pre -match 'OpAtomicCompareExchange') -or !($pre -match 'OpAtomicOr') -or
@@ -289,7 +296,7 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($changes -match 'OpControlBarrier') -or ($changes -match 'OpAtomicIAdd')) {
         throw 'Contact compaction lost workgroup barriers or stable indexing'
     }
-    $kernels = 'Context','ComputePass','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ForceThreshold','PrimitiveNphase','MeshMidphase','PrimitiveManagers','RigidPartition','ContactChanges','ContactEvents' | ForEach-Object { "$objects/$_.cpp.obj" }
+    $kernels = 'Context','ComputePass','DirectRigid','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ForceThreshold','PrimitiveNphase','MeshMidphase','PrimitiveManagers','RigidPartition','ContactChanges','ContactEvents' | ForEach-Object { "$objects/$_.cpp.obj" }
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsContactManager.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsIslandSim.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsSimpleIslandManager.cpp.obj"

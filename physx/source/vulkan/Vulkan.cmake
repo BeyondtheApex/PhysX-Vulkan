@@ -7,6 +7,12 @@ set(_vk_gen "${CMAKE_CURRENT_BINARY_DIR}/vulkan")
 file(MAKE_DIRECTORY "${_vk_gen}")
 function(px_compile_compute name)
     set(includes "")
+    if(name MATCHES "^(TgsPre|TgsPost|TgsBodies|DirectRigid)$")
+        list(APPEND includes "${_vk_src}/RigidMath.slangh")
+    endif()
+    if(name MATCHES "^(TgsPre|DirectRigid)$")
+        list(APPEND includes "${_vk_src}/RigidInertia.slangh")
+    endif()
     if(name MATCHES "^Tgs(Pre|Post)$")
         list(APPEND includes "${_vk_src}/TgsFrame.slangh")
     elseif(name STREQUAL "TgsContacts")
@@ -75,6 +81,7 @@ px_compile_compute(TgsJointSolve -emit-spirv-via-glsl -capability GLSL_400+GL_AR
 px_compile_compute(TgsJointPrep -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(TgsD6 -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(TgsPrep -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
+px_compile_compute(DirectRigid -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(TgsPre -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(TgsPost -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(PrimitiveNphase -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
@@ -84,7 +91,7 @@ px_compile_compute(HullPcmNphase -emit-spirv-via-glsl -capability GLSL_400+GL_AR
 px_compile_compute(PolyNphase -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(TgsPrimitive)
 px_compile_compute(ContactChanges)
-target_sources(PhysX PRIVATE "${_vk_src}/Context.cpp" "${_vk_src}/ComputePass.cpp"
+target_sources(PhysX PRIVATE "${_vk_src}/Context.cpp" "${_vk_src}/DirectRigid.cpp" "${_vk_src}/ComputePass.cpp"
     "${_vk_src}/MeshMidphase.cpp" "${_vk_src}/ForceThreshold.cpp" "${_vk_src}/ContactModify.cpp"
     "${_vk_src}/PrimitiveNphase.cpp" "${_vk_src}/PrimitiveManagers.cpp" "${_vk_src}/RigidPartition.cpp" "${_vk_src}/ContactChanges.cpp" "${_vk_src}/ContactEvents.cpp"
     "${_vk_src}/BroadPhase.cpp" "${_vk_src}/TgsAverage.cpp" "${_vk_src}/TgsBodies.cpp" "${_vk_src}/TgsContacts.cpp"

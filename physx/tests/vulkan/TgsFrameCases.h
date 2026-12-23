@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "TgsStaticCases.h"
+#include "DirectRigidCases.h"
 #include "../../source/vulkan/TgsFrameData.h"
 
 namespace regression {
@@ -11,6 +12,7 @@ struct FrameCase : StaticCase
     std::vector<physx::vk::TgsNode> nodes;
     std::vector<physx::vk::TgsBodySlot> slots;
     bool stabilize;
+    bool direct=false;
     unsigned mode,step=0;
     FrameCase(uint32_t pairs,unsigned contactMode,bool forces,bool stabilization,bool realtime)
         : StaticCase(pairs,contactMode==2,3,contactMode>=3 ? 1 : 5,true),sims(2*bodies.size()+7),nodes(sims.size()),
@@ -114,6 +116,14 @@ template<typename Visitor> bool visitFrames(Visitor&& visit,bool reference)
                         FrameCase c(pairs,mode,forces,stabilize,realtime);
                         if(!visit(c)) return false;
                     }
+    // Replay GPU setters, integration and acceleration reporting together.
+    for(bool forces:{false,true})
+        for(bool stabilize:{false,true})
+        {
+            FrameCase c(65,0,forces,stabilize,false);
+            c.direct=true;
+            if(c.p.bodies>DirectCase::count || !visit(c)) return false;
+        }
     // Consecutive steps on the same GPU state, including transitions to sleep.
     std::vector<FrameCase::Sim> previous;
     for(unsigned i=1;i<=12;++i)
