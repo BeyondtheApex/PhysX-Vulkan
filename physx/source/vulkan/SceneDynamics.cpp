@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneDynamics.h"
 #include "SceneBodies.h"
+#include "SceneRead.h"
 #include "SceneShapes.h"
 #include "ScenePoses.h"
 #include "BroadPhase.h"
@@ -134,6 +135,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     ComputePass meshForces;
     TgsBodies solver;
     SceneBodies sceneBodies;
+    SceneRead reader;
     SceneShapes sceneShapes;
     ScenePoses scenePoses;
     RigidPartition partition;
@@ -199,7 +201,7 @@ public:
         : Dy::Context(islands,allocator,allocator,low.getSimStats(),desc.maxBiasCoefficient,
                       desc.getTolerancesScale().length,id,desc.flags),
           ll(low),bp(broad),bounds(shapeBounds),np(sceneDevice(bp)),modify(np.ctx),thresholds(np.ctx),
-          mesh(np.ctx),geometryCache(np.ctx),meshQueries(np.ctx),meshForces(np.ctx),solver(np.ctx),sceneBodies(np.ctx),
+          mesh(np.ctx),geometryCache(np.ctx),meshQueries(np.ctx),meshForces(np.ctx),solver(np.ctx),sceneBodies(np.ctx),reader(np.ctx),
           sceneShapes(np.ctx,shapeCache(bp)),scenePoses(np.ctx),partition(islands),
           maxPartitions(desc.gpuMaxNumPartitions),staticWidth(desc.gpuMaxNumStaticPartitions),
           substeps(desc.flags & PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS),
@@ -218,6 +220,12 @@ public:
     void setSimulationController(PxsSimulationController* c) override { mSimulationController=c; }
     PxSolverType::Enum getSolverType() const override { return pgs ? PxSolverType::ePGS : PxSolverType::eTGS; }
     void mergeResults() override {}
+    bool read(const NpScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& request)
+    {
+        return &context==&np.ctx && !hasBroadPhaseError(bp) &&
+               reader.submit(scene,sceneBodies,request,reportsReady,mIslandManager.getAccurateIslandSim().getNbNodes());
+    }
+    vk::Context& deviceContext() { return np.ctx; }
     void retire(PxU32 node) { sceneBodies.retire(node); }
     void invalidate(PxU32 id) { sceneShapes.invalidate(id); }
     const RigidShapeResult* integrated(PxU32 id) const
@@ -796,7 +804,7 @@ bool SceneDynamics::solve()
                             ((PxU64(indexCount)+3)/4)*16;
     const PxU64 forceOffset=(PxU64(previousPatches)+patches)*sizeof(TgsFrictionCache);
     const PxU64 forceBytes=impulseBytes(modify.points,modify.owners.size());
-    if(!sceneBodies.prepare(capacity,start,total,reportAccelerations) || !reserve(Source,sourceBytes,true) ||
+    if(!reader.wait() || !sceneBodies.prepare(capacity,start,total,reportAccelerations) || !reserve(Source,sourceBytes,true) ||
        !reserve(Velocities,(output+3*PxU64(total))*16) || !reserve(Refs,spans*4) ||
        !reserve(Active,PxU64(total)*((p.slabs+31)/32)*4) || !reserve(Bodies,PxU64(total)*sizeof(TgsBodyData)) ||
        (entries && !reserve(Cache,forceOffset+forceBytes))) return false;
@@ -1122,6 +1130,16 @@ void invalidateShape(Dy::Context& dynamics,PxU32 id)
 const RigidShapeResult* integratedShape(const Dy::Context& dynamics,PxU32 id)
 {
     return static_cast<const SceneDynamics&>(dynamics).integrated(id);
+}
+
+PxVulkanContext& dynamicsDevice(Dy::Context& dynamics)
+{
+    return static_cast<SceneDynamics&>(dynamics).deviceContext();
+}
+
+bool readDynamics(Dy::Context& dynamics,const NpScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& request)
+{
+    return static_cast<SceneDynamics&>(dynamics).read(scene,context,request);
 }
 
 void retireBody(Dy::Context& dynamics,PxU32 node)

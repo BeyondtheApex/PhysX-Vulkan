@@ -27,6 +27,7 @@ class Context final : public PxVulkanContext, public PxUserAllocated
     PxMutex queueLock;
 public:
     VkInstance instance = VK_NULL_HANDLE;
+    VkPhysicalDevice physical = VK_NULL_HANDLE;
     VkPhysicalDeviceProperties properties = {};
     VkPhysicalDeviceMemoryProperties memory = {};
     VkDevice device = VK_NULL_HANDLE;
@@ -36,6 +37,7 @@ public:
     ~Context() override;
     bool init(const PxVulkanContextDesc&);
     bool submit(VkCommandBuffer cmd, VkFence done);
+    VkResult submit(const VkSubmitInfo& info,VkFence done);
     const char* getDeviceName() const override { return properties.deviceName; }
     void acquireReference() override { PxAtomicIncrement(&refs); }
     void release() override { if(!PxAtomicDecrement(&refs)) PX_DELETE_THIS; }

@@ -59,6 +59,11 @@ public:
     bool hasBody(PxU32 node) const { return node<known.size() && known[node]!=Empty; }
     // Active reports precede the last velocity delta of deactivated nodes.
     const TgsVector* acceleration(PxU32 node,PxU32& lastNode) const;
+    PxU32 nodeCapacity() const { return capacity; }
+    bool activeReport(PxU32 node) const
+    {
+        return reportAccelerations && hasBody(node) && reportMap[node]<staged;
+    }
     PxU32 reportedBodies() const { return reportCount; }
     PxU32 uploadedRows() const { return rows; }
 };

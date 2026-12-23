@@ -513,6 +513,9 @@ class NpScene : public NpSceneAccessor, public PxUserAllocated
 	PX_FORCE_INLINE PxReal							getWakeCounterResetValueInternal()	const	{ return mWakeCounterResetValue;	}
 
 	PX_FORCE_INLINE bool							isDirectGPUAPIInitialized()				 	{ return mScene.isDirectGPUAPIInitialized(); }
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    const PxArray<NpRigidDynamic*>& getVulkanDynamics() const { return mRigidDynamics; }
+#endif
 
 	PX_FORCE_INLINE PxReal							getElapsedTime()					const	{ return mElapsedTime;				}
 

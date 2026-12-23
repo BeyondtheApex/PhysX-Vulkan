@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
+#ifndef TEST_CUDA
+#include "PxVulkanDirectGPUAPI.h"
+#endif
 #include "PxPhysicsAPI.h"
 #include "extensions/PxDefaultAllocator.h"
 #include "extensions/PxDefaultCpuDispatcher.h"
@@ -335,6 +338,7 @@ static PxShape* triangleSurface(PxPhysics& physics,PxMaterial& material,unsigned
 #include "JointSceneRegression.h"
 #include "D6SceneRegression.h"
 #include "PgsSceneRegression.h"
+#include "SceneReadRegression.h"
 
 enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest, HullRest, CapsuleRest, CapsuleImpact,
                  SphereOnHull, CapsuleOnHull, BoxOnHull, HullOnHull, SphereOnMesh, MeshCorner, MeshWake, MeshPocket, CapsuleOnMesh,
@@ -962,6 +966,8 @@ int main(int argc,char** argv)
         ok &= pgsscene::test(*physics,*context,dynamics,pgsscene::Mode(mode));
     for(auto solver : {PxSolverType::eTGS,PxSolverType::ePGS})
         ok &= integratedQueries(*physics,*context,dynamics,solver);
+    for(auto solver : {PxSolverType::eTGS,PxSolverType::ePGS})
+        if(!sceneread::test(*physics,*context,dynamics,solver)) { std::puts("scene rigid reads failed"); ok=false; }
     ok &= std::fclose(dynamics)==0;
     ok &= testManagerChurn(*physics,*context,BoxChurn);
     ok &= testManagerChurn(*physics,*context,PlaneChurn);
@@ -973,6 +979,7 @@ int main(int argc,char** argv)
     for(auto mode : {CapsuleRest,CapsuleOnHull,BoxOnHull,HullOnHull})
         ok &= testDynamicsTrace(*physics,*context,nullptr,mode,0,false);
     if(!testRollback(*context,errors)) { std::puts("rollback failed"); ok=false; }
+    if(!sceneread::edgeCases(*physics,*context)) { std::puts("scene read edge cases failed"); ok=false; }
     if(!testNoFallback(*physics,errors)) { std::puts("CPU substitution guard failed"); ok=false; }
     for(auto mode : {CpuHull,CpuMesh})
         if(!testRejectedPair(*physics,*context,errors,mode)) { std::puts("geometry guard failed"); ok=false; }

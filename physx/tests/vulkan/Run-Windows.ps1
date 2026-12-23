@@ -56,6 +56,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
             $dependencies = ninja -C $build -t deps
             if ($LASTEXITCODE -or !($dependencies -match 'vulkan[/\\]BroadPhase.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneBodies.inl') -or
+                !($dependencies -match 'vulkan[/\\]SceneRead.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneShapes.inl') -or
                 !($dependencies -match 'vulkan[/\\]ScenePoses.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneMeshQueries.inl') -or
@@ -100,7 +101,8 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
         $deps = dumpbin /dependents "$bin/PhysX_64.dll"
         if ($LASTEXITCODE -or ($deps -match '(nvcuda|cudart|PhysXGpu)')) { throw 'Unexpected CUDA dependency' }
     }
-    cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG $define "/I$sdk/include" "$PSScriptRoot/BroadPhaseRegression.cpp" "/Fo$build/bp.obj" "/Fe$bin/bp.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib PhysXExtensions_static_64.lib
+    $client = if (!$cuda) { @("/I$env:VULKAN_SDK/Include","$env:VULKAN_SDK/Lib/vulkan-1.lib") } else { @() }
+    cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG $define "/I$sdk/include" @client "$PSScriptRoot/BroadPhaseRegression.cpp" "/Fo$build/bp.obj" "/Fe$bin/bp.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib PhysXExtensions_static_64.lib
     if ($LASTEXITCODE) { throw "$Backend test compile failed" }
     & "$bin/bp.exe" "$build/bp.trace" "$build/scene.trace" 2>&1 | Tee-Object -FilePath "$build/bp.log"
     if ($LASTEXITCODE -or (Select-String -Path "$build/bp.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
@@ -199,6 +201,11 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($direct -match 'OpAtomicOr') -or !($direct -match ' Fma ') -or
         !($direct -match 'NoContraction') -or ($direct -match 'OpGroupNonUniform|OpTypeFloat 16')) {
         throw 'Direct rigid validation, FP32 arithmetic or subgroup independence lost'
+    }
+    $read = spirv-dis "$build/vulkan/SceneRead.spv"
+    if ($LASTEXITCODE -or !($read -match 'OpAtomicOr') -or !($read -match ' Fma ') -or
+        !($read -match 'NoContraction') -or ($read -match 'OpGroupNonUniform|OpTypeFloat 16')) {
+        throw 'Public rigid read validation, FP32 arithmetic or subgroup independence lost'
     }
     $pre = spirv-dis "$build/vulkan/TgsPre.spv"
     if ($LASTEXITCODE -or !($pre -match 'OpAtomicCompareExchange') -or !($pre -match 'OpAtomicOr') -or

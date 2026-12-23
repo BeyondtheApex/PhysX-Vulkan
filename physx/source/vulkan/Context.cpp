@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "Context.h"
+#include "PxVulkanDirectGPUAPI.h"
 
 namespace physx { namespace vk {
 
@@ -58,6 +59,7 @@ bool Context::init(const PxVulkanContextDesc& desc)
             "Requested hardware device with Vulkan 1.2 compute support was not found");
         return false;
     }
+    physical=selected;
     vkGetPhysicalDeviceMemoryProperties(selected, &memory);
     float priority = 1.0f;
     VkDeviceQueueCreateInfo qi = {};
@@ -80,12 +82,13 @@ bool Context::submit(VkCommandBuffer cmd, VkFence done)
     si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd;
-    VkResult result;
-    {
-        PxMutex::ScopedLock lock(queueLock);
-        result = vkQueueSubmit(queue, 1, &si, done);
-    }
-    return check(result, "submit compute commands");
+    return check(submit(si,done), "submit compute commands");
+}
+
+VkResult Context::submit(const VkSubmitInfo& info,VkFence done)
+{
+    PxMutex::ScopedLock lock(queueLock);
+    return vkQueueSubmit(queue,1,&info,done);
 }
 
 bool Buffer::create(Context& ctx, VkDeviceSize bytes, bool host, bool indirectDispatch)
@@ -137,6 +140,17 @@ void Buffer::destroy(VkDevice device)
     *this = Buffer();
 }
 } }
+
+physx::PxVulkanDevice physx::PxGetVulkanDevice(PxVulkanContext& context)
+{
+    auto& c=static_cast<vk::Context&>(context);
+    return {c.instance,c.physical,c.device,c.family};
+}
+
+VkResult physx::PxSubmitVulkan(PxVulkanContext& context,const VkSubmitInfo& info,VkFence fence)
+{
+    return static_cast<vk::Context&>(context).submit(info,fence);
+}
 
 physx::PxVulkanContext* physx::PxCreateVulkanContext(PxFoundation& foundation, const PxVulkanContextDesc& desc)
 {

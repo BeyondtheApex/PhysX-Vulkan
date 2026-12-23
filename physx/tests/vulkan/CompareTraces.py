@@ -273,6 +273,28 @@ def compare_integrated_shapes(expected, actual):
     print(f"240 integrated shape queries match, max distance difference {worst:.9g}")
 
 
+def compare_direct_reads(expected, actual):
+    if len(expected) != 2*4*513 or len(expected) != len(actual):
+        raise ValueError("Incomplete public rigid read trace")
+    maxima = [0.0]*5
+    for index, (a, b) in enumerate(zip(expected, actual)):
+        batch, element = divmod(index, 513)
+        solver, frame = divmod(batch, 4)
+        header = ["dr", str(1-solver), str(frame), str(element)]
+        left, right = a.split(), b.split()
+        if len(left) != 23 or len(right) != 23 or left[:4] != header or right[:4] != header:
+            raise ValueError(f"Invalid rigid read record: {a} / {b}")
+        for col, (x, y) in enumerate(zip(left[4:], right[4:])):
+            field = 0 if col < 7 else 1+(col-7)//3
+            diff = abs(float(x)-float(y))
+            # Same limits on velocity and acceleration as the frame tests.
+            bound = 2**-20 if not field else (64 if field >= 3 else 1)*2**-23
+            if not math.isfinite(diff) or diff > bound:
+                raise ValueError(f"Public rigid read column {col} differs: {a} / {b}")
+            maxima[field] = max(maxima[field], diff)
+    print(f"{len(actual)} public direct reads, max abs pose/velocity/acceleration: {maxima}")
+
+
 def compare_scenes(reference: Path, candidate: Path):
     # Event timing and multiplicity are exact. The remaining columns are
     # unrounded FP32 output printed with nine significant digits.
@@ -345,8 +367,10 @@ def compare_scenes(reference: Path, candidate: Path):
         print(f"Scene joints {solver}")
         compare_joints(expected[joints:stop], actual[joints:stop])
         joints = stop
-    compare_pgs(expected[joints:-240], actual[joints:-240])
-    compare_integrated_shapes(expected[-240:], actual[-240:])
+    end = len(expected)-2*4*513
+    compare_pgs(expected[joints:end-240], actual[joints:end-240])
+    compare_integrated_shapes(expected[end-240:end], actual[end-240:end])
+    compare_direct_reads(expected[end:], actual[end:])
 
 
 if __name__ == "__main__":

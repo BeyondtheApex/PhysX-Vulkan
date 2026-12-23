@@ -5,6 +5,9 @@
 
 namespace physx {
 class PxSceneDesc;
+class NpScene;
+class PxVulkanContext;
+struct PxVulkanRigidRead;
 class PxsContext;
 class PxvNphaseImplementationFallback;
 namespace Cm { class VirtualAllocatorCallback; class PinnableBitMap; }
@@ -14,6 +17,8 @@ namespace Bp { class BroadPhase; class BoundsArray; }
 namespace Dy { class Context; }
 namespace vk {
 struct RigidShapeResult;
+PxVulkanContext& dynamicsDevice(Dy::Context&);
+bool readDynamics(Dy::Context&,const NpScene&,PxVulkanContext&,const PxVulkanRigidRead&);
 void publishShapes(const Dy::Context&,const Sc::BodySim&,const Sc::UpdateCachedParams&,Cm::PinnableBitMap&);
 void invalidateShape(Dy::Context& dynamics,PxU32 id);
 const RigidShapeResult* integratedShape(const Dy::Context& dynamics,PxU32 id);
