@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+// 128 managers per group, relative offsets followed by group sums.
+// One invocation per manager, independent of the native subgroup size.
+groupshared uint prefix[128];
+uint rankRoots(uint lane,uint n,out uint total)
+{
+    prefix[lane]=n;
+    GroupMemoryBarrierWithGroupSync();
+    for(uint step=1;step<128;step*=2)
+    {
+        uint j=(lane+1)*step*2-1;
+        if(j<128) prefix[j]+=prefix[j-step];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    total=prefix[127];
+    GroupMemoryBarrierWithGroupSync();
+    if(lane==0) prefix[127]=0;
+    GroupMemoryBarrierWithGroupSync();
+    for(uint step=64;step>0;step/=2)
+    {
+        uint j=(lane+1)*step*2-1;
+        if(j<128)
+        {
+            uint left=prefix[j-step];
+            prefix[j-step]=prefix[j];
+            prefix[j]+=left;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    uint result=prefix[lane];
+    GroupMemoryBarrierWithGroupSync();
+    return result;
+}

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "RigidMath.slangh"
-struct Params { uint count,width,directions,limit; };
+struct Params { uint count,width,directions,limit,managers; };
 [[vk::push_constant]] ConstantBuffer<Params> pc;
 [[vk::binding(3,0)]] RWStructuredBuffer<uint> atlas;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> meshes;
@@ -10,8 +10,10 @@ struct Params { uint count,width,directions,limit; };
 [numthreads(128,1,1)]
 void main(uint3 tid:SV_DispatchThreadID)
 {
-    uint i=tid.x+tid.y*pc.width;
-    if(i>=pc.count) return;
+    uint4 dispatch=descriptors[7*pc.directions+5*pc.managers];
+    uint i=tid.x+tid.y*dispatch.x*128;
+    if(i>=dispatch.w) return;
+    if(i>=pc.count) { InterlockedOr(atlas[0],128u); return; }
     // Sorted ranges avoid an uploaded job record for every triangle.
     uint lo=0,hi=pc.directions;
     while(lo+1<hi)

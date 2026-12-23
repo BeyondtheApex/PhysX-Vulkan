@@ -8,9 +8,9 @@ void order(VkCommandBuffer cmd)
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_SHADER_WRITE_BIT;
-    b.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+    b.dstAccessMask=VK_ACCESS_INDIRECT_COMMAND_READ_BIT|VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
     const VkPipelineStageFlags gpu=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT;
-    vkCmdPipelineBarrier(cmd,gpu,gpu,0,1,&b,0,nullptr,0,nullptr);
+    vkCmdPipelineBarrier(cmd,gpu,gpu|VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,0,1,&b,0,nullptr,0,nullptr);
 }
 }
 
@@ -25,7 +25,7 @@ bool SDFMeshes::grow(Buffer& buffer,VkDeviceSize bytes,bool host)
     if(buffer.size>=bytes) return true;
     const VkDeviceSize limit=assemble.ctx.properties.limits.maxStorageBufferRange;
     Buffer temp;
-    if(bytes>limit || !temp.create(assemble.ctx,PxMin(limit,bytes+bytes/2),host))
+    if(bytes>limit || !temp.create(assemble.ctx,PxMin(limit,bytes+bytes/2),host,&buffer==&pairs))
     {
         temp.destroy(assemble.device);
         return false;
@@ -86,8 +86,8 @@ bool SDFMeshes::add(const SceneMeshes& geometry,const SceneShapeCache& cache,
     const VkDeviceSize n=VkDeviceSize(triangles)+(field1 ? x.triangles : 0)+(field0 ? y.triangles : 0);
     const PxU32 m=directions+PxU32(field0)+PxU32(field1);
     const VkDeviceSize limit=assemble.ctx.properties.limits.maxStorageBufferRange;
-    if(n*sizeof(SdfTriangle)>limit || VkDeviceSize(m)*(sizeof(SdfPair)+sizeof(SdfSource))+
-       VkDeviceSize(expected)*sizeof(SdfFrame)>limit ||
+    if(n>PX_MAX_U32 || VkDeviceSize(m)*(sizeof(SdfPair)+sizeof(SdfSource))+
+       VkDeviceSize(expected)*(sizeof(SdfFrame)+sizeof(SdfOverlap))+16*(1+(expected+127)/128)>limit ||
        !poses.collect(cache,a.id,a.pose,a.distance) || !poses.collect(cache,b.id,b.pose,b.distance)) return false;
     job.firstRoot=triangles;
     job.firstPair=directions;
@@ -111,17 +111,28 @@ bool SDFMeshes::record(VkCommandBuffer cmd,const SceneMeshes& geometry,const Sce
        atlas.handle==roots.handle || atlas.handle==pairs.handle ||
        atlas.size>assemble.ctx.properties.limits.maxStorageBufferRange ||
        atlas.size<4*(VkDeviceSize(slots)+1) || !geometry.buffer().handle || !geometry.size()) return false;
+    static const PxU32 overlapCode[]={
+#include "SDFOverlap.inl"
+    };
+    static const PxU32 scanCode[]={
+#include "SDFMeshScan.inl"
+    };
     static const PxU32 buildCode[]={
 #include "SDFMeshPairs.inl"
     };
     static const PxU32 expandCode[]={
 #include "SDFMeshRoots.inl"
     };
-    if((!assemble.pipeline && (assemble.pool || !assemble.create(buildCode,sizeof(buildCode),sizeof(Params),4))) ||
+    // Bound speculative allocation on broadphase spikes. Keep the high
+    // water mark for subsequent frames and grow to measured demand.
+    const PxU32 initial=PxMin(triangles,PxMax(65536u,capacity()));
+    if((!filter.pipeline && (filter.pool || !filter.create(overlapCode,sizeof(overlapCode),sizeof(Params),4))) ||
+       (!scan.pipeline && (scan.pool || !scan.create(scanCode,sizeof(scanCode),sizeof(Params),1))) ||
+       (!assemble.pipeline && (assemble.pool || !assemble.create(buildCode,sizeof(buildCode),sizeof(Params),4))) ||
        (!expand.pipeline && (expand.pool || !expand.create(expandCode,sizeof(expandCode),sizeof(Params),4))) ||
        !grow(packet,VkDeviceSize(expected)*sizeof(Job),true) || !grow(poseUpload,poses.uploadBytes(),true) ||
        !grow(transforms,poses.bytes(),false) || !grow(pairs,pairBytes(),false) ||
-       !grow(roots,VkDeviceSize(triangles)*sizeof(SdfTriangle),false)) return false;
+       !grow(roots,VkDeviceSize(initial)*sizeof(SdfTriangle),false)) return false;
     auto* dst=static_cast<Job*>(packet.mapped);
     for(PxU32 i=0;i<expected;++i)
     {
@@ -129,19 +140,14 @@ bool SDFMeshes::record(VkCommandBuffer cmd,const SceneMeshes& geometry,const Sce
         for(auto& s:dst[i].shapes) s.pose=poses.transform(s.pose);
     }
     if(!poses.record(cmd,cache,poseUpload,transforms)) return false;
-    auto dispatch=[&](ComputePass& stage,const Buffer* const* buffers,PxU32 count,PxU32 limit) {
-        stage.updateBindings(buffers,4);
-        stage.bind(cmd);
-        const PxU32 groups=(count+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
-        const Params p={count,width*128,directions,limit};
-        vkCmdPushConstants(cmd,stage.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
-        vkCmdDispatch(cmd,width,height,1);
-        order(cmd);
-    };
+    const Buffer* boxes[]={&packet,&transforms,&geometry.buffer(),&pairs};
+    dispatch(cmd,filter,boxes,expected,geometry.size());
+    const Buffer* sums[]={&pairs};
+    dispatch(cmd,scan,sums,1,capacity());
     const Buffer* descriptors[]={&packet,&transforms,&pairs,&atlas};
-    dispatch(assemble,descriptors,expected,slots);
+    dispatch(cmd,assemble,descriptors,expected,slots);
     const Buffer* vertices[]={&geometry.buffer(),&pairs,&roots,&atlas};
-    dispatch(expand,vertices,triangles,geometry.size());
+    dispatch(cmd,expand,vertices,capacity(),geometry.size());
     field=atlas.handle;
     fieldBytes=atlas.size;
     fieldSlots=slots;
@@ -149,9 +155,36 @@ bool SDFMeshes::record(VkCommandBuffer cmd,const SceneMeshes& geometry,const Sce
     return true;
 }
 
+void SDFMeshes::dispatch(VkCommandBuffer cmd,ComputePass& stage,const Buffer* const* buffers,
+                         PxU32 count,PxU32 limit)
+{
+    stage.updateBindings(buffers,&stage==&scan ? 1 : 4);
+    stage.bind(cmd);
+    const PxU32 groups=(count+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
+    const Params p={count,width*128,directions,limit,expected};
+    vkCmdPushConstants(cmd,stage.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+    if(&stage==&expand) vkCmdDispatchIndirect(cmd,pairs.handle,dispatchOffset());
+    else vkCmdDispatch(cmd,width,height,1);
+    order(cmd);
+}
+
+bool SDFMeshes::retryRoots(VkCommandBuffer cmd,const SceneMeshes& geometry,const Buffer& atlas,
+                           const SdfQueueStatus& status)
+{
+    if(!cmd || !recorded || status.error!=SdfQueueStatus::eROOT_OVERFLOW || status.published ||
+       status.requiredWork<=capacity() || status.requiredWork>triangles || owner!=&geometry ||
+       !geometry.ready(assemble.ctx) || geometry.revision()!=revision || field!=atlas.handle ||
+       fieldBytes!=atlas.size || !grow(roots,VkDeviceSize(status.requiredWork)*sizeof(SdfTriangle),false)) return false;
+    const Buffer* sums[]={&pairs};
+    dispatch(cmd,scan,sums,1,capacity());
+    const Buffer* vertices[]={&geometry.buffer(),&pairs,&roots,&atlas};
+    dispatch(cmd,expand,vertices,capacity(),geometry.size());
+    return true;
+}
+
 bool SDFMeshes::traverse(VkCommandBuffer cmd,SDFQueue& queue,const Buffer& atlas,PxU32 slots) const
 {
     return recorded && atlas.handle==field && atlas.size==fieldBytes && slots==fieldSlots && &queue.ctx==&assemble.ctx &&
-           queue.record(cmd,atlas,slots,roots,triangles,pairs,directions);
+           queue.record(cmd,atlas,slots,roots,capacity(),pairs,directions,PxU32(dispatchOffset()/4)+3);
 }
 } }

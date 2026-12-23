@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "RigidMath.slangh"
-struct Params { uint count,width,directions,limit; };
+struct Params { uint count,width,directions,limit,managers; };
 [[vk::push_constant]] ConstantBuffer<Params> pc;
 [[vk::binding(3,0)]] RWStructuredBuffer<uint> atlas;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> packet;
@@ -8,7 +8,7 @@ struct Params { uint count,width,directions,limit; };
 [[vk::binding(2,0)]] RWStructuredBuffer<uint4> descriptors;
 
 void direction(uint src,uint dst,uint index,uint first,uint mode,uint manager,
-               float4 q,float3 t,float distance)
+               float4 q,float3 t,float distance,bool keep)
 {
     uint4 source=packet[src+2];
     uint slot=packet[dst+2].y;
@@ -19,7 +19,7 @@ void direction(uint src,uint dst,uint index,uint first,uint mode,uint manager,
     descriptors[base+1]=packet[dst+1];
     descriptors[base+2]=asuint(q);
     descriptors[base+3]=uint4(asuint(t),slot);
-    descriptors[base+4]=uint4(mode,manager,first,source.w);
+    descriptors[base+4]=uint4(mode,manager,first,keep ? source.w : 0);
     base=5*pc.directions+2*index;
     descriptors[base]=uint4(packet[src].xyz,source.x);
     descriptors[base+1]=packet[src+1];
@@ -45,12 +45,17 @@ void main(uint3 tid:SV_DispatchThreadID)
     float distance=pa.w+pb.w;
     if(!all(isfinite(q)) || !all(isfinite(t)) || !isfinite(distance))
         InterlockedOr(atlas[0],64u);
-    uint roots=packet[a+2].w;
-    direction(a,b,job.y,job.x,dual?0:1,job.z,q,t,distance);
+    uint header=7*pc.directions+5*pc.managers;
+    uint4 filter=descriptors[header-pc.managers+i];
+    if(filter.x>=4) InterlockedOr(atlas[0],128u);
+    bool keep=filter.x>0 && filter.x<4;
+    job.x=filter.w+descriptors[header+1+i/128].y;
+    uint roots=keep ? packet[a+2].w : 0;
+    direction(a,b,job.y,job.x,dual?0:1,job.z,q,t,distance,keep);
     if(dual)
     {
-        direction(b,a,job.y+1,job.x+roots,3,job.z,q,t,distance);
-        roots+=packet[b+2].w;
+        direction(b,a,job.y+1,job.x+roots,3,job.z,q,t,distance,keep);
+        if(keep) roots+=packet[b+2].w;
     }
     uint frame=7*pc.directions+4*i;
     descriptors[frame]=asuint(qb);

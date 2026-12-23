@@ -62,6 +62,8 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]SceneSDF.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFTriangles.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFQueue.inl') -or
+                !($dependencies -match 'vulkan[/\\]SDFOverlap.inl') -or
+                !($dependencies -match 'vulkan[/\\]SDFMeshScan.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFMeshPairs.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFMeshRoots.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneWrite.inl') -or
@@ -263,6 +265,14 @@ function Invoke-TgsRegression([string]$Reference) {
         if ($LASTEXITCODE -or !($assembly -match 'OpAtomicOr') -or !($assembly -match ' Fma ') -or
             !($assembly -match 'LocalSize 128 1 1') -or ($assembly -match 'OpGroupNonUniform|OpTypeInt 64|OpTypeFloat (16|64)')) {
             throw "$kernel lost SDF mesh validation, FP32 arithmetic or portable addressing"
+        }
+    }
+    foreach ($kernel in 'SDFOverlap','SDFMeshScan') {
+        $filterCode = spirv-dis "$build/vulkan/$kernel.spv"
+        if ($LASTEXITCODE -or !($filterCode -match 'OpControlBarrier') -or !($filterCode -match 'LocalSize 128 1 1') -or
+            ($filterCode -match 'OpGroupNonUniform|OpTypeInt 64|OpTypeFloat (16|64)|OpAtomic') -or
+            ($kernel -eq 'SDFOverlap' -and (!($filterCode -match ' Fma ') -or !($filterCode -match 'NoContraction')))) {
+            throw "$kernel lost portable GJK arithmetic or stable workgroup placement"
         }
     }
     $queue = spirv-dis "$build/vulkan/SDFQueue.spv"

@@ -68,6 +68,147 @@ struct MeshReplay : MeshCases
         }
         return builder.residentCount()==slots-step && builder.managerCount()==managers;
     }
+    bool overlapTest(std::istream& ref,bool empty)
+    {
+        auto jobs=probes(empty);
+        const unsigned n=unsigned(jobs.size());
+        std::vector<vk::SdfOverlap> expected(n);
+        if(!ref.read(reinterpret_cast<char*>(expected.data()),n*sizeof(expected[0]))) return false;
+        std::vector<PxU8> saved;
+        return overlapBatch(jobs,expected,empty,false,saved) && overlapBatch(jobs,expected,empty,true,saved);
+    }
+    bool overlapBatch(const std::vector<Probe>& jobs,const std::vector<vk::SdfOverlap>& expected,
+                      bool empty,bool repeat,std::vector<PxU8>& saved)
+    {
+        const unsigned n=unsigned(jobs.size());
+        geometry.begin();
+        for(auto* m:mesh) if(!geometry.collect(m)) return false;
+        if(!geometry.prepare() || !builder.begin(n)) return false;
+        unsigned active=0;
+        for(unsigned i=0;i<n;++i)
+        {
+            const auto& job=jobs[i];
+            const auto& a=job.a;
+            const auto& b=job.b;
+            PxTriangleMeshGeometry x(mesh[job.x],a.scale),y(mesh[job.y],b.scale);
+            if(!builder.add(geometry,cache,{x,a.pose,a.margin,a.id,job.x,a.material},
+                            {y,b.pose,b.margin,b.id,job.y,b.material},i,373u*i)) return false;
+            if(expected[i].state>2) return false;
+            if(expected[i].state)
+            {
+                if(job.x>=slots || job.y>=slots) return false;
+                active+=mesh[job.x]->getNbTriangles()+mesh[job.y]->getNbTriangles();
+            }
+        }
+        if(empty!=(active==0) || active>=builder.rootCount()) return false;
+        // Only allocate frontier and output space for surviving pairs.
+        // Every survivor in this corpus is dual, with no subdivision.
+        const auto size=builder.pairBytes();
+        const auto payload=sizeof(vk::SdfHit)*active;
+        assembled.destroy(ctx.device);
+        vk::SDFQueue pass(ctx);
+        if(!assembled.create(ctx,size+sizeof(vk::SdfQueueStatus)+payload,true) ||
+           !pass.reserve(PxMax(1u,active),active) || !pass.begin()) return false;
+        auto cmd=pass.cmd;
+        if(!geometry.record(cmd) || !builder.record(cmd,geometry,cache,atlas,slots) ||
+           !builder.traverse(cmd,pass,atlas,slots)) return false;
+        if(!empty && !repeat)
+        {
+            VkBufferCopy probe={0,0,sizeof(vk::SdfQueueStatus)};
+            vkCmdCopyBuffer(cmd,pass.statusBuffer().handle,assembled.handle,1,&probe);
+            probe={builder.dispatchOffset(),sizeof(vk::SdfQueueStatus),16};
+            vkCmdCopyBuffer(cmd,builder.pairBuffer().handle,assembled.handle,1,&probe);
+            VkMemoryBarrier wait={};
+            wait.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            wait.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+            wait.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+            vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+                                 0,1,&wait,0,nullptr,0,nullptr);
+            if(!pass.finish()) return false;
+            const auto& shortage=*static_cast<const vk::SdfQueueStatus*>(assembled.mapped);
+            const auto* command=reinterpret_cast<const unsigned*>(&shortage+1);
+            if(shortage.error!=vk::SdfQueueStatus::eROOT_OVERFLOW || shortage.requiredWork!=active ||
+               shortage.published || shortage.levels[0].count || command[0] || command[3]!=active ||
+               pass.grow(shortage) || !pass.begin()) return false;
+            cmd=pass.cmd;
+            if(!builder.retryRoots(cmd,geometry,atlas,shortage) || builder.retryRoots(cmd,geometry,atlas,shortage) ||
+               builder.rootBuffer().size>=builder.rootCount()*sizeof(vk::SdfTriangle) ||
+               !builder.traverse(cmd,pass,atlas,slots)) return false;
+        }
+        VkBufferCopy cp={0,0,size};
+        vkCmdCopyBuffer(cmd,builder.pairBuffer().handle,assembled.handle,1,&cp);
+        cp={0,size,sizeof(vk::SdfQueueStatus)};
+        vkCmdCopyBuffer(cmd,pass.statusBuffer().handle,assembled.handle,1,&cp);
+        if(payload)
+        {
+            cp={0,size+sizeof(vk::SdfQueueStatus),payload};
+            vkCmdCopyBuffer(cmd,pass.contacts().handle,assembled.handle,1,&cp);
+        }
+        VkMemoryBarrier b={};
+        b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+        b.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&b,0,nullptr,0,nullptr);
+        if(!pass.finish() || !geometry.publish()) return false;
+        const auto* data=static_cast<const PxU8*>(assembled.mapped);
+        const auto* pairs=reinterpret_cast<const vk::SdfPair*>(data);
+        const auto* frames=reinterpret_cast<const vk::SdfFrame*>(data+builder.frameOffset());
+        const auto* filter=reinterpret_cast<const vk::SdfOverlap*>(data+builder.overlapOffset());
+        const auto* dispatch=reinterpret_cast<const PxU32*>(data+builder.dispatchOffset());
+        const auto& status=*reinterpret_cast<const vk::SdfQueueStatus*>(data+size);
+        unsigned first=0,dir=0,base=0,drift=0,survivors=0,differences=0;
+        for(unsigned i=0;i<n;++i)
+        {
+            const auto& job=jobs[i];
+            const auto& f=filter[i];
+            const auto& e=expected[i];
+            if(f.state>2 || !PxIsFinite(f.lower) || !PxIsFinite(f.upper) ||
+               (f.state==0)!=(e.state==0) || (f.state==0 && f.lower<=job.a.margin+job.b.margin))
+            {
+                if(differences++<5)
+                    std::fprintf(stderr,"SDF GJK %u: CUDA %u [%.9g,%.9g] Vulkan %u [%.9g,%.9g]\n",
+                                 i,e.state,e.lower,e.upper,f.state,f.lower,f.upper);
+            }
+            drift+=unsigned(e.state!=f.state);
+            if(i%128==0) base=first;
+            const auto& frameData=frames[i];
+            unsigned dirs=unsigned(job.x<slots)+unsigned(job.y<slots);
+            if(frameData.manager!=i || frameData.seed!=i*373u || frameData.roots.first!=first ||
+               frameData.directions.first!=dir || frameData.directions.count!=dirs ||
+               f.localRoot!=first-base || dir+dirs>builder.pairCount()) return false;
+            for(unsigned d=0;d<dirs;++d)
+            {
+                auto& p=pairs[dir++];
+                unsigned src=(frameData.flip^d) ? job.y : job.x;
+                unsigned countHere=f.state ? mesh[src]->getNbTriangles() : 0;
+                if(p.manager!=i || p.roots.first!=first || p.roots.count!=countHere) return false;
+                first+=countHere;
+            }
+            if(frameData.roots.count!=first-frameData.roots.first) return false;
+            survivors+=unsigned(f.state!=0);
+        }
+        std::printf("SDF GJK: %u pairs, %u survivors, %u/%u roots, %u hits, %u keep mismatches, %u state differences\n",
+                    n,survivors,first,builder.rootCount(),status.published,differences,drift);
+        if(differences || drift || dir!=builder.pairCount() || first!=active || status.error || status.published>active ||
+           status.requiredWork!=active || status.levels[0].count!=active || status.levels[0].children ||
+           dispatch[0]*dispatch[1]!=(active+127)/128 || dispatch[2]!=1 || dispatch[3]!=active ||
+           (status.published==0)!=empty) return false;
+        // Compare the initial grow/retry result against an independent
+        // submission using the retained allocation, including every hit.
+        const auto bytes=size+sizeof(status)+status.published*sizeof(vk::SdfHit);
+        if(!repeat) saved.assign(data,data+bytes);
+        else if(saved.size()!=bytes || std::memcmp(saved.data(),data,size_t(bytes))) return false;
+        const auto* hits=reinterpret_cast<const vk::SdfHit*>(data+size+sizeof(status));
+        for(unsigned i=0;i<status.published;++i)
+        {
+            const auto& h=hits[i];
+            if(h.sub || h.pair>=dir || h.root>=active || (i && h.root<=hits[i-1].root)) return false;
+            const auto& p=pairs[h.pair];
+            if(h.root-p.roots.first>=p.roots.count || !expected[p.manager].state || h.face>=p.roots.count)
+                return false;
+        }
+        return true;
+    }
     bool run(std::istream& ref,unsigned step)
     {
         frame(step);

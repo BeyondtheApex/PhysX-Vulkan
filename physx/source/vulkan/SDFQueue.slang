@@ -4,12 +4,13 @@
 struct Params
 {
     uint stage,level,keys,blocks;
-    uint tiles,capacity,hitCapacity,roots;
+    uint tiles,capacity,hitCapacity,roots,countWord;
 };
 [[vk::push_constant]] ConstantBuffer<Params> pc;
 [[vk::binding(0,0)]] StructuredBuffer<uint> atlas;
 [[vk::binding(1,0)]] RWStructuredBuffer<uint> work;
 [[vk::binding(2,0)]] RWStructuredBuffer<uint> hits;
+[[vk::binding(3,0)]] StructuredBuffer<uint> pairs;
 
 void setup(uint base,uint n,uint first)
 {
@@ -26,6 +27,7 @@ void setup(uint base,uint n,uint first)
     work[base+8]=0;
     work[base+9]=0;
     work[base+10]=0;
+    work[base+11]=0;
     work[base+11]=0;
 }
 
@@ -80,12 +82,14 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     {
         if(lane==0)
         {
-            uint err=atlas[0]|(pc.roots>pc.capacity ? 8u : 0u);
+            uint active=pc.roots;
+            if(pc.countWord!=0) active=pairs[pc.countWord];
+            uint err=atlas[0]|(active>pc.roots ? 256u : (active>pc.capacity ? 8u : 0u));
             work[0]=err;
             work[1]=0;
-            work[2]=pc.roots;
+            work[2]=active;
             work[3]=0;
-            setup(base,err==0 ? pc.roots : 0,0);
+            setup(base,err==0 ? active : 0,0);
         }
         return;
     }

@@ -120,7 +120,8 @@ inline bool run(vk::Context& ctx,std::istream& ref)
         if(!tree.run(ref,replay.atlas,replay.input,replay.pairs,mode)) return false;
     }
     MeshReplay meshes(ctx);
-    if(!meshes.initialize() || !meshes.run(ref,0) || !meshes.run(ref,1)) return false;
+    if(!meshes.initialize() || !meshes.run(ref,0) || !meshes.run(ref,1) ||
+       !meshes.overlapTest(ref,false) || !meshes.overlapTest(ref,true)) return false;
     Cases fault(0);
     fault.jobs[1].pair=pairCount;
     fault.jobs[2].sub=9u<<26;

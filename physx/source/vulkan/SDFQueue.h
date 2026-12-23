@@ -13,7 +13,7 @@ class SDFQueue final : public ComputePass
     struct Params
     {
         PxU32 stage,level,keys,blocks;
-        PxU32 tiles,capacity,hitCapacity,roots;
+        PxU32 tiles,capacity,hitCapacity,roots,countWord;
     };
 public:
     explicit SDFQueue(Context& context):ComputePass(context),triangles(context) {}
@@ -26,8 +26,10 @@ public:
     // The caller supplies a valid packed atlas with a cleared status word.
     // On return the commands expose the queue header and compacted hits
     // to compute and transfer reads. Only consume [0,published) on success.
+    // A nonzero countWord selects a device-produced active count within
+    // pairs. In that case count bounds the allocation, not the dispatch.
     bool record(VkCommandBuffer target,const Buffer& atlas,PxU32 slots,
-                const Buffer& roots,PxU32 count,const Buffer& pairs,PxU32 pairCount);
+                const Buffer& roots,PxU32 count,const Buffer& pairs,PxU32 pairCount,PxU32 countWord=0);
     const Buffer& statusBuffer() const { return work; }
     const Buffer& contacts() const { return hits; }
 };

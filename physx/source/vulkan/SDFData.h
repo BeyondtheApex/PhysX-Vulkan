@@ -38,6 +38,14 @@ struct SdfFrame
     SdfRange directions,roots;
 };
 static_assert(sizeof(SdfSource)==32 && sizeof(SdfFrame)==64,"SDF mesh assembly ABI");
+struct SdfOverlap
+{
+    enum { eDISTANT=0, eCLOSE=1, eOVERLAP=2, eUNRESOLVED=3, eINVALID=4 };
+    PxU32 state;
+    float lower,upper;
+    PxU32 localRoot;
+};
+static_assert(sizeof(SdfOverlap)==16,"SDF GJK result ABI");
 struct SdfCandidate
 {
     PxVec3 point; float separation;
@@ -59,7 +67,8 @@ struct SdfLevel
 };
 struct SdfQueueStatus
 {
-    enum { eWORK_OVERFLOW=8,eHIT_OVERFLOW=16,eLEVEL_OVERFLOW=32,eINVALID_PAIR=64,eINVALID_MESH=128,eLEVELS=9 };
+    enum { eWORK_OVERFLOW=8,eHIT_OVERFLOW=16,eLEVEL_OVERFLOW=32,eINVALID_PAIR=64,eINVALID_MESH=128,
+           eROOT_OVERFLOW=256,eLEVELS=9 };
     PxU32 error,published,requiredWork,requiredHits;
     SdfLevel levels[eLEVELS];
 };

@@ -30,8 +30,8 @@ class SDFMeshes
         Shape shapes[2];
         PxU32 firstRoot,firstPair,manager,seed;
     };
-    struct Params { PxU32 count,width,directions,limit; };
-    ComputePass assemble,expand;
+    struct Params { PxU32 count,width,directions,limit,managers; };
+    ComputePass filter,scan,assemble,expand;
     ScenePoses poses;
     PxArray<Job> jobs;
     Buffer packet,poseUpload,transforms,pairs,roots;
@@ -43,21 +43,30 @@ class SDFMeshes
     VkBuffer field=VK_NULL_HANDLE;
     VkDeviceSize fieldBytes=0;
     PxU32 fieldSlots=0;
+    PxU32 capacity() const { return PxMin(triangles,PxU32(roots.size/sizeof(SdfTriangle))); }
+    void dispatch(VkCommandBuffer,ComputePass&,const Buffer* const*,PxU32 count,PxU32 limit);
     bool grow(Buffer&,VkDeviceSize,bool);
 public:
-    explicit SDFMeshes(Context& ctx):assemble(ctx),expand(ctx),poses(ctx) {}
+    explicit SDFMeshes(Context& ctx):filter(ctx),scan(ctx),assemble(ctx),expand(ctx),poses(ctx) {}
     ~SDFMeshes();
     bool begin(PxU32 managers);
     bool add(const SceneMeshes&,const SceneShapeCache&,const SdfInstance&,const SdfInstance&,PxU32 manager,PxU32 seed);
     bool record(VkCommandBuffer cmd,const SceneMeshes&,const SceneShapeCache&,const Buffer& atlas,PxU32 slots);
+    // After the recording fence, a root shortage only requires another
+    // scan and expansion. Keep the same mesh pack and field for this retry.
+    bool retryRoots(VkCommandBuffer cmd,const SceneMeshes&,const Buffer& atlas,const SdfQueueStatus&);
     bool traverse(VkCommandBuffer cmd,SDFQueue& queue,const Buffer& atlas,PxU32 slots) const;
     PxU32 managerCount() const { return jobs.size(); }
     PxU32 pairCount() const { return directions; }
+    // Upper bound. The active count follows the indirect command at
+    // dispatchOffset(), and is also reported by the queue at depth zero.
     PxU32 rootCount() const { return triangles; }
     PxU32 residentCount() const { return poses.residentCount(); }
     const Buffer& rootBuffer() const { return roots; }
     const Buffer& pairBuffer() const { return pairs; }
     VkDeviceSize frameOffset() const { return VkDeviceSize(directions)*(sizeof(SdfPair)+sizeof(SdfSource)); }
-    VkDeviceSize pairBytes() const { return frameOffset()+VkDeviceSize(jobs.size())*sizeof(SdfFrame); }
+    VkDeviceSize overlapOffset() const { return frameOffset()+VkDeviceSize(jobs.size())*sizeof(SdfFrame); }
+    VkDeviceSize dispatchOffset() const { return overlapOffset()+VkDeviceSize(jobs.size())*sizeof(SdfOverlap); }
+    VkDeviceSize pairBytes() const { return dispatchOffset()+16*(1+(jobs.size()+127)/128); }
 };
 } }

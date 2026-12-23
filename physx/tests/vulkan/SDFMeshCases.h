@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "SDFCases.h"
+#include "mesh/GuBV32.h"
 #include "geometry/PxMeshScale.h"
 
 namespace regression { namespace sdf {
@@ -64,6 +65,62 @@ struct MeshCases
                bool(mesh[i]->getSDF())!=(i<slots)) return false;
         mesh[2]->setPreferSDFProjection(false);
         return mesh[0]->has16BitIndices() && !mesh[4]->has16BitIndices();
+    }
+    struct Probe
+    {
+        Instance a,b;
+        unsigned x,y;
+    };
+    static constexpr unsigned mixed=128*129+19,separated=131;
+    PxBounds3 rootBounds(unsigned i) const
+    {
+        const auto& node=mesh[i]->mGRB_BV32Tree->mPackedNodes[0];
+        PxBounds3 bounds=PxBounds3::empty();
+        for(unsigned j=0;j<node.mNbNodes;++j)
+        {
+            bounds.include(node.mMin[j].getXYZ());
+            bounds.include(node.mMax[j].getXYZ());
+        }
+        return bounds;
+    }
+    std::vector<Probe> probes(bool empty) const
+    {
+        std::vector<Probe> result(empty ? separated : mixed);
+        const auto box=rootBounds(0);
+        unsigned state=532481;
+        auto rnd=[&]() { state=1664525u*state+1013904223u; return float(state>>8)/8388608.f-1; };
+        for(unsigned i=0;i<result.size();++i)
+        {
+            unsigned x=i%4,y=(i/4)%4;
+            Instance a=shapes[x],b=shapes[y];
+            const float u=rnd(),v=rnd(),w=rnd();
+            a.pose.q=PxQuat(2.1f*u,PxVec3(v,w,0.4f).getNormalized());
+            b.pose.q=PxQuat(2.7f*w,PxVec3(0.25f,u,v).getNormalized());
+            a.scale.scale=PxVec3(1+u*0.74f,1+v*0.6f,1+w*0.63f);
+            b.scale.scale=PxVec3(1-v*0.55f,1-u*0.74f,1-w*0.87f);
+            a.pose.p=PxVec3(u*2.6f,w*2.f,v*2.25f);
+            if(i<32)
+            {
+                // Coincident centers, then one-ulp steps across the margin
+                // on the actual cooked BV32 box (including its inflation).
+                x=y=0;
+                a.pose=PxTransform(PxIdentity);
+                b.pose=PxTransform(PxIdentity);
+                a.scale=b.scale=PxMeshScale();
+                a.margin=b.margin=0.015625f;
+                if(i>0) a.pose.p.x=(box.maximum.x-box.minimum.x)+0.03125f+(float(i)-16)*0x1p-22f;
+            }
+            if(i%128>=120 || empty)
+            {
+                x=4;
+                a.pose.p.x+=12.f;
+            }
+            if(i&1) { PxSwap(a,b); PxSwap(x,y); }
+            a.id=128+2*i;
+            b.id=a.id+1;
+            result[i]={a,b,x,y};
+        }
+        return result;
     }
     void frame(unsigned step)
     {

@@ -9,6 +9,9 @@
 #include "utils.cuh"
 using namespace physx;
 #include "sdfCollision.cuh"
+#include "nputils.cuh"
+#include "schlockShared.h"
+#include "gjk.cuh"
 #include "SDFMeshCases.h"
 #include "extensions/PxDefaultAllocator.h"
 #include "foundation/PxPhysicsVersion.h"

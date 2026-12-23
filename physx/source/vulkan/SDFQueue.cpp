@@ -41,7 +41,7 @@ bool SDFQueue::reserve(PxU32 frontier,PxU32 contacts)
         static const PxU32 code[]={
 #include "SDFQueue.inl"
         };
-        if(pool || !create(code,sizeof(code),sizeof(Params),3)) return false;
+        if(pool || !create(code,sizeof(code),sizeof(Params),4)) return false;
     }
     Buffer next,output;
     if((work.size<bytes && !next.create(ctx,bytes,false,true)) ||
@@ -68,14 +68,14 @@ bool SDFQueue::grow(const SdfQueueStatus& status)
 }
 
 bool SDFQueue::record(VkCommandBuffer target,const Buffer& atlas,PxU32 slots,
-                      const Buffer& roots,PxU32 count,const Buffer& pairs,PxU32 pairCount)
+                      const Buffer& roots,PxU32 count,const Buffer& pairs,PxU32 pairCount,PxU32 countWord)
 {
-    if(!target || !capacity || hits.handle==atlas.handle || hits.handle==pairs.handle ||
+    if(!target || !capacity || (countWord && countWord>=pairs.size/4) || hits.handle==atlas.handle || hits.handle==pairs.handle ||
        hits.handle==roots.handle || !triangles.prepare(atlas,slots,roots,count,pairs,pairCount,work)) return false;
-    const Buffer* bindings[]={&atlas,&work,&hits};
-    updateBindings(bindings,3);
+    const Buffer* bindings[]={&atlas,&work,&hits,&pairs};
+    updateBindings(bindings,4);
     const PxU32 keys=header+12*capacity,blocks=keys+2*capacity,tiles=blocks+3*PxU32(groups(capacity));
-    Params params={0,4,keys,blocks,tiles,capacity,hitCapacity,count};
+    Params params={0,4,keys,blocks,tiles,capacity,hitCapacity,count,countWord};
     auto schedule=[&](PxU32 stage,bool indirect) {
         params.stage=stage;
         vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
