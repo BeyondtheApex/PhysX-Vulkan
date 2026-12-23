@@ -57,7 +57,7 @@ python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validatio
 
 [组合测试](tests/vulkan/ParticleRegression.cpp)在同一命令缓冲区串联预积分、排序、邻域、子步、密度求解、更新、速度混合和无外部速度修正的回写。12 组输入的排序状态、原始顺序状态和冲量共 9,011,704 个字逐位一致。比较对象仅为粒子间接触。TGS 样本取 4 个位置子步，其余迭代仅求解和更新。普通样本直接在预积分结果上求解。固定测试系数由调用方传入。此路径未执行粒子与刚体、可变形体或单向接触的约束，也没有引入涡量修正。组合测试不比较原始速度散度，该差异仍由独立测试跟踪。
 
-当前对照格式 `PhysX-4f5f4773/Particles/9`。[涡量约束](source/vulkan/ParticleVorticity.slang)在帧末速度混合后、原始顺序回写前执行。第一轮按相邻流体的位置和速度计算旋度及大小。第二轮只累加相同相位的旋度大小梯度，归一化后与当前旋度做叉积，乘以帧步长、静止密度倒数及材料涡量系数。旋度和速度修正复用 Jacobi 临时区。积分读取修正和权重，完成后清零可动粒子的修正。独立调用时检查工作区状态字 0，失败时暂存结果不可用。
+格式 `PhysX-4f5f4773/Particles/9` 增加涡量对照。[涡量约束](source/vulkan/ParticleVorticity.slang)在帧末速度混合后、原始顺序回写前执行。第一轮按相邻流体的位置和速度计算旋度及大小。第二轮只累加相同相位的旋度大小梯度，归一化后与当前旋度做叉积，乘以帧步长、静止密度倒数及材料涡量系数。旋度和速度修正复用 Jacobi 临时区。积分读取修正和权重，完成后清零可动粒子的修正。独立调用时检查工作区状态字 0，失败时暂存结果不可用。
 
 5.9.1 的 `ps_vorticityConfinementLaunch` 在预取下一个位置时仍通过旧索引读取速度。邻居序列 A、B、C 对应速度序列 A、A、B。这里全部索引有效，Vulkan 保留原版配对。两邻居诊断用例的旋度 z 分量为 0.5，若同索引配对则为零。另测 4 种无效输入和恢复。速度修正从正零开始累加，保留 CUDA 结果的零符号。
 
@@ -70,6 +70,10 @@ python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validatio
 应用应保留带类型的 Vulkan 缓冲区指针，通过 `getVulkanViews()` 借用独立的 `VkBuffer`。位置和逆质量、速度、弥散位置和寿命、弥散速度沿用 `PxVec4`，相位沿用 `PxU32`。弥散容量为零时两个弥散句柄为空。原 CUDA 设备指针访问器报告 `eINVALID_OPERATION` 并返回空值。用 [PxSubmitVulkan](include/PxVulkanDirectGPUAPI.h) 提交命令，调用方负责录制访问屏障，并在释放缓冲区或关闭 SDK 前等候应用提交完成。SDK 拥有内存和句柄，缓冲区持有上下文引用。
 
 [应用侧测试](tests/vulkan/ParticleBufferRegression.h)对 513 个常规粒子和 257 个弥散粒子的设备数组逐字写入和读回，同时检查零弥散容量、越界拒绝、引用保活及内存释放通知。SDK 关闭时自动回收未显式释放的 Vulkan 缓冲区。此测试没有向粒子系统添加缓冲区。
+
+[PBD 参数](source/vulkan/ParticleParameters.cpp)使用上游形状默认值、有效迭代数及 GPU 偏置系数。静止密度沿用上游主机端几何采样，不接触模拟粒子。仅在接触距离或流体静止距离改变时重算。按原始 z、y、x 顺序取最多 2,048 个样本，再计算密度、约束和表面张力比例。半径比很大时二分定位第一个可能入球的行和列。无效距离、非有限系数及越界迭代数会拒绝配置，保留上次有效设置。
+
+[参数对照](tests/vulkan/ParticleParameterRegression.h)用 MSVC 14.44 的 `/O2 /fp:fast` 独立编译原版 `PxgParticleSystemCore.cpp` 中的 `CalculateRestDensity`，固定 7 组 FP32 结果和 6 组 TGS 偏置。默认半径对应 22 个样本。使用单循环边采样边累加会改变末位，保留两段式计算。默认参数还在三组 SDK 缓冲区上各跑一次 4 次位置迭代和 1 次速度迭代的 TGS。此项校验执行和状态，尚无相同场景的 CUDA 帧末对照。
 
 [粒子缓冲区绑定](source/vulkan/ParticleBindings.cpp)接收 SDK 创建的常规和弥散缓冲区，按类别分别维护，上游同类列表的末项填补移除位置。成员增删触发全部主粒子属性刷新。提交期间拒绝解绑、释放和改活跃数，允许再次标记属性。失败恢复被消费的更新位，成功后更新 `getFlatListStartIndex()`。解绑时偏移归零。这里只处理主粒子，弥散参数有独立更新位。
 

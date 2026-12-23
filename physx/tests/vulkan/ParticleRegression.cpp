@@ -4,6 +4,7 @@
 #include "ParticleTransfer.h"
 #include "ParticleSimulation.h"
 #include "ParticleBindings.h"
+#include "ParticleParameters.h"
 #include "PxPhysics.h"
 #include "common/PxTolerancesScale.h"
 #include "ParticleTransferCases.h"
@@ -276,11 +277,13 @@ struct Batch
     }
 };
 
+#include "ParticleParameterRegression.h"
 #include "ParticleBindingRegression.h"
 #include "ParticleSimulationRegression.h"
 
 bool test(vk::Context& ctx,std::ifstream& input)
 {
+    if(!checkParticleParameters()) return false;
     vk::ParticlePredict pass(ctx);
     vk::ParticleDensity density(ctx);
     FluidChecks fluid;

@@ -64,6 +64,12 @@ bool boundFrame(vk::ParticlePredict& pass,const vk::ParticleStep& step,const Cas
         write(left.phase,c.meta.data()+1,4);
         if(!bindings.recordMain(pass.cmd,step) || !bindings.complete(pass.finish(),status) ||
            diffuse->getFlatListStartIndex()!=a-1) return false;
+        vk::ParticleStep calibrated=step;
+        vk::ParticleCalibration parameters;
+        calibrated.boundary=nullptr;
+        if(!parameters.configure(calibrated,vk::ParticleParameters(),1.f/60,4,1,true,false) ||
+           !pass.begin() || !bindings.recordMain(pass.cmd,calibrated) ||
+           !bindings.complete(pass.finish(),status)) return false;
         if(!bindings.remove(*diffuse) || diffuse->getFlatListStartIndex()!=0 || bindings.size()!=1) return false;
         regular->release();
         regular=nullptr;

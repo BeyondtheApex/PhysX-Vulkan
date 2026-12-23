@@ -7,7 +7,7 @@ import re
 import subprocess
 import zipfile
 
-from Validate import BASE, FILES, PROGRAMS, REFERENCES, digest
+from Validate import BASE, FILES, PARTICLE_CHECKS, PROGRAMS, REFERENCES, digest
 
 TESTS = Path(__file__).resolve().parent
 ENGINE = TESTS.parents[2]
@@ -48,6 +48,7 @@ def main():
         gpu = re.findall(r"^Regression GPU .+$", text, re.M)
         if (log.stat().st_mtime_ns < files[f"bin/{program}.exe"].stat().st_mtime_ns or
                 len(gpu) != 1 or marker not in text or
+                (program == "particles" and not all(marker in text for marker in PARTICLE_CHECKS)) or
                 (program == "bp" and ("Public PBD materials: 257 entries" not in text or
                                       "Vulkan particle buffers:" not in text or
                                       "Particle memory release events: 2" not in text)) or
