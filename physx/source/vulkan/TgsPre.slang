@@ -6,15 +6,15 @@ struct Tensor { float3 x,y,z; };
 Tensor inertia(float4 q,float3 diagonal)
 {
     float3 d=2.0*q.xyz;
-    float3 xx=d*q.xyz;
-    float3 xy=d.x*q.yzw;
-    float2 yz=d.y*q.zw;
-    float zw=d.z*q.w;
-    // Rows of PxMat33(q). Compute each off-diagonal entry once to keep
-    // the result symmetric even on devices with different FMA contraction.
-    float3 rx=float3(1.0-xx.y-xx.z,xy.x-zw,xy.y+yz.y);
-    float3 ry=float3(xy.x+zw,1.0-xx.x-xx.z,yz.x-xy.z);
-    float3 rz=float3(xy.y-yz.y,yz.x+xy.z,1.0-xx.x-xx.y);
+    // Match PxMat33(q), keeping the two diagonal subtractions in order.
+    // Form each signed cross term with the same rounded w product.
+    float3 oneMinus=mad(-d,q.xyz,float3(1));
+    float3 scaled=d.zyx*q.www;
+    float3 plus=mad(d.xxy,q.yzz,scaled);
+    float3 minus=mad(d.xxy,q.yzz,-scaled);
+    float3 rx=float3(mad(-d.z,q.z,oneMinus.y),minus.x,plus.y);
+    float3 ry=float3(plus.x,mad(-d.z,q.z,oneMinus.x),minus.z);
+    float3 rz=float3(minus.y,plus.z,mad(-d.y,q.y,oneMinus.x));
     Tensor t;
     t.x=float3(inner(diagonal*rx,rx),inner(diagonal*rx,ry),inner(diagonal*rx,rz));
     t.y=float3(t.x.y,inner(diagonal*ry,ry),inner(diagonal*ry,rz));
@@ -77,6 +77,18 @@ void main(uint3 tid:SV_DispatchThreadID)
         if(id<p.capacity) scene[nodeBase(id)].x=0xffffffffu;
         return;
     }
+    // The scene controller sets the public velocity to zero on deactivation
+    // after the solver has integrated. CUDA includes this velocity change at
+    // the next solve. Inactive nodes do not need the usual pre-solve snapshot.
+    if(p.stage==2 && p.accelerationInvDt!=0 && id<p.capacity) {
+        uint n=nodeBase(id);
+        if(scene[n].x==0xffffffffu) {
+            precise float3 linear=(float3(0)-asfloat(scene[id*14].xyz))*p.accelerationInvDt;
+            precise float3 angular=(float3(0)-asfloat(scene[id*14+1].xyz))*p.accelerationInvDt;
+            scene[n+1]=asuint(float4(linear,0));
+            scene[n+2]=asuint(float4(angular,0));
+        }
+    }
     if(id>=p.total) return;
     uint slot=slotBase(id);
     uint node=scene[slot].x;
@@ -114,9 +126,11 @@ void main(uint3 tid:SV_DispatchThreadID)
     float2 damping=max(mad(-limits.zw,dt,float2(1.0)),0.0);
     lin.xyz=locked(limit(lin.xyz*damping.x,limits.x),locks);
     ang.xyz=locked(limit(ang.xyz*damping.y,limits.y),locks>>3);
-    float3 root=sqrt(inv.xyz);
+    precise float3 root=sqrt(inv.xyz);
     Tensor tx=inertia(q,root);
-    Tensor mass=inertia(q,safeInverse(root));
+    // Preserve the separate rounded square root before the reciprocal.
+    float3 nonzero=max(root,1.17549435e-38);
+    Tensor mass=inertia(q,select(root==0,float3(0),1.0/nonzero));
     if((meta.y&128)!=0) ang.xyz=gyroscopic(q,ang.xyz,inv.xyz,dt);
     frames[f]=uint4(scene[k+8].xyz,0);
     frames[f+1]=scene[k+7];

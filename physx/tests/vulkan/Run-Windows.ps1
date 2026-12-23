@@ -25,7 +25,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     if (!$SkipBuild) {
         $options = @('-G','Ninja','-DCMAKE_BUILD_TYPE=release','-DCMAKE_TRY_COMPILE_CONFIGURATION=Release',
             "-DPX_OUTPUT_LIB_DIR=$build/lib","-DPX_OUTPUT_BIN_DIR=$build/bin","-DPX_OUTPUT_DLL_DIR=$build/bin")
-        $targets = @('PhysX','PhysXCooking')
+        $targets = @('PhysX','PhysXCooking','PhysXExtensions')
         if ($cuda) {
             $targets += 'PhysXGpu'
             $options += @('-DPX_GENERATE_GPU_PROJECTS=ON',"-DCMAKE_CUDA_ARCHITECTURES=$CudaArch")
@@ -60,6 +60,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]SphereRefresh.inl') -or
                 !($dependencies -match 'vulkan[/\\]SphereFinish.inl') -or
                 !($dependencies -match 'vulkan[/\\]MeshImpulses.inl') -or
+                !($dependencies -match 'vulkan[/\\]ForceThreshold.inl') -or
                 !($dependencies -match 'vulkan[/\\]ContactChanges.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrimitive.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsPrep.inl')) {
@@ -75,7 +76,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
         $deps = dumpbin /dependents "$bin/PhysX_64.dll"
         if ($LASTEXITCODE -or ($deps -match '(nvcuda|cudart|PhysXGpu)')) { throw 'Unexpected CUDA dependency' }
     }
-    cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG $define "/I$sdk/include" "$PSScriptRoot/BroadPhaseRegression.cpp" "/Fo$build/bp.obj" "/Fe$bin/bp.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib
+    cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG $define "/I$sdk/include" "$PSScriptRoot/BroadPhaseRegression.cpp" "/Fo$build/bp.obj" "/Fe$bin/bp.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib PhysXExtensions_static_64.lib
     if ($LASTEXITCODE) { throw "$Backend test compile failed" }
     & "$bin/bp.exe" "$build/bp.trace" "$build/scene.trace" 2>&1 | Tee-Object -FilePath "$build/bp.log"
     if ($LASTEXITCODE -or (Select-String -Path "$build/bp.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {

@@ -6,6 +6,7 @@
 #include "NpScene.h"
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "vulkan/BroadPhase.h"
+#include "vulkan/SceneDynamics.h"
 #endif
 #include "NpRigidStatic.h"
 #include "NpRigidDynamic.h"
@@ -3836,21 +3837,34 @@ PxDirectGPUAPI& NpScene::getDirectGPUAPI()
 namespace
 {
 	static void computeAccelerationsRange(NpRigidDynamic*const* dynamics, NpRigidDynamicAcceleration* accels,
-										  PxU32 startIndex, PxU32 numBodies, PxReal oneOverDt, bool gpuDynamics)
+										  PxU32 startIndex, PxU32 numBodies, PxReal oneOverDt, const Sc::Scene& scene)
 	{
 		for(PxU32 i = 0; i < numBodies; i++)
 		{
 			const PxU32 idx = startIndex + i;
 			const Sc::BodyCore& core = dynamics[idx]->getCore();
 
-			// For GPU dynamics, skip non-kinematic bodies: their accelerations
-			// are computed on the GPU and lazy-copied via ensureGpuAccelerationsCopied.
-			if(gpuDynamics && !(core.getFlags() & PxRigidBodyFlag::eKINEMATIC))
-				continue;
-
 			NpRigidDynamicAcceleration& accel = accels[idx];
 			Sc::BodySim* bodySim = core.getSim();
+			if(!(core.getFlags() & PxRigidBodyFlag::eKINEMATIC))
+			{
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+				if(scene.isUsingVulkanDynamics())
+				{
+					const PxU32 node = bodySim ? bodySim->getNodeIndex().index() : PX_MAX_U32;
+					vk::readBodyAcceleration(*scene.getDynamicsContext(), node, accel.mVulkanSolverNode,
+					                         accel.mLinAccel, accel.mAngAccel);
+					continue;
+				}
+#endif
+				// CUDA performs the copy lazily in ensureGpuAccelerationsCopied.
+				if(scene.isUsingGpuDynamics())
+					continue;
+			}
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+			accel.mVulkanSolverNode = PX_MAX_U32;
+#endif
 			if(bodySim && bodySim->readInternalFlag(Sc::ActorSim::BF_RESET_ACCELERATION))
 			{
 				accel.mLinAccel = PxVec3(0.0f);
@@ -3877,20 +3891,20 @@ namespace
 		static const PxU32 MaxBodiesPerTask = 256;
 
 		BodyAccelerationComputeTask(PxU64 contextId, NpRigidDynamic*const* dynamics, NpRigidDynamicAcceleration* accels,
-									PxU32 startIndex, PxU32 numBodies, PxReal oneOverDt, bool gpuDynamics) :
+									PxU32 startIndex, PxU32 numBodies, PxReal oneOverDt, const Sc::Scene& scene) :
 			Cm::Task		(contextId),
 			mDynamics		(dynamics),
 			mAccels			(accels),
 			mStartIndex		(startIndex),
 			mNumBodies		(numBodies),
 			mOneOverDt		(oneOverDt),
-			mGpuDynamics	(gpuDynamics)
+			mScene			(scene)
 		{
 		}
 
 		virtual void runInternal() PX_OVERRIDE
 		{
-			computeAccelerationsRange(mDynamics, mAccels, mStartIndex, mNumBodies, mOneOverDt, mGpuDynamics);
+			computeAccelerationsRange(mDynamics, mAccels, mStartIndex, mNumBodies, mOneOverDt, mScene);
 		}
 
 		virtual const char* getName() const PX_OVERRIDE { return "NpScene.bodyAccelerationCompute"; }
@@ -3901,7 +3915,7 @@ namespace
 		const PxU32							mStartIndex;
 		const PxU32							mNumBodies;
 		const PxReal						mOneOverDt;
-		const bool							mGpuDynamics;
+		const Sc::Scene&					mScene;
 	};
 }
 
@@ -3918,12 +3932,11 @@ void NpScene::computeBodyAccelerations(PxBaseTask* continuation)
 	NpRigidDynamic*const* dynamics = mRigidDynamics.begin();
 	NpRigidDynamicAcceleration* accels = mRigidDynamicsAccelerations.begin();
 	const PxReal oneOverDt = mScene.getOneOverDt();
-	const bool gpuDynamics = mScene.isUsingGpuDynamics();
 
 	const PxU32 minBodiesForParallel = BodyAccelerationComputeTask::MaxBodiesPerTask;
 	if(nbDynamics <= minBodiesForParallel || !mTaskManager)
 	{
-		computeAccelerationsRange(dynamics, accels, 0, nbDynamics, oneOverDt, gpuDynamics);
+		computeAccelerationsRange(dynamics, accels, 0, nbDynamics, oneOverDt, mScene);
 		return;
 	}
 
@@ -3932,7 +3945,7 @@ void NpScene::computeBodyAccelerations(PxBaseTask* continuation)
 
 	if(numWorkers == 0)
 	{
-		computeAccelerationsRange(dynamics, accels, 0, nbDynamics, oneOverDt, gpuDynamics);
+		computeAccelerationsRange(dynamics, accels, 0, nbDynamics, oneOverDt, mScene);
 		return;
 	}
 
@@ -3952,7 +3965,7 @@ void NpScene::computeBodyAccelerations(PxBaseTask* continuation)
 		BodyAccelerationComputeTask* task = PX_PLACEMENT_NEW(
 			mScene.getFlushPool()->allocate(sizeof(BodyAccelerationComputeTask)),
 			BodyAccelerationComputeTask)(getContextId(), dynamics, accels, startIndex, taskBodies,
-										 oneOverDt, gpuDynamics);
+										 oneOverDt, mScene);
 
 		Cm::startTask(task, continuation);
 

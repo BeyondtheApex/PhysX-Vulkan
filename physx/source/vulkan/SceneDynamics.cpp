@@ -130,6 +130,10 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     PxU32 pointLimit=2,previousPcmPairs=0;
     const PxU32 maxPartitions,staticWidth;
     const bool substeps;
+    const bool reportAccelerations;
+    const TgsNode* reportNodes=nullptr;
+    PxU32 reportCapacity=0,reportStart=0,reportEnd=0;
+    bool reportsReady=false;
     bool ready=false;
     enum Index { Input,Poses,Contacts,Changes,Reports,NpStatus,Scene,Source,Velocities,Refs,
                  Active,Bodies,Status,Rows,Cache,OldCache,Impulses,ThresholdWork,ThresholdPacket,
@@ -154,6 +158,10 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
             tmp.destroy(np.device);
             return false;
         }
+        // Inactive nodes need their last integrated velocities for exactly one
+        // step after deactivation. Keep the sparse prefix when growing.
+        if(id==Scene && reportCapacity)
+            PxMemCopy(tmp.mapped,b.mapped,sizeof(TgsBodySim)*reportCapacity);
         b.destroy(np.device);
         b=tmp;
         return true;
@@ -182,7 +190,8 @@ public:
                       desc.getTolerancesScale().length,id,desc.flags),
           ll(low),bp(broad),np(sceneDevice(bp)),thresholds(np.ctx),mesh(np.ctx),meshForces(np.ctx),solver(np.ctx),partition(islands),
           maxPartitions(desc.gpuMaxNumPartitions),staticWidth(desc.gpuMaxNumStaticPartitions),
-          substeps(desc.flags & PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS)
+          substeps(desc.flags & PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS),
+          reportAccelerations(desc.flags & PxSceneFlag::eENABLE_BODY_ACCELERATIONS)
     {
         mMaxSolverConstraintSize=0;
         mSimulationController=NULL;
@@ -195,6 +204,20 @@ public:
     void setSimulationController(PxsSimulationController* c) override { mSimulationController=c; }
     PxSolverType::Enum getSolverType() const override { return PxSolverType::eTGS; }
     void mergeResults() override {}
+    void readAcceleration(PxU32 node,PxU32& lastNode,PxVec3& linear,PxVec3& angular) const
+    {
+        // A frame with no dynamic solve keeps the last published values.
+        if(!reportsReady) { lastNode=PX_MAX_U32; return; }
+        const PxU32 slot=node<reportCapacity ? reportNodes[node].solverIndex : PX_MAX_U32;
+        const bool integrated=slot>=reportStart && slot<reportEnd;
+        if(integrated || (node==lastNode && node<reportCapacity && slot==PX_MAX_U32))
+        {
+            linear=unpack(reportNodes[node].linearAcceleration);
+            angular=unpack(reportNodes[node].angularAcceleration);
+        }
+        else linear=angular=PxVec3(0);
+        lastNode=integrated ? node : PX_MAX_U32;
+    }
     void runNphase(PxsContactManagers& managers) override
     {
         if(hasBroadPhaseError(bp)) return;
@@ -211,6 +234,7 @@ public:
                 PxU32,PxU32,PxReal dt,const PxVec3& gravity,Cm::PinnableBitMap&) override
     {
         getForceChangedThresholdStream().clear();
+        reportsReady=false;
         if(hasBroadPhaseError(bp)) return;
         mDt=dt;
         mInvDt=1.f/dt;
@@ -730,8 +754,10 @@ bool SceneDynamics::solve()
        !reserve(Active,PxU64(total)*((p.slabs+31)/32)*4) || !reserve(Bodies,PxU64(total)*sizeof(TgsBodyData)) ||
        (entries && (!reserve(Rows,PxU64(patches)*sizeof(TgsContactPatch)+PxU64(stream.rows)*sizeof(TgsContactRow)) ||
                    !reserve(Cache,forceOffset+forceBytes)))) return false;
-    const FrameStream frame={buffers[Scene],buffers[Source],capacity,mDt,substeps,mEnableStabilization,true};
+    const FrameStream frame={buffers[Scene],buffers[Source],capacity,mDt,substeps,mEnableStabilization,true,reportAccelerations};
     TgsBodySim* sims=static_cast<TgsBodySim*>(frame.scene.mapped);
+    if(reportAccelerations && capacity>reportCapacity)
+        PxMemZero(sims+reportCapacity,(capacity-reportCapacity)*sizeof(TgsBodySim));
     TgsNode* nodes=reinterpret_cast<TgsNode*>(sims+capacity);
     TgsBodySlot* slots=reinterpret_cast<TgsBodySlot*>(nodes+capacity);
     if(!partition.gather(slots,total,start,n)) return false;
@@ -954,9 +980,22 @@ bool SceneDynamics::solve()
     historyIndex^=1;
     previousBase=previousPatches;
     previousPatches=patches;
+    if(reportAccelerations)
+    {
+        reportNodes=nodes;
+        reportCapacity=capacity;
+        reportStart=start;
+        reportEnd=total;
+        reportsReady=true;
+    }
     for(PxU32 i=start;i<total;++i) commitBody(bodyAt(sim,slots[i].node),sims[slots[i].node]);
     return true;
 }
+}
+
+void readBodyAcceleration(const Dy::Context& dynamics,PxU32 node,PxU32& lastNode,PxVec3& linear,PxVec3& angular)
+{
+    static_cast<const SceneDynamics&>(dynamics).readAcceleration(node,lastNode,linear,angular);
 }
 
 Dy::Context* createSceneDynamics(PxsContext& ll,PxvNphaseImplementationFallback& registry,

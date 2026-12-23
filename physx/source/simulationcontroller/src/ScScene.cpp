@@ -677,6 +677,7 @@ Sc::Scene::Scene(const PxSceneDesc& desc, PxU64 contextID, Bp::BroadPhase* exter
 	mBodyAccelerationTask			(NULL),
 	mContactReportsNeedPostSolverVelocity(false),
 	mUseGpuDynamics					(false),
+	mUseVulkanDynamics				(false),
 	mUseGpuBp						(false),
 	mCCDBp							(false),
 	mSimulationStage				(SimulationStage::eCOMPLETE),
@@ -846,8 +847,8 @@ Sc::Scene::Scene(const PxSceneDesc& desc, PxU64 contextID, Bp::BroadPhase* exter
 
 	const bool useEnhancedDeterminism = mPublicFlags & PxSceneFlag::eENABLE_ENHANCED_DETERMINISM;
 
-	const bool useVulkanDynamics = externalBP && (desc.flags & PxSceneFlag::eENABLE_GPU_DYNAMICS);
-	mSimpleIslandManager = PX_NEW(IG::SimpleIslandManager)(useEnhancedDeterminism, useGpuBroadphase || useGpuDynamics || useVulkanDynamics, contextID);
+	mUseVulkanDynamics = externalBP && (desc.flags & PxSceneFlag::eENABLE_GPU_DYNAMICS);
+	mSimpleIslandManager = PX_NEW(IG::SimpleIslandManager)(useEnhancedDeterminism, useGpuBroadphase || useGpuDynamics || mUseVulkanDynamics, contextID);
 	PX_ASSERT(mSimpleIslandManager);
 
 	PxvNphaseImplementationFallback* cpuNphaseImplementation = createNphaseImplementationContext(*mLLContext, &mSimpleIslandManager->getAccurateIslandSim(), *allocator, useGpuDynamics);
@@ -857,7 +858,7 @@ Sc::Scene::Scene(const PxSceneDesc& desc, PxU64 contextID, Bp::BroadPhase* exter
 		// PT: we must pass mPublicFlags to the contexts in case it has been tweaked by the above code
 
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
-		if(useVulkanDynamics)
+		if(mUseVulkanDynamics)
 			mDynamicsContext = vk::createSceneDynamics(*mLLContext, *cpuNphaseImplementation, *mSimpleIslandManager,
 				*allocator, *externalBP, desc, contextID);
 		else

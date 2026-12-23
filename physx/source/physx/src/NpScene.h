@@ -91,6 +91,10 @@ struct NpRigidDynamicAcceleration
 	PxVec3	mAngAccel;
 	PxVec3	mPrevLinVel;
 	PxVec3	mPrevAngVel;
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	// Tied to the actor, not to a recyclable sparse island node.
+	PxU32	mVulkanSolverNode = PX_MAX_U32;
+#endif
 };
 
 struct NpInternalAttachmentType

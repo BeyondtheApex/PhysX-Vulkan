@@ -4,7 +4,7 @@
 namespace physx { namespace vk {
 bool TgsFrame::init()
 {
-    static_assert(sizeof(Params)==56,"TGS frame constants");
+    static_assert(sizeof(Params)==60,"TGS frame constants");
     static const PxU32 preCode[] = {
 #include "TgsPre.inl"
     };
@@ -24,7 +24,7 @@ bool TgsFrame::prepare(const FrameStream& frame,const AverageParams& p,const Buf
         return false;
     gravity.w=frame.dt;
     params={total,p.start,frame.capacity,p.outputBase,0,0,PxU32(frame.substepForces),PxU32(frame.stabilization),
-            gravity,frameStatus,PxU32(frame.islandCounts)};
+            gravity,frameStatus,PxU32(frame.islandCounts),frame.reportAccelerations ? 1.f/frame.dt : 0.f};
     const Buffer* input[]={&frame.scene,&bodies,&frame.frames,&status};
     const Buffer* output[]={&frame.scene,&bodies,&velocities,&status};
     pre.updateBindings(input,4);
@@ -54,7 +54,7 @@ void TgsFrame::gather(VkCommandBuffer cmd)
     pre.bind(cmd);
     dispatch(cmd,pre,0,params.capacity);
     dispatch(cmd,pre,1,params.total);
-    dispatch(cmd,pre,2,params.total);
+    dispatch(cmd,pre,2,params.accelerationInvDt!=0 ? PxMax(params.total,params.capacity) : params.total);
 }
 
 void TgsFrame::integrate(VkCommandBuffer cmd)

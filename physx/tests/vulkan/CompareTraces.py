@@ -112,6 +112,35 @@ def compare_thresholds(expected, actual):
     print(f"{index} threshold samples, {anomalies} CUDA flag anomalies, max impulse delta {worst:.9g}")
 
 
+def compare_accelerations(expected, actual):
+    index = 0
+    maxima = [0.0]*4
+    for mode, count in enumerate((8, 513, 513, 1, 513)):
+        for frame in range(12):
+            inv_dt = 128 if frame % 3 == 1 or frame == 3 else 64
+            n = 8 if mode == 4 and frame < 3 else count
+            for body in range(n):
+                if index >= min(len(expected), len(actual)):
+                    raise ValueError("Missing body acceleration results")
+                a, b = expected[index].split(), actual[index].split()
+                index += 1
+                if (len(a) != 17 or len(b) != 17 or a[:5] != b[:5] or a[4] not in ("0", "1")
+                        or a[:4] != ["a", str(mode), str(frame), str(body)]):
+                    raise ValueError(f"Acceleration identity or sleep mismatch {a} vs {b}")
+                for k, (x, y) in enumerate(zip(a[5:], b[5:])):
+                    # Only the multi-axis case performs non-exact inertia
+                    # transforms. Bound the velocity delta before scaling by 1/dt.
+                    angular = mode == 4 and body >= 8 and k//3 in (1, 3)
+                    bound = (inv_dt if k < 6 else 1) * 2**-23 if angular else 0
+                    diff = abs(float(x) - float(y))
+                    if not math.isfinite(diff) or diff > bound:
+                        raise ValueError(f"Acceleration column {k}: {a} vs {b}")
+                    maxima[k//3] = max(maxima[k//3], diff)
+    if index != len(expected) or index != len(actual):
+        raise ValueError("Unexpected acceleration samples")
+    print(f"{index} body samples, max abs linear/angular acceleration and velocity: {maxima}")
+
+
 def compare_scenes(reference: Path, candidate: Path):
     # Event timing and multiplicity are exact. The remaining columns are
     # unrounded FP32 output printed with nine significant digits.
@@ -169,7 +198,9 @@ def compare_scenes(reference: Path, candidate: Path):
     print(f"{fields-frames} ordered convex contacts match, max abs {worst:.9g}")
     split = fields + 2*6*169 + 30
     compare_fields(expected[fields:split], actual[fields:split])
-    compare_thresholds(expected[split:], actual[split:])
+    start = next((i for i in range(split, len(expected)) if expected[i].startswith("a ")), len(expected))
+    compare_thresholds(expected[split:start], actual[split:start])
+    compare_accelerations(expected[start:], actual[start:])
 
 
 if __name__ == "__main__":

@@ -18,11 +18,13 @@ struct alignas(16) TgsBodySim
 };
 
 // Node IDs are sparse. Interactions and island touches are inputs, solverIndex
-// is rebuilt each frame and previous velocities are saved before integration.
+// is rebuilt each frame. When requested, velocity deltas are consumed during
+// integration and their accelerations replace the two velocity snapshots.
 struct alignas(16) TgsNode
 {
     uint32_t solverIndex, interactions, staticTouches, reserved;
-    TgsVector previousLinear, previousAngular;
+    union { TgsVector previousLinear, linearAcceleration; };
+    union { TgsVector previousAngular, angularAcceleration; };
 };
 
 struct alignas(16) TgsBodySlot

@@ -592,6 +592,7 @@ namespace Sc
 		PX_FORCE_INLINE bool						isUsingGpuDynamicsOrBp() const { return mUseGpuBp || mUseGpuDynamics; }
 		PX_FORCE_INLINE bool						isUsingGpuDynamicsAndBp() const { return mUseGpuBp && mUseGpuDynamics; }
 		PX_FORCE_INLINE bool						isUsingGpuDynamics() const { return mUseGpuDynamics; }
+		PX_FORCE_INLINE bool						isUsingVulkanDynamics() const { return mUseVulkanDynamics; }
 		PX_FORCE_INLINE bool						isUsingGpuBp() const { return mUseGpuBp; }
 
 		PX_FORCE_INLINE void						setDirectGPUAPIInitialized() { mIsDirectGPUAPIInitialized = true; }
@@ -945,6 +946,7 @@ namespace Sc
 
 					bool																mContactReportsNeedPostSolverVelocity;
 					bool																mUseGpuDynamics;
+					bool																mUseVulkanDynamics;
 					bool																mUseGpuBp;
 					bool																mCCDBp;
 

@@ -361,12 +361,12 @@ PxScene* NpPhysics::createSceneInternal(const PxSceneDesc& desc, PxVulkanContext
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 	const bool cudaScene = PX_SUPPORT_GPU_PHYSX && desc.cudaContextManager && !vulkan;
 	const bool vulkanTGS = desc.broadPhaseType == PxBroadPhaseType::eGPU && desc.solverType == PxSolverType::eTGS &&
-		(desc.flags & PxSceneFlag::eENABLE_PCM) && !(desc.flags & (PxSceneFlag::eENABLE_CCD | PxSceneFlag::eENABLE_BODY_ACCELERATIONS));
+		(desc.flags & PxSceneFlag::eENABLE_PCM) && !(desc.flags & PxSceneFlag::eENABLE_CCD);
 	if(!cudaScene && (((desc.flags & PxSceneFlag::eENABLE_GPU_DYNAMICS) && !vulkanTGS) ||
 	   (desc.flags & PxSceneFlag::eENABLE_DIRECT_GPU_API) || desc.cudaContextManager))
 	{
 		mFoundation.error(PxErrorCode::eINVALID_OPERATION, PX_FL,
-			"Vulkan: GPU dynamics requires eGPU, TGS and PCM. CCD, body acceleration reports and CUDA interop are unavailable. Refusing CPU substitution.");
+			"Vulkan: GPU dynamics requires eGPU, TGS and PCM. CCD and CUDA interop are unavailable. Refusing CPU substitution.");
 		return NULL;
 	}
 	if(vulkan && desc.broadPhaseType != PxBroadPhaseType::eGPU)

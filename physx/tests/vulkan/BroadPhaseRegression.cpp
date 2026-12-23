@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "PxPhysicsAPI.h"
 #include "extensions/PxDefaultAllocator.h"
+#include "extensions/PxDefaultCpuDispatcher.h"
 #include "task/PxCpuDispatcher.h"
 #ifdef TEST_CUDA
 #include "gpu/PxGpu.h"
@@ -328,6 +329,7 @@ static PxShape* triangleSurface(PxPhysics& physics,PxMaterial& material,unsigned
 
 #include "HeightFieldRegression.h"
 #include "ThresholdRegression.h"
+#include "AccelerationRegression.h"
 
 enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest, HullRest, CapsuleRest, CapsuleImpact,
                  SphereOnHull, CapsuleOnHull, BoxOnHull, HullOnHull, SphereOnMesh, MeshCorner, MeshWake, MeshPocket, CapsuleOnMesh,
@@ -921,6 +923,7 @@ int main(int argc,char** argv)
         if(kind!=thresholds::Dynamic) ok &= thresholds::test(*physics,*context,nullptr,kind);
 #endif
     }
+    for(unsigned mode=0;mode<5;mode++) ok &= accelerations::test(*physics,*context,dynamics,mode);
     ok &= std::fclose(dynamics)==0;
     ok &= testManagerChurn(*physics,*context,BoxChurn);
     ok &= testManagerChurn(*physics,*context,PlaneChurn);

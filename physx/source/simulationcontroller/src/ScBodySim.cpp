@@ -699,7 +699,8 @@ bool BodySim::updateForces(PxReal dt, PxsRigidBody** updatedBodySims, PxU32* upd
 			// original updateVelocities path to avoid breaking eRETAIN_ACCELERATIONS behavior.
 			const bool useExternalAccelerations = 
 				(mScene.getFlags() & PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS) ||
-				(mScene.isUsingGpuDynamics() && (mScene.getFlags() & PxSceneFlag::eENABLE_BODY_ACCELERATIONS));
+				((mScene.isUsingGpuDynamics() || mScene.isUsingVulkanDynamics()) &&
+				 (mScene.getFlags() & PxSceneFlag::eENABLE_BODY_ACCELERATIONS));
 			
 			if (useExternalAccelerations)
 			{

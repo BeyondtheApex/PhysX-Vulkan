@@ -118,8 +118,17 @@ void main(uint3 tid:SV_DispatchThreadID)
         scene[k+8].xyz=asuint(asfloat(scene[k+8].xyz)+asfloat(bodies[b+3].xyz));
     }
     scene[k+8].w=0;
-    scene[node+1]=scene[k];
-    scene[node+2]=scene[k+1];
+    if(p.accelerationInvDt!=0) {
+        // Match computeRigidBodyAccelerations after damping, impulses, locks
+        // and stabilization. The input payload still has both pre-step velocities.
+        precise float3 linDelta=linear-asfloat(scene[k].xyz);
+        precise float3 angDelta=angular-asfloat(scene[k+1].xyz);
+        scene[node+1]=asuint(float4(linDelta*p.accelerationInvDt,0));
+        scene[node+2]=asuint(float4(angDelta*p.accelerationInvDt,0));
+    } else {
+        scene[node+1]=scene[k];
+        scene[node+2]=scene[k+1];
+    }
     scene[k].xyz=asuint(linear);
     scene[k+1].xyz=asuint(angular);
 }

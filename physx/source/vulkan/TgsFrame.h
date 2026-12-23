@@ -19,6 +19,8 @@ struct FrameStream
     // Use compact active slot counts from the current island pass.
     // Otherwise keep the counts in the persistent sparse scene.
     bool islandCounts=false;
+    // In-place node acceleration reports consume the velocity snapshots.
+    bool reportAccelerations=false;
 
     static VkDeviceSize bytes(PxU32 capacity,PxU32 total)
     {
@@ -36,6 +38,7 @@ class TgsFrame
         PxU32 stage,rowSize,substepForces,stabilization;
         TgsVector gravityDt;
         PxU32 frameStatus,islandCounts;
+        float accelerationInvDt;
     } params = {};
     explicit TgsFrame(Context& ctx) : pre(ctx),post(ctx) {}
     bool init();
