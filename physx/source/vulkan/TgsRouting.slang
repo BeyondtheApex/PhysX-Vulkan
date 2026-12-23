@@ -7,7 +7,7 @@ struct Params {
     uint width, partitions, stage, tableBase;
     uint routeBase, first, end, rowSize;
     uint stride, capacity, staticCount, staticBase;
-    uint staticWidth, jobs;
+    uint staticWidth, jobs, joints;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> source;
@@ -31,25 +31,37 @@ void staticContact(uint i,uint4 ids,uint ordinal)
         return;
     }
     uint key=ids.x-p.start;
+    uint bodies=p.total-p.start;
+    bool joint=(ids.w&0x80000000u)!=0;
+    if(joint && p.joints==0) {
+        InterlockedOr(status[0],131072u);
+        return;
+    }
     if(p.stage==0) {
         InterlockedAdd(status[p.staticBase+key],1u);
+        if(joint) InterlockedAdd(status[p.staticBase+bodies+key],1u);
         return;
     }
     uint first=0;
     if(key!=0) first=status[p.staticBase+key-1];
     uint end=status[p.staticBase+key];
-    if(end>p.staticCount || ordinal>=end-first) {
+    uint joints=0;
+    if(p.joints!=0) joints=status[p.staticBase+bodies+key];
+    if(end>p.staticCount || ordinal>=(joint ? joints : end-first-joints)) {
         InterlockedOr(status[0],8192u);
         return;
     }
-    uint lane=p.averageBase/192*32+first+ordinal;
+    uint entry=first+ordinal+(joint ? 0 : joints);
+    uint lane=p.averageBase/192*32+entry;
     uint old;
     InterlockedCompareExchange(status[p.routeBase+lane*3],0u,i+1,old);
     if(old!=0) InterlockedOr(status[0],8192u);
-    else if(p.jobs!=0 && ordinal%p.staticWidth==0) {
+    // One owner per slab, including the partial joint slab that overlaps
+    // a contact slab. A contact owns only slabs beyond the joint list.
+    else if(p.jobs!=0 && ordinal%p.staticWidth==0 && (joint || ordinal>=joints)) {
         uint job=key+first/p.staticWidth+ordinal/p.staticWidth;
         if(job>=p.jobs) InterlockedOr(status[0],8192u);
-        else status[p.staticBase+(p.total-p.start)+job]=first+ordinal+1;
+        else status[p.staticBase+bodies*(1+p.joints)+job]=entry+1;
     }
 }
 
@@ -63,7 +75,9 @@ void scatter(uint i)
         return;
     }
     if(p.stage!=0) return;
-    if(ids.z>=p.partitions || ids.x<p.start || ids.y<p.start ||
+    bool fixedA=ids.x<p.start,fixedB=ids.y<p.start;
+    if(ids.z>=p.partitions || (fixedA && fixedB) ||
+       ((fixedA || fixedB) && (p.joints==0 || (ids.w&0x80000000u)==0)) ||
        ids.x>=p.total || ids.y>=p.total || ids.x==ids.y) {
         InterlockedOr(status[0],1024u);
         return;
@@ -81,6 +95,8 @@ void scatter(uint i)
 
 uint linkBody(uint body,uint slab,uint dst)
 {
+    // Joint endpoints with prescribed motion own no dynamic velocity slot.
+    if(body<p.start) return dst;
     uint key=(body-p.start)*p.slabs+slab;
     uint next;
     InterlockedExchange(refs[key],dst,next);

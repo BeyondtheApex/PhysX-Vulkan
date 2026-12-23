@@ -55,7 +55,7 @@ bool TgsContacts::prepareJoints(const ContactStream& stream,const Buffer& status
     static_assert(sizeof(Px1DConstraint)==80 && offsetof(Px1DConstraint,mods)==64 &&
                   offsetof(Px1DConstraint,flags)==72 && offsetof(Px1DConstraint,solveHint)==74 &&
                   Px1DConstraintFlag::eANGULAR_CONSTRAINT==64 && PxConstraintSolveHint::eEQUALITY==2048 &&
-                  PxConstraintFlag::eDISABLE_PREPROCESSING==256 && sizeof(PrepParams)==48,"1D shader ABI");
+                  PxConstraintFlag::eDISABLE_PREPROCESSING==256 && sizeof(PrepParams)==52,"1D shader ABI");
     const JointStream& j=*stream.jointInput;
     if(!j.joints || !params.patches || !PxIsFinite(j.dt) || j.dt<=0 || !PxIsFinite(j.invStep) || j.invStep<=0 ||
        !PxIsFinite(j.lengthScale) || j.lengthScale<=0 || !PxIsFinite(j.bias) || j.bias<0 ||
@@ -69,7 +69,7 @@ bool TgsContacts::prepareJoints(const ContactStream& stream,const Buffer& status
     }
     const Buffer* bindings[]={&j.source,&j.frames,&stream.data,&status};
     jointPrep.updateBindings(bindings,4);
-    prepParams={params.patches,j.joints,j.rows,0,step,j.invStep,j.dt,invDt,j.lengthScale,j.bias,0,params.total};
+    prepParams={params.patches,j.joints,j.rows,0,step,j.invStep,j.dt,invDt,j.lengthScale,j.bias,0,params.total,params.start};
     return true;
 }
 

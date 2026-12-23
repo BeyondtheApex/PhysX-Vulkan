@@ -30,7 +30,7 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     const PxU64 total = PxU64(p.start)+p.bodies;
     // A conflicting status/velocity binding would let the preflight clear live
     // solver state. Reject aliases before recording any transfer or dispatch.
-    const Buffer* all[13] = {&velocities,&refs,&active,&bodies,&status};
+    const Buffer* all[12] = {&velocities,&refs,&active,&bodies,&status};
     PxU32 count=5;
     if(stream) all[count++]=&stream->data;
     if(raw)
@@ -56,9 +56,11 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     if(jointInput)
     {
         if(!stream->joints || jointInput->frames.size<total*sizeof(TgsPrepBody) ||
+           (raw && (jointInput->frames.handle!=raw->source.handle || jointInput->dt!=raw->dt ||
+                    jointInput->invStep!=raw->invStep)) ||
            (input && (jointInput->frames.handle!=input->frames.handle || jointInput->dt!=input->dt))) return false;
         all[count++]=&jointInput->source;
-        if(!input && (!raw || raw->source.handle!=jointInput->frames.handle)) all[count++]=&jointInput->frames;
+        if(!input && !raw) all[count++]=&jointInput->frames;
     }
     for(PxU32 i=0;i<count;++i)
     {

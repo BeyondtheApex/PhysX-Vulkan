@@ -21,7 +21,8 @@ struct ContactCase : BodyCase
     std::vector<float> history;
     uint32_t positions, velocitiesCount;
     bool substepForces;
-    uint32_t jointBatches=0;
+    uint32_t jointBatches=0,jointFirst=0;
+    bool jointBatch(uint32_t i) const { return i>=jointFirst && i-jointFirst<jointBatches; }
     bool preciseCone=false;
     std::vector<physx::vk::TgsPrepBody> jointFrames;
     std::vector<physx::vk::TgsJointInput> jointInputs;

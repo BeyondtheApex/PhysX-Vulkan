@@ -17,7 +17,8 @@ struct ContactStream
     PxU32 rows;
     PxU32 partitions;
     const PxU32* ends; // cumulative batch counts, immutable while recording
-    // Compact contacts against infinite-mass actors follow dynamic batches.
+    // Compact constraints against infinite-mass actors follow dynamic batches.
+    // Within each body, joints precede contacts. Each type has its own ordinals.
     // Width is PxSceneDesc::gpuMaxNumStaticPartitions, independent of the
     // dynamic partition limit. Each body owns a contiguous run on the GPU.
     PxU32 staticCount = 0, staticWidth = 0;
@@ -32,7 +33,7 @@ struct ContactStream
     PxU64 staticWords(const AverageParams& p) const
     {
         const PxU32 jobs=staticJobs(p);
-        return staticCount ? PxU64(p.bodies)+(jobs ? PxU64(jobs)*9 : PxU64(staticCount)*8) : 0;
+        return staticCount ? PxU64(p.bodies)*(joints ? 2 : 1)+(jobs ? PxU64(jobs)*9 : PxU64(staticCount)*8) : 0;
     }
     // A run starting at 'first' maps slab j to body+first/width+j.
     // Advancing by the run length increases first/width by at least
@@ -68,7 +69,7 @@ class TgsContacts final : public ComputePass
     {
         PxU32 patches,jobs,rows,width;
         float step,invStep,dt,invDt,lengthScale,bias;
-        PxU32 stage,bodies;
+        PxU32 stage,bodies,start;
     } prepParams = {};
     bool prepareJoints(const ContactStream& stream,const Buffer& status,float step,float invDt);
     void generateJoints(VkCommandBuffer target);

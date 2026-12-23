@@ -274,7 +274,7 @@ function Invoke-TgsRegression([string]$Reference) {
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsIslandSim.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/LowLevel.dir/__/__/lowlevel/software/src/PxsSimpleIslandManager.cpp.obj"
     $kernels += "$build/sdk_source_bin/CMakeFiles/PhysXTask.dir/__/__/task/src/TaskManager.cpp.obj"
-    $internal = 'lowlevel/software/include','lowlevel/common/include/pipeline','lowlevel/api/include','common/src','geomutils/src','geomutils/include' | ForEach-Object { "/I$sdk/source/$_" }
+    $internal = 'lowlevel/software/include','lowlevel/common/include/pipeline','lowlevel/api/include','lowleveldynamics/include','common/src','geomutils/src','geomutils/include' | ForEach-Object { "/I$sdk/source/$_" }
     cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" @internal "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/TgsRegression.cpp" "/Fo$build/tgs.obj" "/Fe$bin/tgs.exe" /link @kernels "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan TGS test compilation failed' }
     & "$bin/tgs.exe" $Reference 2>&1 | Tee-Object -FilePath "$build/tgs.log"

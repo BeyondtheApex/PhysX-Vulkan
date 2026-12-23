@@ -22,7 +22,7 @@ struct CudaPrep
         std::vector<PxgBlockWorkUnit> units(count);
         std::vector<PxgBlockContactData> inputs(count);
         std::vector<PxgBlockContactPoint> points(solver.normals.size());
-        std::vector<PxU32> ids(count);
+        std::vector<PxU32> ids;
         std::vector<PxAlignedTransform> poses(c.frames.size());
         for(unsigned i=0;i<c.frames.size();++i)
         {
@@ -47,7 +47,8 @@ struct CudaPrep
         }
         for(unsigned i=0;i<count;++i)
         {
-            ids[i]=i;
+            if(c.jointBatch(i)) continue;
+            ids.push_back(i);
             auto& u=units[i];
             auto& input=inputs[i];
             const auto& b=solver.batches[i];
@@ -81,7 +82,7 @@ struct CudaPrep
                 }
             }
         }
-        desc.contactConstraintBatchIndices=upload(ids.data(),count);
+        desc.contactConstraintBatchIndices=upload(ids.data(),ids.size());
         desc.solverBodyDataPool=core.solverBodyDataPool;
         desc.solverBodyTxIDataPool=core.solverBodyTxIDataPool;
         desc.blockWorkUnit=upload(units.data(),count);
@@ -91,7 +92,7 @@ struct CudaPrep
         desc.blockCurrentAnchorPatches=upload(fresh.data(),count);
         desc.body2WorldPool=core.outBody2World ? core.outBody2World : upload(poses.data(),poses.size());
         desc.numContactBatches=core.numBatches;
-        desc.numStaticContactBatches=count-core.numBatches;
+        desc.numStaticContactBatches=unsigned(ids.size())-core.numBatches;
         desc.totalCurrentEdges=desc.totalPreviousEdges=count*32;
         desc.bounceThresholdF32=c.bounce;
         desc.frictionOffsetThreshold=c.offset;
@@ -122,6 +123,7 @@ struct CudaPrep
         CUDA_CALL(cudaMemcpy(c.report.data()+c.points.size(),core.frictionPatches,(c.report.size()-c.points.size())*4,cudaMemcpyDeviceToHost));
         for(unsigned i=0;i<count;++i)
         {
+            if(c.jointBatch(i)) continue;
             const auto& b=solver.batches[i];
             const auto& h=solver.headers[i];
             const auto& f=solver.friction[i];

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "RigidPartition.h"
+#include "DyConstraint.h"
+#include "TgsJointData.h"
 #include "PxsContactManager.h"
 #include "PxsSimpleIslandManager.h"
 #include "PxsNphaseCommon.h"
@@ -46,10 +48,11 @@ bool RigidPartition::State::copy(const State& other,PxU32 edges,PxU32 nodeCount)
         if(i<other.nodes.size())
         {
             const Node& old=other.nodes[i];
-            if(!copyList(n.mask,old.mask) || !copyList(n.statics,old.statics)) return false;
+            if(!copyList(n.mask,old.mask) || !copyList(n.statics,old.statics) ||
+               !copyList(n.staticJoints,old.staticJoints)) return false;
             n.interactions=old.interactions;
         }
-        else { n.mask.clear(); n.statics.clear(); n.interactions=0; }
+        else { n.mask.clear(); n.statics.clear(); n.staticJoints.clear(); n.interactions=0; }
     }
     staticCount=other.staticCount;
     return true;
@@ -65,13 +68,13 @@ bool RigidPartition::State::trim(PxU32 edge,PxU32 count)
         const Slot& s=slots[id];
         if(s.patch<count) break;
         const PxNodeIndex a=s.edge.mNode0,b=s.edge.mNode1;
-        Node& first=nodes[a.index()];
         if(!s.patch)
         {
-            --first.interactions;
+            if(a.isValid()) --nodes[a.index()].interactions;
             if(b.isValid()) --nodes[b.index()].interactions;
         }
-        PxArray<PxU32>& group=s.partition==none ? first.statics : groups[s.partition];
+        PxArray<PxU32>& group=s.partition!=none ? groups[s.partition] :
+            (s.edge.isContact() ? nodes[a.index()].statics : nodes[a.index()].staticJoints);
         if(s.entry>=group.size() || group[s.entry]!=id) return false;
         slots[group.back()].entry=s.entry;
         group.replaceWithLast(s.entry);
@@ -79,8 +82,8 @@ bool RigidPartition::State::trim(PxU32 edge,PxU32 count)
         else
         {
             const PxU32 mask=~(1u<<(s.partition%32));
-            first.mask[s.partition/32]&=mask;
-            nodes[b.index()].mask[s.partition/32]&=mask;
+            if(!s.edge.hasInfiniteMass0()) nodes[a.index()].mask[s.partition/32]&=mask;
+            if(!s.edge.hasInfiniteMass1()) nodes[b.index()].mask[s.partition/32]&=mask;
         }
         heads[edge]=s.next;
         indices[id]=none;
@@ -89,8 +92,8 @@ bool RigidPartition::State::trim(PxU32 edge,PxU32 count)
     return true;
 }
 
-bool RigidPartition::State::add(PxU32 edge,PxU32 patch,PxNodeIndex a,PxNodeIndex b,bool fixed,
-                                PxU32 np,bool threshold)
+bool RigidPartition::State::add(PxU32 edge,PxU32 patch,PxNodeIndex a,PxNodeIndex b,bool special,
+                                PxU32 np,bool threshold,bool joint,bool fixedA,bool fixedB)
 {
     PxU32 id;
     if(freeIds.empty())
@@ -112,39 +115,41 @@ bool RigidPartition::State::add(PxU32 edge,PxU32 patch,PxNodeIndex a,PxNodeIndex
     s.edge.mUniqueIndex=id;
     s.edge.mNode0=a;
     s.edge.mNode1=b;
-    s.edge.setIsContact();
+    if(!joint) s.edge.setIsContact();
+    if(fixedA) s.edge.setInfiniteMass0();
+    if(special || fixedB) s.edge.setInfiniteMass1();
     if(threshold) s.edge.setHasThreshold();
     s.patch=patch;
     s.next=heads[edge];
     heads[edge]=id;
-    Node& first=nodes[a.index()];
     if(!patch)
     {
-        ++first.interactions;
+        if(a.isValid()) ++nodes[a.index()].interactions;
         if(b.isValid()) ++nodes[b.index()].interactions;
     }
-    if(fixed)
+    if(special)
     {
-        if(!room(first.statics)) return false;
-        s.edge.setInfiniteMass1();
+        PxArray<PxU32>& list=joint ? nodes[a.index()].staticJoints : nodes[a.index()].statics;
+        if(!room(list)) return false;
         s.edge.setSpecialHandled();
-        s.entry=first.statics.size();
-        first.statics.pushBack(id);
+        s.entry=list.size();
+        list.pushBack(id);
         ++staticCount;
         return true;
     }
     // Same first free bit per 32 true partitions as addEdge_Stage2.
     // gpuMaxNumPartitions is applied later when combining solver slabs.
-    Node& second=nodes[b.index()];
+    Node* first=fixedA ? NULL : &nodes[a.index()];
+    Node* second=fixedB ? NULL : &nodes[b.index()];
     for(PxU32 slab=0;slab<65536/32;++slab)
     {
-        if((slab>=first.mask.size() && !first.mask.resize(slab+1)) ||
-           (slab>=second.mask.size() && !second.mask.resize(slab+1))) return false;
-        const PxU32 available=~(first.mask[slab]|second.mask[slab]);
+        if((first && slab>=first->mask.size() && !first->mask.resize(slab+1)) ||
+           (second && slab>=second->mask.size() && !second->mask.resize(slab+1))) return false;
+        const PxU32 available=~((first ? first->mask[slab] : 0u)|(second ? second->mask[slab] : 0u));
         if(!available) continue;
         const PxU32 bit=PxLowestSetBit(available);
-        first.mask[slab]|=1u<<bit;
-        second.mask[slab]|=1u<<bit;
+        if(first) first->mask[slab]|=1u<<bit;
+        if(second) second->mask[slab]|=1u<<bit;
         s.partition=slab*32+bit;
         if(s.partition>=groups.size() && !groups.resize(s.partition+1)) return false;
         PxArray<PxU32>& group=groups[s.partition];
@@ -193,6 +198,7 @@ bool RigidPartition::update(ContactEvents& events,const PartitionBucket* buckets
        (bucketCount && !buckets) || (refreshCount && !refreshed) ||
        edges>data->mFirstPartitionEdges.size()) return false;
     if(!events.getNbLostFoundPatchManagers() && !data->getNbDestroyedPartitionEdges() && !refreshCount &&
+       !sim.getNbActivatedEdges(Edge::eCONSTRAINT) && !sim.getNbDeactivatingEdges(Edge::eCONSTRAINT) &&
        !sim.getNbActivatedEdges(Edge::eCONTACT_MANAGER) && !sim.getNbDeactivatingEdges(Edge::eCONTACT_MANAGER))
         return true;
     if(!marked.resizeAndClear(edges)) return false;
@@ -220,6 +226,10 @@ bool RigidPartition::update(ContactEvents& events,const PartitionBucket* buckets
     }
     const PxU32 deactivating=sim.getNbDeactivatingEdges(Edge::eCONTACT_MANAGER);
     const PxU32* sleeping=sim.getDeactivatingEdges(Edge::eCONTACT_MANAGER);
+    for(PxU32 i=0;i<sim.getNbDeactivatingEdges(Edge::eCONSTRAINT);++i)
+        if(!mark(sim.getDeactivatingEdges(Edge::eCONSTRAINT)[i])) return false;
+    for(PxU32 i=0;i<sim.getNbActivatedEdges(Edge::eCONSTRAINT);++i)
+        if(!mark(sim.getActivatedEdges(Edge::eCONSTRAINT)[i])) return false;
     for(PxU32 i=0;i<deactivating;++i) if(!mark(sleeping[i])) return false;
     for(PxU32 i=0;i<refreshCount;++i) if(!mark(refreshed[i])) return false;
     for(PxU32 i=0;i<sim.getNbActivatedEdges(Edge::eCONTACT_MANAGER);++i)
@@ -237,19 +247,24 @@ bool RigidPartition::update(ContactEvents& events,const PartitionBucket* buckets
     }
     if(!next.copy(old,edges,sim.getNbNodes())) return false;
     const PxBitMap& active=data->getActiveContactManagerBitmap();
+    // The SDK uses a single untyped pointer table for both edge kinds.
+    // A recycled handle can change kind between destruction and activation.
+    const auto isJoint=[&](PxU32 id) {
+        return id<sim.getNbEdges() && sim.getEdge(id).getEdgeType()==Edge::eCONSTRAINT;
+    };
     // Remove all obsolete claims before coloring any newly active edges.
     for(PxU32 i=0;i<dirty.size();++i)
     {
         const PxU32 id=dirty[i],head=next.heads[id];
         const PartitionEdge* published=data->getFirstPartitionEdge(id);
-        PxsContactManager* manager=islands.getContactManager(id);
+        PxsContactManager* manager=isJoint(id) ? NULL : islands.getContactManager(id);
         PxU32 retain=0;
         if(manager && !(manager->getWorkUnit().mFlags&PxcNpWorkUnitFlag::eDISABLE_RESPONSE))
         {
             const PxcNpWorkUnit& unit=manager->getWorkUnit();
             const PxsContactManagerOutput* output=lookup(buckets,bucketCount,*manager);
             if(!output || unit.mEdgeIndex!=id) return false;
-            if(published && active.boundedTest(id) && islands.isEdgeConnected(id) &&
+            if(published && published->isContact() && active.boundedTest(id) && islands.isEdgeConnected(id) &&
                old.indices[head]==unit.mNpIndex &&
                bool(published->hasThreshold())==bool(unit.mFlags&PxcNpWorkUnitFlag::eFORCE_THRESHOLD) &&
                bool(published->hasInfiniteMass1())==(!published->mNode1.isValid() || sim.getNode(published->mNode1).isKinematic()))
@@ -257,9 +272,29 @@ bool RigidPartition::update(ContactEvents& events,const PartitionBucket* buckets
         }
         if(!next.trim(id,retain)) return false;
     }
+    // Upstream activates joints before contacts. A world anchor on B uses
+    // the static joint list. World A and moving infinite-mass actors keep
+    // their original order and do not consume a dynamic partition bit.
     for(PxU32 i=0;i<dirty.size();++i)
     {
         const PxU32 id=dirty[i];
+        if(!isJoint(id) || !islands.isEdgeConnected(id) || !sim.getEdge(id).isActive()) continue;
+        const Dy::Constraint* joint=islands.getConstraint(id);
+        const PxNodeIndex a=sim.mCpuData.getNodeIndex1(id),b=sim.mCpuData.getNodeIndex2(id);
+        const auto valid=[&](PxNodeIndex n) {
+            return !n.isValid() || (n.index()<sim.getNbNodes() && !n.isArticulation() &&
+                                   sim.getNode(n).mType==IG::Node::eRIGID_BODY_TYPE);
+        };
+        if(!joint || joint->index==none || !valid(a) || !valid(b) || a.index()==b.index()) return false;
+        const bool fixedA=!a.isValid() || sim.getNode(a).isKinematic();
+        const bool fixedB=!b.isValid() || sim.getNode(b).isKinematic();
+        if((fixedA && fixedB) || !next.add(id,0,a,b,b.isStaticBody(),joint->index,false,true,fixedA,fixedB))
+            return false;
+    }
+    for(PxU32 i=0;i<dirty.size();++i)
+    {
+        const PxU32 id=dirty[i];
+        if(isJoint(id)) continue;
         PxsContactManager* manager=islands.getContactManager(id);
         if(!active.boundedTest(id) || !islands.isEdgeConnected(id) || !manager) continue;
         const PxcNpWorkUnit& unit=manager->getWorkUnit();
@@ -287,6 +322,7 @@ bool RigidPartition::update(ContactEvents& events,const PartitionBucket* buckets
     for(PxU32 i=0;i<deactivating;++i)
     {
         const PxU32 id=sleeping[i];
+        if(isJoint(id)) continue;
         PxsContactManager* cm=islands.getContactManager(id);
         if(!cm || id>=old.heads.size() || old.heads[id]==none ||
            (cm->getWorkUnit().mFlags&PxcNpWorkUnitFlag::eDISABLE_RESPONSE)) continue;
@@ -348,7 +384,7 @@ bool RigidPartition::route(const PartitionEdge& e,const PxU32* mapping,PxU32 cou
 {
     const State& s=states[front];
     const PxU32 uid=e.mUniqueIndex;
-    if(uid>=s.slots.size() || &s.slots[uid].edge!=&e || s.indices[uid]==none ||
+    if(!e.isContact() || uid>=s.slots.size() || &s.slots[uid].edge!=&e || s.indices[uid]==none ||
        !mapping || e.mNode0.index()>=count || (e.mNode1.isValid() && e.mNode1.index()>=count)) return false;
     PxsContactManager* cm=islands.getContactManager(e.getEdgeIndex());
     if(!cm || cm->getWorkUnit().mNpIndex!=s.indices[uid]) return false;
@@ -389,6 +425,37 @@ bool RigidPartition::route(const PartitionEdge& e,const PxU32* mapping,PxU32 cou
     m.material.x=u.mRestDistance;
     m.torsionRadius=u.mTorsionalPatchRadius;
     m.minRadius=u.mMinTorsionalPatchRadius;
+    return true;
+}
+
+bool RigidPartition::routeJoint(const PartitionEdge& e,const PxU32* mapping,PxU32 count,PxU32 start,
+                                PxU32 bodies,PxU32 job,PxU32 rows,TgsManifold& m) const
+{
+    const State& s=states[front];
+    const PxU32 uid=e.mUniqueIndex;
+    if(e.isContact() || uid>=s.slots.size() || &s.slots[uid].edge!=&e || s.indices[uid]==none ||
+       !mapping || !start || job==none || rows>TgsJointHeader::MaxRows) return false;
+    const IG::IslandSim& sim=islands.getAccurateIslandSim();
+    const PxU32 id=e.getEdgeIndex();
+    if(id>=sim.getNbEdges() || sim.getEdge(id).getEdgeType()!=IG::Edge::eCONSTRAINT ||
+       !sim.getEdge(id).isActive() || !islands.isEdgeConnected(id)) return false;
+    const Dy::Constraint* joint=islands.getConstraint(id);
+    if(!joint || joint->index!=s.indices[uid]) return false;
+    const auto solverId=[&](PxNodeIndex node,bool fixed) -> PxU32 {
+        if(!node.isValid()) return fixed ? 0 : none;
+        if(node.index()>=count) return none;
+        const PxU32 body=mapping[node.index()];
+        return (fixed ? body>0 && body<start : body>=start && body-start<bodies) ? body : none;
+    };
+    const PxU32 a=solverId(e.mNode0,e.hasInfiniteMass0()!=0),b=solverId(e.mNode1,e.hasInfiniteMass1()!=0);
+    if(a==none || b==none || a==b) return false;
+    m=TgsManifold();
+    m.bodyA=a; m.bodyB=b;
+    m.flags=TgsJointHeader::Joint;
+    m.partition=s.slots[uid].partition;
+    m.entry=s.slots[uid].entry;
+    m.jointIndex=job;
+    m.count=rows;
     return true;
 }
 } }

@@ -70,15 +70,17 @@ void validate(uint4 ids, uint4 routing, uint4 meta)
         InterlockedOr(status[0],8192u);
         return;
     }
-    if ((p.stage!=4 && (ids.x < p.start || ids.x >= p.total || ids.y < p.start || ids.y >= p.total ||
+    bool joint=(ids.w&0x80000000u)!=0;
+    bool invalidFixed=(ids.x<p.start && ids.y<p.start) || (!joint && (ids.x<p.start || ids.y<p.start));
+    if ((p.stage!=4 && (invalidFixed || ids.x >= p.total || ids.y >= p.total ||
         ids.x == ids.y || ids.z >= p.slabs)) || routing.z > p.rows ||
         routing.w > p.rows-routing.z || frictionCount > p.rows-routing.z-routing.w) {
         InterlockedOr(status[0],4u);
         return;
     }
     if(p.stage!=4) {
-        claim(routing.x,slot(ids.x,ids.z));
-        claim(routing.y,slot(ids.y,ids.z));
+        if(ids.x>=p.start) claim(routing.x,slot(ids.x,ids.z));
+        if(ids.y>=p.start) claim(routing.y,slot(ids.y,ids.z));
     }
     uint base = 1+p.batchCount*64+(p.total-p.start)*p.slabs;
     for (uint i=routing.z;i<routing.z+routing.w+frictionCount;++i) {
@@ -187,8 +189,8 @@ void solvePatch(uint h,inout State a,inout State b,float2 refs,bool marking)
     if((ids.w&0x80000000u)!=0) {
         if(marking) {
             uint word=(ids.z/32)*p.stride,bit=1u<<(ids.z%32);
-            InterlockedOr(active[word+ids.x],bit);
-            InterlockedOr(active[word+ids.y],bit);
+            if(ids.x>=p.start) InterlockedOr(active[word+ids.x],bit);
+            if(ids.y>=p.start) InterlockedOr(active[word+ids.y],bit);
         } else solveJoint(h,a,b,refs);
         return;
     }
@@ -266,33 +268,55 @@ void solvePatch(uint h,inout State a,inout State b,float2 refs,bool marking)
     }
 }
 
-// Each lane at an ordinal divisible by staticWidth owns a contiguous chunk.
-// Contacts within that chunk are solved in SDK order from one snapshot of A.
+// One owner at each multiple of staticWidth covers a slice of both lists.
+// Constraints within a slice are solved in SDK order from one snapshot of A.
 // The B velocity is zero: kinematic motion is already in the prepared targets.
 uint firstStatic(uint body)
 {
     if(body==0) return 0;
     return status[p.staticBase+body-1];
 }
-uint scratch(uint job) { return p.staticBase+(p.total-p.start)+p.jobs+job*8; }
+uint staticJoints(uint body)
+{
+#ifdef TGS_JOINTS
+    return status[p.staticBase+(p.total-p.start)+body];
+#else
+    return 0;
+#endif
+}
+uint jobBase() { return p.staticBase+(p.total-p.start)*(p.jointBase!=0 ? 2u : 1u); }
+uint scratch(uint job) { return jobBase()+p.jobs+job*8; }
 void solveStatic(uint job,uint outputBase)
 {
     uint i=job;
     if(p.jobs!=0) {
-        uint entry=status[p.staticBase+(p.total-p.start)+job];
+        uint entry=status[jobBase()+job];
         if(entry==0) return;
         i=entry-1;
     }
     uint lane=p.batchCount*32+i;
     uint body=stream[lane*8].x-p.start;
     uint first=firstStatic(body);
-    if((i-first)%p.staticWidth!=0) return;
-    uint count=min(p.staticWidth,status[p.staticBase+body]-i);
+    uint joints=staticJoints(body);
+    uint contacts=status[p.staticBase+body]-first-joints;
+    uint ordinal=i-first;
+    if(ordinal>=joints) {
+        ordinal-=joints;
+        if(ordinal<joints) return;
+    }
+    if(ordinal%p.staticWidth!=0) return;
+    uint base=p.batchCount*32+first+ordinal;
     State a=readState(outputBase+p.start+body,p.total);
     State b=(State)0;
-    for(uint j=0;j<count;++j)
-        solvePatch((lane+j)*8,a,b,float2(1,1),false);
-    uint dst=scratch(job);
+#ifdef TGS_JOINTS
+    // CUDA uses the full static width for EACH list and a common velocity
+    // snapshot. Never let a partial joint slab shift the contact ordinals.
+    for(uint j=0;j<min(p.staticWidth,joints-min(joints,ordinal));++j)
+        solveJoint((base+j)*8,a,b,float2(1,1));
+#endif
+    for(uint j=0;j<min(p.staticWidth,contacts-min(contacts,ordinal));++j)
+        solvePatch((base+joints+j)*8,a,b,float2(1,1),false);
+    uint dst=scratch(p.jobs!=0 ? job : first+ordinal);
     uint4 v0=asuint(float4(a.linear,a.angular.x));
     uint4 v1=asuint(float4(a.angular.yz,a.dp.xy));
     for(uint k=0;k<4;++k) {
@@ -305,6 +329,8 @@ void mergeStatic(uint body,uint outputBase)
 {
     uint first=firstStatic(body),count=status[p.staticBase+body]-first;
     if(count==0) return;
+    uint joints=staticJoints(body);
+    count=max(joints,count-joints);
     // CUDA adds absolute velocities in ascending slab order. This includes
     // the two displacement components packed into the second vector.
     precise float4 v0=0,v1=0;
@@ -353,8 +379,11 @@ void main(uint3 tid : SV_DispatchThreadID)
     uint4 ids = stream[h];
     uint src = (i/32)*192+i%32;
     if (p.stage == 1) {
-        uint expectedA = ids.x==0xffffffffu ? 0u : slot(ids.x,ids.z)+1;
-        uint expectedB = ids.x==0xffffffffu ? 0u : slot(ids.y,ids.z)+1;
+        uint expectedA = ids.x==0xffffffffu || ids.x<p.start ? 0u : slot(ids.x,ids.z)+1;
+        uint expectedB = ids.x==0xffffffffu || ids.y<p.start ? 0u : slot(ids.y,ids.z)+1;
+        if(ids.x!=0xffffffffu && ((ids.x<p.start && stream[h+1].x!=src) ||
+                                  (ids.y<p.start && stream[h+1].y!=src+96)))
+            InterlockedOr(status[0],32u);
         if (status[owner(src)]!=expectedA || status[owner(src+96)]!=expectedB)
             InterlockedOr(status[0],32u);
         return;
@@ -368,12 +397,16 @@ void main(uint3 tid : SV_DispatchThreadID)
     if (status[0]!=0) return;
     bool marking = p.stage==2;
     uint stride = marking ? p.total : 32;
-    State a = readState(marking ? outputBase+ids.x : src,stride);
-    State b = readState(marking ? outputBase+ids.y : src+96,stride);
+    State a=(State)0,b=(State)0;
+    if(ids.x>=p.start) a=readState(marking ? outputBase+ids.x : src,stride);
+    if(ids.y>=p.start) b=readState(marking ? outputBase+ids.y : src+96,stride);
     float2 refs=float2(1,1);
-    if(!marking) refs=float2(countSlabs(ids.x),countSlabs(ids.y));
+    if(!marking) {
+        if(ids.x>=p.start) refs.x=countSlabs(ids.x);
+        if(ids.y>=p.start) refs.y=countSlabs(ids.y);
+    }
     solvePatch(h,a,b,refs,marking);
     if(marking) return;
-    writeState(routing.x,a);
-    writeState(routing.y,b);
+    if(ids.x>=p.start) writeState(routing.x,a);
+    if(ids.y>=p.start) writeState(routing.y,b);
 }

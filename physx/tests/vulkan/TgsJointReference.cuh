@@ -24,7 +24,8 @@ struct CudaJoints
         reports.resize(heads.size()*32);
         for(unsigned i=0;i<c.jointBatches;i++)
         {
-            auto& batch=batches[i];
+            auto& batch=batches[c.jointFirst+i];
+            batch.mConstraintBatchIndex=i;
             batch.constraintType=PxgSolverConstraintDesc::eCONSTRAINT_1D;
             batch.mStartPartitionIndex=i*32;
             batch.startConstraintIndex=unsigned(rows.size());
@@ -33,7 +34,7 @@ struct CudaJoints
             {
                 const unsigned index=i*32+j;
                 H in;
-                std::memcpy(&in,&c.patches[index],sizeof(in));
+                std::memcpy(&in,&c.patches[c.jointFirst*32+index],sizeof(in));
                 const auto* base=reinterpret_cast<const char*>(&c.rows[in.firstRow]);
                 B basis;
                 std::memcpy(&basis,base,sizeof(basis));
@@ -85,12 +86,12 @@ struct CudaJoints
         std::vector<unsigned> order(n),ids(n*32);
         for(unsigned i=0;i<n;i++)
         {
-            order[i]=i;
-            for(unsigned j=0;j<batches[i].mDescStride;j++)
+            order[i]=c.jointFirst+i;
+            for(unsigned j=0;j<batches[c.jointFirst+i].mDescStride;j++)
             {
                 const unsigned lane=32*i+j;
                 H h;
-                std::memcpy(&h,&c.patches[lane],sizeof(h));
+                std::memcpy(&h,&c.patches[c.jointFirst*32+lane],sizeof(h));
                 const auto& job=c.jointInputs[h.broken];
                 ids[lane]=h.broken;
                 constants[h.broken].mConstraintWriteBackIndex=lane;
@@ -117,7 +118,8 @@ struct CudaJoints
         }
         PxgConstraintPrepareDesc desc={};
         desc.jointConstraintBatchIndices=upload(order.data(),n);
-        desc.num1dConstraintBatches=n;
+        if(c.ends.empty() || c.jointFirst) desc.numStatic1dConstraintBatches=n;
+        else desc.num1dConstraintBatches=n;
         desc.constraintUniqueIndices=upload(ids.data(),ids.size());
         desc.solverConstantData=upload(constants.data(),constants.size());
         desc.blockJointPrepPool=upload(inputs.data(),n);
@@ -139,13 +141,13 @@ struct CudaJoints
         CUDA_CALL(cudaFree(desc.blockJointPrepPool0));
         CUDA_CALL(cudaFree(desc.blockJointPrepPool1));
         for(unsigned i=0;i<n;i++)
-        for(unsigned j=0;j<batches[i].mDescStride;j++)
+        for(unsigned j=0;j<batches[c.jointFirst+i].mDescStride;j++)
         {
             auto unpack=[](float4 v) { return regression::Vec{v.x,v.y,v.z,v.w}; };
             const auto& h=heads[i];
             const auto meta=h.rowCounts_breakable_orthoAxisCount[j];
             H out;
-            std::memcpy(&out,&c.patches[32*i+j],sizeof(out));
+            std::memcpy(&out,&c.patches[32*(c.jointFirst+i)+j],sizeof(out));
             if(meta.x!=out.count || h.writeBackOffset[j]!=32*i+j) std::exit(5);
             out.flags=H::Joint|unsigned(meta.y);
             out.broken=0;
@@ -153,7 +155,7 @@ struct CudaJoints
             out.anchorA=unpack(h.rAWorld_invMass0D0[j]);
             out.anchorB=unpack(h.rBWorld_invMass1D1[j]);
             out.scales={h.invInertiaScale0[j],h.invInertiaScale1[j],h.linBreakImpulse[j],h.angBreakImpulse[j]};
-            std::memcpy(&c.patches[32*i+j],&out,sizeof(out));
+            std::memcpy(&c.patches[32*(c.jointFirst+i)+j],&out,sizeof(out));
             auto* address=reinterpret_cast<char*>(&c.rows[out.firstRow]);
             B basis={};
             for(unsigned k=0;k<3;k++)
@@ -164,7 +166,7 @@ struct CudaJoints
             std::memcpy(address,&basis,sizeof(basis));
             for(unsigned k=0;k<out.count;k++)
             {
-                const auto& v=rows[batches[i].startConstraintIndex+k];
+                const auto& v=rows[batches[c.jointFirst+i].startConstraintIndex+k];
                 R r={};
                 r.linearA=unpack(v.lin0XYZ_initBiasOrCoeff0[j]);
                 r.linearB=unpack(v.lin1XYZ_biasScaleOrCoeff1[j]);
@@ -179,6 +181,7 @@ struct CudaJoints
                 std::memcpy(address+sizeof(B)+k*sizeof(R),&r,sizeof(r));
             }
         }
+        if(!file) return; // Static mixed batches are repacked to body order by CudaStatic.
         auto bytes=c.pack();
         if(std::fwrite(bytes.data(),1,bytes.size(),file)!=bytes.size()) std::exit(5);
     }
@@ -190,11 +193,11 @@ struct CudaJoints
         CUDA_CALL(cudaMemcpy(rows.data(),data.blockJointConstraintRowsCon,rows.size()*sizeof(rows[0]),cudaMemcpyDeviceToHost));
         CUDA_CALL(cudaMemcpy(reports.data(),core.constraintWriteBack,reports.size()*sizeof(reports[0]),cudaMemcpyDeviceToHost));
         for(unsigned i=0;i<c.jointBatches;i++)
-        for(unsigned j=0;j<batches[i].mDescStride;j++)
+        for(unsigned j=0;j<batches[c.jointFirst+i].mDescStride;j++)
         {
             const unsigned index=32*i+j;
             H out;
-            std::memcpy(&out,&c.patches[index],sizeof(out));
+            std::memcpy(&out,&c.patches[c.jointFirst*32+index],sizeof(out));
             const auto& result=reports[index];
             std::memcpy(&out.linearImpulse,&result.linearImpulse_broken,16);
             std::memcpy(&out.angularImpulse,&result.angularImpulse,16);
@@ -202,14 +205,14 @@ struct CudaJoints
             std::memcpy(&bits,&out.linearImpulse.w,4);
             out.broken=bits>>31;
             out.linearImpulse.w=0;
-            std::memcpy(&c.patches[index],&out,sizeof(out));
+            std::memcpy(&c.patches[c.jointFirst*32+index],&out,sizeof(out));
             auto* base=reinterpret_cast<char*>(&c.rows[out.firstRow]);
             for(unsigned k=0;k<out.count;k++)
             {
                 auto* addr=base+sizeof(B)+k*sizeof(R);
                 R r;
                 std::memcpy(&r,addr,sizeof(r));
-                auto& src=rows[batches[i].startConstraintIndex+k];
+                auto& src=rows[batches[c.jointFirst+i].startConstraintIndex+k];
                 r.linearA.w=src.lin0XYZ_initBiasOrCoeff0[j].w;
                 r.linearB.w=src.lin1XYZ_biasScaleOrCoeff1[j].w;
                 r.angularA.w=src.ang0XYZ_velMultiplierOrCoeff2[j].w;

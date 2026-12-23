@@ -15,6 +15,7 @@
 #include "RigidPartition.h"
 #include "PxMaterial.h"
 #include "PxsSimpleIslandManager.h"
+#include "DyConstraint.h"
 #include "task/PxCpuDispatcher.h"
 #include "task/PxTaskManager.h"
 #include <memory>
@@ -288,16 +289,21 @@ struct ContactStats
             reservedRows+=unsigned(c.rows.size());
         }
         const auto* actual=reinterpret_cast<const vk::TgsContactRow*>(static_cast<const char*>(data.mapped)+offset);
-        size_t jointEnd=0;
-        for(unsigned lane=0;lane<c.jointBatches*32;++lane)
+        std::vector<bool> jointUnits(c.rows.size());
+        for(unsigned lane=0;lane<c.patches.size();++lane)
         {
             auto& p=c.patches[lane];
-            if(p.bodyA==0xffffffffu) continue;
+            if(p.bodyA==0xffffffffu || !(p.flags&vk::TgsJointHeader::Joint)) continue;
             vk::TgsJointHeader a,b;
             std::memcpy(&a,static_cast<const char*>(data.mapped)+lane*sizeof(a),sizeof(a));
             std::memcpy(&b,&p,sizeof(b));
-            if(b.firstRow!=jointEnd || b.count>20 || b.units!=b.storage(b.count) ||
-               jointEnd+b.units>c.rows.size() || a.broken!=b.broken) return false;
+            if(b.count>20 || b.units!=b.storage(b.count) || size_t(b.firstRow)+b.units>c.rows.size() ||
+               a.broken!=b.broken) return false;
+            for(unsigned i=0;i<b.units;i++)
+            {
+                if(jointUnits[b.firstRow+i]) return false;
+                jointUnits[b.firstRow+i]=true;
+            }
             ++jointCount;
             brokenCount+=b.broken;
             vector(a.linearImpulse,b.linearImpulse,"joint linear impulse",lane);
@@ -306,16 +312,15 @@ struct ContactStats
             for(unsigned k=0;k<b.count;++k)
             {
                 const size_t pos=sizeof(vk::TgsJointBasis)+k*sizeof(vk::TgsJointRow);
-                auto* dst=reinterpret_cast<char*>(&c.rows[jointEnd])+pos;
+                auto* dst=reinterpret_cast<char*>(&c.rows[b.firstRow])+pos;
                 vk::TgsJointRow r,s;
-                std::memcpy(&r,reinterpret_cast<const char*>(actual+jointEnd)+pos,sizeof(r));
+                std::memcpy(&r,reinterpret_cast<const char*>(actual+b.firstRow)+pos,sizeof(r));
                 std::memcpy(&s,dst,sizeof(s));
                 if(r.impulse<s.lower || r.impulse>s.upper || s.impulse<s.lower || s.impulse>s.upper) return false;
                 sample(r.impulse,s.impulse,"1D row",jointRows++);
                 s.impulse=r.impulse;
                 std::memcpy(dst,&s,sizeof(s));
             }
-            jointEnd+=b.units;
         }
         if(!ref || !checkBytes(data.mapped,c.patches.data(),offset,"patch")) return false;
         for(const auto& patch:c.patches) if(patch.bodyA!=0xffffffffu)
@@ -336,7 +341,7 @@ struct ContactStats
                 else ++sticking;
             }
         }
-        for(size_t i=jointEnd;i<c.rows.size();++i)
+        for(size_t i=0;i<c.rows.size();++i) if(!jointUnits[i])
         {
             sample(actual[i].impulse,c.rows[i].impulse,"impulse",i);
             c.rows[i].impulse=actual[i].impulse;
@@ -367,7 +372,10 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
     auto* h=buf.host;
     auto cmd=pass.cmd;
     vk::ContactStream stream={d[5],0,0,nullptr};
-    vk::JointStream joints={d[6],d[7],0,0,0,0,0,0};
+    const bool mixedInput=raw && !raw->jointInputs.empty();
+    const unsigned historyBuffer=mixedInput ? 11 : 8;
+    vk::JointStream joints={mixedInput ? d[8] : d[6],mixedInput ? d[6] : d[7],0,0,0,0,0,0};
+    std::vector<char> mixedRows;
     vk::PrepStream jointRouting={d[7],d[8],0,0,0,0,0,0,0,0,0,0,0,0,0};
     std::vector<char> jointFrames;
     vk::TgsPartitionPlan plan;
@@ -383,6 +391,8 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
         {
             std::vector<vk::TgsManifold> compact;
             if(!route || !denseIslandRoutes(*raw,plan,compact)) return false;
+            stream.staticCount=uint32_t(compact.size())-plan.count();
+            stream.staticWidth=raw->staticWidth;
             std::reverse(compact.begin(),compact.end());
             geometry=raw->packSource(&compact);
             prep.plan=&plan;
@@ -461,48 +471,34 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
         packed=contacts->pack();
         if(raw) std::fill(packed.begin(),packed.end(),char(0));
         if(!frame && (!h[10].create(pass.ctx,contacts->marked.size()*4,true) ||
-           !h[8].create(pass.ctx,contacts->history.size()*4,true))) return false;
+           !h[historyBuffer].create(pass.ctx,contacts->history.size()*4,true))) return false;
         stream.rows=uint32_t(contacts->rows.size());
-        stream.joints=contacts->jointBatches!=0;
+        stream.joints=contacts->jointBatches!=0 || mixedInput;
         if(!contacts->jointInputs.empty())
         {
-            if(raw) return false;
             joints.joints=uint32_t(contacts->jointInputs.size());
             joints.rows=uint32_t(contacts->jointSource.size());
             joints.bias=contacts->jointBias;
             joints.lengthScale=contacts->jointScale;
             joints.dt=1.f/c.invDt;
-            joints.invStep=1.f/c.accelerationStep.w;
+            joints.invStep=mixedInput ? prep.invStep : 1.f/c.accelerationStep.w;
             stream.jointInput=&joints;
             const size_t offset=joints.joints*sizeof(vk::TgsJointInput);
-            geometry.resize(offset+joints.rows*sizeof(Px1DConstraint));
-            std::memcpy(geometry.data(),contacts->jointInputs.data(),offset);
-            std::memcpy(geometry.data()+offset,contacts->jointSource.data(),geometry.size()-offset);
+            auto& src=mixedInput ? mixedRows : geometry;
+            src.resize(offset+joints.rows*sizeof(Px1DConstraint));
+            std::memcpy(src.data(),contacts->jointInputs.data(),offset);
+            std::memcpy(src.data()+offset,contacts->jointSource.data(),src.size()-offset);
+        }
+        if(stream.jointInput && !mixedInput)
+        {
             const size_t frameBytes=contacts->jointFrames.size()*sizeof(vk::TgsPrepBody);
             jointFrames.resize(frameBytes);
             std::memcpy(jointFrames.data(),contacts->jointFrames.data(),frameBytes);
             if(route)
             {
                 const unsigned width=uint32_t(contacts->ends.size());
-                std::vector<uint32_t> counts(width*p.slabs);
                 std::vector<vk::TgsManifold> compact;
-                for(unsigned k=0;k<width;++k)
-                for(unsigned i=k ? contacts->ends[k-1]*32 : 0;i<contacts->ends[k]*32;++i)
-                {
-                    vk::TgsJointHeader header;
-                    std::memcpy(&header,&contacts->patches[i],sizeof(header));
-                    if(header.bodyA==0xffffffffu) continue;
-                    vk::TgsManifold m={};
-                    m.flags=vk::TgsJointHeader::Joint;
-                    m.bodyA=header.bodyA; m.bodyB=header.bodyB;
-                    m.partition=header.slab*width+k;
-                    m.entry=counts[m.partition]++;
-                    m.count=header.count; m.jointIndex=header.broken;
-                    m.outB=m.firstRow=0xffffffffu;
-                    compact.push_back(m);
-                }
-                if(!plan.build(counts.data(),uint32_t(counts.size()),width) ||
-                   !std::equal(contacts->ends.begin(),contacts->ends.end(),plan.ends())) return false;
+                if(!jointIslandRoutes(*contacts,plan,compact,width)) return false;
                 std::reverse(compact.begin(),compact.end());
                 jointFrames.resize(frameBytes+compact.size()*sizeof(compact[0]));
                 std::memcpy(jointFrames.data()+frameBytes,compact.data(),jointFrames.size()-frameBytes);
@@ -530,7 +526,8 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
     constexpr auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,copy=VK_PIPELINE_STAGE_TRANSFER_BIT;
     auto uploadPrep=[&]()
     {
-        if(stream.jointInput) return buf.upload(cmd,6,geometry.data(),geometry.size()) &&
+        if(mixedInput && !buf.upload(cmd,8,mixedRows.data(),mixedRows.size())) return false;
+        if(stream.jointInput && !mixedInput) return buf.upload(cmd,6,geometry.data(),geometry.size()) &&
             buf.upload(cmd,7,jointFrames.data(),jointFrames.size());
         if(!raw) return true;
         if(!buf.upload(cmd,6,geometry.data(),geometry.size())) return false;
@@ -556,6 +553,7 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
         barrier(cmd,compute|copy,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,copy,
                 VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT);
         for(unsigned i=0;i<(raw || stream.jointInput ? 8u : contacts ? 6u : 5u);++i) buf.download(cmd,i,i);
+        if(mixedInput) buf.download(cmd,8,8);
         barrier(cmd,copy,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
         return pass.finish();
     };
@@ -577,10 +575,10 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
         for(unsigned j=0;j<4;++j)
             samples[j]={contacts->patches.size()*sizeof(vk::TgsContactPatch)+j*sizeof(vk::TgsContactRow)+
                         offsetof(vk::TgsContactRow,impulse),(step*4+j)*4,4};
-        if(contacts->jointBatches) for(unsigned j=0;j<4;++j)
+        if(contacts->patches[0].flags&vk::TgsJointHeader::Joint) for(unsigned j=0;j<4;++j)
             samples[j].srcOffset=contacts->patches.size()*sizeof(vk::TgsJointHeader)+sizeof(vk::TgsJointBasis)+
                                  j*sizeof(vk::TgsJointRow)+offsetof(vk::TgsJointRow,impulse);
-        vkCmdCopyBuffer(cmd,d[5].handle,h[8].handle,4,samples);
+        vkCmdCopyBuffer(cmd,d[5].handle,h[historyBuffer].handle,4,samples);
         barrier(cmd,copy,0,compute,0);
     };
     for(unsigned step=0;step<positions;++step)
@@ -591,7 +589,7 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
             // A device-side snapshot only. No CPU access or waits between stages.
             barrier(cmd,compute|copy,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,copy,VK_ACCESS_TRANSFER_READ_BIT);
             buf.download(cmd,0,9);
-            if(stream.jointInput) buf.download(cmd,5,11);
+            if(stream.jointInput && !mixedInput) buf.download(cmd,5,11);
             barrier(cmd,copy,0,compute,0);
             if(!velocity) pass.reduce();
         }
@@ -632,7 +630,8 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
         std::fprintf(stderr,"TGS status=%u expected=%u\n",status,expectedStatus);
         return false;
     }
-    if(stream.jointInput && (std::memcmp(h[6].mapped,geometry.data(),geometry.size()) ||
+    if(mixedInput && std::memcmp(h[8].mapped,mixedRows.data(),mixedRows.size())) return false;
+    if(stream.jointInput && !mixedInput && (std::memcmp(h[6].mapped,geometry.data(),geometry.size()) ||
        std::memcmp(h[7].mapped,jointFrames.data(),h[7].size))) return false;
     if(expectedStatus)
     {
@@ -674,13 +673,13 @@ bool testBodies(vk::TgsBodies& pass,std::istream& ref,regression::BodyCase& c,bo
         std::printf("TGS row retry: %u rows required, one short rejected, exact fit solved without re-upload\n",required);
         return true;
     }
-    if(stream.jointInput && !compare(ref,h[11],"prepared joint")) return false;
+    if(stream.jointInput && !mixedInput && !compare(ref,h[11],"prepared joint")) return false;
     if(!compare(ref,h[9],"substep")) return false;
     if(contacts)
     {
-        if(!ref.read(reinterpret_cast<char*>(contacts->history.data()),h[8].size)) return false;
+        if(!ref.read(reinterpret_cast<char*>(contacts->history.data()),h[historyBuffer].size)) return false;
         for(size_t i=0;i<contacts->history.size();++i)
-            stats->sample(static_cast<const float*>(h[8].mapped)[i],contacts->history[i],"impulse history",i);
+            stats->sample(static_cast<const float*>(h[historyBuffer].mapped)[i],contacts->history[i],"impulse history",i);
         if(!stats->readVelocities(ref,h[0],*contacts)) return false;
     }
     else if(!compare(ref,h[0],"velocity")) return false;
@@ -1156,6 +1155,41 @@ bool runBodies(vk::TgsBodies& pass,std::istream& ref)
     std::printf("Static work: %u slots for %u patches, %u loaded kinematic patches, history %u reused, %u rebuilt\n",
                 statics.staticJobs,statics.staticLanes,movingLoaded,staticReused,staticRebuilt);
     std::printf("Moving platform: %u retained anchors, %u rejected after separation\n",platformReused,platformSeparated);
+    ContactStats combined;
+    unsigned mixedGraphs=0;
+    for(unsigned fault=0;fault<5;++fault)
+    {
+        regression::StaticCase bad(17,false,3,5,true);
+        regression::addStaticJoints(bad,true);
+        auto& m=bad.manifolds[0];
+        unsigned expected=8192;
+        if(fault==0) m.entry=1;
+        if(fault==1) m.entry=bad.staticJointCounts[0];
+        if(fault==2) bad.manifolds[bad.staticJointCounts[0]].entry=bad.staticCounts[0];
+        if(fault==3) { m.jointIndex=PX_MAX_U32; expected=262144; }
+        if(fault==4) { m.count=21; expected=131072|8192; }
+        if(!testBodies(pass,ref,bad,true,maxRotation,expected,&bad,&combined,&bad,nullptr,true)) return false;
+    }
+    cases=0; maxRotation=0;
+    if(!regression::visitStaticJoints([&](regression::StaticCase& c) {
+        // CUDA's incremental partitioner assigns only a world B to the
+        // static joint list. Also test explicit moving static packets.
+        const bool islands=c.manifolds[c.p.averageBase/192*32].bodyB==0;
+        if(islands) ++mixedGraphs;
+        if(!testBodies(pass,ref,c,true,maxRotation,0,&c,&combined,&c,nullptr,true,0,nullptr,nullptr,islands) ||
+           !combined.valid)
+        {
+            std::fprintf(stderr,"Mixed static case %u bodies %u dyn batches %u width %u\n",cases,c.p.bodies,c.p.averageBase/192,c.staticWidth);
+            return false;
+        }
+        ++cases;
+        return true;
+    })) return false;
+    std::printf("Mixed static TGS: %u cases, %u joints, %u rows, %u broken, %u loaded contacts, %u/%u differences, max abs %.9g, quaternion %.9g\n",
+                cases,combined.jointCount,combined.jointRows,combined.brokenCount,combined.loaded,
+                combined.differing,combined.compared,double(combined.maxAbs),double(maxRotation));
+    std::printf("Mixed static TGS: %u SDK island graphs, 5 invalid packets rejected\n",mixedGraphs);
+    if(!combined.loaded || !combined.brokenCount || !combined.jointRows || mixedGraphs*2!=cases) return false;
     using regression::mesh::Kind;
     return platformReused && platformSeparated && staticReused && staticRebuilt && movingLoaded && statics.staticJobs<statics.staticLanes &&
            statics.valid && statics.loaded && generated.valid && routed.valid && routed.compared==generated.compared && routed.differing==generated.differing &&
@@ -1192,7 +1226,8 @@ int main(int argc,char** argv)
     {
         vk::TgsAverage kernel(*static_cast<vk::Context*>(context));
         vk::TgsBodies pipeline(*static_cast<vk::Context*>(context));
-        ok=testThresholdKernel(kernel.ctx) && testSleepingContacts() && run(kernel,reference) && runBodies(pipeline,reference);
+        ok=testThresholdKernel(kernel.ctx) && testSleepingContacts() && testJointIslands() &&
+           run(kernel,reference) && runBodies(pipeline,reference);
     }
     context->release();
     foundation->release();

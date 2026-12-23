@@ -78,6 +78,66 @@ struct StaticCase : PrepCase
     }
 };
 
+// Body-major input is only the expected output order. The Vulkan driver
+// shuffles manifolds before upload and discards row offsets and destinations.
+inline void addStaticJoints(StaticCase& c,bool moving)
+{
+    using namespace physx;
+    const unsigned dynamic=c.p.averageBase/192*32;
+    auto old=c.patches;
+    auto oldInputs=c.manifolds;
+    c.patches.resize(dynamic);
+    c.manifolds.resize(dynamic);
+    unsigned next=dynamic;
+    for(unsigned b=0;b<c.p.bodies;b++)
+    {
+        const unsigned count=b ? (b*7+1)%(c.staticWidth+4) : c.staticWidth+1;
+        c.staticJointCounts.push_back(count);
+        for(unsigned j=0;j<count;j++)
+        {
+            vk::TgsJointHeader h={};
+            h.bodyA=c.p.start+b;
+            h.bodyB=moving ? (j+2*b+1)%3 : 0;
+            h.slab=0xffffffffu;
+            h.flags=vk::TgsJointHeader::Joint;
+            h.broken=uint32_t(c.jointInputs.size());
+            h.count=h.broken ? (h.broken*13)%21 : 20;
+            h.firstRow=uint32_t(c.rows.size());
+            h.units=h.storage(h.count);
+            c.rows.resize(c.rows.size()+h.units);
+            c.jointInputs.emplace_back();
+            fillJoint(c,h,h.broken,(b+j)%4);
+            vk::TgsManifold m={};
+            m.bodyA=h.bodyA; m.bodyB=h.bodyB; m.partition=h.slab;
+            m.entry=j; m.flags=h.flags; m.count=h.count; m.jointIndex=h.broken;
+            c.manifolds.push_back(m);
+            c.patches.emplace_back();
+            std::memcpy(&c.patches.back(),&h,sizeof(h));
+        }
+        for(unsigned j=0;j<c.staticCounts[b];j++,next++)
+        {
+            c.patches.push_back(old[next]);
+            c.manifolds.push_back(oldInputs[next]);
+        }
+    }
+    c.cache.resize(c.patches.size());
+    c.report.resize(c.points.size()+(c.patches.size()+3)*13);
+}
+
+template<typename Visitor> bool visitStaticJoints(Visitor&& visit)
+{
+    for(bool mixed:{false,true})
+    for(bool moving:{false,true})
+    for(unsigned pairs:{1u,17u,65u})
+    for(unsigned width:{1u,3u,16u})
+    {
+        StaticCase c(pairs,mixed,width,width+2,moving);
+        addStaticJoints(c,moving);
+        if(!visit(c)) return false;
+    }
+    return true;
+}
+
 template<typename Visitor> bool visitStatic(Visitor&& visit,bool cudaReference)
 {
     for(bool mixed:{false,true})

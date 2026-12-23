@@ -9,44 +9,54 @@ extern "C" __global__ void propagateStaticSolverBodyVelocitiesTGS(const PxgSolve
 struct CudaStatic
 {
     unsigned width=0,slabs=0;
-    std::vector<unsigned> starts,masks,source;
+    std::vector<unsigned> starts,jointStarts,masks,source;
     unsigned dynamic=0;
     void pack(regression::PrepCase& c)
     {
         if(!c.staticWidth) return;
         dynamic=c.p.averageBase/192;
         width=c.staticWidth;
+        if(c.staticJointCounts.empty()) c.staticJointCounts.resize(c.p.bodies);
         starts.resize(c.p.bodies);
+        jointStarts.resize(c.p.bodies);
         std::vector<unsigned> cursor(c.p.bodies);
         unsigned index=dynamic*32;
         for(unsigned i=0;i<c.p.bodies;++i)
         {
             cursor[i]=index;
-            index+=c.staticCounts[i];
+            index+=c.staticCounts[i]+c.staticJointCounts[i];
         }
         source.resize(index);
         for(unsigned i=0;i<dynamic*32;++i) source[i]=i;
-        for(unsigned base=0;base<c.p.bodies;base+=32)
+        auto packList=[&](const std::vector<unsigned>& counts,std::vector<unsigned>& offsets)
         {
-            const unsigned end=std::min(base+32,c.p.bodies);
-            unsigned count=0;
-            for(unsigned i=base;i<end;++i)
+            for(unsigned base=0;base<c.p.bodies;base+=32)
             {
-                starts[i]=dynamic+unsigned(masks.size());
-                count=std::max(count,c.staticCounts[i]);
-            }
-            slabs=std::max(slabs,(count+width-1)/width);
-            for(unsigned j=0;j<count;++j)
-            {
-                unsigned mask=0,lane=0;
-                for(unsigned i=base;i<end;++i) if(j<c.staticCounts[i])
+                const unsigned end=std::min(base+32,c.p.bodies);
+                unsigned count=0;
+                for(unsigned i=base;i<end;++i)
                 {
-                    mask|=1u<<(i-base);
-                    source[cursor[i]+j]=(dynamic+unsigned(masks.size()))*32+lane++;
+                    offsets[i]=dynamic+unsigned(masks.size());
+                    count=std::max(count,counts[i]);
                 }
-                masks.push_back(mask);
+                slabs=std::max(slabs,(count+width-1)/width);
+                for(unsigned j=0;j<count;++j)
+                {
+                    unsigned mask=0,lane=0;
+                    for(unsigned i=base;i<end;++i) if(j<counts[i])
+                    {
+                        mask|=1u<<(i-base);
+                        source[cursor[i]+j]=(dynamic+unsigned(masks.size()))*32+lane++;
+                    }
+                    masks.push_back(mask);
+                }
             }
-        }
+        };
+        packList(c.staticJointCounts,jointStarts);
+        c.jointFirst=dynamic;
+        c.jointBatches=unsigned(masks.size());
+        for(unsigned i=0;i<c.p.bodies;++i) cursor[i]+=c.staticJointCounts[i];
+        packList(c.staticCounts,starts);
         auto oldPatches=c.patches;
         auto oldManifolds=c.manifolds;
         const size_t lanes=(dynamic+masks.size())*32;
@@ -64,11 +74,10 @@ struct CudaStatic
     {
         if(!width) return;
         const unsigned n=c.p.bodies;
-        std::vector<unsigned> zero(n);
         core.mRigidStaticContactCounts=upload(c.staticCounts.data(),n);
         core.mRigidStaticContactStartIndices=upload(starts.data(),n);
-        core.mRigidStaticJointCounts=upload(zero.data(),n);
-        core.mRigidStaticJointStartIndices=upload(zero.data(),n);
+        core.mRigidStaticJointCounts=upload(c.staticJointCounts.data(),n);
+        core.mRigidStaticJointStartIndices=upload(jointStarts.data(),n);
         CUDA_CALL(cudaMalloc(&shared.iterativeData.tempStaticBodyOutputs,size_t(slabs)*(n+c.p.start)*2*sizeof(float4)));
     }
     void solve(const regression::ContactCase& c,PxgSolverCoreDesc* core,Shared* shared,unsigned step)

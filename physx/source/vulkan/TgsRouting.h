@@ -34,7 +34,7 @@ class TgsRouting final : public ComputePass
         PxU32 width, partitions, stage, tableBase;
         PxU32 routeBase, first, end, rowSize;
         PxU32 stride, capacity, staticCount, staticBase;
-        PxU32 staticWidth, jobs;
+        PxU32 staticWidth, jobs, joints;
     } params = {};
     enum Stage { Scatter, Link, CloseRing, Scan, Propagate, Finalize, CountScan, CountPropagate, ScatterStatic };
     explicit TgsRouting(Context& context) : ComputePass(context) {}

@@ -4,7 +4,7 @@
 struct Params {
     uint patches,jobs,rows,width;
     float step,invStep,dt,invDt,lengthScale,bias;
-    uint stage,bodies;
+    uint stage,bodies,start;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> src;
@@ -42,6 +42,8 @@ bool validFrame(uint body)
 {
     if(body>=p.bodies) return false;
     uint k=body*8;
+    if(body<p.start && (frames[k+2].w!=0 || asuint(frames[k+7].z)!=uint(body!=0) ||
+       any(frames[k+4].xyz!=0) || any(frames[k+5].xyz!=0) || any(frames[k+6].xyz!=0))) return false;
     if(!all(isfinite(frames[k+2])) || frames[k+2].w<0) return false;
     for(uint i=3;i<=6;i++) if(!all(isfinite(frames[k+i].xyz))) return false;
     return true;

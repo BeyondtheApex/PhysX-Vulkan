@@ -37,7 +37,7 @@ class RigidPartition
     };
     struct Node
     {
-        PxArray<PxU32> mask,statics;
+        PxArray<PxU32> mask,statics,staticJoints;
         PxU32 interactions=0;
     };
     struct State
@@ -49,7 +49,8 @@ class RigidPartition
         PxU32 staticCount=0;
         bool copy(const State& other,PxU32 edgeCount,PxU32 nodeCount);
         bool trim(PxU32 edge,PxU32 count);
-        bool add(PxU32 edge,PxU32 patch,PxNodeIndex a,PxNodeIndex b,bool fixed,PxU32 np,bool threshold);
+        bool add(PxU32 edge,PxU32 patch,PxNodeIndex a,PxNodeIndex b,bool special,PxU32 index,bool threshold,
+                 bool joint=false,bool fixedA=false,bool fixedB=false);
     };
     State states[2];
     PxU32 front=0;
@@ -84,5 +85,9 @@ public:
     // the final SDK patch for modified contacts, NULL for GPU primitives.
     bool route(const PartitionEdge& edge,const PxU32* solverByNode,PxU32 nodeCount,
                PxU32 start,PxU32 bodies,TgsManifold& result,const PxContactPatch* patch=NULL) const;
+    // Keep actor order even when the first endpoint is the world. The
+    // caller supplies the immutable row span and job index for this step.
+    bool routeJoint(const PartitionEdge& edge,const PxU32* solverByNode,PxU32 nodeCount,
+                    PxU32 start,PxU32 bodies,PxU32 job,PxU32 rows,TgsManifold& result) const;
 };
 } }

@@ -31,7 +31,7 @@ bool TgsPartitionPlan::build(const PxU32* counts, PxU32 n, PxU32 limit)
 
 bool TgsRouting::init()
 {
-    static_assert(sizeof(Params)==72, "TGS routing constants");
+    static_assert(sizeof(Params)==76, "TGS routing constants");
     static const PxU32 code[] = {
 #include "TgsRouting.inl"
     };
@@ -49,7 +49,7 @@ bool TgsRouting::prepare(VkCommandBuffer target, const TgsPartitionPlan& plan, c
     const PxU32 tableBase = routeBase+PxU32(stream.patches(p))*3;
     params = {p.bodies+p.start,p.start,p.slabs,p.averageBase,plan.width,plan.spans.size(),
               Scatter,tableBase,routeBase,0,0,0,1,stream.rows,stream.staticCount,PxU32(stream.staticBase(p)),
-              stream.staticWidth,stream.staticJobs(p)};
+              stream.staticWidth,stream.staticJobs(p),PxU32(stream.joints)};
     const Buffer* buffers[] = {&source,&refs,&status,&stream.data};
     updateBindings(buffers,4);
     vkCmdFillBuffer(target,refs.handle,0,VkDeviceSize(p.bodies)*p.slabs*4,0xffffffffu);

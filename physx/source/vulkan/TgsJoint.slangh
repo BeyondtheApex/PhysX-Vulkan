@@ -29,7 +29,9 @@ void solveJoint(uint h,inout State a,inout State b,float2 refs)
     float4 r0=asfloat(stream[h+3]),r1=asfloat(stream[h+4]);
     float2 inertias=asfloat(stream[h+5].xy)*refs;
     float2 mass=float2(r0.w,r1.w)*refs;
-    float3 ra=jointRotate(ids.x,r0.xyz);
+    bool fixedA=ids.x<p.start;
+    float3 ra=r0.xyz;
+    if(!fixedA) ra=jointRotate(ids.x,r0.xyz);
     bool fixedB=ids.y<p.start;
     float3 rb=r1.xyz;
     if(!fixedB) rb=jointRotate(ids.y,r1.xyz);
@@ -48,7 +50,8 @@ void solveJoint(uint h,inout State a,inout State b,float2 refs)
         float4 aa=asfloat(stream[row+2]),ab=asfloat(stream[row+3]);
         float4 limits=asfloat(stream[row+4]);
         uint flags=stream[row+5].x;
-        float3 ja=jointInertia(ids.x,aa.xyz+cross(ra,la.xyz));
+        float3 ja=0;
+        if(!fixedA) ja=jointInertia(ids.x,aa.xyz+cross(ra,la.xyz));
         float3 jb=0;
         if(!fixedB) jb=jointInertia(ids.y,ab.xyz+cross(rb,lb.xyz));
         float initial=la.w;
