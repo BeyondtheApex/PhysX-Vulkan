@@ -7,7 +7,7 @@ import re
 import subprocess
 import zipfile
 
-from Validate import BASE, FILES, PARTICLE_CHECKS, PROGRAMS, REFERENCES, digest
+from Validate import BASE, FILES, PROGRAMS, REFERENCES, REQUIRED_OUTPUT, digest, missing_output
 
 TESTS = Path(__file__).resolve().parent
 ENGINE = TESTS.parents[2]
@@ -42,19 +42,15 @@ def main():
     trace = args.build / "particle-scene-v4.trace"
     if trace.stat().st_size != 7324400 or digest(trace) != digest(files["ref/particle-scene-v4.trace"]):
         raise SystemExit("Public particle scene trace mismatch")
-    final_steps = {"particle_client": "Diffuse full advection TGS:", "bp": "Contact scan:", "resources": "Vulkan resource recovery:",
-                   "particles": "Particle vorticity:", "tgs": "Articulation publication:"}
     devices = set()
-    for program, marker in final_steps.items():
+    for program in REQUIRED_OUTPUT:
+        if program == "compare":
+            continue
         log = args.build / f"{program}.log"
         text = log.read_text(encoding="utf-8", errors="replace")
         gpu = re.findall(r"^Regression GPU .+$", text, re.M)
         if (log.stat().st_mtime_ns < files[f"bin/{program}.exe"].stat().st_mtime_ns or
-                len(gpu) != 1 or marker not in text or
-                (program == "particles" and not all(marker in text for marker in PARTICLE_CHECKS)) or
-                (program == "bp" and ("Public PBD materials: 257 entries" not in text or
-                                      "Vulkan particle buffers:" not in text or
-                                      "Particle memory release events: 2" not in text)) or
+                len(gpu) != 1 or missing_output(program, text) or
                 re.search(r"VUID-|SYNC-HAZARD|Validation Error", text, re.I)):
             raise SystemExit(f"Missing or invalid {program} run. Run Run-Windows.ps1 first.")
         devices.add(gpu[0])

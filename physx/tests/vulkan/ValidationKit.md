@@ -11,7 +11,7 @@ python -I Validate.py
 
 默认优先选择独显，并测试应用直接调用 `PxPhysics::createScene` 的隐式上下文路径。多显卡机器可通过 `vulkaninfo --summary` 查看枚举顺序，然后额外运行 `python -I Validate.py --device 1` 等命令。显式索引从 0 开始。指定设备时，独立场景上下文也在该卡上创建。找不到硬件时测试失败。
 
-每次运行创建独立的 `results-*` 目录。查看 `result.json` 中五个 GPU 进程的 GPU 名称、UUID、厂商、设备和驱动版本，及各步骤的退出码、校验标记和耗时。UUID 是硬件标识，分享日志时请考虑隐私。程序不上传数据。保留 `bp.log`、`compare.log`、`resources.log`、`particles.log`、`particle_client.log` 和 `tgs.log` 以定位差异。单个进程超过 30 分钟计为失败。
+每次运行创建独立的 `results-*` 目录。查看 `result.json` 中五个 GPU 进程的 GPU 名称、UUID、厂商、设备和驱动版本，及各步骤的退出码、校验标记和耗时。UUID 是硬件标识，分享日志时请考虑隐私。程序不上传数据。每项测试在退出后写出日志并核对内容，检查末尾换行和必要的完成记录。`missing_output` 非空即失败，即使程序返回零。保留 `bp.log`、`compare.log`、`resources.log`、`particles.log`、`particle_client.log` 和 `tgs.log` 以定位差异。单个进程超过 30 分钟计为失败。
 
 `bp.exe` 通过标准 SDK 接口测试 257 个 PBD 材料的创建、枚举、属性修改、引用计数、释放和重建，并让两个 GPU 场景在不同时间处理变更。另测 Vulkan 普通及弥散粒子缓冲区的设备传输、上下文寿命、主动释放和 SDK 关闭时的内存释放通知。该测试未创建公开粒子系统。
 

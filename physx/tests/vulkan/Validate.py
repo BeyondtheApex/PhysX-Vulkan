@@ -19,6 +19,24 @@ REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "
 PARTICLE_CHECKS = ("Particle rigid density:", "Particle primitives:", "Primitive integration:", "Diffuse prefix:", "Diffuse buffers:", "Diffuse rollback:", "Particle callbacks:", "Particle actors:", "Particle calibration:", "Resident twin systems:", "Particle SDK:", "Particle residency:",
                    "Particle transfers:", "Particle bounds:", "Particle broad phase:", "Particle scene materials:",
                    "Particle chain:", "Particle vorticity:")
+REQUIRED_OUTPUT = {
+    "particle_client": ("Diffuse full advection TGS:", "Installed PhysX Vulkan particle client passed"),
+    "bp": ("Contact scan:", "Public PBD materials: 257 entries", "Vulkan particle buffers:",
+           "Particle memory release events: 2"),
+    "particles": PARTICLE_CHECKS,
+    "resources": ("Vulkan resource recovery:",),
+    "compare": ("SDF reflection:",),
+    "tgs": ("Articulation publication:",),
+}
+
+
+def missing_output(label, text):
+    missing = [marker for marker in REQUIRED_OUTPUT[label] if marker not in text]
+    if not text.endswith("\n"):
+        missing.append("final newline")
+    return missing
+
+
 BASE = "4f5f47733d72bc0966af6b1e469eb76acbae7d69"
 FILES = ({f"bin/{name}" for name in PROGRAMS} | {f"ref/{name}" for name in REFERENCES} |
          {"Validate.py", "CompareTraces.py", "LICENSE.md", "LICENSE-repo.md", "README.md"})
@@ -166,17 +184,25 @@ def main():
         print("Running", label, flush=True)
         start = time.monotonic()
         log = out / (label + ".log")
-        with log.open("wb") as f:
-            try:
-                status = subprocess.run(cmd, cwd=out, stdout=f, stderr=subprocess.STDOUT,
-                                        env=env, timeout=1800).returncode
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                f.write(str(exc).encode("utf-8"))
-                status = -1
-        text = log.read_text(encoding="utf-8", errors="replace")
+        # Keep the child off the log file. Publish the complete captured
+        # stream only after process exit and verify the on-disk bytes.
+        try:
+            process = subprocess.run(cmd, cwd=out, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     env=env, timeout=1800)
+            status, raw = process.returncode, process.stdout
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            status = -1
+            raw = (getattr(exc, "stdout", None) or b"") + str(exc).encode("utf-8")
+        log.write_bytes(raw)
+        text = raw.decode("utf-8", errors="replace")
+        missing = missing_output(label, text)
+        if log.read_bytes() != raw:
+            missing.append("log byte verification")
+        if missing:
+            print(label, "incomplete output", missing, flush=True)
         issues = len(re.findall(r"VUID-|SYNC-HAZARD|Validation Error", text, re.I))
         gpu = re.findall(r"^Regression GPU .+$", text, re.M)
-        passed = status == 0 and not issues
+        passed = status == 0 and not issues and not missing
         if label == "particle_client":
             trace = out / "particle-scene-v4.trace"
             diff = particle_difference(ROOT / "ref/particle-scene-v4.trace", trace)
@@ -184,12 +210,10 @@ def main():
                 report["first_particle_difference"] = diff
                 print("Particle trace mismatch", diff, flush=True)
                 passed = False
-        if label == "particles":
-            passed &= all(marker in text for marker in PARTICLE_CHECKS)
         if label != "compare":
             passed &= len(gpu) == 1
             gpus.extend(gpu)
-        report["steps"][label] = {"exit": status, "validation_markers": issues,
+        report["steps"][label] = {"exit": status, "validation_markers": issues, "missing_output": missing,
                                   "seconds": round(time.monotonic() - start, 3),
                                   "devices": gpu, "passed": passed}
         print(label, "passed" if passed else "FAILED", *gpu, flush=True)
