@@ -4,6 +4,27 @@
 
 namespace physx { namespace vk {
 
+namespace {
+struct Push { PxU32 capacity,tiles,stage,speculative; float scale,distance; };
+}
+
+void ParticleBounds::merge(VkCommandBuffer target,const Buffer& state,const Buffer& fluid,
+                           const Buffer& shared,const Buffer& scratch)
+{
+    const Buffer* buffers[]={&state,&fluid,&shared,&scratch};
+    updateBindings(buffers,4,alternate[2]);
+    VkMemoryBarrier b={};
+    b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
+    b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         0,1,&b,0,nullptr,0,nullptr);
+    const Push p={0,0,4,0,0.f,0.f};
+    bind(target,alternate[2]);
+    vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+    vkCmdDispatch(target,1,1,1);
+}
+
 bool ParticleBounds::record(VkCommandBuffer target,const Input& primary,const Input* diffuse,bool tgs,
                             bool speculative,float contactDistance,const Buffer& result,const Leaf* leaf)
 {
@@ -35,11 +56,10 @@ bool ParticleBounds::record(VkCommandBuffer target,const Input& primary,const In
                (inputs[i]->memory && inputs[i]->memory==inputs[j]->memory)) return false;
     }
 
-    struct Push { PxU32 capacity,tiles,stage,speculative; float scale,distance; };
     static const PxU32 code[]={
 #include "ParticleBounds.inl"
     };
-    if(!pipeline && !create(code,sizeof(code),sizeof(Push),4,alternate,2)) return false;
+    if(!pipeline && !create(code,sizeof(code),sizeof(Push),4,alternate,3)) return false;
     auto prepare=[&](const Input& src,VkDescriptorSet dst){
         const Buffer* buffers[]={&src.state,&src.metadata,&src.work,&result};
         updateBindings(buffers,4,dst);

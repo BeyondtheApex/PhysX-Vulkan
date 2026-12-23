@@ -10,4 +10,10 @@ namespace physx { namespace vk {
 // leaves and pending bits survive, so the caller can replay the update.
 bool recordShapeBroadPhase(Bp::BroadPhase& bp,VkCommandBuffer target,const Buffer& cache,
                            PxU32 count,const Buffer& directState);
+
+// For particle batches, hold the previous history until all solvers have
+// contributed to status. Caller must finish or discard before submitting.
+bool beginShapeQueries(Bp::BroadPhase&,VkCommandBuffer,const Buffer& cache,PxU32 count,const Buffer& status);
+bool finishShapeQueries(Bp::BroadPhase&,VkCommandBuffer);
+void discardShapeQueries(Bp::BroadPhase&,VkCommandBuffer);
 } }

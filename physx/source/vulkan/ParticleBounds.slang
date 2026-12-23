@@ -31,7 +31,12 @@ void fail(uint bits)
 void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
     uint live=metadata[0];
-    // The last dispatch rebinds state to the completed bounds and result
+    if(p.stage==4)
+    {
+        if(lane==0 && live!=0) { uint prior; InterlockedOr(status[0],live,prior); }
+        return;
+    }
+    // The leaf dispatch rebinds state to the completed bounds and result
     // to the shared shape cache. Preserve pose, flags and leaf filters.
     if(p.stage==3)
     {

@@ -43,7 +43,7 @@ void upload(VkCommandBuffer cmd,VkBuffer dst,PxU64 offset,const void* src,PxU64 
 bool ParticleSimulation::record(VkCommandBuffer cmd,const ParticleStep& step,const ParticleSlice* slices,PxU32 num)
 {
     if(!prepare(cmd,step,slices,num,nullptr)) return false;
-    if(solve(cmd)) return true;
+    if(solve(cmd) && publish(cmd)) return true;
     PxU32 ignored;
     complete(false,ignored);
     return false;
@@ -78,7 +78,7 @@ bool ParticleSimulation::prepare(VkCommandBuffer cmd,const ParticleStep& step,co
        !ensure(fluid,scratch) || !ensure(readback,1,true)) return false;
 
     ParticleTransfer& transfer=transfers[next];
-    if(!transfer.gather(cmd,g,flat,meta,fluid,slices,num,committed())) return false;
+    if(!transfer.gather(cmd,g,flat,meta,leaf?leaf->status:fluid,slices,num,committed())) return false;
     upload(cmd,meta.handle,4*(1+n),step.groups,4*groups);
     upload(cmd,meta.handle,4*(1+n+groups),step.materials,4*materials);
     vkCmdFillBuffer(cmd,work.handle,0,16,0);
@@ -104,7 +104,7 @@ bool ParticleSimulation::prepare(VkCommandBuffer cmd,const ParticleStep& step,co
 
 bool ParticleSimulation::solve(VkCommandBuffer cmd)
 {
-    if(!cmd || cmd!=recording) return false;
+    if(!cmd || cmd!=recording || solved) return false;
     if(sceneStatus.handle)
     {
         // Every participating system contributed its prediction status to
@@ -121,11 +121,20 @@ bool ParticleSimulation::solve(VkCommandBuffer cmd)
     const ParticlePredict::Neighborhood neighbors={contacts,prepared.maxNeighbors,prepared.solidRestOffset,hasRest};
     if(!density.solve(cmd,prepared.grid,prepared.fluid,prepared.iterations,ordered,metadata[next],
                       work,neighbors,fluid,state[next],&prepared.motion)) return false;
+    if(sceneStatus.handle) bounds.merge(cmd,state[next],fluid,sceneStatus,volumes[next]);
+    solved=true;
+    return true;
+}
+
+bool ParticleSimulation::publish(VkCommandBuffer cmd)
+{
+    if(!cmd || cmd!=recording || !solved) return false;
+    solved=false;
     recording=VK_NULL_HANDLE;
     transfers[next].publish();
     // Copy just the sticky status. User writes are gated on-device.
     const VkBufferCopy result={0,0,4};
-    vkCmdCopyBuffer(cmd,fluid.handle,readback.handle,1,&result);
+    vkCmdCopyBuffer(cmd,sceneStatus.handle?sceneStatus.handle:fluid.handle,readback.handle,1,&result);
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -138,7 +147,12 @@ bool ParticleSimulation::solve(VkCommandBuffer cmd)
 bool ParticleSimulation::complete(bool submitted,PxU32& status)
 {
     status=PX_MAX_U32;
-    if(!pending) { if(!submitted) recording=VK_NULL_HANDLE; return false; }
+    if(!pending)
+    {
+        recording=VK_NULL_HANDLE;
+        solved=false;
+        return false;
+    }
     pending=false;
     if(!submitted) return false;
     status=*static_cast<const PxU32*>(readback.mapped);

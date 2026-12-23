@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ParticleBindings.h"
+#include "BpBroadPhase.h"
+#include "foundation/PxSort.h"
 
 namespace physx { namespace vk {
 namespace {
@@ -73,7 +75,7 @@ bool ParticleBindings::remove(PxParticleBuffer& buffer)
 bool ParticleBindings::recordMain(VkCommandBuffer cmd,const ParticleStep& step)
 {
     if(!prepare(cmd,step,nullptr)) return false;
-    if(solve(cmd)) return true;
+    if(solve(cmd) && publish(cmd)) return true;
     PxU32 ignored;
     complete(false,ignored);
     return false;
@@ -125,6 +127,62 @@ bool ParticleBindings::complete(bool submitted,PxU32& status)
         link.busy=false;
         if(success) link.start=simulation.committed()->offset(i);
         else link.flags|=slices[i].flags;
+    }
+    return success;
+}
+bool ParticleBatch::record(VkCommandBuffer cmd,Bp::BroadPhase& bp,const Buffer& cache,PxU32 leafCount,
+    const Buffer& status,const Entry* entries,PxU32 count)
+{
+    if(active || !cmd || !entries || !count || count>leafCount || !cache.handle || !status.handle ||
+       cache.size<64ull*leafCount || status.size<4 || cache.handle==status.handle) return false;
+    Context& ctx=sceneDevice(bp);
+    PxArray<PxU32> ids;
+    if(!ids.resize(count) || !systems.resize(count)) return false;
+    for(PxU32 i=0;i<count;++i)
+    {
+        if(entries[i].leaf>=leafCount || &entries[i].system.context()!=&ctx) return false;
+        ids[i]=entries[i].leaf;
+        systems[i]=&entries[i].system;
+    }
+    PxSort(ids.begin(),count);
+    for(PxU32 i=1;i<count;++i) if(ids[i-1]==ids[i]) return false;
+    PxU32 prepared=0;
+    bool querying=false;
+    auto abort=[&]() {
+        if(querying) discardShapeQueries(bp,cmd);
+        PxU32 ignored;
+        for(PxU32 i=0;i<prepared;++i) systems[i]->complete(false,ignored);
+        return false;
+    };
+    for(;prepared<count;++prepared)
+    {
+        const Entry& entry=entries[prepared];
+        const ParticleBounds::Leaf leaf={cache,status,entry.leaf};
+        if(!entry.system.prepare(cmd,entry.step,&leaf,entry.diffuse)) return abort();
+    }
+    querying=beginShapeQueries(bp,cmd,cache,leafCount,status);
+    if(!querying) return abort();
+    for(auto* system:systems) if(!system->solve(cmd)) return abort();
+    if(!finishShapeQueries(bp,cmd)) return abort();
+    for(auto* system:systems) if(!system->publish(cmd)) return abort();
+    target=cmd;
+    active=&bp;
+    return true;
+}
+
+bool ParticleBatch::complete(bool submitted,PxU32& error)
+{
+    if(!active) return false;
+    if(submitted) active->fetchBroadPhaseResults();
+    else discardShapeQueries(*active,target);
+    active=nullptr;
+    bool success=true;
+    error=0;
+    for(auto* system:systems)
+    {
+        PxU32 status;
+        if(!system->complete(submitted,status)) success=false;
+        error|=status;
     }
     return success;
 }

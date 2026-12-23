@@ -73,6 +73,9 @@ class GpuBroadPhase final : public Bp::BroadPhase, private ComputePass
     // Multiple after-integration tasks may report a scene failure.
     std::atomic<bool> failed{false};
     bool pending = false;
+    VkCommandBuffer deferred=VK_NULL_HANDLE,transaction=VK_NULL_HANDLE;
+    VkBuffer sharedStatus=VK_NULL_HANDLE;
+    PxU32 deferredCount=0;
     void recordPasses(VkCommandBuffer target,PxU32 changes,bool rebase,bool fromShapes,PxU32 resident=0);
 
     bool grow(PxU32 requested);
@@ -105,7 +108,9 @@ public:
     void preBroadPhase(const Bp::BroadPhaseUpdateData&) override {}
     void update(PxcScratchAllocator*, const Bp::BroadPhaseUpdateData&, PxBaseTask*) override;
     void fetchBroadPhaseResults() override;
-    bool recordShapes(VkCommandBuffer target,const Buffer& cache,PxU32 count,const Buffer& status);
+    bool recordShapes(VkCommandBuffer target,const Buffer& cache,PxU32 count,const Buffer& status,bool delay=false);
+    bool commitShapes(VkCommandBuffer target);
+    void discardShapes(VkCommandBuffer target);
     const Bp::BroadPhasePair* getCreatedPairs(PxU32& n) const override
     {
         n = created;
@@ -226,12 +231,12 @@ void GpuBroadPhase::recordPasses(VkCommandBuffer target,PxU32 changes,bool rebas
     for(PxU32 width=capacity/2; width; width/=2)
         dispatch(4,width,width);
     dispatch(5,changes,0);
-    dispatch(6,changes,0);
+    if(!deferred) dispatch(6,changes,0);
     if(fromShapes) dispatch(7,1,0);
     sync(target,compute,VK_ACCESS_SHADER_WRITE_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
 }
 
-bool GpuBroadPhase::recordShapes(VkCommandBuffer target,const Buffer& cache,PxU32 n,const Buffer& status)
+bool GpuBroadPhase::recordShapes(VkCommandBuffer target,const Buffer& cache,PxU32 n,const Buffer& status,bool delay)
 {
     if(failed || pending || !target || !n || n>capacity || !cache.handle || !status.handle ||
        cache.size<VkDeviceSize(n)*sizeof(RigidShapeResult) || status.size<4 ||
@@ -241,6 +246,12 @@ bool GpuBroadPhase::recordShapes(VkCommandBuffer target,const Buffer& cache,PxU3
     updateBindings(buffers,4);
     created=deleted=0;
     pending=true;
+    if(delay)
+    {
+        transaction=deferred=target;
+        sharedStatus=status.handle;
+        deferredCount=n;
+    }
     sync(target,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_MEMORY_WRITE_BIT,
          transfer|compute,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT);
     vkCmdFillBuffer(target,output.handle,0,12,0);
@@ -256,9 +267,38 @@ bool GpuBroadPhase::recordShapes(VkCommandBuffer target,const Buffer& cache,PxU3
     return true;
 }
 
+bool GpuBroadPhase::commitShapes(VkCommandBuffer target)
+{
+    if(!target || target!=deferred) return false;
+    sync(target,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_MEMORY_WRITE_BIT,
+         transfer,VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT);
+    const VkBufferCopy copy={0,12,4};
+    vkCmdCopyBuffer(target,sharedStatus,output.handle,1,&copy);
+    sync(target,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_MEMORY_WRITE_BIT,compute,accessRW);
+    const PxU32 blocks=PxMin((deferredCount+127)/128,ctx.properties.limits.maxComputeWorkGroupCount[0]);
+    const Params p={6,capacity,shifts,limit,0,0,deferredCount,blocks*128,envBits,1,deferredCount};
+    bind(target);
+    vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+    vkCmdDispatch(target,blocks,1,1);
+    sync(target,compute|transfer,VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,
+         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT);
+    deferred=VK_NULL_HANDLE;
+    return true;
+}
+
+void GpuBroadPhase::discardShapes(VkCommandBuffer target)
+{
+    if(!target || target!=transaction) return;
+    const Buffer* buffers[]={&input,&history,&tree,&output};
+    updateBindings(buffers,4);
+    transaction=deferred=VK_NULL_HANDLE;
+    pending=false;
+}
+
 void GpuBroadPhase::fetchBroadPhaseResults()
 {
-    if(!pending) return;
+    if(!pending || deferred) return;
+    transaction=VK_NULL_HANDLE;
     const PxU32* counters=static_cast<const PxU32*>(output.mapped);
     if(counters[3]==0)
     {
@@ -406,6 +446,21 @@ bool recordShapeBroadPhase(Bp::BroadPhase& bp,VkCommandBuffer target,const Buffe
                            PxU32 count,const Buffer& directState)
 {
     return static_cast<GpuBroadPhase&>(bp).recordShapes(target,cache,count,directState);
+}
+
+bool beginShapeQueries(Bp::BroadPhase& bp,VkCommandBuffer cmd,const Buffer& cache,PxU32 n,const Buffer& status)
+{
+    return static_cast<GpuBroadPhase&>(bp).recordShapes(cmd,cache,n,status,true);
+}
+
+bool finishShapeQueries(Bp::BroadPhase& bp,VkCommandBuffer cmd)
+{
+    return static_cast<GpuBroadPhase&>(bp).commitShapes(cmd);
+}
+
+void discardShapeQueries(Bp::BroadPhase& bp,VkCommandBuffer cmd)
+{
+    static_cast<GpuBroadPhase&>(bp).discardShapes(cmd);
 }
 
 bool hasBroadPhaseError(const Bp::BroadPhase& bp)

@@ -83,6 +83,12 @@ python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validatio
 
 [跨帧测试](tests/vulkan/ParticleSimulationRegression.h)的 12 个系统覆盖取消、错误相位、丢弃未标记的修改、恢复和清空布局。首帧参与原版 CUDA 逐字对照，下一帧与独立重建的 Vulkan 执行比较。[绑定测试](tests/vulkan/ParticleBindingRegression.h)对 128、4,095 和 8,193 个粒子使用真实 SDK 对象，检查反序绑定、回写、重试、偏移和释放。测试直接调用内部调度，公开 `PxPBDParticleSystem`、场景生命周期、回调、刚体与 FEM 耦合和弥散生成尚未接通。
 
+[粒子包围盒](source/vulkan/ParticleBounds.slang)使用 128 线程组，每线程最多处理 8 个粒子。主粒子和弥散粒子各使用自己的活跃数，在设备上合并。普通模式包含预测位置。推测式 CCD 按上游全程运动的中点和半程长度构造球体，主粒子 TGS 的预测为半步，PGS 和弥散预测为整步。系统包围盒按形状接触距离扩展，中心使用扩展后的端点。随后粗筛投影按注册的接触距离再次扩展，与上游两个独立阶段一致。主粒子为空时跳过边界发布。
+
+当前参考格式 `PhysX-4f5f4773/Particles/11` 增加[原版两阶段包围盒内核](tests/vulkan/ParticleBoundsReference.cuh)。半径计算在本机 sm_86 上先求 y 分量平方，再融合 x 和 z 分量。按此顺序在[36 组测试](tests/vulkan/ParticleBoundsRegression.h)中逐字一致，合计 26,748 个字，包含所有 1,024 粒子的分块结果、最终边界和中心。最大一组含 1,050,625 个主粒子。验证活跃数越界、非有限值、半径溢出、上游错误和恢复。
+
+[多系统调度](source/vulkan/ParticleBindings.cpp)通过 `ParticleBatch` 接收同一 Vulkan 设备上的系统、预注册粗筛索引、共享状态和形状缓存。预测、GPU 包围盒、粗筛查询、求解、历史更新和回写录入同一个命令缓冲区。各系统合并错误到共享状态，直到最后一次求解后才提交粗筛历史和用户数据。取消录制或未提交时调用 `complete(false,...)`。调用方仍需持有资源直至完成。[场景批次测试](tests/vulkan/ParticleBroadPhaseRegression.h)覆盖两个系统、两个刚体叶、运动中穿越、成对新增与移除、重复索引、录制失败、取消、无效相位、第二个系统求解期间出错、容量溢出及恢复。当前只发现粒子与刚体的候选对，尚未计算这些对的接触约束或反作用力。
+
 [双系统恢复测试](tests/vulkan/ParticleStressRegression.h)在同一个命令缓冲区内推进两个独立系统，每个系统 128 个粒子，连续 512 帧交替使用 PGS 和 TGS，轮换每个子步是否应用外力。其中一侧额外提交 31 次无效相位，要求拒绝并在修正后继续。每帧检查用户缓冲区，累计 524,288 个 32 位字一致，并确认位置变化。这个测试比较两个 Vulkan 系统，验证失败不会额外推进一帧。它不测量 CUDA 的多帧数值误差。
 
 [开发包生成脚本](tests/vulkan/MakeSdkKit.py)与离线回归包用途不同。在干净提交上完成回归后，从工作区根目录的 MSVC x64 开发环境执行 `python -B engine/physx/tests/vulkan/MakeSdkKit.py out/PhysX-Vulkan-SDK.zip`，输出名必须尚不存在。默认使用 `out/vk`。脚本检查源码和构建选项，构建及安装 SDK，检查运行库依赖，附带示例和许可证，解压核对文件后重新构建并运行外部客户端。通过后才发布目标文件。客户端验证不替代完整回归。包内的 SHA-256 清单用于检查文件完整性，不能认证发布者。

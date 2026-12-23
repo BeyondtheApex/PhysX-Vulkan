@@ -189,13 +189,17 @@ void main(uint id : SV_DispatchThreadID)
         if(id==0 && outputData[2]!=0) outputData[3]|=1u<<28;
         return;
     }
-    if(p.fromShapes!=0 && outputData[3]!=0) return;
+    // Deferred scene transactions can fail after query. In that case
+    // pass 6 restores every pending leaf from the previous snapshot.
+    if(p.fromShapes!=0 && outputData[3]!=0 && p.pass!=6) return;
+    bool commit=true;
+    if(p.pass==6) commit=outputData[2]==0 && outputData[3]==0;
     for (uint i = id; i < p.count; i += p.stride) {
         if(p.fromShapes!=0 && (p.pass==0 || p.pass==5 || p.pass==6))
         {
             if(updates[i*16+15]==0) continue;
             // Cache-only shapes do not have a broadphase leaf.
-            if(p.pass==6 && outputData[2]==0) updates[i*16+15]=0;
+            if(p.pass==6 && commit) updates[i*16+15]=0;
             if(state[i].previous.hi.w==0) continue;
         }
         switch (p.pass) {
@@ -231,12 +235,12 @@ void main(uint id : SV_DispatchThreadID)
             // Overflow rolls back every changed leaf. No partial frame becomes visible.
             uint handle = p.fromShapes!=0 ? i : updates[deltaOffset(i)];
             Box next = state[handle].previous;
-            if (outputData[2] == 0) next = state[handle].current;
+            if (commit) next = state[handle].current;
             next.hi.w = min(next.hi.w,1u);
             state[handle].previous = next;
             state[handle].current = next;
-            uint env = outputData[2] == 0 ? state[handle].environments.y : state[handle].environments.x;
-            uint distance = outputData[2] == 0 ? state[handle].environments.w : state[handle].environments.z;
+            uint env = commit ? state[handle].environments.y : state[handle].environments.x;
+            uint distance = commit ? state[handle].environments.w : state[handle].environments.z;
             state[handle].environments = uint4(env,env,distance,distance);
             break;
         }

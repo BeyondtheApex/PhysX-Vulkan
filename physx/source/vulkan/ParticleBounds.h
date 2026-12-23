@@ -9,7 +9,7 @@ namespace physx { namespace vk {
 // prediction work bank. Errors are merged into the primary status.
 class ParticleBounds : private ComputePass
 {
-    VkDescriptorSet alternate[2]={};
+    VkDescriptorSet alternate[3]={};
 public:
     struct Input
     {
@@ -33,6 +33,9 @@ public:
     {
         return 10+6*((PxU64(PxMax(main,diffuse))+1023)/1024);
     }
+    // Reuse this system's pipeline to merge a later solve error into
+    // the batch-wide status, before publishing any participating system.
+    void merge(VkCommandBuffer,const Buffer& state,const Buffer& fluid,const Buffer& shared,const Buffer& scratch);
     bool record(VkCommandBuffer,const Input&,const Input* diffuse,bool tgs,bool speculative,
                 float contactDistance,const Buffer& result,const Leaf* leaf=nullptr);
 };

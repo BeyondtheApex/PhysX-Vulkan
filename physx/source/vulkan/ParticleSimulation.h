@@ -37,7 +37,7 @@ class ParticleSimulation : public PxUserAllocated
     ParticleTransfer transfers[2];
     Buffer state[2],metadata[2],work,ordered,contacts,fluid,readback;
     PxU32 next=0;
-    bool valid=false,pending=false;
+    bool valid=false,pending=false,solved=false;
     bool ensure(Buffer&,PxU64 words,bool host=false);
 public:
     explicit ParticleSimulation(Context& ctx);
@@ -51,6 +51,7 @@ public:
     bool prepare(VkCommandBuffer,const ParticleStep&,const ParticleSlice*,PxU32,
                  const ParticleBounds::Leaf*,const ParticleBounds::Input* diffuse=nullptr);
     bool solve(VkCommandBuffer);
+    bool publish(VkCommandBuffer);
     const Buffer* committedBounds() const
     {
         return valid && committed()->count()?&volumes[next^1]:nullptr;

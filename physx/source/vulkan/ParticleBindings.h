@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "ParticleSimulation.h"
+#include "RigidShapeBroadPhase.h"
 #include "PxVulkanParticleBuffer.h"
 
 namespace physx { namespace vk {
@@ -47,14 +48,40 @@ class ParticleBindings
 public:
     explicit ParticleBindings(Context& context) : ctx(context),simulation(context) {}
     ~ParticleBindings();
+    Context& context() const { return ctx; }
     bool add(PxParticleBuffer&);
     bool remove(PxParticleBuffer&);
     PxU32 size() const { return regular.size()+diffuse.size(); }
     bool recordMain(VkCommandBuffer,const ParticleStep&);
     bool prepare(VkCommandBuffer,const ParticleStep&,const ParticleBounds::Leaf*,const ParticleBounds::Input* diffuseInput=nullptr);
     bool solve(VkCommandBuffer cmd) { return pending && simulation.solve(cmd); }
+    bool publish(VkCommandBuffer cmd) { return pending && simulation.publish(cmd); }
     const Buffer* committedBounds() const { return simulation.committedBounds(); }
     bool complete(bool submitted,PxU32& status);
+};
+
+// A batch borrows its systems and BP until complete(). Each entry owns one
+// registered leaf in the scene's indexed cache. The caller clears shared
+// status before recording, so preceding scene faults also prevent commit.
+class ParticleBatch
+{
+    PX_NOCOPY(ParticleBatch)
+    PxArray<ParticleBindings*> systems;
+    Bp::BroadPhase* active=nullptr;
+    VkCommandBuffer target=VK_NULL_HANDLE;
+public:
+    struct Entry
+    {
+        ParticleBindings& system;
+        const ParticleStep& step;
+        PxU32 leaf;
+        const ParticleBounds::Input* diffuse=nullptr;
+    };
+    ParticleBatch()=default;
+    ~ParticleBatch() { PX_ASSERT(!active); }
+    bool record(VkCommandBuffer,Bp::BroadPhase&,const Buffer& cache,PxU32 leafCount,
+                const Buffer& status,const Entry*,PxU32 count);
+    bool complete(bool submitted,PxU32& error);
 };
 }
 

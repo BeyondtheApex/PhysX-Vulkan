@@ -7,6 +7,7 @@ struct ParticlePairs
     vk::Context& ctx;
     vk::ParticlePredict owner;
     vk::ParticleBindings left,right;
+    vk::ParticleBatch batch;
     PxVulkanParticleBuffer* users[2]={};
     vk::Buffer cache,shared,readback;
     Bp::BroadPhase* bp=nullptr;
@@ -71,14 +72,14 @@ struct ParticlePairs
         return left.add(*users[0]) && right.add(*users[1]);
     }
 
-    bool frame(float x,float speed,float y,bool ccd,bool tgs,U expected,U add,U drop,bool corrupt=false)
+    bool frame(float x,float speed,float y,bool ccd,bool tgs,U expected,U add,U drop,bool corrupt=false,bool late=false)
     {
         settings.speculative=ccd;
         if(!calibration.configure(step,settings,1.f,4,1,tgs,false) || !owner.begin()) return failure(__LINE__);
         const auto cmd=owner.cmd;
         vkCmdFillBuffer(cmd,shared.handle,0,4,0);
         V pos[2]={{x,0,0,1},{y,0,0,1}},vel[2]={{speed,0,0,0},{0,0,0,0}};
-        vk::ParticleBindings* systems[]={&left,&right};
+
         const vk::Buffer* before[]={left.committedBounds(),right.committedBounds()};
         for(U i=0;i<2;++i)
         {
@@ -88,11 +89,18 @@ struct ParticlePairs
             vkCmdUpdateBuffer(cmd,view.velocity,0,16,vel+i);
             vkCmdUpdateBuffer(cmd,view.phase,0,4,&phase);
             users[i]->raiseFlags(PxParticleBufferFlag::eALL);
-            const vk::ParticleBounds::Leaf leaf={cache,shared,2*i+1};
-            if(!systems[i]->prepare(cmd,step,&leaf)) return failure(__LINE__);
         }
-        if(!vk::recordShapeBroadPhase(*bp,cmd,cache,leaves,shared)) return failure(__LINE__);
-        for(auto* system:systems) if(!system->solve(cmd)) return failure(__LINE__);
+        auto otherStep=step;
+        std::vector<U> materialsCopy(step.groups+groups,step.groups+groups+materials*stride);
+        if(late)
+        {
+            // Fails inside density derivation, after both leaf queries and
+            // the entire left solve have already run on the device.
+            materialsCopy[8]=word(INFINITY);
+            otherStep.materials=materialsCopy.data();
+        }
+        vk::ParticleBatch::Entry entries[]={{left,step,1},{right,otherStep,3}};
+        if(!batch.record(cmd,*bp,cache,leaves,shared,entries,2)) return failure(__LINE__);
         for(U i=0;i<2;++i)
         {
             const auto view=users[i]->getVulkanViews();
@@ -107,19 +115,18 @@ struct ParticlePairs
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_HOST_BIT,
                              0,1,&barrier,0,nullptr,0,nullptr);
         const bool done=owner.finish();
-        bp->fetchBroadPhaseResults();
-        U sa,sb;
-        const bool a=left.complete(done,sa),b=right.complete(done,sb);
+        U sa;
+        const bool a=batch.complete(done,sa);
         U created,lost;
         const auto* added=bp->getCreatedPairs(created);
         const auto* removed=bp->getDeletedPairs(lost);
-        if(!done || sa!=expected || sb!=expected || a!=(expected==0) || b!=a ||
+        if(!done || sa!=expected || a!=(expected==0) ||
            *static_cast<U*>(shared.mapped)!=expected || created!=U(add<leaves) || lost!=U(drop<leaves) ||
            (created && (added[0].mVolA!=add || added[0].mVolB!=add+1)) ||
            (lost && (removed[0].mVolA!=drop || removed[0].mVolB!=drop+1)))
         {
-            std::printf("Particle BP x=%g y=%g statuses=%x/%x expected=%x created=%u lost=%u\n",
-                        x,y,sa,sb,expected,created,lost);
+            std::printf("Particle BP x=%g y=%g status=%x expected=%x created=%u lost=%u\n",
+                        x,y,sa,expected,created,lost);
             return failure(__LINE__);
         }
         const auto* out=static_cast<V*>(readback.mapped);
@@ -135,18 +142,29 @@ struct ParticlePairs
     bool run()
     {
         constexpr U none=leaves;
+        if(!init() || !owner.begin() || !calibration.configure(step,settings,1.f,4,1,true,false)) return false;
+        vk::ParticleBatch::Entry invalid[]={{left,step,1},{right,step,1}};
+        if(batch.record(owner.cmd,*bp,cache,leaves,shared,invalid,2)) return false;
+        invalid[1].leaf=3;
+        step.iterations.updates=0;
+        if(batch.record(owner.cmd,*bp,cache,leaves,shared,invalid,2)) return false;
+        step.iterations.updates=5;
+        U ignored;
+        if(!owner.begin() || !batch.record(owner.cmd,*bp,cache,leaves,shared,invalid,2) ||
+           batch.complete(false,ignored)) return false;
         // No contact at the endpoint. Swept motion alone creates the first pair.
-        if(!init() || !frame(-2,4,20,false,false,0,none,none) ||
+        if(!frame(-2,4,20,false,false,0,none,none) ||
            !frame(-2,4,20,true,false,0,0,none) ||
            !frame(-2,4,20,false,false,0,none,0)) return failure(__LINE__);
         // Neither system may commit when the second fails prediction or
         // when the two valid proposed pairs overflow the one-pair budget.
         if(!frame(-2,4,10,true,true,4,none,none,true) ||
+           !frame(-2,4,20,true,false,1024,none,none,false,true) ||
            !frame(-2,4,10,true,true,1u<<28,none,none) ||
            !frame(-2,4,20,true,true,0,0,none) ||
            !frame(-6,1,10,false,true,0,2,0) ||
            !frame(.4375f,0,20,false,false,0,0,2)) return failure(__LINE__);
-        std::puts("Particle broad phase: PGS/TGS sweeps, mixed pair changes, shared rejection, overflow and retry passed");
+        std::puts("Particle broad phase: PGS/TGS sweeps, mixed pair changes, prediction and late solve rollback, cancellation, overflow and retry passed");
         return true;
     }
 };
