@@ -303,6 +303,31 @@ void updateReferences(uint index)
     work[taskBase(index)].xy=refs;
 }
 
+// Frame-local dense tables. A self contact writes both impulses to
+// one tree/slab, while a cross-tree pair owns two distinct slots.
+// References are replaced by active counts before the first solve.
+void initializeSlots(uint i)
+{
+    if(i<p.trees) slots.Store4(16*i,uint4(i*p.groups,p.groups,0,0));
+    if(i<p.slabs)
+    {
+        uint at=16*slotBase(i);
+        slots.Store4(at,uint4(unused));
+        [unroll] for(uint j=1;j<5;++j) slots.Store4(at+16*j,uint4(0));
+    }
+    if(i>=p.patches) return;
+    uint h=contactBase(i);
+    uint2 owners=uint2(unused);
+    if(scratch[h+1].w!=0)
+    {
+        uint3 ids=scratch[h].xyz;
+        if(ids.z>=p.groups) { fail(16384); return; }
+        if(ids.x>=p.bodies) owners.x=links[ids.x-p.bodies].tree*p.groups+ids.z;
+        if(ids.y>=p.bodies) owners.y=links[ids.y-p.bodies].tree*p.groups+ids.z;
+    }
+    work[taskBase(i)]=uint4(1,1,owners);
+}
+
 [numthreads(64,1,1)]
 void main(uint3 tid:SV_DispatchThreadID)
 {
@@ -316,6 +341,7 @@ void main(uint3 tid:SV_DispatchThreadID)
     uint status;
     InterlockedOr(scratch[0].x,0,status);
     if(status!=0) return;
+    if(p.phase==42) { initializeSlots(index); return; }
     if(p.phase==40)
     {
         if(index>=p.slabs) return;

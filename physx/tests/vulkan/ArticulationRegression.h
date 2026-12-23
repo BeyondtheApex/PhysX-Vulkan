@@ -761,19 +761,28 @@ struct ContactTrace
         pool[outBase+id+nb]={v.top.y,v.top.z,d.bottom.x,d.bottom.y};
         pool[outBase+id+2*nb]={d.bottom.z,d.top.x,d.top.y,d.top.z};
         physx::vk::ArticulationInertia::RigidPool layout={extra.links,extra.dofs,
-            {nb-id,id,nt,cases.groups,base,outBase,lanes},cases.ends.data(),uint32_t(cases.ends.size()),cases.ring,mixed};
+            {nb-id,id,nt,cases.groups,base,outBase,lanes},cases.ends.data(),uint32_t(cases.ends.size()),cases.ring,mixed,mixed};
         auto* mask=static_cast<uint32_t*>(extra.queries.mapped);
         std::vector<uint32_t> goldBits(maskBytes/4);
         auto* rigid=static_cast<ContactRigid*>(extra.banks.mapped);
         auto* task=reinterpret_cast<ContactTask*>(rigid+nb);
         auto* solved=reinterpret_cast<ContactResult*>(task+nc);
-        std::memcpy(rigid,cases.rigid.data(),nb*sizeof(ContactRigid));
-        std::memcpy(task,cases.tasks.data(),nc*sizeof(ContactTask));
         auto* ranges=static_cast<ImpulseRange*>(extra.ranges.mapped);
         auto* slabs=reinterpret_cast<ImpulseSlab*>(ranges+nt);
-        std::memcpy(ranges,cases.ranges.data(),nt*sizeof(ImpulseRange));
-        for(uint32_t i=0;i<ns;++i)
-            slabs[i]={UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX,{},{}};
+        if(layout.generateSlots)
+        {
+            // No host-provided link ownership, reference counts or clean slots.
+            std::memset(extra.ranges.mapped,0xab,size_t(extra.ranges.size));
+            std::memset(extra.banks.mapped,0xcd,size_t(extra.banks.size));
+        }
+        else
+        {
+            std::memcpy(rigid,cases.rigid.data(),nb*sizeof(ContactRigid));
+            std::memcpy(task,cases.tasks.data(),nc*sizeof(ContactTask));
+            std::memcpy(ranges,cases.ranges.data(),nt*sizeof(ImpulseRange));
+            for(uint32_t i=0;i<ns;++i)
+                slabs[i]={UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX,{},{}};
+        }
         auto* input=static_cast<unsigned char*>(extra.joints.mapped);
         size_t cursor=0;
         auto append=[&](const auto& items)
@@ -789,17 +798,19 @@ struct ContactTrace
         append(cases.anchors);
         if(cursor!=extra.joints.size) return false;
         auto prepare=[&](const physx::vk::Buffer& src,const physx::vk::Buffer& dst,const physx::vk::Buffer* work=nullptr,
-                         const physx::vk::Buffer* bits=nullptr)
+                         const physx::vk::Buffer* bits=nullptr,bool shortPool=false)
         {
             physx::vk::ArticulationInertia::ContactSetup contacts={src,nb,nc,n,cases.bounce,cases.bias,work?work:&extra.banks,
                                                                 bits?bits:&extra.queries,cases.groups,&layout};
             physx::vk::ArticulationInertia::JointSetup setup={gpu.joints,b.stepDt,b.tgs,true,mixed};
+            if(mixed && b.finalize) setup.state=&gpu.banks;
             setup.contacts=&contacts;
             setup.externalImpulses=&extra.ranges;
-            setup.slabs=ns;
+            setup.slabs=ns-uint32_t(shortPool);
             return pass.prepare(nt,nl,nd,b.gravityDt,b.substeps,b.local,gpu.ranges,gpu.links,gpu.dofs,
                                 dst,&gpu.queries,np,b.pathCells,&setup);
         };
+        if(mixed && prepare(extra.joints,extra.scratch,nullptr,nullptr,true)) return false;
         --extra.links.size;
         if(prepare(extra.joints,extra.scratch)) return false;
         ++extra.links.size;
@@ -861,6 +872,19 @@ struct ContactTrace
             m[1]=cases.patches[1];
         }
         if(!extra.dispatch(0)) return false;
+        if(layout.generateSlots)
+        {
+            if(std::memcmp(ranges,cases.ranges.data(),nt*sizeof(ImpulseRange))) return false;
+            const ImpulseSlab empty={UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX,{},{}};
+            for(uint32_t j=0;j<ns;++j)
+                if(std::memcmp(slabs+j,&empty,sizeof(empty))) return false;
+            for(uint32_t j=0;j<nc;++j)
+            {
+                const ContactTask inactive={1,1,UINT32_MAX,UINT32_MAX};
+                const auto& expected=cases.patches[j].count?cases.tasks[j]:inactive;
+                if(std::memcmp(task+j,&expected,sizeof(expected))) return false;
+            }
+        }
         DeviceBatch regular(pass);
         const uint32_t rounds=uint32_t(cases.ordinary.size());
         std::vector<uint32_t> ends(rounds);
@@ -910,6 +934,8 @@ struct ContactTrace
             if(mode==8 || mode==9)
             {
                 auto* m=reinterpret_cast<TgsManifold*>(input+nb*sizeof(TgsPrepBody)+nl*sizeof(LinkContact));
+                m[1].slab=cases.groups;
+                if(!extra.dispatch(BadContact)) return false;
                 m[1].slab=cases.ordinary[0];
                 if(!extra.dispatch(0) || !scene->begin() || initialize(extra.dofs) || !initialize(regular.dofs) ||
                    !scene->finish() || *static_cast<uint32_t*>(regular.scratch.mapped)!=2048 ||
@@ -989,6 +1015,13 @@ struct ContactTrace
                     if(!single) snapshot.swap(observed);
                     else if(snapshot!=observed) return false;
                 }
+                // Continuing a frame may never erase an unconsumed impulse.
+                // Only an explicit fresh record discards the failed batch.
+                slabs[ns-1].link0=0;
+                slabs[ns-1].z0.top.x=1.5f;
+                if(!pass.begin() || !pass.recordNextFrame(pass.cmd) || !pass.finish() ||
+                   *static_cast<const uint32_t*>(extra.scratch.mapped)!=BadImpulse ||
+                   slabs[ns-1].link0!=0 || slabs[ns-1].z0.top.x!=1.5f || !gpu.matches(b)) return false;
                 ++schedules;
                 for(uint32_t i=0;i<rounds;++i) rowsRigid[i].impulse=0;
                 if(!extra.dispatch(0)) return false;

@@ -94,7 +94,7 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
                                   const Buffer* requests,PxU32 pairs,PxU32 pathCapacity,const JointSetup* setup)
 {
     output=VK_NULL_HANDLE;
-    sharedPool=false;
+    sharedPool=generateSlots=false;
     routesPrepared=hasState=false;
     ends.clear();
     hasContactWork=velocityPublished=false;
@@ -117,6 +117,8 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
            !packed->ends || !packed->partitions ||
            (packed->mixed?!setup->slabs:packed->partitions>patches) ||
            !ends.resize(packed->partitions)) return false;
+        generateSlots=packed->generateSlots;
+        if(generateSlots && PxU64(trees)*groups!=setup->slabs) return false;
         PxU32 first=0;
         for(PxU32 i=0;i<ends.size();++i)
         {
@@ -267,6 +269,7 @@ bool ArticulationInertia::recordNextFrame(VkCommandBuffer target)
     if(!target || !output || !hasState) return false;
     // Validate every tree before changing any input. Keep the status
     // latched across submissions until a caller explicitly starts over.
+    if(generateSlots && !recordSolver(target,contactSolve,40,1)) return false;
     if(!recordSolver(target,advance,21,0) || !recordSolver(target,advance,22,0)) return false;
     recordPreparation(target,true);
     return true;
@@ -310,6 +313,7 @@ void ArticulationInertia::recordPreparation(VkCommandBuffer target,bool continui
     {
         recordSolver(target,contactPrep,30,0);
         recordSolver(target,contactPrep,31,0);
+        if(generateSlots) recordSolver(target,contactSolve,42,0);
         if(sharedPool)
         {
             // A fresh preparation can change slab ownership even when
@@ -500,10 +504,11 @@ bool ArticulationInertia::recordSolver(VkCommandBuffer target,ComputePass& stage
 {
     p.phase=phase;
     const bool perLink=phase==19 || phase==22 || phase==23;
-    const bool perPatch=phase>=30 && phase<=41;
+    const bool perPatch=phase>=30 && phase<=42;
     const PxU32 lanes=perLink || perPatch?64u:solveLanes(p.trees);
     p.flags=flags|(lanes<<8);
     PxU32 items=perPatch?p.patches:perLink?p.links:p.trees;
+    if(phase==42) items=PxMax(p.slabs,p.patches);
     if(phase==32 || phase==40) items=p.slabs;
     if(phase==33 || phase==34 || phase==41) items=p.patchCount;
     if(phase==35) items=PxMax(p.patches,p.bodies+p.trees);

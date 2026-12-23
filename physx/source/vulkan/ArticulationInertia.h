@@ -31,7 +31,7 @@ class ArticulationInertia final : public ComputePass
     } rp={};
     PxArray<PxU32> ends;
     enum RigidStage { Clear,Link,Close,Snapshot,Scatter,Gather,Forward,GatherShared,ForwardShared };
-    bool sharedPool=false;
+    bool sharedPool=false,generateSlots=false;
     PxU64 routeGeneration=0;
     Buffer sharedScratch,sharedRefs;
     VkBuffer sharedHandles[13]={};
@@ -59,6 +59,10 @@ public:
         // Use the rigid solver's velocity pool and active mask. The refs
         // buffer stays independent of the ordinary rigid scatter table.
         bool mixed=false;
+        // The external impulse pool is frame-local scratch in this mode.
+        // record() starts a new batch and initializes all ranges, slab
+        // payloads and tasks. recordNextFrame() requires a drained pool.
+        bool generateSlots=false;
     };
     struct ContactSetup
     {
