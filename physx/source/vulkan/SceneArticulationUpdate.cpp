@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "NpScene.h"
+#include "NpCheck.h"
+#include "NpArticulationLink.h"
+#include "SceneArticulationRead.h"
+#include "SceneArticulationUpdate.h"
+#include "SceneDynamics.h"
+#include "SceneShapes.h"
+#include "ScArticulationSim.h"
+#include "ScBodySim.h"
+#include "DyArticulationJointCore.h"
+
+namespace physx { namespace vk {
+namespace {
+struct UpdateTransaction
+{
+    SceneShapes& shapes;
+    bool submitted=false;
+    ~UpdateTransaction() { shapes.finishWrite(submitted,false); }
+};
+void updateBarrier(VkCommandBuffer cmd)
+{
+    VkMemoryBarrier b={};
+    b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
+    b.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
+    constexpr auto all=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_HOST_BIT;
+    vkCmdPipelineBarrier(cmd,all,all,0,1,&b,0,nullptr,0,nullptr);
+}
+}
+
+bool SceneArticulationUpdate::init()
+{
+    static_assert(sizeof(Params)==40 && PxArticulationJointType::eSPHERICAL==4,"Kinematics ABI");
+    static const PxU32 code[]={
+#include "SceneArticulationUpdate.inl"
+    };
+    return create(code,sizeof(code),sizeof(Params),3);
+}
+
+// Match the SceneShapes direct-write layout. Each link is also a
+// transaction slot, claimed only if its tree is selected on device.
+bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneShapes& shapes,const Params& p)
+{
+    auto* words=static_cast<PxU32*>(packet.mapped);
+    PxMemZero(words,16*size_t(p.output));
+    PxU32 first=0;
+    for(PxU32 id=0;id<p.capacity;++id)
+    {
+        const auto& e=registry.objects[id];
+        if(!e.owner || (p.automatic && !e.kinematic)) continue;
+        auto& d=e.owner->getArticulationData();
+        const PxU32 n=d.getLinkCount();
+        auto* head=words+4*(p.trees+id);
+        head[0]=first;
+        head[1]=n;
+        head[3]=e.kinematic;
+        for(PxU32 j=0;j<n;++j)
+        {
+            const auto& link=d.getLink(j);
+            const auto& c=*link.bodyCore;
+            const auto& local=c.getBody2Actor();
+            const PxU32 i=first+j;
+            if(!shapes.collect(e.owner->getBodies()[j]->getLowLevelBody(),i)) return false;
+            auto* out=words+4*(p.output+8*i);
+            PxMemCopy(out,&c.body2World.q,16);
+            PxMemCopy(out+4,&c.body2World.p,12);
+            PxMemCopy(out+8,&local.q,16);
+            PxMemCopy(out+12,&local.p,12);
+            PxMemCopy(out+16,&c.angularVelocity,12);
+            PxMemCopy(out+20,&c.linearVelocity,12);
+            if(!j) continue;
+            const auto& joint=d.getJointData(j);
+            if(link.parent>=j || !link.inboundJoint || joint.nbDof>3 ||
+               joint.jointOffset>d.getDofs() || joint.nbDof>d.getDofs()-joint.jointOffset) return false;
+            const auto& core=*link.inboundJoint;
+            auto* src=words+4*(p.input+8*i);
+            PxMemZero(src,128);
+            src[0]=first+link.parent;
+            src[1]=joint.nbDof;
+            src[2]=core.jointType;
+            PxMemCopy(src+4,&core.parentPose.p,12);
+            PxMemCopy(src+8,&core.parentPose.q,16);
+            PxMemCopy(src+12,&core.childPose.p,12);
+            PxMemCopy(src+16,&core.childPose.q,16);
+            for(PxU32 k=0;k<joint.nbDof;++k)
+            {
+                if(core.dofIds[k]>=6) return false;
+                src[20+k]=core.dofIds[k];
+                PxMemCopy(src+24+k,d.getJointPositions()+joint.jointOffset+k,4);
+                PxMemCopy(src+28+k,d.getJointVelocities()+joint.jointOffset+k,4);
+            }
+        }
+        first+=n;
+    }
+    return first==p.trees-1;
+}
+
+void SceneArticulationUpdate::publish(NpScene& scene,SceneArticulationRead& registry,const Params& p)
+{
+    const auto* words=static_cast<const PxU32*>(packet.mapped);
+    registry.needsUpdate=false;
+    for(PxU32 id=0;id<p.capacity;++id)
+    {
+        auto& e=registry.objects[id];
+        const auto* head=words+4*(p.trees+id);
+        if(!head[2] || !head[3])
+        {
+            if(e.kinematic) registry.needsUpdate=true;
+            continue;
+        }
+        e.kinematic=0;
+        auto& d=e.owner->getArticulationData();
+        for(PxU32 j=0;j<head[1];++j)
+        {
+            auto& sim=*e.owner->getBodies()[j];
+            auto& c=*d.getLink(j).bodyCore;
+            const PxU32 i=head[0]+j;
+            const auto* out=words+4*(p.output+8*i);
+            if(words[4*(1+i)])
+            {
+                PxTransform world;
+                PxMemCopy(&world.q,out,16);
+                PxMemCopy(&world.p,out+4,12);
+                sim.getBodyCore().setBody2World(world);
+                auto& actor=*static_cast<NpArticulationLink*>(sim.getPxActor());
+                actor.getShapeManager().markActorForSQUpdate(scene.getSQAPI(),actor);
+                publishWrittenShapes(scene.getScScene(),sim);
+            }
+            if(!p.automatic)
+            {
+                PxMemCopy(&c.angularVelocity,out+16,12);
+                PxMemCopy(&c.linearVelocity,out+20,12);
+                d.getMotionVelocity(j)=Cm::SpatialVectorF(c.angularVelocity,c.linearVelocity);
+                const Cm::SpatialVectorF zero{PxVec3(PxZero),PxVec3(PxZero)};
+                d.getMotionAcceleration(j)=zero;
+                d.getLinkIncomingJointForces()[j]=zero;
+            }
+        }
+        if(!p.automatic && d.getDofs()) PxMemZero(d.getJointAccelerations(),4*d.getDofs());
+        d.setDataDirty(true);
+    }
+}
+
+bool SceneArticulationUpdate::submit(NpScene& scene,SceneArticulationRead& registry,SceneShapes& shapes,
+                                     const PxVulkanArticulationCompute* request)
+{
+    if(!request && !registry.needsUpdate) return true;
+    const PxU32 limit=ctx.properties.limits.maxStorageBufferRange;
+    Params p={};
+    p.capacity=registry.objects.size();
+    p.status=PX_MAX_U32;
+    p.automatic=request?0u:1u;
+    VkSemaphore before=VK_NULL_HANDLE,after=VK_NULL_HANDLE;
+    Buffer indices,data;
+    if(request)
+    {
+        const auto& r=*request;
+        if(r.type!=PxArticulationGPUAPIComputeType::eUPDATE_KINEMATIC || !r.count || !r.indices ||
+           r.indexBytes>limit || (r.indexOffset&3) || r.indexOffset>r.indexBytes ||
+           r.count>(r.indexBytes-r.indexOffset)/4 ||
+           (r.signal && (r.wait==r.signal || r.statusOffset==VK_WHOLE_SIZE))) return false;
+        if(r.statusOffset!=VK_WHOLE_SIZE)
+        {
+            if(!r.data || r.data==r.indices || r.dataBytes>limit || (r.statusOffset&3) ||
+               r.statusOffset>r.dataBytes || r.dataBytes-r.statusOffset<4) return false;
+            p.status=PxU32(r.statusOffset/4);
+            data.handle=r.data;
+            data.size=r.dataBytes;
+        }
+        indices.handle=r.indices;
+        indices.size=r.indexBytes;
+        p.indices=PxU32(r.indexOffset/4);
+        p.count=r.count;
+        before=r.wait;
+        after=r.signal;
+    }
+    else p.count=p.capacity;
+    PxU64 links=0;
+    for(const auto& e:registry.objects)
+        if(e.owner && (!p.automatic || e.kinematic)) links+=e.owner->getNbBodies();
+    if(!request && !links) { registry.needsUpdate=false; return true; }
+    const PxU64 rows=1+17*links+p.capacity;
+    if(rows>limit/16 || !wait() || (!pipeline && !init()) || !reserve(PxU32(rows*4),0)) return false;
+    p.trees=1+PxU32(links);
+    p.output=p.trees+p.capacity;
+    p.input=p.output+8*PxU32(links);
+    UpdateTransaction tx{shapes};
+    shapes.beginWrite();
+    if(!pack(registry,shapes,p) || !begin()) return false;
+    const Buffer* bindings[]={indices.handle?&indices:&packet,data.handle?&data:&packet,&packet};
+    updateBindings(bindings,3);
+    const PxU32 groups=(p.count+63)/64,height=(groups+65534)/65535,width=(groups+height-1)/height;
+    p.width=64*width;
+    updateBarrier(cmd);
+    bind();
+    vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+    vkCmdDispatch(cmd,width,height,1);
+    updateBarrier(cmd);
+    if(!shapes.record(cmd,packet,PxU32(links),0,p.output,packet.handle)) return false;
+    updateBarrier(cmd);
+    if(p.status!=PX_MAX_U32)
+    {
+        p.stage=1;
+        bind();
+        vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        vkCmdDispatch(cmd,1,1,1);
+        updateBarrier(cmd);
+    }
+    if(!submitAndWait(before,after)) return false;
+    tx.submitted=true;
+    const auto* words=static_cast<const PxU32*>(packet.mapped);
+    const PxU32 status=words[0] | (words[1]?1u<<27:0u);
+    if(request && request->completionStatus) *request->completionStatus=status;
+    if(status) return false;
+    shapes.finishWrite(true,true);
+    publish(scene,registry,p);
+    return true;
+}
+} }
+
+bool physx::PxComputeVulkanArticulationData(PxScene& scene,PxVulkanContext& context,const PxVulkanArticulationCompute& request)
+{
+    if(request.completionStatus) *request.completionStatus=PX_MAX_U32;
+    auto& np=static_cast<NpScene&>(scene);
+    NP_WRITE_CHECK(&np);
+    Sc::Scene& sc=np.getScScene();
+    if(!sc.isUsingVulkanDynamics() || np.isAPIWriteForbidden() ||
+       np.getSimulationStage()!=Sc::SimulationStage::eCOMPLETE) return false;
+    return vk::updateArticulations(*sc.getDynamicsContext(),np,&context,&request);
+}

@@ -59,6 +59,8 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]SceneRead.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneD6Read.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneArticulationRead.inl') -or
+                !($dependencies -match 'vulkan[/\\]SceneArticulationWrite.inl') -or
+                !($dependencies -match 'vulkan[/\\]SceneArticulationUpdate.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneContactRead.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneSDF.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFTriangles.inl') -or
@@ -396,6 +398,14 @@ function Invoke-TgsRegression([string]$Reference) {
         !($artRead -match 'NoContraction') -or !($artRead -match 'OpIsNan') -or !($artRead -match 'OpIsInf') -or
         ($artRead -match 'OpGroupNonUniform|OpTypeFloat 16|OpTypeInt 64')) {
         throw 'Articulation read lost validation, FP32 transforms or portable addressing'
+    }
+    foreach ($name in 'SceneArticulationWrite','SceneArticulationUpdate') {
+        $ir = spirv-dis "$build/vulkan/$name.spv"
+        if ($LASTEXITCODE -or !($ir -match 'OpAtomicCompareExchange') -or !($ir -match 'OpAtomicOr') -or
+            !($ir -match 'NoContraction') -or !($ir -match ' Fma ') -or !($ir -match 'OpIsNan') -or
+            !($ir -match 'OpIsInf') -or ($ir -match 'OpGroupNonUniform|OpTypeFloat 16|OpTypeInt 64')) {
+            throw "$name lost exclusive ID checks, finite FP32 validation or portable addressing"
+        }
     }
     $jointRead = spirv-dis "$build/vulkan/SceneD6Read.spv"
     if ($LASTEXITCODE -or !($jointRead -match 'OpAtomicCompareExchange') -or !($jointRead -match 'OpAtomicOr') -or

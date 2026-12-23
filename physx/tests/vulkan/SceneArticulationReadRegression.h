@@ -8,6 +8,70 @@ constexpr unsigned widths[]={1,1,1,1,1,1,7,3,3,7,3,3,3,3,6,8,4,4,8};
 #ifndef TEST_CUDA
 struct ArtClient : sceneread::Client
 {
+    bool write(DeviceContext& ctx,PxScene& scene,const sceneread::Results& result,unsigned n,unsigned type,unsigned status=0)
+    {
+        using namespace sceneread;
+        auto* words=static_cast<unsigned*>(host.mapped);
+        std::memcpy(words,result.nodes,sizeof(result.nodes));
+        std::memcpy(words+count,result.data,sizeof(result.data));
+        words[count+1]=guard;
+        VkSubmitInfo info={};
+        info.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        info.commandBufferCount=1;
+        info.pCommandBuffers=cmds+2;
+        info.signalSemaphoreCount=1;
+        info.pSignalSemaphores=&producer;
+        if(PxSubmitVulkan(ctx,info)!=VK_SUCCESS) return false;
+        PxVulkanArticulationWrite w;
+        w.indices=request.indices;
+        w.indexBytes=request.indexBytes;
+        w.indexOffset=request.indexOffset;
+        w.data=request.data;
+        w.dataBytes=request.dataBytes;
+        w.count=n;
+        w.statusOffset=4;
+        w.wait=producer;
+        w.signal=consumer;
+        PxU32 completion=PX_MAX_U32;
+        w.completionStatus=&completion;
+        if(type<14) w.type=PxArticulationGPUAPIWriteType::Enum(type);
+        w.dataOffset=16;
+        bool success;
+        if(type==14)
+        {
+            PxVulkanArticulationCompute c;
+            c.indices=w.indices;
+            c.indexBytes=w.indexBytes;
+            c.indexOffset=w.indexOffset;
+            c.data=w.data;
+            c.dataBytes=w.dataBytes;
+            c.count=w.count;
+            c.wait=w.wait;
+            c.signal=w.signal;
+            c.statusOffset=w.statusOffset;
+            c.completionStatus=&completion;
+            success=PxComputeVulkanArticulationData(scene,ctx,c);
+        }
+        else success=PxSetVulkanArticulationData(scene,ctx,w);
+        if(completion==PX_MAX_U32) return false;
+        info.signalSemaphoreCount=0;
+        info.pCommandBuffers=cmds+1;
+        info.waitSemaphoreCount=1;
+        info.pWaitSemaphores=&consumer;
+        VkPipelineStageFlags stage=VK_PIPELINE_STAGE_TRANSFER_BIT;
+        info.pWaitDstStageMask=&stage;
+        if(PxSubmitVulkan(ctx,info,fence)!=VK_SUCCESS ||
+           vkWaitForFences(device,1,&fence,VK_TRUE,10000000000ull)!=VK_SUCCESS ||
+           vkResetFences(device,1,&fence)!=VK_SUCCESS) return false;
+        if(success!=(status==0) || words[count+1]!=status || completion!=status)
+        {
+            std::fprintf(stderr,"Write status %08x expected %08x\n",words[count+1],status);
+            return false;
+        }
+        return !std::memcmp(words+count,result.data,4) &&
+               !std::memcmp(words+count+2,result.data+2,sizeof(result.data)-8);
+    }
+
     PxVulkanArticulationRead config(unsigned type,unsigned n=selected)
     {
         PxVulkanArticulationRead r;
@@ -58,13 +122,17 @@ struct ArtClient : sceneread::Client
 
 static bool artReads(PxPhysics& physics,DeviceContext& context,FILE* trace,unsigned mode)
 {
+    // PGS/TGS pairs: baseline, all writes with explicit/implicit kinematics,
+    // forces and drives only, then both paths with spherical and slider DOFs.
+    const bool multi=mode>=8;
+    const unsigned maxDofs=multi?4:2;
     Dispatcher dispatcher;
     PxSceneDesc desc(physics.getTolerancesScale());
     desc.cpuDispatcher=&dispatcher;
     desc.gravity=PxVec3(.2f,-9.81f,.1f);
     desc.filterShader=filter;
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS|PxSceneFlag::eENABLE_BODY_ACCELERATIONS|PxSceneFlag::eDISABLE_SLEEPING;
-    desc.solverType=mode?PxSolverType::eTGS:PxSolverType::ePGS;
+    desc.solverType=(mode&1)?PxSolverType::eTGS:PxSolverType::ePGS;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
 #ifdef TEST_CUDA
     desc.flags|=PxSceneFlag::eENABLE_DIRECT_GPU_API;
@@ -76,6 +144,8 @@ static bool artReads(PxPhysics& physics,DeviceContext& context,FILE* trace,unsig
     if(!client.init(context)) return false;
 #endif
     if(!scene) return false;
+    auto* material=physics.createMaterial(.4f,.3f,.1f);
+    if(!material) return false;
     using Axis=PxArticulationAxis;
     PxArticulationReducedCoordinate* trees[2]={};
     for(unsigned u=0;u<2;++u)
@@ -92,12 +162,26 @@ static bool artReads(PxPhysics& physics,DeviceContext& context,FILE* trace,unsig
             link->setMass(1.f+float(i)*.25f);
             link->setMassSpaceInertiaTensor(PxVec3(.4f,.6f,.7f));
             link->setCMassLocalPose(PxTransform(PxVec3(.125f,0,0),PxQuat(.5f,.5f,.5f,.5f)));
+            if(i==1+u)
+            {
+                auto* shape=physics.createShape(PxSphereGeometry(.125f),*material,true);
+                if(!shape || !link->attachShape(*shape)) return false;
+                shape->release();
+            }
             if(!i) continue;
             auto* j=link->getInboundJoint();
             j->setParentPose(PxTransform(PxVec3(.5f,0,0)));
             j->setChildPose(PxTransform(PxVec3(-.5f,0,0)));
-            j->setJointType(PxArticulationJointType::eREVOLUTE);
-            const auto axis=Axis::eSWING2;
+            if(multi && i==2)
+            {
+                j->setJointType(PxArticulationJointType::eSPHERICAL);
+                for(auto axis:{Axis::eTWIST,Axis::eSWING1,Axis::eSWING2})
+                    j->setMotion(axis,PxArticulationMotion::eFREE);
+                continue;
+            }
+            const bool slider=multi && u==0;
+            j->setJointType(slider?PxArticulationJointType::ePRISMATIC:PxArticulationJointType::eREVOLUTE);
+            const auto axis=slider?Axis::eY:Axis::eSWING2;
             j->setMotion(axis,PxArticulationMotion::eFREE);
             j->setJointVelocity(axis,.2f*i);
             j->setDriveParams(axis,PxArticulationDrive(20.f,2.f,12.f));
@@ -148,7 +232,7 @@ static bool artReads(PxPhysics& physics,DeviceContext& context,FILE* trace,unsig
 #else
         if(!PxGetVulkanArticulationGPUAPIMaxCounts(*scene,m)) return false;
 #endif
-        if(m.maxLinks!=3 || m.maxDofs!=2 || m.maxFixedTendons!=1 || m.maxFixedTendonJoints!=2 ||
+        if(m.maxLinks!=3 || m.maxDofs!=maxDofs || m.maxFixedTendons!=1 || m.maxFixedTendonJoints!=2 ||
            m.maxSpatialTendons!=1 || m.maxSpatialTendonAttachments!=2) return false;
         for(unsigned i=0;i<selected;++i) result.nodes[i]=trees[(i+frame+1)%2]->getGPUIndex();
 #ifdef TEST_CUDA
@@ -159,9 +243,97 @@ static bool artReads(PxPhysics& physics,DeviceContext& context,FILE* trace,unsig
             if(context.getCudaContext()->streamSynchronize(nullptr)!=0) return false;
         }
 #endif
+        if(frame==0 && mode>=2)
+        {
+            // First two indices select the larger tree followed by the smaller one.
+            for(unsigned field:{0u,1u,2u,3u,4u,5u,6u,7u,8u,9u,10u,11u,12u,13u})
+            {
+                if((mode==6 || mode==7) && (field<2 || (field>=5 && field<8))) continue;
+                auto* src=result.data+4;
+                std::memset(src,0xff,32*sizeof(float));
+                if(field<5)
+                {
+                    src[0]=field?.125f*field:.125f;
+                    src[1]=field?-.0625f*field:-.0625f;
+                    src[maxDofs]=field?.03125f*field:.03125f;
+                    if(multi)
+                    {
+                        src[2]=field?.015625f*field:.25f;
+                        src[3]=field?-.25f*field:.125f;
+                    }
+                }
+                else if(field==5)
+                {
+                    const float poses[]={.5f,.5f,.5f,.5f,2.f,5.f,1.f,0,0,0,1.f,-2.f,1.f,-1.f};
+                    std::memcpy(src,poses,sizeof(poses));
+                }
+                else if(field<8)
+                {
+                    for(unsigned j=0;j<6;++j) src[j]=j<3?0:.125f*float(j-2);
+                }
+                else if(field<=9)
+                {
+                    for(unsigned j=0;j<15;++j) src[j]=.03125f*float(int(j)-6);
+                }
+                else if(field==10)
+                {
+                    const float params[]={18.f,.875f,17.f,.03125f,-.5f,.5f,.125f,0};
+                    std::memcpy(src,params,sizeof(params));
+                }
+                else if(field==11)
+                {
+                    const float params[]={2.f,.5f,0,0,-1.5f,-.5f,0,0};
+                    std::memcpy(src,params,sizeof(params));
+                    const unsigned axis=Axis::eSWING2;
+                    std::memcpy(src+2,&axis,4);
+                    std::memcpy(src+6,&axis,4);
+                }
+                else if(field==12)
+                {
+                    const float params[]={15.f,.75f,9.f,.015625f};
+                    std::memcpy(src,params,sizeof(params));
+                }
+                else
+                {
+                    const float params[]={.125f,.0625f,0,0,1.f,PX_MAX_F32,-PX_MAX_F32,0,
+                                          .25f,0,-.125f,1.75f,.875f,1.f,2.f,0};
+                    std::memcpy(src,params,sizeof(params));
+                }
+#ifdef TEST_CUDA
+                std::memcpy(pinned,src,32*4);
+                C::copyHToD(context,output,reinterpret_cast<float*>(pinned),32);
+                {
+                    PxScopedCudaLock lock(context);
+                    if(context.getCudaContext()->streamSynchronize(nullptr)!=0) return false;
+                }
+                if(!scene->getDirectGPUAPI().setArticulationData(output,indices,
+                    PxArticulationGPUAPIWriteType::Enum(field),2)) return false;
+#else
+                if(!client.write(context,*scene,result,2,field)) return false;
+#endif
+            }
+        }
+        if(mode==2 || mode==3 || mode==8 || mode==9)
+        {
+#ifdef TEST_CUDA
+            if(!scene->getDirectGPUAPI().computeArticulationData(nullptr,indices,
+               PxArticulationGPUAPIComputeType::eUPDATE_KINEMATIC,2)) return false;
+#else
+            if(!client.write(context,*scene,result,2,14)) return false;
+#endif
+        }
+#ifndef TEST_CUDA
+        if((mode==2 || mode==3) && frame==0)
+        {
+            scene->flushQueryUpdates();
+            PxRaycastBuffer hit;
+            if(!scene->raycast(PxVec3(-1.f,1.015625f,-3.f),PxVec3(0,0,1),4.f,hit) ||
+               !hit.hasBlock || std::abs(hit.block.distance-1.875f)>1.e-4f) return false;
+        }
+#endif
         for(unsigned t=0;t<19;++t)
         {
-            const unsigned span=t<6?2:t<9?1:t<15?3:t%2?1:2;
+            const unsigned span=t<6?maxDofs:t<9?1:t<15?3:t%2?1:2;
 #ifdef TEST_CUDA
             if(!scene->getDirectGPUAPI().getArticulationData(output,indices,ArtField::Enum(t),selected)) return false;
             C::copyDToH(context,result.data+4,output,span*selected*widths[t]);
@@ -171,7 +343,7 @@ static bool artReads(PxPhysics& physics,DeviceContext& context,FILE* trace,unsig
             for(unsigned i=0;i<selected;++i)
             {
                 const unsigned u=(i+frame+1)%2;
-                const unsigned n=t<6?1+u:t<9?1:t<15?2+u:u*span;
+                const unsigned n=t<6?(u?maxDofs:1):t<9?1:t<15?2+u:u*span;
                 for(unsigned j=0;j<span;++j)
                 {
                     const auto* v=result.data+4+(i*span+j)*widths[t];
@@ -211,6 +383,7 @@ static bool artReads(PxPhysics& physics,DeviceContext& context,FILE* trace,unsig
     C::freePinnedHostBuffer(context,pinned);
 #endif
     for(auto* art:trees) art->release();
+    material->release();
     scene->release();
     return true;
 }
@@ -329,7 +502,55 @@ static bool artReadEdges(PxPhysics& physics,DeviceContext& context)
             }
         }
     }
+    // Duplicate IDs, stale IDs and invalid active records must reject the
+    // entire write. Invalid padding in an unused record is ignored.
+    result.nodes[0]=tree;
+    result.nodes[1]=tree;
+    result.data[4]=.75f;
+    result.data[5]=.375f;
+    if(!client.write(context,*scene,result,2,4,1u<<25) ||
+       !client.write(context,*scene,result,2,14,1u<<25)) return false;
+    result.nodes[1]=PX_MAX_U32;
+    if(!client.write(context,*scene,result,2,4,1u<<24) ||
+       !client.write(context,*scene,result,2,14,1u<<24)) return false;
+    result.nodes[1]=id;
+    std::memset(result.data+4,0xff,4);
+    if(!client.write(context,*scene,result,2,4,1u<<26) ||
+       !client.gather(context,*scene,result,5,false,2,2) || v[0]!=.25f) return false;
+    std::memset(result.data+4,0,14*4);
+    result.data[7]=1.f;
+    result.data[8]=34.f;
+    if(!client.write(context,*scene,result,2,5,1u<<26) ||
+       !client.gather(context,*scene,result,6,false,2,2) || v[4]==34.f || v[11]!=7.f) return false;
+    // Preserve the zero-DOF tree and distinct subarrays on a round trip.
+    for(unsigned t:{16u,18u})
+    {
+        if(!client.gather(context,*scene,result,t,true,8,2)) return false;
+        const unsigned stride=widths[t];
+        const unsigned at=t==16?0:4;
+        result.data[4+stride+at]=.875f;
+        result.data[4+3*stride+at]=.625f;
+        std::memset(result.data+4+4*stride,0xff,4*stride*sizeof(float));
+        if(!client.write(context,*scene,result,2,t==16?11:13) ||
+           !client.gather(context,*scene,result,t,false,8,2) ||
+           v[stride+at]!=.875f || v[3*stride+at]!=.625f) return false;
+    }
     result.nodes[0]=id;
+    // An edited zero-DOF tree may move while an unselected tree retains
+    // its own pending edits until the next simulation.
+    result.nodes[1]=tree;
+    std::memset(result.data+4,0,14*4);
+    result.data[7]=result.data[14]=1.f;
+    result.data[8]=12.f;
+    result.data[15]=16.f;
+    if(!client.write(context,*scene,result,2,5) ||
+       !client.write(context,*scene,result,1,14) ||
+       !client.gather(context,*scene,result,9,false,4,2) ||
+       v[4]!=12.f || v[11]!=13.f || v[18]!=16.f || v[25]>10.f) return false;
+    scene->simulate(1.f/120);
+    if(!scene->fetchResults(true) || !client.gather(context,*scene,result,9,true,4,2) ||
+       v[4]!=12.f || v[11]!=13.f || v[25]<15.f) return false;
+    result.nodes[1]=id;
     result.nodes[selected-1]=tree;
     art->release();
     for(bool async:{false,true})
@@ -340,7 +561,7 @@ static bool artReadEdges(PxPhysics& physics,DeviceContext& context)
     if(!fresh || fresh->getGPUIndex()!=tree || !PxGetVulkanArticulationGPUAPIMaxCounts(*scene,m) ||
        m.maxFixedTendons!=2 || m.maxDofs!=1) return false;
     result.nodes[0]=tree;
-    if(!client.gather(context,*scene,result,6,false,2,2) || v[4]!=-11 || v[11]!=7 ||
+    if(!client.gather(context,*scene,result,6,false,2,2) || v[4]!=-11 || v[11]!=12 ||
        !client.gather(context,*scene,result,16,true,0,2)) return false;
     fresh->release();
     idle->release();

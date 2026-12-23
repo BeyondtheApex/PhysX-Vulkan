@@ -90,6 +90,55 @@ PX_C_EXPORT PX_PHYSX_CORE_API bool PxGetVulkanArticulationGPUAPIMaxCounts(
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxGetVulkanArticulationData(
     PxScene& scene, PxVulkanContext& context, const PxVulkanArticulationRead& request);
 
+// Same ID, block and buffer conventions as PxVulkanArticulationRead.
+// Each selected ID must occur once. Unused tail records and structure
+// padding are ignored. A validation failure rejects the whole transaction.
+// See PxVulkanRigidWrite for completion and binary semaphore ownership.
+struct PxVulkanArticulationWrite
+{
+    VkBuffer indices = VK_NULL_HANDLE;
+    VkDeviceSize indexBytes = 0;
+    VkDeviceSize indexOffset = 0;
+    VkBuffer data = VK_NULL_HANDLE;
+    VkDeviceSize dataBytes = 0;
+    VkDeviceSize dataOffset = 0;
+    PxArticulationGPUAPIWriteType::Enum type = PxArticulationGPUAPIWriteType::eJOINT_FORCE;
+    PxU32 count = 0;
+    // Optional status word, required with signal. Bit 24 = absent ID,
+    // 25 = duplicate, 26 = invalid value or transformed result.
+    VkDeviceSize statusOffset = VK_WHOLE_SIZE;
+    VkSemaphore wait = VK_NULL_HANDLE;
+    VkSemaphore signal = VK_NULL_HANDLE;
+    PxU32* completionStatus = nullptr;
+};
+
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxSetVulkanArticulationData(
+    PxScene& scene, PxVulkanContext& context, const PxVulkanArticulationWrite& request);
+
+// Explicit eUPDATE_KINEMATIC propagates joint and root edits to the links,
+// refreshes shapes and clears joint/link accelerations and incoming forces.
+// Without this call simulation propagates pending edits before collision.
+// IDs must be unique. The optional status word uses the same conventions
+// as PxVulkanArticulationWrite, with bit 27 for invalid shape bounds.
+struct PxVulkanArticulationCompute
+{
+    VkBuffer indices = VK_NULL_HANDLE;
+    VkDeviceSize indexBytes = 0;
+    VkDeviceSize indexOffset = 0;
+    VkBuffer data = VK_NULL_HANDLE;
+    VkDeviceSize dataBytes = 0;
+    VkDeviceSize dataOffset = 0;
+    PxArticulationGPUAPIComputeType::Enum type = PxArticulationGPUAPIComputeType::eUPDATE_KINEMATIC;
+    PxU32 count = 0;
+    VkDeviceSize statusOffset = VK_WHOLE_SIZE;
+    VkSemaphore wait = VK_NULL_HANDLE;
+    VkSemaphore signal = VK_NULL_HANDLE;
+    PxU32* completionStatus = nullptr;
+};
+
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxComputeVulkanArticulationData(
+    PxScene& scene, PxVulkanContext& context, const PxVulkanArticulationCompute& request);
+
 // Same queue, buffer lifetime and byte offset rules as PxVulkanRigidRead.
 // Use PxD6Joint::getGPUIndex() and PxD6JointGPUAPIReadType. Each selected
 // array is count world-space PxVec3 values, in application index order.

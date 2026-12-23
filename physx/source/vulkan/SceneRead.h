@@ -16,6 +16,8 @@ protected:
     explicit SceneReadPass(Context& context) : ComputePass(context) {}
     ~SceneReadPass();
     bool reserve(PxU32 required,PxU32 keep);
+    bool submitRead(VkSemaphore before,VkSemaphore after);
+    bool submitAndWait(VkSemaphore before,VkSemaphore after) { return submitRead(before,after) && wait(); }
     bool finishRead(VkSemaphore before,VkSemaphore after);
 public:
     bool wait();

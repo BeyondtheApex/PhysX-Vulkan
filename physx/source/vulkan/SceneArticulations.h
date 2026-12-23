@@ -3,6 +3,8 @@
 #include "ArticulationInertia.h"
 #include "RigidPartition.h"
 #include "SceneArticulationRead.h"
+#include "SceneArticulationWrite.h"
+#include "SceneArticulationUpdate.h"
 
 namespace physx {
 namespace IG { class IslandSim; }
@@ -29,7 +31,9 @@ class SceneArticulations
     bool pack(SceneShapes& shapes,float invScale,const PxU64* offsets);
 public:
     SceneArticulationRead reader;
-    explicit SceneArticulations(Context& ctx) : pass(ctx),reader(ctx) {}
+    SceneArticulationWrite writer;
+    SceneArticulationUpdate update;
+    explicit SceneArticulations(Context& ctx) : pass(ctx),reader(ctx),writer(ctx),update(ctx) {}
     ~SceneArticulations();
     bool prepare(SceneShapes& shapes,const IG::IslandSim& sim,const PxVec3& gravity,float timestep,float scale,
                bool tgs,bool substeps,bool split,bool noSleep,PxU32& pos,PxU32& vel);

@@ -156,7 +156,7 @@ bool SceneRead::submit(const NpScene& scene,const SceneBodies& bodies,const PxVu
     return finishRead(r.wait,r.signal);
 }
 
-bool SceneReadPass::finishRead(VkSemaphore before,VkSemaphore after)
+bool SceneReadPass::submitRead(VkSemaphore before,VkSemaphore after)
 {
     if(!check(vkEndCommandBuffer(cmd),"end scene read") ||
        !check(vkResetFences(device,1,&fence),"reset scene read fence")) return false;
@@ -172,7 +172,12 @@ bool SceneReadPass::finishRead(VkSemaphore before,VkSemaphore after)
     info.pSignalSemaphores=&after;
     if(!check(ctx.submit(info,fence),"submit scene read")) return false;
     pending=true;
-    return after || (wait() && *static_cast<const PxU32*>(packet.mapped)==0);
+    return true;
+}
+
+bool SceneReadPass::finishRead(VkSemaphore before,VkSemaphore after)
+{
+    return submitRead(before,after) && (after || (wait() && *static_cast<const PxU32*>(packet.mapped)==0));
 }
 } }
 

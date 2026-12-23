@@ -8,13 +8,17 @@ namespace vk {
 class SceneArticulations;
 class SceneArticulationRead final : public SceneReadPass
 {
+    friend class SceneArticulationWrite;
+    friend class SceneArticulationUpdate;
     struct Entry
     {
         Sc::ArticulationSim* owner=nullptr;
         PxU32 slot=PX_MAX_U32;
         bool published=false;
+        PxU32 kinematic=0;
     };
     PxArray<Entry> objects;
+    bool needsUpdate=false;
     PxU32 freeHead=PX_MAX_U32;
     PxArticulationGPUAPIMaxCounts limits;
     struct Params

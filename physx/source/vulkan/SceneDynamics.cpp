@@ -265,6 +265,16 @@ public:
         if(!articulations.reader.track(tree,added)) fail("articulation identity table");
     }
     const PxArticulationGPUAPIMaxCounts& treeLimits() const { return articulations.reader.counts(); }
+    bool updateTrees(NpScene& scene,PxVulkanContext* context,const PxVulkanArticulationCompute* request)
+    {
+        return (!request || context==&np.ctx) && !hasBroadPhaseError(bp) &&
+               articulations.update.submit(scene,articulations.reader,sceneShapes,request);
+    }
+    bool setTrees(PxVulkanContext& context,const PxVulkanArticulationWrite& request,PxReal wake)
+    {
+        return &context==&np.ctx && !hasBroadPhaseError(bp) &&
+               articulations.writer.submit(articulations.reader,request,wake);
+    }
     bool getTrees(PxVulkanContext& context,const PxVulkanArticulationRead& request)
     {
         return &context==&np.ctx && !hasBroadPhaseError(bp) && articulations.reader.submit(articulations,request);
@@ -1488,6 +1498,16 @@ void trackArticulation(Dy::Context& dynamics,Sc::ArticulationSim& tree,bool adde
 const PxArticulationGPUAPIMaxCounts& articulationMaxCounts(Dy::Context& dynamics)
 {
     return static_cast<SceneDynamics&>(dynamics).treeLimits();
+}
+
+bool updateArticulations(Dy::Context& dynamics,NpScene& scene,PxVulkanContext* context,const PxVulkanArticulationCompute* request)
+{
+    return static_cast<SceneDynamics&>(dynamics).updateTrees(scene,context,request);
+}
+
+bool writeArticulations(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanArticulationWrite& request,float wake)
+{
+    return static_cast<SceneDynamics&>(dynamics).setTrees(context,request,wake);
 }
 
 bool readArticulations(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanArticulationRead& request)

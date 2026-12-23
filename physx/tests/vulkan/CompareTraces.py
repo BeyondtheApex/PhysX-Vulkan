@@ -590,11 +590,12 @@ def compare_link_contacts(expected, actual):
 def compare_articulation_reads(expected, actual):
     sizes = (1, 1, 1, 1, 1, 1, 7, 3, 3, 7, 3, 3, 3, 3, 6, 7, 3, 4, 7)
     layout = []
-    for mode in range(2):
+    for mode in range(12):
         for frame in range(3):
             for field in range(19):
                 for tree in ((frame+1) % 2, frame % 2):
-                    records = (1+tree if field < 6 else 1 if field < 9 else 2+tree if field < 15
+                    dofs = 1+tree*(3 if mode >= 8 else 1)
+                    records = (dofs if field < 6 else 1 if field < 9 else 2+tree if field < 15
                                else tree*(2 if field in (16, 18) else 1))
                     for item in range(records):
                         layout.append(("artread", mode, frame, field, tree, item))
@@ -613,7 +614,7 @@ def compare_articulation_reads(expected, actual):
             if not math.isfinite(delta) or delta > (0 if field in (3, 4, 5) or field >= 15 else 2e-6):
                 raise ValueError(f"Device articulation state differs at {key}: {a} / {b}")
             worst = max(worst, delta)
-    print(f"Direct articulation reads 19 fields, {n} records, max abs {worst:.9g}")
+    print(f"Direct articulation 19 read and 14 write fields, {n} records, max abs {worst:.9g}")
     del expected[-n:]
     del actual[-n:]
 

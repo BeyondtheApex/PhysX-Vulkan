@@ -2913,6 +2913,11 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 		PX_CHECK_AND_RETURN_VAL((size_t(scratchBlock)&15) == 0, "PxScene::simulate: scratch block must be 16-byte aligned!", false);
 	
 		PX_CHECK_AND_RETURN_VAL((scratchBlockSize&16383) == 0, "PxScene::simulate: scratch block size must be a multiple of 16K", false);
+
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		if(mScene.isUsingVulkanDynamics() && !vk::updateArticulations(*mScene.getDynamicsContext(),*this,NULL,NULL))
+			return outputError<PxErrorCode::eINTERNAL_ERROR>(__LINE__, "Vulkan articulation pre-simulation update failed.");
+#endif
 	
 #if PX_SUPPORT_PVD		
 		//signal the frame is starting.	

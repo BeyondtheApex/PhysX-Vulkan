@@ -12,7 +12,7 @@
 
 单独运行 Vulkan 粗筛和场景测试时可加 `-VulkanOnly`。重放 TGS 需要同时加 `-TgsReference D:\path\tgs.ref`，参考文件来自相同源码和测试版本的 `out/cuda/tgs.ref`。格式标记为 `PhysX-4f5f4773/TGS/68`，旧文件需重新生成。`bp.trace`、`scene.trace` 和 `tgs.ref` 都先写入独立临时文件，程序正常退出后逐个替换，避免离线重放读到正在写入的单个文件。三者不构成一次原子更新，跨版本重放应取同一次完整运行的文件。Windows 下离线重放读取 `tgs.ref` 时可能阻止替换同一路径。使用同一参考目录时应等生成结束后再重放，或从独立快照并行读取。`-SkipBuild` 仅在已确认库是最新构建时使用。CUDA 参考机的目标架构可通过 `-CudaArch` 指定，本机为 86。脚本要求验证层，启用同步校验。验证层报错、任何 Vulkan 重复对、逐帧集合不同、TGS 或 PGS 数值检查不通过或构建丢失着色器依赖均应导致失败。
 
-在第二台机器上使用相同测试版本生成的 `bp.trace`、`scene.trace` 和 `tgs.ref`，可以离线复核刚体、关节、事件和内核。把三个文件放入独立目录，场景轨迹需包含两个求解器的报告（含运动学切换模式 5）、关节记录、240 条形状查询记录、4,104 条 Direct GPU 刚体读取记录、6,939 条写入后记录、6,156 条 D6 力与力矩读取记录（含断裂场景）、3,072 条直接接触报告、8,462 条 SDF 查询记录、72 帧 SDF 碰撞记录、32 对 SDF 镜像记录、1,944 条多关节体记录、72 条独立支撑体记录、20 条零自由度睡眠记录、360 条多关节体设备读取记录及末尾 672 条连杆接触记录、108 条六向碰撞记录、60 条同一连杆多关节记录和 960 条连杆外部关节记录，以下示例沿用本机 `out/cuda`。`-OfflineReference` 会跳过 CUDA 构建及执行，仍然运行逐字段对照。`-OutputRoot` 可单独指定构建目录，避免复用其他配置的 CMake 缓存。
+在第二台机器上使用相同测试版本生成的 `bp.trace`、`scene.trace` 和 `tgs.ref`，可以离线复核刚体、关节、事件和内核。把三个文件放入独立目录，场景轨迹需包含两个求解器的报告（含运动学切换模式 5）、关节记录、240 条形状查询记录、4,104 条 Direct GPU 刚体读取记录、6,939 条写入后记录、6,156 条 D6 力与力矩读取记录（含断裂场景）、3,072 条直接接触报告、8,462 条 SDF 查询记录、72 帧 SDF 碰撞记录、32 对 SDF 镜像记录、1,944 条多关节体记录、72 条独立支撑体记录、20 条零自由度睡眠记录、2,304 条多关节体设备读写及运动学记录及末尾 672 条连杆接触记录、108 条六向碰撞记录、60 条同一连杆多关节记录和 960 条连杆外部关节记录，以下示例沿用本机 `out/cuda`。`-OfflineReference` 会跳过 CUDA 构建及执行，仍然运行逐字段对照。`-OutputRoot` 可单独指定构建目录，避免复用其他配置的 CMake 缓存。
 
 ```powershell
 & ./engine/physx/tests/vulkan/Run-Windows.ps1 -OutputRoot ./out/standalone -OfflineReference ./out/cuda
@@ -504,7 +504,35 @@ return PxGetVulkanArticulationData(scene, context, r);
 - 每个编号占一个块，按索引数组原序输出，允许重复。根记录每块一项，关节、连杆和肌腱按场景历史最大值定步长，插入新树后重新查询。肌腱子项使用 `(请求序号 × 最大肌腱数 + 肌腱序号) × 每条最大子项数 + 子项序号`。未使用位置保留原值。上游 [CUDA 读取内核](source/gpuarticulation/src/CUDA/articulationDirectGpuApi.cu) 对多条肌腱子项的目标地址缺少外层偏移，Vulkan 按公开二维布局分别存放。
 - 同步与缓冲区生存期沿用刚体读取约定。异步调用必须指定独立的状态字。位 24 表示无效编号，位 26 表示非有限值，失败时保留整批输出。缓冲区字节范围、偏移和状态字重叠在提交前检查。
 - [场景映射](source/vulkan/SceneArticulationRead.cpp)将稳定编号映射到当前活动树。常驻数据引用求解器缓冲区，休眠、新增或步间编辑字段由 SDK 快照提供。主机按查询字段遍历存活对象并与已有发布副本比较，尚有与场景规模相关的 CPU 开销。[Slang 内核](source/vulkan/SceneArticulationRead.slang)在 GPU 上读取设备索引、转换质心坐标、验证整批数据并输出。首次求解前的加速度和传入关节力为零。
-- [回归](tests/vulkan/SceneArticulationReadRegression.h)在 RTX 3070 Laptop 上对照官方 CUDA，两个求解器各 3 帧，每字段读取 131 个交错重复编号。360 条不同记录逐项最大绝对差为 0。另测同步与异步失败、保护字、零自由度、双固定和双空间肌腱、休眠、编辑、移除及编号重用。其他厂商、长时负载及读写互操作仍需验证。
+- [回归](tests/vulkan/SceneArticulationReadRegression.h)在 RTX 3070 Laptop 上对照官方 CUDA，两个求解器各 3 帧，每字段读取 131 个交错重复编号。基础 360 条记录逐项最大绝对差为 0。包含写入及运动学的全部 12 种配置合计 2,304 条记录，最大绝对差为 3×10⁻⁸。另测同步与异步失败、保护字、零自由度、双固定和双空间肌腱、休眠、编辑、移除及编号重用。其他厂商和长时负载仍需验证。
+
+## Vulkan 多关节体设备写入与运动学
+
+`PxSetVulkanArticulationData` 支持 5.9.1 的 14 个 `PxArticulationGPUAPIWriteType`。从与读取相同的场景设备提供独立的索引和数据缓冲区。以下示例更新关节位置并立即刷新连杆，假定输入已就绪。只需下一步求解时可省略显式的运动学调用。
+
+```cpp
+PxArticulationGPUAPIMaxCounts m;
+if (!PxGetVulkanArticulationGPUAPIMaxCounts(scene, m)) return false;
+PxVulkanArticulationWrite w;
+w.indices = ids;
+w.indexBytes = VkDeviceSize(count) * sizeof(PxArticulationGPUIndex);
+w.count = count;
+w.type = PxArticulationGPUAPIWriteType::eJOINT_POSITION;
+w.data = positions;
+w.dataBytes = VkDeviceSize(count) * m.maxDofs * sizeof(PxReal);
+if (!PxSetVulkanArticulationData(scene, context, w)) return false;
+PxVulkanArticulationCompute op;
+op.indices = w.indices;
+op.indexBytes = w.indexBytes;
+op.count = count;
+op.type = PxArticulationGPUAPIComputeType::eUPDATE_KINEMATIC;
+return PxComputeVulkanArticulationData(scene, context, op);
+```
+
+- [写入内核](source/vulkan/SceneArticulationWrite.slang)先在 GPU 验证编号、唯一性和有效记录，再按场景拓扑写入。保留原有浮点精度。根世界位姿转换到质心，连杆力按逆质量换算，力矩先转到质心局部系、乘局部逆惯量后转回世界系。每条肌腱读写独立的子项区。忽略块内未占用的记录和结构填充字。上游多肌腱写入也存在外层步长缺失。
+- [运动学内核](source/vulkan/SceneArticulationUpdate.slang)按树并行，在树内从根向子节点传播。显式更新只消费选中且有待更新状态的树，并清空相应的关节加速度、连杆加速度和传入关节力。未消费的位置变更在下一次 `simulate` 或 `collide` 前传播，纯速度变更由求解器处理。形状和包围盒经现有 GPU 形状路径计算，成功后同步场景查询。
+- 两个入口均需在模拟步之间独占调用，等待设备完成后同步 SDK 状态。宿主参数被拒时不提交，`completionStatus` 为 `PX_MAX_U32`。成功提交后若使用二进制 `signal`，即使设备报告错误也要消费信号。状态字位 24、25、26、27 分别表示无效编号、重复编号、无效数值和形状错误。写入和显式更新各自为一个事务，后者失败时仍保留先前成功写入的待更新状态。
+- [回归](tests/vulkan/SceneArticulationReadRegression.h)覆盖两个求解器、两种更新时机、重复及失效编号、选择性刷新、无效四元数、零自由度树、多肌腱子项、球形与滑动关节，以及移动形状后的射线查询。显式更新的设备计算入口当前仅实现 `eUPDATE_KINEMATIC`。矩阵和逆动力学操作、设备跨帧驻留、吞吐量及跨厂商测试仍未完成。
 
 ## Vulkan 接触快照
 
@@ -779,7 +807,7 @@ Vulkan 独立压力测试使用同一场景中的 131 对 SDF 网格、一对球
 - 三棵树中移除任意一侧，剩余接触可保留原来的分区编号。仅含树的场景允许空分区，继续检查累计边界、最终片数与外部冲量容量。PGS 和 TGS 两种移除顺序共 8 帧，核对移除通知、持续接触、冲量和两端速度。
 - 另测两条同树移动关节的自碰撞，包含禁用自碰撞的对照组。两种约束柔度、两种过滤状态共 192 帧。无柔度时核对等质量碰撞的解析解，默认柔度时核对 SDK 首帧冲量。逐帧检查两端动量、位移和触碰事件。
 - 连杆与动态刚体发生碰撞，刚体将报告阈值设为 1，同时请求阈值事件时，本机官方 CUDA PGS 返回错误 700。该组不产生可比较轨迹。Vulkan 单独运行六种配置共 96 帧，检查首帧超过阈值、次帧解除、之后没有重复通知。
-- 上述公开轨迹未覆盖大型跨分区耦合、带肌腱的接触、多片网格或 SDF 连杆接触的数值一致性，也未验证跨厂商性能。多关节体 Direct GPU 写入、计算和连续帧驻留仍需开发。
+- 上述公开轨迹未覆盖大型跨分区耦合、带肌腱的接触、多片网格或 SDF 连杆接触的数值一致性，也未验证跨厂商性能。多关节体 Direct GPU 矩阵计算、逆动力学和连续帧驻留仍需开发。
 
 ### 公开场景的连杆外部一维关节
 
@@ -791,7 +819,7 @@ Vulkan 独立压力测试使用同一场景中的 131 对 SDF 网格、一对球
 - [公开场景回归](tests/vulkan/SceneLinkJointRegression.h)覆盖两种求解器、两端交换、世界锚点、跨树、动态刚体、运动学目标、同树滑动连杆、力与加速度驱动、断裂、禁用与重新启用用户行、混合接触和普通刚体关节。RTX 3070 Laptop 上 80 组共 960 帧，事件和回调计数与官方 CUDA 相同。两端位置、旋转、速度最大绝对差 `2.4e-7`，冲量最大绝对差 `2.50029859e-7`，按每秒 64 帧换算的力和力矩分量最大绝对差 `1.6001911e-5`。检查器要求状态和冲量的绝对差均不超过 `2e-6`。Vulkan 另用 513 项重复、交错编号对照公开 `getForce`，涵盖同步、异步及断裂后读取。
 - [多关节共用端点](tests/vulkan/SceneLinkJointRegression.h)让同一根连杆挂接 3、16、17、19 或 24 个固定关节和 D6。超过 16 个的部分进入通用分区，使用宽度 2 折叠。两种求解器各运行六帧，删除两条约束并交换类型重建，逐个对照力和力矩，额外检查活跃 D6 的重复索引批量读取。RTX 3070 Laptop 上 60 帧与官方 CUDA 对照，PGS 的九位有效数字记录完全一致，TGS 最大绝对差 `5.8e-11`。
 - 原始 D6 输入排在普通回调池之后，输出独立按求解顺序紧排。准备阶段检查每个作业的反向索引、连续范围和总容量。[设备端回归](tests/vulkan/ArticulationRegression.h)使用完整 20 行输入、重复排序提示、退化行和逆序输入，在 PGS 和 TGS 下各测试两种缓冲区不足及六种设备端错误。设备端拒绝时检查整个扩展求解区哨兵，保证未产生部分行。
-- 仍需验证多树高负载耦合、复杂闭环、不同尺度和质量比、各类限制与反弹、长时漂移及跨厂商行为。已接入多关节体设备读取，写入及计算接口仍缺失。
+- 仍需验证多树高负载耦合、复杂闭环、不同尺度和质量比、各类限制与反弹、长时漂移及跨厂商行为。已接入多关节体设备读写和运动学更新，尚未覆盖其余设备计算接口。
 
 ### 多关节体接触约束准备（内部）
 

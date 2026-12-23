@@ -997,7 +997,7 @@ int main(int argc,char** argv)
         for(auto solver:{PxSolverType::eTGS,PxSolverType::ePGS})
             if(!scenesdf::mirrored(*physics,*context,dual,solver,dynamics)) { std::puts("SDF reflection failed"); ok=false; }
     ok &= sceneart::test(*physics,*context,dynamics);
-    for(unsigned mode=0;mode<2;++mode)
+    for(unsigned mode=0;mode<12;++mode)
         if(!sceneart::artReads(*physics,*context,dynamics,mode)) { std::puts("articulation reads failed"); ok=false; }
     ok &= sceneart::linkScenes(*physics,*context,dynamics);
     ok &= sceneart::externalJoints(*physics,*context,dynamics);
