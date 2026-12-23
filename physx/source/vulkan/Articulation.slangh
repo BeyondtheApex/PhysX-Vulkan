@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "RigidMath.slangh"
+
+struct Params
+{
+    float4 gravityDt;
+    uint trees,links,dofs,substeps;
+    uint phase,rowSize,local;
+};
+struct Tree { uint first,count,dof,dofs; };
+struct Link
+{
+    uint tree,parent,dof,dofs;
+    uint4 flags;
+    float4 position,rotation,inverseInertiaMass,angular,linear,rw;
+    float4 dampingLimits,externalLinear,externalAngular;
+};
+struct Dof { float4 angularSpeed,linear,armatureEffort; };
+[[vk::push_constant]] ConstantBuffer<Params> p;
+[[vk::binding(0,0)]] StructuredBuffer<Tree> trees;
+[[vk::binding(1,0)]] StructuredBuffer<Link> links;
+[[vk::binding(2,0)]] StructuredBuffer<Dof> motion;
+// Status and per-tree centers precede all per-link data. Offsets count uint4 elements.
+[[vk::binding(3,0)]] RWStructuredBuffer<uint4> scratch;
+void fail(uint mask)
+{
+    InterlockedOr(scratch[0].x,mask);
+    // Only read a phase's flag after the corresponding dispatch barrier.
+    if(p.phase==0) InterlockedOr(scratch[0].y,mask);
+    if(p.phase==1) InterlockedOr(scratch[0].z,mask);
+    if(p.phase==2) InterlockedOr(scratch[0].w,mask);
+}
+uint base(uint i) { return 1+p.trees+15*i; }
+void put(uint dst,float4 v)
+{
+    if(!all(isfinite(v))) fail(8);
+    scratch[dst]=asuint(v);
+}
+void spatial(uint dst,float3 a,float3 b)
+{
+    put(dst,float4(a,0));
+    put(dst+1,float4(b,0));
+}
+uint velocityBase(uint i) { return base(p.links)+3*i; }
+uint worldBase(uint j) { return velocityBase(p.links)+2*j; }
+uint subtreeBase(uint i) { return (p.local!=0?worldBase(p.dofs):base(p.links))+13*i; }
+uint projectionBase(uint j) { return subtreeBase(p.links)+6*j; }
+uint inverseBase(uint a) { return projectionBase(p.dofs)+9*a; }
+float3 read3(uint dst) { return asfloat(scratch[dst].xyz); }

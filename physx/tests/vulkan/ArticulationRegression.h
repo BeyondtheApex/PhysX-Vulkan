@@ -78,6 +78,12 @@ struct DeviceBatch
         d[0].angularSpeed.w=std::numeric_limits<float>::quiet_NaN();
         if(!dispatch(BadNumber)) return false;
         d[0]=b.dofs[0];
+        l[2].jointType=1;
+        if(!dispatch(BadJoint)) return false;
+        l[2]=b.links[2];
+        d[0].armatureEffort.x=-1;
+        if(!dispatch(BadJoint)) return false;
+        d[0]=b.dofs[0];
         l[0].inverseInertiaMass.w=0;
         if(!dispatch(BadMass)) return false;
         l[0]=b.links[0];
@@ -92,7 +98,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     if(!pass.init()) return false;
     uint32_t compared=0,different=0,links=0,trees=0,bad=0;
     float maxError=0;
-    for(unsigned mode=0;mode<8;++mode)
+    for(unsigned mode=0;mode<batchCount;++mode)
     {
         Batch b(mode);
         DeviceBatch gpu(pass);

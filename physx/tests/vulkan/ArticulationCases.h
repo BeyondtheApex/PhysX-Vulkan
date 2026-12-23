@@ -7,6 +7,7 @@
 namespace regression { namespace articulation {
 using namespace physx::vk::articulation;
 using physx::vk::articulation::Vec;
+constexpr unsigned batchCount=10;
 struct Batch
 {
     std::vector<Tree> trees;
@@ -20,9 +21,9 @@ struct Batch
         auto number=[&](){ seed=1664525u*seed+1013904223u; return float(int(seed>>16)-32768)/32768.f; };
         auto vector=[&](float scale)->Vec { return {number()*scale,number()*scale,number()*scale,0}; };
         const uint32_t counts[]={1,2,3,7,31,32,33,64,127,128,129,255};
-        for(uint32_t a=0;a<(mode%4<2?67u:3u);++a)
+        for(uint32_t a=0;a<(mode>=8?12u:mode%4<2?67u:3u);++a)
         {
-            Tree t={uint32_t(links.size()),mode%4<2?counts[a%12]:a+1,uint32_t(dofs.size()),0};
+            Tree t={uint32_t(links.size()),mode>=8?(a<5?2u:counts[a]):mode%4<2?counts[a%12]:a+1,uint32_t(dofs.size()),0};
             for(uint32_t i=0;i<t.count;++i)
             {
                 const uint32_t k=uint32_t(links.size());
@@ -31,7 +32,14 @@ struct Batch
                 b.parent=i==0?k:(a%3==0?k-1:(a%3==1?t.first:t.first+(i-1)/2));
                 b.dof=uint32_t(dofs.size());
                 b.dofs=i && mode%4<2?k%4:0;
+                if(mode>=8 && i)
+                {
+                    b.jointType=a<5?a:1+(k%4);
+                    b.dofs=b.jointType==4?3u:b.jointType==0?0u:1u;
+                }
                 b.flags=(k%3?0:DisableGravity)|(a%4?HasAcceleration:0)|(k%2?RetainAcceleration:0);
+                b.fixedBase=!i && a%3==1;
+                b.jointType=b.dofs==0?0:b.dofs==1?1+(k/4)%4:4;
                 b.position=vector(8);
                 // Unit quaternions, including rotations with all four components nonzero.
                 b.rotation=k%4==0?Vec{0,0,0,1}:k%4==1?Vec{.5f,-.5f,.5f,-.5f}:
@@ -53,14 +61,47 @@ struct Batch
                     b.inverseInertiaMass={1.01f+number(),2.1f+number(),.51f+.5f*number(),1.05f+number()};
                     b.dampingLimits={1.1f+number(),1.3f+number(),22+16*number(),5+4*number()};
                 }
+                if(mode>=8)
+                {
+                    if(a<5)
+                    {
+                        // Singular scalar, spherical and root blocks, in a known frame.
+                        b.rotation={0,0,0,1};
+                        b.position={float(i),0,0,0};
+                        b.inverseInertiaMass={0,1,2,i && a==1?0.f:1.f};
+                    }
+                    if(b.fixedBase) b.angular=b.linear={};
+                }
                 for(uint32_t j=0;j<b.dofs;++j)
                 {
-                    Dof d={vector(1),vector(2)};
+                    Dof d={vector(1),vector(2),{}};
+                    d.armatureEffort={k%7?.125f*float(1+j):0.f,float(int(k%13)-6)+.25f*float(j),.375f,0};
                     d.angularSpeed.w=number()*5;
                     if(local)
                     {
                         d.linear.w=a%5==0?10.f:a%5==1?0.f:1.25f+.5f*number();
                         if(k%11==0) d.angularSpeed.w=0;
+                    }
+                    if(mode>=8)
+                    {
+                        const float speed=d.angularSpeed.w,limit=d.linear.w;
+                        d.angularSpeed={0,0,0,speed};
+                        d.linear={0,0,0,limit};
+                        if(b.jointType==1) d.linear.x=1.f;
+                        else
+                        {
+                            d.angularSpeed.x=j==0?1.f:0.f;
+                            d.angularSpeed.y=j==1?1.f:0.f;
+                            d.angularSpeed.z=j==2?1.f:0.f;
+                            if(a>=5)
+                            {
+                                // Angular column crossed with the offset to the body COM.
+                                d.linear.x=.25f*d.angularSpeed.y+.5f*d.angularSpeed.z;
+                                d.linear.y=.125f*d.angularSpeed.z-.25f*d.angularSpeed.x;
+                                d.linear.z=-.5f*d.angularSpeed.x-.125f*d.angularSpeed.y;
+                            }
+                        }
+                        if(a<5) d.armatureEffort.x=0;
                     }
                     dofs.push_back(d);
                 }

@@ -11,14 +11,15 @@ enum LinkFlags : uint32_t { DisableGravity=1, HasAcceleration=2, RetainAccelerat
 struct Link
 {
     uint32_t tree,parent,dof,dofs; // global indices, root is its own parent
-    uint32_t flags,reserved[3];
+    uint32_t flags,jointType,fixedBase,reserved; // PxArticulationJointType, root only for fixedBase
     Vec position,rotation,inverseInertiaMass,angular,linear,rw;
     Vec dampingLimits; // linear, angular, max linear speed squared, max angular speed squared
     Vec externalLinear,externalAngular;
 };
 // Motion column (local input or world), joint speed in angularSpeed.w.
 // Local input carries the joint speed limit in linear.w.
-struct Dof { Vec angularSpeed,linear; };
+struct Dof { Vec angularSpeed,linear,armatureEffort; }; // x armature, y applied force, z cached external effort
+struct WorldColumn { Vec angularSpeed,linear; };
 struct Motion { Vec angular,linear,rw; };
 struct Spatial { Vec top,bottom; };
 struct Inertia
@@ -28,7 +29,17 @@ struct Inertia
     Vec column0Mass,column1,column2;
     Spatial coriolis,externalZ,internalZ,bias,isolatedZ,nextAcceleration;
 };
-enum InertiaStatus : uint32_t { BadTree=1, BadLink=2, BadDof=4, BadNumber=8, BadMass=16 };
-static_assert(sizeof(Link)==176 && sizeof(Dof)==32 && sizeof(Tree)==16 && sizeof(Motion)==48 && sizeof(Inertia)==240,"Articulation ABI");
+// PhysX stores only three blocks. The lower right block is topLeft transposed.
+struct Blocks { Vec topLeft[3],topRight[3],bottomLeft[3]; };
+struct Subtree { Blocks inertia; Spatial externalZ,internalZ; };
+struct Projection
+{
+    Spatial is,isInvD;
+    Vec inverseRow; // row of inverse (S^T I S + armature)
+    Vec forces; // qstZ, qstZIcInternal, external effort
+};
+enum InertiaStatus : uint32_t { BadTree=1, BadLink=2, BadDof=4, BadNumber=8, BadMass=16, BadJoint=32 };
+static_assert(sizeof(WorldColumn)==32 && sizeof(Blocks)==144 && sizeof(Subtree)==208 && sizeof(Projection)==96,"Propagation ABI");
+static_assert(sizeof(Link)==176 && sizeof(Dof)==48 && sizeof(Tree)==16 && sizeof(Motion)==48 && sizeof(Inertia)==240,"Articulation ABI");
 
 } } }

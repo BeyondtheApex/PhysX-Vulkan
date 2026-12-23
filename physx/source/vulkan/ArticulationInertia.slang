@@ -1,46 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "RigidMath.slangh"
-
-struct Params
-{
-    float4 gravityDt;
-    uint trees,links,dofs,substeps;
-    uint phase,rowSize,local;
-};
-struct Tree { uint first,count,dof,dofs; };
-struct Link
-{
-    uint tree,parent,dof,dofs;
-    uint4 flags;
-    float4 position,rotation,inverseInertiaMass,angular,linear,rw;
-    float4 dampingLimits,externalLinear,externalAngular;
-};
-struct Dof { float4 angularSpeed,linear; };
-[[vk::push_constant]] ConstantBuffer<Params> p;
-[[vk::binding(0,0)]] StructuredBuffer<Tree> trees;
-[[vk::binding(1,0)]] StructuredBuffer<Link> links;
-[[vk::binding(2,0)]] StructuredBuffer<Dof> motion;
-// One status vector, one COM/inverse mass per tree, then 15 vectors per link.
-[[vk::binding(3,0)]] RWStructuredBuffer<uint4> scratch;
-void fail(uint mask)
-{
-    InterlockedOr(scratch[0].x,mask);
-    // Only read a phase's flag after the corresponding dispatch barrier.
-    if(p.phase==0) InterlockedOr(scratch[0].y,mask);
-    if(p.phase==1) InterlockedOr(scratch[0].z,mask);
-    if(p.phase==2) InterlockedOr(scratch[0].w,mask);
-}
-uint base(uint i) { return 1+p.trees+15*i; }
-void put(uint dst,float4 v)
-{
-    if(!all(isfinite(v))) fail(8);
-    scratch[dst]=asuint(v);
-}
-void spatial(uint dst,float3 a,float3 b)
-{
-    put(dst,float4(a,0));
-    put(dst+1,float4(b,0));
-}
+#include "Articulation.slangh"
 bool valid(Tree t)
 {
     return t.count!=0 && t.first<p.links && t.count<=p.links-t.first &&
@@ -60,9 +19,6 @@ bool validRange(uint a,Tree t)
     }
     return true;
 }
-
-uint velocityBase(uint i) { return base(p.links)+3*i; }
-uint worldBase(uint j) { return velocityBase(p.links)+2*j; }
 
 void propagate(uint a)
 {
@@ -135,6 +91,10 @@ void computeLink(uint i)
         l.linear=asfloat(scratch[velocityBase(i)+1]);
         l.rw=asfloat(scratch[velocityBase(i)+2]);
     }
+    // flags.y is the PhysX joint type. Spherical joints may lock individual axes.
+    if(l.flags.y>4 || l.dofs>3 || (l.flags.y==0 && l.dofs!=0) ||
+       (l.flags.y>0 && l.flags.y<4 && l.dofs!=1) || (root && l.flags.y!=0) ||
+       l.flags.z>(root?1u:0u)) { fail(32); return; }
     float4 inv=l.inverseInertiaMass;
     float4 limits=l.dampingLimits;
     bool hasAccel=(l.flags.x&2)!=0;
@@ -226,6 +186,19 @@ void computeLink(uint i)
     spatial(dst+5,df,da);
     spatial(dst+7,float3(0),gyro);
     spatial(dst+9,df,da+gyro);
+
+    // Immutable link results above are needed for bias/transmission forces.
+    // Initialize a separate mutable spatial matrix and two force accumulators.
+    uint node=subtreeBase(i);
+    scratch[node]=scratch[node+1]=scratch[node+2]=uint4(0);
+    scratch[node+3]=asuint(float4(m,0,0,0));
+    scratch[node+4]=asuint(float4(0,m,0,0));
+    scratch[node+5]=asuint(float4(0,0,m,0));
+    scratch[node+6]=asuint(float4(c0,0));
+    scratch[node+7]=asuint(float4(c1,0));
+    scratch[node+8]=asuint(float4(c2,0));
+    spatial(node+9,df,da);
+    spatial(node+11,float3(0),gyro);
     spatial(dst+11,p.substeps!=0?force:float3(0),p.substeps!=0?torque:float3(0));
     bool retain=hasAccel && (l.flags.x&4)!=0;
     spatial(dst+13,retain?l.externalLinear.xyz:float3(0),retain?l.externalAngular.xyz:float3(0));

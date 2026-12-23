@@ -77,6 +77,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]DirectRigid.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsAverage.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationInertia.inl') -or
+                !($dependencies -match 'vulkan[/\\]ArticulationPropagation.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsBodies.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsContacts.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsJointSolve.inl') -or
@@ -220,9 +221,15 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($module -match 'NoContraction')) {
         throw 'TGS shader lost NoContraction decorations'
     }
+    $propagation = spirv-dis "$build/vulkan/ArticulationPropagation.spv"
+    if ($LASTEXITCODE -or !($propagation -match 'NoContraction') -or !($propagation -match ' Fma ') -or
+        !($propagation -match 'ArrayStride 48\z') -or !($propagation -match 'OpAtomicOr') -or
+        ($propagation -match 'OpGroupNonUniform|OpTypeFloat 16')) {
+        throw 'Articulated inertia propagation lost FP32 arithmetic, joint layout or validation'
+    }
     $inertia = spirv-dis "$build/vulkan/ArticulationInertia.spv"
     if ($LASTEXITCODE -or !($inertia -match 'NoContraction') -or !($inertia -match ' Fma ') -or
-        !($inertia -match 'ArrayStride 176$') -or !($inertia -match 'ArrayStride 32$') -or
+        !($inertia -match 'ArrayStride 176$') -or !($inertia -match 'ArrayStride 48$') -or
         !($inertia -match 'OpAtomicOr') -or ($inertia -match 'OpGroupNonUniform|OpTypeFloat 16')) {
         throw 'Articulation link layout, FP32 arithmetic, status or subgroup independence lost'
     }
