@@ -1,5 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
+
+// Check the SDK contract independently of the variable-length neighbor trace.
+static bool checkCommon(PxU32 x,PxU32 y,PxU32 z,PxU32 cells,float cell,float distance,float inv,float sq,PxU32 diffuse)
+{
+    const float expected=2.f*(.1f+.001f);
+    return x==128 && y==128 && z==128 && cells==128*128*128 && cell==expected*1.01f &&
+           distance==expected && inv==1.f/expected && sq==expected*expected && diffuse==0;
+}
+
+static bool checkMaterial(const PxU32* words)
+{
+    // The original NpFactory never initializes the reserved flags word.
+    // Validate every FP32 field on both backends and deterministic Vulkan flags.
+    const PxU32 expected[]={0x3e4ccccd,0,0,0x3f800000,0,0,0x3dcccccd,0,0,0,0,0,0x3f800000,0x3f800000,0x3f800000};
+    for(PxU32 i=0;i<15;++i)
+    {
+#ifdef TEST_CUDA
+        if(i==5) continue;
+#endif
+        if(words[i]==expected[i]) continue;
+        std::printf("PBD material word %u expected %08x got %08x\n",i,expected[i],words[i]);
+        return false;
+    }
+    return true;
+}
+
 #ifdef TEST_CUDA
 #include <PxParticleGpu.h>
 #include <vector>
@@ -17,10 +43,13 @@ struct Probe final : PxParticleSystemCallback
     }
     void observe(PxU32 stage,const System& sys,CUstream stream)
     {
-        const auto& s=*sys.mHostPtr;
+        auto& s=*sys.mHostPtr;
         auto* driver=ctx.getCudaContext();
         if(driver->streamSynchronize(stream)) { valid=false; return; }
         const auto& m=s.mCommonData;
+        if(!checkCommon(m.mGridSizeX,m.mGridSizeY,m.mGridSizeZ,s.getNumCells(),m.mGridCellWidth,
+                        m.mParticleContactDistance,m.mParticleContactDistanceInv,m.mParticleContactDistanceSq,
+                        m.mMaxDiffuseParticles)) valid=false;
         const PxU32 n=m.mNumParticles,cap=m.mMaxParticles;
         const PxU32 header[]={frame,stage,n,cap,m.mMaxNeighborhood,m.mNumParticleBuffers};
         write(header,sizeof(header));
@@ -29,6 +58,10 @@ struct Probe final : PxParticleSystemCallback
         auto read=[&](const void* src,void* dst,size_t size) {
             if(!src || driver->memcpyDtoH(dst,reinterpret_cast<CUdeviceptr>(src),size)) valid=false;
         };
+        PxU32 material[15]={};
+        read(s.mParticleMaterials,material,sizeof(material));
+        if(frame==1 && stage==1) std::printf("CUDA reserved PBD flags (uninitialized): %08x\n",material[5]);
+        if(!checkMaterial(material)) valid=false;
         std::vector<PxU32> tmp(4*n),counts(n),indices(n*m.mMaxNeighborhood);
         auto field=[&](const void* src,PxU32 words) {
             read(src,tmp.data(),4ull*words);
@@ -68,12 +101,15 @@ struct Probe final : PxVulkanParticleSystemCallback
     FILE* trace;
     Transfer temp;
     PxU32 frame=0,events=0;
-    static constexpr PxU32 slot=(21+96)*count;
+    static constexpr PxU32 slot=(21+96)*count+16;
     PxU32 headers[3][6]={};
     Probe(Context& c,FILE* f):ctx(c),trace(f),temp{PxGetVulkanDevice(c).device} {}
     bool init() { return allocateReadback(ctx,temp,3*slot*sizeof(PxU32)); }
     bool observe(PxU32 stage,const View& v,VkCommandBuffer cmd)
     {
+        if(!checkCommon(v.gridSizeX,v.gridSizeY,v.gridSizeZ,v.getNumCells(),v.gridCellWidth,
+                        v.particleContactDistance,v.particleContactDistanceInv,v.particleContactDistanceSq,
+                        v.maxDiffuseParticles)) return false;
         if(events>=3 || v.nbParticles>count || v.maxParticles!=count+1 || v.maxNeighborhood!=96 ||
            v.context!=&ctx || !v.system || !v.status || v.nbParticleBuffers!=1 ||
            v.hasState!=(stage!=0 || frame!=1) || v.neighborStride!=v.nbParticles) return false;
@@ -82,15 +118,16 @@ struct Probe final : PxVulkanParticleSystemCallback
         VkDeviceSize offset=4ull*events*slot;
         PxMemCopy(headers[events++],header,sizeof(header));
         if(!n || !v.hasState) return true;
-        auto copy=[&](const PxVulkanParticleRange& r,PxU32 width) {
-            if(!r.buffer || r.bytes!=4ull*n*width) return false;
+        auto words=[&](const PxVulkanParticleRange& r,PxU32 size) {
+            if(!r.buffer || r.bytes!=4ull*size) return false;
             const VkBufferCopy region={r.offset,offset,r.bytes};
             vkCmdCopyBuffer(cmd,r.buffer,temp.staging,1,&region);
             offset+=r.bytes;
             return true;
         };
-        return v.nbGroups==1 && v.groupMaterials.bytes==4 && v.materialStride==15 &&
-               v.materials.bytes==4ull*v.nbMaterials*v.materialStride &&
+        auto copy=[&](const PxVulkanParticleRange& r,PxU32 width) { return words(r,n*width); };
+        return v.nbGroups==1 && v.nbMaterials==1 && v.materialStride*4==sizeof(PxVulkanPBDMaterialData) &&
+               words(v.groupMaterials,1) && words(v.materials,15) &&
                copy(v.positionInvMass,4) && copy(v.velocity,4) && copy(v.phase,1) &&
                copy(v.sortedPositionInvMass,4) && copy(v.sortedVelocity,4) && copy(v.sortedPhase,1) &&
                copy(v.unsortedToSorted,1) && copy(v.sortedToUnsorted,1) &&
@@ -115,7 +152,9 @@ struct Probe final : PxVulkanParticleSystemCallback
             write(h,6);
             const PxU32 n=h[2];
             if(!n || (frame==1 && h[1]==0)) continue;
-            const auto* data=static_cast<const PxU32*>(raw)+e*slot;
+            const auto* group=static_cast<const PxU32*>(raw)+e*slot;
+            if(*group || !checkMaterial(group+1)) { valid=false; break; }
+            const auto* data=group+16;
             write(data,21*n);
             const auto* counts=data+20*n;
             const auto* indices=counts+n;
@@ -159,6 +198,11 @@ static bool runCallbacks(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool t
 #endif
     auto* material=sdk.createPBDMaterial(.2f,0,0,.1f,0,0,0,0,0);
     Probe cb(ctx,trace);
+#ifdef TEST_CUDA
+    PxMultiCallback chain;
+#else
+    PxVulkanMultiCallback chain;
+#endif
     auto simulate=[&]() {
         if(!scene || !system || !user || !material || !scene->addActor(*system)) return false;
         system->setSolverIterationCounts(4,1);
@@ -175,11 +219,12 @@ static bool runCallbacks(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool t
         user->setNbActiveParticles(count);
         user->raiseFlags(PxParticleBufferFlag::eALL);
         system->addParticleBuffer(user);
+        if(!chain.addCallback(&cb) || chain.addCallback(&cb)) return false;
 #ifdef TEST_CUDA
-        system->setParticleSystemCallback(&cb);
+        system->setParticleSystemCallback(&chain);
 #else
-        if(!cb.init() || !PxSetVulkanParticleSystemCallback(*system,&cb) ||
-           PxGetVulkanParticleSystemCallback(*system)!=&cb) return false;
+        if(!cb.init() || !PxSetVulkanParticleSystemCallback(*system,&chain) ||
+           PxGetVulkanParticleSystemCallback(*system)!=&chain) return false;
 #endif
         for(PxU32 frame=1;frame<=5;++frame)
         {
@@ -204,6 +249,7 @@ static bool runCallbacks(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool t
 #ifndef TEST_CUDA
         if(!PxSetVulkanParticleSystemCallback(*system,nullptr) || PxGetVulkanParticleSystemCallback(*system)) return false;
 #endif
+        if(!chain.removeCallback(&cb) || chain.removeCallback(&cb)) return false;
         std::printf("Callback measurement %s %s, five frames with 1024/1024/0/64/64 live particles\n",tgs?"TGS":"PGS",pairs?"pairs":"free");
         return true;
     };

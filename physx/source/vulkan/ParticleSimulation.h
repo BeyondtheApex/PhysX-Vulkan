@@ -26,6 +26,7 @@ struct ParticleStep
 };
 
 using ParticleEvent=bool (PxVulkanParticleSystemCallback::*)(const PxVulkanParticleSystemViews&,VkCommandBuffer);
+void particleEventBarrier(VkCommandBuffer);
 bool recordParticleEvent(VkCommandBuffer,PxVulkanParticleSystemCallback&,ParticleEvent,const PxVulkanParticleSystemViews&);
 
 // Resident self-contact chain. The caller owns the submission and fence.

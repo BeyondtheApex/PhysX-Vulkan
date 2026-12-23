@@ -31,6 +31,7 @@ bool ParticleMaterials::snapshot(PxScene& scene,Context& ctx,ParticleStep& step)
 
     constexpr PxU32 stride=15;
     static_assert(sizeof(PxsPBDMaterialData)==stride*4,"Unexpected PBD material layout");
+    static_assert(sizeof(PxVulkanPBDMaterialData)==sizeof(PxsPBDMaterialData),"Public PBD material stride");
     // New holes in a sparse scene table may contain uninitialized fields.
     // Only copy referenced data, never the material pointer or core padding.
     const PxU32 words=high*stride;

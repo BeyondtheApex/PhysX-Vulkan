@@ -84,6 +84,9 @@ bool SceneParticles::run(ComputePass& owner,const Buffer& leaves,const Buffer& s
         v.gridSizeZ=step.grid.z;
         v.gridCellWidth=step.grid.cell;
         v.particleContactOffset=s->params.contact;
+        v.particleContactDistance=step.fluid.radius;
+        v.particleContactDistanceInv=1.f/step.fluid.radius;
+        v.particleContactDistanceSq=step.fluid.radius*step.fluid.radius;
         v.solidRestOffset=s->params.solid;
         v.fluidRestOffset=s->params.rest;
         v.nbGroups=step.grid.groups;

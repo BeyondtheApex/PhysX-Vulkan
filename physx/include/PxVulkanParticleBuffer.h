@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "PxParticleBuffer.h"
+#include "foundation/PxArray.h"
 #include "PxVulkanContext.h"
 #include <vulkan/vulkan.h>
 
@@ -22,14 +23,26 @@ struct PxVulkanParticleRange
     VkDeviceSize offset,bytes;
 };
 
+// Storage layout of a PBD material record. For a phase group g read the
+// record at groupMaterials[g] * materialStride words in materials.
+struct PxVulkanPBDMaterialData
+{
+    PxReal friction,damping,adhesion,gravityScale,adhesionRadiusScale;
+    PxU32 flags; // reserved, zero in this SDK
+    PxReal viscosity,vorticityConfinement,surfaceTension,cohesion,lift,drag;
+    PxReal cflCoefficient,particleFrictionScale,particleAdhesionScale;
+};
+
 struct PxVulkanParticleSystemViews
 {
     PxPBDParticleSystem* system;
     PxVulkanContext* context;
     VkBuffer status; // read-only scene error word at byte zero. Zero means success so far.
     PxU32 nbParticles,maxParticles,maxNeighborhood,nbParticleBuffers;
+    PxU32 maxDiffuseParticles;
     PxU32 neighborStride,gridSizeX,gridSizeY,gridSizeZ;
     PxReal gridCellWidth,particleContactOffset,solidRestOffset,fluidRestOffset;
+    PxReal particleContactDistance,particleContactDistanceInv,particleContactDistanceSq;
     PxU32 nbGroups,nbMaterials,materialStride; // material stride in 32-bit words
     bool hasState;
     PxVulkanParticleRange positionInvMass,velocity,phase; // float4, float4, uint
@@ -38,7 +51,8 @@ struct PxVulkanParticleSystemViews
     // For sorted particle i read only k < neighborCount[i] entries,
     // at neighborIndices[i + k * neighborStride]. Both arrays contain uint.
     PxVulkanParticleRange neighborCount,neighborIndices;
-    PxVulkanParticleRange groupMaterials,materials; // uint indices and read-only material records
+    PxVulkanParticleRange groupMaterials,materials; // uint indices and PxVulkanPBDMaterialData records
+    PxU32 getNumCells() const { return gridSizeX*gridSizeY*gridSizeZ; }
 };
 
 // Record commands on the simulation worker. All begin calls precede gather,
@@ -53,6 +67,11 @@ struct PxVulkanParticleSystemViews
 // Do not change topology or indices. Check status on device before indirect access.
 class PxVulkanParticleSystemCallback
 {
+    friend class PxVulkanMultiCallback;
+    virtual bool containsCallback(const PxVulkanParticleSystemCallback* candidate) const
+    {
+        return this==candidate;
+    }
 public:
     // Last completed state, before applying dirty buffer flags. Without
     // history only input metadata is valid and hasState is false.
@@ -65,6 +84,43 @@ public:
     virtual bool onPostSolve(const PxVulkanParticleSystemViews&, VkCommandBuffer cmd)=0;
 protected:
     virtual ~PxVulkanParticleSystemCallback() {}
+};
+
+// Ordered, non-owning counterpart of PxMultiCallback. The SDK synchronizes
+// GPU commands between children. A false result stops dispatch immediately.
+// Keep the complete list immutable until all participating scenes finish.
+class PxVulkanMultiCallback final : public PxVulkanParticleSystemCallback
+{
+    using Callback=PxVulkanParticleSystemCallback;
+    PxArray<Callback*> mCallbacks;
+    bool containsCallback(const Callback* candidate) const override
+    {
+        if(candidate==this) return true;
+        for(auto* child:mCallbacks) if(child->containsCallback(candidate)) return true;
+        return false;
+    }
+public:
+    PxVulkanMultiCallback()=default;
+    PxVulkanMultiCallback(const PxVulkanMultiCallback&)=delete;
+    PxVulkanMultiCallback& operator=(const PxVulkanMultiCallback&)=delete;
+    bool addCallback(Callback* child)
+    {
+        if(!child || child->containsCallback(this) || mCallbacks.find(child)!=mCallbacks.end()) return false;
+        return mCallbacks.pushBack(child)!=nullptr;
+    }
+    bool removeCallback(const Callback* child)
+    {
+        for(PxU32 i=0;i<mCallbacks.size();++i)
+        {
+            if(mCallbacks[i]!=child) continue;
+            mCallbacks.remove(i);
+            return true;
+        }
+        return false;
+    }
+    PX_PHYSX_CORE_API bool onBegin(const PxVulkanParticleSystemViews&,VkCommandBuffer) override;
+    PX_PHYSX_CORE_API bool onAdvance(const PxVulkanParticleSystemViews&,VkCommandBuffer) override;
+    PX_PHYSX_CORE_API bool onPostSolve(const PxVulkanParticleSystemViews&,VkCommandBuffer) override;
 };
 
 // Register on an idle Vulkan system. Pass nullptr to unregister.

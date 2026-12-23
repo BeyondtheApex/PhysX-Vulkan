@@ -103,16 +103,41 @@ struct ParticleActors
         }
     } events;
 
+    struct Observer final : PxVulkanParticleSystemCallback
+    {
+        using View=PxVulkanParticleSystemViews;
+        Events* previous=nullptr;
+        U begins=0,advances=0,posts=0;
+        bool onBegin(const View&,VkCommandBuffer) override { return previous->begins==++begins; }
+        bool onAdvance(const View& v,VkCommandBuffer cmd) override
+        {
+            if(previous->frame==1 && v.system==previous->first)
+            {
+                // Observe the earlier callback's transfer write before integration.
+                VkBufferCopy region={v.sortedVelocity.offset,8,4};
+                vkCmdCopyBuffer(cmd,v.sortedVelocity.buffer,previous->staging,1,&region);
+            }
+            return previous->advances==++advances;
+        }
+        bool onPostSolve(const View&,VkCommandBuffer) override { return previous->posts==++posts; }
+    } observer;
+    PxVulkanMultiCallback chain,nested;
+
     bool callbacks(PxScene& scene)
     {
         auto& errors=static_cast<Errors&>(PxGetFoundation().getErrorCallback());
         events.staging=host.handle;
         events.first=actors[0];
-        for(auto* actor:actors) if(!PxSetVulkanParticleSystemCallback(*actor,&events)) return fail(__LINE__);
+        observer.previous=&events;
+        if(chain.addCallback(nullptr) || chain.addCallback(&chain) || !chain.addCallback(&events) ||
+           chain.addCallback(&events) || !chain.addCallback(&nested) || nested.addCallback(&chain) ||
+           !nested.addCallback(&observer)) return fail(__LINE__);
+        for(auto* actor:actors) if(!PxSetVulkanParticleSystemCallback(*actor,&chain)) return fail(__LINE__);
         auto* extra=PxCreateVulkanParticleBuffer(PxGetPhysics(),8,ctx);
         if(!extra) return fail(__LINE__);
         actors[0]->addParticleBuffer(extra);
         auto tick=[&](U frame) {
+            observer.begins=observer.advances=observer.posts=0;
             events.frame=frame;
             events.begins=events.advances=events.posts=0;
             U error=0;
@@ -123,12 +148,12 @@ struct ParticleActors
                 if(PxSetVulkanParticleSystemCallback(*actors[0],nullptr) || errors.expected) return false;
             }
             if(!scene.fetchResults(true,&error)) return false;
-            if(frame==5) return error==U(PxErrorCode::eINTERNAL_ERROR) && events.posts==1;
-            return !error && events.posts==2;
+            if(frame==5) return error==U(PxErrorCode::eINTERNAL_ERROR) && events.posts==1 && observer.posts==0;
+            return !error && events.posts==2 && observer.posts==2;
         };
         const bool ok=tick(1);
         const auto* read=static_cast<const float*>(host.mapped);
-        if(!ok || read[0]!=6 || read[1]!=0 || !check(0,10,0,7) || !check(1,10,0,7) ||
+        if(!ok || read[0]!=6 || read[1]!=0 || read[2]!=7 || !check(0,10,0,7) || !check(1,10,0,7) ||
            !tick(2) || !check(0,39,0,7) || !check(1,17,0,7))
         {
             extra->release();
@@ -143,7 +168,9 @@ struct ParticleActors
         if(!tick(5) || errors.expected || !check(0,39,0,7) || !check(1,17,0,7)) return fail(__LINE__);
         errors.expectedCode=PxErrorCode::eINVALID_OPERATION;
         for(auto* actor:actors) if(!PxSetVulkanParticleSystemCallback(*actor,nullptr)) return fail(__LINE__);
-        std::puts("Particle callbacks: previous state, growth, GPU writes, cross-system order, empty scene and cancellation passed");
+        if(!chain.removeCallback(&nested) || chain.removeCallback(&nested) || !nested.removeCallback(&observer) ||
+           !chain.removeCallback(&events)) return fail(__LINE__);
+        std::puts("Particle callbacks: nested order, previous state, growth, GPU writes, cross-system order, empty scene and cancellation passed");
         return true;
     }
 

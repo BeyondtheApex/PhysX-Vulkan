@@ -14,6 +14,35 @@ NpPBDParticleSystem::NpPBDParticleSystem(PxU32 neighbors,PxReal scale,vk::Contex
     mCore.getShapeCore().initializeLLCoreData(neighbors,scale);
 }
 
+namespace {
+bool recordChildren(const PxArray<PxVulkanParticleSystemCallback*>& children,vk::ParticleEvent event,
+                    const PxVulkanParticleSystemViews& views,VkCommandBuffer cmd)
+{
+    // The outer dispatch already brackets the complete list.
+    for(PxU32 i=0;i<children.size();++i)
+    {
+        if(i) vk::particleEventBarrier(cmd);
+        if(!(children[i]->*event)(views,cmd)) return false;
+    }
+    return true;
+}
+}
+
+bool PxVulkanMultiCallback::onBegin(const PxVulkanParticleSystemViews& views,VkCommandBuffer cmd)
+{
+    return recordChildren(mCallbacks,&Callback::onBegin,views,cmd);
+}
+
+bool PxVulkanMultiCallback::onAdvance(const PxVulkanParticleSystemViews& views,VkCommandBuffer cmd)
+{
+    return recordChildren(mCallbacks,&Callback::onAdvance,views,cmd);
+}
+
+bool PxVulkanMultiCallback::onPostSolve(const PxVulkanParticleSystemViews& views,VkCommandBuffer cmd)
+{
+    return recordChildren(mCallbacks,&Callback::onPostSolve,views,cmd);
+}
+
 bool PxSetVulkanParticleSystemCallback(PxPBDParticleSystem& system,PxVulkanParticleSystemCallback* callback)
 {
     auto& actor=static_cast<NpPBDParticleSystem&>(system);
