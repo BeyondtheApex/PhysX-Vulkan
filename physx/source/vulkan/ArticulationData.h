@@ -148,6 +148,8 @@ struct SelfDelta { Spatial velocity0,velocity1; };
 struct LinkContact { float clamp,slop; uint32_t reserved[2]; };
 // The scratch tail holds ContactPatch[patches], ContactRow[points+4*patches].
 // firstRow = firstPoint + 4*patch. Delta velocities include the sign on B.
+// With activity enabled, data.reserved0 is the active flag and
+// data.reserved1 holds the two kinematic endpoint bits.
 struct ContactPatch
 {
     TgsContactPatch data;
@@ -156,7 +158,9 @@ struct ContactPatch
 };
 struct ContactRow { TgsContactRow data; SelfDelta delta; };
 // Solver work buffer: ContactRigid[bodies], ContactTask[patches],
-// ContactResult[patches], then one reserved uint4 per external slab.
+// ContactResult[patches], then one reserved uint4 per external slot.
+// GPU mass splitting appends one uint4 per body and tree (count in x).
+// The separate active bitset is word-major with stride bodies+trees.
 // Rigid motion is solver-space (delta velocity for PGS, full for TGS).
 // Link motion always comes from the published velocity planes.
 struct ContactRigid { Spatial velocity,displacement; };

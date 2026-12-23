@@ -140,7 +140,9 @@ void prepare(uint i,uint m,uint c,uint4 ids,uint first,uint n,uint anchors)
     float frictionScale=anchors==2?.5:1;
     float dt=p.gravityDt.w,invTotal=1.0/dt,step=p.stepDt;
     float minimum=0,depth=0;
-    scratch[h+2]=uint4(2*anchors+uint(twist),0,0,0);
+    // The two reserved fields hold activity and the kinematic mask.
+    uint kinematic=uint(a.kinematic)|(uint(b.kinematic)<<1);
+    scratch[h+2]=uint4(2*anchors+uint(twist),0,0,p.groups!=0?kinematic:0);
     put(h+3,scales.xzyw);
     put(h+4,float4(normal,mat.y*frictionScale));
     put(h+7,float4(clampSpeed,tgs?axis.w*step:axis.w,p.contactBias,

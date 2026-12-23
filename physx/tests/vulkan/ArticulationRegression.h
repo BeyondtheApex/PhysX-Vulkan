@@ -718,6 +718,7 @@ struct ContactTrace
 {
     size_t patches=0,points=0,friction=0,torsion=0,values=0,different=0;
     float peak=0.f;
+    size_t activeMarks=0,highMarks=0,maskWords=0;
     size_t routed=0,selfSlots=0,solves=0,broken=0,solvedValues=0,solveDifferences=0;
     float solvePeak=0;
     bool run(unsigned mode,DeviceBatch& gpu,const Batch& b,std::istream& ref,bool oblique)
@@ -733,13 +734,18 @@ struct ContactTrace
         if(!extra.joints.create(pass.ctx,pass.contactInputBytes(nl,nb,nc,n),true) ||
            !extra.scratch.create(pass.ctx,head+tail,true)) return false;
         const uint32_t ns=cases.slabs;
-        if(!extra.banks.create(pass.ctx,pass.contactWorkBytes(nb,nc,ns),true) ||
+        const uint32_t stride=nb+nt;
+        const size_t maskBytes=size_t(pass.contactActiveBytes(nb,nt,cases.groups));
+        if(!extra.queries.create(pass.ctx,maskBytes,true) ||
+           !extra.banks.create(pass.ctx,pass.contactWorkBytes(nb,nc,ns,nt),true) ||
            !extra.ranges.create(pass.ctx,nt*sizeof(ImpulseRange)+ns*sizeof(ImpulseSlab),true)) return false;
+        auto* mask=static_cast<uint32_t*>(extra.queries.mapped);
+        std::vector<uint32_t> goldBits(maskBytes/4);
         auto* rigid=static_cast<ContactRigid*>(extra.banks.mapped);
         auto* task=reinterpret_cast<ContactTask*>(rigid+nb);
         auto* solved=reinterpret_cast<ContactResult*>(task+nc);
         std::memcpy(rigid,cases.rigid.data(),nb*sizeof(ContactRigid));
-        for(uint32_t i=0;i<nc;++i) task[i]={1+i%3,1+i%4,UINT32_MAX,UINT32_MAX};
+        std::memcpy(task,cases.tasks.data(),nc*sizeof(ContactTask));
         auto* ranges=static_cast<ImpulseRange*>(extra.ranges.mapped);
         auto* slabs=reinterpret_cast<ImpulseSlab*>(ranges+nt);
         std::memcpy(ranges,cases.ranges.data(),nt*sizeof(ImpulseRange));
@@ -759,9 +765,11 @@ struct ContactTrace
         append(cases.points);
         append(cases.anchors);
         if(cursor!=extra.joints.size) return false;
-        auto prepare=[&](const physx::vk::Buffer& src,const physx::vk::Buffer& dst,const physx::vk::Buffer* work=nullptr)
+        auto prepare=[&](const physx::vk::Buffer& src,const physx::vk::Buffer& dst,const physx::vk::Buffer* work=nullptr,
+                         const physx::vk::Buffer* bits=nullptr)
         {
-            physx::vk::ArticulationInertia::ContactSetup contacts={src,nb,nc,n,cases.bounce,cases.bias,work?work:&extra.banks};
+            physx::vk::ArticulationInertia::ContactSetup contacts={src,nb,nc,n,cases.bounce,cases.bias,work?work:&extra.banks,
+                                                                bits?bits:&extra.queries,cases.groups};
             physx::vk::ArticulationInertia::JointSetup setup={gpu.joints,b.stepDt,b.tgs,true};
             setup.contacts=&contacts;
             setup.externalImpulses=&extra.ranges;
@@ -769,11 +777,14 @@ struct ContactTrace
             return pass.prepare(nt,nl,nd,b.gravityDt,b.substeps,b.local,gpu.ranges,gpu.links,gpu.dofs,
                                 dst,&gpu.queries,np,b.pathCells,&setup);
         };
-        auto smallIn=extra.joints,smallOut=extra.scratch,smallWork=extra.banks;
+        auto smallIn=extra.joints,smallOut=extra.scratch,smallWork=extra.banks,smallMask=extra.queries;
+        --smallMask.size;
         --smallWork.size;
         --smallIn.size;
         --smallOut.size;
         if(prepare(smallIn,extra.scratch) || prepare(extra.joints,smallOut) ||
+           prepare(extra.joints,extra.scratch,nullptr,&smallMask) ||
+           prepare(extra.joints,extra.scratch,nullptr,&extra.banks) ||
            prepare(extra.joints,extra.scratch,&smallWork) || prepare(extra.joints,extra.scratch,&extra.scratch) ||
            prepare(extra.scratch,extra.scratch) || !prepare(extra.joints,extra.scratch)) return false;
         const auto* result=static_cast<const unsigned char*>(extra.scratch.mapped)+head;
@@ -846,24 +857,69 @@ struct ContactTrace
         std::vector<ContactSample> samples(nc);
         for(unsigned iter=0;iter<ContactCases::iterations;++iter)
         {
-            if(!ref.read(reinterpret_cast<char*>(samples.data()),nc*sizeof(ContactSample)) || !pass.begin()) return false;
+            if(!ref.read(reinterpret_cast<char*>(goldBits.data()),maskBytes) ||
+               !ref.read(reinterpret_cast<char*>(samples.data()),nc*sizeof(ContactSample)) || !pass.begin()) return false;
             if(iter==0)
             {
-                if(pass.recordContactIteration(pass.cmd,0,nc,0,false,true,false) ||
+                if(pass.recordContactReferences(pass.cmd,0,false,true) ||
+                   pass.recordContactIteration(pass.cmd,0,nc,0,false,true,false) ||
                    !pass.recordOutputVelocity(pass.cmd) ||
+                   pass.recordContactReferences(pass.cmd,-1,false,true) ||
+                   pass.recordContactReferences(pass.cmd,std::numeric_limits<float>::quiet_NaN(),false,true) ||
                    pass.recordContactIteration(pass.cmd,1,nc,0,false,true,false) ||
                    pass.recordContactIteration(pass.cmd,0,0,0,false,true,false) ||
                    pass.recordContactIteration(pass.cmd,0,nc,-1,false,true,false) ||
                    (b.tgs && pass.recordContactIteration(pass.cmd,0,nc,0,false,false,false))) return false;
             }
-            if(iter==3) std::memcpy(task,cases.tasks.data(),nc*sizeof(ContactTask));
+            const float elapsed=std::min(iter,4u)*b.stepDt;
+            if(iter==5)
+            {
+                std::memset(mask,0,maskBytes);
+                cases.seed(mask,stride);
+            }
+            else std::memset(mask,0xff,maskBytes);
+            if(!pass.recordContactReferences(pass.cmd,elapsed,iter>=2,iter!=5)) return false;
+            auto checkCounts=[&]()
+            {
+                if(std::memcmp(mask,goldBits.data(),maskBytes)) return false;
+                maskWords+=maskBytes/4;
+                for(uint32_t i=0;i<nc;++i)
+                {
+                    const auto& s=samples[i];
+                    const auto& m=cases.patches[i];
+                    if(actual[i].data.reserved0!=s.active) return false;
+                    activeMarks+=s.active;
+                    highMarks+=s.active && m.slab>=32;
+                    if(!m.count) continue;
+                    if(task[i].references0!=s.ref0 || task[i].references1!=s.ref1 ||
+                       task[i].slot0!=cases.tasks[i].slot0 || task[i].slot1!=cases.tasks[i].slot1) return false;
+                    auto match=[&](uint32_t id,uint32_t refs)
+                    {
+                        return id<nb || ranges[b.links[id-nb].tree].references==refs;
+                    };
+                    if(!match(m.bodyA,s.ref0) || !match(m.bodyB,s.ref1)) return false;
+                }
+                return true;
+            };
+            if(iter<4)
+            {
+                // Preserve the four independent reference-factor controls.
+                // The final two iterations consume GPU counts in the same submission.
+                if(!pass.finish() || !checkCounts() || !pass.begin()) return false;
+                for(uint32_t i=0;i<nc;++i)
+                {
+                    task[i].references0=iter==3?cases.tasks[i].references0:1+i%3;
+                    task[i].references1=iter==3?cases.tasks[i].references1:1+i%4;
+                }
+            }
             const uint32_t split=nc/2;
             const auto solve=[&](uint32_t first,uint32_t count)
             {
-                return pass.recordContactIteration(pass.cmd,first,count,b.stepDt*iter,iter>=2,b.tgs || iter!=0,iter==3);
+                return pass.recordContactIteration(pass.cmd,first,count,elapsed,iter>=2,b.tgs || iter!=0,iter==5);
             };
             if(!solve(split,nc-split) || !solve(0,split) || !pass.finish() ||
                *static_cast<const uint32_t*>(extra.scratch.mapped)) return false;
+            if(iter>=4 && !checkCounts()) return false;
             auto compare=[&](float x,float y,uint32_t i,unsigned j)
             {
                 if(!std::isfinite(x) || !std::isfinite(y)) return false;
@@ -969,6 +1025,26 @@ struct ContactTrace
                     if(slabs[i].link0!=UINT32_MAX || slabs[i].link1!=UINT32_MAX) return false;
                 return true;
             };
+            auto rejectMask=[&](bool clear)
+            {
+                const std::vector<uint32_t> original(mask,mask+maskBytes/4);
+                const std::vector<ContactTask> tasks(task,task+nc);
+                const std::vector<ImpulseRange> spans(ranges,ranges+nt);
+                if(!pass.begin()) return false;
+                pass.record(pass.cmd);
+                if(!pass.recordOutputVelocity(pass.cmd) ||
+                   !pass.recordContactReferences(pass.cmd,0,false,clear) || !pass.finish()) return false;
+                return *static_cast<const uint32_t*>(extra.scratch.mapped)==BadContact &&
+                    !std::memcmp(mask,original.data(),maskBytes) &&
+                    !std::memcmp(task,tasks.data(),nc*sizeof(ContactTask)) &&
+                    !std::memcmp(ranges,spans.data(),nt*sizeof(ImpulseRange));
+            };
+            auto* stream=reinterpret_cast<physx::vk::TgsManifold*>(input+nb*sizeof(physx::vk::TgsPrepBody)+nl*sizeof(LinkContact));
+            stream[1].slab=cases.groups;
+            if(!rejectMask(true)) return false;
+            stream[1]=cases.patches[1];
+            mask[maskBytes/4-1]|=0x80000000u; // 37 and 65 groups both leave a partial final word.
+            if(!rejectMask(false)) return false;
             task[1].references0=0;
             if(!reject(BadContact)) return false;
             task[1]=cases.tasks[1];
@@ -984,13 +1060,15 @@ struct ContactTrace
     }
     bool report() const
     {
+        std::printf("Articulation contact masks: %zu active, %zu above 31, %zu words\n",activeMarks,highMarks,maskWords);
         std::printf("Articulation contact routing: %zu slots, %zu self pairs\n",routed,selfSlots);
         std::printf("Articulation contact solve: %zu patches, %zu broken, %zu/%zu differences, max %.9g\n",
                     solves,broken,solveDifferences,solvedValues,double(solvePeak));
         std::printf("Articulation contact prep: %zu patches, %zu points, %zu friction, %zu torsion, %zu/%zu differences, max %.9g\n",
                     patches,points,friction,torsion,different,values,double(peak));
-        return routed==91176 && selfSlots==14076 && solves==308304 && broken==128118 &&
-               solvedValues==11684496 && !solveDifferences && patches==77076 && points==300584 &&
+        return activeMarks==243249 && highMarks==76625 && maskWords==73056 &&
+               routed==91176 && selfSlots==14076 && solves==462456 && broken==197498 &&
+               solvedValues==17526744 && !solveDifferences && patches==77076 && points==300584 &&
                friction==154108 && torsion==3732 && values==16399968 && !different;
     }
 };

@@ -12,7 +12,16 @@ struct ContactCases
     std::vector<ImpulseRange> ranges;
     std::vector<ContactTask> tasks;
     uint32_t slabs=0;
-    static constexpr unsigned iterations=4;
+    uint32_t groups=0;
+    static constexpr unsigned iterations=6;
+    // Simulate rigid constraints already marked in a shared mask.
+    void seed(uint32_t* mask,uint32_t stride) const
+    {
+        mask[1]=1;
+        if(groups>=32) mask[1]|=1u<<31;
+        if(groups>=64) mask[1+stride]=1u<<31;
+        if(groups>=65) mask[1+2*stride]=1;
+    }
     std::vector<LinkContact> properties;
     std::vector<physx::vk::TgsManifold> patches;
     std::vector<physx::vk::TgsFrictionCache> anchors;
@@ -41,6 +50,7 @@ struct ContactCases
             body.slop=.0005f;
         }
         const uint32_t links=uint32_t(b.links.size());
+        groups=oblique?65u:links<10?1u:links==778?32u:37u;
         properties.resize(links);
         patches.resize(links);
         anchors.resize(links);
@@ -54,7 +64,7 @@ struct ContactCases
             const uint32_t other=partner<3?partner:3+(i+(partner==3?1:links/2))%links;
             m.bodyA=i%2?other:a;
             m.bodyB=i%2?a:other;
-            m.slab=i%37;
+            m.slab=i%groups;
             m.outA=3*i;
             m.outB=3*i+1;
             m.firstPoint=uint32_t(points.size());
@@ -122,6 +132,7 @@ struct ContactSample
     ContactResult result;
     float forces[ContactCases::maximum+4];
     uint32_t broken;
+    uint32_t active,ref0,ref1,pad;
 };
-static_assert(sizeof(ContactSample)==176,"Contact solve trace ABI");
+static_assert(sizeof(ContactSample)==192,"Contact solve trace ABI");
 } }

@@ -248,6 +248,10 @@ function Invoke-TgsRegression([string]$Reference) {
             ($jointSolve -match 'OpGroupNonUniform|OpTypeFloat 16|OpTypeInt 64')) {
             throw "$shader lost FP32 arithmetic, traversal or validation"
         }
+        if ($shader -eq 'ArticulationContactSolve' -and
+            (!($jointSolve -match 'OpBitCount') -or !($jointSolve -match 'OpAtomicCompareExchange'))) {
+            throw 'Extended contact solver lost slab counting or exclusive slot ownership'
+        }
     }
     $jointSetup = spirv-dis "$build/vulkan/ArticulationJoints.spv"
     if ($LASTEXITCODE -or !($jointSetup -match 'NoContraction') -or !($jointSetup -match ' Fma ') -or

@@ -23,9 +23,10 @@ struct ContactBlock
     PxgTGSBlockSolverContactFriction tRows[4];
     float2 torsion[32];
     uint2 references[32];
+    uint3 objects[32];
     Cm::UnAlignedSpatialVector v0[32],v1[32],delta0[32],delta1[32];
     ContactBlock():input(),points(),patch(),anchors(),a(),b(),response(),pHeader(),pFriction(),
-                   pPoints(),pRows(),tHeader(),tFriction(),tPoints(),tRows(),torsion(),references(),v0(),v1(),delta0(),delta1() {}
+                   pPoints(),pRows(),tHeader(),tFriction(),tPoints(),tRows(),torsion(),references(),objects(),v0(),v1(),delta0(),delta1() {}
 };
 __global__ void prepContacts(ContactBlock* blocks,unsigned count,float dt,float step,bool tgs)
 {
@@ -53,8 +54,32 @@ __global__ void prepContacts(ContactBlock* blocks,unsigned count,float dt,float 
 }
 
 using regression::articulation::ContactSample;
+__global__ void markContacts(ContactBlock* blocks,unsigned count,float elapsed,unsigned pass,bool tgs,
+                             PxgBlockConstraintBatch* batch,ContactSample* result,PxU32* bits,PxU32 stride)
+{
+    const unsigned lane=threadIdx.x,i=blockIdx.x*32+lane;
+    if(i>=count) return;
+    ContactBlock& d=blocks[blockIdx.x];
+    if(!d.input.contactData[lane].mNumContacts) return;
+    if(pass==2)
+    {
+        if(tgs) concludeContactBlockTGS(*batch,lane,&d.tHeader,&d.tFriction,d.tPoints,d.tRows);
+        else concludeContactBlock(*batch,lane,&d.pHeader,&d.pFriction,d.pPoints,d.pRows);
+    }
+    bool active=tgs?checkExtActiveContactBlockTGS(*batch,d.v0[lane],d.v1[lane],d.delta0[lane],d.delta1[lane],
+                        lane,&d.tHeader,d.tPoints,d.response,elapsed,pass>=2?0.f:-PX_MAX_F32):
+                    checkExtActiveContactBlock(*batch,d.v0[lane],d.v1[lane],&d.pHeader,d.pPoints,d.response,lane);
+    result[i].active=active;
+    if(active)
+    {
+        const uint3 ids=d.objects[lane];
+        const PxU32 offset=(ids.z/32)*stride,bit=1u<<(ids.z%32);
+        if(ids.x!=UINT32_MAX) atomicOr(bits+offset+ids.x,bit);
+        if(ids.y!=UINT32_MAX) atomicOr(bits+offset+ids.y,bit);
+    }
+}
 __global__ void solveContacts(ContactBlock* blocks,unsigned count,float elapsed,unsigned pass,bool tgs,PxgBlockConstraintBatch* batch,
-                              ContactSample* result)
+                              ContactSample* result,const PxU32* bits,PxU32 stride,PxU32 slabs)
 {
     const unsigned lane=threadIdx.x,i=blockIdx.x*32+lane;
     if(i>=count) return;
@@ -64,15 +89,15 @@ __global__ void solveContacts(ContactBlock* blocks,unsigned count,float elapsed,
     Cm::UnAlignedSpatialVector v0=d.v0[lane],v1=d.v1[lane];
     Cm::UnAlignedSpatialVector imp0,imp1;
     const auto m=tgs?d.tFriction.numFrictionConstr[lane]:d.pFriction.numFrictionConstr[lane];
-    const uint2 refs=pass==3?d.references[lane]:make_uint2(1+i%3,1+i%4);
+    const uint3 ids=d.objects[lane];
+    const uint2 active=make_uint2(ids.x==UINT32_MAX?1:countActiveSlabs(ids.x,slabs,stride,bits),
+                                 ids.y==UINT32_MAX?1:countActiveSlabs(ids.y,slabs,stride,bits));
+    result[i].ref0=active.x;
+    result[i].ref1=active.y;
+    const uint2 refs=pass>=4?active:pass==3?d.references[lane]:make_uint2(1+i%3,1+i%4);
     const float ref0=float(refs.x),ref1=float(refs.y);
     const auto& delta0=d.delta0[lane];
     const auto& delta1=d.delta1[lane];
-    if(pass==2)
-    {
-        if(tgs) concludeContactBlockTGS(*batch,lane,&d.tHeader,&d.tFriction,d.tPoints,d.tRows);
-        else concludeContactBlock(*batch,lane,&d.pHeader,&d.pFriction,d.pPoints,d.pRows);
-    }
     if(tgs)
         solveExtContactBlockTGS(*batch,v0,v1,delta0,delta1,lane,&d.tHeader,&d.tFriction,d.tPoints,d.tRows,d.response,
                                 elapsed,pass>=2?0.f:-PX_MAX_F32,imp0,imp1,ref0,ref1);
@@ -155,6 +180,12 @@ bool writeContacts(FILE* file,const regression::articulation::Batch& batch,const
         populate(d.b[k],m.bodyB);
         motion(m.bodyA,d.v0[k],d.delta0[k]);
         motion(m.bodyB,d.v1[k],d.delta1[k]);
+        auto object=[&](PxU32 id)->PxU32
+        {
+            if(id>=cases.bodies.size()) return PxU32(cases.bodies.size())+batch.links[id-cases.bodies.size()].tree;
+            return id && !cases.bodies[id].kinematic?id:UINT32_MAX;
+        };
+        d.objects[k]=make_uint3(object(m.bodyA),object(m.bodyB),m.slab);
         d.references[k]=make_uint2(cases.tasks[i].references0,cases.tasks[i].references1);
         d.torsion[k]=make_float2(m.torsionRadius,m.minRadius);
         d.input.mInvMassScale[k].lin0X_ang0Y_lin1Z_ang1W=f4(m.scales);
@@ -195,6 +226,7 @@ bool writeContacts(FILE* file,const regression::articulation::Batch& batch,const
         h.frictionCount=t?d.tFriction.numFrictionConstr[k]:d.pFriction.numFrictionConstr[k];
         if(h.normalCount!=m.count) return false;
         if(!m.count) continue;
+        h.reserved1=d.a[k].isKinematic|(d.b[k].isKinematic<<1);
         h.mass=packed(t?d.tHeader.invMass0_1_angDom0_1[k]:d.pHeader.invMass0_1_angDom0_1[k]);
         h.normal=packed(t?d.tHeader.normal_staticFriction[k]:d.pHeader.normal_staticFriction[k]);
         h.tangent0=packed(t?d.tFriction.frictionNormals[0][k]:d.pFriction.frictionNormals[0][k]);
@@ -239,11 +271,19 @@ bool writeContacts(FILE* file,const regression::articulation::Batch& batch,const
     if(!writeArray(file,patches) || !writeArray(file,rows)) return false;
     Array<ContactSample> result(count);
     Array<ContactBatch> descriptors;
+    const PxU32 stride=PxU32(cases.bodies.size()+batch.trees.size()),words=stride*((cases.groups+31)/32);
+    Array<PxU32> bits(words);
     for(unsigned iter=0;iter<ContactCases::iterations;++iter)
     {
-        solveContacts<<<groups,32>>>(storage.p,count,iter*batch.stepDt,iter,batch.tgs,&descriptors.p->batch,result.p);
+        std::memset(bits.p,0,words*sizeof(PxU32));
+        if(iter==5) cases.seed(bits.p,stride);
+        const float elapsed=PxMin(iter,4u)*batch.stepDt;
+        markContacts<<<groups,32>>>(storage.p,count,elapsed,iter,batch.tgs,&descriptors.p->batch,result.p,bits.p,stride);
+        checkCuda(cudaGetLastError());
+        solveContacts<<<groups,32>>>(storage.p,count,elapsed,iter,batch.tgs,&descriptors.p->batch,result.p,bits.p,stride,cases.groups);
         checkCuda(cudaGetLastError());
         checkCuda(cudaDeviceSynchronize());
+        if(std::fwrite(bits.p,sizeof(PxU32),words,file)!=words) return false;
         if(std::fwrite(result.p,sizeof(ContactSample),count,file)!=count) return false;
     }
     return true;
