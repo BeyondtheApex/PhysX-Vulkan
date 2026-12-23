@@ -12,9 +12,9 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parent
-PROGRAMS = ("bp.exe", "tgs.exe", "resources.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
+PROGRAMS = ("bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
             "PhysXFoundation_64.dll", "PhysXCooking_64.dll")
-REFERENCES = ("bp.trace", "scene.trace", "tgs.ref")
+REFERENCES = ("bp.trace", "scene.trace", "tgs.ref", "particles.ref")
 BASE = "4f5f47733d72bc0966af6b1e469eb76acbae7d69"
 FILES = ({f"bin/{name}" for name in PROGRAMS} | {f"ref/{name}" for name in REFERENCES} |
          {"Validate.py", "CompareTraces.py", "LICENSE.md", "LICENSE-repo.md", "README.md"})
@@ -30,7 +30,7 @@ def digest(path):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 1 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 2 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     for name, expected in data["sha256"].items():
         if digest(ROOT / name) != expected:
@@ -62,6 +62,7 @@ def main():
         ("compare", [sys.executable, "-I", ROOT / "CompareTraces.py", "../ref/bp.trace",
                      "bp.trace", "--scenes", "../ref/scene.trace", "scene.trace"]),
         ("resources", [ROOT / "bin/resources.exe", *device]),
+        ("particles", [ROOT / "bin/particles.exe", "../ref/particles.ref", *device]),
         ("tgs", [ROOT / "bin/tgs.exe", "../ref/tgs.ref", *device]),
     ]
     report = {"package": digest(ROOT / "manifest.json"), "candidate": meta["candidate"],
@@ -89,7 +90,7 @@ def main():
                                   "seconds": round(time.monotonic() - start, 3),
                                   "devices": gpu, "passed": passed}
         print(label, "passed" if passed else "FAILED", *gpu, flush=True)
-    report["same_device"] = len(gpus) == 3 and len(set(gpus)) == 1
+    report["same_device"] = len(gpus) == 4 and len(set(gpus)) == 1
     ok = report["same_device"] and all(s["passed"] for s in report["steps"].values())
     report["regression_passed"] = ok
     (out / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

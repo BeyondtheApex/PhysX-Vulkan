@@ -11,7 +11,9 @@ python -I Validate.py
 
 默认优先选择独显，并测试应用直接调用 `PxPhysics::createScene` 的隐式上下文路径。多显卡机器可通过 `vulkaninfo --summary` 查看枚举顺序，然后额外运行 `python -I Validate.py --device 1` 等命令。显式索引从 0 开始。指定设备时，独立场景上下文也在该卡上创建。找不到硬件时测试失败。
 
-每次运行创建独立的 `results-*` 目录。查看 `result.json` 中三个 GPU 进程的 GPU 名称、UUID、厂商、设备和驱动版本，及各步骤的退出码、校验标记和耗时。UUID 是硬件标识，分享日志时请考虑隐私。程序不上传数据。保留 `bp.log`、`compare.log`、`resources.log` 和 `tgs.log` 以定位差异。单个进程超过 30 分钟计为失败。
+每次运行创建独立的 `results-*` 目录。查看 `result.json` 中四个 GPU 进程的 GPU 名称、UUID、厂商、设备和驱动版本，及各步骤的退出码、校验标记和耗时。UUID 是硬件标识，分享日志时请考虑隐私。程序不上传数据。保留 `bp.log`、`compare.log`、`resources.log`、`particles.log` 和 `tgs.log` 以定位差异。单个进程超过 30 分钟计为失败。
+
+`particles.exe` 对比原版 CUDA 粒子预积分和网格哈希，要求这组输入下的所有状态和工作区逐位一致。该测试尚未覆盖完整粒子系统。
 
 `resources.exe` 独立编译同一版本的上下文与计算管线，模拟 17 次创建失败，验证恢复后的实际 GPU 计算。故障钩子只存在于该测试程序。
 

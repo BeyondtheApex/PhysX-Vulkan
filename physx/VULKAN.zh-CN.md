@@ -21,6 +21,14 @@ python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validatio
 
 [独立故障注入](tests/vulkan/ResourceRegression.cpp)覆盖实例与设备创建、四个缓冲区创建步骤和十一个计算管线步骤。测试在指定调用返回内存不足并改写输出，核对错误回调和失败后状态。每次重试后通过主描述符执行真实 TGS 速度归约，有旧管线时还分别通过两个旧备用描述符执行，共 31 次，检查速度和活跃位清零。钩子只在独立测试中编译。尚需验证真实内存压力、运行中设备丢失与跨线程资源竞争。
 
+## GPU 粒子预积分和空间哈希
+
+[粒子计算](source/vulkan/ParticlePredict.slang)和[调度](source/vulkan/ParticlePredict.cpp)使用 128 线程工作组，按容量二维展开。状态、参数与工作区共三个存储缓冲区。实际活跃数、相位组和材料由 GPU 读取。验证调度检查设备计数、材料索引、非有限数和网格坐标转换范围，错误按位累积。后续调度只在状态有效时写入位置、速度、原位置、位移累积、接触计数、12 个单向接触力槽、哈希和源索引。每个粒子独立生成投影与哈希，弥散粒子无需分配普通粒子的接触力槽。未激活的弥散槽使用空单元标记并保留其源索引。
+
+[参考驱动](tests/vulkan/ParticleReference.cu)直接链接未改动的 `particlesystem.cu.obj`，调用两种预积分和两种哈希内核。[设备本地回归](tests/vulkan/ParticleRegression.cpp)含 42 组，容量为 1、31、128、129、1,025、65,539。覆盖 PGS 与 TGS 投影、每轮外力开关、固定粒子、五种材料、相位标志、负坐标、边界、弥散粒子部分活跃与全空、有无单向接触计数。普通粒子先对速度乘时间步的位移舍入，再乘投影系数加到位置。直接用融合乘加时有 8,542 个位置分量差异，最大绝对差 `1.90734863e-6`。保留中间舍入后本机 7,487,704 个分量与全部工作区逐位一致。七个无效批次确认除状态字外不写入。该集合要求逐位相等。
+
+这些内核尚未接入公开粒子场景。5.9.1 的 `NpPhysics` 在无 CUDA 构建时不创建 PBD 粒子系统、材料和粒子缓冲区。仍需实现 GPU 排序、单元范围、邻域、密度、约束求解、刚柔体耦合、弥散粒子生成和回写，接入材料、缓冲区、回调和场景生命周期。不得将独立内核通过记为粒子系统已可用。
+
 ## 复现
 
 在工作区根目录使用 PowerShell 7。默认使用 VS 中的 v143 14.44、Ninja、CMake、CUDA 12.8、Vulkan SDK 1.4.341.1 和 Python。`out/cuda` 与 `out/vk` 为两个独立 Release 构建目录。测试在独立进程加载各自的 DLL。
@@ -29,15 +37,15 @@ python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validatio
 & ./engine/physx/tests/vulkan/Run-Windows.ps1
 ```
 
-单独运行 Vulkan 粗筛和场景测试时可加 `-VulkanOnly`。重放 TGS 需要同时加 `-TgsReference D:\path\tgs.ref`，参考文件来自相同源码和测试版本的 `out/cuda/tgs.ref`。格式标记为 `PhysX-4f5f4773/TGS/68`，旧文件需重新生成。`bp.trace`、`scene.trace` 和 `tgs.ref` 都先写入独立临时文件，程序正常退出后逐个替换，避免离线重放读到正在写入的单个文件。三者不构成一次原子更新，跨版本重放应取同一次完整运行的文件。Windows 下离线重放读取 `tgs.ref` 时可能阻止替换同一路径。使用同一参考目录时应等生成结束后再重放，或从独立快照并行读取。`-SkipBuild` 仅在已确认库是最新构建时使用。CUDA 参考机的目标架构可通过 `-CudaArch` 指定，本机为 86。脚本要求验证层，启用同步校验。验证层报错、任何 Vulkan 重复对、逐帧集合不同、TGS 或 PGS 数值检查不通过或构建丢失着色器依赖均应导致失败。
+单独运行 Vulkan 粗筛和场景测试时可加 `-VulkanOnly`。重放 TGS 需要同时加 `-TgsReference D:\path\tgs.ref`，参考文件来自相同源码和测试版本的 `out/cuda/tgs.ref`。格式标记为 `PhysX-4f5f4773/TGS/68`，旧文件需重新生成。`bp.trace`、`scene.trace`、`particles.ref` 和 `tgs.ref` 都先写入独立临时文件，程序正常退出后逐个替换，避免离线重放读到正在写入的单个文件。四者不构成一次原子更新，跨版本重放应取同一次完整运行的文件。Windows 下离线重放读取 `tgs.ref` 时可能阻止替换同一路径。使用同一参考目录时应等生成结束后再重放，或从独立快照并行读取。`-SkipBuild` 仅在已确认库是最新构建时使用。CUDA 参考机的目标架构可通过 `-CudaArch` 指定，本机为 86。脚本要求验证层，启用同步校验。验证层报错、任何 Vulkan 重复对、逐帧集合不同、TGS 或 PGS 数值检查不通过或构建丢失着色器依赖均应导致失败。
 
-在第二台机器上使用相同测试版本生成的 `bp.trace`、`scene.trace` 和 `tgs.ref`，可以离线复核刚体、关节、事件和内核。把三个文件放入独立目录，场景轨迹需包含两个求解器的报告（含运动学切换模式 5）、关节记录、240 条形状查询记录、4,104 条 Direct GPU 刚体读取记录、6,939 条写入后记录、6,156 条 D6 力与力矩读取记录（含断裂场景）、3,072 条直接接触报告、8,462 条 SDF 查询记录、72 帧 SDF 碰撞记录、32 对 SDF 镜像记录、1,944 条多关节体记录、72 条独立支撑体记录、20 条零自由度睡眠记录、2,304 条多关节体设备读写及运动学记录、120 条质心记录、60 个雅可比矩阵、60 组重力补偿向量和 240 条逆动力学及质心动量记录及末尾 672 条连杆接触记录、108 条六向碰撞记录、60 条同一连杆多关节记录和 960 条连杆外部关节记录，以下示例沿用本机 `out/cuda`。`-OfflineReference` 会跳过 CUDA 构建及执行，仍然运行逐字段对照。`-OutputRoot` 可单独指定构建目录，避免复用其他配置的 CMake 缓存。
+在第二台机器上使用相同测试版本生成的 `bp.trace`、`scene.trace`、`particles.ref` 和 `tgs.ref`，可以离线复核刚体、关节、粒子预测、事件和内核。旧版参考目录缺少 `particles.ref` 时会警告并跳过粒子回归，不能作为完整验证。把四个文件放入独立目录，场景轨迹需包含两个求解器的报告（含运动学切换模式 5）、关节记录、240 条形状查询记录、4,104 条 Direct GPU 刚体读取记录、6,939 条写入后记录、6,156 条 D6 力与力矩读取记录（含断裂场景）、3,072 条直接接触报告、8,462 条 SDF 查询记录、72 帧 SDF 碰撞记录、32 对 SDF 镜像记录、1,944 条多关节体记录、72 条独立支撑体记录、20 条零自由度睡眠记录、2,304 条多关节体设备读写及运动学记录、120 条质心记录、60 个雅可比矩阵、60 组重力补偿向量和 240 条逆动力学及质心动量记录及末尾 672 条连杆接触记录、108 条六向碰撞记录、60 条同一连杆多关节记录和 960 条连杆外部关节记录，以下示例沿用本机 `out/cuda`。`-OfflineReference` 会跳过 CUDA 构建及执行，仍然运行逐字段对照。`-OutputRoot` 可单独指定构建目录，避免复用其他配置的 CMake 缓存。
 
 ```powershell
 & ./engine/physx/tests/vulkan/Run-Windows.ps1 -OutputRoot ./out/standalone -OfflineReference ./out/cuda
 ```
 
-本机在单独的 PowerShell 进程内移除 CUDA 路径和环境变量，确认找不到 `nvcc` 后从空目录构建 Vulkan。四个 PhysX DLL、`bp.exe` 和 `tgs.exe` 的直接依赖中均未检测到 CUDA、NVRTC 或 PhysXGpu。机器上仍有 NVIDIA 驱动及 CUDA 安装，需另在没有 CUDA 的 AMD 或 Intel 主机上验证。
+本机在单独的 PowerShell 进程内移除 CUDA 路径和环境变量，确认找不到 `nvcc` 后从空目录构建 Vulkan。四个 PhysX DLL、`bp.exe`、`resources.exe`、`particles.exe` 和 `tgs.exe` 的直接依赖中均未检测到 CUDA、NVRTC 或 PhysXGpu。机器上仍有 NVIDIA 驱动及 CUDA 安装，需另在没有 CUDA 的 AMD 或 Intel 主机上验证。
 
 SDK 自身从 `engine/physx` 顶层 CMake 开启 `PX_GENERATE_VULKAN_PROJECTS=ON` 并关闭 `PX_GENERATE_GPU_PROJECTS` 即可选择 Vulkan。构建时将 SPIR-V 嵌入库，运行时使用 Vulkan 加载器。当前 Vulkan 构建仍保留上游的 `DISABLE_CUDA_PHYSX`，许多 CUDA 专有场景接口仍待改造。原 CUDA 配置保留，尚未验证两种后端同库共存。测试脚本的双构建方式是当前验证基准。
 

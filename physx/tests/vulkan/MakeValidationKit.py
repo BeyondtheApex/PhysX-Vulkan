@@ -38,7 +38,7 @@ def main():
                   "LICENSE-repo.md": ENGINE / "LICENSE.md"})
     if files.keys() != FILES:
         raise SystemExit("Validation kit file list mismatch")
-    for program in ("bp", "resources", "tgs"):
+    for program in ("bp", "resources", "particles", "tgs"):
         log = args.build / f"{program}.log"
         if (log.stat().st_mtime_ns < files[f"bin/{program}.exe"].stat().st_mtime_ns or
                 "Regression GPU " not in log.read_text(encoding="utf-8", errors="replace")):
@@ -46,7 +46,10 @@ def main():
     with files["ref/tgs.ref"].open("rb") as f:
         if not f.read(32).startswith(b"PhysX-4f5f4773/TGS/68\0"):
             raise SystemExit("Unexpected TGS reference format")
-    manifest = {"format": 1, "base": BASE, "candidate": candidate,
+    with files["ref/particles.ref"].open("rb") as f:
+        if not f.read(32).startswith(b"PhysX-4f5f4773/Particles/1\0"):
+            raise SystemExit("Unexpected particle reference format")
+    manifest = {"format": 2, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

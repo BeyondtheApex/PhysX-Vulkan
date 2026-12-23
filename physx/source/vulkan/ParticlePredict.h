@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include "ComputePass.h"
+
+namespace physx { namespace vk {
+
+struct ParticleGrid
+{
+    PxU32 capacity,groups,materials,materialStride; // stride in words
+    PxU32 x,y,z,flags;
+    float gx,gy,gz,dt;
+    float cell;
+    enum : PxU32 { eTGS=1,eFORCES_EACH_ITERATION=2,eDIFFUSE=4,eDIFFUSE_CONTACTS=8 };
+};
+
+// One set per concurrently recorded system. State has capacity-strided
+// float4 arrays for position, velocity, origin and (regular only) delta.
+// Metadata has a device count, then for regular particles phases, group
+// mapping and material words in SDK order. Work starts with sticky status
+// (caller clears), 3 reserved words, 12 float2 forces per regular particle,
+// then count, grid hash and source index arrays at capacity stride.
+class ParticlePredict : public ComputePass
+{
+public:
+    explicit ParticlePredict(Context& context) : ComputePass(context) {}
+    bool init();
+    bool record(VkCommandBuffer target,const ParticleGrid&,const Buffer& state,
+                const Buffer& metadata,const Buffer& work);
+};
+} }

@@ -9,7 +9,8 @@ param(
     [switch]$VulkanOnly,
     [switch]$SkipBuild,
     [string]$OutputRoot = "$Workspace/out",
-    [string]$OfflineReference
+    [string]$OfflineReference,
+    [string]$ParticleReference
 )
 $ErrorActionPreference = 'Stop'
 $OutputRoot = [IO.Path]::GetFullPath($OutputRoot, $PWD.Path)
@@ -17,6 +18,11 @@ if ($OfflineReference) {
     $OfflineReference = (Resolve-Path -LiteralPath $OfflineReference).Path
     $VulkanOnly = $true
     if (!$TgsReference) { $TgsReference = "$OfflineReference/tgs.ref" }
+    if (!$ParticleReference) {
+        if (Test-Path -LiteralPath "$OfflineReference/particles.ref" -PathType Leaf) {
+            $ParticleReference = "$OfflineReference/particles.ref"
+        } else { Write-Warning 'Legacy offline input without particles.ref. Particle comparison not run.' }
+    }
     foreach ($file in "$OfflineReference/bp.trace","$OfflineReference/scene.trace",$TgsReference) {
         if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing offline reference $file" }
     }
@@ -168,6 +174,44 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
         foreach ($path in $bp,$scene) {
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
         }
+    }
+}
+function New-ParticleReference {
+    $build = "$OutputRoot/cuda"
+    $db = Get-Content "$build/compile_commands.json" -Raw | ConvertFrom-Json
+    $unit = $db | Where-Object { $_.file -match '[/\\]particlesystem\.cu$' } | Select-Object -First 1
+    if (!$unit) { throw 'CUDA particle compile information missing' }
+    $flags = [regex]::Matches($unit.command,'(?:-I|-D)(?:"[^"]+"|[^ ]+)') | ForEach-Object { $_.Value.Replace('"','') }
+    $objects = (Get-ChildItem $build -Recurse -Filter 'particlesystem.cu.obj').FullName
+    $bin = (Get-ChildItem "$build/lib/bin/*/release/PhysXCommon_64.dll").DirectoryName
+    nvcc -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @flags -c "$PSScriptRoot/ParticleReference.cu" -o "$build/particle-driver.obj"
+    if ($LASTEXITCODE) { throw 'CUDA particle driver compilation failed' }
+    link /nologo "$build/particle-driver.obj" $objects "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib "/out:$bin/particle-reference.exe"
+    if ($LASTEXITCODE) { throw 'Particle reference link failed' }
+    $pending = Join-Path $build ("particles-" + [Guid]::NewGuid().ToString('N') + ".partial")
+    try {
+        & "$bin/particle-reference.exe" $pending
+        if ($LASTEXITCODE) { throw 'Particle reference execution failed' }
+        [System.IO.File]::Move($pending, "$build/particles.ref", $true)
+    } finally {
+        if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending }
+    }
+}
+function Invoke-ParticleRegression {
+    $build = "$OutputRoot/vk"
+    $sdk = "$Workspace/engine/physx"
+    $bin = (Get-ChildItem "$build/lib/bin/*/release/PhysX_64.dll").DirectoryName
+    $objects = "$build/sdk_source_bin/CMakeFiles/PhysX.dir/__/__/vulkan"
+    $predict = spirv-dis "$build/vulkan/ParticlePredict.spv"
+    if ($LASTEXITCODE -or !($predict -match 'NoContraction') -or !($predict -match ' Fma ') -or
+        !($predict -match 'OpAtomicOr') -or ($predict -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
+        throw 'Particle prediction lost FP32 projection, validation or subgroup independence'
+    }
+    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/ParticlePredict.cpp.obj" "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
+    if ($LASTEXITCODE) { throw 'Vulkan particle regression compilation failed' }
+    & "$bin/particles.exe" $ParticleReference 2>&1 | Tee-Object -FilePath "$build/particles.log"
+    if ($LASTEXITCODE -or (Select-String -Path "$build/particles.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
+        throw "See $build/particles.log"
     }
 }
 function New-TgsReference {
@@ -591,7 +635,10 @@ if (!$VulkanOnly -or $OfflineReference) {
     if ($LASTEXITCODE) { throw 'Broadphase or scene traces differ' }
 }
 if (!$VulkanOnly) {
+    New-ParticleReference
+    $ParticleReference = "$OutputRoot/cuda/particles.ref"
     New-TgsReference
     $TgsReference = "$OutputRoot/cuda/tgs.ref"
 }
+if ($ParticleReference) { Invoke-ParticleRegression }
 if ($TgsReference) { Invoke-TgsRegression $TgsReference }
