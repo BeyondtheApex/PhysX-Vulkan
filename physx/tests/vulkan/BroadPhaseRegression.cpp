@@ -685,6 +685,7 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,ChurnCase
 }
 
 #include "ParticleMaterialRegression.h"
+#include "ParticleBufferRegression.h"
 
 // Exercise standalone GPU broadphase and both rigid solvers.
 static bool testScene(PxPhysics& physics, DeviceContext& context, bool packIDs,bool dynamics=false,
@@ -932,7 +933,12 @@ int main(int argc,char** argv)
     if(!manager) return 8;
     bool ok=replay(*manager,trace);
     manager->release();
+    ParticleReleaseCheck particleReleases;
+    ok &= particleReleases.start(*physics,*context);
     ok &= testPBDMaterials(*physics,*context);
+#ifndef TEST_CUDA
+    ok &= testVulkanParticleBuffers(*physics,*context,errors);
+#endif
     ok &= testScene(*physics,*context,false);
     ok &= testScene(*physics,*context,true);
     ok &= testScene(*physics,*context,false,true);
@@ -1072,6 +1078,7 @@ int main(int argc,char** argv)
     context->release();
 #endif
     physics->release();
+    ok &= particleReleases.verify();
     foundation->release();
     if(std::fclose(trace)!=0) return 9;
     return ok && !errors.failures ? 0 : 10;

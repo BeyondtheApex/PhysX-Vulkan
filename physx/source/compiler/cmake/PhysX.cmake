@@ -86,6 +86,7 @@ IF(PX_GENERATE_VULKAN_PROJECTS)
     LIST(APPEND PHYSX_HEADERS
         ${PHYSX_ROOT_DIR}/include/PxVulkanContext.h
         ${PHYSX_ROOT_DIR}/include/PxVulkanDirectGPUAPI.h
+        ${PHYSX_ROOT_DIR}/include/PxVulkanParticleBuffer.h
         ${PHYSX_ROOT_DIR}/include/PxVulkanContacts.slangh
     )
 ENDIF()

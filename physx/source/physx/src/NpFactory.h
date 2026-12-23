@@ -77,6 +77,7 @@ class NpMaterial;
 class PxDeformableSurfaceMaterial;
 class PxDeformableVolumeMaterial;
 class PxPBDMaterial;
+class PxParticleBuffer;
 
 class PxGeometry;
 
@@ -199,9 +200,11 @@ public:
 				//Particle buffers
 				PxParticleBuffer*						createParticleBuffer(PxU32 maxParticles, PxCudaContextManager& cudaContextManager);
 				PxParticleAndDiffuseBuffer*				createParticleAndDiffuseBuffer(PxU32 maxParticles, PxU32 maxDiffuseParticles, PxCudaContextManager& cudaContextManager);
-				void									addParticleBuffer(PxParticleBuffer* buffer, bool lock = true);
 				void									releaseParticleBufferToPool(PxParticleBuffer& particleBuffer);
 				void									releaseParticleAndDiffuseBufferToPool(PxParticleAndDiffuseBuffer& particleBuffer);
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
+				void									addParticleBuffer(PxParticleBuffer* buffer, bool lock = true);
 #endif
 				// Aggregates
 				PxAggregate*							createAggregate(PxU32 maxActors, PxU32 maxShapes, PxAggregateFilterHint filterHint);
@@ -235,7 +238,7 @@ public:
 				void									onArticulationRelease(PxArticulationReducedCoordinate*);
 				void									onShapeRelease(PxShape*);
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 				void									onParticleBufferRelease(PxParticleBuffer*);
 #endif
 				NpConnectorArray*						acquireConnectorArray();
@@ -261,6 +264,8 @@ private:
 #if PX_SUPPORT_GPU_PHYSX
 				PxHashSet<PxDeformableAttachment*>		mAttachmentTracking;
 				PxHashSet<PxDeformableElementFilter*>	mElementFilterTracking;
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 				PxHashSet<PxParticleBuffer*>			mParticleBufferTracking;
 #endif
 				PxPool2<NpRigidDynamic, 4096>			mRigidDynamicPool;

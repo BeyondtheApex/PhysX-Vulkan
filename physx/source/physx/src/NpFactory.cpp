@@ -5,6 +5,7 @@
 
 #include "geometry/PxGeometryQuery.h"
 #include "NpFactory.h"
+#include "PxParticleBuffer.h"
 #include "NpPhysics.h"
 #include "ScPhysics.h"
 #include "GuHeightField.h"
@@ -90,6 +91,8 @@ void NpFactory::release()
 #if PX_SUPPORT_GPU_PHYSX
 	releaseAll(mAttachmentTracking);
 	releaseAll(mElementFilterTracking);
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	releaseAll(mParticleBufferTracking);
 #endif
 
@@ -456,12 +459,6 @@ PxParticleAndDiffuseBuffer* NpFactory::createParticleAndDiffuseBuffer(PxU32 maxP
 	return buffer;
 }
 
-void NpFactory::addParticleBuffer(PxParticleBuffer* buffer, bool lock)
-{
-	addToTracking(mParticleBufferTracking, buffer, mTrackingMutex, lock);
-	OMNI_PVD_NOTIFY_ADD(buffer);
-}
-
 void NpFactory::releaseParticleBufferToPool(PxParticleBuffer& particleBuffer)
 {
 	PX_ASSERT(particleBuffer.getBaseFlags() & PxBaseFlag::eOWNS_MEMORY);
@@ -474,6 +471,15 @@ void NpFactory::releaseParticleAndDiffuseBufferToPool(PxParticleAndDiffuseBuffer
 	PX_ASSERT(particleBuffer.getBaseFlags() & PxBaseFlag::eOWNS_MEMORY);
 	PxMutex::ScopedLock lock(mParticleAndDiffuseBufferPoolLock);
 	mParticleAndDiffuseBufferPool.destroy(static_cast<NpParticleAndDiffuseBuffer*>(&particleBuffer));
+}
+
+#endif
+
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
+void NpFactory::addParticleBuffer(PxParticleBuffer* buffer, bool lock)
+{
+	addToTracking(mParticleBufferTracking, buffer, mTrackingMutex, lock);
+	OMNI_PVD_NOTIFY_ADD(buffer);
 }
 
 void NpFactory::onParticleBufferRelease(PxParticleBuffer* buffer)

@@ -59,7 +59,23 @@ python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validatio
 
 [PBD 材料公开接口](source/physx/src/NpPhysics.cpp)在 Vulkan 无 CUDA 构建中复用 SDK 的 `NpPBDMaterial`、材料池、主表和事件队列。保持 `PxPhysics::createPBDMaterial`、分页枚举、引用计数及属性访问方式不变。每个场景在 `syncMaterialEvents` 时将事件应用到自己的低层材料表。未启用 CUDA 或 Vulkan 时仍保留原有行为。[公开接口测试](tests/vulkan/ParticleMaterialRegression.h)在原版 CUDA 和 Vulkan 各运行一次，创建 257 个材料，中途和全部创建后分别建一个 GPU 场景，核对 12 个属性的修改，交替推进两个场景，在事件尚未全部处理时释放并重建 129 个材料，最后释放全部材料并检查主表为空。此测试检查公开行为及两场景的事件处理能否完成，未对低层副本做逐字段读回。
 
-这些内核尚未接入公开粒子场景。无 CUDA 构建仍未提供 PBD 粒子系统及粒子缓冲区。仍需实现其余 GPU 约束、刚柔体耦合、弥散粒子生成和回写，将场景材料表上传至设备，并接入缓冲区、回调和场景生命周期。不得将独立内核通过记为粒子系统已可用。
+[Vulkan 粒子缓冲区](include/PxVulkanParticleBuffer.h)使用显式上下文。用 `PxCreateVulkanParticleBuffer(physics, capacity, context)` 和 `PxCreateVulkanParticleAndDiffuseBuffer(physics, capacity, diffuseCapacity, context)` 替换需要 CUDA 管理器的两个工厂调用。返回类型继承原有粒子缓冲区接口，可继续设置活跃粒子数、更新标记、名称及弥散参数。未附加到系统时，扁平数组起始位置和活跃弥散粒子数均为零。常规容量必须为正，弥散容量允许为零。设备范围或分配失败会拒绝创建。
+
+应用应保留带类型的 Vulkan 缓冲区指针，通过 `getVulkanViews()` 借用独立的 `VkBuffer`。位置和逆质量、速度、弥散位置和寿命、弥散速度沿用 `PxVec4`，相位沿用 `PxU32`。弥散容量为零时两个弥散句柄为空。原 CUDA 设备指针访问器报告 `eINVALID_OPERATION` 并返回空值。用 [PxSubmitVulkan](include/PxVulkanDirectGPUAPI.h) 提交命令，调用方负责录制访问屏障，并在释放缓冲区或关闭 SDK 前等候应用提交完成。SDK 拥有内存和句柄，缓冲区持有上下文引用。
+
+[应用侧测试](tests/vulkan/ParticleBufferRegression.h)对 513 个常规粒子和 257 个弥散粒子的设备数组逐字写入和读回，同时检查零弥散容量、越界拒绝、引用保活及内存释放通知。SDK 关闭时自动回收未显式释放的 Vulkan 缓冲区。此测试没有向粒子系统添加缓冲区。
+
+[安装后客户端](tests/vulkan/InstalledClient)不依赖 PhysX 源码路径。Windows 的 MSVC 开发环境中，在工作区根目录运行以下命令。使用 Release 动态库，CMake 通过导入目标传递 Vulkan 后端和无 CUDA 编译选项，应用另外查找 Vulkan 开发包。默认错误回调需链接 PhysXExtensions。
+
+```powershell
+cmake --install out/vk --config release --prefix D:/physx/out/install-vk-pbd
+cmake -S engine/physx/tests/vulkan/InstalledClient -B out/installed-pbd-client -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=D:/physx/out/install-vk-pbd
+cmake --build out/installed-pbd-client
+$env:Path = "D:\physx\out\install-vk-pbd\bin;$env:Path"
+& .\out\installed-pbd-client\ParticleClient.exe
+```
+
+这些内核尚未接入公开粒子场景。无 CUDA 构建仍未提供公开 PBD 粒子系统。仍需实现其余 GPU 约束、刚柔体耦合、弥散粒子生成和回写，将场景材料表上传至设备，并接入缓冲区、回调和场景生命周期。不得将独立内核通过记为粒子系统已可用。
 
 ## 复现
 

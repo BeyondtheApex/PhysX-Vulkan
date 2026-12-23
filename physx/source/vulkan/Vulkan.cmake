@@ -176,6 +176,7 @@ px_compile_compute(ParticleSolve -emit-spirv-via-glsl -capability GLSL_400+GL_AR
 target_sources(PhysX PRIVATE "${_vk_src}/ParticleDensity.cpp")
 px_compile_compute(ParticleFrame -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 target_sources(PhysX PRIVATE "${_vk_src}/ParticleFrame.cpp")
+target_sources(PhysX PRIVATE "${_vk_src}/ParticleBuffer.cpp")
 px_compile_compute(ParticleOrder)
 px_compile_compute(ParticlePredict -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 target_sources(PhysX PRIVATE "${_vk_src}/ParticlePredict.cpp")
