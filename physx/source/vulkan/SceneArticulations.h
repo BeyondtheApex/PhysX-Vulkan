@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "ArticulationInertia.h"
+#include "RigidPartition.h"
 
 namespace physx {
 namespace IG { class IslandSim; }
@@ -8,18 +9,18 @@ namespace Sc { class ArticulationSim; }
 namespace vk {
 class SceneShapes;
 
-// Only independent trees enter this batch. Contact and constraint edges
-// require shared rigid/articulation iterations and cannot be ignored.
 class SceneArticulations
 {
     ArticulationInertia pass;
     PxArray<Sc::ArticulationSim*> owners;
-    enum Slot { Trees, Links, Motion, Joints, State, Scratch, Upload, Download, Count };
+    enum Slot { Trees, Links, Motion, Joints, State, Scratch, External, Work, Upload, Download, Count };
     Buffer buffers[Count];
     PxU32 links=0,dofs=0,mimics=0,tendons=0,attachments=0,error=0;
     ArticulationIterations schedule={};
     VkBufferCopy uploads[State+1]={};
-    float dt=0;
+    articulation::Vec gravityDt={};
+    float dt=0,step=0;
+    bool deferred=false,hasContacts=false,betweenTrees=false;
     bool disableSleep=false;
     bool ready=false;
     bool reserve(Slot slot,PxU64 bytes);
@@ -29,7 +30,13 @@ public:
     ~SceneArticulations();
     bool prepare(SceneShapes& shapes,const IG::IslandSim& sim,const PxVec3& gravity,float timestep,float scale,
                bool tgs,bool substeps,bool split,bool noSleep,PxU32& pos,PxU32& vel);
-    bool solveStandalone(SceneShapes& shapes,PxU32 pos,PxU32 vel);
+    PxU32 linkCount() const { return links; }
+    bool mapContacts(const IG::IslandSim& sim,PxArray<RigidPartition::LinkRange>& ranges,
+                     articulation::LinkContact* properties) const;
+    void thresholdSlots(TgsBodySlot* slots) const;
+    bool configure(ArticulationInertia::ContactSetup* contacts=nullptr);
+    bool recordStandalone(VkCommandBuffer cmd,PxU32 pos,PxU32 vel,bool frictionEveryIteration);
+    const Buffer& state() const { return buffers[State]; }
     const ArticulationIterations* iterations() const { return owners.empty()?nullptr:&schedule; }
     bool recordBegin(VkCommandBuffer cmd);
     bool recordEnd(VkCommandBuffer cmd);

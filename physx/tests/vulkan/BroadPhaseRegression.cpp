@@ -995,6 +995,7 @@ int main(int argc,char** argv)
         for(auto solver:{PxSolverType::eTGS,PxSolverType::ePGS})
             if(!scenesdf::mirrored(*physics,*context,dual,solver,dynamics)) { std::puts("SDF reflection failed"); ok=false; }
     ok &= sceneart::test(*physics,*context,dynamics);
+    ok &= sceneart::linkScenes(*physics,*context,dynamics);
     ok &= std::fclose(dynamics)==0;
     ok &= testManagerChurn(*physics,*context,BoxChurn);
     ok &= testManagerChurn(*physics,*context,PlaneChurn);
@@ -1016,7 +1017,6 @@ int main(int argc,char** argv)
             if(!scenesdf::largePair(*physics,*context,edited,solver)) { std::puts("large SDF pair failed"); ok=false; }
     }
     if(!scenecontacts::stress(*physics,*context)) { std::puts("contact scan stress failed"); ok=false; }
-    if(!sceneart::rejectCoupled(*physics,*context,errors)) { std::puts("articulation contact guard failed"); ok=false; }
     if(!testNoFallback(*physics,errors)) { std::puts("CPU substitution guard failed"); ok=false; }
     for(auto mode : {CpuHull,CpuMesh})
         if(!testRejectedPair(*physics,*context,errors,mode)) { std::puts("geometry guard failed"); ok=false; }

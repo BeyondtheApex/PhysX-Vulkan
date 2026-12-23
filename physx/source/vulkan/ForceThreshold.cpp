@@ -19,11 +19,11 @@ bool ForceThreshold::record(VkCommandBuffer target,const ThresholdStream& s)
         if(!buffers[i]->handle || buffers[i]->size>ctx.properties.limits.maxStorageBufferRange) return false;
         for(PxU32 j=0;j<i;j++) if(buffers[i]->handle==buffers[j]->handle) return false;
     }
-    if(!s.packet.mapped || s.jobs>s.entries || s.jobs>s.managers || !s.bodies || s.capacity<s.bodies-1 ||
+    if(!s.packet.mapped || s.jobs>s.entries || s.jobs>s.managers || !s.bodies || (s.compact?s.capacity!=0:s.capacity<s.bodies-1) ||
        !(s.dt>0) || !PxIsFinite(s.dt) || s.forceOffset%4 || s.forceOffset>s.cache.size ||
        VkDeviceSize(s.forceCount)*4>s.cache.size-s.forceOffset ||
        s.scene.size<FrameStream::bytes(s.capacity,s.bodies) ||
-       s.source.size<VkDeviceSize(s.bodies)*sizeof(TgsPrepBody)+VkDeviceSize(s.entries)*sizeof(TgsManifold) ||
+       s.source.size<(s.compact?0:VkDeviceSize(s.bodies)*sizeof(TgsPrepBody))+VkDeviceSize(s.entries)*sizeof(TgsManifold) ||
        s.scratch.size<s.scratchBytes(s.jobs) || s.packet.size<s.packetBytes(s.jobs)) return false;
 
     updateBindings(buffers,4);
@@ -47,7 +47,7 @@ bool ForceThreshold::record(VkCommandBuffer target,const ThresholdStream& s)
 
     const PxU32 groups=(s.jobs+127)/128,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
     Params p={s.capacity*17,s.bodies,s.entries,s.managers,s.jobs,PxU32(s.forceOffset/4),s.forceCount,
-              width*128,0,1+4*s.jobs,1+3*s.jobs,128,s.dt};
+              width*128,0,1+4*s.jobs,1+3*s.jobs,128,s.dt,s.compact?0u:s.bodies*8};
     auto dispatch=[&]()
     {
         vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);

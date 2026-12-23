@@ -18,6 +18,16 @@ a::Vec quat(const PxQuat& q) { return {q.x,q.y,q.z,q.w}; }
 PxVec3 xyz(a::Vec v) { return PxVec3(v.x,v.y,v.z); }
 }
 
+void SceneArticulations::thresholdSlots(TgsBodySlot* slots) const
+{
+    for(auto* owner:owners)
+    {
+        const auto& data=owner->getArticulationData();
+        for(PxU32 i=0;i<data.getLinkCount();++i,++slots)
+            slots->reportThreshold=data.getLink(i).bodyCore->contactReportThreshold;
+    }
+}
+
 SceneArticulations::~SceneArticulations()
 {
     for(Buffer& buffer:buffers) buffer.destroy(pass.device);
@@ -238,15 +248,64 @@ bool SceneArticulations::prepare(SceneShapes& shapes,const IG::IslandSim& sim,co
         total+=sizes[i];
         if(!reserve(Slot(i),i==State?2*bank:sizes[i])) return false;
     }
-    if(!reserve(Scratch,pass.bytes(count,links,dofs,true,0,0,true,true,true,mimics,attachments)) ||
-       !reserve(Upload,total) || !reserve(Download,16+bank+jointBytes) || !pack(shapes,1.f/scale,offsets)) return false;
+    if(!reserve(Upload,total) || !reserve(Download,16+bank+jointBytes) || !pack(shapes,1.f/scale,offsets)) return false;
     shapes.endLinks(buffers[State],count,links);
-    const float step=tgs?dt/float(pos):dt;
-    const ArticulationInertia::JointSetup setup={buffers[Joints],step,tgs,true,true,&buffers[State],mimics,tendons,attachments};
+    step=tgs?dt/float(pos):dt;
+    gravityDt=vec(gravity,dt);
     Dy::BiasCoefficientCollection bias;
     bias.set(true,tgs,pos);
     schedule={&pass,bias.articulation,tgs,tgs && substeps,split};
-    return pass.prepare(count,links,dofs,vec(gravity,dt),schedule.substeps,true,buffers[Trees],buffers[Links],
+    return true;
+}
+
+bool SceneArticulations::mapContacts(const IG::IslandSim& sim,PxArray<RigidPartition::LinkRange>& ranges,
+                                     a::LinkContact* properties) const
+{
+    if(!ranges.resize(sim.getNbNodes())) return false;
+    PxMemZero(ranges.begin(),size_t(ranges.size())*sizeof(RigidPartition::LinkRange));
+    const auto* nodes=sim.getActiveNodes(IG::Node::eARTICULATION_TYPE);
+    PxU32 at=0;
+    for(PxU32 t=0;t<owners.size();++t)
+    {
+        const auto& data=owners[t]->getArticulationData();
+        if(nodes[t].index()>=ranges.size()) return false;
+        ranges[nodes[t].index()]={at,data.getLinkCount()};
+        for(PxU32 i=0;i<data.getLinkCount();++i)
+        {
+            const auto& core=*data.getLink(i).bodyCore;
+            properties[at++]={core.maxPenBias,core.offsetSlop,{}};
+        }
+    }
+    return at==links;
+}
+
+bool SceneArticulations::configure(ArticulationInertia::ContactSetup* contacts)
+{
+    const PxU32 count=owners.size();
+    if(!count) return !contacts;
+    ArticulationInertia::JointSetup setup={buffers[Joints],step,schedule.tgs,true,true,&buffers[State],mimics,tendons,attachments};
+    PxU64 bytes=pass.bytes(count,links,dofs,true,0,0,true,true,true,mimics,attachments);
+    hasContacts=contacts!=nullptr;
+    deferred=contacts && contacts->pool && contacts->pool->mixed;
+    betweenTrees=contacts && contacts->pool && !deferred;
+    if(contacts)
+    {
+        auto& c=*contacts;
+        setup.contacts=&c;
+        bytes+=pass.contactBytes(c.patches,c.points,c.staticCount?links:0,c.selfCount?count:0)+
+               c.history->claimBytes()+(c.reports?c.reports->claimBytes():0);
+        if(c.groups)
+        {
+            const PxU64 slots=PxU64(count)*c.groups;
+            if(slots>PX_MAX_U32 || !reserve(External,PxU64(count)*sizeof(a::ImpulseRange)+slots*sizeof(a::ImpulseSlab)) ||
+               !reserve(Work,pass.contactWorkBytes(c.bodies,c.patches,PxU32(slots),count,true))) return false;
+            setup.externalImpulses=&buffers[External];
+            setup.slabs=PxU32(slots);
+            c.work=&buffers[Work];
+        }
+    }
+    if(!reserve(Scratch,bytes)) return false;
+    return pass.prepare(count,links,dofs,gravityDt,schedule.substeps,true,buffers[Trees],buffers[Links],
                         buffers[Motion],buffers[Scratch],nullptr,0,0,&setup);
 }
 
@@ -255,26 +314,25 @@ bool SceneArticulations::recordBegin(VkCommandBuffer cmd)
     if(owners.empty()) return true;
     for(PxU32 i=0;i<=State;++i)
         vkCmdCopyBuffer(cmd,buffers[Upload].handle,buffers[i].handle,1,&uploads[i]);
-    return pass.recordScene(cmd);
+    // Mixed preparation needs the rigid frames produced by TgsFrame::gather.
+    return deferred || pass.recordScene(cmd);
 }
 
-bool SceneArticulations::solveStandalone(SceneShapes& shapes,PxU32 pos,PxU32 vel)
+bool SceneArticulations::recordStandalone(VkCommandBuffer cmd,PxU32 pos,PxU32 vel,bool frictionEveryIteration)
 {
     if(owners.empty()) return true;
-    if(!pass.begin() || !recordBegin(pass.cmd)) return false;
-    const float step=schedule.tgs?dt/float(pos):dt;
     float elapsed=0;
     for(PxU32 i=0;i<pos+vel;++i)
     {
         const bool velocity=i>=pos;
-        if(!schedule.beforeContacts(pass.cmd,elapsed,velocity) ||
-           !schedule.afterContacts(pass.cmd,elapsed,velocity,i+1==pos)) return false;
+        const bool friction=velocity || schedule.tgs || frictionEveryIteration || pos-i<=3;
+        if(!schedule.beforeContacts(cmd,elapsed,velocity)) return false;
+        if(betweenTrees && (!pass.recordOutputVelocity(cmd) ||
+           !pass.recordCoupledContacts(cmd,elapsed,velocity,friction))) return false;
+        if(!schedule.afterContacts(cmd,elapsed,velocity,i+1==pos,friction)) return false;
         if(schedule.tgs && !velocity) elapsed+=step;
     }
-    if(!recordEnd(pass.cmd) || !shapes.record(pass.cmd,buffers[State],0,0,0) || !pass.finish() ||
-       !validate()) return false;
-    error=shapes.publish();
-    return error==0;
+    return !hasContacts || pass.recordContactReports(cmd);
 }
 
 bool SceneArticulations::recordEnd(VkCommandBuffer cmd)

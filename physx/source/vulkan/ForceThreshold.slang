@@ -6,6 +6,7 @@ struct Params {
     uint jobs,firstForce,forceCount,width;
     uint stage,src,dst,run;
     float dt;
+    uint manifoldBase;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> scene;
@@ -28,7 +29,7 @@ uint4 gather(uint id)
     // regenerate a distinct patch for every point.
     if(job.x>=p.entries || job.y==0 || job.y>896 || job.y>p.entries-job.x ||
        job.z>=p.managers || job.w>1) return reject(1,id);
-    uint first=p.bodies*8+7*job.x;
+    uint first=p.manifoldBase+7*job.x;
     uint2 ids=source[first].xy;
     if(any(ids>=p.bodies) || ids.x==ids.y) return reject(2,id);
     uint4 a=scene[p.slots+ids.x*2],b=scene[p.slots+ids.y*2];

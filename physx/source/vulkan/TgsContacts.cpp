@@ -24,7 +24,7 @@ bool TgsContacts::prepare(const AverageParams& p, const ContactStream& stream, c
     if(!p.bodies || p.averageBase%192 || p.outputBase!=output || bytes>stream.data.size ||
        (stream.staticCount && !stream.staticWidth) ||
        (count ? (!stream.partitions || !stream.ends || stream.ends[stream.partitions-1]!=count)
-              : (!stream.staticCount || stream.partitions || p.slabs!=1)))
+              : (!stream.staticCount || stream.partitions || (p.slabs!=1 && !p.articulations))))
         return false;
     for(PxU32 i=1;i<stream.partitions;++i)
         if(stream.ends[i]<stream.ends[i-1]) return false;

@@ -22,7 +22,7 @@ class TgsBodies final : public ComputePass
     void mergeStage(MergeStage phase,PxU32 count);
     void mergeRoutes();
     void solveRigidPartition(PxU32 partition);
-    PxU32 rigidPartitions() const { return contacts.partitions; }
+    PxU32 rigidPartitions() const { return hasContacts?contacts.partitions:0; }
     TgsContacts contacts;
     TgsRouting routing;
     TgsPrep prep;
@@ -80,10 +80,16 @@ public:
         PX_ASSERT(raw.plan);
         return statusBytes(p,&stream,&raw)-raw.plan->tableBytes()-stream.patches(p)*12-4;
     }
+    // Mixed routing borrows one status word per rigid slab, including
+    // frames where only the extended stream has dynamic contacts.
+    static VkDeviceSize mixedBytes(const AverageParams& p)
+    {
+        return (1+p.averageBase/3+PxU64(p.bodies)*p.slabs)*sizeof(PxU32);
+    }
     bool initialize(const AverageParams& p, const Buffer& velocities, const Buffer& refs, const Buffer& active,
                     const Buffer& bodies, const Buffer& status, TgsVector gravityStepDt, float invDt,
                     const ContactStream* stream=NULL, const PrepStream* raw=NULL,const FrameStream* input=NULL,
-                    ArticulationInertia* shared=nullptr);
+                    ArticulationInertia* shared=nullptr,bool gatherLinks=false);
     // Record after publishing link velocities. Both streams contribute to
     // one active mask and one average. Static rigid jobs execute last.
     bool solveMixedContacts(float elapsed,bool velocityIteration,bool friction);

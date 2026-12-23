@@ -298,46 +298,225 @@ static bool run(PxPhysics& physics,DeviceContext& context,unsigned mode,FILE* tr
     std::printf("public articulation mode %u %s\n",mode,ok?"passed":"FAILED");
     return ok;
 }
-#ifndef TEST_CUDA
-// An independent articulation solve is invalid once a contact impulse
-// can cross into the rigid solver. No velocities or poses may leak out.
-static bool rejectCoupled(PxPhysics& physics,DeviceContext& context,Errors& errors)
+struct EditLink : PxContactModifyCallback
+{
+    unsigned edits=0;
+    void onContactModify(PxContactModifyPair* pairs,PxU32 count) override
+    {
+        for(unsigned i=0;i<count;++i)
+            for(unsigned j=0;j<pairs[i].contacts.size();++j)
+            {
+                pairs[i].contacts.setTargetVelocity(j,PxVec3(.2f,0,0));
+                ++edits;
+            }
+    }
+};
+struct LinkLog : ContactLog
+{
+    unsigned events=0;
+    void onContact(const PxContactPairHeader& h,const PxContactPair* pairs,PxU32 count) override
+    {
+        ContactLog::onContact(h,pairs,count);
+        for(unsigned i=0;i<count;++i) events|=PxU32(pairs[i].events)&thresholds::mask;
+    }
+};
+// Through the public simulation API. Include a frame with no ordinary
+// manifolds and a stack that exchanges impulses between both streams.
+static bool coupled(PxPhysics& physics,DeviceContext& context,unsigned mode,unsigned kind,FILE* trace)
 {
     Dispatcher dispatcher;
+    LinkLog log;
+    EditLink edit;
+    const bool impact=kind==1 || kind==3 || kind==7;
+    const bool dynamic=kind==1 || kind==2 || kind==7;
     PxSceneDesc desc(physics.getTolerancesScale());
     desc.cpuDispatcher=&dispatcher;
-    desc.gravity=PxVec3(0,-9.81f,0);
-    desc.filterShader=filter;
+    desc.gravity=PxVec3(0,impact?0.f:-9.81f,0);
+    desc.filterShader=kind==5?modification::filterPairs:kind==7?thresholds::report:notifyContacts;
+    if(kind==5) desc.contactModifyCallback=&edit;
+    desc.simulationEventCallback=&log;
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
-    desc.solverType=PxSolverType::eTGS;
+    desc.solverType=mode&1?PxSolverType::eTGS:PxSolverType::ePGS;
+    if(mode&2) desc.flags|=PxSceneFlag::eSOLVE_ARTICULATION_CONTACT_LAST;
+    if(mode&4) desc.flags|=PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
+#ifdef TEST_CUDA
+    desc.cudaContextManager=&context;
+    auto* scene=physics.createScene(desc);
+#else
     auto* scene=PxCreateVulkanScene(physics,desc,context);
+#endif
     if(!scene) return false;
     auto* art=physics.createArticulationReducedCoordinate();
-    auto* material=physics.createMaterial(.4f,.3f,.1f);
+    auto* material=physics.createMaterial(.5f,.5f,0);
     if(!art || !material) return false;
-    auto* link=art->createLink(nullptr,PxTransform(PxIdentity));
-    auto* body=physics.createRigidDynamic(PxTransform(PxVec3(.8f,0,0)));
+    const bool high=impact || kind==2;
+    auto* link=art->createLink(nullptr,PxTransform(PxVec3(0,high?1.5f:.5f,0)));
+    if(kind==4)
+    {
+        art->setArticulationFlag(PxArticulationFlag::eFIX_BASE,true);
+        link=art->createLink(link,PxTransform(PxVec3(0,.5f,0)));
+        if(!link) return false;
+        auto* joint=link->getInboundJoint();
+        joint->setParentPose(PxTransform(PxIdentity));
+        joint->setChildPose(PxTransform(PxIdentity));
+        joint->setJointType(PxArticulationJointType::ePRISMATIC);
+        joint->setMotion(PxArticulationAxis::eY,PxArticulationMotion::eFREE);
+    }
+    auto* other=kind==3?physics.createArticulationReducedCoordinate():nullptr;
+    auto* peer=other?other->createLink(nullptr,PxTransform(PxVec3(0,.5f,0))):nullptr;
+    if(peer) peer->setLinearDamping(0);
+    auto* body=dynamic?physics.createRigidDynamic(PxTransform(PxVec3(0,.5f,0))):nullptr;
+    const PxTransform base(PxVec3(0,-.5f,0));
+    PxRigidActor* ground=impact?nullptr:kind==6?static_cast<PxRigidActor*>(physics.createRigidDynamic(base)):
+                                                static_cast<PxRigidActor*>(physics.createRigidStatic(base));
+    if(kind==6 && ground) static_cast<PxRigidDynamic*>(ground)->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,true);
+    if(kind==7 && body) body->setContactReportThreshold(1.f);
     auto* shape=physics.createShape(PxSphereGeometry(.5f),*material);
-    if(!link || !body || !shape || !body->attachShape(*shape) || !link->attachShape(*shape) ||
-       !scene->addArticulation(*art) || !scene->addActor(*body)) return false;
+    if(!link || !shape || !link->attachShape(*shape) || (dynamic && (!body || !body->attachShape(*shape)))) return false;
+    if(kind==3 && (!peer || !peer->attachShape(*shape) || !scene->addArticulation(*other))) return false;
     shape->release();
-    errors.expectedCode=PxErrorCode::eINTERNAL_ERROR;
-    errors.expectedError="contact partition";
-    PxU32 state=0;
-    bool ok=scene->simulate(1.f/60.f) && scene->fetchResults(true,&state);
-    ok &= !errors.expectedError && state==PxU32(PxErrorCode::eINTERNAL_ERROR) &&
-          link->getGlobalPose().p.isZero() && link->getLinearVelocity().isZero() &&
-          body->getGlobalPose().p==PxVec3(.8f,0,0) && body->getLinearVelocity().isZero();
-    errors.expectedCode=PxErrorCode::eINVALID_OPERATION;
-    errors.expectedError=nullptr;
-    body->release();
+    if(ground)
+    {
+        auto* box=physics.createShape(PxBoxGeometry(4,.5f,4),*material);
+        if(!box || !ground->attachShape(*box) || !scene->addActor(*ground)) return false;
+        box->release();
+    }
+    link->setLinearDamping(0);
+    link->setAngularDamping(0);
+    art->setSolverIterationCounts(8,2);
+    art->setSleepThreshold(0);
+    if(!scene->addArticulation(*art) || (body && !scene->addActor(*body))) return false;
+    if(impact) art->setRootLinearVelocity(PxVec3(0,-1,0));
+    if(!kind) art->setRootLinearVelocity(PxVec3(.25f,0,0));
+    bool ok=true;
+    for(unsigned frame=0;frame<16 && ok;++frame)
+    {
+        log=LinkLog();
+        PxU32 state=0;
+        ok=scene->simulate(1.f/60.f) && scene->fetchResults(true,&state) && !state && log.valid;
+        const auto v=link->getLinearVelocity(),p=link->getGlobalPose().p;
+        const float vy=body?body->getLinearVelocity().y:peer?peer->getLinearVelocity().y:0.f;
+        const unsigned pairs=kind==2?2:1;
+        ok &= log.found==(frame?0:pairs) && log.persist==(frame?pairs:0) && !log.lost && log.points==pairs;
+        ok &= p.isFinite() && v.isFinite() && PxIsFinite(vy);
+        if(impact) ok &= PxAbs(v.y+.5f)<.0001f && PxAbs(vy+.5f)<.0001f;
+        else ok &= log.impulse>0 && p.y>(high?1.49f:.49f);
+        if(kind==5) ok &= edit.edits==frame+1;
+        if(kind==7) ok &= log.events==(frame==0?thresholds::found:frame==1?thresholds::lost:0);
+        if(trace) std::fprintf(trace,"coupled %u %u %u %u %u %u %u %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n",
+            mode,kind,frame,log.found,log.persist,log.lost,log.points,log.anchors,log.events,p.x,p.y,v.x,v.y,
+            link->getAngularVelocity().z,vy,log.impulse,log.friction);
+        if(!ok) std::printf("coupled %u %u frame %u status %u events %u %u %u points %u anchors %u y %.9g v %.9g %.9g impulses %.9g %.9g\n",
+            mode,kind,frame,state,log.found,log.persist,log.lost,log.points,log.anchors,p.y,v.y,vy,log.impulse,log.friction);
+    }
+    if(body) body->release();
+    if(other) other->release();
+    if(ground) ground->release();
     art->release();
     material->release();
     scene->release();
     return ok;
 }
+// Two siblings on independent prismatic axes. With internal collisions
+// disabled they pass through each other. With contacts the moving mass
+// transfers half its momentum to its sibling through a single normal row.
+static bool siblings(PxPhysics& physics,DeviceContext& context,unsigned mode,bool disabled,bool compliant)
+{
+    Dispatcher dispatcher;
+    ContactLog log;
+    PxSceneDesc desc(physics.getTolerancesScale());
+    desc.cpuDispatcher=&dispatcher;
+    desc.gravity=PxVec3(0);
+    desc.filterShader=notifyContacts;
+    desc.simulationEventCallback=&log;
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.solverType=mode&1?PxSolverType::eTGS:PxSolverType::ePGS;
+    if(mode&2) desc.flags|=PxSceneFlag::eSOLVE_ARTICULATION_CONTACT_LAST;
+    if(mode&4) desc.flags|=PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS;
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+#ifdef TEST_CUDA
+    desc.cudaContextManager=&context;
+    auto* scene=physics.createScene(desc);
+#else
+    auto* scene=PxCreateVulkanScene(physics,desc,context);
 #endif
+    if(!scene) return false;
+    auto* art=physics.createArticulationReducedCoordinate();
+    auto* material=physics.createMaterial(.5f,.5f,0);
+    if(!art || !material) return false;
+    art->setArticulationFlag(PxArticulationFlag::eFIX_BASE,true);
+    art->setArticulationFlag(PxArticulationFlag::eDISABLE_SELF_COLLISION,disabled);
+    auto* root=art->createLink(nullptr,PxTransform(PxIdentity));
+    if(!root) return false;
+    PxArticulationLink* kids[2];
+    const auto axis=PxArticulationAxis::eX;
+    for(unsigned i=0;i<2;i++)
+    {
+        const PxTransform pose(PxVec3(float(i),0,0));
+        auto* kid=kids[i]=art->createLink(root,pose);
+        auto* sphere=physics.createShape(PxSphereGeometry(.5f),*material);
+        if(!kid || !sphere || !kid->attachShape(*sphere)) return false;
+        sphere->release();
+        // Zero CFM supplies an independent analytic equal-mass impact.
+        if(!compliant) kid->setCfmScale(0);
+        kid->setLinearDamping(0);
+        kid->setAngularDamping(0);
+        auto* joint=kid->getInboundJoint();
+        joint->setParentPose(pose);
+        joint->setChildPose(PxTransform(PxIdentity));
+        joint->setJointType(PxArticulationJointType::ePRISMATIC);
+        joint->setMotion(axis,PxArticulationMotion::eFREE);
+        joint->setJointVelocity(axis,i?0.f:1.f);
+    }
+    if(!scene->addArticulation(*art)) return false;
+    bool ok=true;
+    float transferred=0;
+    for(unsigned frame=0;frame<8 && ok;++frame)
+    {
+        log=ContactLog();
+        PxU32 state=0;
+        ok=scene->simulate(1.f/64.f) && scene->fetchResults(true,&state) && !state && log.valid;
+        const unsigned count=disabled?0:1;
+        ok &= log.found==(frame?0:count) && log.persist==(frame?count:0) && !log.lost && log.points==count;
+        // The default CFM leaves a small separating speed in TGS.
+        // Independently match the SDK impact impulse and both momenta.
+        const float target=(compliant && (mode&1))?.500002444f:.5f;
+        const float expected=frame || disabled?0.f:target;
+        ok &= PxAbs(log.impulse-expected)<2e-6f;
+        transferred+=log.impulse;
+        for(unsigned i=0;i<2;i++)
+        {
+            const float speed=i?transferred:1.f-transferred;
+            ok &= PxAbs(kids[i]->getLinearVelocity().x-speed)<2e-6f &&
+                  PxAbs(kids[i]->getGlobalPose().p.x-(float(i)+speed*float(frame+1)/64))<2e-6f;
+        }
+        if(!ok) std::printf("siblings %u %d compliant %d frame %u status %u events %u %u %u points %u vx %.9g %.9g x %.9g %.9g impulse %.9g\n",
+            mode,int(disabled),int(compliant),frame,state,log.found,log.persist,log.lost,log.points,kids[0]->getLinearVelocity().x,
+            kids[1]->getLinearVelocity().x,kids[0]->getGlobalPose().p.x,kids[1]->getGlobalPose().p.x,log.impulse);
+    }
+    art->release();
+    material->release();
+    scene->release();
+    return ok;
+}
+static bool linkScenes(PxPhysics& physics,DeviceContext& context,FILE* trace)
+{
+    bool ok=true;
+    for(unsigned mode:{0u,1u,2u,3u,5u,7u})
+    {
+        for(bool disabled:{false,true})
+            for(bool compliant:{false,true}) ok &= siblings(physics,context,mode,disabled,compliant);
+        for(unsigned kind=0;kind<7;++kind) ok &= coupled(physics,context,mode,kind,trace);
+#ifndef TEST_CUDA
+        // The stock 5.9.1 CUDA PGS solver reports error 700 on this
+        // threshold case. Check the public event contract independently.
+        ok &= coupled(physics,context,mode,7,nullptr);
+#endif
+    }
+    std::printf("public link contacts, 192 sibling frames and 672 shared contact frames %s\n",ok?"passed":"FAILED");
+    return ok;
+}
 static bool sleep(PxPhysics& physics,DeviceContext& context,bool tgs,FILE* trace)
 {
     Dispatcher dispatcher;

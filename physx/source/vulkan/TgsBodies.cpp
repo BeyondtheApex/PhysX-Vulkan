@@ -31,8 +31,9 @@ bool TgsBodies::init()
 
 bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, const Buffer& refs, const Buffer& active,
                            const Buffer& bodies, const Buffer& status, TgsVector gravityStepDt, float invDt,
-                           const ContactStream* stream, const PrepStream* raw,const FrameStream* input,ArticulationInertia* shared)
+                           const ContactStream* stream, const PrepStream* raw,const FrameStream* input,ArticulationInertia* shared,bool gatherLinks)
 {
+    if(gatherLinks && (!input || !shared)) return false;
     coupled=nullptr;
     hasFrame = hasContacts = hasPrep = false;
     const PxU64 total = PxU64(p.start)+p.bodies;
@@ -103,14 +104,15 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     if(shared)
     {
         const auto& r=shared->rp;
-        if(&shared->ctx!=&ctx || !shared->sharedPool || !shared->routesPrepared || !shared->output ||
-           !stream || shared->p.stepDt!=gravityStepDt.w || p.start!=r.start || total!=r.bodies ||
+        if(&shared->ctx!=&ctx || !shared->sharedPool || (!gatherLinks && !shared->routesPrepared) || !shared->output ||
+           (!stream && !input) || mixedBytes(p)>status.size || shared->p.stepDt!=gravityStepDt.w || p.start!=r.start || total!=r.bodies ||
            p.slabs!=r.groups || p.articulations!=shared->p.trees || p.averageBase!=r.averageBase ||
            p.outputBase!=r.outputBase || (input && input->pgs==bool(r.tgs)) ||
            shared->sharedHandles[10]!=active.handle || shared->sharedHandles[11]!=velocities.handle) return false;
         for(PxU32 i=0;i<count;++i)
         {
             if(all[i]==&active || all[i]==&velocities) continue;
+            if(gatherLinks && raw && all[i]==&raw->cache && raw->cache.handle==shared->sharedHandles[13]) continue;
             for(VkBuffer handle:shared->sharedHandles)
                 if(handle==all[i]->handle) return false;
         }
@@ -173,6 +175,20 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     dependency(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
     hasFrame=input!=NULL;
     if(hasFrame) frame.gather(cmd);
+    if(gatherLinks)
+    {
+        // Copy the actual device-generated velocities, inertia and clamps
+        // before either solver starts. Kinematics occupy the same prefix.
+        VkMemoryBarrier barrier={};
+        barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
+        const VkBufferCopy copy={0,0,total*sizeof(TgsPrepBody)};
+        vkCmdCopyBuffer(cmd,input->frames.handle,shared->sharedHandles[8],1,&copy);
+        if(!shared->recordScene(cmd) || !shared->routesPrepared) return false;
+    }
     if(jointInput && jointInput->d6)
     {
         contacts.d6Prep.record(cmd,contacts.params.firstJoint);
@@ -203,7 +219,7 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     else dispatch(Validate);
     if(shared)
     {
-        const Buffer* bindings[]={&stream->data,&shared->sharedScratch,&shared->sharedRefs,&status};
+        const Buffer* bindings[]={stream?&stream->data:&input->frames,&shared->sharedScratch,&shared->sharedRefs,&status};
         merge.updateBindings(bindings,4);
         coupled=shared;
         routeGeneration=shared->routeGeneration;
@@ -233,11 +249,11 @@ void TgsBodies::mergeRoutes()
     const PxU32 slots=(mp.total-mp.start)*mp.slabs;
     mergeStage(Reset,slots);
     const auto& ends=coupled->ends;
-    const PxU32 count=PxMax(ends.size(),contacts.partitions);
+    const PxU32 count=PxMax(ends.size(),rigidPartitions());
     for(PxU32 i=0;i<count;++i)
     {
         mp.partition=i;
-        mp.rigidCount=i<contacts.partitions?contacts.ends[i]*32-mp.rigidFirst:0;
+        mp.rigidCount=i<rigidPartitions()?contacts.ends[i]*32-mp.rigidFirst:0;
         mp.extCount=i<ends.size()?ends[i]-mp.extFirst:0;
         mergeStage(Claim,mp.rigidCount+mp.extCount);
         mp.rigidFirst+=mp.rigidCount;
@@ -249,7 +265,7 @@ void TgsBodies::mergeRoutes()
 }
 void TgsBodies::solveRigidPartition(PxU32 i)
 {
-    if(i>=contacts.partitions) return;
+    if(i>=rigidPartitions()) return;
     dependency(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT);
     contacts.dispatch(cmd,TgsContacts::Solve,i?contacts.ends[i-1]:0,contacts.ends[i]);
 }
@@ -258,7 +274,7 @@ bool TgsBodies::solveMixedContacts(float elapsed,bool velocityIteration,bool fri
     if(!coupled || !coupled->sharedPool || !coupled->velocityPublished || routeGeneration!=coupled->routeGeneration) return false;
     contacts.params.skipFriction=PxU32(!friction);
     if(!coupled->recordPool(cmd,elapsed,velocityIteration,friction,true,true,this)) return false;
-    contacts.solveStatic(cmd);
+    if(hasContacts) contacts.solveStatic(cmd);
     return true;
 }
 

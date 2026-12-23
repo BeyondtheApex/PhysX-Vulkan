@@ -512,6 +512,28 @@ def compare_sdf_collisions(reference, candidate):
               f"rotation {max(w[6:10]):.9g} velocity {max(w[3], *w[10:]):.9g}")
 
 
+def compare_link_contacts(expected, actual):
+    layout = [(mode, kind, frame) for mode in (0, 1, 2, 3, 5, 7)
+              for kind in range(7) for frame in range(16)]
+    n = len(layout)
+    if min(len(expected), len(actual)) < n:
+        raise ValueError("Missing public articulation contact records")
+    worst = 0.0
+    for key, a, b in zip(layout, expected[-n:], actual[-n:]):
+        left, right = a.split(), b.split()
+        if (len(left) != 18 or len(right) != 18 or left[:10] != right[:10]
+                or left[:4] != ["coupled", *map(str, key)]):
+            raise ValueError(f"Link contact counts or events differ at {key}: {a} / {b}")
+        for x, y in zip(left[10:], right[10:]):
+            delta = abs(float(x)-float(y))
+            if not math.isfinite(delta) or delta > 2e-6:
+                raise ValueError(f"Link contact state or impulses differ at {key}: {a} / {b}")
+            worst = max(worst, delta)
+    print(f"Public link contacts {n} frames, max abs {worst:.9g}")
+    del expected[-n:]
+    del actual[-n:]
+
+
 def compare_articulations(expected, actual):
     # Each active tree reports sleep, three scalars per DOF and 25 per link.
     layout = [("art", mode, frame, tree, 108 if tree < 2 else 114)
@@ -622,6 +644,7 @@ def compare_scenes(reference: Path, candidate: Path):
              "face 0 impulse", "face 1 impulse", "face 2 impulse", "face 3 impulse")
     expected = reference.read_text(encoding="ascii").splitlines()
     actual = candidate.read_text(encoding="ascii").splitlines()
+    compare_link_contacts(expected, actual)
     compare_articulations(expected, actual)
     frames = 31*160
     if len(expected) <= frames or len(expected) != len(actual):

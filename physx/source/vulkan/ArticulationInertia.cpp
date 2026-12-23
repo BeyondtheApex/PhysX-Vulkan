@@ -122,9 +122,9 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
     if(packed)
     {
         const AverageParams& poolLayout=packed->layout;
-        if(!groups || !poolLayout.start || poolLayout.start>=bodies || poolLayout.bodies!=bodies-poolLayout.start ||
+        if(!groups || !poolLayout.start || poolLayout.start>bodies || (!poolLayout.bodies && packed->mixed) || poolLayout.bodies!=bodies-poolLayout.start ||
            poolLayout.articulations!=trees || poolLayout.slabs!=groups ||
-           poolLayout.averageBase%96 || (!packed->mixed && poolLayout.averageBase<192*((PxU64(dynamicCount)+31)/32)) ||
+           poolLayout.averageBase%96 || (!packed->mixed && poolLayout.bodies && poolLayout.averageBase<192*((PxU64(dynamicCount)+31)/32)) ||
            !packed->ring || packed->ring>32 || (packed->ring&(packed->ring-1)) ||
            !packed->ends || !packed->partitions ||
            (packed->mixed?!setup->slabs:packed->partitions>dynamicCount) ||
@@ -399,6 +399,7 @@ void ArticulationInertia::recordPreparation(VkCommandBuffer target,bool continui
             ++routeGeneration;
             routesPrepared=true;
         }
+        else if(!ends.empty() && rp.start==rp.bodies) routesPrepared=true;
         else if(!ends.empty())
         {
             recordRigid(target,Clear,0,(rp.bodies-rp.start)*rp.groups);
@@ -475,6 +476,7 @@ bool ArticulationInertia::recordContactReports(VkCommandBuffer target)
 
 void ArticulationInertia::recordRigid(VkCommandBuffer target,RigidStage stage,PxU32 first,PxU32 count)
 {
+    if(!count) return;
     rp.first=first;
     rp.count=count;
     rp.stage=stage;
@@ -523,9 +525,9 @@ bool ArticulationInertia::recordPool(VkCommandBuffer target,float elapsed,bool v
         }
         if(scene) scene->solveRigidPartition(i);
         if(first==end) continue;
-        recordRigid(target,scene?GatherShared:Gather,first,end-first);
+        if(slots) recordRigid(target,scene?GatherShared:Gather,first,end-first);
         if(!solvePartition(target,first,end-first,elapsed,velocityPass,friction,route,true)) return false;
-        recordRigid(target,scene?ForwardShared:Forward,first,end-first);
+        if(slots) recordRigid(target,scene?ForwardShared:Forward,first,end-first);
         first=end;
     }
     if(coupled && (!recordSolver(target,contactSolve,40,0) || !recordExternalImpulses(target))) return false;

@@ -12,15 +12,15 @@ class TgsPartitionPlan
     struct Span { PxU32 firstLane, count; };
     PxArray<Span> spans;
     PxArray<PxU32> cumulative;
-    PxU32 entries = 0, width = 0;
+    PxU32 entries = 0, width = 0, staticSlabs = 1;
 public:
     bool build(const PxU32* counts, PxU32 partitions, PxU32 maxPartitions);
-    void staticOnly() { entries=0; width=1; spans.clear(); cumulative.clear(); }
+    void staticOnly(PxU32 limit=1,PxU32 groups=1) { entries=0; width=limit; staticSlabs=groups; spans.clear(); cumulative.clear(); }
     PxU32 count() const { return entries; }
     PxU32 maxPartitions() const { return width; }
     PxU32 partitions() const { return cumulative.size(); }
     const PxU32* ends() const { return cumulative.begin(); }
-    PxU32 slabs() const { return width ? PxMax(1u,(spans.size()+width-1)/width) : 0; }
+    PxU32 slabs() const { return !width ? 0 : spans.empty() ? staticSlabs : (spans.size()+width-1)/width; }
     PxU32 batches() const { return cumulative.empty() ? 0 : cumulative.back(); }
     VkDeviceSize tableBytes() const { return spans.size()*sizeof(Span); }
 };

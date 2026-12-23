@@ -88,12 +88,14 @@ public:
         PxU32 indices,previousBase,previousCount,currentBase;
         PxU32 forceCount,reportCount;
         float offset,correlation;
+        // Ordinary rigid patches may follow this span in the scene cache.
+        PxU32 trailingPatches=0;
         PxU64 indexBytes() const { return 16*((PxU64(indices)+3)/4); }
         PxU64 claimBytes() const { return 16*((PxU64(forceCount)+reportCount+127)/128); }
         PxU64 reportOffset(PxU32 patches) const
         {
             const PxU64 old=previousCount?PxU64(previousBase)+previousCount:0;
-            return PxMax(old,PxU64(currentBase)+patches)*sizeof(TgsFrictionCache);
+            return PxMax(old,PxU64(currentBase)+patches+trailingPatches)*sizeof(TgsFrictionCache);
         }
         PxU64 bytes(PxU32 patches) const
         {

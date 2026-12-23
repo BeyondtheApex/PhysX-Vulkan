@@ -435,7 +435,7 @@ bool RigidPartition::plan(TgsPartitionPlan& result,PxU32 limit,LinkPlan* links)
     PxU32 m=s.linkGroups.size();
     while(m && s.linkGroups[m-1].empty()) --m;
     const PxU32 total=PxMax(n,m);
-    if(!n) result.staticOnly();
+    if(!n) result.staticOnly(m?limit:1,PxMax(1u,(m+limit-1)/limit));
     else
     {
         if(!counts.resize(total)) return false;

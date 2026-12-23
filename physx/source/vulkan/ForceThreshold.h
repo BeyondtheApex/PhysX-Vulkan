@@ -28,6 +28,9 @@ struct ThresholdStream
     PxU32 capacity,bodies,entries,managers,jobs,forceCount;
     VkDeviceSize forceOffset;
     float dt;
+    // Mixed scenes supply solver-indexed slots and a compact copy of
+    // selected manifolds with neither sparse-scene nor prep-body prefix.
+    bool compact=false;
     static VkDeviceSize scratchBytes(PxU32 n) { return 16+VkDeviceSize(n)*80; }
     static VkDeviceSize packetBytes(PxU32 n) { return 16+VkDeviceSize(n)*sizeof(ThresholdEvent); }
 };
@@ -39,6 +42,7 @@ class ForceThreshold final : public ComputePass
         PxU32 jobs,firstForce,forceCount,width;
         PxU32 stage,src,dst,run;
         float dt;
+        PxU32 manifoldBase;
     };
 public:
     explicit ForceThreshold(Context& ctx) : ComputePass(ctx) {}
