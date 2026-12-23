@@ -286,4 +286,44 @@ struct Batch
             for(auto& frame:frames) frame.deltaMotion={vector(.016f),vector(.012f)};
     }
 };
+// Sparse solver output. Several slabs may target the same link, with
+// both endpoints in a single slab counting as a single reference.
+struct SlabCases
+{
+    static constexpr unsigned rounds=3;
+    std::vector<ImpulseRange> spans;
+    std::vector<ImpulseSlab> slots;
+    uint32_t width=0;
+    SlabCases(const Batch& b,unsigned round)
+    {
+        auto impulse=[](uint32_t i)->Spatial
+        {
+            const float f=float(i%13+1)/4096.f;
+            return {{f,-f*.75f,f*1.25f,0},{-f*1.5f,f*.375f,-f,0}};
+        };
+        for(uint32_t a=0;a<b.trees.size();++a)
+        {
+            const uint32_t n=b.trees[a].count;
+            const uint32_t count=round==2?1u:a%11==0?0u:a%11==1?37u:1+(a*7+round)%9;
+            spans.push_back({uint32_t(slots.size()),count,round==1?count:0u,0});
+            if(count>width) width=count;
+            for(uint32_t k=0;k<count;++k)
+            {
+                ImpulseSlab slot={};
+                slot.link0=slot.link1=UINT32_MAX;
+                if(round==2 || (k%7!=4 && a%13!=6))
+                {
+                    const uint32_t link=round==2?0:k%3==0?n-1:(7*k+a)%n;
+                    if(k%4!=2) { slot.link0=link; slot.z0=impulse(31*a+k+round); }
+                    if(k%4==2 || (n>1 && k%4==0))
+                    {
+                        slot.link1=k%4==2?link:(link+n/2)%n;
+                        slot.z1=impulse(43*a+3*k+round);
+                    }
+                }
+                slots.push_back(slot);
+            }
+        }
+    }
+};
 } }

@@ -713,6 +713,129 @@ struct FrameTrace
     }
 };
 
+struct ImpulseTrace
+{
+    size_t values=0,errors=0,slots=0,pairs=0,active=0,padded=0;
+    bool run(unsigned mode,DeviceBatch& gpu,const Batch& b,std::istream& ref,size_t baseBytes,
+             size_t motionOffset,size_t motionBytes,size_t stateBytes,std::vector<float>& reference)
+    {
+        auto& pass=gpu.pass;
+        const auto* raw=static_cast<const float*>(gpu.scratch.mapped);
+        if(pass.recordExternalImpulses(pass.cmd)) return false;
+        for(unsigned round=0;round<SlabCases::rounds;++round)
+        {
+            SlabCases batch(b,round);
+            const size_t head=batch.spans.size()*sizeof(ImpulseRange),body=batch.slots.size()*sizeof(ImpulseSlab);
+            const uint32_t count=uint32_t(batch.slots.size());
+            slots+=count;
+            padded+=size_t(batch.width)*b.trees.size();
+            DeviceBatch extra(pass);
+            if(!extra.joints.create(pass.ctx,head+body,true) ||
+               !extra.queries.create(pass.ctx,head+body,false)) return false;
+            auto bind=[&](const physx::vk::Buffer* input,uint32_t capacity,bool solve=true)
+            {
+                physx::vk::ArticulationInertia::JointSetup setup={gpu.joints,b.stepDt,b.tgs,solve};
+                setup.externalImpulses=input;
+                setup.slabs=capacity;
+                return pass.prepare(uint32_t(b.trees.size()),uint32_t(b.links.size()),uint32_t(b.dofs.size()),
+                    b.gravityDt,b.substeps,b.local,gpu.ranges,gpu.links,gpu.dofs,gpu.scratch,
+                    &gpu.queries,uint32_t(b.requests.size()),b.pathCells,&setup);
+            };
+            auto small=extra.queries;
+            --small.size;
+            if(bind(nullptr,count) || bind(&extra.queries,0) || bind(&gpu.scratch,count) ||
+               bind(&small,count) || bind(&extra.queries,count,false) || !bind(&extra.queries,count)) return false;
+
+            auto* bytes=static_cast<unsigned char*>(extra.joints.mapped);
+            auto submit=[&](bool malformed)
+            {
+                std::memcpy(bytes,batch.spans.data(),head);
+                std::memcpy(bytes+head,batch.slots.data(),body);
+                if(!pass.begin()) return false;
+                const VkBufferCopy copy={0,0,head+body};
+                vkCmdCopyBuffer(pass.cmd,extra.joints.handle,extra.queries.handle,1,&copy);
+                if(!malformed && !round && !pass.recordIteration(pass.cmd,b.iterations.back())) return false;
+                if(!pass.recordExternalImpulses(pass.cmd) || !pass.recordExternalImpulses(pass.cmd)) return false;
+                VkMemoryBarrier barrier={};
+                barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+                barrier.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+                vkCmdPipelineBarrier(pass.cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
+                vkCmdCopyBuffer(pass.cmd,extra.queries.handle,extra.joints.handle,1,&copy);
+                if(!pass.finish() || *static_cast<uint32_t*>(gpu.scratch.mapped)!=(malformed?uint32_t(BadImpulse):0u))
+                    return false;
+                return !std::memcmp(bytes,batch.spans.data(),head) &&
+                       (!malformed || !std::memcmp(bytes+head,batch.slots.data(),body));
+            };
+            if(mode==11 && !round)
+            {
+                // An invalid entry in the last tree must leave every other
+                // tree's pending slots and solver state untouched.
+                const auto state=std::vector<float>(raw+baseBytes/4,raw+(baseBytes+stateBytes)/4);
+                auto reject=[&]()
+                {
+                    if(!submit(true) || std::memcmp(state.data(),raw+baseBytes/4,stateBytes)) return false;
+                    *static_cast<uint32_t*>(gpu.scratch.mapped)=0;
+                    return true;
+                };
+                auto& span=batch.spans.back();
+                auto& slot=batch.slots[batch.spans[1].first];
+                ++span.first;
+                if(!reject()) return false;
+                --span.first;
+                span.references=span.count+1;
+                if(!reject()) return false;
+                span.references=0;
+                const auto prior=slot;
+                slot.link1=b.trees[1].count;
+                if(!reject()) return false;
+                slot.link1=slot.link0;
+                if(!reject()) return false;
+                slot=prior;
+                slot.z1.bottom.z=std::numeric_limits<float>::quiet_NaN();
+                if(!reject()) return false;
+                slot=prior;
+            }
+            if(!submit(false)) return false;
+            for(auto& slot:batch.slots)
+            {
+                if(slot.link0!=UINT32_MAX || slot.link1!=UINT32_MAX) ++active;
+                if(slot.link0!=UINT32_MAX && slot.link1!=UINT32_MAX) ++pairs;
+                slot={};
+                slot.link0=slot.link1=UINT32_MAX;
+            }
+            if(std::memcmp(bytes+head,batch.slots.data(),body)) return false;
+            auto check=[&](unsigned read)
+            {
+                const size_t n=read?reference.size():stateBytes/4;
+                if(!ref.read(reinterpret_cast<char*>(reference.data()),n*4)) return false;
+                for(size_t i=0;i<n;++i)
+                {
+                    const size_t at=!read?baseBytes+i*4:i*4<motionBytes?motionOffset+i*4:baseBytes+i*4-motionBytes;
+                    const float x=raw[at/4],y=reference[i];
+                    if(!std::isfinite(x) || !std::isfinite(y) || x!=y)
+                    {
+                        if(++errors<=10) std::fprintf(stderr,"External mode %u round %u read %u slot %zu: %.9g vs CUDA %.9g\n",
+                                                     mode,round,read,i,double(x),double(y));
+                    }
+                    ++values;
+                }
+                return true;
+            };
+            if(!check(0)) return false;
+            if(!round) continue;
+            for(unsigned read=1;read<=2;++read)
+            {
+                if(!pass.begin() || (round==1 && read==1 && !pass.recordIteration(pass.cmd,b.iterations.back())) ||
+                   !pass.recordOutputVelocity(pass.cmd) || !pass.finish() ||
+                   *static_cast<uint32_t*>(gpu.scratch.mapped) || !check(read)) return false;
+            }
+        }
+        return gpu.bind(b,gpu.scratch);
+    }
+};
+
 inline bool run(physx::vk::Context& ctx,std::istream& ref)
 {
     physx::vk::ArticulationInertia pass(ctx);
@@ -725,6 +848,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     uint32_t tracePhases=0,traceValues=0,traceBad=0;
     uint32_t stepPhases=0,stepValues=0,stepBad=0;
     FrameTrace trajectory;
+    ImpulseTrace external;
     uint32_t wrapped=0,unwrapped=0;
     float peakRest=0;
     for(unsigned mode=0;mode<batchCount;++mode)
@@ -851,6 +975,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
             if(!device.resident(b,gpu,prior) || std::memcmp(finalState.data(),gpu.scratch.mapped,exportedBytes)) return false;
         }
         if(resident && !gpu.bind(b,gpu.scratch)) return false;
+        if(!external.run(mode,gpu,b,ref,baseBytes,motionOffset,motionBytes,stateBytes,reference)) return false;
         if(b.tgs && pass.recordSaveVelocity(pass.cmd)) return false;
         if(!b.substeps && pass.recordSubstepForces(pass.cmd)) return false;
         if(pass.recordStep(pass.cmd)) return false;
@@ -927,7 +1052,10 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     std::printf("Articulation PGS save and TGS forces: %u phases, %u/%u differences\n",tracePhases,traceBad,traceValues);
     std::printf("Articulation TGS integration: %u phases, %u/%u differences\n",stepPhases,stepBad,stepValues);
     std::printf("Articulation revolute: %u wrapped, %u continued beyond two pi\n",wrapped,unwrapped);
-    return trajectory.check() &&
+    std::printf("Articulation external impulses: %zu/%zu differences, %zu slabs (%zu active, %zu double), %zu padded\n",
+                external.errors,external.values,external.slots,external.active,external.pairs,external.padded);
+    return external.values==16828740 && !external.errors && external.pairs==9546 && external.active==31405 &&
+           external.slots==38433 && external.slots<external.padded && trajectory.check() &&
            wrapped && unwrapped && stepPhases==47 && !stepBad && tracePhases==187 && !traceBad &&
            reads==38 && !outputBad && bad==0 && singular==2 && solveBad==0 && nonfinite==250 && peakRest>0;
 }

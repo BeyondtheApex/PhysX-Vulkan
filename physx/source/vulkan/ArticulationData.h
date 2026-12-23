@@ -93,6 +93,17 @@ struct JointRow
 // Root impulse holds the accumulated deferred root Z. A non-root
 // stores the solver impulse excluding its own joint constraints.
 struct SolverLink { Spatial impulse,internal; Vec deferred; };
+// One contiguous span of solver slabs per tree, in reduction order.
+// references is the mass-splitting divisor. Zero selects the final
+// sweep convention of counting nonempty slabs. Endpoints are tree-local.
+// A slot with two endpoints (self contact or joint) counts only once.
+struct ImpulseRange { uint32_t first,count,references,reserved; };
+struct ImpulseSlab
+{
+    uint32_t link0,link1,pad0,pad1; // UINT32_MAX means unused
+    Spatial z0,z1; // negative applied impulse, linear then angular, world space
+};
+static_assert(sizeof(ImpulseRange)==16 && sizeof(ImpulseSlab)==80,"External solver impulse ABI");
 struct StepState
 {
     Vec position,rotation,deltaRotation;
@@ -130,7 +141,7 @@ struct SelfDelta { Spatial velocity0,velocity1; };
 static_assert(sizeof(SelfImpulse)==80 && sizeof(SelfDelta)==64,"Link pair ABI");
 static_assert(sizeof(Response)==160,"Impulse response ABI");
 static_assert(sizeof(Acceleration)==128,"Acceleration ABI");
-enum InertiaStatus : uint32_t { BadTree=1, BadLink=2, BadDof=4, BadNumber=8, BadMass=16, BadJoint=32, BadPair=64, PathOverflow=128, BadControl=256, BadSequence=512, BadSleep=1024, BadMimic=2048, BadTendon=4096 };
+enum InertiaStatus : uint32_t { BadTree=1, BadLink=2, BadDof=4, BadNumber=8, BadMass=16, BadJoint=32, BadPair=64, PathOverflow=128, BadControl=256, BadSequence=512, BadSleep=1024, BadMimic=2048, BadTendon=4096, BadImpulse=8192 };
 static_assert(sizeof(WorldColumn)==32 && sizeof(Blocks)==144 && sizeof(Subtree)==208 && sizeof(Projection)==96,"Propagation ABI");
 static_assert(sizeof(Link)==176 && sizeof(Dof)==48 && sizeof(Tree)==16 && sizeof(Motion)==48 && sizeof(Inertia)==240,"Articulation ABI");
 

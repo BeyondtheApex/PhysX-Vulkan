@@ -276,6 +276,57 @@ template<class Advance> bool publishFrames(FILE* file,const regression::articula
     return true;
 }
 
+// Use the SDK implementation unchanged. Slabs in PhysX are dense
+// [slab][local link][tree] with a separate uint2 of dirty endpoints.
+__global__ void reduceSlabs(PxgArticulationCoreDesc* core,const ImpulseRange* spans)
+{
+    const unsigned lane=threadIdx.x,a=blockIdx.x*32+lane;
+    if(a>=core->nbArticulations) return;
+    auto& tree=core->mArticulationBlocks[blockIdx.x];
+    if(!(tree.mStateDirty[lane]&PxgArtiStateDirtyFlag::eHAS_IMPULSES)) return;
+    const unsigned refs=spans[a].references;
+    averageLinkImpulsesAndPropagate(core->slabHasChanges,core->impulses,tree,
+        core->mArticulationLinkBlocks+blockIdx.x*core->mMaxLinksPerArticulation,
+        core->mArticulationDofBlocks+blockIdx.x*core->mMaxDofsPerArticulation,
+        a,core->mMaxLinksPerArticulation,core->nbArticulations,core->nbSlabs,
+        tree.mNumLinks[lane],lane,refs?1.f/float(refs):0.f);
+    tree.mStateDirty[lane]=PxgArtiStateDirtyFlag::eVEL_DIRTY;
+}
+
+bool applySlabs(PxgArticulationCoreDesc& c,const regression::articulation::SlabCases& batch)
+{
+    const PxU32 n=c.nbArticulations,nl=c.mMaxLinksPerArticulation;
+    Array<ImpulseRange> spans(n);
+    Array<uint2> dirty(n*batch.width);
+    Array<Cm::UnAlignedSpatialVector> z(size_t(n)*nl*batch.width);
+    for(PxU32 i=0;i<n*batch.width;++i) dirty[i]=make_uint2(PX_MAX_U32,PX_MAX_U32);
+    for(PxU32 a=0;a<n;++a)
+    {
+        const auto r=spans[a]=batch.spans[a];
+        for(PxU32 s=0;s<r.count;++s)
+        {
+            const auto& slot=batch.slots[r.first+s];
+            if(slot.link0==PX_MAX_U32 && slot.link1==PX_MAX_U32) continue;
+            c.mArticulationBlocks[a/32].mStateDirty[a%32]|=PxgArtiStateDirtyFlag::eHAS_IMPULSES;
+            dirty[s*n+a]=make_uint2(slot.link0,slot.link1);
+            if(slot.link0!=PX_MAX_U32) z[(s*nl+slot.link0)*n+a]=Cm::UnAlignedSpatialVector{xyz(slot.z0.top),xyz(slot.z0.bottom)};
+            if(slot.link1!=PX_MAX_U32) z[(s*nl+slot.link1)*n+a]=Cm::UnAlignedSpatialVector{xyz(slot.z1.top),xyz(slot.z1.bottom)};
+        }
+    }
+    c.nbSlabs=batch.width;
+    c.slabHasChanges=dirty.p;
+    c.impulses=z.p;
+    reduceSlabs<<<(n+31)/32,32>>>(&c,spans.p);
+    checkCuda(cudaGetLastError());
+    checkCuda(cudaDeviceSynchronize());
+    c.nbSlabs=0;
+    c.slabHasChanges=nullptr;
+    c.impulses=nullptr;
+    for(PxU32 i=0;i<n*batch.width;++i)
+        if(dirty[i].x!=PX_MAX_U32 || dirty[i].y!=PX_MAX_U32) return false;
+    return true;
+}
+
 bool writeBatch(FILE* file,const regression::articulation::Batch& b)
 {
     const PxU32 n=PxU32(b.trees.size()),blocks=(n+31)/32;
@@ -784,6 +835,17 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
                 if(read==2) iterate(b.iterations.back());
                 if(!writeOutput()) return false;
             }
+            // Accumulate over an outstanding internal sweep, then over
+            // another external batch. Flush twice to catch stale impulses.
+            using regression::articulation::SlabCases;
+            for(unsigned r=0;r<SlabCases::rounds;++r)
+            {
+                if(r==0) iterate(b.iterations.back());
+                if(!applySlabs(c,SlabCases(b,r)) || !writeState()) return false;
+                if(r==0) continue;
+                if(r==1) iterate(b.iterations.back());
+                if(!writeOutput() || !writeOutput()) return false;
+            }
         }
         if(finalize)
         {
@@ -874,6 +936,6 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
 bool writeArticulations(FILE* file)
 {
     for(unsigned i=0;i<regression::articulation::batchCount;++i) if(!cudaArticulation::writeBatch(file,regression::articulation::Batch(i))) return false;
-    std::printf("Upstream forwardDynamics: 16 articulation batches, 12 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, internal rows, PGS/TGS sweeps, velocity output, PGS position velocity save, TGS substep forces pose integration, eight consecutive frame updates, link forces and sleep\n");
+    std::printf("Upstream forwardDynamics: 16 articulation batches, 12 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, external solver slabs, internal rows, PGS/TGS sweeps, velocity output, PGS position velocity save, TGS substep forces pose integration, eight consecutive frame updates, link forces and sleep\n");
     return true;
 }

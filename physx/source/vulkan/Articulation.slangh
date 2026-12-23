@@ -9,7 +9,7 @@ struct Params
     float stepDt;
     uint tgs,setup;
     float elapsed,bias,invDt;
-    uint flags,mimics,tendons,attachments;
+    uint flags,mimics,tendons,attachments,slabs;
 };
 struct Tree { uint first,count,dof,dofs; };
 struct Link
@@ -26,7 +26,9 @@ struct Dof { float4 angularSpeed,linear,armatureEffort; };
 [[vk::binding(1,0)]] RWStructuredBuffer<Link> links;
 [[vk::binding(2,0)]] RWStructuredBuffer<Dof> motion;
 #else
-#ifdef ARTICULATION_JOINTS
+#ifdef ARTICULATION_IMPULSES
+[[vk::binding(0,0)]] RWStructuredBuffer<uint4> impulses;
+#elif defined(ARTICULATION_JOINTS)
 [[vk::binding(0,0)]] StructuredBuffer<uint4> controls;
 #elif defined(ARTICULATION_PAIRS)
 struct Request { uint4 ids; float4 linear0,angular0,linear1,angular1; };

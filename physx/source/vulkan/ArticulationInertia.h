@@ -14,9 +14,9 @@ class ArticulationInertia final : public ComputePass
         float stepDt;
         PxU32 tgs,setup;
         float elapsed,bias,invDt;
-        PxU32 flags,mimics,tendons,attachments;
+        PxU32 flags,mimics,tendons,attachments,slabs;
     } p={};
-    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish,advance,mimic,tendon;
+    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish,advance,mimic,tendon,external;
     bool hasState=false;
     VkBuffer output=VK_NULL_HANDLE;
     void recordPreparation(VkCommandBuffer target,bool continuing);
@@ -32,8 +32,10 @@ public:
         const Buffer* state=nullptr; // optional double-buffered frame output
         PxU32 mimics=0; // optional MimicRange and Mimic tables after Control[]
         PxU32 tendons=0,attachments=0;
+        const Buffer* externalImpulses=nullptr; // ImpulseRange[trees] then ImpulseSlab[slabs]
+        PxU32 slabs=0;
     };
-    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner),mimic(owner),tendon(owner) {}
+    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner),mimic(owner),tendon(owner),external(owner) {}
     bool init();
     // Scratch layout. Check status before consuming COM or link results. Bindings must
     // remain unchanged until all recorded commands complete.
@@ -115,6 +117,9 @@ public:
     // Consume pending impulses once, update joint and link speeds in place
     // and export solver planes. Can also be called on a clean tree.
     bool recordOutputVelocity(VkCommandBuffer target);
+    // Consume pending solver slabs and propagate their impulses to the
+    // root. Does not flush velocities or discard earlier deferred impulses.
+    bool recordExternalImpulses(VkCommandBuffer target);
 };
 
 // Shared schedule for stand-alone and mixed scenes. The contact pass
