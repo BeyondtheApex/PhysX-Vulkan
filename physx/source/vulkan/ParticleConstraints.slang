@@ -3,7 +3,7 @@ struct Push
 {
     uint stage,width,n,live,limit,base,nodes,slots,links,groups,materials,stride,tgs,velocity;
     float dt,coefficient,rest;
-    uint tiles,pass,applyVelocity;
+    uint tiles,pass,applyVelocity,capturePGS;
 };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<uint> state;
@@ -11,7 +11,7 @@ struct Push
 [[vk::binding(2,0)]] RWStructuredBuffer<uint> table;
 [[vk::binding(3,0)]] RWStructuredBuffer<uint> rows;
 // Matches ParticleConstraints::mode. Lower values operate on a private table.
-static const uint accumulateShared=2;
+static const uint accumulateShared=2,finishShared=3;
 static const uint invalid=0x04000000u;
 static const uint none=0xffffffffu;
 void fail()
@@ -437,6 +437,28 @@ void reduceBody(uint slot)
             table[j+4+m]=asuint(w[m]);
         }
     }
+    // Advance exactly once per group, even if its last system has no
+    // contacts. The next TGS velocity iteration uses accumulated motion
+    // but a projection time of zero. PGS snapshots before velocity solves.
+    if(p.applyVelocity==finishShared && slot!=0 &&
+       ((p.tgs!=0 && p.velocity==0) || p.capturePGS!=0))
+    {
+        uint base=4*p.nodes+32*slot,j=base+16;
+        uint locks=table[base+7];
+        float3 v=body(j).xyz,w=body(j+4).xyz;
+        for(uint axis=0;axis<3;++axis)
+            if((locks&(1u<<axis))!=0) v[axis]=0;
+        // Match TgsBodies: angular displacement uses solver-space velocity.
+        precise float3 motion=v*p.dt;
+        if(p.tgs!=0) motion+=body(j+8).xyz;
+        float3 spin=fma(w,p.dt.xxx,p.tgs!=0?body(j+12).xyz:float3(0));
+        if(!all(isfinite(motion)) || !all(isfinite(spin))) { fail(); return; }
+        for(uint m=0;m<3;++m)
+        {
+            table[j+8+m]=asuint(motion[m]);
+            table[j+12+m]=asuint(spin[m]);
+        }
+    }
 }
 
 [numthreads(128,1,1)]
@@ -445,14 +467,16 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     uint i=128*(group.x+p.width*group.y)+lane;
     if(p.stage==11)
     {
-        // Copy only the six solver components. Preserve the original
-        // metadata, padding and motion even if a slot was inactive.
+        // Publish velocities and motion together. Leave metadata,
+        // inertia, the input pose and vector padding untouched.
         if(i==0 || i>=p.slots || data[0]!=0) return;
         uint a=4*p.nodes+32*i+16;
         for(uint m=0;m<3;++m)
         {
             state[a+m]=table[a+m];
             state[a+4+m]=table[a+4+m];
+            state[a+8+m]=table[a+8+m];
+            state[a+12+m]=table[a+12+m];
         }
         return;
     }

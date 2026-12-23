@@ -48,7 +48,7 @@ bool ParticleConstraints::prepare(VkCommandBuffer target,const ParticlePrimitive
     const bool tgs=(g.flags&ParticleGrid::eTGS)!=0;
     p={0,0,g.capacity,live,pairs.limit,PxU32(ParticlePrimitives::first(live)),batch.nodes,batch.slots,
        batch.links,g.groups,g.materials,g.materialStride,PxU32(tgs),0,it.dt,
-       tgs?PxMin(.7f,it.coefficient):it.coefficient,rest,(pairs.limit+127)/128,0,0};
+       tgs?PxMin(.7f,it.coefficient):it.coefficient,rest,(pairs.limit+127)/128,0,0,0};
     if(!pipeline)
     {
         static const PxU32 code[]={
@@ -85,10 +85,11 @@ bool ParticleConstraints::prepare(VkCommandBuffer target,const ParticlePrimitive
     return true;
 }
 
-void ParticleConstraints::iterate(VkCommandBuffer target,bool velocityIteration,bool applyVelocity)
+void ParticleConstraints::iterate(VkCommandBuffer target,bool velocityIteration,bool applyVelocity,bool lastPosition)
 {
     p.applyVelocity=applyVelocity?mode:PxU32(outputOnly);
     p.velocity=PxU32(velocityIteration);
+    p.capturePGS=PxU32(!p.tgs && lastPosition);
     dispatch(target,sets[2],3,1);
     dispatch(target,sets[0],4,p.limit);
     dispatch(target,sets[2],2,1);

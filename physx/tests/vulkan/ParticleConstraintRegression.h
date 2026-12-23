@@ -79,6 +79,107 @@ struct ConstraintChecks
         vkDestroyQueryPool(owner.device,pool,nullptr);
         return ok;
     }
+    bool box(const std::string& path)
+    {
+        constexpr char tag[]="PhysX-4f5f4773/Box/1";
+        char boxVersion[sizeof(tag)]={};
+        std::ifstream trace(path+"particle-box-v1.ref",std::ios::binary);
+        if(!trace.read(boxVersion,sizeof(boxVersion)) || std::memcmp(boxVersion,tag,sizeof(tag))) return false;
+        float worst=0;
+        for(U cfg=0;cfg<8;++cfg)
+        {
+            vk::ParticleBindings bindings(owner.ctx);
+            auto* user=PxCreateVulkanParticleBuffer(PxGetPhysics(),1,owner.ctx);
+            if(!user) return false;
+            const bool tgs=(cfg&1)!=0,dynamic=(cfg&2)!=0;
+            auto runBox=[&](){
+                Case c(1,0);
+                vk::ParticleStep step={};
+                vk::ParticleParameters params;
+                vk::ParticleCalibration calibration;
+                step.grid={1,groups,materials,stride,0,0,0,0,0,0,0,0,0};
+                c.meta[2]=0;
+                c.meta[2+groups]=word(.2f);
+                step.groups=c.meta.data()+2;
+                step.materials=step.groups+groups;
+                step.shapeRestOffset=.0625f;
+                params.x=params.y=params.z=8;
+                params.shapeContactDistance=.125f;
+                params.speculative=(cfg&4)!=0;
+                params.disableSelfCollision=true;
+                if(!calibration.configure(step,params,.0625f,4,1,tgs,tgs)) return false;
+                user->setNbActiveParticles(1);
+                user->raiseFlags(PxParticleBufferFlag::eALL);
+                if(!bindings.add(*user)) return false;
+                const auto v=user->getVulkanViews();
+                auto* shape=static_cast<vk::ParticlePrimitive*>(ordered.mapped);
+                *shape={PxVec4(0.f,0.f,0.f,.02f),PxVec4(0,0,0,1),PxVec4(.5f,2.f,2.f,0),3,0,dynamic?0u:0xffffffffu,0};
+                vk::ParticlePrimitiveBatch stream={ordered,1,contacts,1};
+                Batch batch={table,rows,1,2,0};
+                step.primitives=&stream;
+                step.constraints=&batch;
+                float prev[]={.53125f,-.25f,0.f,0.f};
+                for(U frame=0;frame<8;++frame)
+                {
+                    float ref[4]={};
+                    if(!trace.read(reinterpret_cast<char*>(ref),sizeof(ref))) return false;
+                    auto* mem=static_cast<U*>(table.mapped);
+                    std::memset(mem,0,68*4);
+                    mem[0]=mem[1]=1;
+                    mem[2]=0xffffffffu;
+                    U j=4+32;
+                    mem[j]=word(prev[2]);
+                    mem[j+3]=word(1.f);
+                    mem[j+4]=mem[j+9]=mem[j+14]=word(1.f);
+                    mem[j+16]=word(prev[3]);
+                    shape->centerContact.x=prev[2];
+                    if(!owner.begin()) return false;
+                    auto cmd=owner.cmd;
+                    const U phase=0;
+                    const PxVec4 pos(prev[0],0,0,1),vel(prev[1],0,0,0);
+                    if(!frame)
+                    {
+                        vkCmdUpdateBuffer(cmd,v.positionInvMass,0,16,&pos);
+                        vkCmdUpdateBuffer(cmd,v.velocity,0,16,&vel);
+                        vkCmdUpdateBuffer(cmd,v.phase,0,4,&phase);
+                    }
+                    if(!bindings.recordMain(cmd,step)) return false;
+                    vk::particleEventBarrier(cmd);
+                    const VkBufferCopy a={0,0,16},b={0,16,16};
+                    vkCmdCopyBuffer(cmd,v.positionInvMass,state.handle,1,&a);
+                    vkCmdCopyBuffer(cmd,v.velocity,state.handle,1,&b);
+                    U fault=0;
+                    if(!bindings.complete(owner.finish(),fault) || fault) return false;
+                    auto* out=static_cast<PxVec4*>(state.mapped);
+                    float actual[4]={out[0].x,out[1].x,prev[2],0};
+                    if(dynamic)
+                    {
+                        float motion=0;
+                        std::memcpy(&motion,mem+j+24,4);
+                        actual[2]+=motion;
+                        std::memcpy(actual+3,mem+j+16,4);
+                    }
+                    for(U k=0;k<4;++k)
+                    {
+                        float diff=std::fabs(actual[k]-ref[k]);
+                        if(diff>1.e-5f || !std::isfinite(diff))
+                           std::printf("Box cfg%u frame%u k%u Vk %.9g CUDA %.9g\n",cfg,frame,k,actual[k],ref[k]);
+                        if(!std::isfinite(diff)) return false;
+                        worst=std::max(worst,diff);
+                    }
+                    // The test fixture owns the external pose. Use the
+                    // Vulkan displacement, never the reference state.
+                    std::memcpy(prev,actual,sizeof(actual));
+                }
+                return true;
+            };
+            bool ok=runBox();
+            user->release();
+            if(!ok) return false;
+        }
+        std::printf("Particle box: 64 frames against CUDA PGS/TGS static/dynamic, speculative off/on, max %.9g\n",worst);
+        return trace.peek()==EOF && worst<=1.e-5f;
+    }
     bool wall()
     {
         vk::ParticleBindings bindings(owner.ctx);
@@ -148,9 +249,9 @@ struct ConstraintChecks
                 {
                     // Equal masses. First correction per side is x/2.
                     // The next PGS projection includes body velocity.
-                    // A TGS velocity iteration has zero projection dt.
+                    // TGS includes the motion from the first iteration.
                     x*=.5f;
-                    if(!bad) x+=.35f*(.09375f-(tgs?x:2*x));
+                    if(!bad) x+=.35f*(.09375f-2*x);
                     float rigid=0;
                     std::memcpy(&rigid,bodiesIn+4+32+16,4);
                     if(!std::isfinite(rigid) || std::fabs(rigid+8*x)>1.e-6f)
@@ -419,6 +520,6 @@ struct ConstraintChecks
         if(values[Batch::words(n,slots)]!=0x12345678) return false;
         std::puts("Constraint tile boundaries: short, 128, straddling, dense, aliased nodes and recovery passed");
         std::puts("Constraint stable grouping, signed sums, invalid input, count, link, range, phase, tail and retry passed");
-        return measure(grid,it) && wall();
+        return measure(grid,it) && wall() && box(path);
     }
 };

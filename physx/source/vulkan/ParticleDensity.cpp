@@ -127,7 +127,7 @@ bool ParticleDensity::beginIterations(VkCommandBuffer target,const ParticleGrid&
     };
     if(!solver.pipeline && !solver.create(code,sizeof(code),sizeof(SolvePush),4,alternate,2)) return false;
     const PxU32 corrections=4+4*g.groups+12*g.capacity;
-    if(motion && (!it.updates || motion->dt!=it.dt || motion->positionIterations>it.updates ||
+    if(motion && (!it.updates || motion->dt!=it.dt || it.positions>it.updates || motion->positionIterations>it.updates ||
        ((g.flags&ParticleGrid::eTGS)!=0)!=(motion->positionIterations!=0) ||
        !frame.prepare(target,g,*motion,ordered,metadata,state,result,corrections))) return false;
     if(!prepareDensity(target,g,f,ordered,metadata,upstream,neighborhood,result)) return false;
@@ -179,7 +179,8 @@ bool ParticleDensity::iterate(VkCommandBuffer target,const ParticleGrid& g,const
         if(p.stage==1) solver.bind(target,alternate[0]);
         if(p.stage==3)
         {
-            if(constraints) constraints->iterate(target,motion && i>=motion->positionIterations,true);
+            if(constraints)
+                constraints->iterate(target,motion && i>=motion->positionIterations,true,i+1==it.positions);
             solver.bind(target,alternate[1]);
         }
         vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,

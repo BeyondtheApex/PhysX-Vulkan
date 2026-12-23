@@ -163,7 +163,7 @@ bool ParticleCalibration::configure(ParticleStep& step,const ParticleParameters&
     step.fluid.boundary=boundary;
     step.fluid.potentials=p.potentials;
     step.fluid.disabled=p.disableSelfCollision;
-    step.iterations={substep,bias,1.f,positions+velocities,false};
+    step.iterations={substep,bias,1.f,positions+velocities,false,positions};
     step.motion={substep,p.maxVelocity,bias,0.f,p.locks,tgs?positions:0};
     return true;
 }

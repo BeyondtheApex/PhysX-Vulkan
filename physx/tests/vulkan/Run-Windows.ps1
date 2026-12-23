@@ -215,6 +215,17 @@ function New-ParticlePrimitiveReference {
     if($LASTEXITCODE){throw 'Particle primitive reference execution failed'}
     [IO.File]::Move($pending,"$build/particle-primitives.ref",$true)
 }
+function New-ParticleBoxReference {
+    $build="$OutputRoot/cuda"
+    $bin=(Get-ChildItem "$build/lib/bin/*/release/PhysXCommon_64.dll").DirectoryName
+    $sdk="$Workspace/upstream/PhysX/physx"
+    cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG "/I$sdk/include" "$PSScriptRoot/ParticleBoxReference.cpp" "/Fo$build/particle-box.obj" "/Fe$bin/particle-box.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXExtensions_static_64.lib
+    if($LASTEXITCODE){throw 'Particle box CUDA client build failed'}
+    $pending=Join-Path $build ("box-" + [Guid]::NewGuid().ToString('N') + ".partial")
+    & "$bin/particle-box.exe" $pending
+    if($LASTEXITCODE){throw 'Particle box CUDA client failed'}
+    [IO.File]::Move($pending,"$build/particle-box-v1.ref",$true)
+}
 function New-ParticleConstraintReference {
     $build="$OutputRoot/cuda"
     $unit=Get-Content "$build/compile_commands.json" -Raw | ConvertFrom-Json |
@@ -276,6 +287,8 @@ function Invoke-ParticleRegression {
     if(!(Test-Path -LiteralPath $primitiveRef -PathType Leaf)) { throw "Particle primitive reference required next to particles.ref: $primitiveRef" }
     $constraintRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-constraints.ref'
     if(!(Test-Path -LiteralPath $constraintRef -PathType Leaf)) { throw "Particle constraint reference required next to particles.ref: $constraintRef" }
+    $boxRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-box-v1.ref'
+    if(!(Test-Path -LiteralPath $boxRef -PathType Leaf)) { throw "Missing CUDA box reference: $boxRef" }
     $constraints = spirv-dis "$build/vulkan/ParticleConstraints.spv"
     if ($LASTEXITCODE -or !($constraints -match 'OpControlBarrier') -or !($constraints -match 'OpLoopMerge') -or !($constraints -match ' Fma ') -or
         !($constraints -match 'OpAtomicOr') -or !($constraints -match 'NoContraction') -or
@@ -802,6 +815,7 @@ if (!$VulkanOnly) {
     New-ParticleReference
     New-ParticlePrimitiveReference
     New-ParticleConstraintReference
+    New-ParticleBoxReference
     $ParticleReference = "$OutputRoot/cuda/particles.ref"
     New-TgsReference
     $TgsReference = "$OutputRoot/cuda/tgs.ref"

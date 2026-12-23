@@ -45,7 +45,7 @@ struct SharedBodyChecks
     bool init()
     {
         auto alloc=[&](vk::Buffer& b,PxU64 words) { return b.create(owner.ctx,4*words,true); };
-        if(!alloc(table,68) || !alloc(cache,48) || !alloc(status,1) || !alloc(host,24)) return false;
+        if(!alloc(table,100) || !alloc(cache,48) || !alloc(status,1) || !alloc(host,24)) return false;
         parameters.x=parameters.y=parameters.z=8;
         parameters.shapeContactDistance=.125f;
         c.meta[2]=0;
@@ -53,13 +53,13 @@ struct SharedBodyChecks
         {
             auto& s=inputs[i];
             auto& step=s.step;
-            if(!alloc(s.shapes,32) || !alloc(s.rows,Batch::words(2,2)) ||
+            if(!alloc(s.shapes,32) || !alloc(s.rows,Batch::words(2,3)) ||
                !alloc(s.contacts,vk::ParticlePrimitives::words(1,2))) return false;
             s.user=PxCreateVulkanParticleBuffer(PxGetPhysics(),1,owner.ctx);
             if(!s.user) return false;
             s.user->setNbActiveParticles(1);
             if(!bindings[i]->add(*s.user)) return false;
-            s.batch={table,s.rows,1,2,0};
+            s.batch={table,s.rows,1,3,0};
             s.list={s.shapes,i==1?2u:1u,s.contacts,i==2?0u:2u};
             auto* shapes=static_cast<vk::ParticlePrimitive*>(s.shapes.mapped);
             for(U j=0;j<s.list.count;++j)
@@ -88,13 +88,23 @@ struct SharedBodyChecks
         if(!owner.begin()) return false;
         auto cmd=owner.cmd;
         auto* body=static_cast<U*>(table.mapped);
-        std::memset(body,0,68*4);
+        std::memset(body,0,100*4);
         body[0]=body[1]=1;
         body[2]=0xffffffffu;
         body[4+32+3]=word(1.f);
         body[4+32+19]=0x12345678u;
         body[4+32+23]=0x87654321u;
-        U before[68];
+        // A body without contacts advances exactly once. The Y lock
+        // affects linear motion. Angular motion remains in solver space.
+        const U idle=4+64;
+        body[idle+3]=word(1.f);
+        body[idle+7]=2;
+        body[idle+16]=word(.25f);
+        body[idle+17]=word(.5f);
+        body[idle+22]=word(-.125f);
+        body[idle+27]=0x7fe12345u;
+        body[idle+31]=0xfedcba98u;
+        U before[100];
         std::memcpy(before,body,sizeof(before));
         vkCmdFillBuffer(cmd,status.handle,0,4,0);
         observer.reject=scenario==callback;
@@ -140,7 +150,8 @@ struct SharedBodyChecks
 
         // Each particle has unit inverse mass. The shared body has unit
         // inverse mass and zero angular response. The second iteration is
-        // a velocity iteration, hence only PGS projects the body velocity.
+        // a velocity iteration. TGS uses accumulated motion and PGS
+        // projects the current velocity over dt. Here these are equal.
         const float depth[]={.0625f,.109375f,0.f};
         const float firstMotion=.35f*(depth[0]+2*depth[1])/3;
         auto* out=static_cast<PxVec4*>(host.mapped);
@@ -148,7 +159,7 @@ struct SharedBodyChecks
         for(U i=0;i<3;++i)
         {
             const float initial=.35f*depth[i];
-            float x=success && i<2?initial+.35f*(depth[i]-initial-(tgs?0.f:firstMotion)):0.f;
+            float x=success && i<2?initial+.35f*(depth[i]-initial-firstMotion):0.f;
             if(!out[2*i].isFinite() || !out[2*i+1].isFinite() ||
                std::fabs(out[2*i].x-x)>1.e-7f || std::fabs(out[2*i+1].x-8*x)>1.e-6f) return false;
             weighted+=x*(i+1);
@@ -157,7 +168,16 @@ struct SharedBodyChecks
         float rigid=0;
         std::memcpy(&rigid,body+vx,4);
         if(!std::isfinite(rigid) || std::fabs(rigid+8*weighted/3)>1.e-6f) return false;
-        if(success) before[vx]=body[vx];
+        if(success)
+        {
+            float motion=0;
+            std::memcpy(&motion,body+vx+8,4);
+            if(!std::isfinite(motion) || std::fabs(motion+firstMotion)>1.e-7f) return false;
+            before[idle+24]=word(.03125f);
+            before[idle+30]=word(-.015625f);
+            before[vx]=body[vx];
+            before[vx+8]=body[vx+8];
+        }
         return !std::memcmp(before,body,sizeof(before));
     }
     bool run()

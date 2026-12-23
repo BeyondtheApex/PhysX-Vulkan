@@ -70,7 +70,11 @@ def main():
     with constraints.open("rb") as f:
         if constraints.stat().st_size != 10533885 or f.read(29) != b"PhysX-4f5f4773/Constraints/2\0":
             raise SystemExit("Unexpected particle constraint reference format")
-    manifest = {"format": 9, "base": BASE, "candidate": candidate,
+    box = files["ref/particle-box-v1.ref"]
+    with box.open("rb") as f:
+        if box.stat().st_size != 1045 or f.read(21) != b"PhysX-4f5f4773/Box/1\0":
+            raise SystemExit("Unexpected particle box reference format")
+    manifest = {"format": 10, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

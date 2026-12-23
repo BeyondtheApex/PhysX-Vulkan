@@ -18,6 +18,9 @@ struct ParticleIteration
     // Positive counts perform that many full solve/update iterations.
     PxU32 updates=0;
     bool skipPosition=false;
+    // PGS needs the velocity at the end of the position iterations
+    // for pose integration, before the velocity-only iterations.
+    PxU32 positions=0;
 };
 
 // Use a separate descriptor set per concurrently recorded particle system.

@@ -276,6 +276,7 @@ bool ParticleBatch::constrain(VkCommandBuffer cmd,const Entry* entries,PxU32 cou
             if(batch.bodies.handle!=bodies.bodies.handle) break;
             if(batch.nodes!=bodies.nodes || batch.slots!=bodies.slots ||
                other.iterations.dt!=step.iterations.dt || other.iterations.updates!=step.iterations.updates ||
+               other.iterations.positions!=step.iterations.positions ||
                other.motion.positionIterations!=step.motion.positionIterations) return false;
         }
         auto& leader=systems[coupled[first]]->simulation;

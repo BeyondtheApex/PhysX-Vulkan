@@ -8,7 +8,8 @@ namespace physx { namespace vk {
 // Device input. Node entries contain first body slot, count, first spatial
 // matrix (UINT_MAX for regular bodies), reserved. Slot zero is static.
 // Each slot stores center/inverse mass, three inverse square root inertia
-// columns, solver linear/angular velocities and TGS linear/angular motion.
+// columns (first column w contains the linear lock mask as bits), solver
+// linear/angular velocities and linear/angular motion over the frame.
 // Link responses follow all slots, six columns of six floats per link.
 struct ParticleConstraintBatch
 {
@@ -42,7 +43,7 @@ class ParticleConstraints : private ComputePass
     {
         PxU32 stage,width,n,live,limit,base,nodes,slots,links,groups,materials,stride,tgs,velocity;
         float dt,coefficient,rest;
-        PxU32 tiles,pass,applyVelocity;
+        PxU32 tiles,pass,applyVelocity,capturePGS;
     } p={};
     void dispatch(VkCommandBuffer,VkDescriptorSet,PxU32,PxU32);
 public:
@@ -55,7 +56,7 @@ public:
     // One pass per system and fence. All buffers are unpublished until
     // status is checked. Body velocities are sampled anew each iteration.
     // Only the last contributor advances the staged body velocities.
-    void iterate(VkCommandBuffer,bool velocityIteration,bool applyVelocity=false);
+    void iterate(VkCommandBuffer,bool velocityIteration,bool applyVelocity=false,bool lastPosition=false);
     void publishBodies(VkCommandBuffer);
 };
 } }
