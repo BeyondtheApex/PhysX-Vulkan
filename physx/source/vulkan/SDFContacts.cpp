@@ -42,7 +42,10 @@ bool SDFContacts::grow(const SdfContactStatus& status)
        status.requiredPatches>128*count || status.requiredPoints>6*status.requiredPatches ||
        status.requiredPoints<status.requiredPatches ||
        (patchCapacity>=status.requiredPatches && pointCapacity>=status.requiredPoints)) return false;
-    return reserve(count,PxMax(patchCapacity,status.requiredPatches),PxMax(pointCapacity,status.requiredPoints));
+    // The scan reports both exact sizes even if only one region ran out.
+    // Repartition the same allocation before growing it. Combining the
+    // maxima of two frames can needlessly exceed maxStorageBufferRange.
+    return reserve(count,status.requiredPatches,status.requiredPoints);
 }
 
 bool SDFContacts::record(VkCommandBuffer target,const SDFMeshes& meshes,const SDFQueue& queue,

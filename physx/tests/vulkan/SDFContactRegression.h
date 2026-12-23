@@ -68,6 +68,11 @@ struct ContactReplay
         if(!pc || !nc || writer.reserve(n,PX_MAX_U32,nc) ||
            !shortBuffer(0,0,Status::ePATCH_SPACE|Status::ePOINT_SPACE) ||
            !shortBuffer(pc-1,nc,Status::ePATCH_SPACE) || !shortBuffer(pc,nc-1,Status::ePOINT_SPACE)) return false;
+        // An oversized region must be reusable by the other region without
+        // growing the allocation or retaining gaps in the new layout.
+        const auto exact=writer.resultBytes();
+        if(!shortBuffer(pc-1,nc+4,Status::ePATCH_SPACE) || writer.resultBytes()!=exact ||
+           !shortBuffer(pc+1,nc-1,Status::ePOINT_SPACE) || writer.resultBytes()!=exact) return false;
         auto* table=static_cast<vk::PrimitiveMaterial*>(materials.mapped);
         table[1].frictionMode=4;
         if(!run() || !test.failed(Status::eMATERIAL) || writer.grow(test.status())) return false;

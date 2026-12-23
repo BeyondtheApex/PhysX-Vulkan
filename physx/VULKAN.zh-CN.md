@@ -608,7 +608,7 @@ bool ok = PxEvaluateVulkanSDFDistances(scene, context, q);
 
 ### 公开场景中的 SDF 网格碰撞
 
-使用 `PxCreateVulkanScene` 和正常的 `PxTriangleMeshGeometry`，至少一侧带 SDF。[场景碰撞](source/vulkan/SceneSDFPairs.cpp) 与查询复用场数据，与普通网格复用几何及姿态缓存。GPU 负责生成、细分、归并、事件标记和接触流写出。主机等候队列状态、实际片数与点数，按需扩容重录，并向 PhysX 发布回调所需的报告。未修改的接触由求解器直接读取设备数据，修改接触走原有用户回调和 GPU 重打包。求解后可用 `PxCopyVulkanContactData` 读回接触和冲量。仍有主机同步和传输开销。
+使用 `PxCreateVulkanScene` 和正常的 `PxTriangleMeshGeometry`，至少一侧带 SDF。[场景碰撞](source/vulkan/SceneSDFPairs.cpp) 与查询复用场数据，与普通网格复用几何及姿态缓存。GPU 负责生成、细分、归并、事件标记和接触流写出。主机等候队列状态、实际片数与点数，按需扩容重录，并向 PhysX 发布回调所需的报告。接触片、点与力复用同一块缓冲区，重试时以当前扫描的两项实际需求重新分配区间，避免叠加两帧的各项最大值。未修改的接触由求解器直接读取设备数据，修改接触走原有用户回调和 GPU 重打包。求解后可用 `PxCopyVulkanContactData` 读回接触和冲量。仍有主机同步和传输开销。
 
 [PxContactPair](include/PxSimulationEventCallback.h) 保持结构布局。Vulkan 超过 255 点的接触对设置 `eINTERNAL_EXTENDED_CONTACT_COUNT`，原字段 `contactCount` 饱和为 255。应用应按 `pair.getContactCount()` 分配空间，再调用 `extractContacts`。已用合成的 128 片、768 点验证缓存复制、提取和逐点冲量。旧代码仅按 8 位字段分配会漏读后续点。修改回调重新分片超过 255 片仍会报错，需解决此处的表示上限。
 
@@ -620,7 +620,11 @@ bool ok = PxEvaluateVulkanSDFDistances(scene, context, q);
 | CUDA 出现零法线至重置前 | 14 | 9 | 0.607112 | 0.000879 | 0.094960 |
 | 接触修改 | 36 | 30 | 0.196872 | 0.003615 | 0.129222 |
 
-当距离与投影位移同时为零，固定版 CUDA 在对齐网格上可将同一零法线候选反复选为新片，达到 128 片。[Vulkan 三角形内核](source/vulkan/SDFTriangles.slang) 此时使用归一化场梯度。[内核参考生成器](tests/vulkan/SDFReference.cu) 对该退化情形另取 CUDA 梯度作对照。上表的 CUDA 公开场景保留原版行为。接触修改在原版走主机窄相，在 Vulkan 仍由 GPU 生成。仍需分析这两类轨迹差异，并验证镜像缩放、阈值事件、长时运行、整帧性能和跨厂商行为。
+当距离与投影位移同时为零，固定版 CUDA 在对齐网格上可将同一零法线候选反复选为新片，达到 128 片。[Vulkan 三角形内核](source/vulkan/SDFTriangles.slang) 此时使用归一化场梯度。[内核参考生成器](tests/vulkan/SDFReference.cu) 对该退化情形另取 CUDA 梯度作对照。上表的 CUDA 公开场景保留原版行为。接触修改在原版走主机窄相，在 Vulkan 仍由 GPU 生成。仍需分析这两类轨迹差异，并验证镜像缩放、长时运行、整帧性能和跨厂商行为。
+
+Vulkan 独立压力测试使用同一场景中的 131 对 SDF 网格、一对球体与网格及一对球体与方盒，跨越扫描工作组边界。包含共享形状、双动态刚体、重新过滤、移除再插入及帧间场查询。五帧接触对数为 133、68、133、2、133。完整帧有 1,181 片和 2,099 个有效点。开启平均点并对其中 44 对设置逐点冲量上限后，完整帧有 2,319 个有效点。普通球体网格的平均点预留槽另计。逐对检查演员指针、报告偏移、冲量上限及刚体响应。
+
+另一组用 64 块细分平面组成的环与带 SDF 的圆柱，在单个真实形状对上产生 52 片、311 点。PGS 和 TGS 各测原始及修改流，四次重置位姿后阈值事件依次为空、出现、持续和消失。中间两帧按上一帧总冲量的 75% 除以步长设置阈值。每帧核验 `getContactCount()`、`bufferContacts` 写入边界和直接读取的逐字节结果。场景释放后再次从最后一份副本提取全部点和冲量。以上混合及大接触对测试独立验证 Vulkan 的接口与内部一致性，尚无同场景 CUDA 数值对照。
 
 ## Direct GPU 刚体数据通路（内部）
 

@@ -1004,6 +1004,12 @@ int main(int argc,char** argv)
     if(!sceneread::edgeCases(*physics,*context)) { std::puts("scene read edge cases failed"); ok=false; }
     if(!sceneread::writeEdges(*physics,*context)) { std::puts("scene write edge cases failed"); ok=false; }
     if(!scened6::edgeCases(*physics,*context)) { std::puts("D6 read edge cases failed"); ok=false; }
+    for(bool edited:{false,true})
+    {
+        if(!scenesdf::mixed(*physics,*context,edited)) { std::puts("mixed SDF scene failed"); ok=false; }
+        for(auto solver:{PxSolverType::eTGS,PxSolverType::ePGS})
+            if(!scenesdf::largePair(*physics,*context,edited,solver)) { std::puts("large SDF pair failed"); ok=false; }
+    }
     if(!scenecontacts::stress(*physics,*context)) { std::puts("contact scan stress failed"); ok=false; }
     if(!testNoFallback(*physics,errors)) { std::puts("CPU substitution guard failed"); ok=false; }
     for(auto mode : {CpuHull,CpuMesh})

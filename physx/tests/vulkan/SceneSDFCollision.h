@@ -75,7 +75,11 @@ struct Collision : ContactLog, PxContactModifyCallback
 #ifdef TEST_CUDA
             valid &= size>0 && size==pair.contactCount && pair.patchCount>0;
 #else
-            valid &= size>0 && size==pair.getContactCount() && pair.patchCount>0;
+            // The ordinary sphere-mesh stream reserves one unused average
+            // slot per patch. SDF pairs have no face-index padding.
+            const bool faces=pair.patchCount && (reinterpret_cast<const PxContactPatch*>(
+                pair.contactPatches)->internalFlags&PxContactPatch::eHAS_FACE_INDICES);
+            valid &= size>0 && size+(padded && faces ? pair.patchCount : 0)==pair.getContactCount() && pair.patchCount>0;
 #endif
             patches+=pair.patchCount;
             points+=size;
@@ -205,4 +209,333 @@ static bool collide(PxPhysics& physics,DeviceContext& ctx,PxSolverType::Enum sol
     body->release(); floor->release(); mat->release(); scene->release();
     return ok;
 }
+#ifndef TEST_CUDA
+static PxFilterFlags editMarked(PxFilterObjectAttributes a,PxFilterData x,PxFilterObjectAttributes b,
+                                PxFilterData y,PxPairFlags& flags,const void* block,PxU32 bytes)
+{
+    const auto result=notifyContacts(a,x,b,y,flags,block,bytes);
+    if(x.word1 || y.word1) flags|=PxPairFlag::eMODIFY_CONTACTS;
+    return result;
+}
+
+// Cross a scan workgroup boundary with SDF managers, share one mesh with
+// ordinary narrow phase, then remove and reinsert actors between queries.
+static bool mixed(PxPhysics& physics,DeviceContext& ctx,bool edited)
+{
+    enum : unsigned { count=131,total=count+2,bytes=1024*1024 };
+    Dispatcher dispatcher;
+    Collision log;
+    PxSceneDesc d(physics.getTolerancesScale());
+    d.cpuDispatcher=&dispatcher;
+    d.filterShader=editMarked;
+    if(edited)
+    {
+        d.contactModifyCallback=&log;
+        d.flags|=PxSceneFlag::eENABLE_AVERAGE_POINT;
+    }
+    d.simulationEventCallback=&log;
+    d.broadPhaseType=PxBroadPhaseType::eGPU;
+    d.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS|PxSceneFlag::eDISABLE_SLEEPING;
+    d.solverType=PxSolverType::eTGS;
+    sceneread::Allocation host,input;
+    if(!host.init(PxGetVulkanDevice(ctx),bytes,true) ||
+       !input.init(PxGetVulkanDevice(ctx),32,true)) return false;
+    auto* scene=PxCreateVulkanScene(physics,d,ctx);
+    auto* mat=physics.createMaterial(0.25f,0.25f,0);
+    auto* base=cook(0,false,physics.getPhysicsInsertionCallback());
+    auto* top=cook(2,false,physics.getPhysicsInsertionCallback());
+    if(!scene || !base || !top || !mat) return false;
+    auto* slab=physics.createShape(PxTriangleMeshGeometry(base),*mat);
+    auto* lid=physics.createShape(PxTriangleMeshGeometry(top),*mat);
+    auto* marked=physics.createShape(PxTriangleMeshGeometry(top),*mat);
+    if(!marked) return false;
+    marked->setSimulationFilterData(PxFilterData(0,1,0,0));
+    auto changed=[&](unsigned i) { return edited && i<count && i%3==1; };
+    auto* field=physics.createShape(PxTriangleMeshGeometry(base),*mat,true);
+    auto* sphere=physics.createShape(PxSphereGeometry(0.5f),*mat);
+    auto* box=physics.createShape(PxBoxGeometry(1.f,0.75f,0.5f),*mat);
+    if(!slab || !lid || !field || !sphere || !box) return false;
+    PxRigidActor* floor[total];
+    PxRigidDynamic* body[total];
+    for(unsigned i=0;i<total;i++)
+    {
+        const PxTransform pose(4.f*i,0,0);
+        if(i==1) floor[i]=physics.createRigidDynamic(pose);
+        else floor[i]=physics.createRigidStatic(pose);
+        body[i]=physics.createRigidDynamic(PxTransform(4.f*i,4,0));
+        if(!floor[i]->attachShape(i==0 ? *field : i==count+1 ? *box : *slab) ||
+           !body[i]->attachShape(changed(i) ? *marked : i<count ? *lid : *sphere)) return false;
+        scene->addActor(*floor[i]);
+        scene->addActor(*body[i]);
+    }
+    for(auto* s:{slab,lid,sphere,field,box,marked}) s->release();
+    mat->release(); base->release(); top->release();
+
+    auto step=[&](unsigned frame) {
+        log=Collision();
+        log.padded=edited;
+        unsigned active=0,found=0,lost=0;
+        if(frame==1) field->setSimulationFilterData(PxFilterData(1,0,0,0));
+        auto touches=[](unsigned f,unsigned i) {
+            return f<5 && (i>=count || (f!=3 && (f!=1 || !(i&1))));
+        };
+        for(unsigned i=0;i<total;i++)
+        {
+            const bool on=touches(frame,i),before=touches(frame-1,i);
+            active+=on; found+=on && !before; lost+=before && !on;
+            if(frame==2 && !before)
+            {
+                scene->removeActor(*body[i]);
+                scene->addActor(*body[i]);
+            }
+            if(frame==4 && !i)
+            {
+                scene->removeActor(*floor[i]);
+                scene->addActor(*floor[i]);
+            }
+            if(i==1)
+            {
+                auto* dyn=floor[i]->is<PxRigidDynamic>();
+                dyn->setGlobalPose(PxTransform(4.f*i,0,0));
+                dyn->setLinearVelocity(PxVec3(0));
+                dyn->setAngularVelocity(PxVec3(0));
+            }
+            body[i]->setGlobalPose(PxTransform(4.f*i,on ? (i<count ? 1.49f : 1.24f) : 4.f,0));
+            body[i]->setLinearVelocity(PxVec3(0,-1,0));
+            body[i]->setAngularVelocity(PxVec3(0));
+        }
+        PxU32 errors=0;
+        if(!scene->simulate(1.f/128) || !scene->fetchResults(true,&errors) || errors) return false;
+        std::printf("Mixed SDF %u: %u found, %u persist, %u lost, %u patches, %u points\n",
+                    frame,log.found,log.persist,log.lost,log.patches,log.points);
+        if(!log.valid || log.found!=found || log.persist!=active-found || log.lost!=lost)
+        {
+            std::fprintf(stderr,"FAIL expected %u/%u/%u valid %u normal error %.9g edits %u\n",
+                         found,active-found,lost,unsigned(log.valid),log.maxError,log.edited);
+            return false;
+        }
+        PxVulkanContactRead read;
+        read.data=host.buffer;
+        read.dataBytes=bytes;
+        if(!PxCopyVulkanContactData(*scene,ctx,read)) return false;
+        const auto* h=static_cast<const PxVulkanContactHeader*>(host.mapped);
+        if(h->status || h->requiredBytes>bytes || h->pairCount!=active) return false;
+        const auto* pairs=reinterpret_cast<const PxVulkanContactPair*>(h+1);
+        const auto* data=static_cast<const PxU8*>(host.mapped);
+        bool seen[total]={};
+        unsigned cursor=16+64*active,points=0,patches=0,modified=0;
+        for(unsigned j=0;j<active;j++)
+        {
+            const auto& p=pairs[j];
+            unsigned i=0;
+            while(i<total && p.actor0!=PxU64(size_t(body[i])) && p.actor1!=PxU64(size_t(body[i]))) ++i;
+            if(i==total || seen[i] || !touches(frame,i) ||
+               (p.actor0!=PxU64(size_t(floor[i])) && p.actor1!=PxU64(size_t(floor[i]))) ||
+               !p.nbContacts || !p.nbPatches || p.pointStride!=(changed(i) ? 32u : 16u) || p.contactPatches!=cursor ||
+               p.contactPoints!=cursor+64*p.nbPatches || p.contactForces!=p.contactPoints+p.pointStride*p.nbContacts ||
+               p.frictionPatches!=p.contactForces+(i==count ? 8 : 4)*p.nbContacts) return false;
+            seen[i]=true;
+            const unsigned padding=edited && i==count ? p.nbPatches : 0u;
+            if(p.nbContacts<=padding) return false;
+            points+=p.nbContacts-padding;
+            if(changed(i)) modified+=p.nbContacts;
+            patches+=p.nbPatches;
+            cursor=(p.frictionPatches+52*p.nbPatches+15)&~15u;
+            if(cursor>h->requiredBytes) return false;
+            const auto* impulses=reinterpret_cast<const float*>(data+p.contactForces);
+            float sum=0;
+            for(unsigned k=0;k<p.nbContacts;k++)
+            {
+                if(!PxIsFinite(impulses[k]) || impulses[k]<0 || (changed(i) && impulses[k]>0.125001f)) return false;
+                if(k>=p.nbContacts-padding && impulses[k]!=0) return false;
+                sum+=impulses[k];
+            }
+            if(sum<=0 || !(body[i]->getLinearVelocity().y>-1)) return false;
+        }
+        if(log.edited!=modified || points!=log.points || patches!=log.patches || cursor!=h->requiredBytes) return false;
+        PxVulkanSDFQuery q;
+        q.input=input.buffer; q.inputBytes=32; q.counts=4; q.points=16;
+        q.output=host.buffer; q.outputBytes=16; q.count=q.maxPointCount=1;
+        auto* ids=static_cast<PxU32*>(input.mapped);
+        ids[0]=field->getGPUIndex(); ids[1]=1;
+        // Away from the medial axis, the trilinear interpolant is planar.
+        reinterpret_cast<PxVec4*>(input.mapped)[1]=PxVec4(0,0,0.25f,0);
+        if(!PxEvaluateVulkanSDFDistances(*scene,ctx,q)) return false;
+        const float distance=static_cast<const PxVec4*>(host.mapped)->w;
+        return PxAbs(distance+0.25f)<1.e-5f;
+    };
+    bool ok=true;
+    for(unsigned f=0;f<5 && ok;f++) ok=step(f);
+    for(auto* a:body) a->release();
+    for(auto* a:floor) a->release();
+    scene->release();
+    return ok;
+}
+
+// An open ring of densely tessellated pads touching a closed SDF cylinder.
+// A single real shape pair needs more than eight bits of contact count.
+static PxTriangleMesh* ring(PxPhysics& physics,bool field)
+{
+    std::vector<PxVec3> v;
+    std::vector<PxU32> faces;
+    if(field)
+    {
+        constexpr unsigned sides=128;
+        for(unsigned i=0;i<sides;i++)
+        {
+            const float angle=PxTwoPi*i/sides;
+            for(float z:{-0.5f,0.5f}) v.emplace_back(PxCos(angle),PxSin(angle),z);
+            const unsigned a=2*i,b=2*((i+1)%sides);
+            faces.insert(faces.end(),{a,b,b+1,a,b+1,a+1,2*sides,b,a,2*sides+1,a+1,b+1});
+        }
+        v.emplace_back(0.f,0.f,-0.5f);
+        v.emplace_back(0.f,0.f,0.5f);
+    }
+    else
+    {
+        constexpr unsigned pads=64,n=24;
+        for(unsigned i=0;i<pads;i++)
+        {
+            const float angle=PxTwoPi*i/pads;
+            const PxVec3 normal(PxCos(angle),PxSin(angle),0),tangent(-normal.y,normal.x,0);
+            for(unsigned y=0;y<=n;y++) for(unsigned x=0;x<=n;x++)
+            {
+                const unsigned a=unsigned(v.size()),b=a+n+1;
+                v.push_back(normal*0.99f+tangent*(0.024f*(float(x)/n-0.5f))+PxVec3(0,0,0.04f*(float(y)/n-0.5f)));
+                if(x<n && y<n) faces.insert(faces.end(),{a,b,b+1,a,b+1,a+1});
+            }
+        }
+    }
+    PxTriangleMeshDesc desc;
+    desc.points.count=unsigned(v.size());
+    desc.points.stride=sizeof(PxVec3);
+    desc.points.data=v.data();
+    desc.triangles.count=unsigned(faces.size()/3);
+    desc.triangles.stride=3*sizeof(unsigned);
+    desc.triangles.data=faces.data();
+    PxSDFDesc sdf;
+    sdf.spacing=1.f/32;
+    desc.sdfDesc=field ? &sdf : nullptr;
+    PxCookingParams params(physics.getTolerancesScale());
+    params.buildGPUData=true;
+    return PxCreateTriangleMesh(params,desc,physics.getPhysicsInsertionCallback());
+}
+
+struct LargeCollision : Collision
+{
+    unsigned threshold=0;
+    std::vector<PxU8> storage;
+    PxContactPair saved={};
+    void onContact(const PxContactPairHeader& header,const PxContactPair* pairs,PxU32 n) override
+    {
+        Collision::onContact(header,pairs,n);
+        if(n!=1 || !storage.empty()) { valid=false; return; }
+        const auto& pair=*pairs;
+        threshold=PxU32(pair.events)&thresholds::mask;
+        if(pair.contactCount!=255 || !(pair.flags&PxContactPairFlag::eINTERNAL_EXTENDED_CONTACT_COUNT) ||
+           !pair.contactImpulses || pair.contactStreamSize!=64*patches+(edited ? 32 : 16)*points ||
+           pair.requiredBufferSize!=pair.contactStreamSize+4*points) { valid=false; return; }
+        storage.resize(pair.requiredBufferSize+16,0x5a);
+        pair.bufferContacts(&saved,storage.data());
+        valid &= saved.contactPatches==storage.data() && saved.contactPoints==storage.data()+64*patches &&
+                 saved.contactImpulses==reinterpret_cast<float*>(storage.data()+pair.contactStreamSize);
+    }
+
+    bool verify(const void* snapshot,PxU32 bytes) const
+    {
+        const auto& h=*static_cast<const PxVulkanContactHeader*>(snapshot);
+        if(!valid || storage.empty() || h.status || h.pairCount!=1 || h.requiredBytes>bytes ||
+           saved.getContactCount()!=points || saved.patchCount!=patches) return false;
+        const auto* data=static_cast<const PxU8*>(snapshot);
+        const auto& p=*reinterpret_cast<const PxVulkanContactPair*>(data+16);
+        if(p.nbContacts!=points || p.nbPatches!=patches || p.pointStride!=(edited ? 32u : 16u) ||
+           p.contactPatches!=80 || p.contactPoints!=80+64*patches ||
+           p.contactForces!=80u+saved.contactStreamSize || p.frictionPatches!=80+saved.requiredBufferSize ||
+           p.frictionPatches+52*patches>h.requiredBytes ||
+           std::memcmp(storage.data(),data+80,saved.requiredBufferSize)) return false;
+        for(unsigned i=0;i<16;i++) if(storage[saved.requiredBufferSize+i]!=0x5a) return false;
+        std::vector<PxContactPairPoint> copy(points);
+        if(saved.extractContacts(copy.data(),points)!=points) return false;
+        float total=0;
+        for(unsigned i=0;i<points;i++)
+        {
+            const auto& point=copy[i];
+            const float f=saved.contactImpulses[i];
+            if(!point.position.isFinite() || !point.normal.isNormalized() || !PxIsFinite(f) || f<0 ||
+               (edited && f>0.125001f) || point.impulse!=point.normal*f) return false;
+            total+=point.impulse.magnitude();
+        }
+        return total==impulse;
+    }
+};
+
+static PxFilterFlags thresholdEdit(PxFilterObjectAttributes a,PxFilterData x,PxFilterObjectAttributes b,
+                                   PxFilterData y,PxPairFlags& flags,const void* block,PxU32 bytes)
+{
+    const auto result=thresholds::report(a,x,b,y,flags,block,bytes);
+    flags|=PxPairFlag::eMODIFY_CONTACTS;
+    return result;
+}
+
+static bool largePair(PxPhysics& physics,DeviceContext& ctx,bool edit,PxSolverType::Enum solver)
+{
+    Dispatcher dispatcher;
+    LargeCollision log;
+    sceneread::Allocation host;
+    constexpr unsigned bytes=128*1024;
+    if(!host.init(PxGetVulkanDevice(ctx),bytes,true)) return false;
+    PxSceneDesc d(physics.getTolerancesScale());
+    d.cpuDispatcher=&dispatcher;
+    d.filterShader=edit ? thresholdEdit : thresholds::report;
+    if(edit) d.contactModifyCallback=&log;
+    d.simulationEventCallback=&log;
+    d.broadPhaseType=PxBroadPhaseType::eGPU;
+    d.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS|PxSceneFlag::eDISABLE_SLEEPING;
+    d.solverType=solver;
+    auto* scene=PxCreateVulkanScene(physics,d,ctx);
+    auto* mat=physics.createMaterial(0.25f,0.25f,0);
+    auto* base=ring(physics,false);
+    auto* top=ring(physics,true);
+    if(!scene || !mat || !base || !top) return false;
+    auto* floor=physics.createRigidStatic(PxTransform(PxIdentity));
+    auto* body=physics.createRigidDynamic(PxTransform(PxIdentity));
+    auto* a=physics.createShape(PxTriangleMeshGeometry(base),*mat,true);
+    auto* b=physics.createShape(PxTriangleMeshGeometry(top),*mat,true);
+    if(!a || !b || !floor->attachShape(*a) || !body->attachShape(*b)) return false;
+    a->release(); b->release(); base->release(); top->release(); mat->release();
+    scene->addActor(*floor);
+    scene->addActor(*body);
+    PxVulkanContactRead read;
+    read.data=host.buffer;
+    read.dataBytes=bytes;
+    constexpr float dt=1.f/128;
+    constexpr unsigned expected[]={0,thresholds::found,thresholds::persist,thresholds::lost};
+    float previous=0;
+    bool ok=true;
+    for(unsigned step=0;step<4 && ok;step++)
+    {
+        // A threshold based on the full preceding manifold distinguishes
+        // summing a single patch from summing the whole shape pair.
+        log=LargeCollision();
+        const float limit=step==0 || step==3 ? 1.e7f : 0.75f*previous/dt;
+        body->setContactReportThreshold(limit);
+        body->setGlobalPose(PxTransform(PxIdentity));
+        body->setLinearVelocity(PxVec3(0));
+        body->setAngularVelocity(PxVec3(0));
+        PxU32 errors=0;
+        ok=scene->simulate(dt) && scene->fetchResults(true,&errors) && !errors;
+        std::printf("Large SDF %u edit %d step %u: %u patches, %u points, %u edits, %.7g impulse, threshold %x\n",
+                    unsigned(solver),edit,step,log.patches,log.points,log.edited,log.impulse,log.threshold);
+        ok &= log.found==unsigned(!step) && log.persist==unsigned(step!=0) && !log.lost &&
+              log.points>255 && log.valid && log.edited==(edit ? log.points : 0u) && log.impulse>0 &&
+              log.threshold==expected[step] && (log.impulse>limit*dt)==(step==1 || step==2) &&
+              body->getGlobalPose().isValid() && body->getLinearVelocity().isFinite();
+        previous=log.impulse;
+        ok=ok && PxCopyVulkanContactData(*scene,ctx,read) && log.verify(host.mapped,bytes);
+    }
+    body->release(); floor->release(); scene->release();
+    // No address in the SDK-owned contact stream can be used at this point.
+    return ok && log.verify(host.mapped,bytes);
+}
+#endif
 }

@@ -714,7 +714,9 @@ ElementSimInteraction* NPhaseCore::refilterInteraction(ElementSimInteraction* pa
 							return InteractionType::eTRIGGER;
 
 						PX_ASSERT(	(primitive0->getGeometryType() != PxGeometryType::eTRIANGLEMESH) ||
-									(primitive1->getGeometryType() != PxGeometryType::eTRIANGLEMESH));
+									(primitive1->getGeometryType() != PxGeometryType::eTRIANGLEMESH) ||
+									static_cast<const PxTriangleMeshGeometry&>(primitive0->getCore().getGeometry()).triangleMesh->getSDF() ||
+									static_cast<const PxTriangleMeshGeometry&>(primitive1->getCore().getGeometry()).triangleMesh->getSDF());
 
 						return InteractionType::eOVERLAP;
 					}
