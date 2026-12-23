@@ -16,11 +16,12 @@ class ArticulationInertia final : public ComputePass
         float elapsed,bias,invDt;
         PxU32 flags;
     } p={};
-    ComputePass propagation,response,acceleration,selfResponse,joints,solver;
+    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity;
     VkBuffer output=VK_NULL_HANDLE;
+    bool recordSolver(VkCommandBuffer target,ComputePass& stage,PxU32 phase,PxU32 flags);
 public:
     struct JointSetup { const Buffer& input; float stepDt; bool tgs; bool solve=false; };
-    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner) {}
+    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner) {}
     bool init();
     // Scratch only. Check status before consuming COM or link results. Bindings must
     // remain unchanged until all recorded commands complete.
@@ -31,7 +32,10 @@ public:
     // Response[links] follows the joint state. Optional SelfDelta[pairs]
     // follows Response, then optional JointRow[dofs] for internal constraints.
     // Optional solver storage follows: SolverLink[links], Vec[dofs] of
-    // accumulated impulses, Tree[trees], then five Vec per link for DFS.
+    // accumulated impulses, SolverFeedback[links], then four Vec[links]
+    // planes (linear and angular velocity, TGS only: linear and angular
+    // displacement) written by recordOutputVelocity. Reserved PGS planes
+    // are unspecified. Tree[trees] and five Vec per link for DFS follow.
     // The final pathCapacity Vec entries are shared
     // by ordered, disjoint [pathBegin,pathBegin+pathCount) slices. Reserve
     // one entry per edge between endpoints, across both branches.
@@ -45,7 +49,8 @@ public:
               +PxU64(dofs)*sizeof(articulation::Vec)+PxU64(links)*sizeof(articulation::Response);
         return base+PxU64(pairs)*sizeof(articulation::SelfDelta)+((setup||solve)?PxU64(dofs)*sizeof(articulation::JointRow):0)
               +(solve?PxU64(links)*sizeof(articulation::SolverLink)+
-                      (PxU64(trees)+dofs+5*PxU64(links))*sizeof(articulation::Vec):0)
+                      PxU64(links)*sizeof(articulation::SolverFeedback)+
+                      (PxU64(trees)+dofs+9*PxU64(links))*sizeof(articulation::Vec):0)
               +PxU64(pathCapacity)*sizeof(articulation::Vec);
     }
     bool prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulation::Vec gravityDt,bool substeps,bool local,
@@ -55,5 +60,8 @@ public:
     // After record(), issue one pass per solver phase. This keeps contact
     // coupling and integration points explicit to the caller.
     bool recordIteration(VkCommandBuffer target,const articulation::Iteration& iteration);
+    // Consume pending impulses once, update joint and link speeds in place
+    // and export solver planes. Can also be called on a clean tree.
+    bool recordOutputVelocity(VkCommandBuffer target);
 };
 } }

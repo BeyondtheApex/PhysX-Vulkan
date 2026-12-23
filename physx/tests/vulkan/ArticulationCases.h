@@ -17,6 +17,7 @@ struct Batch
     std::vector<Control> controls;
     float stepDt;
     bool tgs,guarded;
+    unsigned velocityReads;
     std::vector<Iteration> iterations;
     std::vector<SelfImpulse> requests;
     std::vector<uint32_t> offsets;
@@ -26,6 +27,7 @@ struct Batch
     explicit Batch(uint32_t mode) : gravityDt{0.75f,-9.81f,-1.25f,mode<2?1.f/60.f:1.f/120.f},substeps((mode&1)!=0),local(mode>=4)
     {
         tgs=mode%2!=0;
+        velocityReads=mode>=10?3:2;
         guarded=mode==8 || mode==9;
         if(mode>=12) substeps=false;
         stepDt=gravityDt.w/(tgs?4.f:1.f);

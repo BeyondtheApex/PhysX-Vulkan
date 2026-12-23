@@ -7,12 +7,6 @@
 // operations are needed to order impulses reaching a shared parent.
 static const uint invalid=0xffffffff;
 uint controlBase(uint j) { return 6*p.links+5*j; }
-Pair neg(Pair a) { return pairOf(-a.top,-a.bottom); }
-void storePair(uint at,Pair a) { spatial(at,a.top,a.bottom); }
-Pair displacement(uint i)
-{
-    return pairOf(asfloat(controls[6*i+4].xyz),asfloat(controls[6*i+5].xyz));
-}
 
 void initialize(uint4 t)
 {
@@ -20,6 +14,7 @@ void initialize(uint4 t)
     {
         uint at=solverBase(i),stack=traversalBase(i);
         for(uint k=0;k<5;++k) scratch[at+k]=0;
+        for(uint k=0;k<4;++k) scratch[feedbackBase(i)+k]=0;
         Pair d=displacement(i);
         if(!all(isfinite(d.top)) || !all(isfinite(d.bottom))) fail(256);
         uint sibling=invalid;
@@ -247,6 +242,7 @@ void solve(uint a,uint4 t)
         }
     }
     storePair(solverBase(root),addPair(z,imp));
+    scratch[stack].z=1;
 }
 
 [numthreads(64,1,1)]

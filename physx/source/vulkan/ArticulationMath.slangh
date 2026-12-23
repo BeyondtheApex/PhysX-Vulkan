@@ -60,6 +60,14 @@ Pair pairOf(float3 top,float3 bottom)
     Pair v={top,bottom};
     return v;
 }
+#ifdef ARTICULATION_JOINTS
+Pair neg(Pair a) { return pairOf(-a.top,-a.bottom); }
+void storePair(uint at,Pair a) { spatial(at,a.top,a.bottom); }
+Pair displacement(uint i)
+{
+    return pairOf(asfloat(controls[6*i+4].xyz),asfloat(controls[6*i+5].xyz));
+}
+#endif
 Pair addPair(Pair a,Pair b) { return pairOf(a.top+b.top,a.bottom+b.bottom); }
 Pair accumulate(Pair a,Pair b,float s)
 {

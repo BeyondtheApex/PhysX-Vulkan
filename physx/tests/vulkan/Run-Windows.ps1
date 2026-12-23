@@ -81,6 +81,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]ArticulationSelfResponse.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationJoints.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationSolve.inl') -or
+                !($dependencies -match 'vulkan[/\\]ArticulationVelocity.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationAcceleration.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationPropagation.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsBodies.inl') -or
@@ -226,11 +227,13 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($module -match 'NoContraction')) {
         throw 'TGS shader lost NoContraction decorations'
     }
-    $jointSolve = spirv-dis "$build/vulkan/ArticulationSolve.spv"
-    if ($LASTEXITCODE -or !($jointSolve -match 'NoContraction') -or !($jointSolve -match ' Fma ') -or
-        !($jointSolve -match 'OpLoopMerge') -or !($jointSolve -match 'OpAtomicOr') -or
-        ($jointSolve -match 'OpGroupNonUniform|OpTypeFloat 16')) {
-        throw 'Articulation solve lost FP32 arithmetic, traversal or validation'
+    foreach ($shader in 'ArticulationSolve','ArticulationVelocity') {
+        $jointSolve = spirv-dis "$build/vulkan/$shader.spv"
+        if ($LASTEXITCODE -or !($jointSolve -match 'NoContraction') -or !($jointSolve -match ' Fma ') -or
+            !($jointSolve -match 'OpLoopMerge') -or !($jointSolve -match 'OpAtomicOr') -or
+            ($jointSolve -match 'OpGroupNonUniform|OpTypeFloat 16')) {
+            throw "$shader lost FP32 arithmetic, traversal or validation"
+        }
     }
     $jointSetup = spirv-dis "$build/vulkan/ArticulationJoints.spv"
     if ($LASTEXITCODE -or !($jointSetup -match 'NoContraction') -or !($jointSetup -match ' Fma ') -or

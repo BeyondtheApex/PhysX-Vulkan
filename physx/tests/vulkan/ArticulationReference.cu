@@ -5,12 +5,14 @@
 #include "PxgBodySim.h"
 #include "PxSpatialMatrix.h"
 #include "internalConstraints2.cu"
+#include "PxgSolverCoreDesc.h"
 #include "ArticulationCases.h"
 #include <cstdio>
 #include <cstdlib>
 #include <new>
 
 using namespace physx;
+extern "C" __global__ void artiOutputVelocity(PxgArticulationCoreDesc*,const PxgSolverCoreDesc*,bool);
 extern "C" __global__ void computeMassMatrix1T(const PxgArticulationCoreDesc*);
 extern "C" __global__ void computeUnconstrainedAccelerationsLaunch1T(PxgArticulationCoreDesc*);
 extern "C" __global__ void computeUnconstrainedSpatialInertiaLaunch1T(const PxgArticulationCoreDesc*);
@@ -425,6 +427,8 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
                 l.mChildrenOffset[lane]=l.mNumChildren[lane]=0;
                 const auto& dm=b.frames[t.first+i].deltaMotion;
                 storeSpatialVector(l.mDeltaMotion,{xyz(dm.top),xyz(dm.bottom)},lane);
+                storeSpatialVector(l.mSolverSpatialDeltaVel,zero,lane);
+                storeSpatialVector(l.mConstraintForces,zero,lane);
                 storeSpatialVector(l.mSolverSpatialImpulse,zero,lane);
                 storeSpatialVector(l.mSolverSpatialInternalConstraintImpulse,zero,lane);
                 if(i)
@@ -452,7 +456,7 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
         }
         std::vector<SolverLink> states(b.links.size());
         std::vector<Vec> impulses(b.dofs.size());
-        for(const auto it:b.iterations)
+        auto iterate=[&](Iteration it)
         {
             using Vel=Dy::ArticulationConstraintProcessingConfig::VelLimit;
             const auto speed=it.order==Combined?Vel::eBEFORE_STATIC_CONSTRAINTS:
@@ -465,6 +469,9 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
                     it.bias,0.f,nullptr,nullptr,pgs.p,true,b.substeps,it.order!=AfterContacts,speed,it.order!=BeforeContacts);
             checkCuda(cudaGetLastError());
             checkCuda(cudaDeviceSynchronize());
+        };
+        auto writeState=[&]()
+        {
             for(PxU32 a=0;a<n;++a)
             {
                 const auto t=b.trees[a];
@@ -488,7 +495,51 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
                                        d.mLowImpulse[lane],d.mHighImpulse[lane]};
                 }
             }
-            if(!writeArray(file,states) || !writeArray(file,impulses)) return false;
+            return writeArray(file,states) && writeArray(file,impulses);
+        };
+        for(const auto it:b.iterations)
+        {
+            iterate(it);
+            if(!writeState()) return false;
+        }
+        if(b.guarded && !control) continue;
+        Array<PxgSolverCoreDesc> solverCore;
+        const size_t planeSize=size_t(n)*nl;
+        const unsigned planes=b.tgs?4u:2u;
+        Array<float4> out(planes*planeSize);
+        solverCore[0].outArtiVelocity=out.p;
+        std::vector<Vec> packed(planes*b.links.size());
+        std::vector<SolverFeedback> feedback(b.links.size());
+        // Dirty, clean, then another velocity iteration on the rest fixtures.
+        for(unsigned read=0;read<b.velocityReads;++read)
+        {
+            if(read==2) iterate(b.iterations.back());
+            checkCuda(cudaMemset(out.p,0xff,planes*planeSize*sizeof(float4)));
+            artiOutputVelocity<<<(blocks+3)/4,dim3(32,4)>>>(core.p,solverCore.p,b.tgs);
+            checkCuda(cudaGetLastError());
+            checkCuda(cudaDeviceSynchronize());
+            for(PxU32 a=0;a<n;++a)
+            {
+                const auto t=b.trees[a];
+                const PxU32 lane=a%32;
+                if(trees[a/32].mStateDirty[lane]) return false;
+                for(PxU32 i=0;i<t.count;++i)
+                {
+                    const auto& l=links[a/32*nl+i];
+                    feedback[t.first+i]={pack(loadSpatialVector(l.mSolverSpatialDeltaVel,lane)),
+                                         pack(loadSpatialVector(l.mConstraintForces,lane))};
+                    acceleration[t.first+i].velocity=pack(loadSpatialVector(l.mMotionVelocity,lane));
+                    for(unsigned k=0;k<planes;++k)
+                    {
+                        float4 v=out[k*planeSize+a*nl+i];
+                        packed[k*b.links.size()+t.first+i]={v.x,v.y,v.z,v.w};
+                    }
+                }
+                for(PxU32 j=0;j<t.dofs;++j)
+                    joint[t.dof+j].y=dofs[a/32*nd+j].mJointVelocities[lane];
+            }
+            if(!writeArray(file,acceleration) || !writeArray(file,joint) || !writeState() ||
+               !writeArray(file,feedback) || !writeArray(file,packed)) return false;
         }
     }
     return true;
@@ -497,6 +548,6 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
 bool writeArticulations(FILE* file)
 {
     for(unsigned i=0;i<regression::articulation::batchCount;++i) if(!cudaArticulation::writeBatch(file,regression::articulation::Batch(i))) return false;
-    std::printf("Upstream forwardDynamics: 15 articulation batches, 11 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, internal rows and PGS/TGS sweeps\n");
+    std::printf("Upstream forwardDynamics: 15 articulation batches, 11 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, internal rows, PGS/TGS sweeps and velocity output\n");
     return true;
 }

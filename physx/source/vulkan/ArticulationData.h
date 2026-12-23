@@ -65,6 +65,8 @@ struct JointRow
 // Root impulse holds the accumulated deferred root Z. A non-root
 // stores the solver impulse excluding its own joint constraints.
 struct SolverLink { Spatial impulse,internal; Vec deferred; };
+struct SolverFeedback { Spatial deltaVelocity,constraintForces; };
+static_assert(sizeof(SolverFeedback)==64,"Solver velocity ABI");
 enum SolveOrder : uint32_t { Combined, BeforeContacts, AfterContacts };
 struct Iteration
 {
