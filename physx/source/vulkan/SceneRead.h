@@ -8,22 +8,30 @@ class NpScene;
 namespace vk {
 class SceneBodies;
 
-class SceneRead final : public ComputePass
+class SceneReadPass : public ComputePass
+{
+    bool pending=false;
+protected:
+    Buffer packet;
+    explicit SceneReadPass(Context& context) : ComputePass(context) {}
+    ~SceneReadPass();
+    bool reserve(PxU32 required,PxU32 keep);
+    bool finishRead(VkSemaphore before,VkSemaphore after);
+public:
+    bool wait();
+};
+
+class SceneRead final : public SceneReadPass
 {
     struct Params
     {
         PxU32 nodes,resident,count,indices;
         PxU32 offsets[5],status,rowSize,stage;
     };
-    Buffer packet;
-    bool reserve(PxU32 required,PxU32 keep);
-    bool pending=false;
     bool snapshot(const NpScene&,const SceneBodies&,const Params&,bool reportsReady);
     bool init();
 public:
-    explicit SceneRead(Context& context) : ComputePass(context) {}
-    ~SceneRead();
-    bool wait();
+    explicit SceneRead(Context& context) : SceneReadPass(context) {}
     bool submit(const NpScene&,const SceneBodies&,const PxVulkanRigidRead&,bool reportsReady,PxU32 nodes);
 };
 } }

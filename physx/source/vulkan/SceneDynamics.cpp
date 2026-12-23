@@ -2,6 +2,7 @@
 #include "SceneDynamics.h"
 #include "SceneBodies.h"
 #include "SceneRead.h"
+#include "SceneD6Read.h"
 #include "SceneWrite.h"
 #include "SceneShapes.h"
 #include "ScenePoses.h"
@@ -142,6 +143,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     ScenePoses scenePoses;
     RigidPartition partition;
     SceneJoints joints;
+    SceneD6Read d6Reader;
     TgsPartitionPlan plan;
     ContactEvents events;
     PartitionBucket bucket={};
@@ -204,7 +206,7 @@ public:
                       desc.getTolerancesScale().length,id,desc.flags),
           ll(low),bp(broad),bounds(shapeBounds),np(sceneDevice(bp)),modify(np.ctx),thresholds(np.ctx),
           mesh(np.ctx),geometryCache(np.ctx),meshQueries(np.ctx),meshForces(np.ctx),solver(np.ctx),sceneBodies(np.ctx),reader(np.ctx),
-          sceneShapes(np.ctx,shapeCache(bp)),writer(np.ctx),scenePoses(np.ctx),partition(islands),
+          sceneShapes(np.ctx,shapeCache(bp)),writer(np.ctx),scenePoses(np.ctx),partition(islands),d6Reader(np.ctx),
           maxPartitions(desc.gpuMaxNumPartitions),staticWidth(desc.gpuMaxNumStaticPartitions),
           substeps(desc.flags & PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS),
           pgs(desc.solverType==PxSolverType::ePGS),
@@ -216,6 +218,7 @@ public:
     }
     ~SceneDynamics() override
     {
+        d6Reader.wait();
         for(PxU32 i=0;i<Count;++i) buffers[i].destroy(np.device);
     }
     void destroy() override { PX_DELETE_THIS; }
@@ -228,6 +231,15 @@ public:
                reader.submit(scene,sceneBodies,request,reportsReady,mIslandManager.getAccurateIslandSim().getNbNodes());
     }
     vk::Context& deviceContext() { return np.ctx; }
+    void setD6(PxU32 id,bool live)
+    {
+        if(!d6Reader.setOwner(id,live)) fail("D6 identity table",id);
+    }
+    bool getD6(PxVulkanContext& context,const PxVulkanD6Read& request)
+    {
+        return &context==&np.ctx && !hasBroadPhaseError(bp) &&
+               d6Reader.submit(request,buffers[JointInput],buffers[Status]);
+    }
     bool write(NpScene& scene,PxVulkanContext& context,const PxVulkanRigidWrite& request)
     {
         return &context==&np.ctx && !hasBroadPhaseError(bp) && reader.wait() &&
@@ -752,6 +764,7 @@ void makeVisible(VkCommandBuffer cmd)
 
 bool SceneDynamics::solve()
 {
+    if(!d6Reader.nextFrame()) return false;
     sceneShapes.begin();
     const IG::IslandSim& sim=mIslandManager.getAccurateIslandSim();
     for(PxU32 t=IG::Node::eARTICULATION_TYPE;t<IG::Node::eTYPE_COUNT;++t)
@@ -964,7 +977,8 @@ bool SceneDynamics::solve()
             return buffers[JointInput].mapped;
         };
         if(!joints.prepare(mIslandManager,partition,start,n,manifolds+contacts,allocate,
-                           getConstraintWriteBackPool().size(),jointStream.rows,units,jointStream.d6) || units>PX_MAX_U32-stream.rows)
+                           getConstraintWriteBackPool().size(),jointStream.rows,units,jointStream.d6,d6Reader.owners()) ||
+           units>PX_MAX_U32-stream.rows)
         {
             fail("joint preparation",jointCount);
             return false;
@@ -1120,6 +1134,7 @@ bool SceneDynamics::solve()
     }
     historyIndex^=1;
     if(jointCount) joints.publish(status+stream.reportBase(p),getConstraintWriteBackPool().begin());
+    if(jointStream.d6) d6Reader.publish(jointStream,stream.reportBase(p),mInvDt);
     previousBase=previousPatches;
     previousPatches=patches;
     sceneBodies.publish();
@@ -1142,6 +1157,16 @@ const RigidShapeResult* integratedShape(const Dy::Context& dynamics,PxU32 id)
 PxVulkanContext& dynamicsDevice(Dy::Context& dynamics)
 {
     return static_cast<SceneDynamics&>(dynamics).deviceContext();
+}
+
+bool readD6(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanD6Read& request)
+{
+    return static_cast<SceneDynamics&>(dynamics).getD6(context,request);
+}
+
+void setD6Owner(Dy::Context& dynamics,PxU32 id,bool live)
+{
+    static_cast<SceneDynamics&>(dynamics).setD6(id,live);
 }
 
 bool readDynamics(Dy::Context& dynamics,const NpScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& request)

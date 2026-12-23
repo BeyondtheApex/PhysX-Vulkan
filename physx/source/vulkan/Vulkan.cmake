@@ -90,6 +90,8 @@ px_compile_compute(TgsPrep -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_
 px_compile_compute(RigidShapes -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(SceneShapes -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(SceneRead -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
+px_compile_compute(SceneD6Read)
+target_sources(PhysX PRIVATE "${_vk_src}/SceneD6Read.cpp")
 px_compile_compute(SceneWrite -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 target_sources(PhysX PRIVATE "${_vk_src}/SceneWrite.cpp")
 px_compile_compute(DirectRigid -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)

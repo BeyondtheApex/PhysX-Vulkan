@@ -16,7 +16,8 @@ class SceneJoints
 public:
     template<typename Allocate>
     bool prepare(IG::SimpleIslandManager& graph,const RigidPartition& partition,PxU32 start,PxU32 bodies,
-                 TgsManifold* manifolds,Allocate allocate,PxU32 poolSize,PxU32& rowCount,PxU32& units,PxU32& d6)
+                 TgsManifold* manifolds,Allocate allocate,PxU32 poolSize,PxU32& rowCount,PxU32& units,PxU32& d6,
+                 const PxArray<PxU64>& owners)
     {
         static_assert(TgsJointHeader::MaxRows==Dy::MAX_CONSTRAINT_ROWS,"1D row capacity");
         using Data=Ext::D6JointData;
@@ -44,7 +45,8 @@ public:
                 return false;
             if(c->flags&PxConstraintFlag::eGPU_COMPATIBLE)
             {
-                if(!c->constantBlock || c->constantBlockSize!=sizeof(Data)) return false;
+                if(!c->constantBlock || c->constantBlockSize!=sizeof(Data) ||
+                   c->index>=owners.size() || !owners[c->index]) return false;
                 ++d6;
             }
             indices[i]=c->index;
@@ -102,6 +104,9 @@ public:
                 if(!(c.flags&PxConstraintFlag::eGPU_COMPATIBLE)) continue;
                 jobs[i]={{0,0,0,c.linBreakForce},{0,0,0,c.angBreakForce},{},rowCount,0,c.flags,0};
                 packets->job=i;
+                packets->constraintId=c.index;
+                packets->ownerLo=PxU32(owners[c.index]);
+                packets->ownerHi=PxU32(owners[c.index]>>32);
                 PxMemCopy(packets->data,c.constantBlock,sizeof(Data));
                 ++packets;
                 rowCount+=Dy::MAX_CONSTRAINT_ROWS;

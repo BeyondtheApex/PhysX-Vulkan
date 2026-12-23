@@ -62,6 +62,29 @@ struct PxVulkanRigidRead
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxGetVulkanRigidDynamicData(
     PxScene& scene, PxVulkanContext& context, const PxVulkanRigidRead& request);
 
+// Same queue, buffer lifetime and byte offset rules as PxVulkanRigidRead.
+// Use PxD6Joint::getGPUIndex() and PxD6JointGPUAPIReadType. Each selected
+// array is count world-space PxVec3 values, in application index order.
+// A live joint without a report from the last step reads zero. Reacquire
+// indices when replacing joints. An invalid ID rejects the entire batch.
+struct PxVulkanD6Read
+{
+    VkBuffer indices = VK_NULL_HANDLE;
+    VkDeviceSize indexBytes = 0;
+    VkDeviceSize indexOffset = 0;
+    VkBuffer data = VK_NULL_HANDLE;
+    VkDeviceSize dataBytes = 0;
+    VkDeviceSize offsets[2] = { VK_WHOLE_SIZE, VK_WHOLE_SIZE };
+    PxU32 count = 0;
+    // Bit 24 = invalid ID, 26 = nonfinite result, 27 = invalid report map.
+    VkDeviceSize statusOffset = VK_WHOLE_SIZE;
+    VkSemaphore wait = VK_NULL_HANDLE;
+    VkSemaphore signal = VK_NULL_HANDLE;
+};
+
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxGetVulkanD6JointData(
+    PxScene& scene, PxVulkanContext& context, const PxVulkanD6Read& request);
+
 // Same buffers, sizes, byte offsets and index lifetime as PxVulkanRigidRead.
 // Use PxRigidDynamicGPUAPIWriteType as indices into offsets. A batch applies
 // pose, velocities, force and torque in that order. Force and torque replace

@@ -9,6 +9,9 @@
 #include "ScConstraintSim.h"
 #include "ScConstraintInteraction.h"
 #include "ScElementSimInteraction.h"
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "vulkan/SceneDynamics.h"
+#endif
 
 using namespace physx;
 using namespace Sc;
@@ -57,6 +60,10 @@ Sc::ConstraintSim::ConstraintSim(ConstraintCore& core, RigidCore* r0, RigidCore*
 		setFlag(eBREAKABLE);
 
 	core.setSim(this);
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(scene.isUsingVulkanDynamics() && (mLowLevelConstraint.flags & PxConstraintFlag::eGPU_COMPATIBLE))
+		vk::setD6Owner(*scene.getDynamicsContext(),id,true);
+#endif
 
 	mInteraction = createInteraction(this, r0, r1, scene);
 
@@ -70,6 +77,10 @@ Sc::ConstraintSim::~ConstraintSim()
 
 	releaseInteraction(mInteraction, this, mScene);
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(mScene.isUsingVulkanDynamics() && (mLowLevelConstraint.flags & PxConstraintFlag::eGPU_COMPATIBLE))
+		vk::setD6Owner(*mScene.getDynamicsContext(),mLowLevelConstraint.index,false);
+#endif
 	mScene.getConstraintIDTracker().releaseID(mLowLevelConstraint.index);
 	destroyLLConstraint();
 
@@ -136,6 +147,10 @@ void Sc::ConstraintSim::setBodies(RigidCore* r0, RigidCore* r1)
 	BodySim* b1 = (r1 && (r1->getActorCoreType() != PxActorType::eRIGID_STATIC)) ? static_cast<BodySim*>(r1->getSim()) : 0;
 
 	setLLBodies(mLowLevelConstraint, b0, b1);
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(mScene.isUsingVulkanDynamics() && (mLowLevelConstraint.flags & PxConstraintFlag::eGPU_COMPATIBLE))
+		vk::setD6Owner(*mScene.getDynamicsContext(),mLowLevelConstraint.index,true);
+#endif
 
 	mBodies[0] = b0;
 	mBodies[1] = b1;
@@ -185,6 +200,10 @@ void Sc::ConstraintSim::setBreakForceLL(PxReal linear, PxReal angular)
 
 void Sc::ConstraintSim::postFlagChange(PxConstraintFlags /*oldFlags*/, PxConstraintFlags newFlags)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(mScene.isUsingVulkanDynamics() && ((mLowLevelConstraint.flags ^ PxU16(newFlags)) & PxConstraintFlag::eGPU_COMPATIBLE))
+		vk::setD6Owner(*mScene.getDynamicsContext(),mLowLevelConstraint.index,newFlags.isSet(PxConstraintFlag::eGPU_COMPATIBLE));
+#endif
 	mLowLevelConstraint.flags = newFlags;
 }
 

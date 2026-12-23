@@ -296,6 +296,30 @@ def compare_direct(expected, actual, tag, modes, frames, count):
     print(f"{len(actual)} public direct {label}, max abs pose/velocity/acceleration: {maxima}")
 
 
+def compare_d6_reads(expected, actual):
+    if len(expected) != 2*6*513 or len(actual) != len(expected):
+        raise ValueError("Incomplete direct D6 trace")
+    worst = [0., 0.]
+    scaled = 0.
+    for i, (a, b) in enumerate(zip(expected, actual)):
+        batch, element = divmod(i, 513)
+        mode, frame = divmod(batch, 6)
+        joint = (101*element+13*frame) % 257
+        left, right = a.split(), b.split()
+        key = ["dj", str(1-mode), str(frame), str(element), str(joint)]
+        if left[:5] != key or right[:5] != key or len(left) != 11 or len(right) != 11:
+            raise ValueError(f"D6 Direct GPU identity mismatch: {a} / {b}")
+        inv_dt = 128 if frame % 2 else 64
+        for k, (x, y) in enumerate(zip(map(float, left[5:]), map(float, right[5:]))):
+            diff = abs(x-y)
+            impulse = diff / max(inv_dt, abs(x))
+            if not math.isfinite(impulse) or impulse > 8 * 2**-23:
+                raise ValueError(f"D6 Direct GPU column {k}: {a} / {b}")
+            worst[k//3] = max(worst[k//3], diff)
+            scaled = max(scaled, impulse)
+    print(f"{len(actual)} public D6 reads, max abs force/torque {worst}, max scaled impulse difference {scaled:.9g}")
+
+
 def compare_scenes(reference: Path, candidate: Path):
     # Event timing and multiplicity are exact. The remaining columns are
     # unrounded FP32 output printed with nine significant digits.
@@ -368,12 +392,14 @@ def compare_scenes(reference: Path, candidate: Path):
         print(f"Scene joints {solver}")
         compare_joints(expected[joints:stop], actual[joints:stop])
         joints = stop
-    writes = len(expected)-3*9*257
+    d6 = len(expected)-2*6*513
+    writes = d6-3*9*257
     end = writes-2*4*513
     compare_pgs(expected[joints:end-240], actual[joints:end-240])
     compare_integrated_shapes(expected[end-240:end], actual[end-240:end])
     compare_direct(expected[end:writes], actual[end:writes], 'dr', (1, 0), 4, 513)
-    compare_direct(expected[writes:], actual[writes:], 'dw', (0, 1, 2), 9, 257)
+    compare_direct(expected[writes:d6], actual[writes:d6], 'dw', (0, 1, 2), 9, 257)
+    compare_d6_reads(expected[d6:], actual[d6:])
 
 
 if __name__ == "__main__":

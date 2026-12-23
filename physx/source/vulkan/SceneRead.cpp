@@ -31,21 +31,21 @@ bool SceneRead::init()
     return create(code,sizeof(code),sizeof(Params),4);
 }
 
-SceneRead::~SceneRead()
+SceneReadPass::~SceneReadPass()
 {
     wait();
     packet.destroy(device);
 }
 
-bool SceneRead::wait()
+bool SceneReadPass::wait()
 {
     if(!pending) return true;
-    if(!check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX),"wait for rigid read")) return false;
+    if(!check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX),"wait for scene read")) return false;
     pending=false;
     return true;
 }
 
-bool SceneRead::reserve(PxU32 required,PxU32 keep)
+bool SceneReadPass::reserve(PxU32 required,PxU32 keep)
 {
     const VkDeviceSize bytes=VkDeviceSize(required)*4;
     if(bytes<=packet.size) return true;
@@ -153,21 +153,26 @@ bool SceneRead::submit(const NpScene& scene,const SceneBodies& bodies,const PxVu
         vkCmdDispatch(cmd,width,height,1);
         order(cmd,compute,p.stage ? all : compute);
     }
-    if(!check(vkEndCommandBuffer(cmd),"end rigid read") ||
-       !check(vkResetFences(device,1,&fence),"reset rigid read fence")) return false;
+    return finishRead(r.wait,r.signal);
+}
+
+bool SceneReadPass::finishRead(VkSemaphore before,VkSemaphore after)
+{
+    if(!check(vkEndCommandBuffer(cmd),"end scene read") ||
+       !check(vkResetFences(device,1,&fence),"reset scene read fence")) return false;
     const VkPipelineStageFlags waitStage=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     VkSubmitInfo info={};
     info.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO;
     info.commandBufferCount=1;
     info.pCommandBuffers=&cmd;
-    info.waitSemaphoreCount=r.wait ? 1u : 0u;
-    info.pWaitSemaphores=&r.wait;
+    info.waitSemaphoreCount=before ? 1u : 0u;
+    info.pWaitSemaphores=&before;
     info.pWaitDstStageMask=&waitStage;
-    info.signalSemaphoreCount=r.signal ? 1u : 0u;
-    info.pSignalSemaphores=&r.signal;
-    if(!check(ctx.submit(info,fence),"submit rigid read")) return false;
+    info.signalSemaphoreCount=after ? 1u : 0u;
+    info.pSignalSemaphores=&after;
+    if(!check(ctx.submit(info,fence),"submit scene read")) return false;
     pending=true;
-    return r.signal || (wait() && *static_cast<const PxU32*>(packet.mapped)==0);
+    return after || (wait() && *static_cast<const PxU32*>(packet.mapped)==0);
 }
 } }
 

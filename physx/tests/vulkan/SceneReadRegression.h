@@ -19,7 +19,7 @@ struct Results
 };
 
 #ifdef TEST_CUDA
-bool read(DeviceContext& ctx,PxScene& scene,Results& result)
+bool read(DeviceContext& ctx,PxScene& scene,Results& result,bool d6=false)
 {
     using C=Ext::PxCudaHelpersExt;
     auto* indices=C::allocDeviceBuffer<Index>(ctx,count);
@@ -38,9 +38,16 @@ bool read(DeviceContext& ctx,PxScene& scene,Results& result)
             ok=ctx.getCudaContext()->streamSynchronize(nullptr)==0;
         }
         C::freePinnedHostBuffer(ctx,pinned);
-        for(unsigned k=0;k<fields;++k)
-            ok&=scene.getDirectGPUAPI().getRigidDynamicData(out+offsets[k],indices,
-                PxRigidDynamicGPUAPIReadType::Enum(k),count);
+        if(d6)
+        {
+            for(unsigned k=0;k<2;++k)
+                ok&=scene.getDirectGPUAPI().getD6JointData(out+offsets[k],indices,
+                    PxD6JointGPUAPIReadType::Enum(k),count);
+        }
+        else
+            for(unsigned k=0;k<fields;++k)
+                ok&=scene.getDirectGPUAPI().getRigidDynamicData(out+offsets[k],indices,
+                    PxRigidDynamicGPUAPIReadType::Enum(k),count);
         C::copyDToH(ctx,result.data,out,size);
     }
     if(out) C::freeDeviceBuffer(ctx,out);
@@ -196,7 +203,7 @@ struct Client
                !std::memcmp(words+count+2,result.data+2,sizeof(result.data)-8);
     }
 
-    bool read(DeviceContext& ctx,PxScene& scene,Results& result,bool async,bool invalid=false)
+    bool read(DeviceContext& ctx,PxScene& scene,Results& result,bool async,bool invalid=false,unsigned d6Fields=0)
     {
         std::memcpy(host.mapped,result.nodes,sizeof(result.nodes));
         VkSubmitInfo info={};
@@ -209,7 +216,22 @@ struct Client
         auto r=request;
         r.wait=producer;
         r.signal=async ? consumer : VK_NULL_HANDLE;
-        if(PxGetVulkanRigidDynamicData(scene,ctx,r)!=(async || !invalid)) return false;
+        if(d6Fields)
+        {
+            PxVulkanD6Read d;
+            d.indices=r.indices;
+            d.indexBytes=r.indexBytes;
+            d.indexOffset=r.indexOffset;
+            d.data=r.data;
+            d.dataBytes=r.dataBytes;
+            d.count=r.count;
+            for(unsigned k=0;k<2;++k) if(d6Fields&(1u<<k)) d.offsets[k]=r.offsets[k];
+            d.statusOffset=r.statusOffset;
+            d.wait=r.wait;
+            d.signal=r.signal;
+            if(PxGetVulkanD6JointData(scene,ctx,d)!=(async || !invalid)) return false;
+        }
+        else if(PxGetVulkanRigidDynamicData(scene,ctx,r)!=(async || !invalid)) return false;
         info.signalSemaphoreCount=0;
         info.pCommandBuffers=cmds+1;
         info.waitSemaphoreCount=async ? 1u : 0u;
@@ -222,7 +244,13 @@ struct Client
         const auto* raw=static_cast<unsigned*>(host.mapped)+count;
         if(raw[1]!=(invalid ? 1u<<24 : 0u)) return false;
         for(unsigned i=0;i<size;++i)
-            if(i!=1 && (invalid || i<4 || i>=offsets[4]+3*count) && raw[i]!=guard) return false;
+        {
+            bool output=false;
+            for(unsigned k=0;k<(d6Fields ? 2u : fields);++k)
+                if((!d6Fields || (d6Fields&(1u<<k))) && request.offsets[k]!=VK_WHOLE_SIZE &&
+                   i>=offsets[k] && i<offsets[k]+(d6Fields || k ? 3u : 7u)*count) output=true;
+            if(i!=1 && (invalid || !output) && raw[i]!=guard) return false;
+        }
         std::memcpy(result.data,raw,sizeof(result.data));
         return true;
     }

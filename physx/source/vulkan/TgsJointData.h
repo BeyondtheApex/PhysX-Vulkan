@@ -7,7 +7,7 @@ namespace physx { namespace vk {
 // joint descriptor and carries the unchanged SDK D6 constant block.
 struct alignas(16) TgsD6Input
 {
-    uint32_t job, reserved[3];
+    uint32_t job, constraintId, ownerLo, ownerHi;
     uint32_t data[112];
 };
 static_assert(sizeof(TgsD6Input)==464,"D6 packet stride");
