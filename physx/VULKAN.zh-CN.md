@@ -115,7 +115,9 @@ $env:Path = "D:\physx\out\install-vk-pbd\bin;$env:Path"
 
 [生命周期回归](tests/vulkan/ParticleActorRegression.h)验证 PGS、拆分的 `collide/fetchCollision/advance`、TGS、材料更新、重复绑定、运行中写保护、系统和场景释放顺序及迁移。两个系统分别指定 2/3 和 8/0 次位置与速度迭代。每子步施加重力 -8 时，单位时间内两者的纵向位移均为 -4.5。第二个系统的相位越界时，两侧的用户数据都保留上一帧结果。
 
-[同源外部客户端](tests/vulkan/InstalledClient/main.cpp)在原版 CUDA 和 Vulkan 上分别运行自由运动及成对固体自碰撞，每种场景各跑 PGS、TGS，启用两个 CPU 任务调度线程。每帧使用 `simulate/fetchResults`，随后调用 `fetchResultsParticleSystem` 并读取用户缓冲区。Vulkan 已在动力学任务结束前完成设备写回。每场 1,024 个粒子、8 帧，比较全部位置与逆质量、速度四个分量和相位。RTX 3070 Laptop 上 294,912 个字逐位一致。离线包格式 3 新增此程序和 `particle-scene.trace`，要求结果逐字节一致。
+[同源外部客户端](tests/vulkan/InstalledClient/main.cpp)在原版 CUDA 和 Vulkan 上分别运行自由运动、成对固体自碰撞、稀疏流体及高密度流体，每种场景各跑 PGS、TGS，启用两个 CPU 任务调度线程。每帧使用 `simulate/fetchResults`，随后调用 `fetchResultsParticleSystem` 并读取用户缓冲区。Vulkan 已在动力学任务结束前完成设备写回。每场 1,024 个粒子，固体运行 8 帧，流体运行 32 帧，比较全部位置与逆质量、速度四个分量和相位。RTX 3070 Laptop 上 160 帧、1,474,560 个字逐位一致。离线包格式 4 使用 `particle-scene-v2.trace`，要求逐字节一致。格式 3 的固体轨迹为新版文件的前 1,179,648 字节。
+
+流体时间步为 1/60 秒，同时启用阻尼、黏度、涡量、表面张力和内聚力。高密度 TGS 第 26 帧曾出现 65 个速度分量差异，位置仍一致，最大绝对差为 0.000267267。定位到粒子 323 与 353 的预测距离正好位于邻域半径边缘。半径平方为 `0x3d2a7e19`。先计算 x 平方，再融合 y 和 z，结果与半径平方相等。原版 sm_86 的 `ps_selfCollisionLaunch` 先计算 y 平方，再融合 x 和 z，得到 `0x3d2a7e1a`，超出邻域。调整[邻域判断](source/vulkan/ParticleNeighbors.slang)后八组公开轨迹一致，保留原有包含等号的边界条件。若其他设备有差异，[离线校验](tests/vulkan/Validate.py)会报告首个不同的字段及其原始位模式。
 
 公开场景暂未注册粒子与刚体的交互形状。混合场景要求应用已明确设置 `eDISABLE_RIGID_COLLISION`，否则拒绝启动该帧。非零弥散容量及 CUDA 回调同样明确拒绝。内部粗筛候选测试没有覆盖公开耦合响应。刚柔体及单向接触、弥散粒子生成与回写、Vulkan 回调、Direct GPU 粒子索引和跨厂商验证仍待完成。
 

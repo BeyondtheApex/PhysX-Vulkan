@@ -178,11 +178,11 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     $clientTrace = Join-Path $build "particle-scene-$runId.partial"
     try {
         & "$bin/particle_client.exe" $clientTrace 2>&1 | Tee-Object -FilePath "$build/particle_client.log"
-        if ($LASTEXITCODE -or (Get-Item $clientTrace).Length -ne 1179648 -or
+        if ($LASTEXITCODE -or (Get-Item $clientTrace).Length -ne 5898240 -or
             (Select-String -Path "$build/particle_client.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
             throw "See $build/particle_client.log"
         }
-        [System.IO.File]::Move($clientTrace, "$build/particle-scene.trace", $true)
+        [System.IO.File]::Move($clientTrace, "$build/particle-scene-v2.trace", $true)
         & "$bin/bp.exe" $bp $scene 2>&1 | Tee-Object -FilePath "$build/bp.log"
         if ($LASTEXITCODE -or (Select-String -Path "$build/bp.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
             throw "See $build/bp.log"
@@ -702,12 +702,21 @@ if (!$VulkanOnly) {
 Invoke-BroadPhaseTest vk engine
 if (!$VulkanOnly -or $OfflineReference) {
     $baseline = if ($OfflineReference) { $OfflineReference } else { "$OutputRoot/cuda" }
-    if (!$OfflineReference -or (Test-Path "$baseline/particle-scene.trace")) {
-        if ((Get-FileHash "$baseline/particle-scene.trace").Hash -ne (Get-FileHash "$OutputRoot/vk/particle-scene.trace").Hash) {
+    if (!$OfflineReference -or (Test-Path "$baseline/particle-scene-v2.trace")) {
+        if ((Get-FileHash "$baseline/particle-scene-v2.trace").Hash -ne (Get-FileHash "$OutputRoot/vk/particle-scene-v2.trace").Hash) {
             throw 'Public particle scene traces differ'
         }
-        Write-Host 'Public particle scenes: 294912 words identical'
-    } else { Write-Warning 'Legacy offline input without particle-scene.trace. Public scene binary comparison unavailable.' }
+        Write-Host 'Public particle scenes: 1474560 words identical'
+    } elseif (Test-Path "$baseline/particle-scene.trace") {
+        $bytes = [IO.File]::ReadAllBytes("$OutputRoot/vk/particle-scene-v2.trace")
+        $prefix = [IO.MemoryStream]::new($bytes, 0, 1179648, $false)
+        try {
+            if ((Get-FileHash "$baseline/particle-scene.trace").Hash -ne (Get-FileHash -InputStream $prefix).Hash) {
+                throw 'Legacy public particle scene traces differ'
+            }
+        } finally { $prefix.Dispose() }
+        Write-Warning 'Legacy particle trace verified. No fluid reference available.'
+    } else { Write-Warning 'Legacy offline input without public particle reference. Scene binary comparison unavailable.' }
     python "$PSScriptRoot/CompareTraces.py" "$baseline/bp.trace" "$OutputRoot/vk/bp.trace" --scenes "$baseline/scene.trace" "$OutputRoot/vk/scene.trace"
     if ($LASTEXITCODE) { throw 'Broadphase or scene traces differ' }
 }

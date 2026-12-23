@@ -25,7 +25,10 @@ float3 restPosition(uint i)
 
 float distance2(float3 d)
 {
-    return fma(d.z,d.z,fma(d.y,d.y,d.x*d.x));
+    // Match both tests in sm_86 ps_selfCollisionLaunch. Changing
+    // the first square can move a neighbor across the inclusive radius.
+    precise float yy=d.y*d.y;
+    return fma(d.z,d.z,fma(d.x,d.x,yy));
 }
 
 [numthreads(128,1,1)]

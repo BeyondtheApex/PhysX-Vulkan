@@ -141,7 +141,7 @@ static bool transfer(Context& ctx,PxVulkanParticleBuffer& user,Particles& data,b
 }
 #endif
 
-static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool pairs,FILE* trace)
+static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool pairs,bool fluid,FILE* trace)
 {
     PxSceneDesc desc(sdk.getTolerancesScale());
     desc.cpuDispatcher=&cpu;
@@ -161,16 +161,21 @@ static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool p
     auto* system=PxCreateVulkanPBDParticleSystem(sdk,ctx);
     auto* user=PxCreateVulkanParticleBuffer(sdk,count+1,ctx);
 #endif
-    auto* material=sdk.createPBDMaterial(.2f,0,0,.1f,0,0,0,0,0);
+    auto* material=fluid?sdk.createPBDMaterial(.2f,.05f,0,.1f,.25f,.1f,.05f,0,0)
+                        :sdk.createPBDMaterial(.2f,0,0,.1f,0,0,0,0,0);
     auto simulate=[&]() {
         if(!scene || !system || !user || !material || !scene->addActor(*system)) return false;
         system->setSolverIterationCounts(4,1);
         system->setContactOffset(.125f);
-        const PxU32 phase=system->createPhase(material,PxParticlePhaseFlag::eParticlePhaseSelfCollide);
+        PxParticlePhaseFlags flags=PxParticlePhaseFlag::eParticlePhaseSelfCollide;
+        if(fluid) flags|=PxParticlePhaseFlag::eParticlePhaseFluid;
+        const PxU32 phase=system->createPhase(material,flags);
         Particles data;
         for(PxU32 i=0;i<count;++i)
         {
-            data.position[i]=PxVec4(.5f*(i%32)-(pairs&&(i&1)?.375f:0.f),0,.5f*(i/32),1);
+            const float spacing=pairs?.1f:.5f;
+            data.position[i]=fluid ? PxVec4(spacing*(i%32),.01f*(i%7),spacing*(i/32),1)
+                                   : PxVec4(.5f*(i%32)-(pairs&&(i&1)?.375f:0.f),0,.5f*(i/32),1);
             data.velocity[i]=PxVec4(2,0,0,0);
             data.phase[i]=phase;
         }
@@ -178,10 +183,11 @@ static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool p
         user->setNbActiveParticles(count);
         user->raiseFlags(PxParticleBufferFlag::eALL);
         system->addParticleBuffer(user);
-        for(PxU32 frame=1;frame<=8;++frame)
+        const PxU32 frames=fluid?32u:8u;
+        for(PxU32 frame=1;frame<=frames;++frame)
         {
             PxU32 error=0;
-            if(!scene->simulate(.125f) || !scene->fetchResults(true,&error) || error) return false;
+            if(!scene->simulate(fluid?1.f/60.f:.125f) || !scene->fetchResults(true,&error) || error) return false;
             scene->fetchResultsParticleSystem();
             if(!transfer(ctx,*user,data,false)) return false;
             if(trace && std::fwrite(&data,sizeof(data),1,trace)!=1) return false;
@@ -191,6 +197,12 @@ static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool p
             {
                 const auto& p=data.position[i];
                 const auto& v=data.velocity[i];
+                if(fluid)
+                {
+                    if(!p.isFinite() || !v.isFinite() || p.w!=1 || data.phase[i]!=phase) return false;
+                    if(i==0 && (p.y>=0 || v.y>=0)) return false;
+                    continue;
+                }
                 const float freeX=.5f*(i%32)+f*.25f;
                 const bool horizontal=pairs ? ((i&1)?(p.x>freeX-.375f && v.x>2):(p.x<freeX && v.x<2))
                                              :(p.x==freeX && v.x==2);
@@ -203,7 +215,8 @@ static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool p
                 }
             }
         }
-        std::printf("Particle client %s %s: 1024 particles x 8 frames passed\n",tgs?"TGS":"PGS",pairs?"pairs":"free");
+        const char* name=fluid?(pairs?"dense fluid":"sparse fluid"):(pairs?"pairs":"free");
+        std::printf("Particle client %s %s: 1024 particles x %u frames passed\n",tgs?"TGS":"PGS",name,frames);
         return true;
     };
     const bool ok=simulate();
@@ -251,8 +264,8 @@ int main(int argc,char** argv)
     }
     if(ok)
     {
-        for(int i=0;i<4;++i)
-            ok&=run(*physics,*context,*cpu,(i&1)!=0,i>=2,trace);
+        for(int i=0;i<8;++i)
+            ok&=run(*physics,*context,*cpu,(i&1)!=0,(i&2)!=0,i>=4,trace);
     }
     if(trace && std::fclose(trace)!=0) ok=false;
 #ifndef TEST_CUDA
