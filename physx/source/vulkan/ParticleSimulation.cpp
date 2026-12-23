@@ -24,7 +24,7 @@ bool recordParticleEvent(VkCommandBuffer cmd,PxVulkanParticleSystemCallback& cal
 }
 
 ParticleSimulation::ParticleSimulation(Context& ctx)
-    :predict(ctx),density(ctx),bounds(ctx),primitives(ctx),diffusePrimitives(ctx),transfers{ParticleTransfer(ctx),ParticleTransfer(ctx)} {}
+    :predict(ctx),density(ctx),bounds(ctx),primitives(ctx),diffusePrimitives(ctx),constraints(ctx),transfers{ParticleTransfer(ctx),ParticleTransfer(ctx)} {}
 
 ParticleSimulation::~ParticleSimulation()
 {
@@ -191,8 +191,11 @@ bool ParticleSimulation::constrain(VkCommandBuffer cmd)
             return false;
     }
     const ParticlePredict::Neighborhood neighbors={contacts,prepared.maxNeighbors,prepared.solidRestOffset,hasRest};
+    if(prepared.constraints && (!prepared.primitives || prepared.constraints->links ||
+       !constraints.prepare(cmd,*prepared.primitives,*prepared.constraints,g,transfers[next].count(),
+           prepared.iterations,prepared.shapeRestOffset,ordered,metadata[next],state[next],work,fluid))) return false;
     if(!density.solve(cmd,prepared.grid,prepared.fluid,prepared.iterations,ordered,metadata[next],
-                      work,neighbors,fluid,state[next],&prepared.motion,true)) return false;
+                      work,neighbors,fluid,state[next],&prepared.motion,true,prepared.constraints?&constraints:nullptr)) return false;
     if(sceneStatus.handle && prepared.reportConstraints) bounds.merge(cmd,state[next],fluid,sceneStatus,volumes[next]);
     constrained=true;
     return true;

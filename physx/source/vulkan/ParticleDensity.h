@@ -4,6 +4,7 @@
 
 namespace physx { namespace vk {
 
+class ParticleConstraints;
 struct ParticleFluid
 {
     float radius,restOffset,restDensity,surfaceScale,spiky1,spiky2,lambdaScale,boundary;
@@ -55,7 +56,7 @@ public:
                const Buffer& ordered,const Buffer& metadata,const Buffer& upstream,
                const ParticlePredict::Neighborhood&,
                const Buffer& result,const Buffer& state,const ParticleMotion* motion=nullptr,
-               bool deferIntegration=false);
+               bool deferIntegration=false,ParticleConstraints* constraints=nullptr);
     bool finishMotion(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,
                       const Buffer& ordered,const Buffer& metadata,const ParticlePredict::Neighborhood&,
                       const Buffer& result);

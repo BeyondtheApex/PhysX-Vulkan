@@ -161,7 +161,17 @@ CUDA 应用通过启用 `eENABLE_DIRECT_GPU_API` 后的 `getGpuParticleSystemInd
 
 [回归](tests/vulkan/ParticlePrimitiveRegression.h)在 RTX 3070 Laptop 上对照 65,568 次检测、21,378 条接触、8,196 个弥散位置与 8,196 个边界密度值，要求逐位一致。密度中 2,429 项不变，2,301 项达到上限，3,161 项在非零输入上继续累加且未封顶。另测 131 个工作组、容量不足、非法形状、非有限密度、主粒子单行 13 项、弥散单行 12 项和失败重试。内部绑定测试从用户缓冲区开始运行连续帧，核验主粒子和弥散流分别溢出时的回滚，以及成功重试后的单向位置修正和平流。
 
-当前检测对每个粒子遍历传入列表，大量候选的网格裁剪、由公开场景自动生成过滤列表、凸体和网格形状、双向冲量及多关节体耦合仍待接入。原版 `diffuseParticles.cu` 只按时间步扣减寿命，未发现 CUDA 计算路径读取 `collisionDecay`。此处尚未在碰撞场景中对照完整生命周期。
+当前检测对每个粒子遍历传入列表，大量候选的网格裁剪、由公开场景自动生成过滤列表、凸体和网格形状、公开场景的双向冲量及多关节体耦合仍待接入。原版 `diffuseParticles.cu` 只按时间步扣减寿命，未发现 CUDA 计算路径读取 `collisionDecay`。此处尚未在碰撞场景中对照完整生命周期。
+
+## 粒子与刚体接触约束
+
+[约束调度](source/vulkan/ParticleConstraints.cpp)在预测接触生成后、第一次 TGS 子步之前读取排序位置。输入为 GPU 上的逐粒子接触区间、节点映射、求解器刚体数据和连杆空间响应矩阵。静态体占第零槽。普通刚体使用逆惯量平方根，运动学刚体沿用单位矩阵计算力臂，响应质量为零。连杆按六列空间矩阵求出响应。[Slang 内核](source/vulkan/ParticleConstraints.slang)保留 5.9.1 的一项特殊行为，`ps_contactPrepareLaunch` 的两个摩擦投影都读取 `deltaV0`。本机单独改为读取 `deltaV1` 和 `deltaV2` 的诊断版本改变了 22,680 个切向系数中的 21,344 个。提交的对照和实现均遵循原版。
+
+每行保存独立的粒子侧和刚体侧累计力。粒子固定时仍计算动态刚体响应，运动学体也可以推动粒子。每轮在自碰撞修正之后、位置和速度更新之前按原接触顺序汇总粒子修正量。即使关闭自碰撞也执行。TGS 的位置轮使用子步时间，速度轮投影时间为零。刚体端用四位稳定基数排序生成一次索引排列，按槽缓存区间，每轮按原序累加并用有效权重归一化。连杆输出负号的空间冲量。分组使用 128 线程工作组和共享整数掩码，无浮点原子加、固定子组宽度或中途主机读回。单个槽的求和目前串行，极端集中接触仍需测量并优化。
+
+[CUDA 驱动](tests/vulkan/ParticleConstraintReference.cu)链接固定提交的原始 `particlesystem.cu.obj`，调用准备内核以及两种求解器各自的粒子与刚体内核。`particle-constraints.ref` 格式为 `PhysX-4f5f4773/Constraints/1`，本机两次生成的 SHA-256 均为 `7b5d831396588755803f613e8562eb2ce4283a78062c47cb0726550452e4627e`。[回归](tests/vulkan/ParticleConstraintRegression.h)对普通刚体和连杆各 11,340 行分别执行两轮 PGS 与两轮 TGS，保持给定的速度和位移输入以隔离累计力。比较 90,720 次求解，归一化误差为 `abs(Vulkan - CUDA) / (1 + abs(CUDA))`，上限 2×10⁻⁶。接触计数与权重须相等。RTX 3070 Laptop 上准备系数及两侧累计力均无数值差异。普通体和连杆的最大归一化误差分别为 2.13×10⁻⁷ 和 1.42×10⁻⁶ 以内，差异出现在分量回写。另按设备输出检查稳定排列、分组加权及连杆符号。分组测试不包含上游并行归约的浮点次序对照。
+
+`ParticleStep::constraints` 仅用于内部独占的临时刚体表。测试用一粒子和三处平面接触验证静态、动态、PGS、TGS、自碰撞开关、非法节点回滚及重试。动态用例检查第二轮读入刚体侧新速度。整个临时表须在失败时丢弃。多系统共享刚体需要在同一迭代内汇总各系统贡献。连杆需要把冲量送入速度传播和关节力读回两条路径，当前仅在独立内核中计算和验证聚合值。内部独占模式拒绝带连杆的表。公开混合场景仍有保护检查，尚未接通自动过滤、共享刚体求解和连杆传播。
 
 ## 复现
 
@@ -171,9 +181,9 @@ CUDA 应用通过启用 `eENABLE_DIRECT_GPU_API` 后的 `getGpuParticleSystemInd
 & ./engine/physx/tests/vulkan/Run-Windows.ps1
 ```
 
-单独运行 Vulkan 粗筛和场景测试时可加 `-VulkanOnly`。重放 TGS 需要同时加 `-TgsReference D:\path\tgs.ref`，参考文件来自相同源码和测试版本的 `out/cuda/tgs.ref`。格式标记为 `PhysX-4f5f4773/TGS/68`，旧文件需重新生成。`bp.trace`、`scene.trace`、`particles.ref`、`particle-primitives.ref` 和 `tgs.ref` 都先写入独立临时文件，程序正常退出后逐个替换，避免离线重放读到正在写入的单个文件。这些文件不构成一次原子更新，跨版本重放应取同一次完整运行的文件。Windows 下离线重放读取 `tgs.ref` 时可能阻止替换同一路径。使用同一参考目录时应等生成结束后再重放，或从独立快照并行读取。`-SkipBuild` 仅在已确认库是最新构建时使用。CUDA 参考机的目标架构可通过 `-CudaArch` 指定，本机为 86。脚本要求验证层，启用同步校验。验证层报错、任何 Vulkan 重复对、逐帧集合不同、TGS 或 PGS 数值检查不通过或构建丢失着色器依赖均应导致失败。
+单独运行 Vulkan 粗筛和场景测试时可加 `-VulkanOnly`。重放 TGS 需要同时加 `-TgsReference D:\path\tgs.ref`，参考文件来自相同源码和测试版本的 `out/cuda/tgs.ref`。格式标记为 `PhysX-4f5f4773/TGS/68`，旧文件需重新生成。`bp.trace`、`scene.trace`、`particles.ref`、`particle-primitives.ref`、`particle-constraints.ref` 和 `tgs.ref` 都先写入独立临时文件，程序正常退出后逐个替换，避免离线重放读到正在写入的单个文件。这些文件不构成一次原子更新，跨版本重放应取同一次完整运行的文件。Windows 下离线重放读取 `tgs.ref` 时可能阻止替换同一路径。使用同一参考目录时应等生成结束后再重放，或从独立快照并行读取。`-SkipBuild` 仅在已确认库是最新构建时使用。CUDA 参考机的目标架构可通过 `-CudaArch` 指定，本机为 86。脚本要求验证层，启用同步校验。验证层报错、任何 Vulkan 重复对、逐帧集合不同、TGS 或 PGS 数值检查不通过或构建丢失着色器依赖均应导致失败。
 
-在第二台机器上使用相同测试版本生成的 `bp.trace`、`scene.trace`、`particles.ref`、`particle-primitives.ref` 和 `tgs.ref`，可以离线复核刚体、关节、粒子预测、事件和内核。旧版参考目录缺少 `particles.ref` 时会警告并跳过粒子回归，不能作为完整验证。粒子回归要求 `particle-primitives.ref` 与 `particles.ref` 同目录。完整复核还需 `particle-scene-v4.trace`。把六个文件放入独立目录，场景轨迹需包含两个求解器的报告（含运动学切换模式 5）、关节记录、240 条形状查询记录、4,104 条 Direct GPU 刚体读取记录、6,939 条写入后记录、6,156 条 D6 力与力矩读取记录（含断裂场景）、3,072 条直接接触报告、8,462 条 SDF 查询记录、72 帧 SDF 碰撞记录、32 对 SDF 镜像记录、1,944 条多关节体记录、72 条独立支撑体记录、20 条零自由度睡眠记录、2,304 条多关节体设备读写及运动学记录、120 条质心记录、60 个雅可比矩阵、60 组重力补偿向量和 240 条逆动力学及质心动量记录及末尾 672 条连杆接触记录、108 条六向碰撞记录、60 条同一连杆多关节记录和 960 条连杆外部关节记录，以下示例沿用本机 `out/cuda`。`-OfflineReference` 会跳过 CUDA 构建及执行，仍然运行逐字段对照。`-OutputRoot` 可单独指定构建目录，避免复用其他配置的 CMake 缓存。
+在第二台机器上使用相同测试版本生成的 `bp.trace`、`scene.trace`、`particles.ref`、`particle-primitives.ref`、`particle-constraints.ref` 和 `tgs.ref`，可以离线复核刚体、关节、粒子预测、事件和内核。旧版参考目录缺少 `particles.ref` 时会警告并跳过粒子回归，不能作为完整验证。粒子回归要求 `particle-primitives.ref`、`particle-constraints.ref` 与 `particles.ref` 同目录。完整复核还需 `particle-scene-v4.trace`。把七个文件放入独立目录，场景轨迹需包含两个求解器的报告（含运动学切换模式 5）、关节记录、240 条形状查询记录、4,104 条 Direct GPU 刚体读取记录、6,939 条写入后记录、6,156 条 D6 力与力矩读取记录（含断裂场景）、3,072 条直接接触报告、8,462 条 SDF 查询记录、72 帧 SDF 碰撞记录、32 对 SDF 镜像记录、1,944 条多关节体记录、72 条独立支撑体记录、20 条零自由度睡眠记录、2,304 条多关节体设备读写及运动学记录、120 条质心记录、60 个雅可比矩阵、60 组重力补偿向量和 240 条逆动力学及质心动量记录及末尾 672 条连杆接触记录、108 条六向碰撞记录、60 条同一连杆多关节记录和 960 条连杆外部关节记录，以下示例沿用本机 `out/cuda`。`-OfflineReference` 会跳过 CUDA 构建及执行，仍然运行逐字段对照。`-OutputRoot` 可单独指定构建目录，避免复用其他配置的 CMake 缓存。
 
 ```powershell
 & ./engine/physx/tests/vulkan/Run-Windows.ps1 -OutputRoot ./out/standalone -OfflineReference ./out/cuda

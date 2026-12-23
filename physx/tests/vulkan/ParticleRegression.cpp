@@ -54,6 +54,7 @@ struct Errors : PxErrorCallback
 #include "ParticleTransferRegression.h"
 #include "ParticleBoundsRegression.h"
 #include "ParticlePrimitiveRegression.h"
+#include "ParticleConstraintRegression.h"
 #include "ParticleBroadPhaseRegression.h"
 #include "ParticleSceneMaterialRegression.h"
 #include "ParticleDiffuseRegression.h"
@@ -311,6 +312,7 @@ bool test(vk::Context& ctx,std::ifstream& input,const char* reference)
 {
     vk::ParticlePredict probe(ctx);
     if(!probe.init() || !PrimitiveChecks(probe).run(reference)) { std::puts("Particle primitives failed"); return false; }
+    if(!ConstraintChecks(probe).run(reference)) { std::puts("Particle constraints failed"); return false; }
     if(!ParticleActors(ctx).run()) return false;
     if(!ParticleSceneMaterials(ctx).run()) { std::puts("Particle scene materials failed"); return false; }
     if(!ParticlePairs(ctx).run()) { std::puts("Particle broad phase failed"); return false; }

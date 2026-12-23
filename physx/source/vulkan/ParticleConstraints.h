@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include "ParticlePrimitives.h"
+#include "ParticleDensity.h"
+
+namespace physx { namespace vk {
+
+// Device input. Node entries contain first body slot, count, first spatial
+// matrix (UINT_MAX for regular bodies), reserved. Slot zero is static.
+// Each slot stores center/inverse mass, three inverse square root inertia
+// columns, solver linear/angular velocities and TGS linear/angular motion.
+// Link responses follow all slots, six columns of six floats per link.
+struct ParticleConstraintBatch
+{
+    Buffer bodies,rows;
+    PxU32 nodes,slots,links;
+    static PxU64 bodyWords(PxU32 nodes,PxU32 slots,PxU32 links)
+    { return 4ull*nodes+32ull*slots+36ull*links; }
+    // Status, local failures, contact count, reserved. Each row has five
+    // constraint vectors, particle/slot/node/link, two force histories,
+    // particle correction, linear/count and angular body response.
+    // Two permutations, tile histograms, then ten words per slot:
+    // [begin,end), signed linear response/count, angular response/pad.
+    static PxU64 responses(PxU32 limit) { return 4ull+42ull*limit+16*((PxU64(limit)+127)/128); }
+    static PxU64 words(PxU32 limit,PxU32 slots) { return responses(limit)+10ull*slots; }
+};
+
+class ParticleConstraints : private ComputePass
+{
+    VkDescriptorSet sets[3]={};
+    struct Push
+    {
+        PxU32 stage,width,n,live,limit,base,nodes,slots,links,groups,materials,stride,tgs,velocity;
+        float dt,coefficient,rest;
+        PxU32 tiles,pass,applyVelocity;
+    } p={};
+    void dispatch(VkCommandBuffer,VkDescriptorSet,PxU32,PxU32);
+public:
+    enum : PxU32 { invalid=0x04000000 };
+    explicit ParticleConstraints(Context& ctx_):ComputePass(ctx_) {}
+    bool prepare(VkCommandBuffer,const ParticlePrimitiveBatch&,const ParticleConstraintBatch&,
+                 const ParticleGrid&,PxU32 live,const ParticleIteration&,float rest,const Buffer& ordered,
+                 const Buffer& metadata,const Buffer& state,const Buffer& work,const Buffer& fluid);
+    // One pass per system and fence. All buffers are unpublished until
+    // status is checked. Body velocities are sampled anew each iteration.
+    // applyVelocity advances an exclusive temporary rigid table only.
+    // Multi-system and articulation solvers must use their shared reduction.
+    void iterate(VkCommandBuffer,bool velocityIteration,bool applyVelocity=false);
+};
+} }

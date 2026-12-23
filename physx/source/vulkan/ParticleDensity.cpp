@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ParticleDensity.h"
+#include "ParticleConstraints.h"
 #include <cmath>
 
 namespace physx { namespace vk {
@@ -99,7 +100,7 @@ void ParticleDensity::dispatchDensity(VkCommandBuffer target,const ParticleGrid&
 bool ParticleDensity::solve(VkCommandBuffer target,const ParticleGrid& g,const ParticleFluid& f,
     const ParticleIteration& it,const Buffer& ordered,const Buffer& metadata,const Buffer& upstream,
     const ParticlePredict::Neighborhood& neighborhood,const Buffer& result,const Buffer& state,const ParticleMotion* motion,
-    bool deferIntegration)
+    bool deferIntegration,ParticleConstraints* constraints)
 {
     struct SolvePush
     {
@@ -161,7 +162,11 @@ bool ParticleDensity::solve(VkCommandBuffer target,const ParticleGrid& g,const P
         {
             if(p.stage==0) solver.bind(target);
             if(p.stage==1) solver.bind(target,alternate[0]);
-            if(p.stage==3) solver.bind(target,alternate[1]);
+            if(p.stage==3)
+            {
+                if(constraints) constraints->iterate(target,motion && i>=motion->positionIterations,true);
+                solver.bind(target,alternate[1]);
+            }
             vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                  0,1,&b,0,nullptr,0,nullptr);
             vkCmdPushConstants(target,solver.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);

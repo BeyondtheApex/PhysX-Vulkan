@@ -4,7 +4,7 @@
 #include "PxVulkanParticleBuffer.h"
 #include "ParticleDensity.h"
 #include "ParticleBounds.h"
-#include "ParticlePrimitives.h"
+#include "ParticleConstraints.h"
 
 namespace physx { namespace vk {
 
@@ -28,6 +28,10 @@ struct ParticleStep
     // Filtered, device-resident candidates and caller-owned contact streams.
     const ParticlePrimitiveBatch* primitives=nullptr;
     const ParticlePrimitiveBatch* diffusePrimitives=nullptr;
+    // Optional private rigid solve. Supply an unpublished, exclusive body
+    // table. Discard it on frame rejection. Shared systems and articulated
+    // links require the scene-level solver to consume their impulses.
+    const ParticleConstraintBatch* constraints=nullptr;
     float shapeRestOffset=.1f;
     bool fullAdvection=false;
     bool reportConstraints=false; // all systems publish status before any advance callback
@@ -47,6 +51,7 @@ class ParticleSimulation : public PxUserAllocated
     ParticleDensity density;
     ParticleBounds bounds;
     ParticlePrimitives primitives,diffusePrimitives;
+    ParticleConstraints constraints;
     Buffer volumes[2],sceneStatus;
     ParticleStep prepared={};
     VkCommandBuffer recording=VK_NULL_HANDLE;
