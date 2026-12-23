@@ -8,6 +8,7 @@ namespace regression { namespace articulation {
 using namespace physx::vk::articulation;
 using physx::vk::articulation::Vec;
 constexpr unsigned batchCount=16;
+constexpr unsigned frameCount=8;
 struct FrameSample
 {
     Vec position,rotation;

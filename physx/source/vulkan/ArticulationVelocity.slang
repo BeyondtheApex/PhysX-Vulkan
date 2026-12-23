@@ -52,7 +52,9 @@ void applySubstepForces(uint4 t)
 void flushVelocity(uint a,uint4 t,bool save)
 {
     uint root=t.x;
-    bool dirty=scratch[traversalBase(root)].z!=0;
+    uint4 rootState=scratch[traversalBase(root)];
+    bool dirty=rootState.z!=0;
+    bool finalTgs=p.tgs!=0 && p.phase==15 && rootState.w==2;
     for(uint i=root;i<root+t.y;++i)
     {
         uint state=solverBase(i),outAt=feedbackBase(i);
@@ -75,7 +77,7 @@ void flushVelocity(uint a,uint4 t,bool save)
                 dv=readPair(traversalBase(l.parent)+1);
                 // Match solver rounding (omega cross r), including for local axes.
                 dv.bottom+=orderedCross(dv.top,offsetOfLink(i,l));
-                float3 rhs=projectedRhs(l,dv,read3(state+4));
+                float3 rhs=projectedRhs(l,dv,read3(state+4),finalTgs);
                 for(uint k=0;k<l.dofs;++k)
                 {
                     uint j=l.dof+k;

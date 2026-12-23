@@ -186,11 +186,18 @@ Pair translateParent(uint i,Link l,Pair v)
     v.bottom+=orderedCross(-offsetOfLink(i,l),v.top);
     return v;
 }
-float3 projectedRhs(Link l,Pair v,float3 q)
+float3 projectedRhs(Link l,Pair v,float3 q,bool xFirst=false)
 {
     float3 rhs=0;
     [unroll] for(uint k=0;k<3;++k)
-        if(k<l.dofs) rhs[k]=q[k]-project(readPair(projectionBase(l.dof+k)),v);
+        if(k<l.dofs)
+        {
+            Pair col=readPair(projectionBase(l.dof+k));
+            // The SDK's final TGS flush rounds x before y on both dot
+            // products. This becomes visible after the axes have rotated.
+            float d=xFirst ? inner(col.bottom.yxz,v.top.yxz)+inner(col.top.yxz,v.bottom.yxz) : project(col,v);
+            rhs[k]=q[k]-d;
+        }
     return rhs;
 }
 Pair jointVelocity(Link l,float3 rhs,Pair v)

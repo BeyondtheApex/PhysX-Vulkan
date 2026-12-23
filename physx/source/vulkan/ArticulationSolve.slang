@@ -33,7 +33,9 @@ void initialize(uint4 t)
             storePair(pose+3,d);
             storePair(pose+5,(Pair)0);
         }
-        uint sibling=invalid;
+        // The root has no sibling. Across frames its unused slot tracks
+        // which sleep bank the next publication must read.
+        uint sibling=i==t.x && (p.flags&1)!=0?scratch[stack].y:invalid;
         if(i!=t.x)
         {
             uint parent=traversalBase(links[i].parent);

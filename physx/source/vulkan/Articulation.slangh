@@ -21,6 +21,11 @@ struct Link
 };
 struct Dof { float4 angularSpeed,linear,armatureEffort; };
 [[vk::push_constant]] ConstantBuffer<Params> p;
+#ifdef ARTICULATION_ADVANCE
+[[vk::binding(0,0)]] RWStructuredBuffer<uint4> controls;
+[[vk::binding(1,0)]] RWStructuredBuffer<Link> links;
+[[vk::binding(2,0)]] RWStructuredBuffer<Dof> motion;
+#else
 #ifdef ARTICULATION_JOINTS
 [[vk::binding(0,0)]] StructuredBuffer<uint4> controls;
 #elif defined(ARTICULATION_PAIRS)
@@ -34,6 +39,7 @@ struct Request { uint4 ids; float4 linear0,angular0,linear1,angular1; };
 [[vk::binding(2,0)]] RWStructuredBuffer<uint4> banks;
 #else
 [[vk::binding(2,0)]] StructuredBuffer<Dof> motion;
+#endif
 #endif
 // Status and per-tree centers precede all per-link data. Offsets count uint4 elements.
 #ifdef ARTICULATION_SHARED_RESPONSE

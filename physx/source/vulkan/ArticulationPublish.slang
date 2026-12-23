@@ -62,7 +62,8 @@ void linkResult(uint i,uint src,uint dst)
 {
     Link l=links[i];
     uint root=scratch[treeBase(l.tree)].x;
-    if(scratch[traversalBase(root)].w!=3) { fail(512); return; }
+    uint4 state=scratch[traversalBase(root)];
+    if(state.w!=3 || (state.y!=0xffffffffu && state.y!=(p.flags&1))) { fail(512); return; }
     uint index=p.trees+10*i;
     float threshold=asfloat(banks[src+l.tree].x);
     float4 linear=asfloat(banks[src+index+8]),angular=asfloat(banks[src+index+9]);
@@ -103,6 +104,7 @@ void treeResult(uint a,uint src,uint dst)
     if(prior!=0 && wake==0) state.z|=16;
     state.y=asuint(wake);
     banks[dst+a]=state;
+    scratch[traversalBase(t.x)].y=1-(p.flags&1);
     scratch[traversalBase(t.x)].w=4;
 }
 [numthreads(64,1,1)]

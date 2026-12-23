@@ -26,6 +26,16 @@ struct DeviceBatch
         joints.destroy(pass.device);
         banks.destroy(pass.device);
     }
+    bool matches(const Batch& b) const
+    {
+        return !(std::memcmp(joints.mapped,b.frames.data(),b.frames.size()*sizeof(Frame)) ||
+           (!b.controls.empty() && std::memcmp(static_cast<const Frame*>(joints.mapped)+b.frames.size(),
+                                              b.controls.data(),b.controls.size()*sizeof(Control))) ||
+           std::memcmp(queries.mapped,b.requests.data(),size_t(queries.size)) ||
+           std::memcmp(links.mapped,b.links.data(),size_t(links.size)) ||
+           std::memcmp(ranges.mapped,b.trees.data(),size_t(ranges.size)) ||
+           (!b.dofs.empty() && std::memcmp(dofs.mapped,b.dofs.data(),size_t(dofs.size))));
+    }
     void resetBanks(const Batch& b)
     {
         std::memset(banks.mapped,0xff,size_t(banks.size));
@@ -71,9 +81,10 @@ struct DeviceBatch
         if(status!=expected) std::fprintf(stderr,"Inertia status %u expected %u\n",status,expected);
         return status==expected;
     }
-    template<typename Check> bool solverSequence(const Batch& b,bool integrate,Check check,bool finalize=false)
+    template<typename Check> bool solverSequence(const Batch& b,bool integrate,Check check,bool finalize=false,unsigned frame=0)
     {
-        pass.record(pass.cmd);
+        if(!frame) pass.record(pass.cmd);
+        else if(!pass.recordNextFrame(pass.cmd)) return false;
         bool saved=false;
         for(const auto& it:b.iterations)
         {
@@ -90,7 +101,7 @@ struct DeviceBatch
                ((integrate && !pass.recordStep(pass.cmd)) ||
                 (!finalize && (!pass.recordOutputVelocity(pass.cmd) || !check("velocity",true,false))))) return false;
         }
-        if(finalize && (!pass.recordFinalize(pass.cmd) || !pass.recordPublish(pass.cmd,b.secondBank,b.disableSleep))) return false;
+        if(finalize && (!pass.recordFinalize(pass.cmd) || !pass.recordPublish(pass.cmd,b.secondBank!=bool(frame&1),b.disableSleep))) return false;
         return pass.recordOutputVelocity(pass.cmd) && check("final",true,true);
     }
     bool resident(const Batch& b,const DeviceBatch& staging,const std::vector<unsigned char>& prior,
@@ -108,7 +119,7 @@ struct DeviceBatch
         std::vector<VkQueueFamilyProperties> families(count);
         vkGetPhysicalDeviceQueueFamilyProperties(pass.ctx.physical,&count,families.data());
         if(pass.ctx.family>=count) return false;
-        const uint32_t bits=sequence?0:families[pass.ctx.family].timestampValidBits;
+        const uint32_t bits=sequence && !finalize?0:families[pass.ctx.family].timestampValidBits;
         if(bits)
         {
             VkQueryPoolCreateInfo ci={};
@@ -142,9 +153,17 @@ struct DeviceBatch
         };
         if(sequence)
         {
-            if(!solverSequence(b,integrate,[](const char*,bool,bool){return true;},finalize)) return false;
+            if(bits)
+            {
+                vkCmdResetQueryPool(pass.cmd,timestamps,0,2);
+                vkCmdWriteTimestamp(pass.cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,timestamps,0);
+            }
+            for(unsigned frame=0;frame<(finalize?frameCount:1u);++frame)
+                if(!solverSequence(b,integrate,[](const char*,bool,bool){return true;},finalize,frame)) return false;
+            if(bits) vkCmdWriteTimestamp(pass.cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,timestamps,1);
             download();
-            return pass.finish() && !std::memcmp(prior.data(),staging.scratch.mapped,prior.size());
+            return pass.finish() && !std::memcmp(prior.data(),staging.scratch.mapped,prior.size()) &&
+                   reportTime(b,bits,frameCount,true);
         }
         if(bits) vkCmdResetQueryPool(pass.cmd,timestamps,0,2);
         auto solve=[&]()
@@ -171,13 +190,18 @@ struct DeviceBatch
         }
         download();
         if(!pass.finish() || *static_cast<const uint32_t*>(staging.scratch.mapped)) return false;
+        return reportTime(b,bits,rounds,false);
+    }
+    bool reportTime(const Batch& b,uint32_t bits,unsigned rounds,bool timeline) const
+    {
         if(bits)
         {
             uint64_t stamps[2]={};
             if(vkGetQueryPoolResults(pass.device,timestamps,0,2,sizeof(stamps),stamps,sizeof(uint64_t),
                                      VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT)!=VK_SUCCESS) return false;
             const uint64_t elapsed=(stamps[1]-stamps[0]) & (UINT64_MAX>>(64-bits));
-            std::printf("Articulation device local: %zu trees, %zu links, %zu axes, %u repeats, mean %.3f us\n",
+            std::printf("Articulation %s: %zu trees, %zu links, %zu axes, %u repeats, mean %.3f us\n",
+                        timeline?(b.tgs?"timeline TGS":"timeline PGS"):"device local",
                         b.trees.size(),b.links.size(),b.dofs.size(),rounds,
                         double(elapsed)*pass.ctx.properties.limits.timestampPeriod/(1000.0*rounds));
         }
@@ -337,6 +361,205 @@ struct DeviceBatch
     }
 };
 
+struct FrameTrace
+{
+    uint32_t activated=0,deactivated=0,partialWake=0,publishedValues=0;
+    uint32_t frames=0,frameValues=0,frameBad=0,aliases=0;
+
+    bool replay(unsigned mode,const Batch& b,DeviceBatch& gpu,std::istream& ref,size_t motionOffset,size_t resultBytes)
+    {
+        auto& pass=gpu.pass;
+        const size_t linkCount=b.links.size(),dofCount=b.dofs.size();
+        const size_t feedbackBytes=linkCount*sizeof(SolverFeedback);
+        if(!gpu.bind(b,gpu.scratch,true) || pass.recordNextFrame(pass.cmd)) return false;
+        auto small=gpu.banks;
+        --small.size;
+        if(gpu.bind(b,gpu.scratch,true,&small) || gpu.bind(b,gpu.scratch,true,&gpu.scratch) ||
+           gpu.bind(b,gpu.scratch,false,&gpu.banks) || !gpu.bind(b,gpu.scratch,true,&gpu.banks)) return false;
+        auto rejectFinalize=[&]()
+        {
+            return pass.begin() && pass.recordFinalize(pass.cmd) && pass.finish() &&
+                   *static_cast<const uint32_t*>(gpu.scratch.mapped)==BadSequence;
+        };
+        if(mode==10 || mode==11)
+        {
+            if(!gpu.dispatch(0) || !pass.begin() || !pass.recordNextFrame(pass.cmd) || !pass.finish() ||
+               *static_cast<const uint32_t*>(gpu.scratch.mapped)!=BadSequence || !gpu.matches(b)) return false;
+            if(!gpu.dispatch(0) || !rejectFinalize() || !gpu.dispatch(0) || !pass.begin() ||
+               !pass.recordPublish(pass.cmd,b.secondBank,b.disableSleep) || !pass.finish() ||
+               *static_cast<const uint32_t*>(gpu.scratch.mapped)!=BadSequence) return false;
+            const size_t bankBytes=size_t(gpu.banks.size)/2;
+            auto* input=static_cast<unsigned char*>(gpu.banks.mapped)+(b.secondBank?bankBytes:0);
+            auto* tree=reinterpret_cast<TreeSleep*>(input);
+            auto* link=reinterpret_cast<PublishedLink*>(tree+b.trees.size());
+            if(mode==10) link[1].sleepLinearWake.w=-1;
+            else tree[1].wake=std::numeric_limits<float>::infinity();
+            std::vector<unsigned char> untouched(input,input+bankBytes);
+            if(!pass.begin() || !gpu.solverSequence(b,true,[](const char*,bool,bool){return true;},true) ||
+               !pass.finish() || *static_cast<const uint32_t*>(gpu.scratch.mapped)!=BadSleep ||
+               std::memcmp(input,untouched.data(),bankBytes)) return false;
+            if(!pass.begin() || !pass.recordNextFrame(pass.cmd) || !pass.finish() ||
+               *static_cast<const uint32_t*>(gpu.scratch.mapped)!=BadSleep || !gpu.matches(b)) return false;
+            gpu.resetBanks(b);
+        }
+        const size_t stride=size_t(gpu.banks.size)/2;
+        const auto* data=static_cast<const unsigned char*>(gpu.scratch.mapped);
+        const auto* state=static_cast<const unsigned char*>(gpu.banks.mapped);
+        const size_t poseOffset=resultBytes+feedbackBytes+4*linkCount*sizeof(Vec);
+        Batch expectedInputs=b;
+        for(unsigned frame=0;frame<frameCount;++frame)
+        {
+            if(!pass.begin() || !gpu.solverSequence(b,true,[](const char*,bool,bool){return true;},true,frame) ||
+               !pass.finish() || *static_cast<const uint32_t*>(gpu.scratch.mapped)) return false;
+            if(!gpu.matches(expectedInputs)) return false;
+
+            const auto* pose=reinterpret_cast<const StepState*>(data+poseOffset);
+            const auto* feedback=reinterpret_cast<const SolverFeedback*>(data+resultBytes);
+            const auto* motion=reinterpret_cast<const Acceleration*>(data+motionOffset);
+            const auto* joint=reinterpret_cast<const Vec*>(motion+linkCount);
+            const auto* inertia=reinterpret_cast<const Inertia*>(data+(1+b.trees.size())*sizeof(Vec));
+            std::vector<FrameSample> samples(linkCount);
+            std::vector<Vec> results(dofCount);
+            if(!ref.read(reinterpret_cast<char*>(samples.data()),linkCount*sizeof(FrameSample)) ||
+               !ref.read(reinterpret_cast<char*>(results.data()),dofCount*sizeof(Vec))) return false;
+            auto compare=[&](const char* kind,size_t i,size_t slot,float x,float y)
+            {
+                ++frameValues;
+                if(!std::isfinite(x) || !std::isfinite(y) || x!=y)
+                {
+                    if(++frameBad<=16) std::fprintf(stderr,"Frame mode %u step %u %s %zu slot %zu: %.9g vs CUDA %.9g\n",
+                                                    mode,frame,kind,i,slot,double(x),double(y));
+                }
+            };
+            std::vector<bool> alias(dofCount);
+            for(size_t i=0;i<linkCount;++i)
+            {
+                const FrameSample actual={pose[i].position,pose[i].rotation,motion[i].velocity,feedback[i].deltaVelocity,
+                                          feedback[i].constraintForces,inertia[i].isolatedZ};
+                float x[sizeof(FrameSample)/4],y[sizeof(FrameSample)/4];
+                std::memcpy(x,&actual,sizeof(actual));
+                std::memcpy(y,&samples[i],sizeof(actual));
+                for(size_t k=0;k<sizeof(actual)/4;++k) compare("link",i,k,x[k],y[k]);
+                const Link& l=b.links[i];
+                const uint32_t offset=l.dof-b.trees[l.tree].dof;
+                if(b.tgs && offset>=256 && (l.jointType==2 || l.jointType==4))
+                    for(uint32_t k=0;k<l.dofs;++k)
+                        alias[l.dof+k]=alias[l.dof-(offset&~255u)+k]=true;
+            }
+            for(size_t j=0;j<dofCount;++j)
+            {
+                const Vec r=results[j];
+                compare("joint",j,0,joint[j].w,r.x);
+                compare("joint",j,1,joint[j].y,r.y);
+                compare("joint",j,2,joint[j].x,r.z);
+                // The only permitted raw vs isolated CUDA discrepancy is
+                // in the source or destination of an 8-bit offset alias.
+                if(!std::isfinite(r.w)) return false;
+                if(r.x!=r.w)
+                {
+                    if(!alias[j]) return false;
+                    ++aliases;
+                }
+            }
+            const uint32_t startValues=frameValues;
+            std::vector<TreeSleep> sleep(b.trees.size());
+            std::vector<PublishedLink> bodies(linkCount);
+            if(!ref.read(reinterpret_cast<char*>(sleep.data()),sleep.size()*sizeof(TreeSleep)) ||
+               !ref.read(reinterpret_cast<char*>(bodies.data()),linkCount*sizeof(PublishedLink))) return false;
+
+            const auto* original=state+((b.secondBank!=bool(frame&1))?stride:0);
+            const auto* output=state+((b.secondBank!=bool(frame&1))?0:stride);
+            const auto* actualTree=reinterpret_cast<const TreeSleep*>(output);
+            const auto* actualBody=reinterpret_cast<const PublishedLink*>(actualTree+sleep.size());
+            if(std::memcmp(original,expectedInputs.sleep.data(),sleep.size()*sizeof(TreeSleep)) ||
+               std::memcmp(original+sleep.size()*sizeof(TreeSleep),expectedInputs.initial.data(),linkCount*sizeof(PublishedLink))) return false;
+            for(size_t i=0;i<sleep.size();++i)
+            {
+                const auto& r=sleep[i];
+                if(actualTree[i].flags!=r.flags || actualTree[i].reserved!=r.reserved) return false;
+                compare("tree",i,0,actualTree[i].threshold,r.threshold);
+                compare("tree",i,1,actualTree[i].wake,r.wake);
+                float maximum=0;
+                const Tree& t=b.trees[i];
+                for(uint32_t j=t.first;j<t.first+t.count;++j)
+                    maximum=std::max(maximum,actualBody[j].sleepLinearWake.w);
+                const uint32_t transition=expectedInputs.sleep[i].wake==0 ? (maximum!=0 ? 8u : 0u) : (maximum==0 ? 16u : 0u);
+                if(actualTree[i].wake!=maximum || r.flags!=((expectedInputs.sleep[i].flags&~24u)|transition)) return false;
+                if(r.flags&8u) ++activated;
+                if(r.flags&16u) ++deactivated;
+            }
+            for(size_t i=0;i<linkCount;++i)
+            {
+                float x[sizeof(PublishedLink)/4],y[sizeof(PublishedLink)/4];
+                std::memcpy(x,&actualBody[i],sizeof(x));
+                std::memcpy(y,&bodies[i],sizeof(y));
+                for(size_t k=0;k<sizeof(x)/4;++k) compare("body",i,k,x[k],y[k]);
+                if(b.disableSleep && (std::memcmp(&actualBody[i].sleepLinearWake,&expectedInputs.initial[i].sleepLinearWake,sizeof(Vec)) ||
+                                      std::memcmp(&actualBody[i].sleepAngular,&expectedInputs.initial[i].sleepAngular,sizeof(Vec)))) return false;
+                const float wake=bodies[i].sleepLinearWake.w;
+                if(wake>expectedInputs.initial[i].sleepLinearWake.w && wake<20.f*.02f) ++partialWake;
+            }
+            publishedValues+=frameValues-startValues;
+            ++frames;
+            if(frame+1==frameCount) break;
+            expectedInputs.sleep.assign(actualTree,actualTree+sleep.size());
+            expectedInputs.initial.assign(actualBody,actualBody+linkCount);
+            for(size_t i=0;i<linkCount;++i)
+            {
+                auto& l=expectedInputs.links[i];
+                l.position=actualBody[i].position;
+                l.rotation=actualBody[i].rotation;
+                l.angular=motion[i].velocity.top;
+                l.linear=motion[i].velocity.bottom;
+                l.externalLinear=inertia[i].nextAcceleration.top;
+                l.externalAngular=inertia[i].nextAcceleration.bottom;
+                expectedInputs.frames[i].deltaMotion={};
+            }
+            for(size_t j=0;j<dofCount;++j)
+            {
+                expectedInputs.dofs[j].angularSpeed.w=joint[j].y;
+                expectedInputs.controls[j].state.x=joint[j].w;
+            }
+        }
+        std::vector<unsigned char> finalState(data,data+poseOffset+linkCount*sizeof(StepState));
+        std::vector<unsigned char> published(state,state+2*stride);
+        if(mode==15)
+        {
+            // Reject a second publication even with the opposite bank selected.
+            if(!pass.begin() || !pass.recordPublish(pass.cmd,!b.secondBank,false) || !pass.finish() ||
+               *static_cast<const uint32_t*>(gpu.scratch.mapped)!=BadSequence) return false;
+            if(std::memcmp(state,published.data(),2*stride)) return false;
+        }
+        if(mode<=11 && !rejectFinalize()) return false;
+        if(mode==12 || mode==13)
+        {
+            if(!pass.begin() || !pass.recordIteration(pass.cmd,b.iterations.back()) || !pass.finish() ||
+               *static_cast<const uint32_t*>(gpu.scratch.mapped)!=BadSequence) return false;
+        }
+        if(!gpu.matches(expectedInputs)) return false;
+        if(mode==14)
+        {
+            // Repeat the previous source-bank index on purpose. Neither bank
+            // may be overwritten, even when thousands of trees are in flight.
+            if(!pass.begin() || !gpu.solverSequence(b,true,[](const char*,bool,bool){return true;},true,frameCount-1) ||
+               !pass.finish() || *static_cast<const uint32_t*>(gpu.scratch.mapped)!=BadSequence ||
+               std::memcmp(state,published.data(),published.size())) return false;
+        }
+        DeviceBatch staging(pass),device(pass);
+        if(!staging.init(b) || !device.resident(b,staging,finalState,true,true,true) ||
+           std::memcmp(published.data(),staging.banks.mapped,published.size())) return false;
+        return true;
+    }
+    bool check() const
+    {
+        std::printf("Articulation frame: %u steps, %u/%u differences, %u raw CUDA offset aliases\n",frames,frameBad,frameValues,aliases);
+        std::printf("Articulation publication: %u values, %u activated, %u deactivated, %u partial resets\n",
+                    publishedValues,activated,deactivated,partialWake);
+        return frames==6*frameCount && frameValues-publishedValues==896033*frameCount && publishedValues==815498*frameCount &&
+               activated && deactivated && partialWake && !frameBad && aliases;
+    }
+};
+
 inline bool run(physx::vk::Context& ctx,std::istream& ref)
 {
     physx::vk::ArticulationInertia pass(ctx);
@@ -348,8 +571,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     uint32_t exported=0,outputBad=0,reads=0;
     uint32_t tracePhases=0,traceValues=0,traceBad=0;
     uint32_t stepPhases=0,stepValues=0,stepBad=0;
-    uint32_t activated=0,deactivated=0,partialWake=0,publishedValues=0;
-    uint32_t frames=0,frameValues=0,frameBad=0,aliases=0;
+    FrameTrace trajectory;
     uint32_t wrapped=0,unwrapped=0;
     float peakRest=0;
     for(unsigned mode=0;mode<batchCount;++mode)
@@ -535,159 +757,12 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
             DeviceBatch device(pass);
             if(!device.resident(b,gpu,finalState,true,integrate)) return false;
         }
-        if(b.finalize)
-        {
-            auto small=gpu.banks;
-            --small.size;
-            if(gpu.bind(b,gpu.scratch,true,&small) || gpu.bind(b,gpu.scratch,true,&gpu.scratch) ||
-               gpu.bind(b,gpu.scratch,false,&gpu.banks) || !gpu.bind(b,gpu.scratch,true,&gpu.banks)) return false;
-            auto rejectFinalize=[&]()
-            {
-                return pass.begin() && pass.recordFinalize(pass.cmd) && pass.finish() &&
-                       *static_cast<const uint32_t*>(gpu.scratch.mapped)==BadSequence;
-            };
-            if(mode==10 || mode==11)
-            {
-                if(!gpu.dispatch(0) || !rejectFinalize() || !gpu.dispatch(0) || !pass.begin() ||
-                   !pass.recordPublish(pass.cmd,b.secondBank,b.disableSleep) || !pass.finish() ||
-                   *static_cast<const uint32_t*>(gpu.scratch.mapped)!=BadSequence) return false;
-                const size_t bankBytes=size_t(gpu.banks.size)/2;
-                auto* input=static_cast<unsigned char*>(gpu.banks.mapped)+(b.secondBank?bankBytes:0);
-                auto* tree=reinterpret_cast<TreeSleep*>(input);
-                auto* link=reinterpret_cast<PublishedLink*>(tree+b.trees.size());
-                if(mode==10) link[1].sleepLinearWake.w=-1;
-                else tree[1].wake=std::numeric_limits<float>::infinity();
-                std::vector<unsigned char> untouched(input,input+bankBytes);
-                if(!pass.begin() || !gpu.solverSequence(b,true,[](const char*,bool,bool){return true;},true) ||
-                   !pass.finish() || *static_cast<const uint32_t*>(gpu.scratch.mapped)!=BadSleep ||
-                   std::memcmp(input,untouched.data(),bankBytes)) return false;
-                gpu.resetBanks(b);
-            }
-            if(!pass.begin() || !gpu.solverSequence(b,true,[](const char*,bool,bool){return true;},true) ||
-               !pass.finish() || *static_cast<const uint32_t*>(gpu.scratch.mapped)) return false;
-            const size_t poseOffset=resultBytes+feedbackBytes+4*linkCount*sizeof(Vec);
-            const auto* data=static_cast<const unsigned char*>(gpu.scratch.mapped);
-            const auto* pose=reinterpret_cast<const StepState*>(data+poseOffset);
-            const auto* feedback=reinterpret_cast<const SolverFeedback*>(data+resultBytes);
-            const auto* motion=reinterpret_cast<const Acceleration*>(data+motionOffset);
-            const auto* joint=reinterpret_cast<const Vec*>(motion+linkCount);
-            const auto* inertia=reinterpret_cast<const Inertia*>(data+(1+b.trees.size())*sizeof(Vec));
-            std::vector<FrameSample> samples(linkCount);
-            std::vector<Vec> results(dofCount);
-            if(!ref.read(reinterpret_cast<char*>(samples.data()),linkCount*sizeof(FrameSample)) ||
-               !ref.read(reinterpret_cast<char*>(results.data()),dofCount*sizeof(Vec))) return false;
-            auto compare=[&](const char* kind,size_t i,size_t slot,float x,float y)
-            {
-                ++frameValues;
-                if(!std::isfinite(x) || !std::isfinite(y) || x!=y)
-                {
-                    if(++frameBad<=16) std::fprintf(stderr,"Frame mode %u %s %zu slot %zu: %.9g vs CUDA %.9g\n",
-                                                    mode,kind,i,slot,double(x),double(y));
-                }
-            };
-            std::vector<bool> alias(dofCount);
-            for(size_t i=0;i<linkCount;++i)
-            {
-                const FrameSample actual={pose[i].position,pose[i].rotation,motion[i].velocity,feedback[i].deltaVelocity,
-                                          feedback[i].constraintForces,inertia[i].isolatedZ};
-                float x[sizeof(FrameSample)/4],y[sizeof(FrameSample)/4];
-                std::memcpy(x,&actual,sizeof(actual));
-                std::memcpy(y,&samples[i],sizeof(actual));
-                for(size_t k=0;k<sizeof(actual)/4;++k) compare("link",i,k,x[k],y[k]);
-                const Link& l=b.links[i];
-                const uint32_t offset=l.dof-b.trees[l.tree].dof;
-                if(b.tgs && offset>=256 && (l.jointType==2 || l.jointType==4))
-                    for(uint32_t k=0;k<l.dofs;++k)
-                        alias[l.dof+k]=alias[l.dof-(offset&~255u)+k]=true;
-            }
-            for(size_t j=0;j<dofCount;++j)
-            {
-                const Vec r=results[j];
-                compare("joint",j,0,joint[j].w,r.x);
-                compare("joint",j,1,joint[j].y,r.y);
-                compare("joint",j,2,joint[j].x,r.z);
-                // The only permitted raw vs isolated CUDA discrepancy is
-                // in the source or destination of an 8-bit offset alias.
-                if(!std::isfinite(r.w)) return false;
-                if(r.x!=r.w)
-                {
-                    if(!alias[j]) return false;
-                    ++aliases;
-                }
-            }
-            const uint32_t startValues=frameValues;
-            std::vector<TreeSleep> sleep(b.trees.size());
-            std::vector<PublishedLink> bodies(linkCount);
-            if(!ref.read(reinterpret_cast<char*>(sleep.data()),sleep.size()*sizeof(TreeSleep)) ||
-               !ref.read(reinterpret_cast<char*>(bodies.data()),linkCount*sizeof(PublishedLink))) return false;
-            const auto* state=static_cast<const unsigned char*>(gpu.banks.mapped);
-            const size_t stride=size_t(gpu.banks.size)/2;
-            const auto* original=state+(b.secondBank?stride:0);
-            const auto* output=state+(b.secondBank?0:stride);
-            const auto* actualTree=reinterpret_cast<const TreeSleep*>(output);
-            const auto* actualBody=reinterpret_cast<const PublishedLink*>(actualTree+sleep.size());
-            if(std::memcmp(original,b.sleep.data(),sleep.size()*sizeof(TreeSleep)) ||
-               std::memcmp(original+sleep.size()*sizeof(TreeSleep),b.initial.data(),linkCount*sizeof(PublishedLink))) return false;
-            for(size_t i=0;i<sleep.size();++i)
-            {
-                const auto& r=sleep[i];
-                if(actualTree[i].flags!=r.flags || actualTree[i].reserved!=r.reserved) return false;
-                compare("tree",i,0,actualTree[i].threshold,r.threshold);
-                compare("tree",i,1,actualTree[i].wake,r.wake);
-                float maximum=0;
-                const Tree& t=b.trees[i];
-                for(uint32_t j=t.first;j<t.first+t.count;++j)
-                    maximum=std::max(maximum,actualBody[j].sleepLinearWake.w);
-                const uint32_t transition=b.sleep[i].wake==0 ? (maximum!=0 ? 8u : 0u) : (maximum==0 ? 16u : 0u);
-                if(actualTree[i].wake!=maximum || r.flags!=((b.sleep[i].flags&~24u)|transition)) return false;
-                if(r.flags&8u) ++activated;
-                if(r.flags&16u) ++deactivated;
-            }
-            for(size_t i=0;i<linkCount;++i)
-            {
-                float x[sizeof(PublishedLink)/4],y[sizeof(PublishedLink)/4];
-                std::memcpy(x,&actualBody[i],sizeof(x));
-                std::memcpy(y,&bodies[i],sizeof(y));
-                for(size_t k=0;k<sizeof(x)/4;++k) compare("body",i,k,x[k],y[k]);
-                if(b.disableSleep && (std::memcmp(&actualBody[i].sleepLinearWake,&b.initial[i].sleepLinearWake,sizeof(Vec)) ||
-                                      std::memcmp(&actualBody[i].sleepAngular,&b.initial[i].sleepAngular,sizeof(Vec)))) return false;
-                const float wake=bodies[i].sleepLinearWake.w;
-                if(wake>b.initial[i].sleepLinearWake.w && wake<20.f*.02f) ++partialWake;
-            }
-            std::vector<unsigned char> finalState(data,data+poseOffset+linkCount*sizeof(StepState));
-            std::vector<unsigned char> published(state,state+2*stride);
-            if(mode==15)
-            {
-                // Reject a second publication even with the opposite bank selected.
-                if(!pass.begin() || !pass.recordPublish(pass.cmd,!b.secondBank,false) || !pass.finish() ||
-                   *static_cast<const uint32_t*>(gpu.scratch.mapped)!=BadSequence) return false;
-                if(std::memcmp(state,published.data(),2*stride)) return false;
-            }
-            std::memset(static_cast<unsigned char*>(gpu.banks.mapped)+(b.secondBank?0:stride),0xff,stride);
-            publishedValues+=frameValues-startValues;
-            ++frames;
-            if(mode<=11 && !rejectFinalize()) return false;
-            if(mode==12 || mode==13)
-            {
-                if(!pass.begin() || !pass.recordIteration(pass.cmd,b.iterations.back()) || !pass.finish() ||
-                   *static_cast<const uint32_t*>(gpu.scratch.mapped)!=BadSequence) return false;
-            }
-            std::memset(gpu.scratch.mapped,0xff,finalState.size());
-            DeviceBatch device(pass);
-            if(!device.resident(b,gpu,finalState,true,true,true) ||
-               std::memcmp(published.data(),gpu.banks.mapped,published.size())) return false;
-        }
+        if(b.finalize && !trajectory.replay(mode,b,gpu,ref,motionOffset,resultBytes)) return false;
         compared+=uint32_t(n);
         links+=uint32_t(b.links.size());
         trees+=uint32_t(b.trees.size());
 
-        if(std::memcmp(gpu.joints.mapped,b.frames.data(),b.frames.size()*sizeof(Frame)) ||
-           (!b.controls.empty() && std::memcmp(static_cast<const Frame*>(gpu.joints.mapped)+b.frames.size(),
-                                              b.controls.data(),b.controls.size()*sizeof(Control))) ||
-           std::memcmp(gpu.queries.mapped,b.requests.data(),size_t(gpu.queries.size)) ||
-           std::memcmp(gpu.links.mapped,b.links.data(),size_t(gpu.links.size)) ||
-           std::memcmp(gpu.ranges.mapped,b.trees.data(),size_t(gpu.ranges.size)) ||
-           (!b.dofs.empty() && std::memcmp(gpu.dofs.mapped,b.dofs.data(),size_t(gpu.dofs.size)))) return false;
+        if(!b.finalize && !gpu.matches(b)) return false;
     }
     std::printf("Articulation joint setup: %u rows, %u guarded CUDA infinities\n",rows,singular);
     std::printf("Articulation self response: %u pairs, longest path %u edges, %u vs %u padded entries\n",pairs,path,cells,padded);
@@ -699,10 +774,7 @@ inline bool run(physx::vk::Context& ctx,std::istream& ref)
     std::printf("Articulation PGS save and TGS forces: %u phases, %u/%u differences\n",tracePhases,traceBad,traceValues);
     std::printf("Articulation TGS integration: %u phases, %u/%u differences\n",stepPhases,stepBad,stepValues);
     std::printf("Articulation revolute: %u wrapped, %u continued beyond two pi\n",wrapped,unwrapped);
-    std::printf("Articulation frame: %u batches, %u/%u differences, %u raw CUDA offset aliases\n",frames,frameBad,frameValues,aliases);
-    std::printf("Articulation publication: %u values, %u activated, %u deactivated, %u partial resets\n",
-                publishedValues,activated,deactivated,partialWake);
-    return frames==6 && frameValues-publishedValues==896033 && publishedValues==815498 && activated && deactivated && partialWake && !frameBad && aliases &&
+    return trajectory.check() &&
            wrapped && unwrapped && stepPhases==47 && !stepBad && tracePhases==187 && !traceBad &&
            reads==38 && !outputBad && bad==0 && singular==2 && solveBad==0 && nonfinite==250 && peakRest>0;
 }

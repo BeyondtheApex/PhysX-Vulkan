@@ -34,6 +34,9 @@ bool ArticulationInertia::init()
     static const PxU32 publishCode[]={
 #include "ArticulationPublish.inl"
     };
+    static const PxU32 advanceCode[]={
+#include "ArticulationAdvance.inl"
+    };
     static const PxU32 velocityCode[]={
 #include "ArticulationVelocity.inl"
     };
@@ -53,6 +56,7 @@ bool ArticulationInertia::init()
            step.create(stepCode,sizeof(stepCode),sizeof(Params),4) &&
            frame.create(frameCode,sizeof(frameCode),sizeof(Params),4) &&
            publish.create(publishCode,sizeof(publishCode),sizeof(Params),4) &&
+           advance.create(advanceCode,sizeof(advanceCode),sizeof(Params),4) &&
            velocity.create(velocityCode,sizeof(velocityCode),sizeof(Params),4) &&
            solver.create(solveCode,sizeof(solveCode),sizeof(Params),4) &&
            joints.create(jointCode,sizeof(jointCode),sizeof(Params),4) &&
@@ -107,6 +111,7 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
                 frame.updateBindings(buffers,4);
                 if(setup->state)
                 {
+                    advance.updateBindings(buffers,4);
                     buffers[2]=setup->state;
                     publish.updateBindings(buffers,4);
                     hasState=true;
@@ -136,6 +141,19 @@ void ArticulationInertia::record(VkCommandBuffer target)
     vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,NULL,1,&reset,0,NULL);
     vkCmdFillBuffer(target,output,0,16,0);
+    recordPreparation(target,false);
+}
+bool ArticulationInertia::recordNextFrame(VkCommandBuffer target)
+{
+    if(!target || !output || !hasState) return false;
+    // Validate every tree before changing any input. Keep the status
+    // latched across submissions until a caller explicitly starts over.
+    if(!recordSolver(target,advance,21,0) || !recordSolver(target,advance,22,0)) return false;
+    recordPreparation(target,true);
+    return true;
+}
+void ArticulationInertia::recordPreparation(VkCommandBuffer target,bool continuing)
+{
     // Configuration, motion, isolated inertia, COM, reverse propagation,
     // basis responses, acceleration, then optional pair validation, pair solve and joint setup.
     ComputePass* const stages[]={this,this,this,this,&propagation,&response,&acceleration,&selfResponse,&selfResponse,&joints,&solver};
@@ -154,7 +172,7 @@ void ArticulationInertia::record(VkCommandBuffer target)
         const bool columns=p.phase==5;
         const PxU32 items=pair?p.pairs:(p.phase==2 || p.phase==9)?p.links:p.trees;
         const PxU32 lanes=p.phase==10?solveLanes(p.trees):128u;
-        if(p.phase==10) p.flags=lanes<<8;
+        if(p.phase==10) p.flags=(lanes<<8)|PxU32(continuing);
         const PxU32 groups=columns?items:(items+lanes-1)/lanes;
         const PxU32 rows=(groups+65534)/65535;
         const PxU32 width=(groups+rows-1)/rows;
@@ -213,9 +231,9 @@ bool ArticulationInertia::recordOutputVelocity(VkCommandBuffer target)
 bool ArticulationInertia::recordSolver(VkCommandBuffer target,ComputePass& stage,PxU32 phase,PxU32 flags)
 {
     p.phase=phase;
-    const PxU32 lanes=phase==19?64u:solveLanes(p.trees);
+    const PxU32 lanes=(phase==19 || phase==22)?64u:solveLanes(p.trees);
     p.flags=flags|(lanes<<8);
-    const PxU32 items=phase==19?p.links:p.trees;
+    const PxU32 items=(phase==19 || phase==22)?p.links:p.trees;
     const PxU32 groups=(items+lanes-1)/lanes;
     const PxU32 rows=(groups+65534)/65535;
     const PxU32 width=(groups+rows-1)/rows;

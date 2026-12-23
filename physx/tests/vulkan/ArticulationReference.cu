@@ -207,8 +207,8 @@ bool isolatedPositions(const regression::articulation::Batch& b,PxU32 nl,PxU32 n
     return true;
 }
 
-bool publish(FILE* file,const regression::articulation::Batch& b,Array<PxgArticulationCoreDesc>& core,
-             Array<PxgArticulation>& arts,Array<PxgArticulationBlockData>& trees)
+template<class Advance> bool publishFrames(FILE* file,const regression::articulation::Batch& b,Array<PxgArticulationCoreDesc>& core,
+             Array<PxgArticulation>& arts,Array<PxgArticulationBlockData>& trees,Advance advance)
 {
     const PxU32 n=PxU32(b.trees.size()),count=PxU32(b.links.size()),groups=(n+127)/128;
     Array<PxgSolverBodySleepData> sleep(n);
@@ -244,31 +244,36 @@ bool publish(FILE* file,const regression::articulation::Batch& b,Array<PxgArticu
         linkSleep[i].sleepLinVelAccXYZ.w=0;
         linkSleep[i].sleepAngVelAccXYZ=xyzw(v.sleepAngular);
     }
-    updateBodiesLaunch_Part2<<<dim3(groups,1,(c.mMaxLinksPerArticulation+3)/4),dim3(32,4,4)>>>(core.p,b.gravityDt.w,!b.tgs);
-    checkCuda(cudaGetLastError());
-    updateBodiesLaunch_Part3<<<groups,dim3(32,4)>>>(core.p,b.gravityDt.w,!b.tgs);
-    checkCuda(cudaGetLastError());
-    checkCuda(cudaDeviceSynchronize());
-    std::vector<TreeSleep> state(n);
-    std::vector<PublishedLink> results(count);
-    for(PxU32 a=0;a<n;++a)
+    for(unsigned frame=0;frame<regression::articulation::frameCount;++frame)
     {
-        state[a]={b.sleep[a].threshold,sleep[a].wakeCounter,sleep[a].internalFlags,0};
-        const auto t=b.trees[a];
-        for(PxU32 j=0;j<t.count;++j)
+        if(!advance(frame)) return false;
+        updateBodiesLaunch_Part2<<<dim3(groups,1,(c.mMaxLinksPerArticulation+3)/4),dim3(32,4,4)>>>(core.p,b.gravityDt.w,!b.tgs);
+        checkCuda(cudaGetLastError());
+        updateBodiesLaunch_Part3<<<groups,dim3(32,4)>>>(core.p,b.gravityDt.w,!b.tgs);
+        checkCuda(cudaGetLastError());
+        checkCuda(cudaDeviceSynchronize());
+        std::vector<TreeSleep> state(n);
+        std::vector<PublishedLink> results(count);
+        for(PxU32 a=0;a<n;++a)
         {
-            const PxU32 i=t.first+j;
-            const auto& q=poses[i].q;
-            const auto w=bodies[i].initialAngVelXYZ_penBiasClamp,v=bodies[i].initialLinVelXYZ_invMassW;
-            const auto lin=linkSleep[i].sleepLinVelAccXYZ,ang=linkSleep[i].sleepAngVelAccXYZ;
-            const auto velocity=pack(arts[a].motionVelocities[j]);
-            if(w.x!=velocity.top.x || w.y!=velocity.top.y || w.z!=velocity.top.z ||
-               v.x!=velocity.bottom.x || v.y!=velocity.bottom.y || v.z!=velocity.bottom.z) return false;
-            results[i]={pack(poses[i].p),{q.x,q.y,q.z,q.w},{w.x,w.y,w.z,w.w},{v.x,v.y,v.z,v.w},
-                        pack(acceleration[i]),pack(incoming[i]),{lin.x,lin.y,lin.z,counters[i]},{ang.x,ang.y,ang.z,ang.w}};
+            state[a]={b.sleep[a].threshold,sleep[a].wakeCounter,sleep[a].internalFlags,0};
+            const auto t=b.trees[a];
+            for(PxU32 j=0;j<t.count;++j)
+            {
+                const PxU32 i=t.first+j;
+                const auto& q=poses[i].q;
+                const auto w=bodies[i].initialAngVelXYZ_penBiasClamp,v=bodies[i].initialLinVelXYZ_invMassW;
+                const auto lin=linkSleep[i].sleepLinVelAccXYZ,ang=linkSleep[i].sleepAngVelAccXYZ;
+                const auto velocity=pack(arts[a].motionVelocities[j]);
+                if(w.x!=velocity.top.x || w.y!=velocity.top.y || w.z!=velocity.top.z ||
+                   v.x!=velocity.bottom.x || v.y!=velocity.bottom.y || v.z!=velocity.bottom.z) return false;
+                results[i]={pack(poses[i].p),{q.x,q.y,q.z,q.w},{w.x,w.y,w.z,w.w},{v.x,v.y,v.z,v.w},
+                            pack(acceleration[i]),pack(incoming[i]),{lin.x,lin.y,lin.z,counters[i]},{ang.x,ang.y,ang.z,ang.w}};
+            }
         }
+        if(!writeArray(file,state) || !writeArray(file,results)) return false;
     }
-    return writeArray(file,state) && writeArray(file,results);
+    return true;
 }
 
 bool writeBatch(FILE* file,const regression::articulation::Batch& b)
@@ -728,7 +733,7 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
             return writeArray(file,acceleration) && writeArray(file,joint) && writeState() &&
                    writeArray(file,feedback) && writeArray(file,packed) && (!integrate || writeArray(file,poses));
         };
-        if(sequence)
+        auto solve=[&]()
         {
             // Repeat from the unconstrained state. Keep the force-only
             // trace independent of the full TGS integration trace.
@@ -765,7 +770,11 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
                     if(!finalize && !writeOutput()) return false;
                 }
             }
-            if(saved!=save || (!finalize && !writeOutput())) return false;
+            return saved==save && (finalize || writeOutput());
+        };
+        if(sequence)
+        {
+            if(!solve()) return false;
         }
         else
         {
@@ -790,32 +799,73 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
                 arts[a].jointAccelerations=ja.p+t.dof;
                 if(!trees[a/32].mStateDirty[a%32]) return false;
             }
-            std::vector<float> corrected(count);
-            if(b.tgs && !isolatedPositions(b,nl,nd,links,dofs,corrected)) return false;
-            updateBodiesLaunch1T<<<(blocks+3)/4,dim3(32,4)>>>(core.p,b.gravityDt.w,!b.tgs);
-            checkCuda(cudaGetLastError());
-            checkCuda(cudaDeviceSynchronize());
-            std::vector<regression::articulation::FrameSample> samples(b.links.size());
-            std::vector<Vec> results(count);
-            for(PxU32 a=0;a<n;++a)
+            auto advance=[&](unsigned frame)
             {
-                const auto t=b.trees[a];
-                const PxU32 lane=a%32;
-                if(trees[a/32].mStateDirty[lane]) return false;
-                for(PxU32 i=0;i<t.count;++i)
+                if(frame)
                 {
-                    const auto& l=links[a/32*nl+i];
-                    const auto p=l.mAccumulatedPose.p[lane],q=l.mAccumulatedPose.q[lane];
-                    samples[t.first+i]={{p.x,p.y,p.z,0},{q.x,q.y,q.z,q.w},
-                        pack(loadSpatialVector(l.mMotionVelocity,lane)),
-                        pack(loadSpatialVector(l.mSolverSpatialDeltaVel,lane)),
-                        pack(loadSpatialVector(l.mConstraintForces,lane)),
-                        b.substeps?pack(isolated[t.first+i]):Spatial{}};
+                    // Reuse the SDK block data, including the last velocities,
+                    // sleep accumulators, poses and retained external accelerations.
+                    const dim3 block(32,4);
+                    const PxU32 groups=(blocks+3)/4;
+                    computeUnconstrainedVelocities1TLaunch<<<groups,block>>>(core.p,false,false);
+                    checkCuda(cudaGetLastError());
+                    computeUnconstrainedSpatialInertiaLaunchPartial1T<<<groups,block>>>(core.p);
+                    checkCuda(cudaGetLastError());
+                    computeUnconstrainedSpatialInertiaLaunch1T<<<groups,block>>>(core.p);
+                    checkCuda(cudaGetLastError());
+                    computeMassMatrix1T<<<blocks,32>>>(core.p);
+                    checkCuda(cudaGetLastError());
+                    computeUnconstrainedAccelerationsLaunch1T<<<groups,block>>>(core.p);
+                    checkCuda(cudaGetLastError());
+                    setupRows<<<blocks,32>>>(core.p,b.stepDt,b.tgs);
+                    checkCuda(cudaGetLastError());
+                    if(!solve()) return false;
+                    for(PxU32 a=0;a<n;++a) if(!trees[a/32].mStateDirty[a%32]) return false;
                 }
-                for(PxU32 i=t.dof;i<t.dof+t.dofs;++i)
-                    results[i]={b.tgs && t.dofs>256?corrected[i]:jp[i],jv[i],ja[i],jp[i]};
-            }
-            if(!writeArray(file,samples) || !writeArray(file,results) || !publish(file,b,core,arts,trees)) return false;
+                std::vector<float> corrected(count);
+                if(b.tgs && !isolatedPositions(b,nl,nd,links,dofs,corrected)) return false;
+                updateBodiesLaunch1T<<<(blocks+3)/4,dim3(32,4)>>>(core.p,b.gravityDt.w,!b.tgs);
+                checkCuda(cudaGetLastError());
+                checkCuda(cudaDeviceSynchronize());
+                std::vector<regression::articulation::FrameSample> samples(b.links.size());
+                std::vector<Vec> results(count);
+                for(PxU32 a=0;a<n;++a)
+                {
+                    const auto t=b.trees[a];
+                    const PxU32 lane=a%32;
+                    if(trees[a/32].mStateDirty[lane]) return false;
+                    for(PxU32 i=0;i<t.count;++i)
+                    {
+                        const auto& l=links[a/32*nl+i];
+                        const auto p=l.mAccumulatedPose.p[lane],q=l.mAccumulatedPose.q[lane];
+                        samples[t.first+i]={{p.x,p.y,p.z,0},{q.x,q.y,q.z,q.w},
+                            pack(loadSpatialVector(l.mMotionVelocity,lane)),
+                            pack(loadSpatialVector(l.mSolverSpatialDeltaVel,lane)),
+                            pack(loadSpatialVector(l.mConstraintForces,lane)),
+                            b.substeps?pack(isolated[t.first+i]):Spatial{}};
+                    }
+                    for(PxU32 i=t.dof;i<t.dof+t.dofs;++i)
+                        results[i]={b.tgs && t.dofs>256?corrected[i]:jp[i],jv[i],ja[i],jp[i]};
+                }
+                if(!writeArray(file,samples) || !writeArray(file,results)) return false;
+                // Preserve the raw aliased output in the trace, but feed
+                // full-width coordinates back into the next SDK step.
+                if(b.tgs && frame+1<regression::articulation::frameCount)
+                {
+                    for(PxU32 a=0;a<n;++a)
+                    {
+                        const Tree t=b.trees[a];
+                        if(t.dofs<=256) continue;
+                        for(PxU32 j=0;j<t.dofs;++j)
+                        {
+                            jp[t.dof+j]=corrected[t.dof+j];
+                            dofs[a/32*nd+j].mJointPositions[a%32]=corrected[t.dof+j];
+                        }
+                    }
+                }
+                return true;
+            };
+            if(!publishFrames(file,b,core,arts,trees,advance)) return false;
         }
     }
     return true;
@@ -824,6 +874,6 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
 bool writeArticulations(FILE* file)
 {
     for(unsigned i=0;i<regression::articulation::batchCount;++i) if(!cudaArticulation::writeBatch(file,regression::articulation::Batch(i))) return false;
-    std::printf("Upstream forwardDynamics: 16 articulation batches, 12 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, internal rows, PGS/TGS sweeps, velocity output, PGS position velocity save, TGS substep forces pose integration, frame update, link forces and sleep\n");
+    std::printf("Upstream forwardDynamics: 16 articulation batches, 12 with joint velocity propagation, all with reverse propagation, spatial response, acceleration, pair impulses, internal rows, PGS/TGS sweeps, velocity output, PGS position velocity save, TGS substep forces pose integration, eight consecutive frame updates, link forces and sleep\n");
     return true;
 }

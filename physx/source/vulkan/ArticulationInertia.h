@@ -16,9 +16,10 @@ class ArticulationInertia final : public ComputePass
         float elapsed,bias,invDt;
         PxU32 flags;
     } p={};
-    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish;
+    ComputePass propagation,response,acceleration,selfResponse,joints,solver,velocity,step,frame,publish,advance;
     bool hasState=false;
     VkBuffer output=VK_NULL_HANDLE;
+    void recordPreparation(VkCommandBuffer target,bool continuing);
     bool recordSolver(VkCommandBuffer target,ComputePass& stage,PxU32 phase,PxU32 flags);
 public:
     struct JointSetup
@@ -30,7 +31,7 @@ public:
         bool integrate=false;
         const Buffer* state=nullptr; // optional double-buffered frame output
     };
-    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner) {}
+    explicit ArticulationInertia(Context& owner): ComputePass(owner),propagation(owner),response(owner),acceleration(owner),selfResponse(owner),joints(owner),solver(owner),velocity(owner),step(owner),frame(owner),publish(owner),advance(owner) {}
     bool init();
     // Scratch layout. Check status before consuming COM or link results. Bindings must
     // remain unchanged until all recorded commands complete.
@@ -68,6 +69,12 @@ public:
                  const Buffer& ranges,const Buffer& input,const Buffer& motion,const Buffer& scratch,
                  const Buffer* requests=NULL,PxU32 pairs=0,PxU32 pathCapacity=0,const JointSetup* setup=NULL);
     void record(VkCommandBuffer target);
+    // Explicit in-place continuation after recordPublish. Requires writable,
+    // exclusively owned link, motion and joint input buffers and unchanged
+    // configuration. Preserves the batch error until a fresh record().
+    // Does not select active islands or apply external edits to the scene.
+    // Use the opposite input bank on the following recordPublish.
+    bool recordNextFrame(VkCommandBuffer target);
     // After record(), issue one pass per solver phase. This keeps contact
     // coupling and integration points explicit to the caller.
     bool recordIteration(VkCommandBuffer target,const articulation::Iteration& iteration);

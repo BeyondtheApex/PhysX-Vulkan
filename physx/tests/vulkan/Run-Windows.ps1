@@ -85,6 +85,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]ArticulationStep.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationFrame.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationPublish.inl') -or
+                !($dependencies -match 'vulkan[/\\]ArticulationAdvance.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationAcceleration.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArticulationPropagation.inl') -or
                 !($dependencies -match 'vulkan[/\\]TgsBodies.inl') -or
@@ -229,6 +230,11 @@ function Invoke-TgsRegression([string]$Reference) {
     $module = spirv-dis "$build/vulkan/TgsAverage.spv"
     if ($LASTEXITCODE -or !($module -match 'NoContraction')) {
         throw 'TGS shader lost NoContraction decorations'
+    }
+    $advance = spirv-dis "$build/vulkan/ArticulationAdvance.spv"
+    if ($LASTEXITCODE -or !($advance -match 'OpAtomicOr') -or !($advance -match 'OpLoopMerge') -or
+        ($advance -match 'OpGroupNonUniform|OpTypeFloat 16')) {
+        throw 'Articulation frame transition lost validation or DOF traversal'
     }
     foreach ($shader in 'ArticulationSolve','ArticulationVelocity','ArticulationStep','ArticulationFrame','ArticulationPublish') {
         $jointSolve = spirv-dis "$build/vulkan/$shader.spv"
