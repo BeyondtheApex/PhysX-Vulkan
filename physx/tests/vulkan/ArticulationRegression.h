@@ -142,6 +142,9 @@ struct DeviceBatch
         d[0].armatureEffort.x=-1;
         if(!dispatch(BadJoint)) return false;
         d[0]=b.dofs[0];
+        l[0].cfmScale=-1;
+        if(!dispatch(BadNumber)) return false;
+        l[0]=b.links[0];
         l[0].inverseInertiaMass.w=0;
         if(!dispatch(BadMass)) return false;
         l[0]=b.links[0];

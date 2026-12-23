@@ -39,7 +39,8 @@ struct Batch
                 }
                 b.flags=(k%3?0:DisableGravity)|(a%4?HasAcceleration:0)|(k%2?RetainAcceleration:0);
                 b.fixedBase=!i && a%3==1;
-                b.jointType=b.dofs==0?0:b.dofs==1?1+(k/4)%4:4;
+                if(mode<8) b.jointType=b.dofs==0?0:b.dofs==1?1+(k/4)%4:4;
+                b.cfmScale=k%5==0?0.f:k%5==1?1.f:float(1+k%21)*.013f;
                 b.position=vector(8);
                 // Unit quaternions, including rotations with all four components nonzero.
                 b.rotation=k%4==0?Vec{0,0,0,1}:k%4==1?Vec{.5f,-.5f,.5f,-.5f}:

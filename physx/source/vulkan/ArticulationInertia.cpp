@@ -11,11 +11,15 @@ bool ArticulationInertia::init()
     static const PxU32 reverse[]={
 #include "ArticulationPropagation.inl"
     };
+    static const PxU32 responseCode[]={
+#include "ArticulationResponse.inl"
+    };
     static const PxU32 forward[]={
 #include "ArticulationAcceleration.inl"
     };
     return create(code,sizeof(code),sizeof(Params),4) &&
            propagation.create(reverse,sizeof(reverse),sizeof(Params),4) &&
+           response.create(responseCode,sizeof(responseCode),sizeof(Params),4) &&
            acceleration.create(forward,sizeof(forward),sizeof(Params),4);
 }
 
@@ -36,6 +40,7 @@ bool ArticulationInertia::prepare(PxU32 trees,PxU32 links,PxU32 dofs,articulatio
     }
     updateBindings(buffers,4);
     propagation.updateBindings(buffers,4);
+    response.updateBindings(buffers,4);
     acceleration.updateBindings(buffers,4);
     p={g,trees,links,dofs,substeps?1u:0u,0,0,local?1u:0u};
     output=scratch.handle;
@@ -61,16 +66,18 @@ void ArticulationInertia::record(VkCommandBuffer target)
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
-    for(p.phase=p.local?0u:2u;p.phase<6;++p.phase)
+    for(p.phase=p.local?0u:2u;p.phase<7;++p.phase)
     {
         b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
         vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&b,0,NULL,0,NULL);
-        const PxU32 groups=((p.phase==2?p.links:p.trees)+127)/128;
+        // Response uses a whole group per tree, one invocation per spatial axis.
+        const bool columns=p.phase==5;
+        const PxU32 groups=columns?p.trees:((p.phase==2?p.links:p.trees)+127)/128;
         const PxU32 rows=(groups+65534)/65535;
         const PxU32 width=(groups+rows-1)/rows;
-        p.rowSize=width*128;
-        ComputePass& stage=p.phase==5?acceleration:p.phase==4?propagation:*this;
+        p.rowSize=columns?width:width*128;
+        ComputePass& stage=columns?response:p.phase==6?acceleration:p.phase==4?propagation:*this;
         if(p.phase>=4) stage.bind(target);
         vkCmdPushConstants(target,stage.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
         vkCmdDispatch(target,width,rows,1);

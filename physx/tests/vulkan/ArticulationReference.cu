@@ -3,12 +3,14 @@
 #include "PxgArticulation.h"
 #include "PxgArticulationCoreDesc.h"
 #include "PxgBodySim.h"
+#include "PxSpatialMatrix.h"
 #include "ArticulationCases.h"
 #include <cstdio>
 #include <cstdlib>
 #include <new>
 
 using namespace physx;
+extern "C" __global__ void computeMassMatrix1T(const PxgArticulationCoreDesc*);
 extern "C" __global__ void computeUnconstrainedAccelerationsLaunch1T(PxgArticulationCoreDesc*);
 extern "C" __global__ void computeUnconstrainedSpatialInertiaLaunch1T(const PxgArticulationCoreDesc*);
 extern "C" __global__ void computeUnconstrainedSpatialInertiaLaunchPartial1T(const PxgArticulationCoreDesc*);
@@ -67,6 +69,8 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
     Array<PxgBodySim> bodies(n);
     Array<PxU32> solver(n);
     Array<float> efforts(b.dofs.size()+1);
+    Array<float> scales(b.links.size()),cfm(b.links.size());
+    Array<PxSpatialMatrix> matrices(b.links.size());
     Array<PxNodeIndex> nodes(n+2);
     Array<PxgArticulationBlockData> trees(blocks);
     Array<PxgArticulationBlockLinkData> links(blocks*nl);
@@ -105,6 +109,9 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
         trees[a/32].mArticulationIndex[lane]=a;
         art.linkProps=props.p+t.first;
         art.jointForce=efforts.p+t.dof;
+        art.spatialResponseMatrixW=matrices.p+t.first;
+        art.cfmScale=scales.p+t.first;
+        art.cfms=cfm.p+t.first;
         art.motionVelocities=flat.p+t.first;
         trees[a/32].mMotionVelocitiesPtr[lane]=art.motionVelocities;
         trees[a/32].mFlags[lane]=b.links[t.first].fixedBase?PxArticulationFlag::eFIX_BASE:0;
@@ -121,6 +128,7 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
             l.mJointOffset[lane]=s.dof-t.dof;
             l.mDofs[lane]=PxU8(s.dofs);
             l.mJointType[lane]=PxU8(s.jointType);
+            scales[t.first+i]=s.cfmScale;
             l.mRw_x[lane]=s.rw.x;
             l.mRw_y[lane]=s.rw.y;
             l.mRw_z[lane]=s.rw.z;
@@ -222,10 +230,14 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
         }
     }
     if(!writeArray(file,subtrees) || !writeArray(file,projection) || !writeArray(file,inverse)) return false;
+    // writeMatrix shares one staging array across a CUDA block.
+    computeMassMatrix1T<<<blocks,32>>>(core.p);
+    checkCuda(cudaGetLastError());
     computeUnconstrainedAccelerationsLaunch1T<<<(blocks+3)/4,dim3(32,4)>>>(core.p);
     checkCuda(cudaGetLastError());
     checkCuda(cudaDeviceSynchronize());
     std::vector<Acceleration> acceleration(b.links.size());
+    std::vector<Response> responses(b.links.size());
     std::vector<Vec> joint(b.dofs.size());
     for(PxU32 a=0;a<n;++a)
     {
@@ -234,6 +246,18 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
         for(PxU32 i=0;i<t.count;++i)
         {
             const auto& l=links[a/32*nl+i];
+            PxSpatialMatrix matrix;
+            loadSpatialMatrix(l.mSpatialResponseMatrix,lane,matrix);
+            auto& response=responses[t.first+i];
+            if(cfm[t.first+i]!=l.mCfm[lane]) return false;
+            response.cfm.x=l.mCfm[lane];
+            for(unsigned col=0;col<6;++col)
+                for(unsigned row=0;row<6;++row)
+                {
+                    const float x=matrix.column[col][row];
+                    if(x!=matrices[t.first+i].column[col][row]) return false;
+                    response.column[col][row]=x;
+                }
             const auto v=loadSpatialVector(l.mMotionVelocity,lane);
             if(v.top!=flat[t.first+i].top || v.bottom!=flat[t.first+i].bottom) return false;
             acceleration[t.first+i]={pack(loadSpatialVector(l.mMotionAcceleration,lane)),
@@ -246,12 +270,12 @@ bool writeBatch(FILE* file,const regression::articulation::Batch& b)
             joint[t.dof+i]={d.mJointAccel[lane],d.mJointVelocities[lane],d.mJointUnconstrainedVelocities[lane],0};
         }
     }
-    return writeArray(file,acceleration) && writeArray(file,joint);
+    return writeArray(file,acceleration) && writeArray(file,joint) && writeArray(file,responses);
 }
 }
 bool writeArticulations(FILE* file)
 {
     for(unsigned i=0;i<regression::articulation::batchCount;++i) if(!writeBatch(file,regression::articulation::Batch(i))) return false;
-    std::printf("Upstream forwardDynamics: 10 articulation batches, 6 with joint velocity propagation, all with reverse propagation and forward acceleration\n");
+    std::printf("Upstream forwardDynamics: 10 articulation batches, 6 with joint velocity propagation, all with reverse propagation, spatial response and acceleration\n");
     return true;
 }

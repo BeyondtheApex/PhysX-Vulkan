@@ -100,6 +100,7 @@ void computeLink(uint i)
     bool hasAccel=(l.flags.x&2)!=0;
     float q2=inner(l.rotation.xyz,l.rotation.xyz)+l.rotation.w*l.rotation.w;
     if(!all(isfinite(inv)) || any(inv<0) || !all(isfinite(limits)) || any(limits<0) ||
+       !isfinite(asfloat(l.flags.w)) || asfloat(l.flags.w)<0 ||
        !isfinite(q2) || abs(q2-1)>1.e-2 || !all(isfinite(l.position.xyz)) ||
        !all(isfinite(l.angular.xyz)) || !all(isfinite(l.linear.xyz)) ||
        (!root && !all(isfinite(l.rw.xyz))) ||

@@ -11,7 +11,8 @@ enum LinkFlags : uint32_t { DisableGravity=1, HasAcceleration=2, RetainAccelerat
 struct Link
 {
     uint32_t tree,parent,dof,dofs; // global indices, root is its own parent
-    uint32_t flags,jointType,fixedBase,reserved; // PxArticulationJointType, root only for fixedBase
+    uint32_t flags,jointType,fixedBase; // PxArticulationJointType, root only for fixedBase
+    float cfmScale; // includes inverse length scale, as in the cached articulation
     Vec position,rotation,inverseInertiaMass,angular,linear,rw;
     Vec dampingLimits; // linear, angular, max linear speed squared, max angular speed squared
     Vec externalLinear,externalAngular;
@@ -40,6 +41,9 @@ struct Projection
 };
 // The SDK combines accelerations in the root's first field only.
 struct Acceleration { Spatial motion,internal,velocity,transmitted; };
+// Column-major PxSpatialMatrix layout (six columns, six floats each).
+struct Response { float column[6][6]; Vec cfm; };
+static_assert(sizeof(Response)==160,"Impulse response ABI");
 static_assert(sizeof(Acceleration)==128,"Acceleration ABI");
 enum InertiaStatus : uint32_t { BadTree=1, BadLink=2, BadDof=4, BadNumber=8, BadMass=16, BadJoint=32 };
 static_assert(sizeof(WorldColumn)==32 && sizeof(Blocks)==144 && sizeof(Subtree)==208 && sizeof(Projection)==96,"Propagation ABI");
