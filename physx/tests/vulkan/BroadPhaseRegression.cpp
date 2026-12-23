@@ -344,6 +344,7 @@ static PxShape* triangleSurface(PxPhysics& physics,PxMaterial& material,unsigned
 #include "SceneContactReadRegression.h"
 #include "SceneSDFRegression.h"
 #include "SceneArticulationRegression.h"
+#include "SceneArticulationReadRegression.h"
 #include "SceneLinkJointRegression.h"
 #include "SceneSDFCollision.h"
 
@@ -996,6 +997,8 @@ int main(int argc,char** argv)
         for(auto solver:{PxSolverType::eTGS,PxSolverType::ePGS})
             if(!scenesdf::mirrored(*physics,*context,dual,solver,dynamics)) { std::puts("SDF reflection failed"); ok=false; }
     ok &= sceneart::test(*physics,*context,dynamics);
+    for(unsigned mode=0;mode<2;++mode)
+        if(!sceneart::artReads(*physics,*context,dynamics,mode)) { std::puts("articulation reads failed"); ok=false; }
     ok &= sceneart::linkScenes(*physics,*context,dynamics);
     ok &= sceneart::externalJoints(*physics,*context,dynamics);
     ok &= std::fclose(dynamics)==0;
@@ -1009,6 +1012,7 @@ int main(int argc,char** argv)
     for(auto mode : {CapsuleRest,CapsuleOnHull,BoxOnHull,HullOnHull})
         ok &= testDynamicsTrace(*physics,*context,nullptr,mode,0,false);
     if(!testRollback(*context,errors)) { std::puts("rollback failed"); ok=false; }
+    if(!sceneart::artReadEdges(*physics,*context)) { std::puts("articulation read edge cases failed"); ok=false; }
     if(!sceneread::edgeCases(*physics,*context)) { std::puts("scene read edge cases failed"); ok=false; }
     if(!sceneread::writeEdges(*physics,*context)) { std::puts("scene write edge cases failed"); ok=false; }
     if(!scened6::edgeCases(*physics,*context)) { std::puts("D6 read edge cases failed"); ok=false; }

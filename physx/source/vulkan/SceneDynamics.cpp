@@ -260,6 +260,15 @@ public:
     {
         return &context==&np.ctx && !hasBroadPhaseError(bp) && sdf.submit(request);
     }
+    void trackTree(Sc::ArticulationSim& tree,bool added)
+    {
+        if(!articulations.reader.track(tree,added)) fail("articulation identity table");
+    }
+    const PxArticulationGPUAPIMaxCounts& treeLimits() const { return articulations.reader.counts(); }
+    bool getTrees(PxVulkanContext& context,const PxVulkanArticulationRead& request)
+    {
+        return &context==&np.ctx && !hasBroadPhaseError(bp) && articulations.reader.submit(articulations,request);
+    }
     void setD6(PxU32 id,bool live)
     {
         if(!d6Reader.setOwner(id,live)) fail("D6 identity table",id);
@@ -1469,6 +1478,21 @@ bool evaluateSDF(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanSD
 bool readContacts(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanContactRead& request)
 {
     return static_cast<SceneDynamics&>(dynamics).getContacts(context,request);
+}
+
+void trackArticulation(Dy::Context& dynamics,Sc::ArticulationSim& tree,bool added)
+{
+    static_cast<SceneDynamics&>(dynamics).trackTree(tree,added);
+}
+
+const PxArticulationGPUAPIMaxCounts& articulationMaxCounts(Dy::Context& dynamics)
+{
+    return static_cast<SceneDynamics&>(dynamics).treeLimits();
+}
+
+bool readArticulations(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanArticulationRead& request)
+{
+    return static_cast<SceneDynamics&>(dynamics).getTrees(context,request);
 }
 
 bool readD6(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanD6Read& request)

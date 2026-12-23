@@ -587,6 +587,37 @@ def compare_link_contacts(expected, actual):
     del actual[-n:]
 
 
+def compare_articulation_reads(expected, actual):
+    sizes = (1, 1, 1, 1, 1, 1, 7, 3, 3, 7, 3, 3, 3, 3, 6, 7, 3, 4, 7)
+    layout = []
+    for mode in range(2):
+        for frame in range(3):
+            for field in range(19):
+                for tree in ((frame+1) % 2, frame % 2):
+                    records = (1+tree if field < 6 else 1 if field < 9 else 2+tree if field < 15
+                               else tree*(2 if field in (16, 18) else 1))
+                    for item in range(records):
+                        layout.append(("artread", mode, frame, field, tree, item))
+    n = len(layout)
+    if min(len(expected), len(actual)) < n:
+        raise ValueError("Missing device articulation reads")
+    worst = 0.0
+    for key, a, b in zip(layout, expected[-n:], actual[-n:]):
+        left, right = a.split(), b.split()
+        field = key[3]
+        if (len(left) != 6+sizes[field] or len(right) != len(left) or left[:6] != right[:6]
+                or left[:6] != list(map(str, key))):
+            raise ValueError(f"Device articulation read layout differs at {key}: {a} / {b}")
+        for x, y in zip(left[6:], right[6:]):
+            delta = abs(float(x)-float(y))
+            if not math.isfinite(delta) or delta > (0 if field in (3, 4, 5) or field >= 15 else 2e-6):
+                raise ValueError(f"Device articulation state differs at {key}: {a} / {b}")
+            worst = max(worst, delta)
+    print(f"Direct articulation reads 19 fields, {n} records, max abs {worst:.9g}")
+    del expected[-n:]
+    del actual[-n:]
+
+
 def compare_articulations(expected, actual):
     # Each active tree reports sleep, three scalars per DOF and 25 per link.
     layout = [("art", mode, frame, tree, 108 if tree < 2 else 114)
@@ -700,6 +731,7 @@ def compare_scenes(reference: Path, candidate: Path):
     compare_link_joints(expected, actual)
     compare_joint_fans(expected, actual)
     compare_link_contacts(expected, actual)
+    compare_articulation_reads(expected, actual)
     compare_articulations(expected, actual)
     frames = 31*160
     if len(expected) <= frames or len(expected) != len(actual):

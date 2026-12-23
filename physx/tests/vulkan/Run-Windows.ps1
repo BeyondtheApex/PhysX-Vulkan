@@ -58,6 +58,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]SceneBodies.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneRead.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneD6Read.inl') -or
+                !($dependencies -match 'vulkan[/\\]SceneArticulationRead.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneContactRead.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneSDF.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFTriangles.inl') -or
@@ -389,6 +390,12 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($queue -match 'OpControlBarrier') -or !($queue -match 'LocalSize 128 1 1') -or
         ($queue -match 'OpGroupNonUniform|OpTypeInt 64|OpTypeFloat|OpAtomic')) {
         throw 'SDF queue lost portable prefix scan or deterministic integer placement'
+    }
+    $artRead = spirv-dis "$build/vulkan/SceneArticulationRead.spv"
+    if ($LASTEXITCODE -or !($artRead -match 'OpAtomicOr') -or !($artRead -match ' Fma ') -or
+        !($artRead -match 'NoContraction') -or !($artRead -match 'OpIsNan') -or !($artRead -match 'OpIsInf') -or
+        ($artRead -match 'OpGroupNonUniform|OpTypeFloat 16|OpTypeInt 64')) {
+        throw 'Articulation read lost validation, FP32 transforms or portable addressing'
     }
     $jointRead = spirv-dis "$build/vulkan/SceneD6Read.spv"
     if ($LASTEXITCODE -or !($jointRead -match 'OpAtomicCompareExchange') -or !($jointRead -match 'OpAtomicOr') -or

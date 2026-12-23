@@ -1811,6 +1811,10 @@ void Sc::Scene::removeArticulationMimicJoint(ArticulationMimicJointCore& mimicJo
 void Sc::Scene::addArticulationSimControl(Sc::ArticulationCore& core)
 {
 	Sc::ArticulationSim* sim = core.getSim();
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if (sim && isUsingVulkanDynamics())
+		vk::trackArticulation(*getDynamicsContext(), *sim, true);
+#endif
 	if (sim)
 		mSimulationController->addArticulation(sim, sim->getIslandNodeIndex());
 }
@@ -1818,6 +1822,10 @@ void Sc::Scene::addArticulationSimControl(Sc::ArticulationCore& core)
 void Sc::Scene::removeArticulationSimControl(Sc::ArticulationCore& core)
 {
 	Sc::ArticulationSim* sim = core.getSim();
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if (sim && isUsingVulkanDynamics())
+		vk::trackArticulation(*getDynamicsContext(), *sim, false);
+#endif
 	if (sim)
 		mSimulationController->releaseArticulation(sim, sim->getIslandNodeIndex());
 }

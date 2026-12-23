@@ -30,6 +30,7 @@ void SceneArticulations::thresholdSlots(TgsBodySlot* slots) const
 
 SceneArticulations::~SceneArticulations()
 {
+    reader.wait();
     for(Buffer& buffer:buffers) buffer.destroy(pass.device);
 }
 
@@ -196,6 +197,7 @@ bool SceneArticulations::prepare(SceneShapes& shapes,const IG::IslandSim& sim,co
     error=links=dofs=mimics=tendons=attachments=0;
     dt=timestep;
     disableSleep=noSleep;
+    if(!reader.nextFrame()) return false;
     owners.clear();
     const PxU32 count=sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE);
     if(!count) return true;
@@ -368,8 +370,10 @@ void SceneArticulations::publish()
     const auto* states=reinterpret_cast<const a::TreeSleep*>(static_cast<const PxU8*>(buffers[Download].mapped)+16);
     const auto* bodies=reinterpret_cast<const a::PublishedLink*>(states+owners.size());
     const auto* joint=reinterpret_cast<const a::Vec*>(bodies+links);
+    PxU32 slot=0;
     for(auto* owner:owners)
     {
+        reader.publish(*owner,slot++);
         auto& data=owner->getArticulationData();
         data.setDt(dt);
         data.setDataDirty(true);

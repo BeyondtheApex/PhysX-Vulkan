@@ -2,6 +2,7 @@
 #pragma once
 #include "ArticulationInertia.h"
 #include "RigidPartition.h"
+#include "SceneArticulationRead.h"
 
 namespace physx {
 namespace IG { class IslandSim; }
@@ -11,6 +12,7 @@ class SceneShapes;
 
 class SceneArticulations
 {
+    friend class SceneArticulationRead;
     ArticulationInertia pass;
     PxArray<Sc::ArticulationSim*> owners;
     enum Slot { Trees, Links, Motion, Joints, State, Scratch, External, Work, Upload, Download, Count };
@@ -26,7 +28,8 @@ class SceneArticulations
     bool reserve(Slot slot,PxU64 bytes);
     bool pack(SceneShapes& shapes,float invScale,const PxU64* offsets);
 public:
-    explicit SceneArticulations(Context& ctx) : pass(ctx) {}
+    SceneArticulationRead reader;
+    explicit SceneArticulations(Context& ctx) : pass(ctx),reader(ctx) {}
     ~SceneArticulations();
     bool prepare(SceneShapes& shapes,const IG::IslandSim& sim,const PxVec3& gravity,float timestep,float scale,
                bool tgs,bool substeps,bool split,bool noSleep,PxU32& pos,PxU32& vel);

@@ -9,6 +9,8 @@ class NpScene;
 class PxVulkanContext;
 struct PxVulkanRigidRead;
 struct PxVulkanD6Read;
+struct PxVulkanArticulationRead;
+struct PxArticulationGPUAPIMaxCounts;
 struct PxVulkanContactRead;
 struct PxVulkanSDFQuery;
 struct PxsShapeCore;
@@ -17,7 +19,7 @@ class PxsContext;
 class PxvNphaseImplementationFallback;
 namespace Cm { class VirtualAllocatorCallback; class PinnableBitMap; }
 namespace Sc { class BodySim; struct UpdateCachedParams; }
-namespace Sc { class Scene; }
+namespace Sc { class Scene; class ArticulationSim; }
 namespace IG { class SimpleIslandManager; }
 namespace Bp { class BroadPhase; class BoundsArray; }
 namespace Dy { class Context; }
@@ -25,6 +27,9 @@ namespace vk {
 struct RigidShapeResult;
 PxVulkanContext& dynamicsDevice(Dy::Context&);
 bool readDynamics(Dy::Context&,const NpScene&,PxVulkanContext&,const PxVulkanRigidRead&);
+void trackArticulation(Dy::Context&,Sc::ArticulationSim&,bool added);
+const PxArticulationGPUAPIMaxCounts& articulationMaxCounts(Dy::Context&);
+bool readArticulations(Dy::Context&,PxVulkanContext&,const PxVulkanArticulationRead&);
 bool readD6(Dy::Context&,PxVulkanContext&,const PxVulkanD6Read&);
 bool readContacts(Dy::Context&,PxVulkanContext&,const PxVulkanContactRead&);
 PxU32 shapeIndex(const Dy::Context&,const PxsShapeCore&);

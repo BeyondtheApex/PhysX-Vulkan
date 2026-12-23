@@ -62,6 +62,34 @@ struct PxVulkanRigidRead
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxGetVulkanRigidDynamicData(
     PxScene& scene, PxVulkanContext& context, const PxVulkanRigidRead& request);
 
+// Device-selected articulations. Refresh IDs after scene removal. The
+// original PxArticulationGPUAPIReadType and SDK record layouts apply.
+// One block per requested ID, in request order. Root fields use one record,
+// other fields use the scene maxima (outer x inner for tendon children).
+// Missing elements inside a block are left untouched. Query counts again
+// after adding trees. Counts are high-water marks for this scene.
+struct PxVulkanArticulationRead
+{
+    VkBuffer indices = VK_NULL_HANDLE;
+    VkDeviceSize indexBytes = 0;
+    VkDeviceSize indexOffset = 0;
+    VkBuffer data = VK_NULL_HANDLE;
+    VkDeviceSize dataBytes = 0;
+    VkDeviceSize dataOffset = 0;
+    PxArticulationGPUAPIReadType::Enum type = PxArticulationGPUAPIReadType::eROOT_GLOBAL_POSE;
+    PxU32 count = 0;
+    // Same synchronization and lifetime rules as PxVulkanRigidRead.
+    // Bit 24 = invalid ID, bit 26 = nonfinite value. No partial results.
+    VkDeviceSize statusOffset = VK_WHOLE_SIZE;
+    VkSemaphore wait = VK_NULL_HANDLE;
+    VkSemaphore signal = VK_NULL_HANDLE;
+};
+
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxGetVulkanArticulationGPUAPIMaxCounts(
+    PxScene& scene, PxArticulationGPUAPIMaxCounts& counts);
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxGetVulkanArticulationData(
+    PxScene& scene, PxVulkanContext& context, const PxVulkanArticulationRead& request);
+
 // Same queue, buffer lifetime and byte offset rules as PxVulkanRigidRead.
 // Use PxD6Joint::getGPUIndex() and PxD6JointGPUAPIReadType. Each selected
 // array is count world-space PxVec3 values, in application index order.
