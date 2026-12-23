@@ -1,0 +1,23 @@
+# PhysX 5.9.1 Vulkan 开发快照
+
+本包供 Windows x64 开发验证。源码位于工作区 engine 的 vulkan 分支，具体版本见 manifest.json。使用 MSVC 14.44、Release、动态 CRT，无 CUDA 构建。设备端需要可用的 Vulkan 驱动。后端未完成生产验收，目前在 NVIDIA GeForce RTX 3070 Laptop GPU 测试。
+
+## 外部工程
+
+安装 Vulkan SDK 后，在 MSVC x64 开发环境进入解压目录。使用 PowerShell 运行
+
+```powershell
+cmake -S example -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$PWD"
+cmake --build build
+$env:Path = "$PWD\bin;$env:Path"
+& .\build\ParticleClient.exe
+```
+
+项目通过导入目标获取编译宏。使用默认错误回调需要链接 PhysXExtensions。四个运行时 DLL 在 bin 下，应用可以将它们放在可执行文件旁。
+
+## 接入范围
+
+- 可用原有 PxPhysics 接口创建和更新 PBD 材料。示例使用 PxCreateVulkanContext 和 PxCreateVulkanParticleBuffer 创建独立粒子缓冲区。弥散缓冲区工厂为 PxCreateVulkanParticleAndDiffuseBuffer。
+- 设备数据使用 getVulkanViews() 借用 VkBuffer。使用同一上下文和 PxSubmitVulkan，录制访问屏障，在对象或 SDK 释放前完成应用提交。CUDA 设备指针访问器会显式报错。
+- 示例验证应用链接、资源创建和设备访问。公开粒子系统仿真、刚柔体耦合、弥散粒子生成和粒子回调尚未接通。独立内核的 CUDA 对照结果不能推断公开场景已实现这些功能。
+- 其他已知差距及复现命令见对应提交的 physx/VULKAN.zh-CN.md。包含弥散势散度索引修正、SDF 零法线和部分 TGS 与多关节体对照差异。跨厂商结果待验证。

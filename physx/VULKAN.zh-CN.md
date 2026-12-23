@@ -71,6 +71,8 @@ python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validatio
 
 [应用侧测试](tests/vulkan/ParticleBufferRegression.h)对 513 个常规粒子和 257 个弥散粒子的设备数组逐字写入和读回，同时检查零弥散容量、越界拒绝、引用保活及内存释放通知。SDK 关闭时自动回收未显式释放的 Vulkan 缓冲区。此测试没有向粒子系统添加缓冲区。
 
+[开发包生成脚本](tests/vulkan/MakeSdkKit.py)与离线回归包用途不同。在干净提交上完成回归后，从工作区根目录的 MSVC x64 开发环境执行 `python -B engine/physx/tests/vulkan/MakeSdkKit.py out/PhysX-Vulkan-SDK.zip`，输出名必须尚不存在。默认使用 `out/vk`。脚本检查源码和构建选项，构建及安装 SDK，检查运行库依赖，附带示例和许可证，解压核对文件后重新构建并运行外部客户端。通过后才发布目标文件。客户端验证不替代完整回归。包内的 SHA-256 清单用于检查文件完整性，不能认证发布者。
+
 [安装后客户端](tests/vulkan/InstalledClient)不依赖 PhysX 源码路径。Windows 的 MSVC 开发环境中，在工作区根目录运行以下命令。使用 Release 动态库，CMake 通过导入目标传递 Vulkan 后端和无 CUDA 编译选项，应用另外查找 Vulkan 开发包。默认错误回调需链接 PhysXExtensions。
 
 ```powershell
