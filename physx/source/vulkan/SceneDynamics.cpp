@@ -2,6 +2,7 @@
 #include "SceneDynamics.h"
 #include "SceneBodies.h"
 #include "SceneRead.h"
+#include "SceneWrite.h"
 #include "SceneShapes.h"
 #include "ScenePoses.h"
 #include "BroadPhase.h"
@@ -137,6 +138,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     SceneBodies sceneBodies;
     SceneRead reader;
     SceneShapes sceneShapes;
+    SceneWrite writer;
     ScenePoses scenePoses;
     RigidPartition partition;
     SceneJoints joints;
@@ -202,7 +204,7 @@ public:
                       desc.getTolerancesScale().length,id,desc.flags),
           ll(low),bp(broad),bounds(shapeBounds),np(sceneDevice(bp)),modify(np.ctx),thresholds(np.ctx),
           mesh(np.ctx),geometryCache(np.ctx),meshQueries(np.ctx),meshForces(np.ctx),solver(np.ctx),sceneBodies(np.ctx),reader(np.ctx),
-          sceneShapes(np.ctx,shapeCache(bp)),scenePoses(np.ctx),partition(islands),
+          sceneShapes(np.ctx,shapeCache(bp)),writer(np.ctx),scenePoses(np.ctx),partition(islands),
           maxPartitions(desc.gpuMaxNumPartitions),staticWidth(desc.gpuMaxNumStaticPartitions),
           substeps(desc.flags & PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS),
           pgs(desc.solverType==PxSolverType::ePGS),
@@ -226,6 +228,11 @@ public:
                reader.submit(scene,sceneBodies,request,reportsReady,mIslandManager.getAccurateIslandSim().getNbNodes());
     }
     vk::Context& deviceContext() { return np.ctx; }
+    bool write(NpScene& scene,PxVulkanContext& context,const PxVulkanRigidWrite& request)
+    {
+        return &context==&np.ctx && !hasBroadPhaseError(bp) && reader.wait() &&
+               writer.submit(scene,sceneBodies,sceneShapes,request,mIslandManager.getAccurateIslandSim().getNbNodes());
+    }
     void retire(PxU32 node) { sceneBodies.retire(node); }
     void invalidate(PxU32 id) { sceneShapes.invalidate(id); }
     const RigidShapeResult* integrated(PxU32 id) const
@@ -1145,6 +1152,11 @@ bool readDynamics(Dy::Context& dynamics,const NpScene& scene,PxVulkanContext& co
 void retireBody(Dy::Context& dynamics,PxU32 node)
 {
     static_cast<SceneDynamics&>(dynamics).retire(node);
+}
+
+bool writeDynamics(Dy::Context& dynamics,NpScene& scene,PxVulkanContext& context,const PxVulkanRigidWrite& request)
+{
+    return static_cast<SceneDynamics&>(dynamics).write(scene,context,request);
 }
 
 void readBodyAcceleration(const Dy::Context& dynamics,PxU32 node,PxU32& lastNode,PxVec3& linear,PxVec3& angular)

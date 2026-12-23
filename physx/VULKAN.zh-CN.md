@@ -12,7 +12,7 @@
 
 单独运行 Vulkan 粗筛和场景测试时可加 `-VulkanOnly`。重放 TGS 需要同时加 `-TgsReference D:\path\tgs.ref`，参考文件来自相同源码和测试版本的 `out/cuda/tgs.ref`。格式标记为 `PhysX-4f5f4773/TGS/36`，旧文件需重新生成。写入完成并成功关闭文件后才在同一目录替换参考文件，避免读到部分结果。`-SkipBuild` 仅在已确认库是最新构建时使用。CUDA 参考机的目标架构可通过 `-CudaArch` 指定，本机为 86。脚本要求验证层，启用同步校验。验证层报错、任何 Vulkan 重复对、逐帧集合不同、TGS 或 PGS 数值检查不通过或构建丢失着色器依赖均应导致失败。
 
-在第二台机器上使用相同测试版本生成的 `bp.trace`、`scene.trace` 和 `tgs.ref`，可以离线复核刚体、关节、事件和内核。把三个文件放入独立目录，场景轨迹需包含两个求解器的报告（含运动学切换模式 5）、关节记录、240 条形状查询记录和末尾 4,104 条 Direct GPU 刚体读取记录，以下示例沿用本机 `out/cuda`。`-OfflineReference` 会跳过 CUDA 构建及执行，仍然运行逐字段对照。`-OutputRoot` 可单独指定构建目录，避免复用其他配置的 CMake 缓存。
+在第二台机器上使用相同测试版本生成的 `bp.trace`、`scene.trace` 和 `tgs.ref`，可以离线复核刚体、关节、事件和内核。把三个文件放入独立目录，场景轨迹需包含两个求解器的报告（含运动学切换模式 5）、关节记录、240 条形状查询记录、4,104 条 Direct GPU 刚体读取记录和末尾 6,939 条写入后记录，以下示例沿用本机 `out/cuda`。`-OfflineReference` 会跳过 CUDA 构建及执行，仍然运行逐字段对照。`-OutputRoot` 可单独指定构建目录，避免复用其他配置的 CMake 缓存。
 
 ```powershell
 & ./engine/physx/tests/vulkan/Run-Windows.ps1 -OutputRoot ./out/standalone -OfflineReference ./out/cuda
@@ -434,6 +434,33 @@ bool readPoses(physx::PxScene& scene, VkBuffer indexBuffer, VkBuffer poseBuffer,
 - [场景读取](source/vulkan/SceneRead.cpp) 每次扫描场景的动态演员，按岛节点建立有效表。求解器数据仍有效时，[Slang 内核](source/vulkan/SceneRead.slang) 直接读取驻留状态。新增、运动学、休眠、外部编辑等情况只为需要的差异字段提供 SDK 原始值。姿态转换和按应用索引收集均在 GPU 上完成，主机不读取应用索引或结果数组。每个场景目前允许一批读取在途，复用描述符、重分配求解缓冲区和销毁资源前等待其 fence。仍需优化稀疏读取时遍历全部演员的代价，验证跨队列和外部设备互操作。
 - [公开回归](tests/vulkan/SceneReadRegression.h) 在原版 CUDA 中调用 `PxDirectGPUAPI::getRigidDynamicData`，先用锁页内存上传索引并完成生产流。Vulkan 使用应用创建的设备本地缓冲区，交替测试阻塞调用和信号量链。TGS、PGS 分别在 257 个刚体中每帧重排读取 513 个索引，共 4,104 条，五类结果分别对照。另对常规 SDK 读取检查 11 批，覆盖首次求解前、休眠、运动学、外部修改、按字段选择、移除与恢复。无效批次检查保护区及全部输出数组。 本机与 CUDA 的位置及旋转分量最大绝对差约 `6e-8`，线速度、角速度和两类加速度差值均为零。
 
+## 公开场景的 Vulkan 刚体写入
+
+[写入入口](include/PxVulkanDirectGPUAPI.h) 为 `PxSetVulkanRigidDynamicData`。使用上节相同的场景、设备和索引，在模拟步之间取得场景独占访问权。按 `PxRigidDynamicGPUAPIWriteType` 选择一个或多个输入数组，姿态为演员坐标系下的世界位姿。力和力矩使用世界坐标，各自覆盖对应的外部加速度分量。组合写入先更新位姿，再按新位姿换算力矩。
+
+```cpp
+bool writeVelocities(physx::PxScene& scene, VkBuffer indices, VkBuffer velocities, physx::PxU32 count)
+{
+    using namespace physx;
+    PxVulkanContext* ctx = PxGetVulkanSceneContext(scene);
+    if (!ctx) return false;
+    PxVulkanRigidWrite w;
+    w.indices = indices;
+    w.indexBytes = VkDeviceSize(count) * sizeof(PxRigidDynamicGPUIndex);
+    w.data = velocities;
+    w.dataBytes = VkDeviceSize(count) * sizeof(PxVec3);
+    w.count = count;
+    w.offsets[PxRigidDynamicGPUAPIWriteType::eLINEAR_VELOCITY] = 0;
+    return PxSetVulkanRigidDynamicData(scene, *ctx, w);
+}
+```
+
+- 原生写入支持等待和发出二进制信号量。发出信号量时须指定不与输入重叠的 `statusOffset`。调用会等待 fence 后再发布 SDK 状态。可指定主机 `completionStatus`，值为 `PX_MAX_U32` 表示未确认设备完成，不能直接等待消费信号量。其他值表示设备完成，即使批次被设备拒绝也要消费信号量。成功状态为零。位 24 到 28 分别对应无效节点、重复节点、数值无效、形状计算失败、演员类型不兼容。
+- [写入内核](source/vulkan/SceneWrite.slang) 在稀疏节点表中原子登记目标，检查所有输入、质心变换及力和力矩换算结果。[形状更新](source/vulkan/SceneShapes.slang) 读取暂存位姿，用与积分相同的算法得到子形状世界变换和包围盒。保留未修改的已驻留结果，失败批次恢复上一次发布的形状表。整批通过后在同一次提交内修改已有刚体的设备状态。
+- [场景发布](source/vulkan/SceneWrite.cpp) 同步主机镜像、速度历史、脏位、场景查询和粗筛变化位，并唤醒动态刚体。尚未进入求解器的刚体沿用场景原有的首次上传路径。单独写入的力和力矩以加速度单位传给 GPU 积分，保留 `eRETAIN_ACCELERATIONS` 行为。运动学刚体允许写当前位姿，已有运动学目标继续在后续模拟生效。运动学的速度和外力写入显式拒绝。
+- [公开写入对照](tests/vulkan/SceneWriteRegression.h) 使用上游 CUDA 的 `setRigidDynamicData` 和 `getRigidDynamicData`。TGS、PGS 和逐子步施力的 TGS 分别对 257 个刚体检查 9 批结果，含组合写入、单字段稀疏更新、定向质心、各向异性惯量、加速度保留与清除。共 6,939 条，位置和旋转分量最大绝对差约 `6e-8`，线速度、角速度和两类加速度差值为零。独立 Vulkan 回归覆盖首次求解前和关闭加速度报告时写入、错误回滚、形状溢出、休眠唤醒、运动学位姿、即时射线查询、接触建立与解除及节点回收。
+- 目前写入仍需主机扫描动态演员并读取每个目标的 128 字节暂存结果。写位姿还需枚举场景动态形状、维护备用缓存并读回形状结果。尚未实现不等待主机同步的连续写入，也未验证跨队列、超大批次和跨厂商性能。
+
 ## Direct GPU 刚体数据通路（内部）
 
 [DirectRigid](source/vulkan/DirectRigid.h) 接受原有的刚体读写枚举和 GPU 节点索引。五类读取为演员全局位姿、线速度、角速度、线加速度和角加速度。五类写入为演员全局位姿、线速度、角速度、力和力矩。位姿在演员坐标系和质心坐标系间转换，速度写入保留第 4 分量并更新可选历史。力按逆质量换算，力矩按当前世界逆惯量换算，覆盖对应的外部加速度。读取加速度要求已打开加速度报告。
@@ -452,7 +479,7 @@ bool readPoses(physx::PxScene& scene, VkBuffer indexBuffer, VkBuffer poseBuffer,
 - [粗筛录制](source/vulkan/RigidShapeBroadPhase.h) 复用已经注册的叶节点、过滤组、环境和接触距离。设备直接消费待更新标记和包围盒，成功后清除粗筛待处理位，保留独立的形状更新标记。调用方必须等队列栅栏完成后取回结果，再复用同一粗筛对象。第 27 位表示形状错误，第 28 位表示粗筛对容量不足。溢出时不发布部分事件，回滚粗筛历史并保留待处理位，已经成功提交的刚体和缓存不回滚。
 - [链路回归](tests/vulkan/RigidShapeRegression.h) 注册 270 个叶节点，另加一个只有形状缓存的槽位。核对接触距离、同组过滤、环境隔离、增加和删除的对集合、溢出后重试及恢复常规主机更新。另注入一个非数值边界，验证整个粗筛批次保持上次成功的叶节点和待处理位。四组真实 TGS 整帧回归在同一提交中串联直接写入、求解、形状刷新、粗筛和直接读取。对 130 个活动刚体逐项比较帧末位姿、球形边界，并用帧末位置独立计算全部预期重叠对，检查缺失、冗余和重复事件。当前按容量扫描形状槽，紧凸包由每个槽内循环归约。大规模稀疏更新的时间和内存成本还需测量。
 
-**接入边界**　常规公开场景已接入积分后的形状更新、粗筛、基础形状及网格窄相，原生 Vulkan 缓冲区和二进制信号量已用于读取。Direct GPU 写入仍限于内部命令与刚体帧。公开写入还需要同步形状和叶节点，处理休眠和唤醒、运动学刚体、跨帧状态所有权及错误恢复。常规场景的动态刚体已跨帧驻留，仍依赖主机侧打包、增量更新和结果发布，公开的 `eENABLE_DIRECT_GPU_API` 继续拒绝。CUDA 指针和事件不能直接转换为 Vulkan 句柄。关节、多关节体等其他 Direct GPU 接口仍待实现。
+**接入边界**　常规公开场景已接入积分后的形状更新、粗筛、基础形状及网格窄相，原生 Vulkan 缓冲区和二进制信号量已用于刚体读取与写入。常规场景的动态刚体已跨帧驻留，仍依赖主机侧打包、增量更新和结果发布，公开的 `eENABLE_DIRECT_GPU_API` 继续拒绝。CUDA 指针和事件不能直接转换为 Vulkan 句柄。关节、多关节体等其他 Direct GPU 接口仍待实现。
 
 ## 离散接触修改
 

@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "NpScene.h"
+#include "NpRigidDynamic.h"
+#include "ScBodySim.h"
+#include "SceneWrite.h"
+#include "SceneAccess.h"
+#include "SceneBodies.h"
+#include "SceneDynamics.h"
+#include "SceneShapes.h"
+
+namespace physx { namespace vk {
+namespace {
+constexpr VkPipelineStageFlags all=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_HOST_BIT;
+constexpr VkPipelineStageFlags compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+void order(VkCommandBuffer cmd,VkPipelineStageFlags src,VkPipelineStageFlags dst)
+{
+    VkMemoryBarrier b={};
+    b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
+    b.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd,src,dst,0,1,&b,0,nullptr,0,nullptr);
+}
+
+struct Result
+{
+    PxQuat rotation;
+    PxVec3 position;
+    PxU32 node;
+    TgsVector localQ,localP;
+    PxVec3 linear;
+    PxU32 actor;
+    PxVec3 angular;
+    PxU32 pad0;
+    PxVec3 force;
+    PxU32 pad1;
+    PxVec3 torque;
+    PxU32 pad2;
+};
+static_assert(sizeof(Result)==128 && offsetof(Result,actor)==76,"write result layout");
+struct Transaction
+{
+    SceneShapes& shapes;
+    bool submitted=false;
+    ~Transaction() { shapes.finishWrite(submitted,false); }
+};
+}
+
+SceneWrite::~SceneWrite()
+{
+    packet.destroy(device);
+    dummy.destroy(device);
+}
+
+bool SceneWrite::init()
+{
+    static_assert(sizeof(Params)==52,"write parameters");
+    static const PxU32 code[]={
+#include "SceneWrite.inl"
+    };
+    return create(code,sizeof(code),sizeof(Params),4);
+}
+
+bool SceneWrite::prepare(NpScene& scene,const SceneBodies& bodies,SceneShapes& shapes,const Params& p)
+{
+    const bool pose=p.offsets[0]!=PX_MAX_U32,torque=p.offsets[4]!=PX_MAX_U32;
+    if(pose) shapes.beginWrite();
+    const auto& actors=scene.getVulkanDynamics();
+    auto* words=static_cast<PxU32*>(packet.mapped);
+    PxMemZero(words,size_t(p.base)*16);
+    for(PxU32 i=0;i<actors.size();++i)
+    {
+        auto& core=actors[i]->getCore();
+        Sc::BodySim* sim=core.getSim();
+        if(!sim) continue;
+        const PxU32 node=sim->getNodeIndex().index();
+        if(node>=p.nodes) return false;
+        auto* dst=words+4*(1+p.nodes+node*p.stride);
+        if(dst[0]) return false;
+        dst[0]=i+1;
+        dst[1]=PxU32(bodies.hasBody(node)) | (core.getFlags() & PxRigidBodyFlag::eKINEMATIC ? 2u : 0u);
+        const PxReal invMass=core.getInverseMass();
+        PxMemCopy(dst+2,&invMass,4);
+        if(pose)
+        {
+            const auto& local=core.getBody2Actor();
+            PxMemCopy(dst+4,&local.q,16);
+            PxMemCopy(dst+8,&local.p,12);
+            if(!shapes.collect(sim->getLowLevelBody(),node)) return false;
+        }
+        else if(torque) PxMemCopy(dst+4,&core.getBody2World().q,16);
+        if(torque) PxMemCopy(dst+4*(p.stride-1),&core.getInverseInertia(),12);
+    }
+    return true;
+}
+
+void SceneWrite::publish(NpScene& scene,SceneBodies& bodies,const Params& p)
+{
+    const auto* results=reinterpret_cast<const Result*>(static_cast<const PxU8*>(packet.mapped)+size_t(p.base)*16);
+    const auto& actors=scene.getVulkanDynamics();
+    const bool pose=p.offsets[0]!=PX_MAX_U32,lin=p.offsets[1]!=PX_MAX_U32,ang=p.offsets[2]!=PX_MAX_U32;
+    const bool force=p.offsets[3]!=PX_MAX_U32,torque=p.offsets[4]!=PX_MAX_U32;
+    for(PxU32 i=0;i<p.count;++i)
+    {
+        const Result& r=results[i];
+        auto& actor=*actors[r.actor];
+        auto& core=actor.getCore();
+        auto& sim=*core.getSim();
+        auto* mirror=bodies.writtenBody(r.node);
+        if(mirror)
+        {
+            if(pose)
+            {
+                PxMemCopy(&mirror->rotation,&r.rotation,16);
+                PxMemCopy(&mirror->position,&r.position,12);
+            }
+            if(lin) PxMemCopy(&mirror->linearMass,&r.linear,12);
+            if(ang) PxMemCopy(&mirror->angularClamp,&r.angular,12);
+            if(force) PxMemCopy(&mirror->externalLinear,&r.force,12);
+            if(torque) PxMemCopy(&mirror->externalAngular,&r.torque,12);
+        }
+        if(pose)
+        {
+            core.setBody2World(PxTransform(r.position,r.rotation));
+            auto& manager=actor.getShapeManager();
+            manager.markActorForSQUpdate(scene.getSQAPI(),actor);
+            if(manager.getPruningStructure()) manager.getPruningStructure()->invalidate(&actor);
+            publishWrittenShapes(scene.getScScene(),sim);
+        }
+        if(lin) core.setLinearVelocity(r.linear);
+        if(ang) core.setAngularVelocity(r.angular);
+        if(scene.getFlagsFast() & PxSceneFlag::eENABLE_BODY_ACCELERATIONS)
+        {
+            auto& accel=scene.getRigidDynamicsAccelerations()[r.actor];
+            if(lin) accel.mPrevLinVel=r.linear;
+            if(ang) accel.mPrevAngVel=r.angular;
+        }
+        if(force || torque)
+        {
+            core.setSpatialAcceleration(force ? &r.force : nullptr,torque ? &r.torque : nullptr);
+            sim.raiseInternalFlag(Sc::ActorSim::BF_VULKAN_ACCELERATION);
+        }
+        actor.wakeUpInternal();
+    }
+}
+
+bool SceneWrite::submit(NpScene& scene,SceneBodies& bodies,SceneShapes& shapes,const PxVulkanRigidWrite& r,PxU32 nodes)
+{
+    const VkDeviceSize limit=ctx.properties.limits.maxStorageBufferRange;
+    if(!validRequest(r,limit,true)) return false;
+    const bool pose=r.offsets[0]!=VK_WHOLE_SIZE,torque=r.offsets[4]!=VK_WHOLE_SIZE;
+    const PxU32 stride=pose ? (torque ? 4u : 3u) : (torque ? 3u : 1u);
+    const VkDeviceSize base=8+VkDeviceSize(nodes)*(1+stride);
+    const VkDeviceSize size=16*base+VkDeviceSize(r.count)*sizeof(Result);
+    if(size>limit || (!pipeline && !init())) return false;
+    if(packet.size<size)
+    {
+        packet.destroy(device);
+        if(!packet.create(ctx,PxMin(limit,size+size/2),true))
+        {
+            packet.destroy(device);
+            return false;
+        }
+    }
+    if(!bodies.scene().handle && !dummy.handle && !dummy.create(ctx,16,false))
+    {
+        dummy.destroy(device);
+        return false;
+    }
+    const PxU32 groups=(r.count+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
+    Params p={nodes,r.count,PxU32(r.indexOffset/4),PxU32(base),{},PX_MAX_U32,width*128,0,stride};
+    for(PxU32 i=0;i<5;++i) p.offsets[i]=r.offsets[i]==VK_WHOLE_SIZE ? PX_MAX_U32 : PxU32(r.offsets[i]/4);
+    if(r.statusOffset!=VK_WHOLE_SIZE) p.status=PxU32(r.statusOffset/4);
+    Transaction transaction{shapes};
+    if(!prepare(scene,bodies,shapes,p) || !begin()) return false;
+    Buffer indices,data;
+    indices.handle=r.indices;
+    indices.size=r.indexBytes;
+    data.handle=r.data;
+    data.size=r.dataBytes;
+    const Buffer* streams[]={bodies.scene().handle ? &bodies.scene() : &dummy,&indices,&data,&packet};
+    updateBindings(streams,4);
+    order(cmd,all,compute);
+    for(;p.stage<2;++p.stage)
+    {
+        if(p.stage && pose)
+        {
+            if(!shapes.record(cmd,packet,nodes,0,p.base,packet.handle)) return false;
+            order(cmd,all,compute);
+        }
+        bind();
+        vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        vkCmdDispatch(cmd,width,height,1);
+        order(cmd,compute,all);
+    }
+    if(!check(vkEndCommandBuffer(cmd),"end rigid write") ||
+       !check(vkResetFences(device,1,&fence),"reset rigid write fence")) return false;
+    const VkPipelineStageFlags stage=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkSubmitInfo info={};
+    info.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    info.commandBufferCount=1;
+    info.pCommandBuffers=&cmd;
+    info.waitSemaphoreCount=r.wait ? 1u : 0u;
+    info.pWaitSemaphores=&r.wait;
+    info.pWaitDstStageMask=&stage;
+    info.signalSemaphoreCount=r.signal ? 1u : 0u;
+    info.pSignalSemaphores=&r.signal;
+    if(!check(ctx.submit(info,fence),"submit rigid write") ||
+       !check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX),"wait for rigid write")) return false;
+    transaction.submitted=true;
+    const auto* status=static_cast<const PxU32*>(packet.mapped);
+    if(r.completionStatus) *r.completionStatus=status[0] | (status[1] ? 1u<<27 : 0u);
+    if(status[0] || status[1]) return false;
+    shapes.finishWrite(true,true);
+    publish(scene,bodies,p);
+    return true;
+}
+} }
+
+bool physx::PxSetVulkanRigidDynamicData(PxScene& scene,PxVulkanContext& context,const PxVulkanRigidWrite& request)
+{
+    if(request.completionStatus) *request.completionStatus=PX_MAX_U32;
+    auto& np=static_cast<NpScene&>(scene);
+    NP_WRITE_CHECK(&np);
+    Sc::Scene& sc=np.getScScene();
+    if(!sc.isUsingVulkanDynamics() || np.isAPIWriteForbidden() ||
+       np.getSimulationStage()!=Sc::SimulationStage::eCOMPLETE) return false;
+    return vk::writeDynamics(*sc.getDynamicsContext(),np,context,request);
+}

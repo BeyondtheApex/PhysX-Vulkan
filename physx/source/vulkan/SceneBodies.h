@@ -56,6 +56,9 @@ public:
     void publish();
     const Buffer& scene() const { return resident; }
     const TgsBodySim& body(PxU32 node) const { return mirror[node]; }
+    // Only after the write fence. The same fields have been patched on
+    // device, so the next solver upload can skip these rows.
+    TgsBodySim* writtenBody(PxU32 node) { return hasBody(node) ? &mirror[node] : nullptr; }
     bool hasBody(PxU32 node) const { return node<known.size() && known[node]!=Empty; }
     // Active reports precede the last velocity delta of deactivated nodes.
     const TgsVector* acceleration(PxU32 node,PxU32& lastNode) const;

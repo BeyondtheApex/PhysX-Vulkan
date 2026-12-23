@@ -94,7 +94,7 @@ struct Client
     Allocation indices,data,host;
     VkDevice device=VK_NULL_HANDLE;
     VkCommandPool pool=VK_NULL_HANDLE;
-    VkCommandBuffer cmds[2]={};
+    VkCommandBuffer cmds[3]={};
     VkSemaphore producer=VK_NULL_HANDLE,consumer=VK_NULL_HANDLE;
     VkFence fence=VK_NULL_HANDLE;
     PxVulkanRigidRead request;
@@ -112,7 +112,7 @@ struct Client
         VkCommandBufferAllocateInfo ai={};
         ai.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
         ai.commandPool=pool;
-        ai.commandBufferCount=2;
+        ai.commandBufferCount=3;
         if(vkAllocateCommandBuffers(device,&ai,cmds)!=VK_SUCCESS) return false;
         VkSemaphoreCreateInfo si={};
         si.sType=VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
@@ -143,7 +143,57 @@ struct Client
         request.count=count;
         for(unsigned i=0;i<fields;++i) request.offsets[i]=4*offsets[i];
         request.statusOffset=4;
-        return vkEndCommandBuffer(cmds[1])==VK_SUCCESS;
+        if(vkEndCommandBuffer(cmds[1])!=VK_SUCCESS || vkBeginCommandBuffer(cmds[2],&begin)!=VK_SUCCESS) return false;
+        const VkBufferCopy payload={4*count,0,4*size};
+        vkCmdCopyBuffer(cmds[2],host.buffer,indices.buffer,1,&input);
+        vkCmdCopyBuffer(cmds[2],host.buffer,data.buffer,1,&payload);
+        return vkEndCommandBuffer(cmds[2])==VK_SUCCESS;
+    }
+
+    bool write(DeviceContext& ctx,PxScene& scene,const Results& result,unsigned n,unsigned mask,unsigned status=0)
+    {
+        auto* words=static_cast<unsigned*>(host.mapped);
+        std::memcpy(words,result.nodes,sizeof(result.nodes));
+        std::memcpy(words+count,result.data,sizeof(result.data));
+        words[count+1]=guard;
+        VkSubmitInfo info={};
+        info.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        info.commandBufferCount=1;
+        info.pCommandBuffers=cmds+2;
+        info.signalSemaphoreCount=1;
+        info.pSignalSemaphores=&producer;
+        if(PxSubmitVulkan(ctx,info)!=VK_SUCCESS) return false;
+        PxVulkanRigidWrite w;
+        w.indices=request.indices;
+        w.indexBytes=request.indexBytes;
+        w.indexOffset=request.indexOffset;
+        w.data=request.data;
+        w.dataBytes=request.dataBytes;
+        w.count=n;
+        w.statusOffset=4;
+        w.wait=producer;
+        w.signal=consumer;
+        PxU32 completion=PX_MAX_U32;
+        w.completionStatus=&completion;
+        for(unsigned k=0;k<fields;++k) if(mask&(1u<<k)) w.offsets[k]=4*offsets[k];
+        const bool success=PxSetVulkanRigidDynamicData(scene,ctx,w);
+        if(completion==PX_MAX_U32) return false;
+        info.signalSemaphoreCount=0;
+        info.pCommandBuffers=cmds+1;
+        info.waitSemaphoreCount=1;
+        info.pWaitSemaphores=&consumer;
+        VkPipelineStageFlags stage=VK_PIPELINE_STAGE_TRANSFER_BIT;
+        info.pWaitDstStageMask=&stage;
+        if(PxSubmitVulkan(ctx,info,fence)!=VK_SUCCESS ||
+           vkWaitForFences(device,1,&fence,VK_TRUE,10000000000ull)!=VK_SUCCESS ||
+           vkResetFences(device,1,&fence)!=VK_SUCCESS) return false;
+        if(success!=(status==0) || words[count+1]!=status || completion!=status)
+        {
+            std::fprintf(stderr,"Write status %08x expected %08x\n",words[count+1],status);
+            return false;
+        }
+        return !std::memcmp(words+count,result.data,4) &&
+               !std::memcmp(words+count+2,result.data+2,sizeof(result.data)-8);
     }
 
     bool read(DeviceContext& ctx,PxScene& scene,Results& result,bool async,bool invalid=false)

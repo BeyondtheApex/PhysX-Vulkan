@@ -683,6 +683,18 @@ bool BodySim::updateForces(PxReal dt, PxsRigidBody** updatedBodySims, PxU32* upd
 			angVelDt = velmod->getAngularVelModPerStep();
 		}
 		
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		// Keep device force and world inertia conversions in acceleration
+		// units. A dt/invDt round trip could change even an unmodified row.
+		const bool direct = readInternalFlag(BF_VULKAN_ACCELERATION) && !acceleration && externalAccelerations;
+		if (direct && accDirty && linVelDt.isZero() && angVelDt.isZero())
+		{
+			PxsRigidBodyExternalAcceleration acc(velmod->getLinearVelModPerSec(), velmod->getAngularVelModPerSec());
+			externalAccelerations->setValue(acc, getNodeIndex().index(), maxNumExternalAccelerations);
+			setForcesToDefaults(true);
+			return true;
+		}
+#endif
 		if (accDirty)
 		{
 			linVelDt += velmod->getLinearVelModPerSec()*dt;
@@ -707,6 +719,9 @@ bool BodySim::updateForces(PxReal dt, PxsRigidBody** updatedBodySims, PxU32* upd
 			// Note: Only enable for GPU when eENABLE_BODY_ACCELERATIONS is set, otherwise use the
 			// original updateVelocities path to avoid breaking eRETAIN_ACCELERATIONS behavior.
 			const bool useExternalAccelerations = 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+				direct ||
+#endif
 				(mScene.getFlags() & PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS) ||
 				((mScene.isUsingGpuDynamics() || mScene.isUsingVulkanDynamics()) &&
 				 (mScene.getFlags() & PxSceneFlag::eENABLE_BODY_ACCELERATIONS));

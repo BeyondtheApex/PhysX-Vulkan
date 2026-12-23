@@ -273,14 +273,14 @@ def compare_integrated_shapes(expected, actual):
     print(f"240 integrated shape queries match, max distance difference {worst:.9g}")
 
 
-def compare_direct_reads(expected, actual):
-    if len(expected) != 2*4*513 or len(expected) != len(actual):
-        raise ValueError("Incomplete public rigid read trace")
+def compare_direct(expected, actual, tag, modes, frames, count):
+    if len(expected) != len(modes)*frames*count or len(expected) != len(actual):
+        raise ValueError(f"Incomplete public rigid {tag} trace")
     maxima = [0.0]*5
     for index, (a, b) in enumerate(zip(expected, actual)):
-        batch, element = divmod(index, 513)
-        solver, frame = divmod(batch, 4)
-        header = ["dr", str(1-solver), str(frame), str(element)]
+        batch, element = divmod(index, count)
+        mode, frame = divmod(batch, frames)
+        header = [tag, str(modes[mode]), str(frame), str(element)]
         left, right = a.split(), b.split()
         if len(left) != 23 or len(right) != 23 or left[:4] != header or right[:4] != header:
             raise ValueError(f"Invalid rigid read record: {a} / {b}")
@@ -292,7 +292,8 @@ def compare_direct_reads(expected, actual):
             if not math.isfinite(diff) or diff > bound:
                 raise ValueError(f"Public rigid read column {col} differs: {a} / {b}")
             maxima[field] = max(maxima[field], diff)
-    print(f"{len(actual)} public direct reads, max abs pose/velocity/acceleration: {maxima}")
+    label = 'reads' if tag == 'dr' else 'post-write samples'
+    print(f"{len(actual)} public direct {label}, max abs pose/velocity/acceleration: {maxima}")
 
 
 def compare_scenes(reference: Path, candidate: Path):
@@ -367,10 +368,12 @@ def compare_scenes(reference: Path, candidate: Path):
         print(f"Scene joints {solver}")
         compare_joints(expected[joints:stop], actual[joints:stop])
         joints = stop
-    end = len(expected)-2*4*513
+    writes = len(expected)-3*9*257
+    end = writes-2*4*513
     compare_pgs(expected[joints:end-240], actual[joints:end-240])
     compare_integrated_shapes(expected[end-240:end], actual[end-240:end])
-    compare_direct_reads(expected[end:], actual[end:])
+    compare_direct(expected[end:writes], actual[end:writes], 'dr', (1, 0), 4, 513)
+    compare_direct(expected[writes:], actual[writes:], 'dw', (0, 1, 2), 9, 257)
 
 
 if __name__ == "__main__":

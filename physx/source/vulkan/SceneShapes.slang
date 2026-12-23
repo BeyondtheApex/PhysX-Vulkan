@@ -22,9 +22,21 @@ void main(uint3 tid:SV_DispatchThreadID)
     if(id>=p.shapeCapacity) { InterlockedOr(results[p.status].x,1u); return; }
     uint k=id*6,node=shapes[k+1].w;
     if(node>=p.capacity) { InterlockedOr(results[p.status].x,2u); return; }
-    uint slot=scene[p.capacity*14+node*3].x;
-    if(slot<p.firstDynamic || slot>=p.total) { InterlockedOr(results[p.status].x,4u); return; }
     uint b=node*14;
+    if(p.firstDynamic==0)
+    {
+        // A direct write stages world and local poses together. The
+        // one-based claim maps a sparse node to its transaction slot.
+        if(scene[0].x!=0) return;
+        uint slot=scene[1+node].x;
+        if(slot==0) return;
+        b=p.total+8*(slot-1)-7;
+    }
+    else
+    {
+        uint slot=scene[p.capacity*14+node*3].x;
+        if(slot<p.firstDynamic || slot>=p.total) { InterlockedOr(results[p.status].x,4u); return; }
+    }
     float4 q;
     float3 pos,lo,hi;
     if(!worldShape(b,k,asfloat(scene[b+7]),asfloat(scene[b+8].xyz),q,pos,lo,hi)) {

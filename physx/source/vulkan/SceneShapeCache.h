@@ -16,6 +16,15 @@ struct SceneShapeCache
     PxArray<PxU32> active,indices;
     bool published=false;
 
+    void swap(SceneShapeCache& other)
+    {
+        PxSwap(gpu,other.gpu);
+        PxSwap(host,other.host);
+        active.swap(other.active);
+        indices.swap(other.indices);
+        PxSwap(published,other.published);
+    }
+
     void destroy(VkDevice device)
     {
         gpu.destroy(device);

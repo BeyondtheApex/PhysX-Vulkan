@@ -57,6 +57,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
             if ($LASTEXITCODE -or !($dependencies -match 'vulkan[/\\]BroadPhase.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneBodies.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneRead.inl') -or
+                !($dependencies -match 'vulkan[/\\]SceneWrite.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneShapes.inl') -or
                 !($dependencies -match 'vulkan[/\\]ScenePoses.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneMeshQueries.inl') -or
@@ -206,6 +207,12 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($read -match 'OpAtomicOr') -or !($read -match ' Fma ') -or
         !($read -match 'NoContraction') -or ($read -match 'OpGroupNonUniform|OpTypeFloat 16')) {
         throw 'Public rigid read validation, FP32 arithmetic or subgroup independence lost'
+    }
+    $write = spirv-dis "$build/vulkan/SceneWrite.spv"
+    if ($LASTEXITCODE -or !($write -match 'OpAtomicCompareExchange') -or !($write -match 'OpAtomicOr') -or
+        !($write -match ' Fma ') -or !($write -match 'NoContraction') -or
+        ($write -match 'OpGroupNonUniform|OpTypeFloat 16')) {
+        throw 'Public rigid write validation, FP32 arithmetic or subgroup independence lost'
     }
     $pre = spirv-dis "$build/vulkan/TgsPre.spv"
     if ($LASTEXITCODE -or !($pre -match 'OpAtomicCompareExchange') -or !($pre -match 'OpAtomicOr') -or

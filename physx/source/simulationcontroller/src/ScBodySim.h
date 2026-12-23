@@ -219,6 +219,9 @@ PX_FORCE_INLINE void Sc::BodySim::setForcesToDefaults(bool enableGravity)
 			clearVelocityModFlag(VMF_GRAVITY_DIRTY);
 
 		clearVelocityModFlag(VMF_ACC_DIRTY);
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		clearInternalFlag(BF_VULKAN_ACCELERATION);
+#endif
 		clearVelocityModFlag(VMF_VEL_DIRTY);
 	}
 	else

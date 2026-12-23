@@ -102,6 +102,9 @@ namespace Sc
 			BF_KINEMATIC_SURFACE_VELOCITY	= 1 << 11,	//Set when the application calls setKinematicVelocity. Actor remains awake until application calls clearKinematicVelocity. 
 			BF_IS_COMPOUND_RIGID			= 1 << 12,	// Set when the body is a compound actor, we dont want to set the sq bounds
 			BF_RESET_ACCELERATION			= 1 << 13,	// Set when acceleration state should be reset (teleport, wake-up, etc.)
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+			BF_VULKAN_ACCELERATION			= 1 << 14,	// External accelerations written through a Vulkan buffer
+#endif
 
 											// PT: WARNING: flags stored on 16-bits now.
 		};

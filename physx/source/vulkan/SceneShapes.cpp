@@ -32,10 +32,43 @@ template<class T> bool cover(PxArray<T>& list,PxU32 index,const T& initial)
 
 SceneShapes::~SceneShapes()
 {
+    saved.destroy(pass.device);
     shapes.destroy(pass.device);
     points.destroy(pass.device);
     previousShapes.destroy(pass.device);
     previousPoints.destroy(pass.device);
+}
+
+void SceneShapes::beginWrite()
+{
+    PX_ASSERT(!writing);
+    writing=true;
+    cache.swap(saved);
+    begin();
+}
+
+void SceneShapes::finishWrite(bool submitted,bool success)
+{
+    if(!writing) return;
+    if(submitted) publish();
+    else
+    {
+        // The descriptor edits and migrations were never submitted.
+        // Rebuild from the SDK on the next collection.
+        owners.clear();
+        hulls.clear();
+        freeBlocks.clear();
+        blocks=0;
+        previousShapes.destroy(pass.device);
+        previousPoints.destroy(pass.device);
+    }
+    if(!success) cache.swap(saved);
+    else
+    {
+        for(PxU32 i=0;i<cache.active.size();++i)
+            if(!cache.result(i).updated) cache.invalidate(cache.active[i]);
+    }
+    writing=false;
 }
 
 void SceneShapes::invalidate(PxU32 id)
@@ -152,8 +185,10 @@ bool SceneShapes::grow(Buffer& buffer,VkDeviceSize bytes,Buffer* previous,bool h
     return true;
 }
 
-bool SceneShapes::record(VkCommandBuffer target,const Buffer& scene,PxU32 capacity,PxU32 firstDynamic,PxU32 total)
+bool SceneShapes::record(VkCommandBuffer target,const Buffer& scene,PxU32 capacity,PxU32 firstDynamic,PxU32 total,
+                         VkBuffer writeStatus)
 {
+    if(writing!=bool(writeStatus)) return false;
     const PxU32 count=cache.active.size();
     if(!count) return true;
     if(!pass.pipeline)
@@ -173,7 +208,7 @@ bool SceneShapes::record(VkCommandBuffer target,const Buffer& scene,PxU32 capaci
        !grow(cache.host,PxMax(outputBytes+16,uploadBytes),nullptr,true) ||
        !grow(shapes,PxMin<VkDeviceSize>(owners.size(),maxShapes)*sizeof(RigidShape),&previousShapes) ||
        !grow(points,PxMax<VkDeviceSize>(16,VkDeviceSize(blocks)*verticesPerBlock*16),&previousPoints) ||
-       !regions.reserve(PxMax(1u,PxMax(edited.size(),newHulls.size())))) return false;
+       !regions.reserve(PxMax(writing ? count : 1u,PxMax(edited.size(),newHulls.size())))) return false;
 
     // All uploads precede the dense readback into this same host buffer.
     auto* bytes=static_cast<PxU8*>(cache.host.mapped);
@@ -218,6 +253,27 @@ bool SceneShapes::record(VkCommandBuffer target,const Buffer& scene,PxU32 capaci
         }
         vkCmdCopyBuffer(target,cache.host.handle,points.handle,regions.size(),regions.begin());
     }
+    if(writing)
+    {
+        // Preserve untouched resident shapes, even across several writes
+        // before the next step. Empty slots remain explicitly invalid.
+        vkCmdFillBuffer(target,cache.gpu.handle,0,outputBytes,0);
+        regions.clear();
+        for(PxU32 i=0;i<count;++i)
+        {
+            const PxU32 old=saved.find(cache.active[i]);
+            if(old==PX_MAX_U32) continue;
+            const VkDeviceSize src=VkDeviceSize(old)*64,dst=VkDeviceSize(i)*64;
+            if(regions.size() && regions.back().srcOffset+regions.back().size==src &&
+               regions.back().dstOffset+regions.back().size==dst) regions.back().size+=64;
+            else regions.pushBack({src,dst,64});
+        }
+        if(regions.size())
+        {
+            order(target);
+            vkCmdCopyBuffer(target,saved.gpu.handle,cache.gpu.handle,regions.size(),regions.begin());
+        }
+    }
     const VkBufferCopy ids={0,outputBytes,VkDeviceSize(count)*4};
     vkCmdCopyBuffer(target,cache.host.handle,cache.gpu.handle,1,&ids);
     vkCmdFillBuffer(target,cache.gpu.handle,outputBytes+idBytes,16,0);
@@ -234,6 +290,11 @@ bool SceneShapes::record(VkCommandBuffer target,const Buffer& scene,PxU32 capaci
     order(target);
     const VkBufferCopy reads[]={{0,0,outputBytes},{outputBytes+idBytes,outputBytes,4}};
     vkCmdCopyBuffer(target,cache.gpu.handle,cache.host.handle,2,reads);
+    if(writing)
+    {
+        const VkBufferCopy status={outputBytes+idBytes,4,4};
+        vkCmdCopyBuffer(target,cache.gpu.handle,writeStatus,1,&status);
+    }
     order(target,true);
     return true;
 }

@@ -339,6 +339,7 @@ static PxShape* triangleSurface(PxPhysics& physics,PxMaterial& material,unsigned
 #include "D6SceneRegression.h"
 #include "PgsSceneRegression.h"
 #include "SceneReadRegression.h"
+#include "SceneWriteRegression.h"
 
 enum TraceCase { Wake, Elastic, Slide, BoxDrop, BoxImpact, PlaneRest, HullRest, CapsuleRest, CapsuleImpact,
                  SphereOnHull, CapsuleOnHull, BoxOnHull, HullOnHull, SphereOnMesh, MeshCorner, MeshWake, MeshPocket, CapsuleOnMesh,
@@ -968,6 +969,8 @@ int main(int argc,char** argv)
         ok &= integratedQueries(*physics,*context,dynamics,solver);
     for(auto solver : {PxSolverType::eTGS,PxSolverType::ePGS})
         if(!sceneread::test(*physics,*context,dynamics,solver)) { std::puts("scene rigid reads failed"); ok=false; }
+    for(unsigned mode=0;mode<3;++mode)
+        if(!sceneread::writeTrace(*physics,*context,dynamics,mode)) { std::puts("scene rigid writes failed"); ok=false; }
     ok &= std::fclose(dynamics)==0;
     ok &= testManagerChurn(*physics,*context,BoxChurn);
     ok &= testManagerChurn(*physics,*context,PlaneChurn);
@@ -980,6 +983,7 @@ int main(int argc,char** argv)
         ok &= testDynamicsTrace(*physics,*context,nullptr,mode,0,false);
     if(!testRollback(*context,errors)) { std::puts("rollback failed"); ok=false; }
     if(!sceneread::edgeCases(*physics,*context)) { std::puts("scene read edge cases failed"); ok=false; }
+    if(!sceneread::writeEdges(*physics,*context)) { std::puts("scene write edge cases failed"); ok=false; }
     if(!testNoFallback(*physics,errors)) { std::puts("CPU substitution guard failed"); ok=false; }
     for(auto mode : {CpuHull,CpuMesh})
         if(!testRejectedPair(*physics,*context,errors,mode)) { std::puts("geometry guard failed"); ok=false; }

@@ -61,4 +61,36 @@ struct PxVulkanRigidRead
 // Host argument rejection never submits or consumes a semaphore.
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxGetVulkanRigidDynamicData(
     PxScene& scene, PxVulkanContext& context, const PxVulkanRigidRead& request);
+
+// Same buffers, sizes, byte offsets and index lifetime as PxVulkanRigidRead.
+// Use PxRigidDynamicGPUAPIWriteType as indices into offsets. A batch applies
+// pose, velocities, force and torque in that order. Force and torque replace
+// their own external acceleration components. Only pose can target a
+// kinematic actor. Duplicate targets reject the entire batch.
+struct PxVulkanRigidWrite
+{
+    VkBuffer indices = VK_NULL_HANDLE;
+    VkDeviceSize indexBytes = 0;
+    VkDeviceSize indexOffset = 0;
+    VkBuffer data = VK_NULL_HANDLE;
+    VkDeviceSize dataBytes = 0;
+    VkDeviceSize offsets[5] = { VK_WHOLE_SIZE, VK_WHOLE_SIZE, VK_WHOLE_SIZE, VK_WHOLE_SIZE, VK_WHOLE_SIZE };
+    PxU32 count = 0;
+    // Optional status word in data, required with signal. Additional error
+    // bits: 25 duplicate node, 27 invalid shape, 28 incompatible actor.
+    VkDeviceSize statusOffset = VK_WHOLE_SIZE;
+    VkSemaphore wait = VK_NULL_HANDLE;
+    VkSemaphore signal = VK_NULL_HANDLE;
+    // Optional host result. PX_MAX_U32 means no confirmed GPU completion
+    // (including invalid host arguments). Otherwise the submitted batch
+    // has finished and any signal semaphore must be consumed, even on error.
+    PxU32* completionStatus = nullptr;
+};
+
+// Exclusive scene access between steps. Wait and signal order GPU work.
+// This call always waits for the GPU before publishing SDK state and wake
+// notifications. A host-side rejection does not submit. A device rejection
+// signals completion with nonzero status and leaves the scene unchanged.
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxSetVulkanRigidDynamicData(
+    PxScene& scene, PxVulkanContext& context, const PxVulkanRigidWrite& request);
 }

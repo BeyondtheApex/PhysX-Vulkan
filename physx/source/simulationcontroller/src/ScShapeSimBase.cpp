@@ -406,6 +406,24 @@ void ShapeSimBase::updateCached(const UpdateCachedParams& params, PinnableBitMap
 }
 
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
+void physx::vk::publishWrittenShapes(Sc::Scene& scene,const BodySim& body)
+{
+	// The write kernel already evaluated the whole rigid transform, including
+	// local geometry edits made before this call. Later edits set dirty again.
+	PxsTransformCache& cache = scene.getLowLevelContext()->getTransformCache();
+	PinnableBitMap& changed = scene.getAABBManager()->getChangedAABBMgActorHandleMap();
+	for(PxU32 i=0; i<body.getNbElements(); ++i)
+	{
+		const ShapeSim& shape = *static_cast<const ShapeSim*>(body.getElements()[i]);
+		if(!shape.isInBroadPhase()) continue;
+		scene.getDirtyShapeSimMap().boundedReset(shape.getElementID());
+		changed.growAndSet(shape.getElementID());
+	}
+	publishShapes(*scene.getDynamicsContext(), body, UpdateCachedParams(cache,scene.getBoundsArray()), changed);
+	cache.setChangedState();
+	scene.getBoundsArray().setChangedState();
+}
+
 void physx::vk::publishShapes(const Dy::Context& dynamics, const BodySim& body, const UpdateCachedParams& params,
                              PinnableBitMap& changed)
 {

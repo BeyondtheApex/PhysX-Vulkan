@@ -8,10 +8,12 @@ class PxSceneDesc;
 class NpScene;
 class PxVulkanContext;
 struct PxVulkanRigidRead;
+struct PxVulkanRigidWrite;
 class PxsContext;
 class PxvNphaseImplementationFallback;
 namespace Cm { class VirtualAllocatorCallback; class PinnableBitMap; }
 namespace Sc { class BodySim; struct UpdateCachedParams; }
+namespace Sc { class Scene; }
 namespace IG { class SimpleIslandManager; }
 namespace Bp { class BroadPhase; class BoundsArray; }
 namespace Dy { class Context; }
@@ -19,7 +21,9 @@ namespace vk {
 struct RigidShapeResult;
 PxVulkanContext& dynamicsDevice(Dy::Context&);
 bool readDynamics(Dy::Context&,const NpScene&,PxVulkanContext&,const PxVulkanRigidRead&);
+bool writeDynamics(Dy::Context&,NpScene&,PxVulkanContext&,const PxVulkanRigidWrite&);
 void publishShapes(const Dy::Context&,const Sc::BodySim&,const Sc::UpdateCachedParams&,Cm::PinnableBitMap&);
+void publishWrittenShapes(Sc::Scene&,const Sc::BodySim&);
 void invalidateShape(Dy::Context& dynamics,PxU32 id);
 const RigidShapeResult* integratedShape(const Dy::Context& dynamics,PxU32 id);
 // Called before returning an island node to the allocation pool.
