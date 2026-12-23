@@ -700,6 +700,9 @@ PxPBDMaterial* NpFactory::createPBDMaterial(PxReal friction, PxReal damping, PxR
 	PxReal surfaceTension, PxReal cohesion, PxReal lift, PxReal drag, PxReal cflCoefficient, PxReal gravityScale)
 {
 	PxsPBDMaterialData materialData;
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	materialData.flags = 0;
+#endif
 	materialData.friction = friction;
 	materialData.damping = damping;
 	materialData.viscosity = viscosity;

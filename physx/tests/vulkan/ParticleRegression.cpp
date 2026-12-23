@@ -5,6 +5,11 @@
 #include "ParticleSimulation.h"
 #include "ParticleBindings.h"
 #include "ParticleParameters.h"
+#include "ParticleMaterials.h"
+#include "PxPBDMaterial.h"
+#include "PxScene.h"
+#include "task/PxCpuDispatcher.h"
+#include "task/PxTask.h"
 #include "ParticleBounds.h"
 #include "RigidShapeBroadPhase.h"
 #include "BpBroadPhase.h"
@@ -40,6 +45,7 @@ struct Errors : PxErrorCallback
 #include "ParticleTransferRegression.h"
 #include "ParticleBoundsRegression.h"
 #include "ParticleBroadPhaseRegression.h"
+#include "ParticleSceneMaterialRegression.h"
 
 struct FluidChecks
 {
@@ -291,6 +297,7 @@ struct Batch
 
 bool test(vk::Context& ctx,std::ifstream& input)
 {
+    if(!ParticleSceneMaterials(ctx).run()) { std::puts("Particle scene materials failed"); return false; }
     if(!ParticlePairs(ctx).run()) { std::puts("Particle broad phase failed"); return false; }
     if(!checkParticleParameters() || !stressParticles(ctx,PxGetPhysics())) return false;
     vk::ParticlePredict pass(ctx);

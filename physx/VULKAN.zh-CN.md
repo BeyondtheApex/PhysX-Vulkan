@@ -75,6 +75,10 @@ python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validatio
 
 [参数对照](tests/vulkan/ParticleParameterRegression.h)用 MSVC 14.44 的 `/O2 /fp:fast` 独立编译原版 `PxgParticleSystemCore.cpp` 中的 `CalculateRestDensity`，固定 7 组 FP32 结果和 6 组 TGS 偏置。默认半径对应 22 个样本。使用单循环边采样边累加会改变末位，保留两段式计算。默认参数还在三组 SDK 缓冲区上各跑一次 4 次位置迭代和 1 次速度迭代的 TGS。此项校验执行和状态，尚无相同场景的 CUDA 帧末对照。
 
+[场景材料快照](source/vulkan/ParticleMaterials.cpp)从对应场景同步后的 `PxsPBDMaterialManager` 读取，沿用 20 位相位组、标记位和原始材料句柄。只上传被引用材料的 15 个数据字，稀疏表空位补零，避免复制主机指针。加入 Vulkan 构建下材料保留标志的零初始化。缺失句柄、不同设备或非 Vulkan 动力学场景会拒绝生成快照。
+
+[双场景验证](tests/vulkan/ParticleSceneMaterialRegression.h)创建两个公开场景，再创建 257 个材料，其中两个相位组使用同一材料。检查稀疏表的全部字。在无重力的单位时间步内，初速为 4 的粒子以阻尼 0.25 得到速度 3，以 0.75 得到速度 1。只推进一个场景时两个场景的结果保持不同。移除材料后，尚未同步的场景仍可读取旧值，同步后拒绝引用已移除的句柄。这里由公开场景推进材料事件，再单独录制粒子计算，尚未让公开场景自动调度粒子。
+
 [粒子缓冲区绑定](source/vulkan/ParticleBindings.cpp)接收 SDK 创建的常规和弥散缓冲区，按类别分别维护，上游同类列表的末项填补移除位置。成员增删触发全部主粒子属性刷新。提交期间拒绝解绑、释放和改活跃数，允许再次标记属性。失败恢复被消费的更新位，成功后更新 `getFlatListStartIndex()`。解绑时偏移归零。这里只处理主粒子，弥散参数有独立更新位。
 
 [汇入与回写](source/vulkan/ParticleTransfer.cpp)以活跃数计算扁平偏移，以容量作为内部数组步长。主机按 ID 整理范围。GPU 从用户数组读取已标记属性和新粒子，从上次提交的设备数据搬移未更新属性。[回写着色器](source/vulkan/ParticleTransfer.slang)检查整个系统的最终状态，只写活跃区的位置、逆质量和速度。格式 `PhysX-4f5f4773/Particles/10` 追加[固定提交的两个原始搬运内核](tests/vulkan/ParticleTransferReference.cuh)输出。11 个缓冲区、855 个活跃粒子及尾部保护区逐字一致。另测重排、缩减、扩展、缓冲区别名和失败不回写。
