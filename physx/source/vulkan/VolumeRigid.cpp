@@ -8,6 +8,10 @@
 #include "foundation/PxHashMap.h"
 
 namespace physx { namespace vk {
+// Only used to choose the dispatch dimensions. Both terrain paths pass
+// the geometry cache size to the shader in args.stage.
+static constexpr PxU32 heightFieldStage=6;
+
 bool VolumeRigid::complete(bool used)
 {
     if(used)
@@ -22,7 +26,10 @@ bool VolumeRigid::complete(bool used)
 
 void VolumeRigid::dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count,Kind kind)
 {
-    const PxU32 widthPerGroup=kind>=Capsule?64:128;
+    // A field workgroup cooperates on one tetrahedron. Other terrain
+    // queries still walk one BV32 per invocation.
+    const bool field=kind==Terrain && stage==heightFieldStage;
+    const PxU32 widthPerGroup=field?1:(kind>=Capsule?64:128);
     const PxU32 groups=(count+widthPerGroup-1)/widthPerGroup,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
     const bool dynamic=indirect && stage>0 && stage<4;
     args.stage=kind==Terrain?cache.size():kind==Sdf?PxU32(atlas->fields().size/4):stage;
@@ -208,7 +215,8 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
             const PxU32 base=s.kind==Sdf?s.fieldIndex:s.kind==Terrain?cache.base(s.mesh):s.kind==Hull?PxU32(contactBytes/16)+offsets.find(s.mesh)->second:0;
             args={p.n,p.tets,p.m,p.collisionTets,p.entries,0,0,slots,s.begin,s.count,mode,p.dt,
                   s.originDistance,s.rotation,s.friction,s.bias,s.rest,s.radius,s.extents,base,s.scaleRotation};
-            dispatch(target,0,s.count,s.kind);
+            const bool field=s.kind==Terrain && s.mesh->is<PxHeightField>();
+            dispatch(target,field?heightFieldStage:0,s.count,s.kind);
         }
     }
     if(indirect)

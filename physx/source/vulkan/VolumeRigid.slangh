@@ -27,10 +27,8 @@ struct Push
 [[vk::binding(2,0)]] StructuredBuffer<uint4> geometry;
 #endif
 void fail(uint reason) { InterlockedOr(contacts[0].y,reason); }
-void rawContact(uint face,float3 x,float3 normal,float sep)
+void storeRawContact(uint ticket,uint face,float3 x,float3 normal,float sep)
 {
-    uint ticket;
-    InterlockedAdd(contacts[0].x,1,ticket);
     if(ticket>=p.slots) { fail(0x1000000); return; }
     // The mapping pass reuses the regular solver bindings. Raw contacts
     // carry a high tag bit until the mapping pass assigns a motion index.
@@ -38,6 +36,12 @@ void rawContact(uint face,float3 x,float3 normal,float sep)
     contacts[at]=uint4(face,0x80000000u|p.mode,asuint(p.friction),asuint(p.bias));
     contacts[at+1]=asuint(float4(x,p.rest));
     contacts[at+2]=asuint(float4(normal,sep));
+}
+void rawContact(uint face,float3 x,float3 normal,float sep)
+{
+    uint ticket;
+    InterlockedAdd(contacts[0].x,1,ticket);
+    storeRawContact(ticket,face,x,normal,sep);
 }
 #else
 [[vk::binding(2,0)]] RWStructuredBuffer<uint4> work;

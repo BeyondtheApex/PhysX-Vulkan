@@ -49,6 +49,7 @@ PARTICLE_CHECKS = ("Surface plane rollback: 16 overflows, public buffers and ret
                    "Volume public self: 128 CUDA frames, 12288 dynamic components, 1024 reports and rest filtering passed",
                    "Volume filters: 128 CUDA frames, pairs, wildcard, duplicate and release passed",
                    "Volume impulses: 44 exact mixed reductions, 1 to 4096 slots, 1 to 64 bodies passed",
+                   "Volume signed field 18432 values,",
                    "Volume dynamic capacity: two contacts, exact fit and overflow without partial publication passed",
                    "Volume plane capacity: exact fit, overflow, publication and reversible preflight passed",
                    "SDF linear texture: 0/1114112 differences, max 0",

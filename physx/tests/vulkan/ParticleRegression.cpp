@@ -104,6 +104,7 @@ struct Errors : PxErrorCallback
 #include "VolumeSceneMaterials.h"
 #include "VolumeCookedRegression.h"
 #include "VolumePartnerRegression.h"
+#include "VolumeSignedField.h"
 #include "SDFTextureRegression.h"
 #include "ParticleDiffuseRegression.h"
 #include "ParticleActorRegression.h"
@@ -688,6 +689,7 @@ int main(int argc,char** argv)
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::TetPair,&trajectoryDifferences) &&
                   tetPairLifetime(*physics,static_cast<vk::Context&>(*ctx),errors) &&
                   volumeGuard(*physics,static_cast<vk::Context&>(*ctx),errors) &&
+                  signedVolumeField(*physics,static_cast<vk::Context&>(*ctx)) &&
                   volumeCooked(*physics,static_cast<vk::Context&>(*ctx),argv[1]) &&
                   particlePublicScenes(*physics,*ctx,argv[1]) && test(static_cast<vk::Context&>(*ctx),input,argv[1]);
     if(physics) physics->release();

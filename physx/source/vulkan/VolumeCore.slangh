@@ -47,7 +47,7 @@ float innerRadius(Tetra t,float3 center)
 
 // A lane holds the live-face mask, with the same 18 vertex / 32 face
 // budget as PhysX. The horizon is a directed cycle on vertex indices.
-bool expandCore(Core core,Tetra t,float eps,Simplex s,uint3 ids,float height,float3 apex,uint apexId,
+bool expandCore(inout uint expansions,Core core,Tetra t,float eps,Simplex s,uint3 ids,float height,float3 apex,uint apexId,
                 out float3 normal,out float3 witness,out float3 gap)
 {
     float3 vertex[18];
@@ -100,6 +100,7 @@ bool expandCore(Core core,Tetra t,float eps,Simplex s,uint3 ids,float height,flo
     bool valid=true;
     [loop] while(count<18)
     {
+        ++expansions;
         uint at=firstbitlow(live);
         [loop] for(uint m=live&(live-1);m!=0;m&=m-1)
         {
@@ -205,8 +206,12 @@ uint sourceOf(float3 v,Simplex s,uint3 ids)
     return all(v==s.a)?ids.x:all(v==s.b)?ids.y:ids.z;
 }
 
-bool queryCore(Core core,Tetra t,float3 origin,float limit,out float3 normal,out float3 witness,out float3 gap)
+// The terrain pass uses the GJK support count, EPA expansion count
+// and terminal GJK simplex size as ordering keys. No search is truncated.
+bool queryCore(Core core,Tetra t,float3 origin,float limit,out float3 normal,out float3 witness,out float3 gap,
+               out uint3 steps)
 {
+    steps=0;
     float3 center=(t.v[0]+t.v[1]+t.v[2]+t.v[3])*.25f;
 #ifdef PX_VOLUME_TERRAIN
     precise float3 point=center-origin;
@@ -233,6 +238,7 @@ bool queryCore(Core core,Tetra t,float3 origin,float limit,out float3 normal,out
 #else
             float3 d=point/cm;
 #endif
+            ++steps.x;
             uint id;
 #ifdef PX_VOLUME_TERRAIN
             float3 v=terrainDifference(core,t,-d,false,id);
@@ -285,13 +291,14 @@ bool queryCore(Core core,Tetra t,float3 origin,float limit,out float3 normal,out
             float3 dir=-point*rsqrt(sq(point));
             if(inner(dir,normal)>=.999f)
             {
+                steps.z=s.size;
                 float3 a=coreWitness(core,s,ids,point);
                 witness=fma(dir,upper.xxx,a);
                 gap=witness-a;
                 return true;
             }
         }
-        if(expandCore(core,t,.5f*(coreRadius(core)+innerRadius(t,center))*(1.f-ratio),s,ids,height,apex,apexId,normal,witness,gap) || attempt!=0)
+        if(expandCore(steps.y,core,t,.5f*(coreRadius(core)+innerRadius(t,center))*(1.f-ratio),s,ids,height,apex,apexId,normal,witness,gap) || attempt!=0)
             return true;
         point=float3(0,1,0);
     }
@@ -307,7 +314,8 @@ void convexContact(uint i,Core core)
     if(!loadRigidTet(face,t)) return;
     float3 dir,x;
     float3 gap;
-    if(!queryCore(core,t,p.originDistance.xyz,p.radius+p.originDistance.w,dir,x,gap)) return;
+    uint3 steps;
+    if(!queryCore(core,t,p.originDistance.xyz,p.radius+p.originDistance.w,dir,x,gap,steps)) return;
     float sep=projection(gap,dir);
     if(!all(isfinite(dir)) || sq(dir)==0 || !isfinite(sep)) { fail(0x800000); return; }
     writeContact(face,x,-dir,sep-p.radius);
