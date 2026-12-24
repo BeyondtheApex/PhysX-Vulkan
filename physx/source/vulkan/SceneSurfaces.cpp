@@ -158,6 +158,17 @@ struct SceneSurfaces::Frame : public PxUserAllocated
     bool initialized=false,disableSleep=false,resetHistory=true;
     PxU32 substeps=0,base=0;
     bool grouped=false,rebuilt=false,collide=false,gathered=false;
+    bool active=true;
+    bool select(NpScene& scene)
+    {
+        // The GPU active list is captured before broad phase. An incoming
+        // contact can wake the island now but integrates it next frame.
+        const bool previous=active;
+        active=state.wakeDirty || scene.getFlags().isSet(PxSceneFlag::eDISABLE_SLEEPING) || !state.sleeping();
+        if(active && !previous) state.wakeDirty=true; // PxgSimulationController::activateCloth
+        state.linkIndex=active?0u:PX_MAX_U32;
+        return active;
+    }
     float filter=0;
     float wake=0;
 
@@ -295,14 +306,28 @@ struct SceneSurfaces::Frame : public PxUserAllocated
             state.element->isolate();
             return true;
         }
+        // cloth_preIntegrateLaunch leaves TGS positions untouched and
+        // defers refitting until the solver requests a contact update.
+        // Use the last published root (the cooked bounds on insertion).
+        if(tgs) return state.element->update(state.bounds,time.offset);
         if(!pass.begin() || !gather(pass.cmd) ||
            !solver->simulation.integrator().sweep(pass.cmd,time,work,control)) return false;
         const VkBufferCopy copy[]={{0,0,32},{68ull+8ull*time.n,32,24}};
         vkCmdCopyBuffer(pass.cmd,control.handle,report.handle,2,copy);
         if(!pass.finish()) return false;
         PxU32 error=0;
-        gathered=check(error) && state.element->update(stepBounds,time.offset);
-        return gathered;
+        gathered=check(error);
+        return gathered && (grouped || updateBounds(updates));
+    }
+    bool updateBounds(PxU32 frequency)
+    {
+        // cloth_refitBoundLaunch first expands the PGS root. Broad phase
+        // applies the shape contact distance in a separate projection.
+        PxBounds3 bounds=stepBounds;
+        const float margin=float(PxMax(1u,frequency))*time.offset;
+        if(!std::isfinite(margin)) return false;
+        bounds.fattenFast(margin);
+        return bounds.isValid() && state.element->update(bounds,time.offset);
     }
     SurfaceStatus status={};
     PxBounds3 stepBounds=PxBounds3::empty();
@@ -404,12 +429,13 @@ struct SurfacePool final : PxUserAllocated
 }
 struct SceneSurfaces::Group : PxUserAllocated
 {
-    PxArray<Frame*> frames;
+    // Retain per-actor solver state and bounds while the active pool shrinks.
+    PxArray<Frame*> members,frames;
     ComputePass pass;
     SurfacePool* pool=nullptr;
     SceneParticles* systems=nullptr;
     PxU32 vertices=0,iterations=0,updates=0,substeps=0;
-    bool tgs=false;
+    bool tgs=false,restoreContacts=false;
     PxArray<PxU32> blocked;
     bool filters()
     {
@@ -436,22 +462,20 @@ struct SceneSurfaces::Group : PxUserAllocated
     ~Group()
     {
         PX_DELETE(pool);
-        for(Frame* f:frames) PX_DELETE(f);
+        for(Frame* f:members) PX_DELETE(f);
     }
     bool init(const PxArray<PxDeformableSurface*>& actors)
     {
-        if(!pass.createCommands() || !frames.reserve(actors.size())) return false;
+        if(!pass.createCommands() || !members.reserve(actors.size()) || !frames.reserve(actors.size())) return false;
         for(auto* actor:actors)
         {
             Frame* f=PX_NEW(Frame)(*static_cast<NpDeformableSurface*>(actor));
             if(!f) return false;
-            frames.pushBack(f);
+            members.pushBack(f);
             f->grouped=true;
-            f->base=vertices;
-            if(!f->init() || &f->state.ctx!=&pass.ctx || f->state.vertices>PX_MAX_U32-vertices) return false;
-            vertices+=f->state.vertices;
+            if(!f->init() || &f->state.ctx!=&pass.ctx) return false;
         }
-        return 96ull*vertices<=pass.ctx.properties.limits.maxStorageBufferRange;
+        return true;
     }
     // Vertex references remain local to each elastic solver. Rebase only
     // the immutable topology shared by the contact solver.
@@ -489,6 +513,28 @@ struct SceneSurfaces::Group : PxUserAllocated
     }
     bool prepare(NpScene& scene,SceneSurfaces& owner,bool temporal,float dt)
     {
+        vertices=0;
+        bool changed=false;
+        frames.clear();
+        for(auto* f:members)
+        {
+            const bool previous=f->active;
+            if(f->select(scene))
+            {
+                f->base=vertices;
+                if(f->state.vertices>PX_MAX_U32-vertices) return false;
+                vertices+=f->state.vertices;
+                frames.pushBack(f);
+            }
+            changed|=previous!=f->active;
+        }
+        if(changed)
+        {
+            PX_DELETE(pool);
+            pool=nullptr;
+        }
+        if(frames.empty()) { iterations=0; return true; }
+        if(96ull*vertices>pass.ctx.properties.limits.maxStorageBufferRange) return false;
         const PxU64 words=((PxU64(frames.size())+31)/32)*frames.size();
         if(words>PX_MAX_U32 || !blocked.resize(PxU32(words),0)) return false;
         tgs=temporal;
@@ -507,6 +553,7 @@ struct SceneSurfaces::Group : PxUserAllocated
             offset=PxMax(offset,f->time.offset);
         }
         if(adaptive) updates=0;
+        if(!tgs) for(auto* f:frames) if(!f->updateBounds(updates)) return false;
         if(rebuild)
         {
             SurfacePool* next=PX_NEW(SurfacePool)(pass.ctx);
@@ -526,6 +573,9 @@ struct SceneSurfaces::Group : PxUserAllocated
             bodies.pushBack(SurfaceSelf::Body{&f->actor,f->base,first,f->state.filterRevision});
             first+=f->solver->faces.size()/4;
         }
+        // A change in the active set rebases all candidate indices, but
+        // must not reset the per-vertex TGS history of surviving actors.
+        restoreContacts=changed && adaptive && tgs && !reset;
         if(!pool->collision.filters(bodies.begin(),frames.size(),reset)) return false;
         for(auto* f:frames)
         {
@@ -534,7 +584,7 @@ struct SceneSurfaces::Group : PxUserAllocated
                 f->time.steps=iterations;
                 if(adaptive) f->time.flags|=SurfaceTime::Adaptive;
             }
-            if(reset || rebuild) f->resetHistory=true;
+            if(!restoreContacts && (reset || rebuild)) f->resetHistory=true;
         }
         return true;
     }
@@ -645,7 +695,26 @@ struct SceneSurfaces::Group : PxUserAllocated
         }
         surfaceSync(cmd);
         for(auto* f:frames) copy(cmd,*f,true);
-        if(tgs || i==0) collision.update();
+        if(restoreContacts && !i)
+        {
+            // The previous query positions are local to each frame.
+            // Recreate the pool at those positions. A scheduled refresh
+            // above has already moved them to this substep when needed.
+            surfaceSync(cmd);
+            const VkBufferCopy previous={48ull*vertices,0,16ull*vertices};
+            vkCmdCopyBuffer(cmd,pool->work.handle,pool->work.handle,1,&previous);
+            vkCmdFillBuffer(cmd,control.handle,12,4,1);
+            vkCmdFillBuffer(cmd,control.handle,16,8,0);
+            collision.update();
+            surfaceSync(cmd);
+            for(auto* f:frames)
+            {
+                const VkBufferCopy current={0,16ull*f->base,16ull*f->state.vertices};
+                vkCmdCopyBuffer(cmd,f->work.handle,pool->work.handle,1,&current);
+            }
+            surfaceSync(cmd);
+        }
+        else if(tgs || i==0) collision.update();
         if(!collision.solve(substeps)) return false;
         surfaceSync(cmd);
         for(auto* f:frames) copy(cmd,*f,false);
@@ -767,7 +836,7 @@ bool SceneSurfaces::capture(NpScene& scene,NpDeformableSurface& actor,bool tgs,f
             auto& item=*static_cast<NpDeformableSurface*>(a);
             if(item.vulkan().initialized!=PxU32(Field::eALL)) return reject("invalid grouped surface.");
         }
-        if(!group || group->frames.size()!=count)
+        if(!group || group->members.size()!=count)
         {
             Group* next=PX_NEW(Group)(state.ctx);
             if(!next || !next->init(actors)) { PX_DELETE(next); return false; }
@@ -788,7 +857,11 @@ bool SceneSurfaces::capture(NpScene& scene,NpDeformableSurface& actor,bool tgs,f
             return reject("could not allocate surface simulation resources.");
         }
     }
-    return &frame->actor==&actor && frame->prepare(scene,*this,tgs,dt);
+    return &frame->actor==&actor && (!frame->select(scene) || frame->prepare(scene,*this,tgs,dt));
+}
+bool SceneSurfaces::active() const
+{
+    return group?!group->frames.empty():(frame && frame->active);
 }
 bool SceneSurfaces::recordFields(VkCommandBuffer cmd)
 {
@@ -797,7 +870,7 @@ bool SceneSurfaces::recordFields(VkCommandBuffer cmd)
 }
 PxU32 SceneSurfaces::positionIterations() const
 {
-    return group?group->iterations:(frame?frame->iterations:0);
+    return group?group->iterations:(frame && frame->active?frame->iterations:0);
 }
 bool SceneSurfaces::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,bool forces,SceneVolumes* volumes,
                            SceneParticles* particles,bool standalone,SceneArticulations* trees,
@@ -871,8 +944,6 @@ bool SceneSurfaces::run(PxU32& error,SceneVolumes* volumes)
     // must signal before reading a report or exposing any new surface state.
     if(!pending())
     {
-        if(!group && frame && frame->state.sleeping() && !frame->resetHistory && !frame->disableSleep &&
-           !frame->state.wakeDirty && !frame->mask) return true;
         recorded=false;
         ComputePass& pass=group?group->pass:frame->pass;
         if(!pass.begin()) return false;

@@ -549,6 +549,7 @@ bool collectVolumeFilters(NpDeformableVolume& actor,PxArray<VolumeFilterPair>& p
         const bool reverse=f->owner[0]!=&actor;
         auto* other=f->owner[reverse?0:1];
         if(!other || other->getNpScene()!=actor.getNpScene()) continue;
+        if(!self && other->vulkan().batchIndex==PX_MAX_U32) continue;
         const auto& dst=*static_cast<const Gu::BVTetrahedronMesh*>(other->getCollisionMesh());
         const auto* targets=dst.mGRB_faceRemapInverse;
         if(!targets) return false;

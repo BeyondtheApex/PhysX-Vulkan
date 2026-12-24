@@ -576,10 +576,10 @@ public:
             if(!volumes.hasFrame() || particles.systems.size())
             { fail("unexpected mixed volume scene"); return; }
             for(PxU32 t=0;t<IG::Node::eTYPE_COUNT;++t)
-                if(t!=IG::Node::eDEFORMABLE_VOLUME_TYPE && sim.getNbActiveNodes(IG::Node::NodeType(t)))
+                if(t!=IG::Node::eDEFORMABLE_VOLUME_TYPE && !(surfaces.registered() && t==IG::Node::eDEFORMABLE_SURFACE_TYPE) && sim.getNbActiveNodes(IG::Node::NodeType(t)))
                 { fail("unexpected mixed volume node",t); return; }
             for(PxU32 t=0;t<IG::Edge::eEDGE_TYPE_COUNT;++t)
-                if(t!=IG::Edge::eSOFT_BODY_CONTACT && sim.getNbActiveEdges(IG::Edge::EdgeType(t))) { fail("unexpected volume constraint",t); return; }
+                if(t!=IG::Edge::eSOFT_BODY_CONTACT && !(surfaces.registered() && t==IG::Edge::eFEM_CLOTH_CONTACT) && sim.getNbActiveEdges(IG::Edge::EdgeType(t))) { fail("unexpected volume constraint",t); return; }
         }
         else if(!ready || !solve()) { particles.cancel(); fail("rigid island"); return; }
         if(femOverflow) return;
@@ -1236,10 +1236,10 @@ bool SceneDynamics::solve()
     const IG::IslandSim& sim=mIslandManager.getAccurateIslandSim();
     for(PxU32 t=IG::Node::eARTICULATION_TYPE+1;t<IG::Node::eTYPE_COUNT;++t)
         if(t!=IG::Node::ePARTICLESYSTEM_TYPE && t!=IG::Node::eDEFORMABLE_VOLUME_TYPE &&
-           !(surfaces.active() && t==IG::Node::eDEFORMABLE_SURFACE_TYPE) && sim.getNbActiveNodes(IG::Node::NodeType(t))) { fail("unsupported node",t); return false; }
+           !(surfaces.registered() && t==IG::Node::eDEFORMABLE_SURFACE_TYPE) && sim.getNbActiveNodes(IG::Node::NodeType(t))) { fail("unsupported node",t); return false; }
     for(PxU32 t=IG::Edge::eCONSTRAINT+1;t<IG::Edge::eEDGE_TYPE_COUNT;++t)
-        if(t!=IG::Edge::ePARTICLE_SYSTEM_CONTACT && !(volumes.hasFrame() && t==IG::Edge::eSOFT_BODY_CONTACT) &&
-           !(surfaces.active() && t==IG::Edge::eFEM_CLOTH_CONTACT) && sim.getNbActiveEdges(IG::Edge::EdgeType(t))) { fail("unsupported constraint",t); return false; }
+        if(t!=IG::Edge::ePARTICLE_SYSTEM_CONTACT && !(volumes.registered() && t==IG::Edge::eSOFT_BODY_CONTACT) &&
+           !(surfaces.registered() && t==IG::Edge::eFEM_CLOTH_CONTACT) && sim.getNbActiveEdges(IG::Edge::EdgeType(t))) { fail("unsupported constraint",t); return false; }
     if(!partition.update(events,&bucket,1,refresh.begin(),refresh.size()) || !partition.plan(plan,maxPartitions,&linked))
     {
         fail("contact partition");
@@ -1988,7 +1988,9 @@ bool readContacts(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanC
 bool captureParticles(Dy::Context& dynamics,NpScene& scene,PxPBDParticleSystem* const* systems,PxU32 count,bool rigid,float dt)
 {
     auto& d=static_cast<SceneDynamics&>(dynamics);
-    return d.particles.capture(scene,systems,count,rigid) && d.predictParticles(dt,scene.getScScene().getGravity());
+    if(!d.particles.capture(scene,systems,count,rigid)) return false;
+    if(!d.surfaces.active() && !d.volumes.hasFrame()) d.particles.mixed=false;
+    return d.predictParticles(dt,scene.getScScene().getGravity());
 }
 
 bool femCapacityExceeded(Dy::Context& dynamics)

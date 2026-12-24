@@ -162,7 +162,7 @@ bool SurfaceVolumeLinks::prepare(VkCommandBuffer target,const SurfaceLinks::Body
     {
         const PxU32 first=PxU32(total);
         for(const auto* item:vv[i].actor->vulkan().surfaceLinks)
-            if(item->edge!=PX_MAX_U32) total+=item->points.size();
+            if(item->edge!=PX_MAX_U32 && item->surface->vulkan().linkIndex!=PX_MAX_U32) total+=item->points.size();
         if(total>ctx.properties.limits.maxStorageBufferRange/sizeof(Pair)) return false;
         if(total>first && !batches.pushBack(Batch{i,first,PxU32(total)-first})) return false;
     }
@@ -191,6 +191,7 @@ bool SurfaceVolumeLinks::prepare(VkCommandBuffer target,const SurfaceLinks::Body
         {
             if(item->edge==PX_MAX_U32) continue;
             const PxU32 j=item->surface->vulkan().linkIndex;
+            if(j==PX_MAX_U32) continue;
             if(j>=ns || ss[j].actor!=item->surface) return false;
             const auto& g=static_cast<const PxTriangleMeshGeometry&>(item->surface->getShape()->getGeometry());
             const auto* tri=static_cast<const Gu::TriangleMesh*>(g.triangleMesh);

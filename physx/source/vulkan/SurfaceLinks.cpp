@@ -174,7 +174,7 @@ bool SurfaceLinks::prepare(VkCommandBuffer target,const Body* bodies,PxU32 count
             const auto* actor=bodies[i].actor;
             revisions[i]=actor->vulkan().linkRevision;
             for(const auto* link:actor->vulkan().links)
-                if(link->bound && link->actors[0]==actor) total+=link->points.size();
+                if(link->bound && link->actors[0]==actor && link->actors[1]->vulkan().linkIndex!=PX_MAX_U32) total+=link->points.size();
         }
         if(sizeof(Pair)*total>ctx.properties.limits.maxStorageBufferRange) return false;
         p.count=PxU32(total);
@@ -197,7 +197,7 @@ bool SurfaceLinks::prepare(VkCommandBuffer target,const Body* bodies,PxU32 count
             auto* actor=bodies[i].actor;
             for(auto* link:actor->vulkan().links)
             {
-                if(!link->bound || link->actors[0]!=actor) continue;
+                if(!link->bound || link->actors[0]!=actor || link->actors[1]->vulkan().linkIndex==PX_MAX_U32) continue;
                 for(PxU32 j=0;j<2;++j)
                 {
                     auto& end=*link->actors[j];

@@ -25,6 +25,13 @@ float3 accelerate(float3 v,float dt)
     return v*damping;
 }
 void fail(uint mask) { InterlockedOr(status[0],mask); }
+float3 clampSpeed(float3 v)
+{
+    float limit=p.limit<0?.8f*p.rest/p.dt:p.limit;
+    float m=square(v);
+    if(limit<3.402823466e38f && limit*limit<m) v*=limit*(1.f/max(sqrt(m),1.17549435e-38f));
+    return v;
+}
 void pre(uint i,float4 x,float4 vel)
 {
     bool tgs=(p.flags&1)!=0,adaptive=(p.flags&2)!=0,every=(p.flags&4)!=0;
@@ -46,9 +53,7 @@ void pre(uint i,float4 x,float4 vel)
     float3 dx=0;
     if(!tgs)
     {
-        float limit=p.limit<0?.8f*p.rest/p.dt:p.limit;
-        float m=square(v);
-        if(limit<3.402823466e38f && limit*limit<m) v*=limit*(1.f/max(sqrt(m),1.17549435e-38f));
+        v=clampSpeed(v);
         dx=v*p.dt;
         x.xyz+=dx;
         state[i]=x;
@@ -111,7 +116,7 @@ void finalize(uint i,float4 x,float4 v)
     if(!all(isfinite(v)) || !isfinite(m)) fail(16);
     state[p.n+i]=v;
 }
-// Swept bounds use the pre-solve positions. Reduce once per workgroup
+// PGS broad phase sees the pre-integrated positions. Reduce once per workgroup
 // before merging ordered floating-point keys across the dispatch.
 groupshared float3 low[128];
 groupshared float3 high[128];
@@ -130,11 +135,11 @@ void bounds(uint i,uint lane)
     if(p.stage==7 && valid)
     {
         float3 v=state[p.n+i].xyz;
-        float3 y=fma(v,p.dt.xxx,x);
-        float3 z=(p.flags&8)!=0?y:fma(gravity(),(p.dt*p.dt).xxx,y);
-        if(!all(isfinite(x)) || !all(isfinite(y)) || !all(isfinite(z))) fail(64);
-        low[lane]=min(x,min(y,z));
-        high[lane]=max(x,max(y,z));
+        if(state[i].w!=0) v=accelerate(v,p.dt);
+        float3 dx=clampSpeed(v)*p.dt;
+        float3 y=x+dx;
+        if(!all(isfinite(x)) || !all(isfinite(y))) fail(64);
+        low[lane]=high[lane]=y;
     }
     GroupMemoryBarrierWithGroupSync();
     for(uint width=64;width!=0; width>>=1)

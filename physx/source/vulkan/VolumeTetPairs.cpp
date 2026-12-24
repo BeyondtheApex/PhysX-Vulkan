@@ -167,6 +167,7 @@ bool VolumeTetPairs::stage(VkCommandBuffer target,const Body* bodies,PxU32 count
         {
             if(!link->bound || link->actors[0]!=actor) continue;
             PxU32 j=link->actors[1]->vulkan().batchIndex;
+            if(j==PX_MAX_U32) continue;
             if(j>=count || bodies[j].actor!=link->actors[1] ||
                !items.pushBack(Item{PxMin(i,j),PxMax(i,j),link,i>j})) return false;
             total+=link->points.size();

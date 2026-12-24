@@ -44,7 +44,8 @@ public:
     bool couple(TgsBodies&,PxU32 positions,PxU32 velocities,bool forces,SceneVolumes* volumes,
                 SceneParticles* particles=nullptr,bool standalone=false,SceneArticulations* links=nullptr,
                 const Buffer* prescribedStatus=nullptr,PxU32 nodes=0,bool frictionEveryIteration=false);
-    bool active() const { return frame || group; }
+    bool registered() const { return frame || group; }
+    bool active() const;
     bool run(PxU32& error,SceneVolumes* volumes=nullptr);
 };
 } }

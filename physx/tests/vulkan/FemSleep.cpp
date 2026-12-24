@@ -1,0 +1,369 @@
+// SPDX-License-Identifier: Apache-2.0
+// Public FEM active lists, wake transitions and cloth broad-phase callbacks.
+#include <PxPhysicsAPI.h>
+#include <extensions/PxDeformableVolumeExt.h>
+#include <initializer_list>
+#include <cstdio>
+#include <cstring>
+#ifdef TEST_CUDA
+#include <gpu/PxGpu.h>
+#include <cudamanager/PxCudaContext.h>
+#include <extensions/PxCudaHelpersExt.h>
+#else
+#include <PxVulkanDeformableVolume.h>
+#include <PxVulkanDeformableSurface.h>
+#include "RegressionDevice.h"
+#endif
+using namespace physx;
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable:4505)
+#endif
+#include "VolumePartners.h"
+#include "SurfacePinCases.h"
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+
+namespace {
+#ifdef TEST_CUDA
+using Context=PxCudaContextManager;
+struct Hook : PxGpuLoadHook
+{
+    const char* getPhysXGpuDllName() const override { return "PhysXGpu.dll"; }
+};
+#else
+using Context=PxVulkanContext;
+#endif
+
+struct Recorder
+{
+    FILE* file;
+    PxU32 index=0,mode=0,scenario=0,updates=0,frame=0,field=0,over=0;
+    float peak=0;
+    bool add(const void* ptr,size_t bytes)
+    {
+        if(bytes%sizeof(float) || bytes>64) return false;
+        const PxU32 n=PxU32(bytes/sizeof(float));
+        float actual[16];
+        std::memcpy(actual,ptr,bytes);
+        for(PxU32 i=0;i<n;++i) if(!PxIsFinite(actual[i])) return false;
+#ifdef TEST_CUDA
+        if(std::fwrite(actual,sizeof(float),n,file)!=n) return false;
+#else
+        float stock[16];
+        if(std::fread(stock,sizeof(float),n,file)!=n) return false;
+        for(PxU32 i=0;i<n;++i)
+        {
+            if(!PxIsFinite(stock[i])) return false;
+            const float d=PxAbs(actual[i]-stock[i]);
+            peak=PxMax(peak,d);
+            if(d>1.e-5f)
+            {
+                if(!over) std::printf("First difference mode=%u case=%u updates=%u frame=%u field=%u %.9g vs %.9g\n",
+                                      mode,scenario,updates,frame,field+i,actual[i],stock[i]);
+                ++over;
+            }
+        }
+#endif
+        field+=n;
+        index+=n;
+        return true;
+    }
+};
+
+struct Events : PxSimulationFilterCallback
+{
+    PxU32 found=0,lost=0;
+    PxFilterFlags pairFound(PxU64,PxFilterObjectAttributes,PxFilterData,const PxActor*,const PxShape*,
+                            PxFilterObjectAttributes,PxFilterData,const PxActor*,const PxShape*,PxPairFlags& flags) override
+    {
+        flags=PxPairFlag::eCONTACT_DEFAULT;
+        ++found;
+        return PxFilterFlag::eNOTIFY;
+    }
+    void pairLost(PxU64,PxFilterObjectAttributes,PxFilterData,PxFilterObjectAttributes,PxFilterData,bool removed) override
+    {
+        if(!removed) ++lost;
+    }
+    bool statusChange(PxU64&,PxPairFlags&,PxFilterFlags&) override { return false; }
+};
+
+struct Actor
+{
+    PxDeformableVolume* body=nullptr;
+    PxDeformableVolumeMesh* asset=nullptr;
+    PxVec4 *p=nullptr,*v=nullptr,*c=nullptr,*r=nullptr;
+    PxCudaContextManager* cuda=nullptr;
+    ~Actor()
+    {
+#ifdef TEST_CUDA
+        if(p) PX_EXT_PINNED_MEMORY_FREE(*cuda,p);
+        if(v) PX_EXT_PINNED_MEMORY_FREE(*cuda,v);
+        if(c) PX_EXT_PINNED_MEMORY_FREE(*cuda,c);
+        if(r) PX_EXT_PINNED_MEMORY_FREE(*cuda,r);
+#else
+        PxFreeVulkanVolumeHostMirror(p,v,c,r);
+#endif
+        PX_RELEASE(body);
+        PX_RELEASE(asset);
+    }
+    bool sample(Recorder& out)
+    {
+#ifdef TEST_CUDA
+        cuda->acquireContext();
+        auto* driver=cuda->getCudaContext();
+        auto copy=[&](PxVec4* dst,PxVec4* src){
+            return driver->memcpyDtoH(dst,reinterpret_cast<CUdeviceptr>(src),64)==0;
+        };
+        bool ok=copy(p,body->getSimPositionInvMassBufferD()) && copy(v,body->getSimVelocityBufferD()) &&
+                copy(c,body->getPositionInvMassBufferD()) && copy(r,body->getRestPositionBufferD());
+        cuda->releaseContext();
+        if(!ok) return false;
+#else
+        const PxVulkanVolumeHostData view={p,v,c,r,4,4};
+        if(!PxDownloadVulkanVolumeData(*body,view,PxDeformableVolumeDataFlag::eALL)) return false;
+#endif
+        const auto b=body->getWorldBounds(1.f);
+        if(b.isEmpty() || !b.isValid()) return false;
+        for(auto* values:{p,v,c,r}) if(!out.add(values,64)) return false;
+        const float extra[]={b.minimum.x,b.minimum.y,b.minimum.z,b.maximum.x,b.maximum.y,b.maximum.z,
+                             body->getWakeCounter(),float(body->isSleeping())};
+        return out.add(extra,sizeof(extra));
+    }
+};
+
+bool transfer(Context& context,PxDeformableSurface& actor,PxVec4* state,bool upload)
+{
+    const auto all=PxDeformableSurfaceDataFlag::eALL;
+#ifdef TEST_CUDA
+    context.acquireContext();
+    auto* cuda=context.getCudaContext();
+    PxVec4* fields[]={actor.getPositionInvMassBufferD(),actor.getVelocityBufferD(),actor.getRestPositionBufferD()};
+    bool ok=true;
+    for(PxU32 i=0;i<3;++i)
+    {
+        const auto device=reinterpret_cast<CUdeviceptr>(fields[i]);
+        auto* host=state+3*i;
+        ok&=(upload?cuda->memcpyHtoD(device,host,48):cuda->memcpyDtoH(host,device,48))==0;
+    }
+    context.releaseContext();
+    if(upload && ok) actor.markDirty(all);
+    return ok;
+#else
+    PX_UNUSED(context);
+    PxVulkanSurfaceHostData data={state,state+3,state+6,3};
+    return upload?PxUploadVulkanSurfaceData(actor,data,all):PxDownloadVulkanSurfaceData(actor,data,all);
+#endif
+}
+
+enum class Case { Alone, Static, Dynamic, Impact, DisableSleep, WithSurface, WithVolume, Scan, Initial };
+
+bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU32 mode,Case kind,PxU32 updates=0)
+{
+    PxSceneDesc desc(sdk.getTolerancesScale());
+    desc.gravity=PxVec3(0.f);
+    desc.cpuDispatcher=&cpu;
+    out.mode=mode;
+    out.scenario=PxU32(kind);
+    out.updates=updates;
+    const bool sweep=kind==Case::Scan || kind==Case::Initial;
+    const bool moving=kind==Case::Dynamic || kind==Case::Impact || kind==Case::DisableSleep;
+    const bool paired=kind==Case::WithSurface || kind==Case::WithVolume;
+    Events events;
+    desc.filterShader=PxDefaultSimulationFilterShader;
+    if(moving || kind==Case::Static || sweep)
+    {
+        desc.filterShader=[](PxFilterObjectAttributes,PxFilterData,PxFilterObjectAttributes,PxFilterData,
+                             PxPairFlags& flags,const void*,PxU32)->PxFilterFlags {
+            flags=PxPairFlag::eCONTACT_DEFAULT;
+            return PxFilterFlag::eNOTIFY;
+        };
+        desc.filterCallback=&events;
+    }
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    if(kind==Case::DisableSleep) desc.flags|=PxSceneFlag::eDISABLE_SLEEPING;
+    desc.solverType=(mode&1)?PxSolverType::eTGS:PxSolverType::ePGS;
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+    struct Owner { PxScene* scene; ~Owner(){ PX_RELEASE(scene); } };
+#ifdef TEST_CUDA
+    desc.cudaContextManager=&context;
+    Owner world{sdk.createScene(desc)};
+#else
+    Owner world{PxCreateVulkanScene(sdk,desc,context)};
+#endif
+    if(!world.scene) return false;
+    const bool volume=(mode&2)!=0;
+    auto& scene=*world.scene;
+    const float drift=sweep?0.f:.015625f;
+    const PxU32 setup=(mode&1)?11:0;
+    struct Fixture
+    {
+        Actor a;
+        PxVec4 state[9];
+        PxDeformableSurface* cloth=nullptr;
+        ~Fixture(){ PX_RELEASE(cloth); }
+        PxDeformableBody& body() const { return a.body?static_cast<PxDeformableBody&>(*a.body):*cloth; }
+    } primary,sibling;
+    struct Target
+    {
+        PxRigidActor* rigid=nullptr;
+        ~Target() { PX_RELEASE(rigid); }
+    } target;
+    auto initialize=[&](Fixture& sample,bool isVolume,float speed,float offset){
+        auto& state=sample.state;
+        auto& a=sample.a;
+        if(isVolume)
+        {
+#ifdef TEST_CUDA
+            a.cuda=&context;
+            a.body=sdk.createDeformableVolume(context);
+#else
+            a.body=PxCreateVulkanDeformableVolume(sdk,context);
+#endif
+            if(!a.body || !attachPartner(sdk,scene,*a.body,0,0,a.asset)) return false;
+            PxDeformableVolumeExt::allocateAndInitializeHostMirror(*a.body,a.cuda,a.p,a.v,a.c,a.r);
+            if(!a.p || !a.v || !a.c || !a.r) return false;
+            PxDeformableVolumeExt::transform(*a.body,PxTransform(PxVec3(offset,2,0)),1.f,a.p,a.v,a.c,a.r);
+            PxDeformableVolumeExt::updateMass(*a.body,100.f,50.f,a.p);
+            for(PxU32 i=0;i<4;++i) a.v[i]=PxVec4(speed,0,0,a.v[i].w);
+            PxDeformableVolumeExt::copyToDevice(*a.body,PxDeformableVolumeDataFlag::eALL,a.p,a.v,a.c,a.r);
+        }
+        else
+        {
+#ifdef TEST_CUDA
+            sample.cloth=sdk.createDeformableSurface(context);
+#else
+            sample.cloth=PxCreateVulkanDeformableSurface(sdk,context);
+#endif
+            if(!sample.cloth || !setupPinnedSurface(sdk,*sample.cloth,scene,setup,state,1,offset)) return false;
+            for(PxU32 i=0;i<3;++i) state[i+3].x=speed;
+            if(!transfer(context,*sample.cloth,state,true)) return false;
+        }
+        return true;
+    };
+    if(!initialize(primary,volume,drift,0)) return false;
+    if(paired && !initialize(sibling,kind==Case::WithVolume,.625f,8.f)) return false;
+    auto sampleState=[&](Fixture& sample){
+        if(sample.a.body) return sample.a.sample(out);
+        auto& state=sample.state;
+        auto& item=*sample.cloth;
+        if(!transfer(context,item,state,false)) return false;
+        for(PxU32 i=0;i<9;i+=3) if(!out.add(state+i,48)) return false;
+        const auto b=item.getWorldBounds(1.f);
+        const float extra[]={b.minimum.x,b.minimum.y,b.minimum.z,b.maximum.x,b.maximum.y,b.maximum.z,
+                              item.getWakeCounter(),float(item.isSleeping())};
+        return out.add(extra,sizeof(extra));
+    };
+    const PxTransform pose(PxVec3(64,64,64));
+    auto& body=primary.body();
+    body.setSleepThreshold(.25f);
+    body.setSettlingThreshold(.25f);
+    body.setSettlingDamping(0.f);
+    body.setWakeCounter(sweep?.4f:1.f/64.f);
+    if(sweep) primary.cloth->setNbCollisionPairUpdatesPerTimestep(updates);
+    if(moving || kind==Case::Static || sweep)
+    {
+        target.rigid=moving?static_cast<PxRigidActor*>(sdk.createRigidDynamic(pose)):sdk.createRigidStatic(pose);
+        auto* mat=sdk.createMaterial(.3f,.2f,0.f);
+        if(!mat) return false;
+        auto* shape=sdk.createShape(PxSphereGeometry(.25f),*mat,true);
+        mat->release();
+        const bool ok=target.rigid && shape && target.rigid->attachShape(*shape) && scene.addActor(*target.rigid);
+        PX_RELEASE(shape);
+        if(!ok) return false;
+        if(moving) static_cast<PxRigidDynamic*>(target.rigid)->setLinearVelocity(PxVec3(1,0,0));
+    }
+    for(PxU32 f=0;f<16;++f)
+    {
+        out.frame=f;
+        out.field=0;
+        if(sweep)
+        {
+            const float gap=.09375f+.03125f*(kind==Case::Initial?float(f):PxAbs(float(f)-8.f));
+            target.rigid->setGlobalPose(PxTransform(PxVec3(.25f,.25f,-.25f-gap)));
+        }
+        else if(f==7 && kind==Case::Impact)
+        {
+            const PxVec3 at=volume?PxVec3(0,2,-.234375f):PxVec3(.25f,.25f,-.234375f);
+            target.rigid->setGlobalPose(PxTransform(at));
+        }
+        if(!sweep && f==8) scene.setGravity(PxVec3(0,-9.8125f,0));
+        if(!sweep && f==(kind==Case::Impact?15u:12u)) body.setWakeCounter(.4f);
+        PxU32 status=0;
+        if(!scene.simulate(1.f/128.f) || !scene.fetchResults(true,&status) || status) return false;
+        if(!sampleState(primary) || (paired && !sampleState(sibling))) return false;
+        if(target.rigid)
+        {
+            const auto x=target.rigid->getGlobalPose();
+            const auto* driver=moving?static_cast<PxRigidDynamic*>(target.rigid):nullptr;
+            const auto v=moving?driver->getLinearVelocity():PxVec3(0.f);
+            const auto w=moving?driver->getAngularVelocity():PxVec3(0.f);
+            const float data[]={x.p.x,x.p.y,x.p.z,x.q.x,x.q.y,x.q.z,x.q.w,v.x,v.y,v.z,w.x,w.y,w.z,
+                                float(moving && driver->isSleeping()),float(events.found),float(events.lost)};
+            if(!out.add(data,sizeof(data))) return false;
+        }
+    }
+    return true;
+}
+
+int run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file)
+{
+    Recorder out{file};
+    for(PxU32 mode=0;mode<4;++mode)
+        for(Case kind:{Case::Alone,Case::Static,Case::Dynamic,Case::Impact,Case::DisableSleep,Case::WithSurface,Case::WithVolume})
+            if(!test(sdk,context,cpu,out,mode,kind)) return 1;
+    for(PxU32 mode=0;mode<2;++mode)
+        for(PxU32 updates:{0u,2u,4u})
+            for(Case kind:{Case::Scan,Case::Initial})
+                if(!test(sdk,context,cpu,out,mode,kind,updates)) return 1;
+    if(out.index!=49024 || std::ftell(file)!=196096) return 1;
+#ifndef TEST_CUDA
+    if(std::fgetc(file)!=EOF || std::ferror(file)) return 1;
+    std::printf("FEM sleep and bounds %u/%u above 1e-5 max %.9g\n",out.over,out.index,out.peak);
+#endif
+    return out.over?2:0;
+}
+
+}
+
+int main(int argc,char** argv)
+{
+#ifdef TEST_CUDA
+    if(argc!=2) return 1;
+#else
+    if(!regressionDevice::parse(argc,argv,2)) return 1;
+#endif
+    PxDefaultAllocator allocator;
+    PxDefaultErrorCallback errors;
+    auto* base=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,errors);
+    if(!base) return 1;
+#ifdef TEST_CUDA
+    Hook hook;
+    PxSetPhysXGpuLoadHook(&hook);
+#endif
+    auto* sdk=PxCreatePhysics(PX_PHYSICS_VERSION,*base,PxTolerancesScale());
+    auto* cpu=PxDefaultCpuDispatcherCreate(2);
+#ifdef TEST_CUDA
+    auto* ctx=PxCreateCudaContextManager(*base,PxCudaContextManagerDesc());
+    bool ok=ctx && ctx->contextIsValid();
+#else
+    regressionDevice::config.enableValidation=true;
+    auto* ctx=PxCreateVulkanContext(*base,regressionDevice::config);
+    if(ctx) regressionDevice::report(*ctx);
+    bool ok=ctx!=nullptr;
+#endif
+    FILE* file=nullptr;
+#ifdef TEST_CUDA
+    const char* access="wbx";
+#else
+    const char* access="rb";
+#endif
+    int result=ok && sdk && cpu && !fopen_s(&file,argv[1],access)?run(*sdk,*ctx,*cpu,file):1;
+    if(file && std::fclose(file)) result=1;
+    PX_RELEASE(cpu);
+    PX_RELEASE(ctx);
+    PX_RELEASE(sdk);
+    base->release();
+    return result;
+}

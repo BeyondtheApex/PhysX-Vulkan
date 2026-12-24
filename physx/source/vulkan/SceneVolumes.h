@@ -22,7 +22,8 @@ class VolumeParticles;
 class SceneVolumes : private IslandIterations
 {
     struct Frame;
-    PxArray<Frame*> frames;
+    // Ownership is independent of this step's dense list of active volumes.
+    PxArray<Frame*> members,frames;
     PxArray<VolumePairs::Body> bodies;
     PxArray<VolumePairs::Edge> edges;
     PxArray<VolumeRigid::Shape> shapes;
@@ -53,6 +54,7 @@ public:
     SceneVolumes(const SceneVolumes&)=delete;
     SceneVolumes& operator=(const SceneVolumes&)=delete;
     ~SceneVolumes();
+    bool registered() const { return !members.empty(); }
     bool hasFrame() const { return !frames.empty(); }
     void remove(NpDeformableVolume& actor);
     bool collect(IG::SimpleIslandManager&,PxsContext&,SceneSDF&);

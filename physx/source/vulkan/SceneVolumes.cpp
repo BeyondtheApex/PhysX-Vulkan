@@ -381,16 +381,17 @@ SceneVolumes::~SceneVolumes()
     PX_DELETE(surfaceContacts);
     PX_DELETE(particleContacts);
     PX_DELETE(pairs);
-    for(auto* frame:frames) PX_DELETE(frame);
+    for(auto* frame:members) PX_DELETE(frame);
 }
 void SceneVolumes::remove(NpDeformableVolume& actor)
 {
-    for(PxU32 i=0;i<frames.size();++i)
+    for(PxU32 i=0;i<members.size();++i)
     {
-        auto* frame=frames[i];
+        auto* frame=members[i];
         if(&frame->actor!=&actor) continue;
         if(frame->initialized) actor.getCore().getCore().dirtyFlags=Field::eALL;
-        frames.replaceWithLast(i);
+        frames.findAndReplaceWithLast(frame);
+        members.replaceWithLast(i);
         PX_DELETE(frame);
         if(pairs) pairs->invalidate();
         if(tetPairs) tetPairs->invalidate();
@@ -402,7 +403,7 @@ void SceneVolumes::remove(NpDeformableVolume& actor)
 bool SceneVolumes::attach(NpScene& scene,NpDeformableVolume& actor)
 {
     Frame* frame=nullptr;
-    for(auto* f:frames)
+    for(auto* f:members)
         if(&f->actor==&actor) { frame=f; break; }
     auto& state=actor.vulkan();
     const auto& core=actor.getCore().getCore();
@@ -424,7 +425,7 @@ bool SceneVolumes::attach(NpScene& scene,NpDeformableVolume& actor)
     if(!frame)
     {
         frame=PX_NEW(Frame)(actor);
-        if(!frame || !frame->init(scene,materials.begin(),count) || !frames.pushBack(frame))
+        if(!frame || !frame->init(scene,materials.begin(),count) || !members.pushBack(frame))
         {
             PX_DELETE(frame);
             return reject("cannot prepare cooked volume geometry or allocate device state.");
@@ -477,6 +478,7 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
             return false;
         for(auto* surface:surfaces)
         {
+            if(static_cast<NpDeformableSurface*>(surface)->vulkan().linkIndex==PX_MAX_U32) continue;
             PxU32 p,v;
             surface->getSolverIterationCounts(p,v);
             pos=PxMax(pos,p);
@@ -488,24 +490,43 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
     {
         auto& actor=static_cast<NpDeformableVolume&>(*actors[i]);
         if(!attach(scene,actor)) return false;
+    }
+    if(members.size()!=count || !frames.reserve(count)) return reject("volume registration mismatch.");
+    frames.clear();
+    bool changed=false;
+    for(auto* member:members)
+    {
+        auto& actor=member->actor;
+        auto& state=actor.vulkan();
+        // Keep sleeping bounds in broad phase. Nodes woken there join
+        // the GPU active list on the next pre-integration, as in CUDA.
+        const bool active=member->disableSleep || state.wakeDirty || !state.sleeping();
+        const PxU32 index=active?frames.size():PX_MAX_U32;
+        // activateSoftbody reloads the device counter from the public one.
+        if(active && state.batchIndex==PX_MAX_U32) state.wakeDirty=true;
+        changed|=state.batchIndex!=index;
+        state.batchIndex=index;
+        if(!active) continue;
+        frames.pushBack(member);
         if(!actor.vulkan().tetAttachments.empty()) hasTetPairs=broad=true;
         const PxU32 iterations=actor.getCore().getCore().solverIterationCounts;
         pos=PxMax(pos,iterations&255);
         vel=PxMax(vel,iterations>>8);
     }
-    if(frames.size()!=count || !pos || !bodies.resize(count)) return reject("volume registration mismatch.");
-    auto& stream=frames[0]->pass;
-    if(!broad)
+    if(changed)
     {
-        auto& a=frames[0]->actor.vulkan();
-        a.element->isolate();
-        if(!frames[0]->disableSleep && a.sleeping() && !a.wakeDirty) return true;
+        if(pairs) pairs->invalidate();
+        if(tetPairs) tetPairs->invalidate();
     }
+    count=frames.size();
+    if(!count) return true;
+    if(!pos || !bodies.resize(count)) return reject("volume registration mismatch.");
+    auto& stream=frames[0]->pass;
+    if(!broad) frames[0]->actor.vulkan().element->isolate();
     if(!stream.begin()) return false;
     for(PxU32 i=0;i<count;++i)
     {
         auto& f=*frames[i];
-        f.actor.vulkan().batchIndex=i;
         if(!f.record(stream.cmd,scene,tgs,substeps,dt,pos)) return reject("volume prediction failed.");
         if(broad) f.readPrediction(stream.cmd);
     }
@@ -533,6 +554,7 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll,Scene
         for(auto* base:surfaces)
         {
             auto* surface=static_cast<NpDeformableSurface*>(base);
+            if(surface->vulkan().linkIndex==PX_MAX_U32) continue;
             for(auto* frame:frames)
             {
                 const auto flags=femPairFlags(surface->getCore(),frame->actor.getCore());
@@ -562,10 +584,12 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll,Scene
                 auto& other=first?pair->getShape1():pair->getShape0();
                 if(source.getActorType()!=PxActorType::eDEFORMABLE_VOLUME) return false;
                 const PxU32 a=static_cast<VolumeElement&>(source).index();
+                if(a==PX_MAX_U32) { GET_NEXT_ISLAND_EDGE continue; }
                 if(a>=frames.size()) return false;
                 if(other.getActor().getActorType()==PxActorType::eDEFORMABLE_VOLUME)
                 {
                     const PxU32 b=static_cast<VolumeElement&>(other.getActor()).index();
+                    if(b==PX_MAX_U32) { GET_NEXT_ISLAND_EDGE continue; }
                     if(a==b || b>=frames.size() || !edges.pushBack(VolumePairs::Edge{a,b})) return false;
                 }
                 else if(!other.getActor().isParticleSystem() &&
