@@ -32,3 +32,5 @@ Direct 预热后，使用 PxSubmitVulkanArticulationWrite 提交关节位置和�
 `Run-Windows.ps1` 对同一份原版参考分别执行普通模式及十个 `_device` 客户端。运动学、载荷、质心、重绑、主机目标共 119808 项逐位相同。普通模式重绑及主机目标的 8 和 28 项差异仍保留。关节重排和碰撞两组共 9344 项逐位相同，连续驱动 9408 项逐位相同，矩阵 18816 项峰 1.36e−7，状态 14240 项峰 5.96e−8。多腱重写的独立诊断当前失败。
 
 `SurfaceParticleMany.cpp` 在原有场景外增加四轮 Direct 恢复测试。使用预先写入的 0.03125 速度增量，核对失败时的刚体速度、加速度、质量矩阵、关节速度、D6、接触及摩擦。重试后竖直速度 0.0390625，角速度 0.015625。四轮共 131776 个布料及粒子分量与原版控制逐位一致。原有插入前禁用场景的 197 项超差仍报失败。
+
+调用 PxSubmitVulkanArticulationData 提交 eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION 前，必须启用 Direct、所有在场树均完成驻留且没有待传播的运动学写入。每次插入新树后先完成一次模拟。设备数据指定的树集合在 GPU 上整批验证，成功后才向后续读取公开重算的连杆速度，失败时保持原速度。需要主机回执或尚未驻留时使用 PxComputeVulkanArticulationData。异步请求不能用来替代 eUPDATE_KINEMATIC。

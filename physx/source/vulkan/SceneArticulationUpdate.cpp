@@ -211,8 +211,11 @@ bool SceneArticulationUpdate::enqueue(NpScene& scene,SceneArticulationRead& regi
 {
     using Op=PxArticulationGPUAPIComputeType;
     if(registry.needsUpdate || request.completionStatus || !request.signal ||
-       request.statusOffset==VK_WHOLE_SIZE || request.type==Op::eUPDATE_KINEMATIC ||
-       request.type==Op::eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION) return false;
+       request.statusOffset==VK_WHOLE_SIZE || request.type==Op::eUPDATE_KINEMATIC) return false;
+    // Coriolis publishes link velocities. A device-selected set can only
+    // commit asynchronously if every selectable tree owns resident rows.
+    if(request.type==Op::eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION &&
+       (!registry.state || !registry.state->handle)) return false;
     // A previous submission can be waiting for work from the caller.
     // Reclaim only completed slots and release surplus storage after bursts.
     SceneArticulationUpdate* pass=nullptr;
@@ -311,7 +314,11 @@ bool SceneArticulationUpdate::record(NpScene& scene,SceneArticulationRead& regis
     else p.count=p.capacity;
     PxU64 links=0;
     for(const auto& e:registry.objects)
-        if(e.owner && (!p.automatic || e.kinematic)) links+=e.owner->getNbBodies();
+        if(e.owner && (!p.automatic || e.kinematic))
+        {
+            if(asynchronous && p.operation==3 && !e.published) return false;
+            links+=e.owner->getNbBodies();
+        }
     if(!request && !links) { registry.needsUpdate=false; return true; }
     const PxU64 rows=1+17*links+p.capacity+(p.operation && !columns?p.count:0);
     if(rows>limit/16 || !wait() || (!pipeline && !init()) || !reserve(PxU32(rows*4),0)) return false;
@@ -414,13 +421,14 @@ bool SceneArticulationUpdate::record(NpScene& scene,SceneArticulationRead& regis
         else vkCmdDispatch(cmd,p.operation?width:1,p.operation?height:1,1);
         updateBarrier(cmd);
     }
-    // The clean read-only path never records shape updates or publishes
-    // SDK state. Stage 2 owns the device status and all-or-nothing output.
+    // Stage 4 checks the same transaction status as stage 2. Queue order
+    // exposes the committed velocities to dependent reads, without copying
+    // claims or link motion to the host for a clean, resident request.
+    const bool publishState=registry.needsUpdate || p.operation==3;
+    if(deviceState && publishState) transfer(4);
     if(asynchronous) return submitRead(before,after);
     if(deviceState)
     {
-        const bool publishState=registry.needsUpdate || p.operation==3;
-        if(publishState) transfer(4);
         // Download transaction status and per-tree claims, never the
         // link motion of a published tree. A new tree may still use its
         // SDK seed before its first successful simulation.

@@ -47,7 +47,7 @@ RTX 3070 Laptop 上，普通凸核、平面、网格及平坦高度场的公开�
 
 ### 多关节体异步只读提交
 
-[PxSubmitVulkanArticulationData](include/PxVulkanDirectGPUAPI.h) 在场景两步之间持有独占访问时提交只读计算。支持稠密雅可比、质量矩阵、重力补偿、两种参考系质心及质心动量。每个未完成请求保留独立快照、暂存和命令资源。返回 true 表示已提交。等待二进制信号量再读独立状态字，状态正常后才能使用输出。跨队列的调用者仍需保证队列族所有权及对象存活。无有效信号或状态字、待传播编辑、主机回执、更新运动学及需发布状态的科氏项会拒绝。保留原有 PxComputeVulkanArticulationData 同步调用和 ABI。[独立程序](tests/vulkan/ArticulationSubmitClient.cpp) 校验编辑前后输出、失败原子性和生产者等待。数值对照为已有 Vulkan 阻塞接口和解析检查，尚需端到端跨设备计时。
+[PxSubmitVulkanArticulationData](include/PxVulkanDirectGPUAPI.h) 在场景两步之间持有独占访问时提交计算。只读操作支持稠密雅可比、质量矩阵、重力补偿、两种参考系质心及质心动量。Direct 场景中全部关节树已驻留时还可提交科氏力和离心力补偿，成功时同时发布重算后的连杆速度。每个未完成请求保留独立快照、暂存和命令资源。返回 true 表示已提交。等待二进制信号量再读独立状态字，状态正常后才能使用输出。跨队列的调用者仍需保证队列族所有权及对象存活。无有效信号或状态字、待传播编辑、主机回执或异步更新运动学会拒绝。刚插入新树时先完成一次模拟再异步提交科氏项。保留原有 PxComputeVulkanArticulationData 同步调用和 ABI。[独立程序](tests/vulkan/ArticulationSubmitClient.cpp) 校验编辑前后输出、失败原子性和生产者等待。数值对照为已有 Vulkan 阻塞接口和解析检查，尚需端到端跨设备计时。
 
 ## 其他 Windows 显卡离线验证
 

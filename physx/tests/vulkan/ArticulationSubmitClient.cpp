@@ -54,7 +54,7 @@ struct Fixture
         for(auto s:chain) if(s) vkDestroySemaphore(device,s,nullptr);
     }
 
-    bool setup(PxPhysics& sdk,PxCpuDispatcher& cpu,PxVulkanContext& ctx,bool direct=false)
+    bool setup(PxPhysics& sdk,PxCpuDispatcher& cpu,PxVulkanContext& ctx,bool direct=false,bool clamp=false)
     {
         const auto d=PxGetVulkanDevice(ctx);
         device=d.device;
@@ -78,8 +78,9 @@ struct Fixture
             root->setMass(2);
             link->setMass(2);
             auto* inbound=link->getInboundJoint();
-            inbound->setJointType(PxArticulationJointType::ePRISMATIC);
-            inbound->setMotion(PxArticulationAxis::eY,PxArticulationMotion::eFREE);
+            inbound->setJointType(clamp?PxArticulationJointType::eREVOLUTE:PxArticulationJointType::ePRISMATIC);
+            inbound->setMotion(clamp?PxArticulationAxis::eTWIST:PxArticulationAxis::eY,PxArticulationMotion::eFREE);
+            if(clamp) inbound->setMaxJointVelocity(PxArticulationAxis::eTWIST,.75f);
             inbound->setParentPose(PxTransform(PxVec3(1,0,0)));
             if(!scene->addArticulation(*tree)) return false;
         }
@@ -723,6 +724,98 @@ struct Fixture
         return true;
     }
 
+    bool coriolis(PxVulkanContext& ctx)
+    {
+        using Write=PxArticulationGPUAPIWriteType;
+        auto* data=static_cast<PxU32*>(src.mapped);
+        auto bias=[&](PxU32 job) {
+            auto r=request(job,true);
+            r.type=Op::eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION;
+            return r;
+        };
+        auto put=[&](Write::Enum type,PxVec3 value) {
+            PxVulkanArticulationWrite w;
+            w.type=type;
+            w.count=1;
+            w.indices=host.buffer;
+            w.indexBytes=8;
+            w.indexOffset=4;
+            w.data=src.buffer;
+            w.dataBytes=12;
+            std::memcpy(data,&value,12);
+            return PxSetVulkanArticulationData(*scene,ctx,w);
+        };
+        const auto step=[&](){return scene->simulate(1.f/64.f) && scene->fetchResults(true);};
+        if(!step()) return false;
+        const PxU32 id=trees[1]->getGPUIndex();
+        scene->removeArticulation(*trees[1]);
+        if(!scene->addArticulation(*trees[1]) || trees[1]->getGPUIndex()!=id ||
+           PxSubmitVulkanArticulationData(*scene,ctx,bias(0)) || !step()) return false;
+        for(PxU32 round=0;round<3;++round)
+        {
+            if(!put(Write::eROOT_LINEAR_VELOCITY,PxVec3(0)) || !put(Write::eROOT_ANGULAR_VELOCITY,PxVec3(0,0,1)) ||
+               !put(Write::eJOINT_VELOCITY,PxVec3(2,0,0)) || PxSubmitVulkanArticulationData(*scene,ctx,bias(0)))
+                return false;
+            auto sync=request(0,false);
+            sync.count=1;
+            sync.indexOffset=4;
+            sync.type=Op::eUPDATE_KINEMATIC;
+            if(!PxComputeVulkanArticulationData(*scene,ctx,sync)) return false;
+            std::memset(data,0xcd,4*words*jobs);
+            if(!submitBatch(ctx,round!=1,round+1,[&](bool delayed) {
+                for(PxU32 j=0;j<jobs;++j)
+                {
+                    auto q=bias(j);
+                    if(delayed) q.wait=VK_NULL_HANDLE;
+                    if(j==1 || j==3)
+                    {
+                        PxVulkanArticulationRead r;
+                        r.type=PxArticulationGPUAPIReadType::eLINK_ANGULAR_VELOCITY;
+                        r.indices=q.indices;
+                        r.indexBytes=q.indexBytes;
+                        r.indexOffset=4;
+                        r.count=1;
+                        r.data=q.data;
+                        r.dataBytes=q.dataBytes;
+                        r.dataOffset=q.dataOffset;
+                        r.statusOffset=q.statusOffset;
+                        r.wait=q.wait;
+                        r.signal=q.signal;
+                        if(!PxGetVulkanArticulationData(*scene,ctx,r)) return false;
+                    }
+                    else
+                    {
+                        if(!j) q.indexOffset=4;
+                        if(!PxSubmitVulkanArticulationData(*scene,ctx,q)) return false;
+                    }
+                }
+                return true;
+            },round==2)) return false;
+            for(PxU32 j=0;j<jobs;++j)
+            {
+                const bool invalid=j==0 || j==jobs-1;
+                const auto* row=data+j*words;
+                if(row[0]!=(invalid?1u<<24:0) || row[1]!=0xcdcdcdcdu) return false;
+                if(invalid)
+                {
+                    for(PxU32 i=2;i<words;++i) if(row[i]!=0xcdcdcdcdu) return false;
+                    continue;
+                }
+                auto get=[&](PxU32 n) { float x; std::memcpy(&x,row+2+n,4); return x; };
+                // The revolute tip starts at wx=2. Only a successful
+                // compensation clamps it to .75. The root spins about Z
+                // at 1 rad/s with a mass of 2 at X=1 and unit tip inertia.
+                if(j==1 || j==3)
+                {
+                    if(get(3)!=(j==1?2.f:.75f)) return false;
+                }
+                else if(get(cols)!=-2.f || get(cols+4)!=.75f || get(0)!=0.f || get(2*cols)!=0.f) return false;
+            }
+            std::printf("Resident Coriolis round %u passed with validation and velocity publication\n",round);
+        }
+        return true;
+    }
+
     bool writes(PxVulkanContext& ctx)
     {
         using Write=PxArticulationGPUAPIWriteType;
@@ -1048,6 +1141,8 @@ int main(int argc,char** argv)
            test.linkReads(*ctx) && test.sdfReads(*sdk,*ctx);
         Fixture direct;
         ok=ok && direct.setup(*sdk,*cpu,*ctx,true) && direct.writes(*ctx);
+        Fixture bias;
+        ok=ok && bias.setup(*sdk,*cpu,*ctx,true,true) && bias.coriolis(*ctx);
         Fixture rigid;
         ok=ok && rigid.setup(*sdk,*cpu,*ctx,true) && rigid.rigidWrites(*sdk,*ctx);
         Fixture pose;

@@ -137,7 +137,9 @@ template<PxU32 Width> struct DirectAPI
             if(!PxGetVulkanArticulationData(scene,ctx,r)) return false;
         }
         else if(!PxComputeVulkanArticulationData(scene,ctx,r) ||
-                (type!=Op::eUPDATE_KINEMATIC && type!=Op::eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION &&
+                (type!=Op::eUPDATE_KINEMATIC &&
+                 (type!=Op::eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION ||
+                  scene.getFlags().isSet(PxSceneFlag::eENABLE_DIRECT_GPU_API)) &&
                  !asynchronous(r,p))) return false;
         std::memcpy(&p,buf.mapped,sizeof(p));
         return true;

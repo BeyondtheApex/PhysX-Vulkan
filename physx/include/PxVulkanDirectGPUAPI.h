@@ -162,11 +162,13 @@ struct PxVulkanArticulationCompute
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxComputeVulkanArticulationData(
     PxScene& scene, PxVulkanContext& context, const PxVulkanArticulationCompute& request);
 
-// Asynchronous read-only counterpart for dense Jacobians, mass matrices,
-// gravity compensation, COMs and centroidal momentum. Submit between steps,
-// with exclusive scene access. Finish pending root or joint edits first
-// using eUPDATE_KINEMATIC or simulation. Updates and Coriolis compensation
-// publish link state and require PxComputeVulkanArticulationData.
+// Submit between steps with exclusive scene access. Finish pending root
+// or joint edits first using synchronous eUPDATE_KINEMATIC or simulation.
+// Dense Jacobians, mass matrices, gravity compensation, COMs and centroidal
+// momentum are read-only. Coriolis compensation also commits recomputed
+// link velocities. It requires eENABLE_DIRECT_GPU_API and a successful
+// simulation since the last articulation insertion. Otherwise use
+// PxComputeVulkanArticulationData.
 //
 // Requires a binary signal semaphore, a separate status word in data and
 // null completionStatus. An optional binary wait must already have a producer.
