@@ -131,7 +131,10 @@ Frame project(Frame edges,Frame rest,float4 rotation,float4 mat,Rates v,float in
     float young=mat.x,nu=mat.y,drag=mat.z;
     if(young<1.e-18f || frobenius(rest)==0) return result;
     float invStepSq=invStep*invStep;
-    float volume=1.f/(6.f*determinant(rest));
+    // Round the scaled determinant before the reciprocal. Reassociating
+    // this product changes both shear and volume compliance.
+    precise float sixDet=6.f*determinant(rest);
+    float volume=1.f/sixDet;
     Frame r=orientation(rotation,orderedVoxel);
     Frame rt=transposed(rest);
     if(mat.w==1)
