@@ -11,7 +11,7 @@ namespace {
 constexpr PxU32 count=129;
 #include "InstalledClient/ParticleIO.h"
 
-enum Terrain : PxU32 { field, dense, spill, fieldSdf, quadSdf };
+enum Terrain : PxU32 { field, dense, spill, fieldSdf, quadSdf, overflowSdf };
 
 PxTriangleMesh* cook(PxPhysics& sdk,bool quad,bool odd)
 {
@@ -47,9 +47,9 @@ PxTriangleMesh* cook(PxPhysics& sdk,bool quad,bool odd)
 
 bool test(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,bool tgs,bool reinsert,Trace& trace,Particles* baseline=nullptr)
 {
-    const bool useField=mode==field || mode==fieldSdf;
+    const bool useField=mode==field || mode==fieldSdf || mode==overflowSdf;
     const bool quad=mode==quadSdf;
-    const bool useSdf=mode==spill || mode==fieldSdf || quad;
+    const bool useSdf=mode==spill || mode==fieldSdf || mode==overflowSdf || quad;
     PxSceneDesc desc(sdk.getTolerancesScale());
     desc.cpuDispatcher=&cpu;
     desc.filterShader=PxDefaultSimulationFilterShader;
@@ -108,6 +108,23 @@ bool test(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,bool tgs,b
             other->setLocalPose(PxTransform(origin+PxVec3(.013671875f,-.00390625f,.005859375f)));
             if(!ground->attachShape(*other)) return false;
             other->release();
+        }
+    }
+    if(mode==overflowSdf)
+    {
+        // The two six-hit meshes fill all static slots before the SDF
+        // and the edited heightfield. Both later contacts must spill.
+        for(PxU32 i=0;i<2;++i)
+        {
+            auto* layer=cook(sdk,false,false);
+            if(!layer) return false;
+            auto* floor=sdk.createShape(PxTriangleMeshGeometry(layer),*rigid,true);
+            layer->release();
+            if(!floor) return false;
+            const PxVec3 origin(1.625f,0,1.8125f);
+            floor->setLocalPose(PxTransform(origin+PxVec3(i*.013671875f,-.00390625f*(i+1),i*.005859375f)));
+            if(!ground->attachShape(*floor)) return false;
+            floor->release();
         }
     }
     PxTriangleMesh* fields[4]={};
@@ -221,6 +238,7 @@ int main(int argc,char** argv)
     const PxU32 modes[]={field,dense,spill};
     const PxU32 mixed[]={fieldSdf};
     const PxU32 control[]={quadSdf};
+    const PxU32 overflow[]={overflowSdf};
     bool reinsert=false;
     auto run=[&](PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trace)
     {
@@ -236,7 +254,9 @@ int main(int argc,char** argv)
     };
     // The validation kit uses fixed modes. The independent CUDA probe
     // uses the base executable with an explicit command-line selection.
-#if defined(TEST_MIXED_FIELD)
+#if defined(TEST_MIXED_OVERFLOW)
+    const char* option="--mixed-overflow";
+#elif defined(TEST_MIXED_FIELD)
     const char* option="--mixed-field";
 #elif defined(TEST_MIXED_QUAD)
     const char* option="--mixed-quad";
@@ -245,6 +265,7 @@ int main(int argc,char** argv)
 #else
     const char* option="";
     if(argc>2 && (!std::strcmp(argv[1],"--mixed-field") || !std::strcmp(argv[1],"--mixed-quad")
+                  || !std::strcmp(argv[1],"--mixed-overflow")
 #ifndef TEST_CUDA
         || !std::strcmp(argv[1],"--reinsert")
 #endif
@@ -255,6 +276,8 @@ int main(int argc,char** argv)
         --argc;
     }
 #endif
+    if(!std::strcmp(option,"--mixed-overflow"))
+        return sceneTraceMain(argc,argv,"Particle mixed overflow",overflow,run);
     if(!std::strcmp(option,"--mixed-field"))
         return sceneTraceMain(argc,argv,"Particle mixed field",mixed,run);
     if(!std::strcmp(option,"--mixed-quad"))

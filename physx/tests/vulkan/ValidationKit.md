@@ -23,6 +23,8 @@ python -I Validate.py
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
 
+格式 147 加入 `particle_mixed_overflow.exe` 和 `particle-mixed-overflow-v1.ref`。12 个静态槽已占满时同时接入 SDF 与高度场，保留原版失败及独立计数和溢出对照。详见 [粒子地形诊断](ParticleTerrain.zh-CN.md)。
+
 格式 146 加入 `surface_particle_routing.exe` 和 `surface-particle-routing-v1.ref`。两个独立粒子系统包含相同编号的粒子，每系统 512 个。8 组逐帧核对过滤、禁用及恢复后的接触响应，并检测跨系统误写。
 
 格式 145 加入 `particle_terrain_stress.exe` 和 `particle-terrain-stress-v1.ref`。30 组动态 SDF 场景，每组 8 帧，129 至 4097 粒子。逐帧核对粒子及刚体状态。另对地形移除重入和连续运行做逐位比较。

@@ -200,6 +200,8 @@ def main():
         raise SystemExit("Unexpected particle_terrain_stress reference size")
     if files["ref/surface-particle-routing-v1.ref"].stat().st_size != 1054208:
         raise SystemExit("Unexpected surface_particle_routing reference size")
+    if files["ref/particle-mixed-overflow-v1.ref"].stat().st_size != 99072:
+        raise SystemExit("Unexpected particle_mixed_overflow reference size")
     devices = set()
     for program in REQUIRED_OUTPUT:
         if program == "compare":
@@ -316,7 +318,7 @@ def main():
                       ("volume-grid-stress-v1.ref", 7077888)):
         if files["ref/" + key].stat().st_size != size:
             raise SystemExit("Incomplete CUDA grid trace: " + key)
-    manifest = {"format": 146, "base": BASE, "candidate": candidate,
+    manifest = {"format": 147, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):
