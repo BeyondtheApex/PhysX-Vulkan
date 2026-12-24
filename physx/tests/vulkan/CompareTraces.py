@@ -765,7 +765,24 @@ def compare_articulations(expected, actual):
     del actual[-len(layout):]
 
 
-def compare_scenes(reference: Path, candidate: Path):
+def compare_access(expected, actual):
+    end = 0
+    writes = 2*4*513
+    d6 = writes+3*9*257
+    contacts = d6+2*6*513
+    sdf = contacts+2*3*(320+192)
+    collision = sdf+2*sum(SDF_LENGTHS)
+    if len(expected) != collision or len(actual) != collision:
+        raise ValueError("Incomplete Direct GPU trace")
+    compare_direct(expected[end:writes], actual[end:writes], 'dr', (1, 0), 4, 513)
+    compare_direct(expected[writes:d6], actual[writes:d6], 'dw', (0, 1, 2), 9, 257)
+    compare_d6_reads(expected[d6:contacts], actual[d6:contacts])
+    compare_contact_reads(expected[contacts:sdf], actual[contacts:sdf])
+    compare_sdf(expected[sdf:collision], actual[sdf:collision])
+    print(f"All {collision} Direct GPU rows checked")
+
+
+def compare_scenes(reference: Path, candidate: Path, resident=None):
     # Event timing and multiplicity are exact. The remaining columns are
     # unrounded FP32 output printed with nine significant digits.
     names = ("height", "velocity", "wake", "height B", "velocity B", "impulse", "friction",
@@ -851,11 +868,10 @@ def compare_scenes(reference: Path, candidate: Path):
     end = writes-2*4*513
     compare_pgs(expected[joints:end-240], actual[joints:end-240])
     compare_integrated_shapes(expected[end-240:end], actual[end-240:end])
-    compare_direct(expected[end:writes], actual[end:writes], 'dr', (1, 0), 4, 513)
-    compare_direct(expected[writes:d6], actual[writes:d6], 'dw', (0, 1, 2), 9, 257)
-    compare_d6_reads(expected[d6:contacts], actual[d6:contacts])
-    compare_contact_reads(expected[contacts:sdf], actual[contacts:sdf])
-    compare_sdf(expected[sdf:collision], actual[sdf:collision])
+    compare_access(expected[end:collision], actual[end:collision])
+    if resident is not None:
+        print("Checking device-owned Direct scene")
+        compare_access(expected[end:collision], resident.read_text(encoding="ascii").splitlines())
     compare_sdf_collisions(expected[collision:mirrors], actual[collision:mirrors])
     compare_sdf_mirrors(expected[mirrors:], actual[mirrors:])
 
@@ -865,7 +881,10 @@ if __name__ == "__main__":
     parser.add_argument("cuda", type=Path)
     parser.add_argument("vulkan", type=Path)
     parser.add_argument("--scenes", nargs=2, type=Path)
+    parser.add_argument("--resident", type=Path)
     args = parser.parse_args()
+    if args.resident and not args.scenes:
+        parser.error("--resident requires --scenes")
     compare(args.cuda, args.vulkan)
     if args.scenes:
-        compare_scenes(*args.scenes)
+        compare_scenes(*args.scenes, resident=args.resident)

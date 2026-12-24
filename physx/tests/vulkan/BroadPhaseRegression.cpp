@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <string>
 #include <utility>
 #include <cstdint>
 
@@ -1028,17 +1029,36 @@ int main(int argc,char** argv)
         ok &= pgsscene::test(*physics,*context,dynamics,pgsscene::Mode(mode));
     for(auto solver : {PxSolverType::eTGS,PxSolverType::ePGS})
         ok &= integratedQueries(*physics,*context,dynamics,solver);
-    for(auto solver : {PxSolverType::eTGS,PxSolverType::ePGS})
-        if(!sceneread::test(*physics,*context,dynamics,solver)) { std::puts("scene rigid reads failed"); ok=false; }
-    for(unsigned mode=0;mode<3;++mode)
-        if(!sceneread::writeTrace(*physics,*context,dynamics,mode)) { std::puts("scene rigid writes failed"); ok=false; }
-    for(auto solver : {PxSolverType::eTGS,PxSolverType::ePGS})
-        if(!scened6::traceReads(*physics,*context,dynamics,solver)) { std::puts("D6 direct reads failed"); ok=false; }
-    for(auto solver : {PxSolverType::eTGS,PxSolverType::ePGS})
-        for(bool mixed:{false,true})
-            if(!scenecontacts::run(*physics,*context,dynamics,solver,mixed)) { std::puts("direct contacts failed"); ok=false; }
-    for(bool skew:{false,true})
-        if(!scenesdf::run(*physics,*context,dynamics,skew)) { std::puts("direct SDF failed"); ok=false; }
+    auto directCases=[&](FILE* file,bool directMode) {
+        for(auto solver : {PxSolverType::eTGS,PxSolverType::ePGS})
+            if(!sceneread::test(*physics,*context,file,solver,directMode)) { std::puts("scene rigid reads failed"); ok=false; }
+        for(unsigned mode=0;mode<3;++mode)
+            if(!sceneread::writeTrace(*physics,*context,file,mode,directMode)) { std::puts("scene rigid writes failed"); ok=false; }
+        for(auto solver : {PxSolverType::eTGS,PxSolverType::ePGS})
+            if(!scened6::traceReads(*physics,*context,file,solver,directMode)) { std::puts("D6 direct reads failed"); ok=false; }
+        for(auto solver : {PxSolverType::eTGS,PxSolverType::ePGS})
+            for(bool mixed:{false,true})
+                if(!scenecontacts::run(*physics,*context,file,solver,mixed,directMode)) { std::puts("direct contacts failed"); ok=false; }
+        for(bool skew:{false,true})
+            if(!scenesdf::run(*physics,*context,file,skew,directMode)) { std::puts("direct SDF failed"); ok=false; }
+    };
+#ifdef TEST_CUDA
+    directCases(dynamics,true);
+#else
+    directCases(dynamics,false);
+    // Keep the native SDK trace intact and compare the resident path
+    // with exactly the same stock CUDA rows, including SDF gradients.
+    const std::string residentName=std::string(argv[2])+".direct";
+#ifdef _MSC_VER
+    FILE* resident=nullptr;
+    if(fopen_s(&resident,residentName.c_str(),"wb")!=0) return 3;
+#else
+    FILE* resident=std::fopen(residentName.c_str(),"wb");
+    if(!resident) return 3;
+#endif
+    directCases(resident,true);
+    ok &= std::fclose(resident)==0;
+#endif
     for(auto solver:{PxSolverType::eTGS,PxSolverType::ePGS})
         for(unsigned mode=0;mode<3;++mode)
             for(bool edit:{false,true})

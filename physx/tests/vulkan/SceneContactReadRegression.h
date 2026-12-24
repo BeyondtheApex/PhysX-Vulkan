@@ -186,6 +186,8 @@ struct Client
             r.byteOffset=4;
             if(copy() || !clean(0,bytes)) return false;
             r.byteOffset=base;
+            if(scene.getFlags() & PxSceneFlag::eENABLE_DIRECT_GPU_API)
+                return !copy() && clean(0,bytes);
             if(!copy() || header.pairCount || header.status || header.requiredBytes!=16 ||
                !clean(0,base) || !clean(base+16,bytes)) return false;
             return true;
@@ -314,7 +316,7 @@ struct Client
 };
 #endif
 
-bool run(PxPhysics& physics,DeviceContext& ctx,FILE* trace,PxSolverType::Enum solver,bool mixed)
+bool run(PxPhysics& physics,DeviceContext& ctx,FILE* trace,PxSolverType::Enum solver,bool mixed,bool directMode)
 {
     Dispatcher dispatcher;
     Client client;
@@ -328,9 +330,9 @@ bool run(PxPhysics& physics,DeviceContext& ctx,FILE* trace,PxSolverType::Enum so
     d.broadPhaseType=PxBroadPhaseType::eGPU;
     d.gravity=PxVec3(0,-8,0);
     d.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS|PxSceneFlag::eDISABLE_SLEEPING|PxSceneFlag::eENABLE_BODY_ACCELERATIONS;
+    if(directMode) d.flags|=PxSceneFlag::eENABLE_DIRECT_GPU_API;
 #ifdef TEST_CUDA
     d.cudaContextManager=&ctx;
-    d.flags|=PxSceneFlag::eENABLE_DIRECT_GPU_API;
     auto* scene=physics.createScene(d);
 #else
     auto* scene=PxCreateVulkanScene(physics,d,ctx);

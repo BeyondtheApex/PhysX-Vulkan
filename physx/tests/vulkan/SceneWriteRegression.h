@@ -153,7 +153,7 @@ bool writeEdges(PxPhysics& physics,DeviceContext& ctx)
 }
 #endif
 
-bool writeTrace(PxPhysics& physics,DeviceContext& ctx,FILE* trace,unsigned mode)
+bool writeTrace(PxPhysics& physics,DeviceContext& ctx,FILE* trace,unsigned mode,bool directMode)
 {
     Dispatcher dispatcher;
     PxSceneDesc desc(physics.getTolerancesScale());
@@ -164,8 +164,8 @@ bool writeTrace(PxPhysics& physics,DeviceContext& ctx,FILE* trace,unsigned mode)
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS|PxSceneFlag::eENABLE_BODY_ACCELERATIONS|PxSceneFlag::eDISABLE_SLEEPING;
     if(mode==2) desc.flags|=PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS;
     desc.gravity=PxVec3(0,-9.81f,0);
+    if(directMode) desc.flags|=PxSceneFlag::eENABLE_DIRECT_GPU_API;
 #ifdef TEST_CUDA
-    desc.flags|=PxSceneFlag::eENABLE_DIRECT_GPU_API;
     desc.cudaContextManager=&ctx;
     auto* scene=physics.createScene(desc);
 #else

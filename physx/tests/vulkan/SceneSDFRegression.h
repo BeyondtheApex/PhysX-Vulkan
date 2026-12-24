@@ -179,11 +179,19 @@ bool edges(PxPhysics& physics,DeviceContext& ctx,PxScene& scene,Client& client,I
     scene.addActors(array,1);
     in.id[4]=shapes[4]->getGPUIndex();
     if(in.id[4]!=old || !identical()) return false;
-    shapes[4]->setGeometry(shapes[1]->getGeometry());
+    // A live shape cannot be edited with setGeometry after Direct
+    // warm-up. Exercise the same mesh changes while detached instead.
+    auto replaceMesh=[&](PxU32 index) {
+        const bool detach=scene.getFlags().isSet(PxSceneFlag::eENABLE_DIRECT_GPU_API);
+        if(detach) scene.removeActor(*actors[4]);
+        shapes[4]->setGeometry(shapes[index]->getGeometry());
+        return !detach || scene.addActor(*actors[4]);
+    };
+    if(!replaceMesh(1)) return false;
     in.id[4]=shapes[4]->getGPUIndex();
     if(!client.read(ctx,scene,in,out,true) ||
        std::memcmp(out.sample+4*stride,expected.sample+stride,lengths[4]*sizeof(PxVec4))) return false;
-    shapes[4]->setGeometry(shapes[0]->getGeometry());
+    if(!replaceMesh(0)) return false;
     in.id[4]=shapes[4]->getGPUIndex();
     return identical();
 }
@@ -210,7 +218,7 @@ PxVec4 sample(unsigned i)
     return PxVec4(x,y,z,0);
 }
 
-bool run(PxPhysics& physics,DeviceContext& ctx,FILE* trace,bool skew)
+bool run(PxPhysics& physics,DeviceContext& ctx,FILE* trace,bool skew,bool directMode)
 {
     Dispatcher dispatcher;
     PxSceneDesc d(physics.getTolerancesScale());
@@ -218,9 +226,9 @@ bool run(PxPhysics& physics,DeviceContext& ctx,FILE* trace,bool skew)
     d.filterShader=notifyContacts;
     d.broadPhaseType=PxBroadPhaseType::eGPU;
     d.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS|PxSceneFlag::eDISABLE_SLEEPING;
+    if(directMode) d.flags|=PxSceneFlag::eENABLE_DIRECT_GPU_API;
 #ifdef TEST_CUDA
     d.cudaContextManager=&ctx;
-    d.flags|=PxSceneFlag::eENABLE_DIRECT_GPU_API;
     auto* scene=physics.createScene(d);
 #else
     Client client;

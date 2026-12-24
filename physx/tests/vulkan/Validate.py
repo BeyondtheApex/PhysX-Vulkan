@@ -388,6 +388,8 @@ def stock_results(label, text):
                 counts[key] = counts.get(key, 0) + int(value)
 
     if label == "compare":
+        if text.count("All 28733 Direct GPU rows checked") != 2 or text.count("Checking device-owned Direct scene") != 1:
+            raise ValueError("Both native and device-owned Direct comparisons are required")
         capture(r"^120 frames match, \d+ events, (\d+) repeated CUDA records, (\d+) repeated Vulkan records",
                 ("repeated_cuda_records", "repeated_vulkan_records"))
         capture(r"^2630 threshold samples, (\d+) CUDA flag anomalies,", ("threshold_flags",), 2)
@@ -532,7 +534,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 185 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 186 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     if data["sha256"]["ref/volume-anchor-v1.ref"] != data["sha256"]["ref/volume-anchor-retain-v1.ref"]:
         raise SystemExit("Recheck CUDA world tetrahedron release behavior")
@@ -564,7 +566,7 @@ def main():
     steps = [
         ("bp", [ROOT / "bin/bp.exe", "bp.trace", "scene.trace", *device]),
         ("compare", [sys.executable, "-I", ROOT / "CompareTraces.py", "../ref/bp.trace",
-                     "bp.trace", "--scenes", "../ref/scene.trace", "scene.trace"]),
+                     "bp.trace", "--scenes", "../ref/scene.trace", "scene.trace", "--resident", "scene.trace.direct"]),
         ("resources", [ROOT / "bin/resources.exe", *device]),
         ("anisotropy", [ROOT / "bin/anisotropy.exe", "../ref/anisotropy-v1.ref", *device]),
         ("skinning", [ROOT / "bin/skinning.exe", "../ref/deformable-skinning-v1.ref", *device]),

@@ -1545,7 +1545,7 @@ if (!$VulkanOnly -or $OfflineReference) {
         } finally { $prefix.Dispose() }
         Write-Warning 'Legacy particle trace verified. No fluid reference available.'
     } else { Write-Warning 'Legacy offline input without public particle reference. Scene binary comparison unavailable.' }
-    python "$PSScriptRoot/CompareTraces.py" "$baseline/bp.trace" "$OutputRoot/vk/bp.trace" --scenes "$baseline/scene.trace" "$OutputRoot/vk/scene.trace" 2>&1 | Tee-Object -FilePath "$OutputRoot/vk/compare.log"
+    python "$PSScriptRoot/CompareTraces.py" "$baseline/bp.trace" "$OutputRoot/vk/bp.trace" --scenes "$baseline/scene.trace" "$OutputRoot/vk/scene.trace" --resident "$OutputRoot/vk/scene.trace.direct" 2>&1 | Tee-Object -FilePath "$OutputRoot/vk/compare.log"
     if ($LASTEXITCODE) { throw 'Broadphase or scene traces differ' }
     Test-StockLog compare "$OutputRoot/vk/compare.log"
 }

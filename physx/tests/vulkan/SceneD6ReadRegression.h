@@ -148,7 +148,7 @@ bool edgeCases(PxPhysics& physics,DeviceContext& ctx)
 }
 #endif
 
-bool traceReads(PxPhysics& physics,DeviceContext& ctx,FILE* trace,PxSolverType::Enum solver)
+bool traceReads(PxPhysics& physics,DeviceContext& ctx,FILE* trace,PxSolverType::Enum solver,bool directMode)
 {
     Dispatcher dispatcher;
     PxSceneDesc d(physics.getTolerancesScale());
@@ -158,9 +158,9 @@ bool traceReads(PxPhysics& physics,DeviceContext& ctx,FILE* trace,PxSolverType::
     d.broadPhaseType=PxBroadPhaseType::eGPU;
     d.gravity=PxVec3(0,-8,0);
     d.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS|PxSceneFlag::eDISABLE_SLEEPING;
+    if(directMode) d.flags|=PxSceneFlag::eENABLE_DIRECT_GPU_API;
 #ifdef TEST_CUDA
     d.cudaContextManager=&ctx;
-    d.flags|=PxSceneFlag::eENABLE_DIRECT_GPU_API;
     auto* scene=physics.createScene(d);
 #else
     Client client;
