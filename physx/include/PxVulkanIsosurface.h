@@ -55,6 +55,11 @@ public:
     virtual const PxVec4* getVerticesHost() const=0;
     virtual const PxVec4* getNormalsHost() const=0;
     virtual const PxU32* getIndicesHost() const=0;
+    // Borrowed read-only storage and transfer source. The handle is stable
+    // from creation until release, including grid and output reallocations.
+    // Contents describe the last completed extraction. Initial status is
+    // PX_MAX_U32 with zero counts. Synchronize before reading on another
+    // queue. Do not bind this buffer as an extraction input or output.
     // Device result metadata is four PxU32 words: status, vertex count,
     // triangle count and active grid count. Discard the mesh on nonzero
     // status. On vertex or triangle overflow use the required counts to

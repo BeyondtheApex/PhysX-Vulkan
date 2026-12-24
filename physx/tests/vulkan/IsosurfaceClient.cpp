@@ -248,6 +248,10 @@ bool clippedSphere(const PxVec3& center,float radius,const PxVec4* v,const PxU32
     PxIsosurfaceParams params;
     if(!surface.init(params)) return false;
     auto* iso=surface.iso;
+#ifndef TEST_CUDA
+    const VkBuffer info=iso->getResultInfoDevice();
+    if(!info) return false;
+#endif
     PxU32 indices[count];
     PxVec4 axes[3][count+1];
     for(PxU32 i=0;i<count;++i) indices[i]=(i*31+13)%count;
@@ -400,11 +404,29 @@ bool clippedSphere(const PxVec3& center,float radius,const PxVec4* v,const PxU32
 #else
         PxVulkanIsosurfaceInput input;
         input.positions=views.positionInvMass;
+        RegressionAllocation mirror;
+        if(!mirror.init(commands.gpu,16,true)) return false;
         auto sphere=[&]() {
-            return commands.begin() && iso->extractIsosurface(input,1,commands.cmd) && commands.finish(ctx);
+            if(!commands.begin() || !iso->extractIsosurface(input,1,commands.cmd) ||
+               info!=iso->getResultInfoDevice()) return false;
+            // Reuse the original handle in a downstream command, including
+            // across work arena growth, overflow and output rebinding.
+            const VkBufferCopy region={0,0,16};
+            vkCmdCopyBuffer(commands.cmd,info,mirror.buffer,1,&region);
+            if(!commands.finish(ctx)) return false;
+            const PxU32 expected[]={iso->getStatus(),iso->getNumVertices(),
+                                    iso->getNumTriangles(),iso->getNumSubgridsInUse()};
+            return !std::memcmp(expected,mirror.mapped,sizeof(expected));
         };
         if(!sphere() || iso->getStatus() || iso->getNumVertices()!=54 || iso->getNumTriangles()!=104) return false;
         std::printf("%s high-z diagnostic Vulkan %u vertices %u triangles\n",label,iso->getNumVertices(),iso->getNumTriangles());
+        if(!iso->setMaxVerticesAndTriangles(2*maxVerts,2*maxTris) || !sphere() || iso->getStatus() ||
+           !iso->setMaxVerticesAndTriangles(maxVerts,maxTris)) return false;
+        PxVulkanIsosurfaceInput invalid=input;
+        invalid.positions=info;
+        if(!commands.begin() || iso->extractIsosurface(invalid,1,commands.cmd) ||
+           !commands.finish(ctx) || !sphere() || iso->getStatus()) return false;
+        std::printf("%s stable device metadata after growth and input alias rejection\n",label);
 #ifdef TEST_SPARSE
         PxSparseGridParams original;
         if(!iso->getSparseGridParams(original) || iso->getNumSubgridsInUse()!=8) return false;
@@ -422,6 +444,7 @@ bool clippedSphere(const PxVec3& center,float radius,const PxVec4* v,const PxU32
         RegressionAllocation v,t,n;
         if(!v.init(commands.gpu,16*54,true) || !n.init(commands.gpu,16*54,true) ||
            !t.init(commands.gpu,12*104,true) || iso->setResultBufferDevice(v.buffer,t.buffer,v.buffer,54,104) ||
+           iso->setResultBufferDevice(v.buffer,t.buffer,info,54,104) ||
            !iso->setResultBufferDevice(v.buffer,t.buffer,n.buffer,54,104) ||
            !iso->setMaxVerticesAndTriangles(54,104) || iso->setMaxVerticesAndTriangles(55,104) ||
            !sphere() || iso->getStatus() || std::memcmp(v.mapped,expected.data(),16*54)) return false;

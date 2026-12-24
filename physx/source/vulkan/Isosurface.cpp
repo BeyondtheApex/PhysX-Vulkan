@@ -263,7 +263,7 @@ class Isosurface final : public PxVulkanIsosurfaceExtractor,public PxUserAllocat
         const VkBuffer inputs[]={in.positions,in.phases,in.activeIndices,in.anisotropy[0],in.anisotropy[1],
                                  in.anisotropy[2],sceneStatus};
         for(auto& o:outputs) for(auto input:inputs) if(o.handle==input) return false;
-        if(work.handle) for(auto input:inputs) if(input==work.handle) return false;
+        for(auto input:inputs) if(input && (input==report.handle || input==work.handle)) return false;
         const PxU32 tile=PxMin(n,PxU32(limit/64));
         // Per sparse slot reserve two hash words, two ping-pong keys,
         // then 27 neighbor IDs. The mesh pass recycles all this space.
@@ -333,8 +333,14 @@ public:
         static const PxU32 c[]={
 #include "IsosurfaceMesh.inl"
         };
+        // A consumer may bind result metadata once, before the first
+        // recording. Keep it independent of the resizable scratch arena.
+        if(!report.create(ctx,16,true,true)) return false;
+        auto* info=static_cast<PxU32*>(report.mapped);
+        info[0]=PX_MAX_U32;
+        info[1]=info[2]=info[3]=0;
         return setIsosurfaceParams(settings) && setMaxParticles(maxParticles) &&
-               setMaxVerticesAndTriangles(verts,tris) && report.create(ctx,16,true) &&
+               setMaxVerticesAndTriangles(verts,tris) &&
                ensure(density[0],4ull*g.n) && ensure(density[1],4ull*g.n) && ensure(edges,4ull*g.n) &&
                particles.init(a) && grid.init(b) && mesh.init(c);
     }
@@ -421,6 +427,7 @@ public:
                                PxU32 verts,PxU32 tris) override
     {
         if(!vertices || !indices || !normals || vertices==indices || vertices==normals || indices==normals ||
+           vertices==report.handle || indices==report.handle || normals==report.handle ||
            vertices==work.handle || indices==work.handle || normals==work.handle ||
            verts<g.maxVerts || tris<g.maxTris) return false;
         for(auto& b:outputs) if(b.memory) b.destroy(ctx.device);
@@ -435,7 +442,7 @@ public:
     const PxVec4* getVerticesHost() const override { return static_cast<const PxVec4*>(outputs[0].mapped); }
     const PxVec4* getNormalsHost() const override { return static_cast<const PxVec4*>(outputs[2].mapped); }
     const PxU32* getIndicesHost() const override { return static_cast<const PxU32*>(outputs[1].mapped); }
-    VkBuffer getResultInfoDevice() const override { return work.handle; }
+    VkBuffer getResultInfoDevice() const override { return report.handle; }
     PxU32 getStatus() const override { return recorded?static_cast<const PxU32*>(report.mapped)[0]:PX_MAX_U32; }
     PxU32 getNumVertices() const override { return recorded?static_cast<const PxU32*>(report.mapped)[1]:0; }
     PxU32 getNumTriangles() const override { return recorded?static_cast<const PxU32*>(report.mapped)[2]:0; }
