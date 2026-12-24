@@ -257,7 +257,7 @@ function New-VolumeSceneReference {
     [IO.File]::Move($tmp,$ref,$true)
 }
 
-function New-VolumeReference([ValidateSet("Motion","Elastic")] [string]$kind) {
+function New-VolumeReference([ValidateSet("Motion","Elastic","Voxel")] [string]$kind) {
     $build="$OutputRoot/cuda"
     $unit=Get-Content "$build/compile_commands.json" -Raw | ConvertFrom-Json |
         Where-Object { $_.file -match '[/\\]softBodyGM\.cu$' } | Select-Object -First 1
@@ -347,9 +347,13 @@ function Invoke-ParticleRegression {
     if(!(Test-Path -LiteralPath $elasticRef -PathType Leaf) -or (Get-Item $elasticRef).Length -ne 558383) {
         throw "Missing or truncated CUDA elasticity reference: $elasticRef"
     }
+    $voxelRef=Join-Path (Split-Path -Parent $primitiveRef) 'volume-voxel-v1.ref'
+    if(!(Test-Path -LiteralPath $voxelRef -PathType Leaf) -or (Get-Item $voxelRef).Length -ne 4512013) {
+        throw "Missing or truncated CUDA voxel reference: $voxelRef"
+    }
     $elastic = spirv-dis "$build/vulkan/VolumeElastic.spv"
     if ($LASTEXITCODE -or !($elastic -match 'OpControlBarrier') -or !($elastic -match ' Fma ') -or
-        !($elastic -match 'OpAtomicExchange') -or !($elastic -match 'OpLoopMerge') -or
+        !($elastic -match 'OpAtomicCompareExchange') -or !($elastic -match 'OpAtomicExchange') -or !($elastic -match 'OpLoopMerge') -or
         !($elastic -match 'NoContraction') -or !($elastic -match ' InverseSqrt ') -or !($elastic -match ' Sqrt ') -or
         ($elastic -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
         throw 'Volume elasticity lost partition validation, rotation iteration or FP32 arithmetic'
@@ -915,6 +919,7 @@ if (!$VulkanOnly) {
     New-ParticleReference
     New-VolumeReference Motion
     New-VolumeReference Elastic
+    New-VolumeReference Voxel
     New-VolumeSceneReference
     New-ParticlePrimitiveReference
     New-ParticleConstraintReference

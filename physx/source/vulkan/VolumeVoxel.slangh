@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: Apache-2.0
+// One invocation owns all eight vertices for a cell. Keep the ordered
+// sub-tet updates local, then publish one result per vertex.
+uint cellAt(uint i) { return seeds()+p.bodies+(4+3*p.arity)*i; }
+uint vertexClaim(uint v) { return slot(0)+v; }
+uint4 voxelCorners(uint k,bool flipped)
+{
+    // Same corner numbering as the cooked five- and six-tet elements.
+    static const uint4 pattern[16]={
+        uint4(0,6,3,5),uint4(0,1,5,3),uint4(6,7,3,5),uint4(4,5,6,0),uint4(2,3,0,6),
+        uint4(1,7,4,2),uint4(1,0,2,4),uint4(7,6,4,2),uint4(5,4,1,7),uint4(3,2,7,1),
+        uint4(0,1,6,2),uint4(0,1,4,6),uint4(1,4,6,5),uint4(1,2,3,6),uint4(1,3,7,6),uint4(1,5,6,7)
+    };
+    return pattern[(p.arity==6?10:(flipped?5:0))+k];
+}
+uint localVertex(uint at,uint j) { return data[at+1+j/4][j%4]; }
+
+void claimVoxel(uint i)
+{
+    uint at=cellAt(i);
+    uint2 meta=data[at].xy;
+    if(meta.x>=p.tets || meta.y>uint(p.arity==5)) { reject(128); return; }
+    uint b=body(meta.x);
+    uint start=0;
+    if(b>0) start=data[3*b-3].x;
+    if(data[3*b].y-meta.x<p.arity) { reject(128); return; }
+    float4 mat=asfloat(data[at+3]);
+    if(!all(isfinite(mat)) || any(mat.xyz<0) || mat.y>.5f || (mat.w!=0 && mat.w!=1)
+       || !validUnit(asfloat(data[seeds()+b]))) { reject(256); return; }
+    for(uint j=0;j<8;++j)
+    {
+        uint v=localVertex(at,j);
+        if(v>=data[3*b].x-start) { reject(128); return; }
+        for(uint h=0;h<j;++h)
+            if(localVertex(at,h)==v) { reject(128); return; }
+        uint dst=vertexClaim(start+v);
+        uint prior;
+        if(i<p.end7)
+        {
+            uint bit=1u<<partition(i);
+            InterlockedOr(work[dst].x,bit,prior);
+            if((prior&bit)!=0) reject(128);
+        }
+        else
+        {
+            InterlockedAdd(work[dst].y,1,prior);
+            InterlockedMax(work[vertexClaim(p.n+b)].x,prior+1);
+        }
+    }
+    for(uint k=0;k<p.arity;++k)
+    {
+        uint t=meta.x+k;
+        uint4 order=voxelCorners(k,meta.y!=0);
+        uint4 ids=data[3*p.bodies+p.n+t];
+        for(uint j=0;j<4;++j) if(ids[j]!=localVertex(at,order[j])) reject(128);
+        uint prior;
+        InterlockedOr(work[lambda(t)+1].w,1,prior);
+        if(prior!=0) reject(128);
+        Frame rest=inverseRest(at+2+3*k);
+        float det=determinant(rest);
+        float4 q=asfloat(next[rotations()+t]);
+        if(!isfinite(det) || (det<=0 && frobenius(rest)!=0) || (any(q!=0) && !validUnit(q))) reject(256);
+    }
+}
+void verifyVoxel(uint i)
+{
+    bool listed=work[1+2*p.n+i].y!=0;
+    if(listed!=(work[vertexClaim(i)].y!=0)) reject(128);
+    if(i<p.bodies)
+    {
+        uint count=work[vertexClaim(p.n+i)].x;
+        if(count>0 && abs(asfloat(data[3*i+1].w)-max(.2f,1.f/count))>1.e-7f) reject(128);
+    }
+}
+
+// The overflow partition may share corners. Accumulate in FP32 without
+// requiring floating point atomic extensions. The motion pass consumes
+// these corrections once all cells have completed.
+void addVoxelDelta(uint dst,uint axis,float shift)
+{
+    uint old;
+    InterlockedOr(work[dst][axis],0,old);
+    for(;;)
+    {
+        float value=asfloat(old)+shift;
+        if(!isfinite(value)) { reject(512); return; }
+        uint prev;
+        InterlockedCompareExchange(work[dst][axis],old,asuint(value),prev);
+        if(prev==old) break;
+        old=prev;
+    }
+}
+void solveVoxel(uint i,bool jacobi)
+{
+    uint at=cellAt(i);
+    uint2 meta=data[at].xy;
+    uint b=body(meta.x),start=0;
+    if((data[3*b+1].x&1)!=0) return;
+    if(b>0) start=data[3*b-3].x;
+    float4 x[8],v[8];
+    [unroll] for(uint j=0;j<8;++j)
+    {
+        uint id=start+localVertex(at,j);
+        x[j]=asfloat(next[id]);
+        v[j]=asfloat(next[p.n+id]);
+    }
+    for(uint k=0;k<p.arity;++k)
+    {
+        uint t=meta.x+k;
+        uint4 index=voxelCorners(k,meta.y!=0);
+        float3 origin=x[index.x].xyz;
+        Frame edges=frame(x[index.y].xyz-origin,x[index.z].xyz-origin,x[index.w].xyz-origin);
+        Frame rest=inverseRest(at+2+3*k);
+        float4 q=asfloat(next[rotations()+t]);
+        if(all(q==0)) q=asfloat(data[seeds()+b]);
+        // Overflow cells share the standalone polar and material rounding.
+        q=polar(product(edges,rest),q,p.first!=0 && !jacobi?100:4,!jacobi);
+        if(!validUnit(q)) { reject(512); return; }
+        next[rotations()+t]=asuint(q);
+        Rates rates={v[index.x],v[index.y],v[index.z],v[index.w]};
+        float2 sum=asfloat(work[lambda(t)].xy);
+        Frame delta=project(edges,rest,q,asfloat(data[at+3]),rates,p.invStep,sum,!jacobi);
+        if(!all(isfinite(sum))) reject(512);
+        if(p.tgs==0) work[lambda(t)].xy=asuint(sum);
+        float3 corrections[4]={opposite(delta),delta.x,delta.y,delta.z};
+        [unroll] for(uint h=0;h<4;++h)
+        {
+            uint j=index[h];
+            precise float3 shift=corrections[h]*x[j].w;
+            x[j].xyz+=shift;
+            v[j].xyz=fma(shift,p.invStep.xxx,v[j].xyz);
+        }
+    }
+    [unroll] for(uint j=0;j<8;++j)
+    {
+        uint id=start+localVertex(at,j);
+        float3 d=x[j].xyz-asfloat(next[id].xyz);
+        if(!all(isfinite(d)) || !all(isfinite(v[j]))) reject(512);
+        if(jacobi)
+        {
+            for(uint h=0;h<3;++h) addVoxelDelta(1+p.n+id,h,d[h]);
+        }
+        else
+        {
+            d+=asfloat(work[1+id].xyz);
+            if(!all(isfinite(d))) reject(512);
+            work[1+id].xyz=asuint(d);
+            next[id]=asuint(x[j]);
+            next[p.n+id]=asuint(v[j]);
+        }
+    }
+}

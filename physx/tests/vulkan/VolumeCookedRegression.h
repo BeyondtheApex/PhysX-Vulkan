@@ -5,9 +5,6 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
     if(!stream.read(reinterpret_cast<char*>(info),24) || info[0]!=mode || info[5]!=32) return false;
     const bool vox=(mode&1)!=0,tgs=(mode&2)!=0;
     if(info[2]!=5 || info[4]!=4 || info[1]!=(vox?84u:5u) || info[3]!=(vox?160u:4u)) return false;
-    // The file also contains the voxel reference. Those cells require
-    // their own kernel and do not count towards the direct-mesh checks.
-    if(vox) { stream.seekg(33ull*32*(info[1]+info[2]),std::ios::cur); return !!stream; }
     const PxVec3 points[]={{0,0,0},{1,0,0},{0,1,0},{0,0,1}};
     const PxU32 triangles[]={0,2,1,0,1,3,0,3,2,1,2,3};
     PxSimpleTriangleMesh surface;
@@ -22,7 +19,8 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
     params.buildGPUData=true;
     auto& insert=sdk.getPhysicsInsertionCallback();
     using ExtVolume=PxDeformableVolumeExt;
-    auto* asset=ExtVolume::createDeformableVolumeMeshNoVoxels(params,surface,insert);
+    auto* asset=vox?ExtVolume::createDeformableVolumeMesh(params,surface,4,insert):
+                    ExtVolume::createDeformableVolumeMeshNoVoxels(params,surface,insert);
     if(!asset) return false;
 
     struct Owner { PxDeformableVolumeMesh* mesh; ~Owner(){ mesh->release(); } } owner{asset};
@@ -31,14 +29,15 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
     PxU32 n=sim->getNbVertices(),t=sim->getNbTetrahedrons();
 
     const PxU32 m=asset->getCollisionMesh()->getNbVertices();
-    if(n!=info[1] || m!=info[2] || t!=info[3] || aux->mNumTetsPerElement!=1 ||
-       aux->mGMNbPartitions!=8 || n!=5 || m!=5 || t!=4) return false;
+    if(n!=info[1] || m!=info[2] || t!=info[3] || aux->mNumTetsPerElement!=(vox?5u:1u) ||
+       aux->mGMNbPartitions!=8) return false;
     VolumeChecks check(ctx);
     auto& l=check.l;
     l={1,n,t,m,0};
     check.time={0,-9.8125f,0,1.f/128.f,tgs?2.f*std::sqrt(.125f):1.f,.4f,tgs?8u:0u,false};
     vk::VolumeSchedule schedule={};
-    schedule.copies=aux->mGMAccumulatedCopiesCP[n-1];
+    schedule.arity=aux->mNumTetsPerElement;
+    if(!vox) schedule.copies=aux->mGMAccumulatedCopiesCP[n-1];
     std::memcpy(schedule.ends,aux->mGMAccumulatedPartitionsCP,sizeof(schedule.ends));
     auto& pass=check.pass;
     auto& input=check.input;
@@ -62,7 +61,26 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
     std::memcpy(map+4*m,aux->mVertsBarycentricInGridModel,16*m);
     PxU32* seed=data+l.inputBytes()/4;
     seed[3]=0x3f800000;
-    for(PxU32 i=0;i<t;++i)
+    if(vox)
+    {
+        const PxU32 cells=t/schedule.arity;
+        for(PxU32 i=0;i<cells;++i)
+        {
+            auto* item=seed+4+(16+12*schedule.arity)*i;
+            const PxU32 id=aux->mGridModelOrderedTetrahedrons[i];
+            if(id>t-schedule.arity) return false;
+            item[0]=id;
+            item[1]=aux->mGMPullIndices[4*i]>>31;
+            std::memcpy(item+4,aux->mGMPullIndices+4*i,16);
+            std::memcpy(item+8,aux->mGMPullIndices+4*(i+cells),16);
+            item[4]&=0x7fffffffu;
+            const float mat[]={200000,.3f,0,0};
+            std::memcpy(item+12,mat,16);
+            for(PxU32 h=0;h<schedule.arity;++h)
+                for(PxU32 k=0;k<3;++k) std::memcpy(item+16+12*h+4*k,&aux->mGridModelTetraRestPoses[id+h][k],12);
+        }
+    }
+    else for(PxU32 i=0;i<t;++i)
     {
         PxU32* item=seed+4+24*i;
         PxU32 id=aux->mGridModelOrderedTetrahedrons[i];
@@ -79,7 +97,7 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
         const float mat[]={200000,.3f,0,0};
         std::memcpy(item+20,mat,16);
     }
-    std::memcpy(seed+4+24*t,aux->mGMAccumulatedCopiesCP,4*n);
+    if(!vox) std::memcpy(seed+4+24*t,aux->mGMAccumulatedCopiesCP,4*n);
 
     std::vector<float> truth(8*(n+m));
     if(!stream.read(reinterpret_cast<char*>(truth.data()),truth.size()*4)) return false;
@@ -112,9 +130,11 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
 static bool volumeCooked(PxPhysics& physics,vk::Context& ctx,const std::string& path)
 {
     std::ifstream stream(path.substr(0,path.find_last_of("/\\")+1)+"volume-v1.ref",std::ios::binary);
+    bool ok=true;
     for(PxU32 mode=0;mode<8;++mode)
-        if(!volumeCookedCase(physics,ctx,stream,mode)) return false;
+        if(!volumeCookedCase(physics,ctx,stream,mode)) ok=false;
+    if(!ok) return false;
     if(stream.tellg()!=418368 || stream.peek()!=std::char_traits<char>::eof() || stream.bad()) return false;
-    std::puts("Volume cooked: 128 direct-mesh frames, 7680 CUDA scene components passed");
+    std::puts("Volume cooked: 256 direct and voxel frames, 96256 CUDA scene components passed");
     return true;
 }

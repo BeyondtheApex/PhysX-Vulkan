@@ -58,6 +58,7 @@ struct Errors : PxErrorCallback
 #include "ParticleFrameRegression.h"
 #include "VolumeMotionRegression.h"
 #include "VolumeElasticRegression.h"
+#include "VolumeVoxelRegression.h"
 #include "VolumeCookedRegression.h"
 #include "ParticleTransferRegression.h"
 #include "ParticleBoundsRegression.h"
@@ -541,6 +542,7 @@ int main(int argc,char** argv)
     auto* physics=PxCreatePhysics(PX_PHYSICS_VERSION,*foundation,PxTolerancesScale());
     const bool ok=physics && volumeMotion(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumeElastic(static_cast<vk::Context&>(*ctx),argv[1]) &&
+                  volumeVoxel(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumeCooked(*physics,static_cast<vk::Context&>(*ctx),argv[1]) &&
                   particlePublicScenes(*physics,*ctx,argv[1]) && test(static_cast<vk::Context&>(*ctx),input,argv[1]);
     if(physics) physics->release();

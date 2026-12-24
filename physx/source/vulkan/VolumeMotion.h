@@ -38,19 +38,29 @@ static_assert(sizeof(VolumeLayout::Body)==48,"FEM volume descriptor");
 // All offsets are in uint4 rows, except for the packed vertex prefix sums.
 struct VolumeSchedule
 {
-    PxU32 copies,ends[8]; // cumulative tetrahedron counts, last equals tets
+    PxU32 copies,ends[8]; // cumulative element counts for the ordered partitions
+    PxU32 arity=1; // tetrahedra per element, 1 for direct mesh, 5 or 6 for voxels
+    // Voxels have no copy ranges. Entries after ends[7] form the Jacobi
+    // partition. After the body quaternions, store per cell a uint4
+    // (first tet, flipped, 0, 0), eight local vertex IDs, one material,
+    // and three inverse rest columns for each constituent tet.
     // Append initial quaternion per body, then six rows per scheduled tet
     // [tet ID, forwarded-corner mask, 0, 0], uint4 output slots, three
     // inverse rest columns, [Young, Poisson, damping, model], then one
     // cumulative uint copy count per simulation vertex.
     PxU64 inputBytes(VolumeLayout l) const
     {
+        if(arity>1) return l.inputBytes()+16*(l.bodies+4ull*(l.tets/arity)+3ull*l.tets);
         return l.inputBytes()+16*(l.bodies+6ull*l.tets+(PxU64(l.vertices)+3)/4);
     }
     // Append the persistent simulation rotation of each tetrahedron.
     PxU64 stateBytes(VolumeLayout l) const { return l.stateBytes()+16ull*l.tets; }
     // Two float4 rows per slot, used first for validation then for x,v.
-    PxU64 workBytes(VolumeLayout l) const { return l.workBytes()+32*(4ull*l.tets+copies); }
+    PxU64 workBytes(VolumeLayout l) const
+    {
+        if(arity>1) return l.workBytes()+16ull*(l.vertices+PxU64(l.bodies));
+        return l.workBytes()+32*(4ull*l.tets+copies);
+    }
 };
 
 struct VolumeTime
@@ -85,7 +95,7 @@ class VolumeMotion final : public ComputePass
         PxU32 phase,row,start,count,first,tgs;
         float invStep;
     } ep={};
-    static_assert(sizeof(ElasticPush)==84,"Volume elastic layout");
+    static_assert(sizeof(ElasticPush)==88,"Volume elastic layout");
     void elasticDispatch(PxU32 stage,PxU32 count,PxU32 start);
     bool ready=false,scheduled=false,advanced=false;
     VkCommandBuffer target=VK_NULL_HANDLE;

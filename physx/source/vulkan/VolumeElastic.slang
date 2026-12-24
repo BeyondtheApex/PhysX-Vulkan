@@ -4,7 +4,7 @@
 struct Push
 {
     uint bodies,n,tets,m,jacobi,copies;
-    uint end0,end1,end2,end3,end4,end5,end6,end7;
+    uint end0,end1,end2,end3,end4,end5,end6,end7,arity;
     uint stage,row,start,count,first,tgs;
     float invStep;
 };
@@ -179,6 +179,8 @@ void average(uint i)
     work[1+i].xyz=asuint(displacement);
 }
 
+#include "VolumeVoxel.slangh"
+
 groupshared uint status;
 [numthreads(128,1,1)]
 void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
@@ -196,4 +198,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     if(p.stage==1) verify(i);
     if(p.stage==2) solve(p.start+i);
     if(p.stage==3) average(i);
+    if(p.stage==4) claimVoxel(i);
+    if(p.stage==5) verifyVoxel(i);
+    if(p.stage>=6) solveVoxel(p.start+i,p.stage==7);
 }

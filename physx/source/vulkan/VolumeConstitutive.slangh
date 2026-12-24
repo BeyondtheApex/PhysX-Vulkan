@@ -26,22 +26,30 @@ Frame scaled(Frame a,float s)
 }
 Frame cofactors(Frame a) { return frame(wedge(a.y,a.z),wedge(a.z,a.x),wedge(a.x,a.y)); }
 float frobenius(Frame a) { return squared(a.x)+squared(a.y)+squared(a.z); }
-Frame orientation(float4 q)
+Frame orientation(float4 q,bool orderedVoxel)
 {
     float3 d=q.xyz*2;
     precise float3 twist=d*q.w;
     float3 base=fma(-d,q.xyz,float3(1));
     float3 plus=fma(d.xxy,q.yzz,twist.zyx);
     float3 minus=fma(d.xxy,q.yzz,-twist.zyx);
+    // Ordered voxel sub-tets round xy before adding or subtracting zw.
+    // The standalone tet and Jacobi kernels round zw first.
+    if(orderedVoxel)
+    {
+        precise float xy=d.x*q.y;
+        plus.x=fma(d.z,q.w,xy);
+        minus.x=fma(-d.z,q.w,xy);
+    }
     return frame(float3(fma(-d.z,q.z,base.y),plus.x,minus.y),
                  float3(minus.x,fma(-d.z,q.z,base.x),plus.z),
                  float3(plus.y,minus.z,fma(-d.y,q.y,base.x)));
 }
-float4 polar(Frame f,float4 q,uint limit)
+float4 polar(Frame f,float4 q,uint limit,bool orderedVoxel=false)
 {
     for(uint i=0;i<limit;++i)
     {
-        Frame r=orientation(q);
+        Frame r=orientation(q,orderedVoxel);
         float3 torque=wedge(r.x,f.x)+wedge(r.y,f.y)+wedge(r.z,f.z);
         float trace=inner(r.x,f.x)+inner(r.y,f.y)+inner(r.z,f.z);
         float3 w=torque*(1.f/(abs(trace)+1.e-6f));
@@ -72,7 +80,7 @@ float massMetric(Frame g,Rates v)
     return fma(squared(g.z),v.d.w,fma(squared(g.y),v.c.w,
                fma(squared(opposite(g)),v.a.w,squared(g.x)*v.b.w)));
 }
-Frame corrected(Frame edges,Frame adjustment,Rates v,bool neo)
+Frame corrected(Frame edges,Frame adjustment,Rates v,bool neo,bool orderedVoxel)
 {
     // Preserve which product rounds first in the two material updates.
     precise float3 sum=-opposite(adjustment);
@@ -80,7 +88,11 @@ Frame corrected(Frame edges,Frame adjustment,Rates v,bool neo)
     precise float3 y=adjustment.y*v.c.w;
     precise float3 z=adjustment.z*v.d.w;
     precise float3 origin=sum*v.a.w;
-    return frame(edges.x+(neo?fma(adjustment.x,v.b.www,origin):fma(sum,v.a.www,x)),
+    float3 first=neo?fma(adjustment.x,v.b.www,origin):fma(sum,v.a.www,x);
+    // The ordered-cell corotational solve rounds the origin contribution
+    // first for the leading component of the first edge.
+    if(orderedVoxel) first.x=fma(adjustment.x.x,v.b.w,origin.x);
+    return frame(edges.x+first,
                  edges.y+(neo?fma(adjustment.y,v.c.www,origin):fma(sum,v.a.www,y)),
                  edges.z+fma(sum,v.a.www,z));
 }
@@ -113,14 +125,14 @@ void constrained(inout Frame result,inout float lambda,float error,Frame g,Rates
 
 // Corotational and Neo-Hookean materials both project shear before volume.
 // Their compliance, damping, multiplier and coordinate conventions differ.
-Frame project(Frame edges,Frame rest,float4 rotation,float4 mat,Rates v,float invStep,inout float2 lambda)
+Frame project(Frame edges,Frame rest,float4 rotation,float4 mat,Rates v,float invStep,inout float2 lambda,bool orderedVoxel=false)
 {
     Frame result=frame(0,0,0);
     float young=mat.x,nu=mat.y,drag=mat.z;
     if(young<1.e-18f || frobenius(rest)==0) return result;
     float invStepSq=invStep*invStep;
     float volume=1.f/(6.f*determinant(rest));
-    Frame r=orientation(rotation);
+    Frame r=orientation(rotation,orderedVoxel);
     Frame rt=transposed(rest);
     if(mat.w==1)
     {
@@ -134,7 +146,7 @@ Frame project(Frame edges,Frame rest,float4 rotation,float4 mat,Rates v,float in
         result=scaled(g,change);
         if(nu>1.e-18f)
         {
-            f=product(corrected(local,result,v,true),rest);
+            f=product(corrected(local,result,v,true,orderedVoxel),rest);
             Frame cof=cofactors(f);
             g=product(cof,rt);
             float compliance=nu<.5f?nu/((1.f-2.f*nu)*young):0;
@@ -159,7 +171,7 @@ Frame project(Frame edges,Frame rest,float4 rotation,float4 mat,Rates v,float in
             alpha=invStepSq/(lame*volume);
             ratio=2.f*mu/lame;
         }
-        f=product(corrected(edges,result,v,false),rest);
+        f=product(corrected(edges,result,v,false,orderedVoxel),rest);
         constrained(result,lambda.y,determinant(f)-1,product(cofactors(f),rt),v,alpha,invStep,drag*ratio);
     }
     return result;

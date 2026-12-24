@@ -55,13 +55,19 @@ bool VolumeMotion::solveElastic(bool velocityIteration)
         if(remaining || advanced || ep.first) return false;
     }
     else if((p.flags&1) && !advanced) return false;
+    const bool voxel=ep.schedule.arity>1;
     PxU32 start=0;
     for(PxU32 end:ep.schedule.ends)
     {
-        if(end>start) elasticDispatch(2,end-start,start);
+        if(end>start) elasticDispatch(voxel?6:2,end-start,start);
         start=end;
     }
-    elasticDispatch(3,p.layout.vertices,0);
+    if(!voxel) elasticDispatch(3,p.layout.vertices,0);
+    else if(p.layout.jacobi)
+    {
+        elasticDispatch(7,p.layout.tets/ep.schedule.arity-start,start);
+        dispatch(Deformation,p.layout.jacobi);
+    }
     volumeBarrier(target);
     ep.first=0;
     advanced=false;
@@ -87,13 +93,20 @@ bool VolumeMotion::prepare(VkCommandBuffer commands,const VolumeLayout& l,const 
     advanced=false;
     if(scheduled)
     {
+        const PxU32 arity=schedule->arity;
+        if((arity!=1 && arity!=5 && arity!=6) || l.tets%arity) return false;
+        const PxU32 elements=l.tets/arity;
         PxU32 start=0;
         for(PxU32 end:schedule->ends)
         {
-            if(end<start || end>l.tets) return false;
+            if(end<start || end>elements) return false;
             start=end;
         }
-        if(start!=l.tets || schedule->copies<l.vertices || schedule->copies>4ull*l.tets) return false;
+        if(arity==1)
+        {
+            if(start!=l.tets || schedule->copies<l.vertices || schedule->copies>4ull*l.tets) return false;
+        }
+        else if(schedule->copies || (start<elements)!=(l.jacobi!=0)) return false;
         ep={l,*schedule,0,0,0,0,1,PxU32(t.positionIterations!=0),1.f/substep};
     }
     const PxU64 stateSize=scheduled?schedule->stateBytes(l):l.stateBytes();
@@ -125,7 +138,12 @@ bool VolumeMotion::prepare(VkCommandBuffer commands,const VolumeLayout& l,const 
     vkCmdFillBuffer(target,work.handle,0,bytes[3],0);
     dispatch(Headers,l.bodies);
     dispatch(Topology,PxMax(l.tets,l.jacobi));
-    if(scheduled)
+    if(scheduled && schedule->arity>1)
+    {
+        elasticDispatch(4,l.tets/schedule->arity,0);
+        elasticDispatch(5,l.vertices,0);
+    }
+    else if(scheduled)
     {
         elasticDispatch(0,PxMax(l.vertices,l.tets),0);
         elasticDispatch(1,PxMax(l.vertices,l.tets),0);

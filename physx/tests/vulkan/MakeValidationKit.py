@@ -105,9 +105,13 @@ def main():
     with elastic.open("rb") as f:
         if elastic.stat().st_size != 558383 or f.read(31) != b"PhysX-4f5f4773/VolumeElastic/1\0":
             raise SystemExit("Unexpected CUDA volume elasticity reference")
+    voxel = files["ref/volume-voxel-v1.ref"]
+    with voxel.open("rb") as f:
+        if voxel.stat().st_size != 4512013 or f.read(29) != b"PhysX-4f5f4773/VolumeVoxel/1\0":
+            raise SystemExit("Unexpected CUDA volume voxel reference")
     if files["ref/volume-v1.ref"].stat().st_size != 418368:
         raise SystemExit("Incomplete CUDA volume scene trace")
-    manifest = {"format": 20, "base": BASE, "candidate": candidate,
+    manifest = {"format": 21, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

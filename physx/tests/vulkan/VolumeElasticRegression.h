@@ -1,10 +1,105 @@
 // SPDX-License-Identifier: Apache-2.0
 struct ElasticChecks : VolumeChecks
 {
-    static constexpr Word n=645,t=258,copies=774,iterations=6;
-    static constexpr Word frameRows=3*n+3*t;
-    vk::VolumeSchedule schedule={copies,{129,t,t,t,t,t,t,t}};
-    explicit ElasticChecks(vk::Context& ctx):VolumeChecks(ctx) {}
+    static constexpr Word iterations=6;
+    Word n,t,frameRows;
+    vk::VolumeSchedule schedule;
+    ElasticChecks(vk::Context& ctx,Word vertices,Word tets,vk::VolumeSchedule plan)
+        :VolumeChecks(ctx),n(vertices),t(tets),frameRows(3*n+3*t),schedule(plan) {}
+
+    bool allocateBuffers()
+    {
+        if(!input.create(pass.ctx,schedule.inputBytes(l),true) || !state.create(pass.ctx,schedule.stateBytes(l),true) ||
+           !next.create(pass.ctx,state.size,true) || !work.create(pass.ctx,schedule.workBytes(l),true) ||
+           !recorded.create(pass.ctx,16ull*iterations*frameRows,true,false,true)) return false;
+        std::memset(input.mapped,0,size_t(input.size));
+        std::memset(state.mapped,0,size_t(state.size));
+        return true;
+    }
+    bool execute(Word error)
+    {
+        auto bad=schedule;
+        bad.ends[1]=0;
+        if(!pass.init() || !pass.begin()) return false;
+        if(schedule.arity!=1)
+        {
+            auto invalid=schedule;
+            invalid.arity=4;
+            auto complete=schedule;
+            complete.ends[7]=t/schedule.arity;
+            auto copies=schedule;
+            copies.copies=1;
+            if(pass.prepare(pass.cmd,l,time,input,state,next,work,&invalid) ||
+               pass.prepare(pass.cmd,l,time,input,state,next,work,&complete) ||
+               pass.prepare(pass.cmd,l,time,input,state,next,work,&copies)) return false;
+        }
+        auto shortState=state;
+        --shortState.size;
+        if(pass.prepare(pass.cmd,l,time,input,state,next,work,&bad) ||
+           pass.prepare(pass.cmd,l,time,input,shortState,next,work,&schedule) ||
+           !pass.prepare(pass.cmd,l,time,input,state,next,work,&schedule) ||
+           pass.finalize() || pass.solveElastic(true) || (time.positionIterations && pass.solveElastic())) return false;
+        for(Word i=0;i<iterations;++i)
+        {
+            if(time.positionIterations && (!pass.step() || pass.step() || pass.solveElastic(true))) return false;
+            if(error==512 && i+1==iterations)
+            {
+                vkCmdPipelineBarrier(pass.cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                     0,0,nullptr,0,nullptr,0,nullptr);
+                vkCmdFillBuffer(pass.cmd,next.handle,l.stateBytes()+16*(t-1),4,0x7f800000u);
+            }
+            if(!pass.solveElastic()) return false;
+            VkDeviceSize at=16ull*i*frameRows;
+            const VkBufferCopy a[]={{0,at,32*n},{l.stateBytes(),at+48*n,16*t}};
+            const VkBufferCopy b[]={{16,at+32*n,16*n},{16*(1+3*n),at+48*n+16*t,32*t}};
+            vkCmdCopyBuffer(pass.cmd,next.handle,recorded.handle,2,a);
+            vkCmdCopyBuffer(pass.cmd,work.handle,recorded.handle,2,b);
+        }
+        if(!pass.finalize() || pass.solveElastic() || !pass.commit() || !pass.finish()) return false;
+        Word status=*static_cast<Word*>(work.mapped);
+        if(status!=error) std::printf("Elastic expected %u got %u\n",error,status);
+        if(status!=error) return false;
+        if(!error)
+        {
+            const auto* frame=static_cast<const Word*>(recorded.mapped)+4*(iterations-1)*frameRows;
+            auto* committed=static_cast<const Word*>(state.mapped);
+            if(std::memcmp(state.mapped,next.mapped,size_t(state.size)) ||
+               std::memcmp(committed,frame,16*n) ||
+               std::memcmp(committed+l.stateBytes()/4,frame+12*n,16*t)) return false;
+        }
+        return true;
+    }
+    bool compareElastic(std::istream& stream,Word mode)
+    {
+        std::vector<float> truth(12*n+6*t);
+        Word failures=0;
+        for(Word i=0;i<iterations;++i)
+        {
+            if(!stream.read(reinterpret_cast<char*>(truth.data()),4*truth.size())) return false;
+            auto* gpu=static_cast<const float*>(recorded.mapped)+4*i*frameRows;
+            float peak[5]={};
+            Word worst[5]={},above[5]={};
+            for(Word k=0;k<truth.size();++k)
+            {
+                Word d=k<12*n?k/(4*n):k<12*n+4*t?3:4;
+                Word j=k;
+                if(d==4) j=12*n+4*t+((k-12*n-4*t)/2)*8+k%2;
+                float diff=std::fabs(gpu[j]-truth[k]);
+                if(!std::isfinite(diff)) return false;
+                if(diff>1.e-5f) { ++above[d]; ++failures; }
+                if(diff>peak[d]) { peak[d]=diff; worst[d]=k; }
+            }
+            std::printf("Volume elastic arity %u %u.%u max x/v/dx/q/lambda %.9g %.9g %.9g %.9g %.9g\n",
+                        schedule.arity,mode,i,peak[0],peak[1],peak[2],peak[3],peak[4]);
+            for(Word d=0;d<5;++d) if(above[d]) std::printf("  Channel %u outliers %u worst index %u\n",d,above[d],worst[d]);
+        }
+        return failures==0;
+    }
+};
+struct DirectChecks : ElasticChecks
+{
+    static constexpr Word copies=774;
+    explicit DirectChecks(vk::Context& ctx):ElasticChecks(ctx,645,258,{copies,{129,258,258,258,258,258,258,258}}) {}
 
     bool load(std::istream& stream,Word mode)
     {
@@ -14,11 +109,7 @@ struct ElasticChecks : VolumeChecks
            header[3]!=iterations || header[4]!=mode) return false;
         l={1,n,t,1,0};
         time={0,0,0,1.f/60,1,.5f,mode?iterations:0,false};
-        if(!input.create(pass.ctx,schedule.inputBytes(l),true) || !state.create(pass.ctx,schedule.stateBytes(l),true) ||
-           !next.create(pass.ctx,state.size,true) || !work.create(pass.ctx,schedule.workBytes(l),true) ||
-           !recorded.create(pass.ctx,16ull*iterations*frameRows,true,false,true)) return false;
-        std::memset(input.mapped,0,size_t(input.size));
-        std::memset(state.mapped,0,size_t(state.size));
+        if(!allocateBuffers()) return false;
         auto* data=static_cast<Word*>(input.mapped);
         auto* dst=static_cast<Word*>(state.mapped);
         Layout::Body body={n,t,1,0,0,0,PX_MAX_F32,1,0,0,0,0};
@@ -79,74 +170,6 @@ struct ElasticChecks : VolumeChecks
         if(!execute(512)) return false;
         return !std::memcmp(saved.data(),original,size_t(state.size));
     }
-
-    bool execute(Word error)
-    {
-        auto bad=schedule;
-        bad.ends[1]=0;
-        auto shortState=state;
-        --shortState.size;
-        if(!pass.init() || !pass.begin() ||
-           pass.prepare(pass.cmd,l,time,input,state,next,work,&bad) ||
-           pass.prepare(pass.cmd,l,time,input,shortState,next,work,&schedule) ||
-           !pass.prepare(pass.cmd,l,time,input,state,next,work,&schedule) ||
-           pass.finalize() || pass.solveElastic(true) || (time.positionIterations && pass.solveElastic())) return false;
-        for(Word i=0;i<iterations;++i)
-        {
-            if(time.positionIterations && (!pass.step() || pass.step() || pass.solveElastic(true))) return false;
-            if(error==512 && i+1==iterations)
-            {
-                vkCmdPipelineBarrier(pass.cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                     0,0,nullptr,0,nullptr,0,nullptr);
-                vkCmdFillBuffer(pass.cmd,next.handle,l.stateBytes()+16*(t-1),4,0x7f800000u);
-            }
-            if(!pass.solveElastic()) return false;
-            VkDeviceSize at=16ull*i*frameRows;
-            const VkBufferCopy a[]={{0,at,32*n},{l.stateBytes(),at+48*n,16*t}};
-            const VkBufferCopy b[]={{16,at+32*n,16*n},{16*(1+3*n),at+48*n+16*t,32*t}};
-            vkCmdCopyBuffer(pass.cmd,next.handle,recorded.handle,2,a);
-            vkCmdCopyBuffer(pass.cmd,work.handle,recorded.handle,2,b);
-        }
-        if(!pass.finalize() || pass.solveElastic() || !pass.commit() || !pass.finish()) return false;
-        Word status=*static_cast<Word*>(work.mapped);
-        if(status!=error) std::printf("Elastic expected %u got %u\n",error,status);
-        if(status!=error) return false;
-        if(!error)
-        {
-            const auto* frame=static_cast<const Word*>(recorded.mapped)+4*(iterations-1)*frameRows;
-            auto* committed=static_cast<const Word*>(state.mapped);
-            if(std::memcmp(state.mapped,next.mapped,size_t(state.size)) ||
-               std::memcmp(committed,frame,16*n) ||
-               std::memcmp(committed+l.stateBytes()/4,frame+12*n,16*t)) return false;
-        }
-        return true;
-    }
-    bool compareElastic(std::istream& stream,Word mode)
-    {
-        std::vector<float> truth(12*n+6*t);
-        Word failures=0;
-        for(Word i=0;i<iterations;++i)
-        {
-            if(!stream.read(reinterpret_cast<char*>(truth.data()),4*truth.size())) return false;
-            auto* gpu=static_cast<const float*>(recorded.mapped)+4*i*frameRows;
-            float peak[5]={};
-            Word worst[5]={},above[5]={};
-            for(Word k=0;k<truth.size();++k)
-            {
-                Word d=k<12*n?k/(4*n):k<12*n+4*t?3:4;
-                Word j=k;
-                if(d==4) j=12*n+4*t+((k-12*n-4*t)/2)*8+k%2;
-                float diff=std::fabs(gpu[j]-truth[k]);
-                if(!std::isfinite(diff)) return false;
-                if(diff>1.e-5f) { ++above[d]; ++failures; }
-                if(diff>peak[d]) { peak[d]=diff; worst[d]=k; }
-            }
-            std::printf("Volume elastic %u.%u max x/v/dx/q/lambda %.9g %.9g %.9g %.9g %.9g\n",
-                        mode,i,peak[0],peak[1],peak[2],peak[3],peak[4]);
-            for(Word d=0;d<5;++d) if(above[d]) std::printf("  Channel %u outliers %u worst index %u\n",d,above[d],worst[d]);
-        }
-        return failures==0;
-    }
 };
 static bool volumeElastic(vk::Context& ctx,const std::string& path)
 {
@@ -157,7 +180,7 @@ static bool volumeElastic(vk::Context& ctx,const std::string& path)
     bool ok=true;
     for(PxU32 mode=0;mode<2;++mode)
     {
-        ElasticChecks test(ctx);
+        DirectChecks test(ctx);
         if(!test.load(stream,mode) || (!mode && !test.elasticFaults()) || !test.execute(0)) return false;
         if(!test.compareElastic(stream,mode)) ok=false;
     }
