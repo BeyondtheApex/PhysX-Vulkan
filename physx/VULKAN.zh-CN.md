@@ -21,7 +21,7 @@ python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validatio
 
 [计算管线](source/vulkan/ComputePass.cpp)在临时对象中构建命令池、同步对象、描述符和管线。只有全部成功后才一起替换旧资源及备用描述符，便于多管线初始化在中途失败后重试。调用方仍须确保替换前旧管线没有未完成的提交。
 
-[独立故障注入](tests/vulkan/ResourceRegression.cpp)覆盖实例与设备创建、四个缓冲区创建步骤和十一个计算管线步骤。测试在指定调用返回内存不足并改写输出，核对错误回调和失败后状态。每次重试后通过主描述符执行真实 TGS 速度归约，有旧管线时还分别通过两个旧备用描述符执行，共 31 次，检查速度和活跃位清零。钩子只在独立测试中编译。尚需验证真实内存压力、运行中设备丢失与跨线程资源竞争。
+[独立故障注入](tests/vulkan/ResourceRegression.cpp)覆盖实例与设备创建、四个缓冲区创建步骤和十一个计算管线步骤。测试在指定调用返回内存不足并改写输出，核对错误回调和失败后状态。每次重试后通过主描述符执行真实 TGS 速度归约，有旧管线时还分别通过两个旧备用描述符执行，共 31 次，检查速度和活跃位清零。另对只做传输的命令资源注入 3 次失败，对体积仿真与碰撞数组的成对分配注入 12 次失败，再进行 6 次逐字节 GPU 往返。钩子只在独立测试中编译。尚需验证真实内存压力、运行中设备丢失与跨线程资源竞争。
 
 ## GPU 粒子预积分、空间哈希与排序
 
@@ -266,11 +266,19 @@ Vulkan 构建启用 SDK 原有的 `PxPhysics::createDeformableVolumeMaterial` �
 
 ### 形状与材料绑定
 
-[形状回归](tests/vulkan/DeformableShapeRegression.h)通过 `PxPhysics::createShape` 建立独占的体积四面体形状和表面三角形形状。释放原网格引用，交替更换材料 17 次，比较专用和通用读取结果。最后释放应用侧材料和形状，检查对象数量回到初始值。两类形状均保留 SDK 的几何与材料引用计数。体积计划在源网格释放后通过形状解析场景材料，刷新成功后测试会释放形状，再记录 GPU 命令。
+[形状回归](tests/vulkan/DeformableShapeRegression.h)通过 `PxPhysics::createShape` 建立独占的体积四面体形状和表面三角形形状。释放原网格引用，交替更换材料 17 次，比较专用和通用读取结果。最后释放应用侧材料和形状，检查对象数量回到初始值。两类形状均保留 SDK 的几何与材料引用计数。体积计划在父网格释放后通过已挂接形状解析场景材料。
 
 这里保留一处有意的行为差异。原版 `NpShape::getMaterialFromInternalFaceIndex` 对这两种形状都查刚体材料表。用全新 SDK 实例让三张表从同一索引开始，原版两次通用查询均取到了同索引的刚体材料。Vulkan 构建按形状标记选择材料表，返回的指针必须与专用接口一致。CUDA 对照保留原始查询结果。该差异不修改上游源码，未对无效三角形编号作行为保证。
 
-解压开发包后，示例工程同时生成 [DeformableClient](tests/vulkan/InstalledClient/Deformable.cpp) 与 `ParticleClient`。前者仅使用公开头文件和导入库，测试形状、材料及两个 GPU 场景。公开场景中创建、插入和模拟可变形体仍待实现。
+解压开发包后，示例工程同时生成 [DeformableClient](tests/vulkan/InstalledClient/Deformable.cpp) 与 `ParticleClient`。前者仅使用公开头文件和导入库，测试形状、材料及两个 GPU 场景。另有[体积对象测试](tests/vulkan/VolumeActorRegression.h)，覆盖形状与网格独立拆装、属性、四个设备视图和全部 16 种脏标记组合。公开场景中插入和模拟可变形体仍待实现。
+
+### Vulkan 体积对象与互操作
+
+[公开入口](include/PxVulkanDeformableVolume.h)用 `PxCreateVulkanDeformableVolume(physics, context)` 替换需要 CUDA 管理器的工厂调用。保留 `PxDeformableVolume`、原形状和网格挂接、求解参数与 `markDirty`。原 CUDA 指针访问在 Vulkan 构建中报告错误并返回空，应用使用 `PxGetVulkanVolumeBuffer` 按字段获取借用的存储缓冲区、字节偏移及长度。外部写入须在同一设备上完成，同步后标记修改字段。分离对应网格或销毁对象后视图失效。
+
+主机初始化沿用 `PxDeformableVolumeExt::allocateAndInitializeHostMirror`，CUDA 管理器传空，四个数组交给 `PxFreeVulkanVolumeHostMirror` 释放。保留变换、质量更新与 `copyToDevice` 的原始嵌入计算。无 CUDA 时只接受空流，上传同步完成。直接使用 `PxUploadVulkanVolumeData` 与 `PxDownloadVulkanVolumeData` 可选择字段进行原始传输，不会重建嵌入。初始化使用 SDK 原有的主机操作，弹性投影和运动仍由 GPU 执行。原版变换会修改辅助数据中的静止矩阵，多个体共享辅助数据时须避免重复变换。
+
+[上游网格析构](source/geomutils/src/mesh/GuTetrahedronMesh.cpp)直接删除子网格和辅助数据。旧的独立形状测试仅验证了材料操作，无法证明子网格存活。Vulkan 构建改为父网格持有子对象的初始引用，子网格不独立注册到工厂。体积对象持有上下文、独占形状、仿真网格及辅助数据的引用。测试释放父网格和调用方形状引用后，检查子对象的引用计数并读取顶点、逆质量和材料。独占形状绑定以内部挂接数判定，公开 `PxShape::getActor` 只返回刚体。更换碰撞网格前须先分离形状，防止设备数组大小和嵌入映射失效。
 
 ### 分区四面体弹性
 
@@ -296,7 +304,7 @@ Vulkan 构建启用 SDK 原有的 `PxPhysics::createDeformableVolumeMaterial` �
 
 [真实烘焙回放](tests/vulkan/VolumeCookedRegression.h)用 SDK 的 `createDeformableVolumeMeshNoVoxels` 生成 5 顶点、4 四面体的网格，另用 `createDeformableVolumeMesh` 生成 84 顶点、160 四面体、32 个体素的网格。[六四面体测试](tests/vulkan/VolumeCook.h)通过 `PxTetMaker` 生成 84 顶点 192 四面体与 316 顶点 972 四面体两种网格，另复制末尾单元两次让 SDK 烘焙器生成第九分区，在 8 个顶点上累加修正。
 
-[VolumePlan](source/vulkan/VolumePlan.cpp)在绑定时读取 SDK 烘焙数据。转换本地索引、分区指令、碰撞嵌入、材料与初始旋转，保留 Jacobi 顶点首次出现顺序，按最大关联单元数确定形变缩放。体素与 CUDA 一样使用首个子四面体的材料。构造失败保留已有计划，写入前检查目标流和容量。当前一次构造一个体。测试在释放原网格后写入输入，只载入[原版 CUDA 公开场景](tests/vulkan/VolumeSceneReference.cpp)的初始状态。候选端随后独立推进 32 帧，逐帧完成 8 轮位置求解和 1 轮速度求解。PGS、TGS 分别测试重力和剪切，合计 24 组、768 帧、925,696 个位置、速度和碰撞网格分量。TGS 速度混合先将瞬时速度乘以权重并舍入，再与帧平均速度做融合乘加。反过来计算时，剪切场景第 32 帧曾有一个速度分量绝对差为 `1.04364e-5`。调整后本机对应分量全部数值一致。只比较前述三个输出，静止位置缓冲区另作保真检查。候选端使用内部调度，仍需接入场景和资源生命周期。
+[VolumePlan](source/vulkan/VolumePlan.cpp)在绑定时读取 SDK 烘焙数据。转换本地索引、分区指令、碰撞嵌入、材料与初始旋转，保留 Jacobi 顶点首次出现顺序，按最大关联单元数确定形变缩放。体素与 CUDA 一样使用首个子四面体的材料。构造失败保留已有计划，写入前检查目标流和容量。当前一次构造一个体。测试通过公开 Vulkan 对象独立生成初始状态，与[原版 CUDA 公开场景](tests/vulkan/VolumeSceneReference.cpp)的 29,408 个初始分量逐项对照，实测数值一致。回归程序从这些 Vulkan 设备数组读取初值并传给内部求解器，随后独立推进 32 帧，逐帧完成 8 轮位置求解和 1 轮速度求解。PGS、TGS 分别测试重力和剪切，合计 24 组、768 帧、925,696 个位置、速度和碰撞网格分量。TGS 速度混合先将瞬时速度乘以权重并舍入，再与帧平均速度做融合乘加。反过来计算时，剪切场景第 32 帧曾有一个速度分量绝对差为 `1.04364e-5`。调整后本机对应分量全部数值一致。只比较前述三个输出，静止位置缓冲区另作保真检查。候选端使用内部调度，仍需接入场景和资源生命周期。
 
 不同网格的多体批处理、非均匀材料绑定、塑性、应力、表面与体积接触、附件、双向耦合、公开 FEM 场景与 Direct GPU 尚未通过端到端验证。
 

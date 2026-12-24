@@ -20,12 +20,14 @@ struct ComputeHandles
 class ComputePass : public ComputeHandles
 {
     PX_NOCOPY(ComputePass)
+    bool allocateCommands();
     bool build(const PxU32*,size_t,PxU32,PxU32,VkDescriptorSet*,PxU32);
 public:
     Context& ctx;
     VkDevice device;
     explicit ComputePass(Context& context) : ctx(context), device(ctx.device) { ctx.acquireReference(); }
     ~ComputePass();
+    bool createCommands();
     bool create(const PxU32* code, size_t bytes, PxU32 paramsSize, PxU32 numBuffers,VkDescriptorSet* alternate=nullptr,
                 PxU32 alternateCount=1);
     void updateBindings(const Buffer* const* buffers, PxU32 numBuffers,VkDescriptorSet destination=VK_NULL_HANDLE);

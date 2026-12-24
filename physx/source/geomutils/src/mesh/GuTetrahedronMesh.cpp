@@ -16,6 +16,10 @@ void TetrahedronMesh::onRefCountZero()
 	{
 		::onRefCountZero(this, mMeshFactory, false, "PxTetrahedronMesh::release: double deletion detected!");
 	}
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	else
+		Cm::deletePxBase(this);
+#endif
 }
 
 void DeformableVolumeMesh::onRefCountZero()
@@ -24,6 +28,10 @@ void DeformableVolumeMesh::onRefCountZero()
 	{
 		::onRefCountZero(this, mMeshFactory, false, "PxDeformableVolumeMesh::release: double deletion detected!");
 	}
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	else
+		Cm::deletePxBase(this);
+#endif
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -109,6 +117,7 @@ TetrahedronMesh::TetrahedronMesh(PxU32 nbVertices, PxVec3* vertices, PxU32 nbTet
 	, mMaterialIndices(NULL)
 	, mAABB(aabb)
 	, mGeomEpsilon(geomEpsilon)
+	, mMeshFactory(NULL)
 {
 }
 
@@ -122,6 +131,7 @@ TetrahedronMesh::TetrahedronMesh(TetrahedronMeshData& mesh)
 	, mMaterialIndices(mesh.mMaterialIndices)
 	, mAABB(mesh.mAABB)
 	, mGeomEpsilon(mesh.mGeomEpsilon)
+	, mMeshFactory(NULL)
 {
 	// this constructor takes ownership of memory from the data object	
 	mesh.mVertices = 0;
@@ -204,17 +214,30 @@ DeformableVolumeMesh::DeformableVolumeMesh(MeshFactory* factory, DeformableVolum
 	, mMeshFactory(factory)
 {
 	mDeformableVolumeAuxData = PX_NEW(DeformableVolumeAuxData)(d.mSimulationData, d.mCollisionData, d.mMappingData);
-	mCollisionMesh = PX_NEW(BVTetrahedronMesh)(d.mCollisionMesh, d.mCollisionData, factory);
-	mSimulationMesh = PX_NEW(TetrahedronMesh)(factory, d.mSimulationMesh);
+	// Only the parent is registered with the mesh factory. A shape or
+	// volume may still hold child references when the parent is released.
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	MeshFactory* childFactory = NULL;
+#else
+	MeshFactory* childFactory = factory;
+#endif
+	mCollisionMesh = PX_NEW(BVTetrahedronMesh)(d.mCollisionMesh, d.mCollisionData, childFactory);
+	mSimulationMesh = PX_NEW(TetrahedronMesh)(childFactory, d.mSimulationMesh);
 }
 
 DeformableVolumeMesh::~DeformableVolumeMesh()
 {
 	if (getBaseFlags() & PxBaseFlag::eOWNS_MEMORY)
 	{
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		PX_RELEASE(mDeformableVolumeAuxData);
+		PX_RELEASE(mCollisionMesh);
+		PX_RELEASE(mSimulationMesh);
+#else
 		PX_DELETE(mDeformableVolumeAuxData);
 		PX_DELETE(mCollisionMesh);
 		PX_DELETE(mSimulationMesh);
+#endif
 	}
 }
 

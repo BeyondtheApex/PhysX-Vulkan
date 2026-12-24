@@ -51,7 +51,7 @@ def pack(build, output, scratch, candidate):
     files = {p.relative_to(dest).as_posix(): p for p in dest.rglob("*") if p.is_file()}
     for name in ("CMakeLists.txt", "main.cpp", "Deformable.cpp", "ParticleIO.h", "ParticleCallbacks.h", "ParticleDiffuse.h"):
         files["example/" + name] = TESTS / "InstalledClient" / name
-    for name in ("DeformableMaterialRegression.h", "DeformableShapeRegression.h"):
+    for name in ("DeformableMaterialRegression.h", "DeformableShapeRegression.h", "VolumeActorRegression.h"):
         files["example/" + name] = TESTS / name
     files["README.zh-CN.md"] = TESTS / "InstalledClient" / "README.zh-CN.md"
     files["LICENSE.md"] = ENGINE / "physx" / "LICENSE.md"

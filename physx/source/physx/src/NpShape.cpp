@@ -12,6 +12,8 @@
 #include "NpArticulationLink.h"
 #if PX_SUPPORT_GPU_PHYSX
 	#include "NpDeformableSurface.h"
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	#include "NpDeformableVolume.h"
 #endif
 
@@ -282,6 +284,17 @@ void NpShape::setGeometry(const PxGeometry& g)
 
 	PX_SIMD_GUARD
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	// The borrowed collision arrays and the simulation embedding refer to
+	// this mesh until detach. Do not invalidate either through the shape.
+	if (mExclusiveShapeActor && mExclusiveShapeActor->getConcreteType()==PxConcreteType::eDEFORMABLE_VOLUME &&
+		static_cast<const PxTetrahedronMeshGeometry&>(g).tetrahedronMesh !=
+		static_cast<const PxTetrahedronMeshGeometry&>(getGeometry()).tetrahedronMesh)
+	{
+		outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "PxShape::setGeometry(): Detach the volume shape before changing its mesh.");
+		return;
+	}
+#endif
 	//Do not decrement ref count here, but instead cache the refcountable mesh pointer if we had one.
 	//We instead decrement the ref counter after incrementing the ref counter on the new geometry.
 	//This resolves a case where the user changed a property of a mesh geometry and set the same mesh geometry. If the user had
@@ -510,10 +523,8 @@ void NpShape::setDeformableVolumeMaterials(PxDeformableVolumeMaterial* const* ma
 
 	NP_CHECK_SCENE_CORRUPTION_AND_RETURN(getNpScene())
 
-#if PX_SUPPORT_GPU_PHYSX
 	if (mExclusiveShapeActor)
 		static_cast<NpDeformableVolume*>(mExclusiveShapeActor)->updateMaterials();
-#endif
 #else
 	PX_UNUSED(materials);
 	PX_UNUSED(materialCount);

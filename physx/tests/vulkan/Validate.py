@@ -20,6 +20,7 @@ PARTICLE_CHECKS = ("Volume motion: 480 bodies, 22 CUDA snapshots, 11 device faul
                    "Volume elastic: 12 CUDA iterations, 111456 components, 15 GPU faults and retry passed",
                    "Volume voxel: 24 CUDA iterations, 900936 components, 30 GPU faults and retry passed",
                    "FEM scene materials: independent volume and surface snapshots passed",
+                   "Volume initialization: 24 public Vulkan actors, 29408 CUDA initial components passed",
                    "Volume streams: 24 device rollbacks, independent attachment lifetimes, 15360 rest words preserved",
                    "Volume cooked: 768 direct and voxel frames, 925696 CUDA scene components passed",
                    "Volume motion: 65537 bodies, two dispatch rows, late rejection and retry passed",
@@ -47,9 +48,10 @@ REQUIRED_OUTPUT = {
     "particle_client": ("Diffuse full advection TGS:", "Installed PhysX Vulkan particle client passed"),
     "bp": ("Contact scan:", "Public PBD materials: 257 entries", "Public FEM materials: 257 volumes, 257 surfaces",
            "Public FEM shapes: cooked volume and surface, 17 replacements", "Vulkan particle buffers:",
+           "Public Vulkan volume: 16 dirty masks, four device views, child mesh and shape lifetime passed",
            "Particle memory release events: 2"),
     "particles": PARTICLE_CHECKS,
-    "resources": ("Vulkan resource recovery:",),
+    "resources": ("Vulkan resource recovery: 32 injected failures, 31 verified GPU dispatches, 6 volume round trips",),
     "compare": ("SDF reflection:",),
     "tgs": ("Articulation publication:",),
 }
@@ -166,7 +168,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 23 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 24 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     for name, expected in data["sha256"].items():
         if digest(ROOT / name) != expected:

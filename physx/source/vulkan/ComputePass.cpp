@@ -28,8 +28,15 @@ bool ComputePass::create(const PxU32* shaderCode, size_t bytes, PxU32 paramsSize
     return true;
 }
 
-bool ComputePass::build(const PxU32* shaderCode,size_t bytes,PxU32 paramsSize,PxU32 numBuffers,
-                        VkDescriptorSet* alternate,PxU32 alternateCount)
+bool ComputePass::createCommands()
+{
+    ComputePass next(ctx);
+    if(!next.allocateCommands()) return false;
+    PxSwap(static_cast<ComputeHandles&>(*this),static_cast<ComputeHandles&>(next));
+    return true;
+}
+
+bool ComputePass::allocateCommands()
 {
     VkCommandPoolCreateInfo cp = {};
     cp.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -44,6 +51,13 @@ bool ComputePass::build(const PxU32* shaderCode,size_t bytes,PxU32 paramsSize,Px
     fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     if(!checkedOutput(vkCreateFence(device,&fi,NULL,&fence),fence, "create completion fence")) return false;
 
+    return true;
+}
+
+bool ComputePass::build(const PxU32* shaderCode,size_t bytes,PxU32 paramsSize,PxU32 numBuffers,
+                        VkDescriptorSet* alternate,PxU32 alternateCount)
+{
+    if(!allocateCommands()) return false;
     VkDescriptorSetLayoutBinding bindings[4] = {};
     for(PxU32 i=0; i<numBuffers; ++i)
         bindings[i] = {i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL};

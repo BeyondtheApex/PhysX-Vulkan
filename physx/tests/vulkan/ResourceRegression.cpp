@@ -47,6 +47,7 @@ template<typename... Args> VkResult poison(Args... args)
 #define vkCreateComputePipelines(...) FAIL_OUTPUT(vkCreateComputePipelines,__VA_ARGS__)
 #include "Context.cpp"
 #include "ComputePass.cpp"
+#include "VolumeStreams.cpp"
 
 using namespace physx;
 namespace {
@@ -96,6 +97,42 @@ struct Storage
         return pass.finish() && data[96*4]==37.f && data[97*4]==-5.f && !*static_cast<PxU32*>(a.mapped);
     }
 };
+
+bool exerciseVolume(vk::Context& ctx)
+{
+    using F=PxDeformableVolumeDataFlag;
+    vk::VolumeStreams streams(ctx);
+    vk::ComputePass pass(ctx);
+    Storage stage(ctx);
+    if(!pass.createCommands() || !stage.v.create(ctx,32*(5+84),true)) return false;
+    for(int i=1;i<=3;++i)
+    {
+        const auto cmd=pass.cmd;
+        fault::countdown=i;
+        if(pass.createCommands() || fault::pending || fault::countdown || cmd!=pass.cmd ||
+           !pass.begin() || !pass.finish() || !pass.createCommands()) return false;
+    }
+    for(int i=1;i<=6;++i)
+    {
+        fault::countdown=i;
+        if(streams.attachCollision(5) || fault::pending || fault::countdown ||
+           streams.get(F::ePOSITION_INVMASS) || streams.get(F::eREST_POSITION_INVMASS) ||
+           !streams.attachCollision(5)) return false;
+        const auto handle=streams.get(F::ePOSITION_INVMASS)->handle;
+        fault::countdown=i;
+        if(streams.attachSimulation(84) || fault::pending || fault::countdown ||
+           streams.get(F::eSIM_POSITION_INVMASS) || streams.get(F::eSIM_VELOCITY) ||
+           !streams.attachSimulation(84) || streams.get(F::ePOSITION_INVMASS)->handle!=handle) return false;
+        std::memset(stage.v.mapped,i,size_t(stage.v.size));
+        if(!pass.begin() || !streams.upload(pass.cmd,stage.v,F::eALL) || !pass.finish()) return false;
+        std::memset(stage.v.mapped,0,size_t(stage.v.size));
+        if(!pass.begin() || !streams.download(pass.cmd,stage.v,F::eALL) || !pass.finish()) return false;
+        for(size_t j=0;j<stage.v.size;++j) if(static_cast<PxU8*>(stage.v.mapped)[j]!=i) return false;
+        streams.detachCollision();
+        streams.detachSimulation();
+    }
+    return true;
+}
 
 bool exercise(vk::Context& ctx)
 {
@@ -150,10 +187,10 @@ int main(int argc,char** argv)
     auto* ctx=PxCreateVulkanContext(*foundation,config);
     if(!ctx) return 3;
     regressionDevice::report(*ctx);
-    const bool ok=exercise(static_cast<vk::Context&>(*ctx));
+    const bool ok=exercise(static_cast<vk::Context&>(*ctx)) && exerciseVolume(static_cast<vk::Context&>(*ctx));
     ctx->release();
     foundation->release();
-    if(!ok || errors.failed || fault::injected!=17) return 4;
-    std::puts("Vulkan resource recovery: 17 injected failures, 31 verified GPU dispatches");
+    if(!ok || errors.failed || fault::injected!=32) return 4;
+    std::puts("Vulkan resource recovery: 32 injected failures, 31 verified GPU dispatches, 6 volume round trips");
     return 0;
 }

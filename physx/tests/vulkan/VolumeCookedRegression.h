@@ -44,11 +44,32 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
     auto* shape=sdk.createShape(PxTetrahedronMeshGeometry(asset->getCollisionMesh()),&table.volume,1,true,
                                 PxShapeFlag::eSIMULATION_SHAPE|PxShapeFlag::eSCENE_QUERY_SHAPE);
     if(!shape) return false;
-    // Release the cooked mesh before refreshing from the detached shape.
+    // Initialize through the application API. Do not seed the candidate
+    // buffers from the captured CUDA trajectory.
+    struct Body
+    {
+        PxDeformableVolume* actor;
+        PxVec4 *pos=nullptr,*vel=nullptr,*col=nullptr,*rest=nullptr;
+        ~Body()
+        {
+            PxFreeVulkanVolumeHostMirror(pos,vel,col,rest);
+            PX_RELEASE(actor);
+        }
+    } body{PxCreateVulkanDeformableVolume(sdk,ctx)};
+    const bool attached=body.actor && body.actor->attachShape(*shape) &&
+        body.actor->attachSimulationMesh(*asset->getSimulationMesh(),*asset->getDeformableVolumeAuxData());
+    shape->release();
+    if(!attached) return false;
     owner.mesh->release();
     owner.mesh=nullptr;
-    const bool refreshed=baked.refresh(*table.scenes[0],ctx,*shape);
-    shape->release();
+    ExtVolume::allocateAndInitializeHostMirror(*body.actor,nullptr,body.pos,body.vel,body.col,body.rest);
+    if(!body.pos || !body.vel || !body.col || !body.rest) return false;
+    ExtVolume::transform(*body.actor,PxTransform(PxVec3(0,2,0)),1.f,body.pos,body.vel,body.col,body.rest);
+    ExtVolume::updateMass(*body.actor,100.f,50.f,body.pos);
+    if(mode&4)
+        for(PxU32 i=0;i<n;++i) body.vel[i].x=(body.pos[i].y-2.f)*.75f;
+    ExtVolume::copyToDevice(*body.actor,PxDeformableVolumeDataFlag::eALL,body.pos,body.vel,body.col,body.rest);
+    const bool refreshed=baked.refresh(*table.scenes[0],ctx,*body.actor->getShape());
     if(!refreshed || baked.refresh(&invalid,1) || baked.refresh(nullptr,0)) return false;
     VolumeChecks check(ctx);
     check.time={0,-9.8125f,0,1.f/128.f,tgs?2.f*std::sqrt(.125f):1.f,.4f,tgs?8u:0u,false};
@@ -82,7 +103,15 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
     std::vector<float> truth(8*(n+m));
     if(!stream.read(reinterpret_cast<char*>(truth.data()),truth.size()*4)) return false;
     auto* x=static_cast<float*>(stage.mapped);
-    std::memcpy(x,truth.data(),size_t(stage.size));
+    auto* v=static_cast<PxVec4*>(stage.mapped);
+    const PxVulkanVolumeHostData host={v,v+n,v+2*n,v+2*n+m,n,m};
+    if(!PxDownloadVulkanVolumeData(*body.actor,host,Field::eALL)) return false;
+    for(PxU32 j=0;j<truth.size();++j)
+        if(!std::isfinite(x[j]) || x[j]!=truth[j])
+        {
+            std::printf("Volume initialization mode %u word %u got %.9g expected %.9g\\n",mode,j,x[j],truth[j]);
+            return false;
+        }
     if(!pass.init() || !pass.begin()) return false;
     vkCmdFillBuffer(pass.cmd,state.handle,0,state.size,0);
     auto shortStage=stage;
@@ -145,6 +174,7 @@ static bool volumeCooked(PxPhysics& physics,vk::Context& ctx,const std::string& 
     for(PxU32 mode=0;mode<24;++mode)
         if(!volumeCookedCase(physics,ctx,stream,mode,table)) return false;
     if(stream.tellg()!=3882432 || stream.peek()!=std::char_traits<char>::eof() || stream.bad()) return false;
+    std::puts("Volume initialization: 24 public Vulkan actors, 29408 CUDA initial components passed");
     std::puts("Volume streams: 24 device rollbacks, independent attachment lifetimes, 15360 rest words preserved");
     std::puts("Volume cooked: 768 direct and voxel frames, 925696 CUDA scene components passed");
     return true;

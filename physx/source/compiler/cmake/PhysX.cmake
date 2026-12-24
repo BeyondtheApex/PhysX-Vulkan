@@ -87,6 +87,7 @@ IF(PX_GENERATE_VULKAN_PROJECTS)
         ${PHYSX_ROOT_DIR}/include/PxVulkanContext.h
         ${PHYSX_ROOT_DIR}/include/PxVulkanDirectGPUAPI.h
         ${PHYSX_ROOT_DIR}/include/PxVulkanParticleBuffer.h
+        ${PHYSX_ROOT_DIR}/include/PxVulkanDeformableVolume.h
         ${PHYSX_ROOT_DIR}/include/PxVulkanContacts.slangh
     )
 ENDIF()

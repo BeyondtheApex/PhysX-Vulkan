@@ -19,12 +19,12 @@
 
 #if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "NpPBDParticleSystem.h"
+#include "NpDeformableVolume.h"
 #endif
 #if PX_SUPPORT_GPU_PHYSX
 #include "NpDeformableAttachment.h"
 #include "NpDeformableElementFilter.h"
 #include "NpDeformableSurface.h"
-#include "NpDeformableVolume.h"
 #endif
 
 using namespace physx;
@@ -522,6 +522,8 @@ const PxActor* NpActor::getPxActor() const
 #if PX_SUPPORT_GPU_PHYSX
 	case PxActorType::eDEFORMABLE_SURFACE:
 		return static_cast<const NpDeformableSurface*>(this);
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	case PxActorType::eDEFORMABLE_VOLUME:
 		return static_cast<const NpDeformableVolume*>(this);
 #endif // PX_SUPPORT_GPU_PHYSX
@@ -549,9 +551,9 @@ NpActor::Offsets::Offsets()
 
 #if PX_SUPPORT_GPU_PHYSX
 	pxActorToNpActor[PxConcreteType::eDEFORMABLE_SURFACE]	= size_t(pxToNpActor<NpDeformableSurface>(n)) - addr;
-	pxActorToNpActor[PxConcreteType::eDEFORMABLE_VOLUME]	= size_t(pxToNpActor<NpDeformableVolume>(n)) - addr;
 #endif
 #if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
+	pxActorToNpActor[PxConcreteType::eDEFORMABLE_VOLUME]	= size_t(pxToNpActor<NpDeformableVolume>(n)) - addr;
 	pxActorToNpActor[PxConcreteType::ePBD_PARTICLESYSTEM]	= size_t(pxToNpActor<NpPBDParticleSystem>(n)) - addr;
 #endif
 }
@@ -590,6 +592,8 @@ NpActor::NpOffsets::NpOffsets()
 		const size_t bodyOffset = NpDeformableSurface::getCoreOffset() - npOffset;
 		npToSc[NpType::eDEFORMABLE_SURFACE] = bodyOffset;
 	}
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	{
 		size_t addr = 0x100;	// casting the null ptr takes a special-case code path, which we don't want
 		NpDeformableVolume* n = reinterpret_cast<NpDeformableVolume*>(addr);
@@ -597,8 +601,6 @@ NpActor::NpOffsets::NpOffsets()
 		const size_t bodyOffset = NpDeformableVolume::getCoreOffset() - npOffset;
 		npToSc[NpType::eDEFORMABLE_VOLUME] = bodyOffset;
 	}
-#endif
-#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	{
 		size_t addr = 0x100;	// casting the null ptr takes a special-case code path, which we don't want
 		NpPBDParticleSystem* n = reinterpret_cast<NpPBDParticleSystem*>(addr);

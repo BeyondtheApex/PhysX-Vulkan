@@ -5,17 +5,19 @@
 
 #include "foundation/PxPreprocessor.h"
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 
 #include "ScDeformableSurfaceCore.h"
 #include "ScDeformableVolumeCore.h"
 
 #include "ScPhysics.h"
+#if PX_SUPPORT_GPU_PHYSX
 #include "ScDeformableVolumeSim.h"
 #include "DyDeformableVolume.h"
 #include "GuTetrahedronMesh.h"
 #include "GuBV4.h"
 #include "geometry/PxTetrahedronMesh.h"
+#endif
 
 
 using namespace physx;
@@ -55,6 +57,7 @@ void Sc::DeformableVolumeCore::setActorFlags(PxActorFlags flags)
 
 void Sc::DeformableVolumeCore::setBodyFlags(PxDeformableBodyFlags flags)
 {
+#if PX_SUPPORT_GPU_PHYSX
 	Sc::DeformableVolumeSim* sim = getSim();
 	if (sim)
 	{
@@ -69,6 +72,7 @@ void Sc::DeformableVolumeCore::setBodyFlags(PxDeformableBodyFlags flags)
 				sim->enableSelfCollision();
 		}
 	}
+#endif
 
 	mCore.bodyFlags = flags;
 	mCore.dirty = true;
@@ -132,11 +136,13 @@ void Sc::DeformableVolumeCore::setWakeCounterInternal(const PxReal v)
 	mCore.wakeCounter = v;
 	mCore.dirty = true;
 
+#if PX_SUPPORT_GPU_PHYSX
 	Sc::DeformableVolumeSim* sim = getSim();
 	if (sim)
 	{
 		sim->onSetWakeCounter();
 	}
+#endif
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -161,6 +167,7 @@ void Sc::DeformableVolumeCore::setKinematicTargets(const PxVec4* positions)
 	mCore.dirty = true;
 }
 
+#if PX_SUPPORT_GPU_PHYSX
 PxU32 Sc::DeformableVolumeCore::getGpuIndex() const
 {
 	const Sc::DeformableVolumeSim* sim = getSim();
@@ -304,6 +311,7 @@ void Sc::DeformableVolumeCore::removeClothAttachment(Sc::DeformableSurfaceCore& 
 // Internal API
 //---------------------------------------------------------------------------------
 
+#endif
 void Sc::DeformableVolumeCore::addMaterial(const PxU16 handle)
 {
 	mCore.materialHandles.pushBack(handle);
@@ -321,6 +329,7 @@ PxActor* Sc::DeformableVolumeCore::getPxActor() const
 	return PxPointerOffset<PxActor*>(const_cast<DeformableVolumeCore*>(this), gOffsetTable.scCore2PxActor[getActorCoreType()]);
 }
 
+#if PX_SUPPORT_GPU_PHYSX
 void Sc::DeformableVolumeCore::attachShapeCore(ShapeCore* shapeCore)
 {
 	Sc::DeformableVolumeSim* sim = getSim();
@@ -368,5 +377,6 @@ Sc::DeformableVolumeSim* Sc::DeformableVolumeCore::getSim() const
 	return static_cast<Sc::DeformableVolumeSim*>(ActorCore::getSim());
 }
 
+#endif
 #endif //PX_SUPPORT_GPU_PHYSX
 

@@ -5,6 +5,9 @@
 
 #include "extensions/PxDeformableVolumeExt.h"
 #include "extensions/PxTetMakerExt.h"
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "PxVulkanDeformableVolume.h"
+#endif
 
 #include "GuTetrahedronMesh.h"
 #include "GuTetrahedronMeshUtils.h"
@@ -252,6 +255,22 @@ void PxDeformableVolumeExt::updateEmbeddedCollisionMesh(PxDeformableVolume& defo
 
 void PxDeformableVolumeExt::copyToDevice(PxDeformableVolume& deformableVolume, PxDeformableVolumeDataFlags flags, PxVec4* simPositionsPinned, PxVec4* simVelocitiesPinned, PxVec4* collPositionsPinned, PxVec4* restPositionsPinned, CUstream stream)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	// The CUDA stream cannot be used with a Vulkan queue. Reject before
+	// changing the mirror or any device field.
+	if (stream || !deformableVolume.getSimulationMesh() || !deformableVolume.getCollisionMesh() ||
+		((flags & PxDeformableVolumeDataFlag::ePOSITION_INVMASS) && (!simPositionsPinned || !collPositionsPinned)))
+	{
+		PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER, PX_FL, "Invalid Vulkan volume mirror or non-null CUDA stream.");
+		return;
+	}
+	if (simPositionsPinned && collPositionsPinned)
+		updateEmbeddedCollisionMesh(deformableVolume, simPositionsPinned, collPositionsPinned);
+	const PxVulkanVolumeHostData data = { simPositionsPinned, simVelocitiesPinned, collPositionsPinned, restPositionsPinned,
+		deformableVolume.getSimulationMesh()->getNbVertices(), deformableVolume.getCollisionMesh()->getNbVertices() };
+	if (!PxUploadVulkanVolumeData(deformableVolume, data, flags))
+		PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION, PX_FL, "Vulkan volume mirror upload failed.");
+#else
 	//Updating the collision mesh's vertices ensures that simulation mesh and collision mesh are
 	//represented in the same coordinate system and the same scale
 	updateEmbeddedCollisionMesh(deformableVolume, simPositionsPinned, collPositionsPinned);
@@ -284,6 +303,7 @@ void PxDeformableVolumeExt::copyToDevice(PxDeformableVolume& deformableVolume, P
 #endif
 
 	deformableVolume.markDirty(flags);
+#endif
 }
 
 PxDeformableVolumeMesh* PxDeformableVolumeExt::createDeformableVolumeMesh(const PxCookingParams& params, const PxSimpleTriangleMesh& surfaceMesh, PxU32 numVoxelsAlongLongestAABBAxis, PxInsertionCallback& insertionCallback, const bool validate)
@@ -434,6 +454,23 @@ void PxDeformableVolumeExt::allocateAndInitializeHostMirror(PxDeformableVolume& 
 	simVelocityPinned = PX_EXT_PINNED_MEMORY_ALLOC(PxVec4, *cudaContextManager, nbSimVerts);
 	collPositionInvMassPinned = PX_EXT_PINNED_MEMORY_ALLOC(PxVec4, *cudaContextManager, nbCollVerts);
 	restPositionPinned = PX_EXT_PINNED_MEMORY_ALLOC(PxVec4, *cudaContextManager, nbCollVerts);
+#elif defined(PX_SUPPORT_VULKAN_PHYSX)
+	simPositionInvMassPinned = simVelocityPinned = collPositionInvMassPinned = restPositionPinned = NULL;
+	if (cudaContextManager)
+	{
+		PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER, PX_FL, "Pass a null CUDA manager for Vulkan volume mirrors.");
+		return;
+	}
+	simPositionInvMassPinned = PX_ALLOCATE(PxVec4, nbSimVerts, "Volume simulation positions");
+	simVelocityPinned = PX_ALLOCATE(PxVec4, nbSimVerts, "Volume velocities");
+	collPositionInvMassPinned = PX_ALLOCATE(PxVec4, nbCollVerts, "Volume collision positions");
+	restPositionPinned = PX_ALLOCATE(PxVec4, nbCollVerts, "Volume rest positions");
+	if (!simPositionInvMassPinned || !simVelocityPinned || !collPositionInvMassPinned || !restPositionPinned)
+	{
+		PxFreeVulkanVolumeHostMirror(simPositionInvMassPinned, simVelocityPinned, collPositionInvMassPinned, restPositionPinned);
+		PxGetFoundation().error(PxErrorCode::eOUT_OF_MEMORY, PX_FL, "Cannot allocate Vulkan volume mirror.");
+		return;
+	}
 #else
 	PX_UNUSED(cudaContextManager);
 #endif

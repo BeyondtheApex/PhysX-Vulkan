@@ -7,7 +7,7 @@
 #define SC_DEFORMABLE_VOLUME_CORE_H
 
 #include "foundation/PxPreprocessor.h"
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "PxDeformableVolume.h"
 #include "DyDeformableVolumeCore.h"
 #include "foundation/PxAssert.h"

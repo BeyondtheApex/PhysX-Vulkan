@@ -7,11 +7,14 @@
 #define NP_DEFORMABLE_VOLUME_H
 
 #include "foundation/PxPreprocessor.h"
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "PxDeformableVolume.h"
 #include "ScDeformableVolumeCore.h"
 #include "GuTetrahedronMesh.h"
 #include "NpActorTemplate.h"
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "vulkan/VolumeActor.h"
+#endif
 
 namespace physx
 {
@@ -23,9 +26,14 @@ class PxsMemoryManager;
 class NpDeformableVolume : public NpActorTemplate<PxDeformableVolume>
 {
 public:
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	explicit NpDeformableVolume(vk::Context&);
+	vk::VolumeActor& vulkan() { return mVulkan; }
+#else
 	NpDeformableVolume(PxCudaContextManager& cudaContextManager);
 	NpDeformableVolume(PxBaseFlags baseFlags, PxCudaContextManager& cudaContextManager);
 	virtual ~NpDeformableVolume() { releaseAllocator(); }
+#endif
 	void exportData(PxSerializationContext& /*context*/) const{}
 	
 	// PxActor API
@@ -118,16 +126,22 @@ public:
 	void									updateMaterials();
 
 private:
-	void 									createAllocator();
+#if PX_SUPPORT_GPU_PHYSX
+	void createAllocator();
 	void 									releaseAllocator();
+#endif
 
 	NpShape*								mShape; //deformable volume can only have one tetrahedron mesh shape.
 	Gu::TetrahedronMesh*					mSimulationMesh;
 	Gu::DeformableVolumeAuxData*			mAuxData;
 	Sc::DeformableVolumeCore				mCore;
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	vk::VolumeActor mVulkan;
+#else
 	PxCudaContextManager*					mCudaContextManager;
 	PxsMemoryManager*						mMemoryManager;
 	Cm::VirtualAllocatorCallback*				mDeviceMemoryAllocator;
+#endif
 };
 
 Sc::DeformableVolumeCore* getDeformableVolumeCore(PxActor* actor);

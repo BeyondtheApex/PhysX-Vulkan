@@ -4,6 +4,7 @@
 #include "extensions/PxDeformableVolumeExt.h"
 #include "VolumePlan.h"
 #include "VolumeStreams.h"
+#include "PxVulkanDeformableVolume.h"
 #include "extensions/PxTetMakerExt.h"
 #include "ParticleDensity.h"
 #include "ParticleFrame.h"

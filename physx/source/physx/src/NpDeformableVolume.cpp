@@ -8,17 +8,19 @@
 #include "PxsMemoryManager.h"
 #include "foundation/PxPreprocessor.h"
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "NpDeformableVolume.h"
 #include "NpCheck.h"
 #include "NpScene.h"
 #include "NpShape.h"
 #include "geometry/PxTetrahedronMesh.h"
 #include "geometry/PxTetrahedronMeshGeometry.h"
+#if PX_SUPPORT_GPU_PHYSX
 #include "PxPhysXGpu.h"
 #include "PxvGlobals.h"
 #include "GuTetrahedronMesh.h"
 #include "ScDeformableVolumeSim.h"
+#endif
 #include "NpDeformableVolumeMaterial.h"
 #include "omnipvd/NpOmniPvdSetData.h"
 
@@ -29,6 +31,7 @@ class PxCudaContextManager;
 namespace physx
 {
 
+#if PX_SUPPORT_GPU_PHYSX
 NpDeformableVolume::NpDeformableVolume(PxCudaContextManager& cudaContextManager) :
 	NpActorTemplate	(PxConcreteType::eDEFORMABLE_VOLUME, PxBaseFlag::eOWNS_MEMORY | PxBaseFlag::eIS_RELEASABLE, NpType::eDEFORMABLE_VOLUME),
 	mShape			(NULL),
@@ -108,6 +111,7 @@ PxBounds3 NpDeformableVolume::getWorldBounds(float inflation) const
 	return PxBounds3::centerExtents(center, inflatedExtents);
 }
 
+#endif
 void NpDeformableVolume::setActorFlag(PxActorFlag::Enum flag, bool val)
 {
 	PX_CHECK_AND_RETURN(flag == PxActorFlag::eDISABLE_GRAVITY || !val, "PxDeformableBody only supports PxActorFlag::eDISABLE_GRAVITY!");
@@ -323,6 +327,7 @@ PxReal NpDeformableVolume::getWakeCounter() const
 	return mCore.getWakeCounter();
 }
 
+#if PX_SUPPORT_GPU_PHYSX
 bool NpDeformableVolume::isSleeping() const
 {
 	NpScene* npScene = getNpScene();
@@ -338,11 +343,13 @@ bool NpDeformableVolume::isSleeping() const
 	return true;
 }
 
+#endif
 PxShape* NpDeformableVolume::getShape()
 {
 	return mShape;
 }
 
+#if PX_SUPPORT_GPU_PHYSX
 bool NpDeformableVolume::attachShape(PxShape& shape)
 {
 	NpShape* npShape = static_cast<NpShape*>(&shape);
@@ -424,6 +431,7 @@ PxCudaContextManager* NpDeformableVolume::getCudaContextManager() const
 // PxDeformableVolume API
 /////////////////////////////////////////////////////////////////////////////////////////
 
+#endif
 void NpDeformableVolume::setDeformableVolumeFlag(PxDeformableVolumeFlag::Enum flag, bool val)
 {
 	PxDeformableVolumeFlags flags = mCore.getVolumeFlags();
@@ -462,6 +470,7 @@ PxReal NpDeformableVolume::getSelfCollisionStressTolerance() const
 	return mCore.getSelfCollisionStressTolerance();
 }
 
+#if PX_SUPPORT_GPU_PHYSX
 PxVec4* NpDeformableVolume::getPositionInvMassBufferD()
 {
 	PX_CHECK_AND_RETURN_NULL(mShape != NULL, "PxDeformableVolume::getPositionInvMassBufferD: Softbody does not have a shape, attach shape first.");
@@ -494,14 +503,23 @@ PxVec4* NpDeformableVolume::getSimVelocityBufferD()
 	return core.simVelocity;
 }
 
+#endif
 void NpDeformableVolume::markDirty(PxDeformableVolumeDataFlags flags)
 {
 	NP_WRITE_CHECK(getNpScene());
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if (isAPIWriteForbidden() || (PxU32(flags) & ~PxU32(PxDeformableVolumeDataFlag::eALL)))
+	{
+		PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION, PX_FL, "Cannot mark a running volume or unknown fields dirty.");
+		return;
+	}
+#endif
 	Dy::DeformableVolumeCore& core = mCore.getCore();
 	core.dirtyFlags |= flags;
 }
 
+#if PX_SUPPORT_GPU_PHYSX
 void NpDeformableVolume::setKinematicTargetBufferD(const PxVec4* positions)
 {
 	NP_WRITE_CHECK(getNpScene());
@@ -580,6 +598,7 @@ PxU32 NpDeformableVolume::getGpuDeformableVolumeIndex()
 // Internal
 /////////////////////////////////////////////////////////////////////////////////////////
 
+#endif
 void NpDeformableVolume::updateMaterials()
 {
 	mCore.clearMaterials();
@@ -591,6 +610,7 @@ void NpDeformableVolume::updateMaterials()
 	}
 }
 
+#if PX_SUPPORT_GPU_PHYSX
 void NpDeformableVolume::createAllocator()
 {
 	if (!mMemoryManager)
@@ -637,6 +657,7 @@ void NpDeformableVolume::releaseAllocator()
 	}
 }
 
+#endif
 Sc::DeformableVolumeCore* getDeformableVolumeCore(PxActor* actor)
 {
 	if (actor->getConcreteType() == PxConcreteType::eDEFORMABLE_VOLUME)

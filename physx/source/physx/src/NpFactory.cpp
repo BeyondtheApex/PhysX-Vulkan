@@ -152,7 +152,7 @@ void NpFactory::addShape(PxShape* shape, bool lock)
 }
 
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
-void NpFactory::trackParticleSystem(PxActor* actor)
+void NpFactory::trackVulkanActor(PxActor* actor)
 {
 	addToTracking(mActorTracking, actor, mTrackingMutex, true);
 }

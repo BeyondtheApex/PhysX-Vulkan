@@ -552,6 +552,9 @@ bool NpScene::addActorInternal(PxActor& actor, const PxBVH* bvh)
 		{
 			return addDeformableVolume(static_cast<PxDeformableVolume&>(actor));
 		}
+#elif defined(PX_SUPPORT_VULKAN_PHYSX)
+		case PxConcreteType::eDEFORMABLE_VOLUME:
+			return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "PxScene::addActor(): Vulkan volume simulation is unavailable in this scene.");
 #endif
 #if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 		case (PxConcreteType::ePBD_PARTICLESYSTEM):

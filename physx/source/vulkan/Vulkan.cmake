@@ -196,7 +196,7 @@ px_compile_compute(ParticleSDFContacts -emit-spirv-via-glsl -capability GLSL_400
 px_compile_compute(ParticleCoreDepth -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(VolumeElastic -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(VolumeMotion -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
-target_sources(PhysX PRIVATE "${_vk_src}/VolumeMotion.cpp" "${_vk_src}/VolumePlan.cpp" "${_vk_src}/VolumeStreams.cpp" "${_vk_src}/DeformableMaterials.cpp")
+target_sources(PhysX PRIVATE "${_vk_src}/VolumeMotion.cpp" "${_vk_src}/VolumePlan.cpp" "${_vk_src}/VolumeStreams.cpp" "${_vk_src}/VolumeActor.cpp" "${_vk_src}/DeformableMaterials.cpp")
 px_compile_compute(ParticleIsland -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(ParticleLinks -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 target_sources(PhysX PRIVATE "${_vk_src}/ParticleIsland.cpp")
@@ -259,6 +259,11 @@ target_sources(PhysX PRIVATE "${_vk_src}/Context.cpp" "${_vk_src}/DirectRigid.cp
     "${_vk_src}/TgsPrep.cpp" "${_vk_src}/TgsRouting.cpp" "${_vk_src}/TgsFrame.cpp")
 target_include_directories(PhysX PRIVATE "${_vk_gen}" "${PHYSX_ROOT_DIR}/source")
 target_compile_definitions(PhysX PUBLIC PX_SUPPORT_VULKAN_PHYSX=1)
+set_property(SOURCE "${PHYSX_ROOT_DIR}/source/physxextensions/src/ExtDeformableVolumeExt.cpp"
+    TARGET_DIRECTORY PhysXExtensions APPEND PROPERTY INCLUDE_DIRECTORIES "${Vulkan_INCLUDE_DIRS}")
+# Apply the nested volume mesh lifetime fix only to the Vulkan configuration.
+set_property(SOURCE "${PHYSX_ROOT_DIR}/source/geomutils/src/mesh/GuTetrahedronMesh.cpp"
+    TARGET_DIRECTORY PhysXCommon APPEND PROPERTY COMPILE_DEFINITIONS PX_SUPPORT_VULKAN_PHYSX=1)
 target_link_libraries(PhysX PRIVATE Vulkan::Vulkan)
 target_sources(PhysX PRIVATE "${_vk_src}/SceneDynamics.cpp" "${_vk_src}/SceneArticulations.cpp" "${_vk_src}/SceneBodies.cpp" "${_vk_src}/SceneRead.cpp" "${_vk_src}/SceneShapes.cpp"
     "${_vk_src}/ScenePoses.cpp" "${_vk_src}/SceneMeshQueries.cpp" "${_vk_src}/SceneMeshes.cpp")

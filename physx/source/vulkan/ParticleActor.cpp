@@ -80,7 +80,7 @@ PxPBDParticleSystem* PxCreateVulkanPBDParticleSystem(PxPhysics& sdk,PxVulkanCont
         return nullptr;
     }
     auto* actor=PX_NEW(NpPBDParticleSystem)(neighbors,scale,static_cast<vk::Context&>(ctx));
-    if(actor) NpFactory::getInstance().trackParticleSystem(actor);
+    if(actor) NpFactory::getInstance().trackVulkanActor(actor);
     return actor;
 }
 
@@ -94,7 +94,6 @@ void NpPBDParticleSystem::release()
         return;
     }
     if(scene) scene->removeActor(*this,false);
-    NpFactory::getInstance().onActorRelease(this);
     PX_DELETE_THIS;
 }
 

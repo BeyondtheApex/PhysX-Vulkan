@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #ifndef TEST_CUDA
 #include "PxVulkanDirectGPUAPI.h"
+#include "PxVulkanDeformableVolume.h"
 #include "RegressionDevice.h"
 #endif
 #include "PxPhysicsAPI.h"
@@ -687,6 +688,9 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,ChurnCase
 
 #include "DeformableMaterialRegression.h"
 #include "DeformableShapeRegression.h"
+#ifndef TEST_CUDA
+#include "VolumeActorRegression.h"
+#endif
 #include "ParticleMaterialRegression.h"
 #include "ParticleBufferRegression.h"
 
@@ -942,6 +946,7 @@ int main(int argc,char** argv)
     ok &= testDeformableMaterials(*physics,*context);
     ok &= testPBDMaterials(*physics,*context);
 #ifndef TEST_CUDA
+    ok &= testVolumeActor(*physics,*context,&errors.expectedError);
     ok &= testVulkanParticleBuffers(*physics,*context,errors);
 #endif
     ok &= testScene(*physics,*context,false);
