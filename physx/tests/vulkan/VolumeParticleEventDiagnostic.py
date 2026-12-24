@@ -74,6 +74,7 @@ def main():
     fixture = parser.add_mutually_exclusive_group()
     fixture.add_argument('--volume-only', action='store_true')
     fixture.add_argument('--multi-tet', action='store_true')
+    fixture.add_argument('--ring', action='store_true')
     parser.add_argument('--runs', type=int, default=2)
     args = parser.parse_args()
     if args.runs < 2:
@@ -86,7 +87,13 @@ def main():
     for name in (args.cuda.name, 'PhysX_64.dll', 'PhysXCommon_64.dll',
                  'PhysXCooking_64.dll', 'PhysXFoundation_64.dll'):
         shutil.copy2(args.cuda.parent / name, probe)
-    samples = 43008 if args.multi_tet else 15360 if args.volume_only else 33280
+    samples = 33280
+    if args.volume_only:
+        samples = 15360
+    elif args.multi_tet:
+        samples = 43008
+    elif args.ring:
+        samples = 57344
     traces, results = {}, {}
     failed = False
     for label, exe in [('stock', args.cuda), ('blocking', args.cuda), ('one-wait', probe / args.cuda.name)]:
@@ -104,7 +111,7 @@ def main():
             code = run(args.vulkan, ref, log)
             result = results[key] = dict(sha256=hashlib.sha256(data).hexdigest(),
                                          vulkan_exit=code, log=log.name)
-            if not (args.volume_only or args.multi_tet):
+            if not (args.volume_only or args.multi_tet or args.ring):
                 # Mode 2, frame 0. Gravity has no z component. Unit mass
                 # vertices and particles, root mass 2 and child mass 1.
                 v = values[3840:3960]

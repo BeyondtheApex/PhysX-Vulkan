@@ -17,7 +17,9 @@ using namespace physx;
 
 namespace {
 constexpr PxU32 count=3;
-#ifdef TEST_PARTICLE_MULTITET
+#ifdef TEST_PARTICLE_RING
+constexpr PxU32 vertices=6,tets=4;
+#elif defined(TEST_PARTICLE_MULTITET)
 constexpr PxU32 vertices=5,tets=2;
 #else
 constexpr PxU32 vertices=4,tets=1;
@@ -105,10 +107,11 @@ bool setup(PxPhysics& sdk,Context& ctx,World& w,Snapshot& s,Particles& data,PxU3
     PxCookingParams params(sdk.getTolerancesScale());
     params.buildGPUData=true;
     auto& insert=sdk.getPhysicsInsertionCallback();
-    // The larger fixture adds a tetrahedron sharing the z=0 face.
-    // The single-tet cases pass only the original prefix to cooking.
-    const PxVec3 p[]={{0,0,0},{1,0,0},{0,1,0},{0,0,1},{0,0,-1}};
-    const PxU32 ids[]={0,1,2,3,0,2,1,4};
+    // Start with one tet, add a neighbor across z=0 and finally
+    // close the ring around the common edge from vertex 0 to 2.
+    // Cooking uses the requested prefix of both arrays.
+    const PxVec3 p[]={{0,0,0},{1,0,0},{0,1,0},{0,0,1},{0,0,-1},{-1,0,0}};
+    const PxU32 ids[]={0,1,2,3,0,2,1,4,0,2,5,3,0,5,2,4};
     PxTetrahedronMeshDesc t;
     t.points.data=p; t.points.stride=sizeof(PxVec3); t.points.count=vertices;
     t.tetrahedrons.data=ids; t.tetrahedrons.stride=16; t.tetrahedrons.count=tets;
@@ -143,11 +146,12 @@ bool setup(PxPhysics& sdk,Context& ctx,World& w,Snapshot& s,Particles& data,PxU3
     for(PxU32 i=0;i<count;++i)
     {
         const float x=i==0?.25f:i==1?.625f:.125f;
-        const float y=i==2?.625f:.25f;
+        // 512 puts every particle near the exposed y=0 faces of the ring.
+        const float y=mode&512?.046875f:i==2?.625f:.25f;
         const float z=i && !(mode&8)?-.25f:mode&4?.0078125f:-.015625f;
         data.position[i]=PxVec4(x,y,z,i==2?.5f:1.f);
         data.velocity[i]=PxVec4(mode&4?.125f:0.f,0,.25f,0);
-#ifdef TEST_PARTICLE_MULTITET
+#if defined(TEST_PARTICLE_MULTITET) || defined(TEST_PARTICLE_RING)
         // 64 brings all three particles close to the common edge.
         // 128 selects a sloping face and 256 starts inside the solid.
         if(i==0 || (mode&64))
@@ -323,7 +327,7 @@ int main(int argc,char** argv)
     {
         Trace baseline,restored;
         RetryFrame reference[16];
-        constexpr PxU32 begin=tets==1?10:74;
+        constexpr PxU32 begin=tets==1?10:tets==2?74:586;
         constexpr PxU32 samples=2*16*(2*count+4*vertices+2)*4;
         for(PxU32 mode=begin;mode<begin+2 && ok;++mode)
             ok=run(*sdk,*ctx,*cpu,mode,baseline,tets,reference) &&
@@ -334,8 +338,13 @@ int main(int argc,char** argv)
         std::printf("VolumeParticle capacity %s, %u finite components at exact capacity\n",
                     ok?"passed":"failed",total.samples);
     }
-#ifdef TEST_PARTICLE_MULTITET
-    const PxU32 modes[]={2,3,6,7,74,75,78,79,130,131,134,135,202,203,206,207,258,259,262,263,330,331,334,335};
+#if defined(TEST_PARTICLE_MULTITET) || defined(TEST_PARTICLE_RING)
+    const PxU32 modes[]={
+        2,3,6,7,74,75,78,79,130,131,134,135,202,203,206,207,258,259,262,263,330,331,334,335,
+#ifdef TEST_PARTICLE_RING
+        586,587,590,591,
+#endif
+    };
 #elif defined(TEST_PARTICLE_DISABLE)
     // Enabled, disabled before scene insertion, and disabled afterwards.
     // The flag reads back set in both cases. Compare all states even if
@@ -362,7 +371,9 @@ int main(int argc,char** argv)
     if(total.file && std::fclose(total.file)) ok=false;
     if(!capacity)
     {
-#ifdef TEST_PARTICLE_MULTITET
+#ifdef TEST_PARTICLE_RING
+        std::printf("VolumeParticleRing full: %u components, %u outliers, peak %.9g, %u bit differences\n",
+#elif defined(TEST_PARTICLE_MULTITET)
         std::printf("VolumeParticleMultiTet full: %u components, %u outliers, peak %.9g, %u bit differences\n",
 #elif defined(TEST_PARTICLE_DISABLE)
         std::printf("VolumeParticleDisable full: %u components, %u outliers, peak %.9g, %u bit differences\n",

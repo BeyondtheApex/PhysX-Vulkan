@@ -96,7 +96,10 @@ void consider(uint v,float3 x,uint t)
 #ifdef PX_VOLUME_PARTICLE
     // sbParticleCollision stores the particle itself for remapping,
     // even for exterior contacts. The normal here points outwards.
-    float depth=inside?inner(x-hit.point,hit.normal):length;
+    // Inside a collision tet, sbParticleCollision uses a signed dot
+    // product against the face normal, rounding x before y and z.
+    precise float dx=delta.x*hit.normal.x;
+    float depth=inside?fma(delta.z,hit.normal.z,fma(delta.y,hit.normal.y,dx)):length;
     rows[at]=uint4(v,t,0,0);
     rows[at+1]=asuint(float4(x,0));
     rows[at+2]=asuint(float4(hit.normal,depth-p.thickness));
