@@ -133,16 +133,48 @@ bool transfer(Context& context,PxDeformableSurface& actor,PxVec4* state,bool upl
 }
 
 #if !defined(TEST_CUDA) && !defined(TEST_PARTICLE_ROUTING)
+struct RetryEvents final : PxSimulationEventCallback
+{
+    PxU32 reports=0;
+    bool valid=true;
+    void onConstraintBreak(PxConstraintInfo*,PxU32) override {}
+    void onWake(PxActor**,PxU32) override {}
+    void onSleep(PxActor**,PxU32) override {}
+    void onTrigger(PxTriggerPair*,PxU32) override {}
+    void onAdvance(const PxRigidBody*const*,const PxTransform*,const PxU32) override {}
+    void onContact(const PxContactPairHeader&,const PxContactPair* pairs,PxU32 n) override
+    {
+        if(reports>=2) return;
+        PxContactPairPoint point;
+        const auto event=reports ? PxPairFlag::eNOTIFY_TOUCH_PERSISTS : PxPairFlag::eNOTIFY_TOUCH_FOUND;
+        valid&=n==1 && pairs->events.isSet(event) && pairs->extractContacts(&point,1)==1 &&
+               PxAbs(point.impulse.x)==(reports?2.f:0.f);
+        ++reports;
+    }
+    static PxFilterFlags filter(PxFilterObjectAttributes a,PxFilterData x,PxFilterObjectAttributes b,PxFilterData y,
+                                PxPairFlags& flags,const void* data,PxU32 size)
+    {
+        const auto result=floorFilter(a,x,b,y,flags,data,size);
+        if(PxGetFilterObjectType(a)==PxFilterObjectType::eRIGID_DYNAMIC &&
+           PxGetFilterObjectType(b)==PxFilterObjectType::eRIGID_DYNAMIC)
+            flags|=PxPairFlag::eNOTIFY_TOUCH_FOUND|PxPairFlag::eNOTIFY_TOUCH_PERSISTS|PxPairFlag::eNOTIFY_CONTACT_POINTS;
+        return result;
+    }
+};
+
 // A separate free sphere and a fixed-base prismatic tree each receive a
 // one-shot load before the failed step. Use the same scene, time step and
 // FEM data as the kinematic probe, with no contacts between the probes.
 struct RetryLoads
 {
     PxRigidDynamic* rigid=nullptr;
+    PxRigidDynamic* anchored=nullptr;
+    PxD6Joint* d6=nullptr;
     PxArticulationReducedCoordinate* tree=nullptr;
     PxArticulationLink* tip=nullptr;
     RegressionAllocation id,values;
-    ~RetryLoads() { PX_RELEASE(rigid); PX_RELEASE(tree); }
+    static constexpr PxU32 bytes=512;
+    ~RetryLoads() { PX_RELEASE(d6); PX_RELEASE(anchored); PX_RELEASE(rigid); PX_RELEASE(tree); }
     template<class Request> void setup(Request& r,PxU32 index)
     {
         *static_cast<PxU32*>(id.mapped)=index;
@@ -150,12 +182,12 @@ struct RetryLoads
         r.indices=id.buffer;
         r.indexBytes=4;
         r.data=values.buffer;
-        r.dataBytes=7*7*sizeof(float);
+        r.dataBytes=bytes;
     }
     bool init(PxPhysics& sdk,PxScene& scene,Context& context)
     {
         const auto device=PxGetVulkanDevice(context);
-        if(!id.init(device,4,true) || !values.init(device,7*7*sizeof(float),true)) return false;
+        if(!id.init(device,4,true) || !values.init(device,bytes,true)) return false;
         tree=sdk.createArticulationReducedCoordinate();
         rigid=sdk.createRigidDynamic(PxTransform(-11,0,0));
         if(!tree || !rigid) return false;
@@ -169,8 +201,13 @@ struct RetryLoads
         joint->setParentPose(PxTransform(1,0,0));
         auto* mat=sdk.createMaterial(0,0,0);
         auto* shape=mat?PxRigidActorExt::createExclusiveShape(*rigid,PxSphereGeometry(.125f),*mat):nullptr;
+        anchored=sdk.createRigidDynamic(PxTransform(-21,0,0));
+        auto* sphere=mat && anchored?PxRigidActorExt::createExclusiveShape(*anchored,PxSphereGeometry(.125f),*mat):nullptr;
         PX_RELEASE(mat);
-        if(!shape) return false;
+        if(!shape || !sphere || !scene.addActor(*anchored)) return false;
+        const PxTransform arm(.25f,0,0);
+        d6=PxD6JointCreate(sdk,nullptr,anchored->getGlobalPose()*arm,anchored,arm);
+        if(!d6) return false;
         PxRigidBody* bodies[]={root,tip,rigid};
         for(auto* actor:bodies)
         {
@@ -219,6 +256,31 @@ struct RetryLoads
                rigid->getLinearVelocity()==PxVec3(0,advanced?.0390625f:0.f,0) &&
                rigid->getAngularVelocity()==PxVec3(0,0,advanced?.015625f:0.f);
     }
+    bool reports(PxScene& scene,Context& context,bool advanced)
+    {
+        PxVulkanD6Read r;
+        setup(r,d6->getGPUIndex());
+        r.offsets[0]=0;
+        r.offsets[1]=16;
+        if(!PxGetVulkanD6JointData(scene,context,r)) return false;
+        PxVec3 force,torque;
+        d6->getConstraint()->getForce(force,torque);
+        const auto* direct=static_cast<const PxVec4*>(values.mapped);
+        if(!(force==direct[0].getXYZ()) || !(torque==direct[1].getXYZ()) ||
+           force.isZero()==advanced || torque.isZero()==advanced) return false;
+        PxVulkanContactRead contacts;
+        contacts.data=values.buffer;
+        contacts.dataBytes=bytes;
+        if(!PxCopyVulkanContactData(scene,context,contacts)) return false;
+        const auto* h=static_cast<const PxVulkanContactHeader*>(values.mapped);
+        const auto* pair=reinterpret_cast<const PxVulkanContactPair*>(h+1);
+        if(h->status || h->pairCount!=1 || pair->nbContacts!=1 || pair->nbPatches!=1 ||
+           pair->contactForces>bytes-sizeof(float) || pair->frictionPatches>bytes-sizeof(PxFrictionPatch)) return false;
+        const auto* start=static_cast<const PxU8*>(values.mapped);
+        const auto& friction=*reinterpret_cast<const PxFrictionPatch*>(start+pair->frictionPatches);
+        return *reinterpret_cast<const float*>(start+pair->contactForces)==(advanced?2.f:0.f) &&
+               (advanced || (!friction.anchorCount && friction.anchorImpulses[0].isZero()));
+    }
 };
 // Additional overflow cases keep the original cloth and particles and
 // add a remote kinematic pair. Only the first touches a dynamic sphere.
@@ -248,11 +310,11 @@ struct RetryBodies
         std::memcpy(&sample,values.mapped,sizeof(sample));
         return true;
     }
-    bool init(PxPhysics& sdk,PxScene& scene,Context& context)
+    bool init(PxPhysics& sdk,PxScene& scene,Context& context,bool firstTouch)
     {
         const auto device=PxGetVulkanDevice(context);
         if(!nodes.init(device,12,true) || !values.init(device,sizeof(Sample),true)) return false;
-        const float x[]={-8,-10,-7.75f};
+        const float x[]={-8,-10,firstTouch?-7.f:-7.75f};
         for(PxU32 i=0;i<3;i++)
         {
             auto* actor=body[i]=sdk.createRigidDynamic(PxTransform(x[i],0,0));
@@ -268,6 +330,8 @@ struct RetryBodies
         }
         body[1]->setKinematicTarget(PxTransform(-9.984375f,0,0));
         if(!scene.simulate(1.f/64.f) || !scene.fetchResults(true)) return false;
+        // First touch must be detected in the rejected solve.
+        if(firstTouch) body[2]->setGlobalPose(PxTransform(-7.75f,0,0));
         const PxVec3 velocity[]={PxVec3(5,0,0),PxVec3(7,0,0),PxVec3(0)};
         std::memcpy(values.mapped,velocity,sizeof(velocity));
         PxVulkanRigidWrite r;
@@ -319,7 +383,14 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
     if(!live && trial>=modes) desc.gpuDynamicsConfig.maxDeformableSurfaceContacts=3;
 #ifndef TEST_PARTICLE_ROUTING
     const bool probe=!live && trial>=modes+2;
+    const bool firstTouch=probe && trial>=modes+4;
+    RetryEvents events;
     if(probe) desc.flags|=PxSceneFlag::eENABLE_BODY_ACCELERATIONS;
+    if(firstTouch)
+    {
+        desc.simulationEventCallback=&events;
+        desc.filterShader=RetryEvents::filter;
+    }
 #endif
 #else
     PX_UNUSED(errors);
@@ -336,7 +407,7 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
     RetryBodies bodies;
     RetryLoads loads;
     if(probe && (!world.scene || !loads.init(sdk,*world.scene,context) ||
-                 !bodies.init(sdk,*world.scene,context) || !loads.apply(*world.scene,context))) return false;
+                 !bodies.init(sdk,*world.scene,context,firstTouch) || !loads.apply(*world.scene,context))) return false;
 #endif
     PxVec4 state[9];
     world.material=sdk.createPBDMaterial(mode&4?.2f:0.f,0,0,.1f,0,0,0,0,0);
@@ -465,11 +536,26 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
         // systems. Neither public particle bank nor the cloth may advance.
         errors.expected=true;
         PxU32 status=0;
-        if(!world.scene->simulate(1.f/64.f) || !world.scene->fetchResults(true,&status) ||
-           status!=PxU32(PxErrorCode::eINTERNAL_ERROR) || errors.expected || errors.failed) return false;
+#ifndef TEST_PARTICLE_ROUTING
+        if(firstTouch && (trial&1))
+        {
+            // Exercise both split boundaries. A different dt exposes an
+            // accidental reuse of the preceding D6 impulse.
+            const PxContactPairHeader* headers=nullptr;
+            PxU32 n=0;
+            if(!world.scene->collide(1.f/32.f) || !world.scene->fetchCollision(true) ||
+               !world.scene->advance() || !world.scene->fetchResultsStart(headers,n,true)) return false;
+            for(PxU32 i=0;i<n;i++) events.onContact(headers[i],headers[i].pairs,headers[i].nbPairs);
+            world.scene->fetchResultsFinish(&status);
+        }
+        else
+#endif
+        if(!world.scene->simulate(1.f/64.f) || !world.scene->fetchResults(true,&status)) return false;
+        if(status!=PxU32(PxErrorCode::eINTERNAL_ERROR) || errors.expected || errors.failed) return false;
         world.scene->fetchResultsParticleSystem();
 #ifndef TEST_PARTICLE_ROUTING
-        if(probe && (!bodies.check(*world.scene,context,false) || !loads.check(*world.scene,context,false))) return false;
+        if(probe && (!bodies.check(*world.scene,context,false) || !loads.check(*world.scene,context,false) ||
+                     (firstTouch && (!events.valid || events.reports!=1)) || !loads.reports(*world.scene,context,false))) return false;
 #endif
         PxVec4 check[9];
         Particles a,b;
@@ -497,7 +583,8 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
         if(!world.scene->simulate(1.f/64.f) || !world.scene->fetchResults(true,&error) || error) return false;
         world.scene->fetchResultsParticleSystem();
 #if !defined(TEST_CUDA) && !defined(TEST_PARTICLE_ROUTING)
-        if(probe && ((!frame && !bodies.check(*world.scene,context,true)) ||
+        if(probe && ((!frame && (!bodies.check(*world.scene,context,true) ||
+                                 (firstTouch && (!events.valid || events.reports!=2)) || !loads.reports(*world.scene,context,true))) ||
                      !loads.check(*world.scene,context,true))) return false;
 #endif
         if(!transfer(context,*world.actor,state,false) || !transfer(context,user,data,false) ||
@@ -648,6 +735,13 @@ int main(int argc,char** argv)
            run(*sdk,*context,*cpu,file,modes+2+i,mixed,error);
     if(ok && mixed.checked==2*frames*words && !mixed.over)
         std::printf("surface-particles kinematic rollback values=%u max=%.9g\n",mixed.checked,mixed.maximum);
+    else ok=false;
+    Results notified;
+    for(PxU32 i=0;ok && i<2;++i)
+        ok=!std::fseek(file,long(18+i)*caseBytes,SEEK_SET) &&
+           run(*sdk,*context,*cpu,file,modes+4+i,notified,error);
+    if(ok && notified.checked==2*frames*words && !notified.over)
+        std::printf("surface-particles report rollback values=%u max=%.9g\n",notified.checked,notified.maximum);
     else ok=false;
 #endif
 #endif

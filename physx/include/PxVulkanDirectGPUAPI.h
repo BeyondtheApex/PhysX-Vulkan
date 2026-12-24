@@ -175,6 +175,8 @@ PX_C_EXPORT PX_PHYSX_CORE_API bool PxGetVulkanD6JointData(
     PxScene& scene, PxVulkanContext& context, const PxVulkanD6Read& request);
 
 // Self-contained snapshot of the most recent discrete contact stream.
+// Recoverable FEM overflow preserves narrow-phase contacts, with zero
+// normal impulses and no friction anchors for the uncommitted solve.
 // The header at byteOffset is followed by pairCount pairs and their payloads.
 // Status is zero on success. Bits 0 (maxPairs), 1 (dataBytes) and 2 (32-bit
 // offset overflow) mean only the header was written. Counts and requiredBytes

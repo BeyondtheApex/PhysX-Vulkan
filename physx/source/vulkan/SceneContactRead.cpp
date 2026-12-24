@@ -83,6 +83,22 @@ bool SceneContactRead::capture(const PartitionBucket& bucket,PxU32 index,bool me
     return true;
 }
 
+// The narrow phase has already published touch transitions and contact
+// geometry. Clear just the solver writeback after its fence. Use captured
+// offsets because manager removal can permute the live output table.
+void SceneContactRead::discardImpulses(const Buffer& reports,const Buffer& impulses,const Buffer& modified)
+{
+    for(const Job& j:jobs)
+    {
+        const PxU32 contacts=j.counts&0xffffu,patches=j.counts>>16;
+        if(!contacts) continue;
+        const Buffer& forces=(j.flags&1)?modified:(j.flags&2)?reports:impulses;
+        // Mesh face indices immediately follow the force array.
+        PxMemZero(static_cast<PxU32*>(forces.mapped)+j.forces,contacts*sizeof(PxReal));
+        PxMemZero(static_cast<PxU32*>(impulses.mapped)+j.friction,patches*sizeof(PxFrictionPatch));
+    }
+}
+
 bool SceneContactRead::submit(const PxVulkanContactRead& r,const Buffer& reports,const Buffer& impulses,
                               const Buffer& modified)
 {

@@ -129,7 +129,7 @@ REQUIRED_OUTPUT = {
     "surface_volume_filter": ('SurfaceVolumeFilter full: 37120 components,', 'Mode 3329 complete 1856 components'),
     "surface_particle": ('surface-particles values=30720 over=0 max=',),
     "surface_particle_dynamic": ('surface-particles values=38912 over=0 max=',),
-    "surface_particle_many": ('surface-particles-many values=790656 over=', 'surface-particles disable control values=65888 max=', 'surface-particles rollback values=65888 max=', 'surface-particles kinematic rollback values=65888 max='),
+    "surface_particle_many": ('surface-particles-many values=790656 over=', 'surface-particles disable control values=65888 max=', 'surface-particles rollback values=65888 max=', 'surface-particles kinematic rollback values=65888 max=', 'surface-particles report rollback values=65888 max='),
     "volume_particle_capacity": ("Mode 10 overflow status=20 unchanged=1", "Mode 11 overflow status=20 unchanged=1",
                                  "VolumeParticle retry 3072 components and all phases matched fresh scenes exactly",
                                  "VolumeParticle capacity passed, 3072 finite components at exact capacity"),

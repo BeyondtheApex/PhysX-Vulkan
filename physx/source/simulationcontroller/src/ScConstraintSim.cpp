@@ -162,6 +162,15 @@ void Sc::ConstraintSim::setBodies(RigidCore* r0, RigidCore* r1)
 
 void Sc::ConstraintSim::getForce(PxVec3& lin, PxVec3& ang)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	// Match the Direct D6 read for a step with no published force.
+	// The writeback pool can still hold an earlier impulse at a different dt.
+	if(mScene.isUsingVulkanDynamics() && vk::femCapacityExceeded(*mScene.getDynamicsContext()))
+	{
+		lin=ang=PxVec3(0.f);
+		return;
+	}
+#endif
 	const PxReal recipDt = mScene.getOneOverDt();
 	Dy::ConstraintWriteback& solverOutput = mScene.getDynamicsContext()->getConstraintWriteBackPool()[mLowLevelConstraint.index];
 	lin = solverOutput.linearImpulse * recipDt;

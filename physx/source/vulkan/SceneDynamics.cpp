@@ -309,11 +309,17 @@ public:
     void saveFemKinematics(Sc::BodyCore* const* bodies,PxU32 count)
     {
         if(!surfaces.active() && !volumes.hasFrame()) return;
-        if(!kinematicInputs.resizeUninitialized(count)) { fail("FEM kinematic snapshot"); return; }
-        for(PxU32 i=0;i<count;i++)
+        // Split simulation calls kinematicsSetup at both collide and
+        // advance. Keep the first sample of each actor. The active list
+        // may grow when targets are set after fetchCollision.
+        const PxU32 prior=kinematicInputs.size();
+        PxU32 first=0;
+        while(first<count && first<prior && kinematicInputs[first].body==bodies[first]) ++first;
+        if(!kinematicInputs.resizeUninitialized(prior+(count-first))) { fail("FEM kinematic snapshot"); return; }
+        for(PxU32 i=first;i<count;i++)
         {
             auto* body=bodies[i];
-            kinematicInputs[i]={body,body->getLinearVelocity(),body->getAngularVelocity()};
+            kinematicInputs[prior+(i-first)]={body,body->getLinearVelocity(),body->getAngularVelocity()};
         }
     }
     bool predictParticles(float dt,const PxVec3& gravity)
@@ -474,10 +480,14 @@ public:
                 PxU32,PxU32,PxReal dt,const PxVec3& gravity,Cm::PinnableBitMap&) override
     {
         updateScene(dt,gravity);
-        if(femOverflow)
+        if(femOverflow && !hasBroadPhaseError(bp))
         {
-            for(const auto& saved:kinematicInputs)
+            contactReader.discardImpulses(buffers[Reports],buffers[Impulses],modify.reports());
+            // In reverse so a reordered split list restores the first
+            // sample even for actors present in both setup passes.
+            for(PxU32 i=kinematicInputs.size();i>0;--i)
             {
+                const auto& saved=kinematicInputs[i-1];
                 saved.body->setLinearVelocity(saved.linear,true);
                 saved.body->setAngularVelocity(saved.angular,true);
             }
@@ -1084,7 +1094,7 @@ bool SceneDynamics::collide()
     {
         PxsContactManagerOutput& out=bucket.outputs[i];
         const PxU32 slot=firstSolver[i];
-        if(slot==PX_MAX_U32) continue;
+        if(slot==PX_MAX_U32) { contactReader.skip(i); continue; }
         const PxU32 patchCount=getVulkanPatchCount(out);
         thread->mMaxPatches=PxMax(PxU32(thread->mMaxPatches),patchCount);
         const PxcNpWorkUnit& u=bucket.managers[i]->getWorkUnit();

@@ -19,6 +19,8 @@ class SceneContactRead final : public SceneReadPass
 public:
     explicit SceneContactRead(Context& context) : SceneReadPass(context) {}
     bool nextFrame(PxU32 count);
+    void skip(PxU32 index) { jobs[index]={}; }
+    void discardImpulses(const Buffer& reports,const Buffer& impulses,const Buffer& modified);
     bool capture(const PartitionBucket&,PxU32 index,bool mesh,bool modified,
                  const Buffer& reports,const Buffer& impulses);
     bool submit(const PxVulkanContactRead&,const Buffer& reports,const Buffer& impulses,const Buffer& modified);
