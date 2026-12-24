@@ -47,7 +47,7 @@ bool SceneSDFPairs::run(SceneSDF& atlas,SceneMeshes& geometry,const SceneShapeCa
     patchCount=pointCount=0;
     const PxU32 initial=PxMin(65536u,meshes.rootCount());
     if(fields && !queue.pipeline && !queue.reserve(initial,initial)) return false;
-    ComputePass& pass=fields ? static_cast<ComputePass&>(queue) : static_cast<ComputePass&>(cores);
+    ComputePass& pass=fields ? static_cast<ComputePass&>(queue) : cores.owner();
     const auto& header=*static_cast<const Header*>(metadata.mapped);
     bool assemble=true,rootRetry=false,emitOnly=false;
     for(;;)

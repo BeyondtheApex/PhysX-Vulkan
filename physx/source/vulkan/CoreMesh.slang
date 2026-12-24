@@ -4,24 +4,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // ConvexCoreCollision.cu handles one leaf at a time. Keep that order and
 // the original 32-contact reduction boundaries independent of subgroup size.
-#include "RigidMath.slangh"
-struct Params { uint count,width,records,poses; };
-struct Job {
-    float3 size; uint type;
-    float3 scale; float margin;
-    float4 scaleQ;
-    uint base,core,mesh,flip;
-    uint4 info;
-};
-[[vk::push_constant]] ConstantBuffer<Params> pc;
-[[vk::binding(0,0)]] StructuredBuffer<uint4> geometry;
-[[vk::binding(1,0)]] StructuredBuffer<Job> jobs;
-[[vk::binding(2,0)]] StructuredBuffer<float4> poses;
-[[vk::binding(3,0)]] RWStructuredBuffer<uint4> output;
-float sq(float3 v) { return inner(v,v); }
 #define CORE_MESH_QUERY
-#define CORE_POINT_COUNT 3
-#include "ConvexCorePoints.slangh"
+#include "CoreMeshPass.slangh"
 
 // PxMeshScale::toMat33 transforms bounds with the inverse scale and
 // vertices with the forward scale, also preserving negative determinants.
@@ -59,13 +43,6 @@ float getBounds(Shape s,float distance,ScaleMatrix inverseScale,out float3 lo,ou
     float3 span=hi-lo;
     return min(span.x,min(span.y,span.z))*.0001;
 }
-
-groupshared uint prefix[32],selected;
-groupshared float4 hits[136]; // 32 triangles x 4 points plus eight merge slots
-groupshared float3 normals[128];
-groupshared uint patches,counts[16];
-groupshared float3 axisOf[16];
-groupshared float4 retained[64];
 
 uint deepest(uint start,uint mask)
 {
@@ -285,32 +262,5 @@ void traverse(Job job,uint lane)
             return;
         }
         collideLeaf(lane,core,distance,m,margin,job.base+h.w,h.y,first,count,meshQ,meshPos.xyz);
-    }
-}
-
-[numthreads(32,1,1)]
-void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
-{
-    uint index=group.x+group.y*pc.width;
-    if(index>=pc.count) return;
-    Job job=jobs[index];
-    if(lane==0) { patches=0; status[0]=0; }
-    GroupMemoryBarrierWithGroupSync();
-    traverse(job,lane);
-    GroupMemoryBarrierWithGroupSync();
-    uint address=82*index;
-    if(lane==0)
-    {
-        uint total=0;
-        [loop] for(uint i=0;i<patches;i++) total+=counts[i];
-        output[address]=uint4(status[0],patches,total,0);
-        output[address+1]=job.info;
-    }
-    if(lane<patches)
-    {
-        uint dst=address+2+5*lane;
-        float3 normal=axisOf[lane];
-        output[dst]=uint4(asuint(job.flip!=0 ? -normal : normal),counts[lane]);
-        [loop] for(uint i=0;i<counts[lane];i++) output[dst+1+i]=asuint(retained[4*lane+i]);
     }
 }

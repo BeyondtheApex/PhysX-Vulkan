@@ -24,7 +24,7 @@ float3 gjkCross(float3 a,float3 b)
 float3 gjkNormalize(float3 d)
 {
     precise float len=sqrt(sq(d));
-    return len>0 ? d*(1.f/max(len,1.17549435e-38)) : 0;
+    return len>0 ? d*(coreReciprocal(max(len,1.17549435e-38))) : 0;
 }
 float3 gjkSupport(Shape s,float3 d)
 {
@@ -48,8 +48,13 @@ float3 gjkInitialize(Shape s,uint side)
         float3 base=-gjkCross(q.xyz,unit)*(2.f*q.w);
         base[i]=mad(q.w,2.f*q.w,-1.f);
         float3 d=mad(q.xyz,2.f*q[i],base);
+#ifdef CORE_FIELD_QUERY
+        float low=coreTransform(q,gjkSupport(s,-d),s.pos)[i];
+        float high=coreTransform(q,gjkSupport(s,d),s.pos)[i];
+#else
         float low=coreRotate(q,gjkSupport(s,-d))[i]+s.pos[i];
         float high=coreRotate(q,gjkSupport(s,d))[i]+s.pos[i];
+#endif
         center[i]=(low+high)*.5f;
     }
     coreAccuracy[side]=max(max(diam.x,max(diam.y,diam.z))*.01f,coreEps);
@@ -58,7 +63,7 @@ float3 gjkInitialize(Shape s,uint side)
 }
 uint gjkVertex(Shape s,float3 d,uint side)
 {
-    float3 v=coreRotate(s.q,gjkSupport(s,coreRotate(conjugate(s.q),d)))+s.pos;
+    float3 v=coreTransform(s.q,gjkSupport(s,coreRotate(conjugate(s.q),d)),s.pos);
     float weld=coreAccuracy[side]*coreAccuracy[side];
     uint begin=side*32,end=begin+coreCounts[side],best=begin;
     float closest=coreInf;
@@ -116,7 +121,7 @@ void gjkFace(inout GjkSimplex s,uint3 ids,float u,float v)
 // opposite its first two vertices, plus the inverse squared area.
 float3 gjkAreas(float3 a,float3 b,float3 c,float3 n,bool last)
 {
-    float scale=1.f/sq(n);
+    float scale=coreReciprocal(sq(n));
     precise float3 p=n*inner(n,last?c:a)*scale;
     return float3(inner(n,gjkCross(b-p,c-p)),inner(n,gjkCross(c-p,a-p)),scale);
 }
@@ -130,7 +135,7 @@ void gjkReduce(inout GjkSimplex s)
     {
         float u=gjkDot(a-b,-b);
         if(u<=0) gjkPoint(s,ids.y);
-        else gjkEdge(s,ids.x,ids.y,u/sq(a-b));
+        else gjkEdge(s,ids.x,ids.y,coreDivide(u,sq(a-b)));
         return;
     }
     float3 c=gjkDelta(ids.z),abc=gjkCross(b-a,c-a);
@@ -139,8 +144,8 @@ void gjkReduce(inout GjkSimplex s)
         float u=gjkDot(a-c,-c),v=gjkDot(b-c,-c);
         if(u<=0 && v<=0) { gjkPoint(s,ids.z); return; }
         float3 area=gjkAreas(a,b,c,abc,false);
-        if(u>0 && area.y<=0) gjkEdge(s,ids.x,ids.z,u/sq(a-c));
-        else if(v>0 && area.x<=0) gjkEdge(s,ids.y,ids.z,v/sq(b-c));
+        if(u>0 && area.y<=0) gjkEdge(s,ids.x,ids.z,coreDivide(u,sq(a-c)));
+        else if(v>0 && area.x<=0) gjkEdge(s,ids.y,ids.z,coreDivide(v,sq(b-c)));
         else
         {
             gjkFace(s,ids.xyz,area.x*area.z,area.y*area.z);
@@ -158,9 +163,9 @@ void gjkReduce(inout GjkSimplex s)
     if(all(projected<=0)) { gjkPoint(s,ids.w); return; }
     float3 dab=gjkCross(da,db),dbc=gjkCross(db,dc),dca=gjkCross(dc,da);
     float3 ab=gjkAreas(a,b,d,dab,true),bc=gjkAreas(b,c,d,dbc,true),ca=gjkAreas(c,a,d,dca,true);
-    if(projected.x>0 && ab.y<=0 && ca.x<=0) gjkEdge(s,ids.x,ids.w,projected.x/sq(da));
-    else if(projected.y>0 && bc.y<=0 && ab.x<=0) gjkEdge(s,ids.y,ids.w,projected.y/sq(db));
-    else if(projected.z>0 && ca.y<=0 && bc.x<=0) gjkEdge(s,ids.z,ids.w,projected.z/sq(dc));
+    if(projected.x>0 && ab.y<=0 && ca.x<=0) gjkEdge(s,ids.x,ids.w,coreDivide(projected.x,sq(da)));
+    else if(projected.y>0 && bc.y<=0 && ab.x<=0) gjkEdge(s,ids.y,ids.w,coreDivide(projected.y,sq(db)));
+    else if(projected.z>0 && ca.y<=0 && bc.x<=0) gjkEdge(s,ids.z,ids.w,coreDivide(projected.z,sq(dc)));
     else if(all(ab.xy>0) && inner(dab,d)<0 && inner(abc,dab)>0)
         gjkFace(s,ids.xyw,ab.x*ab.z,ab.y*ab.z);
     else if(all(bc.xy>0) && inner(dbc,d)<0 && inner(abc,dbc)>0)
@@ -215,7 +220,7 @@ float gjkDistance(Shape a,Shape b,float3 initial,float eps,float limit,
         }
         else s.count--;
         if(dist<eps) return 0;
-        axis=closest*(1.f/max(dist,1.17549435e-38));
+        axis=closest*(coreReciprocal(max(dist,1.17549435e-38)));
         uint pair=0;
         float proj=coreInf;
         if(step<100)
@@ -258,7 +263,7 @@ bool epaPlane(uint i,uint j,uint k,uint at)
     float3 abc=gjkCross(b-a,c-a)+gjkCross(c-b,a-b)+gjkCross(a-c,b-c);
     precise float len=sqrt(sq(abc));
     if(len<coreEps) return false;
-    float3 n=abc*(1.f/max(len,1.17549435e-38));
+    float3 n=abc*(coreReciprocal(max(len,1.17549435e-38)));
     epaPlanes[at]=float4(n,gjkDot(n,-a));
     epaTriangles[at]=i|(j<<8)|(k<<16);
     return true;
@@ -360,7 +365,7 @@ float epaDistance(Shape a,Shape b,float3 dir,float eps,out float3 pa,out float3 
     ids=uint3(epaPairs[ids.x],epaPairs[ids.y],epaPairs[ids.z]);
     float3 x=gjkDelta(ids.x),y=gjkDelta(ids.y),z=gjkDelta(ids.z);
     float3 abc=gjkCross(y-x,z-x);
-    float scale=1.f/sq(abc);
+    float scale=coreReciprocal(sq(abc));
     float3 pt=abc*inner(abc,x)*scale;
     float3 weights=float3(inner(abc,gjkCross(y-pt,z-pt)),inner(abc,gjkCross(z-pt,x-pt)),
                           inner(abc,gjkCross(x-pt,y-pt)))*scale;

@@ -10,6 +10,12 @@ float3 coreRotate(float4 q,float3 v)
     float3 c=mad(q.yzx,d.zxy,-q.zxy*d.yzx);
     return mad(q.xyz,inner(q.xyz,d),mad(d,mad(q.w,q.w,-.5),c*q.w));
 }
+// Heightfield contacts follow the SDK scalar kernel's separate rounding.
+#ifndef CORE_FIELD_QUERY
+#define coreReciprocal(x) (1.f/(x))
+#define coreDivide(a,b) ((a)/(b))
+#define coreTransform(q,v,p) (coreRotate(q,v)+(p))
+#endif
 float3 coreUnit(float3 v)
 {
     float l2=sq(v);

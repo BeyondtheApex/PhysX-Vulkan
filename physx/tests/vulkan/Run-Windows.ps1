@@ -273,6 +273,8 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_VOLUME_CORE_DEEP') VolumeCoreClient volume_core_deep volume-core-deep-v1.ref 61440
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_VOLUME_CORE_FILTER') VolumeCoreClient volume_core_filter volume-core-filter-v1.ref 61440
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CORE_FILTER') SurfaceCoreClient surface_core_filter surface-core-filter-v1.ref 184320
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CORE_HEIGHTFIELD') ConvexCoreMeshClient convex_core_heightfield convex-core-heightfield-v1.ref 301056
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CORE_HEIGHTFIELD' + '/DTEST_CORE_MESH_MIXED') ConvexCoreMeshClient convex_core_heightfield_mixed convex-core-heightfield-mixed-v1.ref 51712
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248
@@ -1298,7 +1300,7 @@ function Invoke-TgsRegression([string]$Reference) {
         !($prepModule -match 'OpAtomicOr')) {
         throw 'TGS preparation shader lost arithmetic or writeback operations'
     }
-    foreach ($kernel in 'CoreNphase','CoreMesh','SurfaceCore','VolumeCore') {
+    foreach ($kernel in 'CoreNphase','CoreMesh','CoreField','SurfaceCore','VolumeCore') {
         $module = spirv-dis "$build/vulkan/$kernel.spv"
         if ($LASTEXITCODE -or !($module -match 'NoContraction') -or !($module -match ' Fma ') -or
             !($module -match 'OpAtomicOr') -or ($module -match 'OpGroupNonUniform|OpTypeFloat (16|64)')) {

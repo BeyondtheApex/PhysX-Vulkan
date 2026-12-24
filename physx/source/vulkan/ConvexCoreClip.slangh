@@ -25,7 +25,7 @@ uint coreParallelClip(CoreFace a,CoreFace b,float3 direction,inout float4 points
         float t=inner(d,p-u);
         if(t> -coreClipEps && inner(p-v,-d)> -coreClipEps)
         {
-            float3 q=mad(d*t,1.f/sq(d),u);
+            float3 q=mad(d*t,coreReciprocal(sq(d)),u);
             points[count++]=i<2?corePairPoint(p,q,direction):corePairPoint(q,p,direction);
         }
     }
@@ -68,7 +68,7 @@ void coreSlice(inout CorePolygon poly,float3 n,float offset)
                     (d1> -coreClipEps && d1-d0>coreClipEps))
         {
             // Keep the plane crossing fraction rounded before interpolating.
-            precise float fraction=d0/(d0-d1);
+            precise float fraction=coreDivide(d0,d0-d1);
             float3 hit=mad(b-a,fraction,a);
             if(next.count>=12) { InterlockedOr(status[0],8u); return; }
             next.v[next.count++]=float4(hit,0);
@@ -195,7 +195,7 @@ CoreFace coreClipFace(Shape s,float3 dir,float3 witness)
     }
     f.n=coreRotate(s.q,f.n);
     [loop] for(uint i=0;i<f.count;i++)
-        f.pts[i]=mad(f.n,margin,coreRotate(s.q,f.pts[i])+s.pos);
+        f.pts[i]=mad(f.n,margin,coreTransform(s.q,f.pts[i],s.pos));
     return f;
 }
 
@@ -229,9 +229,9 @@ uint coreClipFaces(CoreFace a,CoreFace b,float3 pointA,float3 pointB,float3 dire
     {
         float3 v=poly.v[j].xyz;
         precise float3 deltaA=direction*(offsetA-inner(a.n,v));
-        float3 x=mad(deltaA,1.f/denA,v);
+        float3 x=mad(deltaA,coreReciprocal(denA),v);
         precise float3 deltaB=direction*(offsetB-inner(b.n,v));
-        float3 y=mad(deltaB,1.f/denB,v);
+        float3 y=mad(deltaB,coreReciprocal(denB),v);
         poly.v[j]=corePairPoint(x,y,direction);
         if(poly.v[j].w<poly.v[deepest].w) deepest=j;
     }

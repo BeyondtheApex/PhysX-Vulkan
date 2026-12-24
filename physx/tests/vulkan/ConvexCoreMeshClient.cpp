@@ -20,7 +20,11 @@ struct World final : PxSimulationEventCallback
     PxRigidDynamic* actor=nullptr;
     PxRigidStatic* terrain=nullptr;
     PxMaterial* material=nullptr;
+#ifdef TEST_CORE_HEIGHTFIELD
+    PxHeightField* mesh=nullptr;
+#else
     PxTriangleMesh* mesh=nullptr;
+#endif
     PxVec4 points[64][3];
 #ifdef TEST_CORE_MESH_MIXED
     PxRigidDynamic* sphere=nullptr;
@@ -82,6 +86,26 @@ struct World final : PxSimulationEventCallback
     }
 };
 
+#ifdef TEST_CORE_HEIGHTFIELD
+PxHeightField* cook(PxPhysics& sdk,PxU32 kind)
+{
+    // Two large triangles, then a rectangular grid with alternating diagonals.
+    const PxU32 rows=kind<6 ? 2 : 13,cols=kind<6 ? 2 : 9;
+    PxHeightFieldSample samples[13*9]={};
+    for(PxU32 i=0;i<rows;++i) for(PxU32 j=0;j<cols;++j)
+    {
+        auto& sample=samples[i*cols+j];
+        if((i+j)&1) sample.setTessFlag();
+        if(i==6 && j==3) sample.materialIndex1=PxHeightFieldMaterial::eHOLE;
+    }
+    PxHeightFieldDesc d;
+    d.nbRows=rows;
+    d.nbColumns=cols;
+    d.samples.data=samples;
+    d.samples.stride=sizeof(PxHeightFieldSample);
+    return PxCreateHeightField(d,sdk.getPhysicsInsertionCallback());
+}
+#else
 PxTriangleMesh* cook(PxPhysics& sdk,PxU32 kind)
 {
     PxArray<PxVec3> vertices;
@@ -111,6 +135,8 @@ PxTriangleMesh* cook(PxPhysics& sdk,PxU32 kind)
     return PxCreateTriangleMesh(params,desc,sdk.getPhysicsInsertionCallback());
 }
 
+#endif
+
 PxConvexCoreGeometry geometry(PxU32 kind)
 {
     constexpr float m=.0625f;
@@ -134,7 +160,11 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
     desc.filterShader=filter;
     desc.simulationEventCallback=&w;
+#ifdef TEST_CORE_HEIGHTFIELD
+    desc.gravity=PxVec3(0,-9.8125f,0);
+#else
     desc.gravity=PxVec3(-9.8125f,0,0);
+#endif
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
     desc.solverType=mode<16?PxSolverType::ePGS:PxSolverType::eTGS;
 #ifdef TEST_CUDA
@@ -145,28 +175,49 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 #endif
     if(!w.scene) return false;
     w.material=sdk.createMaterial(.375f,.25f,0);
+#ifdef TEST_CORE_HEIGHTFIELD
+    w.terrain=sdk.createRigidStatic(PxTransform(kind<6 ? PxVec3(-4,0,-4) : PxVec3(-1.5f,0,-1.5f)));
+    w.mesh=cook(sdk,kind);
+    if(!w.mesh) return false;
+    const PxHeightFieldGeometry terrain(w.mesh,PxMeshGeometryFlags(),.015625f,kind<6 ? 8.f : .25f,kind<6 ? 8.f : .375f);
+    const float height=kind%6==0 ? .3125f : kind%6==1 ? .0625f : .25f;
+    const PxTransform pose(PxVec3(kind<6 ? .75f : .09375f,height-.00390625f,.03125f));
+#else
     w.terrain=sdk.createRigidStatic(PxTransform(PxIdentity));
     w.mesh=cook(sdk,kind);
     if(!w.mesh || !w.mesh->getNbTriangles()) return false;
     const PxTransform pose(PxVec3(.30859375f,kind<6 ? .75f : .09375f,.03125f));
+    const PxTriangleMeshGeometry terrain(w.mesh);
+#endif
     w.actor=sdk.createRigidDynamic(pose);
     if(!w.actor || !w.terrain || !w.material ||
        !PxRigidActorExt::createExclusiveShape(*w.actor,geometry(kind),*w.material) ||
-       !PxRigidActorExt::createExclusiveShape(*w.terrain,PxTriangleMeshGeometry(w.mesh),*w.material)) return false;
+       !PxRigidActorExt::createExclusiveShape(*w.terrain,terrain,*w.material)) return false;
     w.actor->setMass(1.5f);
     w.actor->setMassSpaceInertiaTensor(PxVec3(.25f,.3125f,.375f));
+#ifdef TEST_CORE_HEIGHTFIELD
+    w.actor->setLinearVelocity(PxVec3(.125f,-.25f,.0625f));
+#else
     w.actor->setLinearVelocity(PxVec3(-.25f,.125f,.0625f));
+#endif
     w.scene->addActor(*w.terrain);
     w.scene->addActor(*w.actor);
 #ifdef TEST_CORE_MESH_MIXED
-    // In one submission, exercise ordinary mesh contacts with a face index,
-    // SDF mesh-mesh contacts and convex-core contacts without a face stream.
+    // Exercise the SDF prefix and the core dispatches in one submission.
+#ifdef TEST_CORE_HEIGHTFIELD
+    // Rounded point on the other side of the SDF mesh uses CoreMesh.
+    w.sphere=sdk.createRigidDynamic(PxTransform(PxVec3(-1.30859375f,8,.125f)));
+    const auto round=geometry(0);
+#else
+    // The ordinary sphere-triangle path also has a face-index stream.
     w.sphere=sdk.createRigidDynamic(PxTransform(PxVec3(.24609375f,-.75f,.125f)));
+    const PxSphereGeometry round(.25f);
+#endif
     w.base=sdk.createRigidStatic(PxTransform(PxVec3(0,8,0)));
     w.field=sdk.createRigidDynamic(PxTransform(PxVec3(1.99609375f,8,0)));
     w.box=scenesdf::cook(0,false,sdk.getPhysicsInsertionCallback());
     if(!w.sphere || !w.base || !w.field || !w.box ||
-       !PxRigidActorExt::createExclusiveShape(*w.sphere,PxSphereGeometry(.25f),*w.material) ||
+       !PxRigidActorExt::createExclusiveShape(*w.sphere,round,*w.material) ||
        !PxRigidActorExt::createExclusiveShape(*w.base,PxTriangleMeshGeometry(w.box),*w.material) ||
        !PxRigidActorExt::createExclusiveShape(*w.field,PxTriangleMeshGeometry(w.box),*w.material)) return false;
     w.scene->addActor(*w.base);
@@ -206,5 +257,9 @@ int main(int argc,char** argv)
 #else
     const PxU32 modes[]={0,1,2,3,4,5,6,7,8,9,10,11,16,17,18,19,20,21,22,23,24,25,26,27};
 #endif
+#ifdef TEST_CORE_HEIGHTFIELD
+    return sceneTraceMain(argc,argv,"Convex core vs heightfield",modes,run);
+#else
     return sceneTraceMain(argc,argv,"Convex core vs mesh",modes,run);
+#endif
 }

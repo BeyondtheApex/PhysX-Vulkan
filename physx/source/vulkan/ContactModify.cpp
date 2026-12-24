@@ -86,7 +86,8 @@ bool ContactModify::run(PxsContext& ll,const PartitionBucket& bucket,const Buffe
         // the force/face area following the contacts. Each job is aligned.
         const bool field=u.getGeomType0()==PxGeometryType::eTRIANGLEMESH && u.getGeomType1()==PxGeometryType::eTRIANGLEMESH;
         const bool coreMesh=PxMin(u.getGeomType0(),u.getGeomType1())==PxGeometryType::eCONVEXCORE &&
-                            PxMax(u.getGeomType0(),u.getGeomType1())==PxGeometryType::eTRIANGLEMESH;
+                            (PxMax(u.getGeomType0(),u.getGeomType1())==PxGeometryType::eTRIANGLEMESH ||
+                             PxMax(u.getGeomType0(),u.getGeomType1())==PxGeometryType::eHEIGHTFIELD);
         if(!out.contactPatches || !out.contactPoints || out.nbPatches>(field ? 128 : coreMesh ? 16 : 4) ||
            out.nbPatches>out.nbContacts) return false;
         const PxU32 n=capacity(u,out,ll.getCreateAveragePoint());

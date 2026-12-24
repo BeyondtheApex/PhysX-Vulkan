@@ -466,14 +466,14 @@ bool SceneDynamics::collideSdf(PxU32 materials)
         if(u.mTransformCache0>=bounds.size() || u.mTransformCache1>=bounds.size()) return false;
         if(i>=sdfPairs.size()-coreMeshSlots.size())
         {
-            const bool flip=u.getGeomType0()==PxGeometryType::eTRIANGLEMESH;
+            const bool flip=isSurface(u.getGeomType0());
             auto endpoint=[&](const PxsShapeCore& shape,PxU32 id) -> CoreMesh::Instance {
                 return {ll.getTransformCache().getTransformCache(id).transform,ll.getContactDistances()[id],
                         id,shape.mMaterialIndex};
             };
             auto x=endpoint(a,u.mTransformCache0),y=endpoint(b,u.mTransformCache1);
             const auto& c=static_cast<const PxConvexCoreGeometry&>((flip ? b : a).mGeometry.getGeometry());
-            const auto& g=static_cast<const PxTriangleMeshGeometry&>((flip ? a : b).mGeometry.getGeometry());
+            const auto& g=(flip ? a : b).mGeometry.getGeometry();
             if(!sdfContacts.cores.add(geometryCache,sceneShapes.output(),c,g,flip ? y : x,flip ? x : y,
                                       slot,seed(cm,bucket.outputs[slot]),flip)) return false;
             continue;
@@ -757,8 +757,7 @@ bool SceneDynamics::collide()
             continue;
         }
         const auto primitiveType=flip ? u.getGeomType1() : u.getGeomType0();
-        if(primitiveType==PxGeometryType::eCONVEXCORE &&
-           (flip ? u.getGeomType0() : u.getGeomType1())==PxGeometryType::eTRIANGLEMESH)
+        if(primitiveType==PxGeometryType::eCONVEXCORE)
         {
             const auto* meshCore=flip ? u.getShapeCore0() : u.getShapeCore1();
             if(!geometryCache.collect(surfaceData(meshCore->mGeometry.getGeometry()))) return false;
@@ -784,9 +783,14 @@ bool SceneDynamics::collide()
         }
         meshes.add(i,cm);
     }
-    // Both streams publish compact patches without internal face indices.
+    // All three streams publish compact patches without internal face indices.
+    // Keep each dispatch contiguous and preserve manager order within a type.
+    const PxGeometryType::Enum types[]={PxGeometryType::eTRIANGLEMESH,PxGeometryType::eHEIGHTFIELD};
+    for(auto type:types)
     for(PxU32 slot:coreMeshSlots)
     {
+        const auto& unit=bucket.managers[slot]->getWorkUnit();
+        if(unit.getGeomType0()!=type && unit.getGeomType1()!=type) continue;
         sdfIndices[slot]=sdfPairs.size();
         sdfPairs.add(slot,bucket.managers[slot]);
     }
