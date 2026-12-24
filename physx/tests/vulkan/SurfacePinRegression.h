@@ -9,10 +9,13 @@ static bool surfacePinScenes(PxPhysics& sdk,PxVulkanContext& context,const std::
     const char* names[]={"surface-world-v1.ref","surface-static-v1.ref","surface-offset-v1.ref",
                          "surface-floor-v1.ref","surface-corner-v1.ref","surface-corner-repeat-v1.ref",
                          "surface-ball-v1.ref","surface-net-v1.ref","surface-net-repeat-v1.ref",
-                         "surface-far-v1.ref","surface-capsule-v1.ref"};
+                         "surface-far-v1.ref","surface-capsule-v1.ref",
+                         "surface-maskplane-v1.ref","surface-maskball-v1.ref","surface-maskcapsule-v1.ref","surface-masknet-v1.ref"};
     const char* labels[]={"worldpin","staticpin","offsetpin","floor","corner","cornerrepeat",
-                          "ball","net","netrepeat","far","capsule"};
+                          "ball","net","netrepeat","far","capsule","maskplane","maskball","maskcapsule","masknet"};
     const PxU32 capture=kind;
+    const bool filtering=kind>=11;
+    kind=surfaceScenario(kind);
     if(kind==5 || kind==8) --kind;
     const auto folder=path.substr(0,path.find_last_of("/\\")+1);
     std::ifstream in(folder+names[capture],std::ios::binary);
@@ -40,7 +43,9 @@ static bool surfacePinScenes(PxPhysics& sdk,PxVulkanContext& context,const std::
             PxDeformableSurface* actor;
             PxDeformableAttachment* link=nullptr;
             PxRigidStatic* rigid=nullptr;
-            ~World() { PX_RELEASE(link); PX_RELEASE(actor); PX_RELEASE(rigid); PX_RELEASE(scene); }
+            PxRigidStatic* auxiliary=nullptr;
+            PxDeformableElementFilter *mask=nullptr,*extra=nullptr;
+            ~World() { PX_RELEASE(auxiliary); PX_RELEASE(extra); PX_RELEASE(mask); PX_RELEASE(link); PX_RELEASE(actor); PX_RELEASE(rigid); PX_RELEASE(scene); }
         } w{PxCreateVulkanScene(sdk,desc,context),PxCreateVulkanDeformableSurface(sdk,context)};
         PxVec4 state[75];
         const PxU32 n=usesSurfaceGrid(kind)?25u:3u;
@@ -63,7 +68,22 @@ static bool surfacePinScenes(PxPhysics& sdk,PxVulkanContext& context,const std::
             w.rigid=sdk.createRigidStatic(kind==2?pinStaticPose(false):PxTransform(PxIdentity));
             if(!w.rigid || !w.scene->addActor(*w.rigid)) return false;
         }
-        if(!obstacle || (mode&64))
+        auto filterEndpoints=[&](){
+            PxActor *a=nullptr,*b=nullptr;
+            w.mask->getActors(a,b);
+            return ((mode&2)?b:a)==w.actor && ((mode&2)?a:b)==w.rigid;
+        };
+        if(filtering)
+        {
+            w.mask=filterSurface(sdk,*w.actor,*w.rigid,mode,usesSurfaceGrid(kind),false);
+            if(!w.mask || !filterEndpoints()) return false;
+            if(mode&64)
+            {
+                w.extra=filterSurface(sdk,*w.actor,*w.rigid,mode,usesSurfaceGrid(kind),true);
+                if(!w.extra) return false;
+            }
+        }
+        else if(!obstacle || (mode&64))
         {
             w.link=anchorSurface(sdk,*w.actor,mode,obstacle?nullptr:w.rigid);
             if(!w.link) return false;
@@ -77,6 +97,16 @@ static bool surfacePinScenes(PxPhysics& sdk,PxVulkanContext& context,const std::
         const PxU32 count=n*12+8;
         for(PxU32 f=0;f<pinFrames;++f)
         {
+            // Force a face table to appear without growing the contact buffer.
+            // Both extra planes are masked. The replacement sphere is far away.
+            if(filtering && kind==3 && f<2)
+            {
+                PX_RELEASE(w.auxiliary);
+                w.auxiliary=addSurfaceObstacle(sdk,*w.scene,mode,f?9:4);
+                if(!w.auxiliary) return false;
+            }
+            if(filtering && f==4 && (mode&8)) PX_RELEASE(w.mask);
+            if(filtering && f==11) PX_RELEASE(w.extra);
             if(usesSurfaceGrid(kind) && (mode&32))
             {
                 if(f==5) w.scene->removeActor(*w.rigid);
@@ -114,6 +144,17 @@ static bool surfacePinScenes(PxPhysics& sdk,PxVulkanContext& context,const std::
             }
         }
         if(!PxGetVulkanSurfaceBuffer(*w.actor,F::ePOSITION_INVMASS,after) || before.buffer!=after.buffer) return false;
+        if(w.mask)
+        {
+            w.scene->removeActor(*w.rigid);
+            if(!filterEndpoints() || !w.scene->addActor(*w.rigid)) return false;
+            if(mode&4) { PX_RELEASE(w.actor); }
+            else { PX_RELEASE(w.rigid); }
+            if(!filterEndpoints()) return false;
+            PX_RELEASE(w.rigid);
+            PX_RELEASE(w.actor);
+            if(!filterEndpoints()) return false;
+        }
         if(w.link && !(mode&16))
         {
             auto step=[&](){ return w.scene->simulate(1.f/64.f) && w.scene->fetchResults(true); };

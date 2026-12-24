@@ -101,6 +101,11 @@ float3 tangentAxis(float3 n)
 }
 uint shapeBase() { return p.first+4*p.count; }
 uint triBase() { return 1+(p.n+3)/4; }
+bool filtered(uint i)
+{
+    const uint word=pins[triBase()+p.tris+i/128][(i/32)%4];
+    return (word&(1u<<(i%32)))!=0;
+}
 uint slotBase() { return shapeBase()+4*(p.planes+p.roundShapes); }
 uint rowIndex(uint i) { return slotBase()+i*(p.roundShapes!=0?3:2); }
 void writeRow(uint j,float3 normal,float pen,float mu,float3 weights)
@@ -218,18 +223,23 @@ void roundContact(uint i)
     float4 center=asfloat(pins[at]),mat=asfloat(pins[at+2]);
     uint4 face=pins[triBase()+j];
     if(any(face.xyz>=p.n)) { fail(8192); return; }
+    if(filtered(face.x) && filtered(face.y) && filtered(face.z)) return;
     float3 a=state[face.x].xyz,b=state[face.y].xyz,c=state[face.z].xyz;
     float height=asfloat(pins[at+3].x);
     if(height>0)
     {
-        precise float3 extent=axis(asfloat(pins[at+1]))*height;
-        float3 start=center.xyz+extent,end=center.xyz-extent;
+        float3 direction=axis(asfloat(pins[at+1]));
+        float3 start=fma(direction,height.xxx,center.xyz);
+        float3 end=fma(-direction,height.xxx,center.xyz);
         float4 hit=capsuleCandidate(start,end,a,b,c);
         if(!all(isfinite(hit))) { fail(8192); return; }
         float reach=mat.w+center.w;
         if(hit.x>=reach*reach) return;
         precise float3 w=float3(1.f-hit.z-hit.w,hit.zw);
-        float3 n=unitOrZero(fma(end-start,hit.yyy,start)-point(a,b,c,w));
+        // The capsule witness rounds the first vertex product, unlike the
+        // y-first interpolation of motion used by the constraint solver.
+        precise float3 witness=fma(c,w.zzz,fma(b,w.yyy,a*w.x));
+        float3 n=unitOrZero(fma(end-start,hit.yyy,start)-witness);
         float mu=friction(mat.x,asfloat(face.w),asuint(mat.y));
         precise float pen=((sqrt(hit.x)-mat.w)-mat.z)+mass(movement(face.xyz,w),n);
         writeRow(0x80000000u|j,n,pen,mu,w);
@@ -262,7 +272,7 @@ void generate(uint i)
     uint vertices=p.n*p.planes;
     if(i>=vertices) { roundContact(i-vertices); return; }
     uint j=i%p.n,k=i/p.n;
-    if(k>=p.planes) return;
+    if(k>=p.planes || filtered(j)) return;
     uint at=shapeBase()+4*k;
     float4 origin=asfloat(pins[at]),q=asfloat(pins[at+1]);
     float4 mat=asfloat(pins[at+2]);

@@ -114,6 +114,27 @@ static PxRigidStatic* addSurfacePlanes(PxPhysics& sdk,PxScene& scene,PxU32 mode,
     if(!shape || (corner && !wall) || !scene.addActor(*rigid)) PX_RELEASE(rigid);
     return rigid;
 }
+static PxU32 surfaceScenario(PxU32 index)
+{
+    if(index<11) return index;
+    const PxU32 scenarios[]={3,6,10,7};
+    return scenarios[index-11];
+}
+static PxDeformableElementFilter* filterSurface(PxPhysics& sdk,PxDeformableSurface& actor,PxRigidStatic& rigid,
+                                                PxU32 mode,bool grid,bool reverse)
+{
+    PxDeformableElementFilterData d;
+    const PxU32 side=((mode>>1)&1)^PxU32(reverse);
+    d.actor[side]=&actor;
+    d.actor[1-side]=&rigid;
+    const PxU32 n=grid?(mode&16?32u:16u):1u;
+    const PxU32 filterSizes[]={grid?n/2:1u,0,n/2,0};
+    PxU32 ids[64]={};
+    for(PxU32 i=0;i<n;++i) ids[i*2]=grid && n==16?2*i:i;
+    d.groupElementCounts[side]={filterSizes,8,grid?2u:1u};
+    d.groupElementIndices[side]={ids,8,n};
+    return sdk.createDeformableElementFilter(d);
+}
 static PxRigidStatic* addSurfaceObstacle(PxPhysics& sdk,PxScene& scene,PxU32 mode,PxU32 kind)
 {
     if(kind<6) return addSurfacePlanes(sdk,scene,mode,kind==4);

@@ -26,7 +26,9 @@ class SurfacePins final : public ComputePass
     PxArray<Primitive> planes,roundShapes;
     PxArray<Face> faces;
     PxArray<float> coefficients;
-    bool dirty=true;
+    PxArray<PxU32> mask;
+    PxU64 filterRevision=0;
+    bool dirty=true,maskDirty=true;
     Buffer data,delta;
     void dispatch(VkCommandBuffer,PxU32 stage,PxU32 count);
 public:
@@ -34,7 +36,7 @@ public:
     ~SurfacePins() { data.destroy(device); delta.destroy(device); }
     bool capture(NpScene&,NpDeformableSurface&,const PxArray<float>&,const PxArray<SurfaceMaterial>&);
     bool prepare(VkCommandBuffer,NpDeformableSurface&,const SurfaceTime&,Buffer&,Buffer&);
-    void publish() { if(p.planes || p.roundShapes) dirty=false; }
+    void publish() { if(p.planes || p.roundShapes) dirty=maskDirty=false; }
     void project(VkCommandBuffer);
 };
 } }

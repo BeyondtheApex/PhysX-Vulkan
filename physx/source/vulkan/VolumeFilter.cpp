@@ -2,6 +2,9 @@
 #include "VolumeFilter.h"
 #include "NpDeformableVolume.h"
 #include "NpActor.h"
+#include "NpDeformableSurface.h"
+#include "GuTriangleMesh.h"
+#include "geometry/PxTriangleMeshGeometry.h"
 #include "PxRigidActor.h"
 #include "NpScene.h"
 #include "NpFactory.h"
@@ -18,7 +21,8 @@ bool invalid(const char* reason)
 }
 bool valid(const PxTypedBoundedData<const PxU32>& a)
 {
-    return !a.count || (a.data && (!a.stride || (a.stride>=4 && a.stride%4==0)) &&
+    return !a.count || (a.data && reinterpret_cast<size_t>(a.data)%alignof(PxU32)==0 &&
+           (!a.stride || (a.stride>=4 && a.stride%4==0)) &&
            (a.count-1)<=PX_MAX_U32/(a.stride?a.stride:4));
 }
 }
@@ -32,6 +36,7 @@ public:
     struct Pair { PxU32 first,second; };
     PxArray<Pair> pairs;
     NpDeformableVolume* owner[2]={};
+    NpDeformableSurface* surface=nullptr;
     PxRigidActor* rigid=nullptr;
     PxU32 rigidSide=0;
     bool bound=false;
@@ -41,10 +46,16 @@ public:
     {
         first=owner[0];
         second=owner[1];
+        if(surface) (rigidSide?first:second)=surface;
         if(rigid) (rigidSide?second:first)=rigid;
     }
     void release() override
     {
+        if(surface && surface->isAPIWriteForbidden())
+        {
+            invalid("Cannot release a surface filter during simulation.");
+            return;
+        }
         for(auto* actor:owner)
         {
             if(actor && actor->isAPIWriteForbidden())
@@ -71,6 +82,13 @@ public:
             state.filters.findAndReplaceWithLast(this);
             ++state.filterRevision;
         }
+        if(surface)
+        {
+            NP_WRITE_CHECK(surface->getNpScene());
+            auto& state=surface->vulkan();
+            state.filters.findAndReplaceWithLast(this);
+            ++state.filterRevision;
+        }
         NpFactory::getInstance().untrackVulkanFilter(this);
         PX_DELETE_THIS;
     }
@@ -84,7 +102,7 @@ public:
             if(!valid(sizes[side]) || !valid(ids[side]) || (sizes[side].count && sizes[side].count!=groups))
                 return invalid("Invalid group counts or strides.");
             for(PxU32 j=0;j<ids[side].count;++j)
-                if(ids[side].at(j)>=limit[side]) return invalid("Collision tetrahedron index out of range.");
+                if(ids[side].at(j)>=limit[side]) return invalid("Collision element index out of range.");
         }
         PxU32 offset[2]={};
         for(PxU32 i=0;i<groups;++i)
@@ -95,7 +113,7 @@ public:
                 if(sizes[side].count) n[side]=sizes[side].at(i);
                 if(n[side]>ids[side].count-offset[side]) return invalid("Missing element indices.");
             }
-            if(rigid && !n[1-rigidSide]) return invalid("Rigid filters require explicit volume elements.");
+            if(rigid && !n[1-rigidSide]) return invalid("Rigid filters require explicit deformable elements.");
             if(!n[0] && !n[1]) continue;
             const PxU64 add=PxU64(PxMax(1u,n[0]))*PxMax(1u,n[1]);
             if(add>PX_MAX_U32-pairs.size()) return invalid("Too many element pairs.");
@@ -112,8 +130,98 @@ public:
     }
 };
 
+static PxDeformableElementFilter* createSurfaceFilter(const PxDeformableElementFilterData& data,PxU32 side)
+{
+    auto* other=data.actor[1-side];
+    if(!other || other->getConcreteType()!=PxConcreteType::eRIGID_STATIC ||
+       data.groupElementCounts[1-side].count || data.groupElementIndices[1-side].count)
+    {
+        invalid("Expected a surface and a static rigid endpoint without element indices.");
+        return nullptr;
+    }
+    auto& surface=*static_cast<NpDeformableSurface*>(data.actor[side]);
+    auto& target=NpActor::getFromPxActor(*other);
+    NP_WRITE_CHECK(surface.getNpScene());
+    NP_WRITE_CHECK(target.getNpScene());
+    if(surface.isAPIWriteForbidden() || target.isAPIWriteForbidden() ||
+       (surface.getNpScene() && target.getNpScene() && surface.getNpScene()!=target.getNpScene()))
+    {
+        invalid("Surface filters require idle endpoints and a shared scene.");
+        return nullptr;
+    }
+    const auto* shape=surface.getShape();
+    const auto* mesh=shape?static_cast<const PxTriangleMeshGeometry&>(shape->getGeometry()).triangleMesh:nullptr;
+    PxU32 limit[2]={};
+    limit[side]=mesh?mesh->getNbTriangles():PX_MAX_NB_DEFORMABLE_SURFACE_TRI;
+    auto* filter=PX_NEW(VolumeFilter)();
+    if(!filter) return nullptr;
+    filter->surface=&surface;
+    filter->rigid=static_cast<PxRigidActor*>(other);
+    filter->rigidSide=1-side;
+    auto& state=surface.vulkan();
+    if(!filter->load(data,limit) || !state.filters.pushBack(filter))
+    {
+        PX_DELETE(filter);
+        return nullptr;
+    }
+    target.addConnector(NpConnectorType::eElementFilter,filter,"Duplicate surface element filter.");
+    ++state.filterRevision;
+    NpFactory::getInstance().trackVulkanFilter(filter);
+    return filter;
+}
+
+void orphanSurfaceFilters(NpDeformableSurface& surface)
+{
+    auto& state=surface.vulkan();
+    for(auto* item:state.filters) item->surface=nullptr;
+    state.filters.clear();
+    ++state.filterRevision;
+}
+
+bool collectSurfaceFilters(NpDeformableSurface& surface,PxArray<PxU32>& bits,PxU64& revision)
+{
+    auto& state=surface.vulkan();
+    for(auto* f:state.filters)
+    {
+        const bool joined=f->rigid && NpActor::getFromPxActor(*f->rigid).getNpScene()==surface.getNpScene();
+        if(f->bound==joined) continue;
+        f->bound=joined;
+        ++state.filterRevision;
+    }
+    if(revision==state.filterRevision && !bits.empty()) return true;
+    const auto& geo=static_cast<const PxTriangleMeshGeometry&>(surface.getShape()->getGeometry());
+    const auto& mesh=*static_cast<const Gu::TriangleMesh*>(geo.triangleMesh);
+    const auto* map=static_cast<const PxU32*>(mesh.mGRB_faceRemapInverse);
+    const PxU32 n=mesh.getNbTriangles();
+    PxArray<PxU32> next;
+    if(!next.resize((state.vertices+31)/32,0u)) return false;
+    // The original controller expands each filtered triangle to its three
+    // vertices. All static targets share the invalid rigid node index.
+    for(const auto* f:state.filters) if(f->bound)
+    {
+        for(const auto& pair:f->pairs)
+        {
+            const PxU32 id=f->rigidSide?pair.first:pair.second;
+            if(!map || id>=n || map[id]>=n) return invalid("Invalid surface filter triangle index.");
+            PxU32 v[3];
+            Gu::getVertexRefs(map[id],v[0],v[1],v[2],mesh.mGRB_triIndices,mesh.has16BitIndices());
+            for(PxU32 vertex:v)
+            {
+                if(vertex>=state.vertices) return false;
+                next[vertex/32]|=1u<<(vertex%32);
+            }
+        }
+    }
+    bits.swap(next);
+    revision=state.filterRevision;
+    return true;
+}
+
 PxDeformableElementFilter* createVolumeFilter(const PxDeformableElementFilterData& data)
 {
+    for(PxU32 i=0;i<2;++i)
+        if(data.actor[i] && data.actor[i]->getConcreteType()==PxConcreteType::eDEFORMABLE_SURFACE)
+            return createSurfaceFilter(data,i);
     NpDeformableVolume* actors[2]={};
     PxU32 limit[2]={};
     PxRigidActor* rigid=nullptr;
@@ -199,6 +307,7 @@ void orphanRigidFilters(PxRigidActor& endpoint)
     {
         actor.removeConnector(endpoint,NpConnectorType::eElementFilter,filter,"Missing rigid element filter.");
         filter->rigid=nullptr;
+        if(filter->surface) ++filter->surface->vulkan().filterRevision;
         if(auto* volume=filter->owner[1-filter->rigidSide]) ++volume->vulkan().filterRevision;
     }
 }

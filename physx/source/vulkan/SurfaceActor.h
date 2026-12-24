@@ -12,6 +12,9 @@ namespace vk {
 class SurfaceElement;
 class SurfaceAttachment;
 class SurfacePin;
+class VolumeFilter;
+bool collectSurfaceFilters(NpDeformableSurface&,PxArray<PxU32>&,PxU64&);
+void orphanSurfaceFilters(NpDeformableSurface&);
 void bindSurfacePins(NpDeformableSurface&,bool joined);
 void orphanSurfacePins(NpDeformableSurface&);
 void bindSurfaceAttachments(NpDeformableSurface&,bool joined);
@@ -37,6 +40,8 @@ public:
     PxU64 linkRevision=0;
     PxU32 linkIndex=0;
     PxArray<SurfacePin*> pins;
+    PxArray<VolumeFilter*> filters;
+    PxU64 filterRevision=0;
     PxNodeIndex node() const;
     PxU32 connect(PxNodeIndex);
     void disconnect(PxU32);

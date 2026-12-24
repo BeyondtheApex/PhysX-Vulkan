@@ -91,6 +91,7 @@ void NpDeformableSurface::release()
     if(isAPIWriteForbidden()) { invalid("Cannot release a running surface."); return; }
     if(scene) scene->removeActor(*this,false);
     if(getNpScene()) return;
+    vk::orphanSurfaceFilters(*this);
     vk::orphanSurfacePins(*this);
     vk::orphanSurfaceAttachments(*this);
     detachShape();

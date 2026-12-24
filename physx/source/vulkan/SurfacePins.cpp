@@ -218,6 +218,9 @@ bool SurfacePins::capture(NpScene& scene,NpDeformableSurface& actor,const PxArra
         }
     }
     if(planes.empty() && roundShapes.empty()) return true;
+    const PxU64 previous=filterRevision;
+    if(!collectSurfaceFilters(actor,mask,filterRevision)) return false;
+    if(previous!=filterRevision) maskDirty=true;
     const PxU32 vertices=actor.vulkan().vertices;
     if(!roundShapes.empty())
     {
@@ -238,7 +241,8 @@ bool SurfacePins::capture(NpScene& scene,NpDeformableSurface& actor,const PxArra
                 f.mu=materials[slot].friction;
             }
             faces.swap(next);
-            dirty=true;
+            // The mask follows the optional face table in the device buffer.
+            dirty=maskDirty=true;
         }
         p.roundShapes=roundShapes.size();
     }
@@ -266,13 +270,13 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     if(total>ctx.properties.limits.maxStorageBufferRange/sizeof(Pin)) return false;
     // Indirect arguments, vertex coefficients, triangle data, attachments, shapes, then contact rows.
     static_assert(sizeof(Primitive)==64,"Primitive layout");
-    p.first=1+(time.n+3)/4+p.tris;
+    p.first=1+(time.n+3)/4+p.tris+(time.n+127)/128;
     const PxU64 bytes=16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*(PxU64(p.planes)+p.roundShapes)+(p.roundShapes?48ull:32ull)*p.slots;
     if(bytes>ctx.properties.limits.maxStorageBufferRange) return false;
     if(data.size<bytes)
     {
         data.destroy(device);
-        dirty=true;
+        dirty=maskDirty=true;
         if(!data.create(ctx,bytes,false,true)) return false;
     }
     if(delta.size<16ull*time.n)
@@ -329,8 +333,10 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     if(dirty && (p.planes || p.roundShapes))
     {
         upload(16,coefficients.begin(),4ull*p.n);
-        upload(16ull*(p.first-p.tris),faces.begin(),16ull*p.tris);
+        upload(16ull*(1+(p.n+3)/4),faces.begin(),16ull*p.tris);
     }
+    if(maskDirty && (p.planes || p.roundShapes))
+        upload(16ull*(1+(p.n+3)/4+p.tris),mask.begin(),4ull*mask.size());
     upload(16ull*p.first,input.begin(),total*sizeof(Pin));
     if(p.planes || p.roundShapes)
     {
