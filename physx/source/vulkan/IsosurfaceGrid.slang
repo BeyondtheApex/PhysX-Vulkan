@@ -124,6 +124,7 @@ uint maskAt(int4 q,float start)
     {
         int3 step=int3(0);
         step[d]=1;
+        if(p.slots==0 && q[d]+1>=int3(p.nx,p.ny,p.nz)[d]) continue;
         float end=sampleAt(q,step);
         if((start<=p.threshold && end>=p.threshold) || (start>=p.threshold && end<=p.threshold))
             mask|=1u<<d;
@@ -224,11 +225,10 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     else if(p.stage==1 || p.stage==4)
     {
         uint code=0,count=0;
-        if(inside)
-        {
-            if(p.stage==1) { code=maskAt(q,asfloat(src[i])); count=countbits(code); }
-            else { code=cubeCode(q); count=buildTriangles(q,code,0,false); }
-        }
+        // A high boundary site cannot anchor a cube, but can still own
+        // the two tangent edges used by adjoining interior cubes.
+        if(p.stage==1 && live) { code=maskAt(q,asfloat(src[i])); count=countbits(code); }
+        if(p.stage==4 && inside) { code=cubeCode(q); count=buildTriangles(q,code,0,false); }
         uint offset=exclusive(lane,count);
         if(lane==127) work[528+tile]=offset+count;
         if(i<p.n)

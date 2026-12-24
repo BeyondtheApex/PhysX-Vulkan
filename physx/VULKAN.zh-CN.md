@@ -2,7 +2,7 @@
 
 目标基线为 PhysX SDK 5.9.1 的 `4f5f47733d72bc0966af6b1e469eb76acbae7d69`。上游参考副本位于 `D:\physx\upstream\PhysX`，改动在 `D:\physx\engine` 的 `vulkan` 分支。范围覆盖原 CUDA 功能和既有接入语义。下面的验证记录只代表对应代码路径。
 
-## 公开场景和诊断（验证格式 132）
+## 公开场景和诊断（验证格式 135）
 
 应用用 `PxCreateVulkanScene` 创建场景，沿用 `PxConvexCoreGeometry`、形状材料、接触修改和刚体回调。刚体图元与凸包使用 [GJK 和 EPA](source/vulkan/ConvexCoreDistance.slangh)，平面直接生成接触面。设备任务列表保留每个接触管理器的索引。[CoreMesh](source/vulkan/CoreMesh.slang) 遍历 BV32，[CoreField](source/vulkan/CoreField.slang) 并行查询高度场。两者与 SDF 共享压紧后的接触索引，每个凸核管理器按官方上限保留 16 个面，每面最多 4 点。官方对高度场使用 Gu 标量路径，Vulkan 在 GPU 上保留其支撑方向与裁剪顺序。布料由 [SurfaceCore](source/vulkan/SurfaceCore.slang) 查双面三角形，体积由 [VolumeCore](source/vulkan/VolumeCore.slang) 查四面体。两者都支持静态和动态刚体及元素过滤。
 
@@ -12,6 +12,8 @@ RTX 3070 Laptop 上，普通凸核、平面、网格及平坦高度场的公开�
 - 高度场混合场景 10 项超差来自 SDF 滑动时的接触数。官方采样在零距离处丢失非零梯度，并且零法线的种子面可重复入选。独立 [诊断](tests/vulkan/RigidSdfDiagnostic.py) 分别用 `--trace-zero`、`--consume-seed` 和 `--normal` 隔离这两步。仅保留梯度方向的控制与 Vulkan 12928 项逐位一致。直接 SDF 查询另有 8462 条原始记录逐行一致。
 - 配对标志由实际形状交互决定。双检测均关闭的刚体配对仍可重新过滤。FEM 需要离散检测且未请求修改，单独关闭求解标志仍可产生形变约束。刚体与 FEM 96 模式逐位一致。表体和体积粒子耦合仍有差异。触发器沿用 SDK 事件通道，与 FEM 共存的 24 模式逐位一致。四面体缺少 Gu 触发器重叠查询，应用应在过滤器中排除这类配对。布料触发器遵循 SDK 的形状几何查询语义。
 - 入场前禁用粒子刚体碰撞时，原版仍注册宽相包围盒。独立 [注册实验](tests/vulkan/ParticleRegistrationDiagnostic.md) 说明与入场后禁用的差异。Vulkan 两种顺序都遵循该标志。
+- Direct 运动学速度编辑与接触使用的目标运动分开保存，单独读写、部分覆盖与切换等 14400 项逐位一致。重新绑定和主机运动学目标仍分别有 8 项和 28 项超差。Vulkan 保留主机位姿和目标更新。迁移时请参考 [Direct 接口](include/PxVulkanDirectGPUAPI.h)。
+- 稠密等值面在网格高侧保留沿面格边。26 个裁剪球的几何检查全部通过，未修改 CUDA 三次均只通过 7 个。见[分段重放和独立 CUDA 诊断](tests/vulkan/IsosurfaceDiagnostic.zh-CN.md)。稠密及稀疏法线和稀疏活动索引仍未通过原版验收。
 
 后续章节为各历史构建的测量。已接入的组合和最新结果以上述用例及 [离线验证说明](tests/vulkan/ValidationKit.md) 为准，保留所有原版参考和失败状态。跨厂商精度、性能及大规模稳定性仍需验证。
 

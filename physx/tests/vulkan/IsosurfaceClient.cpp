@@ -134,6 +134,56 @@ struct Surface
     }
 };
 
+#if !defined(TEST_SPARSE) && (!defined(TEST_CUDA) || defined(TEST_CLIPPED_SPHERES))
+// A sphere one cell from any combination of faces intersects the box.
+// Enumerate crossings on the finite lattice, including tangent edges on
+// the high faces. Every unpaired mesh edge must lie on a clipping plane.
+bool clippedSphere(const PxVec3& center,float radius,const PxVec4* v,const PxU32* ids,PxU32 nv,PxU32 nt)
+{
+    std::vector<PxVec3> expected;
+    for(int z=-2;z<=2;++z) for(int y=-2;y<=2;++y) for(int x=-2;x<=2;++x)
+    {
+        const PxVec3 a=center+spacing*PxVec3(float(x),float(y),float(z));
+        if(!bounds.contains(a)) continue;
+        for(PxU32 axis=0;axis<3;++axis)
+        {
+            PxVec3 b=a;
+            b[axis]+=spacing;
+            if(!bounds.contains(b)) continue;
+            const float p=(a-center).magnitude(),q=(b-center).magnitude();
+            if((p<radius)!=(q<radius))
+                expected.push_back(a+((radius-p)/(q-p))*(b-a));
+        }
+    }
+    if(nv!=expected.size() || !nt || nt>maxTris) return false;
+    for(PxU32 i=0;i<nv;++i)
+        if(!v[i].isFinite() || v[i].w!=0 || (expected[i]-v[i].getXYZ()).magnitude()>1e-6f) return false;
+    std::vector<PxU8> edges(nv*nv,0);
+    for(PxU32 i=0;i<nt;++i)
+    {
+        const PxU32 a=ids[3*i],b=ids[3*i+1],c=ids[3*i+2];
+        if(a>=nv || b>=nv || c>=nv || edges[a*nv+b]++ || edges[b*nv+c]++ || edges[c*nv+a]++) return false;
+        const PxVec3 normal=(v[b]-v[a]).getXYZ().cross((v[c]-v[a]).getXYZ());
+        if(!(normal.dot(v[a].getXYZ()-center)>0)) return false;
+    }
+    PxU32 unique=0;
+    for(PxU32 i=0;i<nv;++i) for(PxU32 j=i+1;j<nv;++j)
+    {
+        const bool forward=edges[i*nv+j]!=0,back=edges[j*nv+i]!=0;
+        if(forward || back) ++unique;
+        if(forward==back) continue;
+        bool clipped=false;
+        for(PxU32 d=0;d<3;++d)
+            if(v[i][d]==v[j][d] && (v[i][d]==bounds.minimum[d] || v[i][d]==bounds.maximum[d])) clipped=true;
+        if(!clipped) return false;
+    }
+    // At a corner the center is sqrt(3) cells from the corner itself.
+    // The 1.6-cell sphere cuts off a second, disconnected triangular cap.
+    const PxU32 patches=(center.x && center.y && center.z)?2u:1u;
+    return nv+nt==unique+patches;
+}
+#endif
+
 bool cloud(PxPhysics& physics,Context& ctx,Trace& trace)
 {
     Surface surface(ctx);
@@ -364,6 +414,38 @@ bool cloud(PxPhysics& physics,Context& ctx,Trace& trace)
         if(!transfer(ctx,*buffer,data,true) || !sphere() || iso->getStatus()!=iso->eGRID_OVERFLOW) return false;
         if(!iso->setSparseGridParams(original)) return false;
 #endif
+#endif
+#if !defined(TEST_SPARSE) && (!defined(TEST_CUDA) || defined(TEST_CLIPPED_SPHERES))
+        PxU32 failures=0;
+        for(int z=-1;z<=1;++z) for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x)
+        {
+            if(!x && !y && !z) continue;
+            const PxVec3 center=(2.f-spacing)*PxVec3(float(x),float(y),float(z));
+            data.position[0]=PxVec4(center,1);
+            if(!transfer(ctx,*buffer,data,true)) return false;
+#ifdef TEST_CUDA
+            iso->extractIsosurface(buffer->getPositionInvMasses(),1,nullptr);
+            if(ctx.getCudaContext()->streamSynchronize(nullptr)) return false;
+            const auto* vertices=surface.v;
+            const auto* indicesOut=surface.ids;
+#else
+            if(!sphere() || iso->getStatus()) return false;
+            const auto* vertices=iso->getVerticesHost();
+            const auto* indicesOut=iso->getIndicesHost();
+#endif
+            const PxU32 nv=iso->getNumVertices(),nt=iso->getNumTriangles();
+            if(!clippedSphere(center,params.particleCenterToIsosurfaceDistance,vertices,indicesOut,nv,nt))
+            {
+                ++failures;
+                std::printf("Clipping mismatch %d %d %d vertices %u triangles %u\n",x,y,z,nv,nt);
+            }
+        }
+        std::printf("Dense clipped spheres %u/26 valid\n",26-failures);
+#ifndef TEST_CUDA
+        if(failures) return false;
+#endif
+#endif
+#ifndef TEST_CUDA
         // An isolated half-cell sphere crosses just the six axial edges.
         // Vertex smoothing changes the radius of the resulting octahedron.
         // Each vertex stays on its own axis and its normal remains axial,

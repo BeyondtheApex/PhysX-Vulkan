@@ -54,3 +54,27 @@ $env:VK_LAYER_VALIDATE_SYNC='1'
 ```
 
 建议保留完整活动点语义和稳定的顶点累加顺序，将未修改原版、重复跨度、前缀控制和法线重放并列报告。未经明确验收决定，稀疏拓扑和原版数值差异均继续计入失败。
+
+## 稠密格点的高侧边界
+
+在间距 0.125 的 33³ 格点中，选取各轴为 −1.875、0、1.875 的 26 个非原点组合。半径 0.2 的球在每种位置都被盒面裁剪。逐边检查有符号距离线性插值、索引范围、绕序、定向边唯一性和开边所在平面。三面裁剪时盒角距离为 √3 个格距，超过球半径 1.6 个格距，角落还有独立三角片，欧拉示性数为 2。单面与双面裁剪为 1。
+
+普通稠密 Vulkan 客户端自动执行检查。对于官方构建，额外定义 `TEST_CLIPPED_SPHERES` 编译一份独立稠密客户端，使用独立输出文件。下列命令假设位于测试目录且具有官方 CUDA Release Ninja 构建的编译数据库、对象文件和 MSVC 环境。诊断目录必须不存在。分别执行两个单选项和双选项，用不同的目录保存。
+
+```powershell
+python -B IsosurfaceCudaDiagnostic.py D:/physx/out/cuda D:/physx/out/triple/isoclip/clip.exe D:/physx/out/triple/isoclip/control --arch 86 --counts --edges
+Push-Location D:/physx/out/triple/isoclip/control
+./clip.exe private.ref
+Pop-Location
+```
+
+| 实验 | 高 Z 内部球顶点 / 面 | 裁剪通过 |
+|---|---:|---:|
+| 未修改 CUDA 三次 | 21 / 52 | 7 / 26 |
+| 只改最后格点计数 `--counts` | 54 / 104 | 7 / 26 |
+| 只在格点按轴检查边 `--edges` | 21 / 52 | 17 / 26 |
+| 两项同时修改 | 54 / 104 | 26 / 26 |
+| Vulkan 修复前 | 54 / 104 | 7 / 26 |
+| Vulkan 修复后 | 54 / 104 | 26 / 26 |
+
+`denseGridStandalone.cuh` 的最后格点判据使用了立方体总数，早于实际扫描末尾。另一个问题在 `countCellVerts` 和 `createVerts`，它们都用立方体范围排除了整个高侧平面。Vulkan 保留完整扫描，按轴检查边，仅在完整立方体上发出面。应用若须避免此差异，应在密度场与网格高侧之间保留空白，且有效格点的线性编号需在原版计数末尾之前。诊断使用独立目录，正式轨迹未改，平滑和稀疏目录差异仍失败。
