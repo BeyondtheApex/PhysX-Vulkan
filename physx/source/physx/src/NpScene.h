@@ -658,6 +658,7 @@ private:
 					PxCoalescedHashSet<PxPBDParticleSystem*>				mPBDParticleSystems;
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 					Cm::DeferredIDPool				mVulkanParticleIds;
+					Cm::DeferredIDPool				mVulkanVolumeIds;
 #endif
 					PxCoalescedHashSet<PxAggregate*>						mAggregates;
 #ifdef NEW_DIRTY_SHADERS_CODE

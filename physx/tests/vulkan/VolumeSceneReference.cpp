@@ -15,11 +15,11 @@ struct Hook : PxGpuLoadHook
 {
     const char* getPhysXGpuDllName() const override { return "PhysXGpu.dll"; }
 };
-bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU32 mode,FILE* out)
+bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU32 mode,FILE* out,FILE* reports,bool sleep)
 {
     const bool vox=(mode&1)!=0, tgs=(mode&2)!=0, strain=(mode&4)!=0;
     PxSceneDesc desc(sdk.getTolerancesScale());
-    desc.gravity=PxVec3(0,-9.8125f,0);
+    desc.gravity=sleep?PxVec3(0):PxVec3(0,-9.8125f,0);
     desc.cpuDispatcher=&dispatch;
     desc.cudaContextManager=&gpu;
     desc.filterShader=PxDefaultSimulationFilterShader;
@@ -63,11 +63,12 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     const PxU32 n=sim->getNbVertices(),m=coll->getNbVertices();
     if(!n || !m) return false;
     if(strain)
-        for(PxU32 i=0;i<n;++i) vel[i].x=(pos[i].y-2.f)*.75f;
+        for(PxU32 i=0;i<n;++i) vel[i].x=sleep?.015625f:(pos[i].y-2.f)*.75f;
     ExtVolume::copyToDevice(*body,PxDeformableVolumeDataFlag::eALL,pos,vel,vertices,rest);
     body->setDeformableBodyFlag(PxDeformableBodyFlag::eDISABLE_SELF_COLLISION,true);
     body->setSolverIterationCounts(8,1);
-    const PxU32 header[]={mode,n,m,sim->getNbTetrahedrons(),coll->getNbTetrahedrons(),32};
+    const PxU32 frames=sleep?96u:32u;
+    const PxU32 header[]={mode,n,m,sim->getNbTetrahedrons(),coll->getNbTetrahedrons(),frames};
     if(std::fwrite(header,sizeof(header),1,out)!=1) return false;
     auto copy=[&](PxVec4* dst,PxVec4* src,PxU32 count)
     {
@@ -81,10 +82,24 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
             if(!dst[i].isFinite()) return false;
         return std::fwrite(dst,size,1,out)==1;
     };
-    for(PxU32 frame=0;frame<=32;++frame)
+    for(PxU32 frame=0;frame<=frames;++frame)
     {
+        if(sleep && frame==64) body->setWakeCounter(.125f);
+        if(sleep && frame==84)
+        {
+            scene->setGravity(PxVec3(0,-9.8125f,0));
+            body->setWakeCounter(.4f);
+        }
         PxU32 status=0;
         if(frame && (!scene->simulate(1.f/128.f) || !scene->fetchResults(true,&status) || status)) return false;
+        if(frame && reports)
+        {
+            const auto b=body->getWorldBounds(1.f);
+            const float metadata[]={b.minimum.x,b.minimum.y,b.minimum.z,b.maximum.x,b.maximum.y,b.maximum.z,
+                                    body->getWakeCounter(),body->isSleeping()?1.f:0.f};
+            if(!b.isValid() || b.isEmpty() || !PxIsFinite(metadata[6]) ||
+               std::fwrite(metadata,sizeof(metadata),1,reports)!=1) return false;
+        }
         if(!copy(pos,body->getSimPositionInvMassBufferD(),n) ||
            !copy(vel,body->getSimVelocityBufferD(),n) ||
            !copy(vertices,body->getPositionInvMassBufferD(),m) ||
@@ -105,8 +120,9 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
 }
 int main(int argc,char** argv)
 {
-    const bool extended=argc==3 && std::strcmp(argv[2],"--extended")==0;
-    if(argc!=2 && !extended) return 1;
+    const bool extended=(argc==3 || argc==4) && std::strcmp(argv[2],"--extended")==0;
+    const bool sleep=argc==3 && std::strcmp(argv[2],"--sleep")==0;
+    if(argc!=2 && !extended && !sleep) return 1;
     PxDefaultAllocator allocator;
     PxDefaultErrorCallback error;
     auto* foundation=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,error);
@@ -118,7 +134,10 @@ int main(int argc,char** argv)
     auto* cpu=PxDefaultCpuDispatcherCreate(2);
     FILE* out=nullptr;
     bool ok=physics && context && context->contextIsValid() && cpu && !fopen_s(&out,argv[1],"wb");
-    for(PxU32 i=0;ok && i<(extended?24u:8u);++i) ok=run(*physics,*context,*cpu,i,out);
+    FILE* reports=nullptr;
+    if(argc==4 && fopen_s(&reports,argv[3],"wb")) ok=false;
+    for(PxU32 i=0;ok && i<(extended?24u:8u);++i) ok=run(*physics,*context,*cpu,i,out,sleep?out:reports,sleep);
+    if(reports && std::fclose(reports)) ok=false;
     if(out && std::fclose(out)) ok=false;
     if(cpu) cpu->release();
     if(context) context->release();

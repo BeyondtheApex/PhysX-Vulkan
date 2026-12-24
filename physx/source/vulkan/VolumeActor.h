@@ -2,14 +2,26 @@
 #pragma once
 #include "VolumeStreams.h"
 
-namespace physx { namespace vk {
+namespace physx {
+class NpDeformableVolume;
+namespace Sc { class Scene; }
+namespace vk {
+class VolumeElement;
 struct VolumeActor
 {
     Context& ctx;
     VolumeStreams streams;
     PxU32 gpuIndex=0xffffffffu;
     PxBounds3 bounds=PxBounds3::empty();
-    bool sleeping=true;
+    VolumeElement* element=nullptr;
+    bool wakeDirty=true;
+    enum Transition { None, Wake, Sleep };
+    Transition pending=None,completed=None;
+    void endSimulation();
+    bool join(Sc::Scene& scene,NpDeformableVolume& actor);
+    void leave();
+    void setWake(float counter);
+    bool sleeping() const;
     explicit VolumeActor(Context& context):ctx(context),streams(context) {}
 };
 } }

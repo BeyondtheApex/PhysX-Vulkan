@@ -66,7 +66,7 @@ PxBounds3 NpDeformableVolume::getWorldBounds(float inflation) const
 bool NpDeformableVolume::isSleeping() const
 {
     NP_READ_CHECK(getNpScene());
-    return !getNpScene() || (mVulkan.sleeping && !(getNpScene()->getFlags()&PxSceneFlag::eDISABLE_SLEEPING));
+    return !getNpScene() || (mVulkan.sleeping() && !(getNpScene()->getFlags()&PxSceneFlag::eDISABLE_SLEEPING));
 }
 
 bool NpDeformableVolume::attachShape(PxShape& shape)

@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "SceneVolumes.h"
+#include "NpDeformableVolume.h"
+#include "NpScene.h"
+#include "NpShape.h"
+#include "ScGpuActorSim.h"
+#include "PxsSimpleIslandManager.h"
+#include "lowleveldynamics/shared/DyCpuGpuBiasCoefficient.h"
+#include "foundation/PxInlineArray.h"
+#include <cstring>
+#include <initializer_list>
+
+namespace physx { namespace vk {
+namespace {
+using Field=PxDeformableVolumeDataFlag;
+bool reject(const char* reason)
+{
+    PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"Vulkan deformable volume: %s",reason);
+    return false;
+}
+}
+
+// The GPU counter and the API counter have distinct lifetimes. A zero
+// transition marks the node ready for island sleep, just as in ScScene.
+class VolumeElement final : public Sc::GPUActorSim
+{
+    NpDeformableVolume& actor;
+public:
+    VolumeElement(Sc::Scene& scene,NpDeformableVolume& a)
+        :GPUActorSim(scene,a.getCore(),&static_cast<NpShape*>(a.getShape())->getCore()),actor(a)
+    {
+        auto& islands=*scene.getSimpleIslandManager();
+        mNodeIndex=islands.addNode(false,false,IG::Node::eDEFORMABLE_VOLUME_TYPE,this);
+        islands.activateNode(mNodeIndex);
+    }
+    ~VolumeElement() override
+    {
+        destroyLowLevelVolume();
+        getScene().getSimpleIslandManager()->removeNode(mNodeIndex);
+        mCore.setSim(nullptr);
+    }
+    PxActor* getPxActor() const override { return &actor; }
+    void setActive(bool active)
+    {
+        auto& islands=*getScene().getSimpleIslandManager();
+        if(active) islands.activateNode(mNodeIndex);
+        else islands.deactivateNode(mNodeIndex);
+    }
+    bool asleep()
+    {
+        auto& sim=getScene().getSimpleIslandManager()->getAccurateIslandSim();
+        return sim.getActiveNodeIndex(mNodeIndex)==PX_INVALID_NODE;
+    }
+};
+
+bool VolumeActor::join(Sc::Scene& scene,NpDeformableVolume& actor)
+{
+    if(element) return false;
+    element=PX_NEW(VolumeElement)(scene,actor);
+    pending=completed=None;
+    wakeDirty=true;
+    return element!=nullptr;
+}
+void VolumeActor::leave()
+{
+    PX_DELETE(element);
+}
+void VolumeActor::setWake(float counter)
+{
+    pending=completed=None;
+    wakeDirty=true;
+    if(element) element->setActive(counter>0);
+}
+void VolumeActor::endSimulation()
+{
+    // PxgSimulationController::updateScBodyAndShapeSim notifies the
+    // island manager with the previous list, then builds the new list.
+    // The third island pass has already run when the callback fires.
+    if(element && pending!=None) element->setActive(pending==Wake);
+    pending=completed;
+    completed=None;
+}
+bool VolumeActor::sleeping() const
+{
+    return !element || element->asleep();
+}
+
+struct SceneVolumes::Frame : public PxUserAllocated
+{
+    NpDeformableVolume& actor;
+    VolumeMotion pass;
+    VolumePlan plan;
+    Buffer input,state,next,work,report;
+    VolumeTime time={};
+    PxU32 pos=0,vel=0,mask=0;
+    float wake=0;
+    bool initialized=false,prepared=false,disableSleep=false;
+
+    explicit Frame(NpDeformableVolume& a):actor(a),pass(a.vulkan().ctx) {}
+    ~Frame()
+    {
+        for(auto* b:{&input,&state,&next,&work,&report}) b->destroy(pass.device);
+    }
+
+    bool init(NpScene& scene,const VolumePlan::Material* materials,PxU32 count)
+    {
+        auto& ctx=pass.ctx;
+        if(!plan.build(actor.getDeformableVolumeAuxData(),actor.getSimulationMesh(),actor.getCollisionMesh(),
+                       materials,count,actor.getCore().getCore().initialRotation,ctx.properties.limits.maxStorageBufferRange))
+            return false;
+        const auto l=plan.layout();
+        const auto& schedule=plan.schedule();
+        time.wakeReset=.4f; // PxgSoftBodyCore::finalizeVelocities resets the device counter to 0.4 s.
+        disableSleep=scene.getFlags().isSet(PxSceneFlag::eDISABLE_SLEEPING);
+        return pass.init() && input.create(ctx,schedule.inputBytes(l),true) &&
+               state.create(ctx,schedule.stateBytes(l),false) && next.create(ctx,state.size,false) &&
+               work.create(ctx,schedule.workBytes(l)+32,false) && report.create(ctx,64,true,false,true);
+    }
+
+    bool record(NpScene& scene,bool tgs,bool forces,float dt)
+    {
+        prepared=false;
+        const auto& core=actor.getCore().getCore();
+        pos=core.solverIterationCounts&255;
+        vel=core.solverIterationCounts>>8;
+        if(!pos) return false;
+        const auto gravity=scene.getScScene().getGravity();
+        Dy::BiasCoefficientCollection bias;
+        bias.set(true,tgs,pos);
+        time.gx=gravity.x;
+        time.gy=gravity.y;
+        time.gz=gravity.z;
+        time.dt=dt;
+        time.positionIterations=tgs?pos:0;
+        time.velocityScale=tgs?bias.particlesAndDeformables:1.f;
+        time.forcesEachStep=tgs && forces;
+        if(!initialized || actor.vulkan().wakeDirty) wake=core.wakeCounter;
+        mask=PxU32(core.dirtyFlags);
+        const auto l=plan.layout();
+        const auto& schedule=plan.schedule();
+        PxU32 flags=0;
+        if(core.actorFlags&PxActorFlag::eDISABLE_GRAVITY) flags|=VolumeLayout::NoGravity;
+        if(core.bodyFlags&PxDeformableBodyFlag::eENABLE_SPECULATIVE_CCD) flags|=VolumeLayout::Speculative;
+        if(core.bodyFlags&PxDeformableBodyFlag::eKINEMATIC) flags|=VolumeLayout::Kinematic;
+        if(core.volumeFlags&PxDeformableVolumeFlag::ePARTIALLY_KINEMATIC) flags|=VolumeLayout::Partial;
+        const VolumeLayout::Body body={0,0,0,0,flags,core.linearDamping,core.maxLinearVelocity,0,
+                                       core.settlingThreshold,core.sleepThreshold,core.settlingDamping,0};
+        if(!plan.write(input.mapped,input.size,body) || !pass.begin()) return false;
+        const auto cmd=pass.cmd;
+        if(!initialized)
+        {
+            // Initialize only private state. The application owns the first
+            // three streams and none of its updates may race the fill.
+            const VkDeviceSize start=l.stateBytes()-16;
+            vkCmdFillBuffer(cmd,state.handle,start+16,state.size-start-16,0);
+        }
+        if(!initialized || actor.vulkan().wakeDirty)
+            vkCmdUpdateBuffer(cmd,state.handle,l.stateBytes()-16,4,&wake);
+        if(!actor.vulkan().streams.gather(cmd,state,l,initialized?mask:PxU32(Field::eALL)) ||
+           !pass.prepare(cmd,l,time,input,state,next,work,&schedule) || !pass.refit(work)) return false;
+        for(PxU32 i=0;i<pos;++i)
+            if((tgs && !pass.step()) || !pass.solveElastic()) return false;
+        for(PxU32 i=0;i<vel;++i) if(!pass.solveElastic(true)) return false;
+        prepared=pass.finalize() && pass.report(work,next,report);
+        return prepared;
+    }
+
+    bool advance(PxU32& error)
+    {
+        if(!prepared) return true;
+        prepared=false;
+        if(!pass.finish()) return false;
+        const auto* raw=static_cast<const PxU32*>(report.mapped);
+        error=raw[0];
+        if(error) return false;
+        PxVec4 summary[3];
+        std::memcpy(summary,raw+4,sizeof(summary));
+        const PxBounds3 bounds(summary[0].getXYZ(),summary[1].getXYZ());
+        const float counter=summary[2].x;
+        if(!bounds.isValid() || bounds.isEmpty() || !PxIsFinite(counter) || counter<0) return false;
+        // The private candidate becomes the persistent state only after
+        // every validation has succeeded. No extra commit kernel is needed.
+        if(!pass.begin() || !actor.vulkan().streams.publish(pass.cmd,next,plan.layout()) || !pass.finish()) return false;
+        PxSwap(next,state);
+        auto& core=actor.getCore().getCore();
+        actor.vulkan().wakeDirty=false;
+        core.dirtyFlags=Field::eNONE;
+        core.dirty=false;
+        if(!disableSleep && raw[15]) actor.vulkan().completed=counter>0?VolumeActor::Wake:VolumeActor::Sleep;
+        actor.vulkan().bounds=bounds;
+        initialized=true;
+        return true;
+    }
+};
+
+SceneVolumes::~SceneVolumes() { PX_DELETE(frame); }
+void SceneVolumes::remove(NpDeformableVolume& actor)
+{
+    if(frame && &frame->actor==&actor)
+    {
+        if(frame->initialized) actor.getCore().getCore().dirtyFlags=Field::eALL;
+        PX_DELETE(frame);
+    }
+}
+
+bool SceneVolumes::capture(NpScene& scene,NpDeformableVolume& actor,bool tgs,bool substeps,float dt)
+{
+    auto& state=actor.vulkan();
+    const auto& core=actor.getCore().getCore();
+    if(!(core.bodyFlags&PxDeformableBodyFlag::eDISABLE_SELF_COLLISION))
+        return reject("self collision is not connected.");
+    if(core.volumeFlags&PxDeformableVolumeFlag::eCOMPUTE_STRESS_TENSOR)
+        return reject("stress tensor output is not connected.");
+    if(!frame && PxU32(core.dirtyFlags)!=PxU32(Field::eALL))
+        return reject("initialize and mark all four device arrays before the first step.");
+    if(frame && &frame->actor!=&actor) return reject("stale volume registration.");
+    if(frame && !frame->disableSleep && state.sleeping() && !state.wakeDirty) return true;
+
+    PxShape& shape=*actor.getShape();
+    PxInlineArray<PxDeformableVolumeMaterial*,4> sources;
+    PxInlineArray<VolumePlan::Material,4> materials;
+    const PxU32 count=shape.getNbMaterials();
+    if(!count || !sources.resize(count,nullptr) || !materials.resize(count,VolumePlan::Material{}) ||
+       shape.getDeformableVolumeMaterials(sources.begin(),count)!=count) return reject("invalid material bindings.");
+    for(PxU32 i=0;i<count;++i)
+    {
+        if(!sources[i] || !DeformableMaterials::snapshot(scene,state.ctx,*sources[i],materials[i]))
+            return reject("material missing from scene.");
+        if(materials[i].threshold!=PX_MAX_F32) return reject("plasticity is not connected.");
+    }
+    if(!frame)
+    {
+        frame=PX_NEW(Frame)(actor);
+        if(!frame || !frame->init(scene,materials.begin(),count))
+        {
+            PX_DELETE(frame);
+            return reject("cannot prepare cooked volume geometry or allocate device state.");
+        }
+    }
+    else if(!frame->plan.refresh(materials.begin(),count)) return reject("invalid material update.");
+    return frame->record(scene,tgs,substeps,dt) || reject("cannot record motion and elasticity dispatches.");
+}
+
+bool SceneVolumes::run(PxU32& error)
+{
+    return !frame || frame->advance(error);
+}
+} }

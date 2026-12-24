@@ -6,6 +6,7 @@
 namespace physx {
 class PxSceneDesc;
 class NpScene;
+class NpDeformableVolume;
 class PxPBDParticleSystem;
 class PxVulkanContext;
 struct PxVulkanRigidRead;
@@ -31,6 +32,8 @@ struct RigidShapeResult;
 PxVulkanContext& dynamicsDevice(Dy::Context&);
 bool readDynamics(Dy::Context&,const NpScene&,PxVulkanContext&,const PxVulkanRigidRead&);
 bool addParticleVolume(Sc::Scene&,PxPBDParticleSystem&);
+bool captureVolume(Dy::Context&,NpScene&,NpDeformableVolume&,float dt);
+void removeVolume(Dy::Context&,NpDeformableVolume&);
 void cancelParticles(Dy::Context&);
 void removeParticleVolume(Dy::Context&,PxPBDParticleSystem&);
 bool captureParticles(Dy::Context&,NpScene&,PxPBDParticleSystem* const*,PxU32,bool rigid,float dt);

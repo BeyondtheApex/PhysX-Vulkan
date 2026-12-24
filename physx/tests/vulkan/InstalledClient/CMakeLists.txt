@@ -1,6 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 cmake_minimum_required(VERSION 3.22)
 project(PhysXVulkanClient LANGUAGES CXX)
+if(MSVC)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/WindowsCompiler.cmake")
+        include("${CMAKE_CURRENT_SOURCE_DIR}/WindowsCompiler.cmake")
+    else()
+        include("${CMAKE_CURRENT_SOURCE_DIR}/../WindowsCompiler.cmake")
+    endif()
+endif()
 find_package(PhysX CONFIG REQUIRED)
 find_package(Vulkan REQUIRED)
 add_executable(ParticleClient main.cpp)

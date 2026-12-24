@@ -106,6 +106,57 @@ static bool testVolumeActor(PxPhysics& physics,PxVulkanContext& context,const ch
         in.simVelocity=nullptr;
         if(PxUploadVulkanVolumeData(*actor,in,F::eSIM_VELOCITY) ||
            !PxDownloadVulkanVolumeData(*actor,out,F::eALL) || std::memcmp(ref.data(),dst.data(),16ull*count)) return false;
+        // Use only installed headers for a real application-style step.
+        Dispatcher dispatcher;
+        PxSceneDesc desc(physics.getTolerancesScale());
+        desc.cpuDispatcher=&dispatcher;
+        desc.filterShader=filter;
+        desc.gravity=PxVec3(0,-9.8125f,0);
+        desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+        desc.broadPhaseType=PxBroadPhaseType::eGPU;
+        desc.solverType=PxSolverType::eTGS;
+        struct World
+        {
+            PxScene* scene;
+            PxVec4 *p=nullptr,*v=nullptr,*x=nullptr,*r=nullptr;
+            ~World()
+            {
+                PxFreeVulkanVolumeHostMirror(p,v,x,r);
+                PX_RELEASE(scene);
+            }
+        } world{PxCreateVulkanScene(physics,desc,context)};
+        if(!world.scene || !world.scene->addActor(*actor)) return false;
+        using Ext=PxDeformableVolumeExt;
+        Ext::allocateAndInitializeHostMirror(*actor,nullptr,world.p,world.v,world.x,world.r);
+        if(!world.p || !world.v || !world.x || !world.r) return false;
+        Ext::transform(*actor,PxTransform(PxVec3(0,2,0)),1.f,world.p,world.v,world.x,world.r);
+        Ext::updateMass(*actor,100.f,50.f,world.p);
+        Ext::copyToDevice(*actor,F::eALL,world.p,world.v,world.x,world.r);
+        if(expected)
+        {
+            *expected="self collision is not connected";
+            if(world.scene->simulate(1.f/128.f) || *expected) return false;
+        }
+        actor->setDeformableBodyFlag(PxDeformableBodyFlag::eDISABLE_SELF_COLLISION,true);
+        actor->setDeformableVolumeFlag(PxDeformableVolumeFlag::ePARTIALLY_KINEMATIC,false);
+        actor->setActorFlag(PxActorFlag::eDISABLE_GRAVITY,false);
+        actor->setSolverIterationCounts(8,1);
+        for(PxU32 step=0;step<8;++step)
+        {
+            if(step==4)
+            {
+                actor->getShape()->setDeformableVolumeMaterials(&mat,1);
+                mat->setYoungsModulus(3000.f);
+                for(PxU32 i=0;i<n;++i) world.v[i].x=.125f;
+                Ext::copyToDevice(*actor,F::eSIM_VELOCITY,nullptr,world.v,nullptr,nullptr);
+            }
+            PxU32 status=0;
+            if(!world.scene->simulate(1.f/128.f) || !world.scene->fetchResults(true,&status) || status ||
+               !PxDownloadVulkanVolumeData(*actor,out,F::eALL) || !actor->getWorldBounds().isValid() ||
+               !(out.simPositionInvMass[0].y<world.p[0].y) || !(out.simVelocity[0].y<0) ||
+               (step>=4 && !(out.simVelocity[0].x>0)) || std::memcmp(out.restPosition,world.r,16ull*m)) return false;
+        }
+        std::puts("Public Vulkan volume scene: 8 TGS steps, material replacement and velocity upload passed");
         return true;
     };
     const bool passed=run();

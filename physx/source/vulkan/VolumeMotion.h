@@ -78,7 +78,7 @@ struct VolumeTime
 // streams between these passes. Discard the command buffer on host failure.
 class VolumeMotion final : public ComputePass
 {
-    enum Stage : PxU32 { Headers,Topology,Predict,Step,External,Deformation,Embed,Finalize,Sleep,Commit };
+    enum Stage : PxU32 { Headers,Topology,Predict,Step,External,Deformation,Embed,Finalize,Sleep,Commit,Bounds,Summary };
     struct Push
     {
         VolumeLayout layout;
@@ -114,6 +114,10 @@ public:
     bool applyDeformation();
     bool embed();
     bool finalize();
+    // Record immediately after prediction. The last two extra work rows
+    // retain the broad-phase bounds through all projection iterations.
+    bool refit(const Buffer& work);
+    bool report(const Buffer& work,const Buffer& candidate,const Buffer& readback);
     bool commit();
 };
 } }

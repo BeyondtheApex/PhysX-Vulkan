@@ -3,6 +3,7 @@
 #include "PxsVulkanContactCount.h"
 #include "SceneBodies.h"
 #include "SceneParticles.h"
+#include "SceneVolumes.h"
 #include "NpScene.h"
 #include "SceneArticulations.h"
 #include "SceneRead.h"
@@ -254,6 +255,7 @@ public:
                reader.submit(scene,sceneBodies,request,reportsReady,mIslandManager.getAccurateIslandSim().getNbNodes());
     }
     SceneParticles particles;
+    SceneVolumes volumes;
     bool predictParticles(float dt,const PxVec3& gravity)
     {
         if(!particles.needsPrediction) return true;
@@ -361,6 +363,8 @@ public:
         mInvDt=1.f/dt;
         mGravity=gravity;
         if(!ready || !solve()) { particles.cancel(); fail("rigid island"); return; }
+        PxU32 volumeError=0;
+        if(!volumes.run(volumeError)) { particles.cancel(); fail("deformable volume solve",volumeError); return; }
         if(particles.systems.size() && (!particles.contacts || particles.predicted))
         {
             PxU32 error=0;
@@ -932,7 +936,7 @@ bool SceneDynamics::solve()
     sceneShapes.begin();
     const IG::IslandSim& sim=mIslandManager.getAccurateIslandSim();
     for(PxU32 t=IG::Node::eARTICULATION_TYPE+1;t<IG::Node::eTYPE_COUNT;++t)
-        if(t!=IG::Node::ePARTICLESYSTEM_TYPE && sim.getNbActiveNodes(IG::Node::NodeType(t))) { fail("unsupported node",t); return false; }
+        if(t!=IG::Node::ePARTICLESYSTEM_TYPE && t!=IG::Node::eDEFORMABLE_VOLUME_TYPE && sim.getNbActiveNodes(IG::Node::NodeType(t))) { fail("unsupported node",t); return false; }
     for(PxU32 t=IG::Edge::eCONSTRAINT+1;t<IG::Edge::eEDGE_TYPE_COUNT;++t)
         if(t!=IG::Edge::ePARTICLE_SYSTEM_CONTACT && sim.getNbActiveEdges(IG::Edge::EdgeType(t))) { fail("unsupported constraint",t); return false; }
     if(!partition.update(events,&bucket,1,refresh.begin(),refresh.size()) || !partition.plan(plan,maxPartitions,&linked))
@@ -1556,6 +1560,18 @@ bool captureParticles(Dy::Context& dynamics,NpScene& scene,PxPBDParticleSystem* 
 {
     auto& d=static_cast<SceneDynamics&>(dynamics);
     return d.particles.capture(scene,systems,count,rigid) && d.predictParticles(dt,scene.getScScene().getGravity());
+}
+
+bool captureVolume(Dy::Context& dynamics,NpScene& scene,NpDeformableVolume& actor,float dt)
+{
+    auto& d=static_cast<SceneDynamics&>(dynamics);
+    return d.volumes.capture(scene,actor,d.getSolverType()==PxSolverType::eTGS,
+        scene.getFlags().isSet(PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS),dt);
+}
+
+void removeVolume(Dy::Context& dynamics,NpDeformableVolume& actor)
+{
+    static_cast<SceneDynamics&>(dynamics).volumes.remove(actor);
 }
 
 void cancelParticles(Dy::Context& dynamics)

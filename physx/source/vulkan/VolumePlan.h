@@ -9,6 +9,8 @@
 namespace physx {
 class PxDeformableVolumeMesh;
 class PxShape;
+class PxDeformableVolumeAuxData;
+class PxTetrahedronMesh;
 namespace vk {
 
 // Snapshot cooked geometry at attachment, with material indices in shape
@@ -26,6 +28,9 @@ public:
     bool refresh(const Material* materials,PxU32 count);
     bool refresh(PxScene& scene,Context& context,const PxShape& shape);
     bool build(const PxDeformableVolumeMesh& asset,const Material* materials,PxU32 count,
+               const PxQuat& rotation,PxU64 maxBufferBytes);
+    bool build(const PxDeformableVolumeAuxData* auxiliary,const PxTetrahedronMesh* simulation,
+               const PxTetrahedronMesh* collision,const Material* materials,PxU32 count,
                const PxQuat& rotation,PxU64 maxBufferBytes);
     // Build a single-body input. Geometry counts and Jacobi scale are
     // supplied by the plan. Per-frame targets must match the vertex count.

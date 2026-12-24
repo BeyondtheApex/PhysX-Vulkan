@@ -7,6 +7,7 @@
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "vulkan/BroadPhase.h"
 #include "vulkan/SceneDynamics.h"
+#include "NpDeformableVolume.h"
 #include "NpPBDParticleSystem.h"
 #endif
 #include "NpRigidStatic.h"
@@ -247,6 +248,8 @@ NpScene::~NpScene()
 	while (deformableSurfaceCount--)
 		removeDeformableSurface(*mDeformableSurfaces.getEntries()[deformableSurfaceCount], false);
 
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	PxU32 deformableVolumeCount = mDeformableVolumes.size();
 	while(deformableVolumeCount--)
 		removeDeformableVolume(*mDeformableVolumes.getEntries()[deformableVolumeCount], false);
@@ -548,15 +551,12 @@ bool NpScene::addActorInternal(PxActor& actor, const PxBVH* bvh)
 		{
 			return addDeformableSurface(static_cast<PxDeformableSurface&>(actor));
 		}
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 		case (PxConcreteType::eDEFORMABLE_VOLUME):
 		{
 			return addDeformableVolume(static_cast<PxDeformableVolume&>(actor));
 		}
-#elif defined(PX_SUPPORT_VULKAN_PHYSX)
-		case PxConcreteType::eDEFORMABLE_VOLUME:
-			return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "PxScene::addActor(): Vulkan volume simulation is unavailable in this scene.");
-#endif
-#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 		case (PxConcreteType::ePBD_PARTICLESYSTEM):
 		{
 			return addParticleSystem(static_cast<PxPBDParticleSystem&>(actor));
@@ -875,6 +875,8 @@ void NpScene::removeActorInternal(PxActor& actor, bool wakeOnLostTouch, bool rem
 			removeDeformableSurface(npDeformableSurface, wakeOnLostTouch);
 		}
 		break;
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 		case PxActorType::eDEFORMABLE_VOLUME:
 		{
 			NpDeformableVolume& npDeformableVolume = static_cast<NpDeformableVolume&>(actor);
@@ -1596,7 +1598,7 @@ bool NpScene::addDeformableVolume(PxDeformableVolume& deformableVolume)
 		return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__,
 			"PxScene::addActor(): Deformable volumes can only be simulated by GPU-accelerated scenes!");
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	if (!deformableVolume.getSimulationMesh())
 		return outputError<PxErrorCode::eINVALID_PARAMETER>(__LINE__,
 			"PxScene::addActor(): Deformable volume does not have simulation mesh, will not be added to scene!");
@@ -1612,6 +1614,21 @@ bool NpScene::addDeformableVolume(PxDeformableVolume& deformableVolume)
 		return outputError<PxErrorCode::eINVALID_PARAMETER>(__LINE__,
 			"PxScene::addActor(): Deformable volume does not have a shape attached, will not be added to scene!");
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	auto& state = npVolume.vulkan();
+	if (!mScene.isUsingVulkanDynamics() || &vk::dynamicsDevice(*mScene.getDynamicsContext()) != &state.ctx)
+		return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Volume requires the same Vulkan dynamics device.");
+	if (!mDeformableVolumes.insert(&deformableVolume)) return false;
+	if (!state.join(mScene,npVolume))
+	{
+		mDeformableVolumes.erase(&deformableVolume);
+		return false;
+	}
+	state.gpuIndex = mVulkanVolumeIds.getNewID();
+	state.bounds = npVolume.getCollisionMesh()->getLocalBounds();
+	npVolume.setNpScene(this);
+	npShape->setSceneIfExclusive(this);
+#else
 	scAddDeformableVolume(npVolume);
 
 	Sc::ShapeCore* shapeCore = &npShape->getCore();
@@ -1627,6 +1644,7 @@ bool NpScene::addDeformableVolume(PxDeformableVolume& deformableVolume)
 	npVolume.addElementFilters(deformableVolume);
 
 	OMNI_PVD_ADD(OMNI_PVD_CONTEXT_HANDLE, PxScene, actors, static_cast<PxScene&>(*this), static_cast<PxActor&>(deformableVolume));
+#endif
 
 	return true;
 #else
@@ -1637,7 +1655,16 @@ bool NpScene::addDeformableVolume(PxDeformableVolume& deformableVolume)
 
 void NpScene::removeDeformableVolume(PxDeformableVolume& deformableVolume, bool /*wakeOnLostTouch*/)
 {
-#if PX_SUPPORT_GPU_PHYSX
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	auto& actor = static_cast<NpDeformableVolume&>(deformableVolume);
+	vk::removeVolume(*mScene.getDynamicsContext(),actor);
+	actor.vulkan().leave();
+	mVulkanVolumeIds.deferredFreeID(actor.vulkan().gpuIndex);
+	actor.vulkan().gpuIndex = PX_MAX_U32;
+	static_cast<NpShape*>(actor.getShape())->setSceneIfExclusive(NULL);
+	actor.setNpScene(NULL);
+	removeFromDeformableVolumeList(actor);
+#elif PX_SUPPORT_GPU_PHYSX
 	NpDeformableVolume& npVolume = reinterpret_cast<NpDeformableVolume&>(deformableVolume);
 
 	npVolume.removeAttachments(deformableVolume, false);
@@ -1680,7 +1707,7 @@ PxU32 NpScene::getDeformableSurfaces(PxDeformableSurface** userBuffer, PxU32 buf
 
 PxU32 NpScene::getNbDeformableVolumes() const
 {
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	NP_READ_CHECK(this);
 	return mDeformableVolumes.size();
 #else
@@ -1690,7 +1717,7 @@ PxU32 NpScene::getNbDeformableVolumes() const
 
 PxU32 NpScene::getDeformableVolumes(PxDeformableVolume** userBuffer, PxU32 bufferSize, PxU32 startIndex) const
 {
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	NP_READ_CHECK(this);
 	return Cm::getArrayOfPointers(userBuffer, bufferSize, startIndex, mDeformableVolumes.getEntries(), mDeformableVolumes.size());
 #else
@@ -2955,6 +2982,14 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 		{
 			// Reject incompatible bindings before mutating scratch, frame state or task dependencies.
 			syncMaterialEvents();
+			if(mDeformableVolumes.size())
+			{
+				if(mDeformableVolumes.size()!=1 || mRigidStatics.size() || mRigidDynamics.size() ||
+				   mArticulations.size() || mPBDParticleSystems.size())
+					return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan volume contacts and coupling are not connected.");
+				auto& actor = static_cast<NpDeformableVolume&>(*mDeformableVolumes.getEntries()[0]);
+				if(!vk::captureVolume(*mScene.getDynamicsContext(),*this,actor,elapsedTime)) return false;
+			}
 			if(!vk::captureParticles(*mScene.getDynamicsContext(),*this,
 				mPBDParticleSystems.getEntries(),mPBDParticleSystems.size(),
 				mRigidStatics.size() || mRigidDynamics.size() || mArticulations.size(),elapsedTime))

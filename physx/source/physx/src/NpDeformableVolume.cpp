@@ -318,6 +318,9 @@ void NpDeformableVolume::setWakeCounter(PxReal wakeCounterValue)
 	PX_CHECK_SCENE_API_WRITE_FORBIDDEN(npScene, "PxDeformableBody::setWakeCounter() not allowed while simulation is running. Call will be ignored.")
 
 	mCore.setWakeCounter(wakeCounterValue);
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	mVulkan.setWake(wakeCounterValue);
+#endif
 	//UPDATE_PVD_PROPERTIES_OBJECT()
 }
 

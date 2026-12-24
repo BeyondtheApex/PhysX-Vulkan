@@ -270,7 +270,7 @@ Vulkan 构建启用 SDK 原有的 `PxPhysics::createDeformableVolumeMaterial` �
 
 这里保留一处有意的行为差异。原版 `NpShape::getMaterialFromInternalFaceIndex` 对这两种形状都查刚体材料表。用全新 SDK 实例让三张表从同一索引开始，原版两次通用查询均取到了同索引的刚体材料。Vulkan 构建按形状标记选择材料表，返回的指针必须与专用接口一致。CUDA 对照保留原始查询结果。该差异不修改上游源码，未对无效三角形编号作行为保证。
 
-解压开发包后，示例工程同时生成 [DeformableClient](tests/vulkan/InstalledClient/Deformable.cpp) 与 `ParticleClient`。前者仅使用公开头文件和导入库，测试形状、材料及两个 GPU 场景。另有[体积对象测试](tests/vulkan/VolumeActorRegression.h)，覆盖形状与网格独立拆装、属性、四个设备视图和全部 16 种脏标记组合。公开场景中插入和模拟可变形体仍待实现。
+解压开发包后，示例工程同时生成 [DeformableClient](tests/vulkan/InstalledClient/Deformable.cpp) 与 `ParticleClient`。前者仅使用公开头文件和导入库，测试形状、材料及两个 GPU 场景。另有[体积对象测试](tests/vulkan/VolumeActorRegression.h)，覆盖形状与网格独立拆装、属性、四个设备视图和全部 16 种脏标记组合。示例在公开场景中实际推进 8 次 TGS，中途更换材料和单独上传速度。
 
 ### Vulkan 体积对象与互操作
 
@@ -304,9 +304,23 @@ Vulkan 构建启用 SDK 原有的 `PxPhysics::createDeformableVolumeMaterial` �
 
 [真实烘焙回放](tests/vulkan/VolumeCookedRegression.h)用 SDK 的 `createDeformableVolumeMeshNoVoxels` 生成 5 顶点、4 四面体的网格，另用 `createDeformableVolumeMesh` 生成 84 顶点、160 四面体、32 个体素的网格。[六四面体测试](tests/vulkan/VolumeCook.h)通过 `PxTetMaker` 生成 84 顶点 192 四面体与 316 顶点 972 四面体两种网格，另复制末尾单元两次让 SDK 烘焙器生成第九分区，在 8 个顶点上累加修正。
 
-[VolumePlan](source/vulkan/VolumePlan.cpp)在绑定时读取 SDK 烘焙数据。转换本地索引、分区指令、碰撞嵌入、材料与初始旋转，保留 Jacobi 顶点首次出现顺序，按最大关联单元数确定形变缩放。体素与 CUDA 一样使用首个子四面体的材料。构造失败保留已有计划，写入前检查目标流和容量。当前一次构造一个体。测试通过公开 Vulkan 对象独立生成初始状态，与[原版 CUDA 公开场景](tests/vulkan/VolumeSceneReference.cpp)的 29,408 个初始分量逐项对照，实测数值一致。回归程序从这些 Vulkan 设备数组读取初值并传给内部求解器，随后独立推进 32 帧，逐帧完成 8 轮位置求解和 1 轮速度求解。PGS、TGS 分别测试重力和剪切，合计 24 组、768 帧、925,696 个位置、速度和碰撞网格分量。TGS 速度混合先将瞬时速度乘以权重并舍入，再与帧平均速度做融合乘加。反过来计算时，剪切场景第 32 帧曾有一个速度分量绝对差为 `1.04364e-5`。调整后本机对应分量全部数值一致。只比较前述三个输出，静止位置缓冲区另作保真检查。候选端使用内部调度，仍需接入场景和资源生命周期。
+[VolumePlan](source/vulkan/VolumePlan.cpp)在绑定时读取 SDK 烘焙数据。转换本地索引、分区指令、碰撞嵌入、材料与初始旋转，保留 Jacobi 顶点首次出现顺序，按最大关联单元数确定形变缩放。体素与 CUDA 一样使用首个子四面体的材料。构造失败保留已有计划，写入前检查目标流和容量。当前一次构造一个体。测试通过公开 Vulkan 对象独立生成初始状态，与[原版 CUDA 公开场景](tests/vulkan/VolumeSceneReference.cpp)的 29,408 个初始分量逐项对照，实测数值一致。回归程序从这些 Vulkan 设备数组读取初值并传给内部求解器，随后独立推进 32 帧，逐帧完成 8 轮位置求解和 1 轮速度求解。PGS、TGS 分别测试重力和剪切，合计 24 组、768 帧、925,696 个位置、速度和碰撞网格分量。TGS 速度混合先将瞬时速度乘以权重并舍入，再与帧平均速度做融合乘加。反过来计算时，剪切场景第 32 帧曾有一个速度分量绝对差为 `1.04364e-5`。调整后本机对应分量全部数值一致。只比较前述三个输出，静止位置缓冲区另作保真检查。另在公开 Vulkan 场景中独立推进 768 帧，重放同一份 CUDA 对照。
 
-不同网格的多体批处理、非均匀材料绑定、塑性、应力、表面与体积接触、附件、双向耦合、公开 FEM 场景与 Direct GPU 尚未通过端到端验证。
+### 公开体积场景
+
+[SceneVolumes](source/vulkan/SceneVolumes.cpp) 使用标准 `addActor`、`simulate`、`fetchResults`、`getDeformableVolumes`、`removeActor` 和 `release`。场景插入时核对设备和网格，分配可延迟回收的场景索引及原生岛节点。首次运行要求四个设备数组都已初始化并标脏。每步解析本场景材料，使用 SDK 的速度混合系数和实际迭代次数。私有旋转、位移、乘子及两个求解状态留在设备。第一批命令汇入变化的设备数组、求解并取回 64 字节状态、边界和睡眠报告。检查状态后，第二批从候选数组回写公开缓冲区，并交换已提交与候选状态。主机不读取顶点做动力学。测试单独下载四个数组用于逐帧差分。
+
+原版 `PxgSoftBodyCore::preIntegrateSystems` 先预测并嵌入碰撞顶点，随后 `sb_refitBoundLaunch` 更新粗筛边界。用帧末位置生成公开边界会在 TGS 剪切例中偏离约 0.02045。现在 [Slang](source/vulkan/VolumeMotion.slang) 在投影前按工作组归约，以无符号整数键对有限浮点数作最小和最大比较。与原版相同，应用查询时再按中心和半宽膨胀。当前归约处理碰撞顶点，尚未对含无引用顶点的网格与完整 BV32 子树逐项核验。
+
+原版可查询的 `getWakeCounter()` 和设备倒计时独立。设备从设置值开始递减，活动时按 `PxgSoftBodyCore::finalizeVelocities` 重置到 0.4 秒。原版 `PxgSimulationController` 先执行场景回调，再生成本轮激活与反激活列表。Vulkan 在第三次岛更新之后交付上一份列表，保留新列表到下次。直接在求解后让岛休眠曾提前两帧。
+
+主轨迹的 925,696 个动态分量和 6,144 个公开报告值在本机最大绝对差为零。另以 4 组静止、4 组低速漂移比较 768 帧、288,768 个动态分量和 6,144 个报告值，最大绝对差也为零。静止组在第 54 和 81 帧入睡，第 64 和 84 帧唤醒。漂移组仅在第 81 帧入睡，第 84 帧唤醒。检查第 81 帧仍完成积分及之后两帧的冻结。两份报告文件及采集方式见 [CUDA 场景采集](tests/vulkan/VolumeSceneReference.cpp)。
+
+RTX 3070 Laptop 上，用同一场景参数计时从 `simulate` 开始到阻塞 `fetchResults` 返回。四轮交替顺序，每轮每档预热 24 帧，再计 128 帧。单体剪切、六四面体单元、8 次位置与 1 次速度迭代。972 个四面体时，TGS 中位数 Vulkan 为 2.11 至 2.30 ms，CUDA 为 3.43 至 3.59 ms。29,688 个四面体时分别为 3.43 至 4.18 ms 和 3.49 至 3.93 ms，不能据此宣称大网格更快。Vulkan 首个进程第一帧出现 3,025 ms 的异常高延迟，后续场景大多为 8 至 13 ms，未隔离驱动缓存影响。计时不包含烘焙、初始化上传和最后读回。末帧位置 y 和速度 y 的平均值按 9 位有效数字输出时一致，不能替代逐项比较。
+
+当前公开求解只接入单个明确关闭自碰撞的体积。多体、刚体、粒子、关节树混合、未禁用的自碰撞、应力输出和非默认塑性阈值均在仿真前明确报错。场景查询、完整形变接触及用户运动学目标绑定仍待接入。离线对照不将这些缺口计为通过。
+
+不同网格的多体批处理、非均匀材料绑定、塑性、应力、表面与体积接触、附件、双向耦合、混合 FEM 场景与 Direct GPU 尚未通过端到端验证。
 
 ## 复现
 

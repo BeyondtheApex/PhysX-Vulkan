@@ -52,9 +52,16 @@ bool VolumePlan::refresh(PxScene& scene,Context& context,const PxShape& shape)
 bool VolumePlan::build(const PxDeformableVolumeMesh& asset,const Material* materials,PxU32 count,
                        const PxQuat& rotation,PxU64 maxBufferBytes)
 {
-    const auto* aux=static_cast<const Gu::DeformableVolumeAuxData*>(asset.getDeformableVolumeAuxData());
-    const auto* sim=static_cast<const Gu::TetrahedronMesh*>(asset.getSimulationMesh());
-    const auto* collision=asset.getCollisionMesh();
+    return build(asset.getDeformableVolumeAuxData(),asset.getSimulationMesh(),asset.getCollisionMesh(),
+                 materials,count,rotation,maxBufferBytes);
+}
+
+bool VolumePlan::build(const PxDeformableVolumeAuxData* auxiliary,const PxTetrahedronMesh* simulation,
+                       const PxTetrahedronMesh* collision,const Material* materials,PxU32 count,
+                       const PxQuat& rotation,PxU64 maxBufferBytes)
+{
+    const auto* aux=static_cast<const Gu::DeformableVolumeAuxData*>(auxiliary);
+    const auto* sim=static_cast<const Gu::TetrahedronMesh*>(simulation);
     if(!aux || !sim || !collision || !count || !materials || !rotation.isUnit() ||
        !aux->mGMAccumulatedPartitionsCP || !aux->mGridModelOrderedTetrahedrons ||
        !aux->mGridModelTetraRestPoses || !aux->mGMPullIndices || !aux->mVertsRemapInGridModel ||

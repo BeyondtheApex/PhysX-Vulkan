@@ -251,9 +251,14 @@ function New-VolumeSceneReference {
     if($LASTEXITCODE) {throw 'FEM compile failed'}
     $ref="$build/volume-v2.ref"
     $tmp="$build/volume-$([guid]::NewGuid().ToString('N')).partial"
-    & "$bin/volume.exe" $tmp --extended 2>&1 | Tee-Object -FilePath "$tmp.log"
+    & "$bin/volume.exe" $tmp --extended "$tmp.reports" 2>&1 | Tee-Object -FilePath "$tmp.log"
     if($LASTEXITCODE -or (Select-String -LiteralPath "$tmp.log" -Pattern 'error|warning|failed|VUID-|SYNC-HAZARD')){throw 'FEM CUDA runtime failed'}
-    if((Get-Item $tmp).Length -ne 3882432){throw 'Incomplete CUDA volume scene trace'}
+    if((Get-Item $tmp).Length -ne 3882432 -or (Get-Item "$tmp.reports").Length -ne 24576){throw 'Incomplete CUDA volume scene trace'}
+    & "$bin/volume.exe" "$tmp.sleep" --sleep 2>&1 | Tee-Object -FilePath "$tmp.sleep.log"
+    if($LASTEXITCODE -or (Select-String -LiteralPath "$tmp.sleep.log" -Pattern 'error|warning|failed') -or
+       (Get-Item "$tmp.sleep").Length -ne 1253952){throw 'Incomplete CUDA volume sleep trace'}
+    [IO.File]::Move("$tmp.sleep","$build/volume-sleep-v2.ref",$true)
+    [IO.File]::Move("$tmp.reports","$build/volume-reports-v1.ref",$true)
     [IO.File]::Move($tmp,$ref,$true)
 }
 
@@ -339,6 +344,14 @@ function Invoke-ParticleRegression {
     if(!(Test-Path -LiteralPath $volumeRef -PathType Leaf) -or (Get-Item $volumeRef).Length -ne 3882432) {
         throw "Missing or truncated CUDA volume scene reference: $volumeRef"
     }
+    $sleepRef=Join-Path (Split-Path -Parent $primitiveRef) 'volume-sleep-v2.ref'
+    if(!(Test-Path -LiteralPath $sleepRef -PathType Leaf) -or (Get-Item $sleepRef).Length -ne 1253952) {
+        throw "Missing or truncated CUDA volume sleep trace: $sleepRef"
+    }
+    $reportsRef=Join-Path (Split-Path -Parent $primitiveRef) 'volume-reports-v1.ref'
+    if(!(Test-Path -LiteralPath $reportsRef -PathType Leaf) -or (Get-Item $reportsRef).Length -ne 24576) {
+        throw "Missing or truncated CUDA volume reports: $reportsRef"
+    }
     $motionRef=Join-Path (Split-Path -Parent $primitiveRef) 'volume-motion-v1.ref'
     if(!(Test-Path -LiteralPath $motionRef -PathType Leaf) -or (Get-Item $motionRef).Length -ne 21951078) {
         throw "Missing or truncated CUDA volume motion reference: $motionRef"
@@ -360,7 +373,7 @@ function Invoke-ParticleRegression {
     }
     $motion = spirv-dis "$build/vulkan/VolumeMotion.spv"
     if ($LASTEXITCODE -or !($motion -match 'OpControlBarrier') -or !($motion -match ' Fma ') -or
-        !($motion -match 'OpAtomicUMax') -or !($motion -match 'OpAtomicOr') -or !($motion -match 'NoContraction') -or
+        !($motion -match 'OpAtomicUMin') -or !($motion -match 'OpAtomicUMax') -or !($motion -match 'OpAtomicOr') -or !($motion -match 'NoContraction') -or
         ($motion -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
         throw 'Volume motion lost portable reductions, validation or FP32 arithmetic'
     }
