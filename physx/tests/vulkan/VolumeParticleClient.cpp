@@ -185,7 +185,10 @@ struct Trace
     }
 };
 
-bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trace,PxU32 limit=0)
+struct RetryFrame { Snapshot body; Particles particles; };
+
+bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trace,PxU32 limit=0,
+         RetryFrame* reference=nullptr,bool retry=false)
 {
     PxSceneDesc desc(sdk.getTolerancesScale());
     if(limit) desc.gpuDynamicsConfig.maxDeformableVolumeContacts=limit;
@@ -211,7 +214,7 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     Snapshot s;
     Particles data;
     if(!w.scene || !w.system || !w.buffer || !w.volume || !setup(sdk,ctx,w,s,data,mode) || !s.transfer(ctx,w,true)) return false;
-    if(limit && limit<count)
+    if(retry)
     {
         // This scene starts with exactly three simultaneous contacts.
         // Failure must reach fetchResults before either actor publishes.
@@ -227,7 +230,15 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
                              !std::memcmp(data.velocity,result.velocity,sizeof(data.velocity)) &&
                              !std::memcmp(data.phase,result.phase,sizeof(data.phase));
         std::printf("Mode %u overflow status=%x unchanged=%u\n",mode,status,unsigned(unchanged));
-        return unchanged;
+        if(!unchanged) return false;
+    }
+    if(reference)
+    {
+        // Leave one actual contact at the original one-row limit. Preserve
+        // all active particles, solver settings and public volume buffers.
+        data.position[1].z=data.position[2].z=-.25f;
+        if(!transfer(ctx,*w.buffer,data,true)) return false;
+        w.buffer->raiseFlags(PxParticleBufferFlag::eALL);
     }
     for(PxU32 frame=0;frame<16;++frame)
     {
@@ -240,6 +251,15 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             std::printf("Mode %u first vz particle %.9g volume %.9g\n",mode,data.velocity[0].z,s.volume[4].z);
             if((mode&2) && !(mode&48) && s.volume[4].z==0.f) return false;
             if((mode&32) && (s.volume[4].z!=0.f || data.velocity[0].z!=.25f)) return false;
+        }
+        if(reference)
+        {
+            RetryFrame& original=reference[frame];
+            if(!retry) original={s,data};
+            else if(std::memcmp(&s,&original.body,sizeof(s)) ||
+                    std::memcmp(data.position,original.particles.position,sizeof(data.position)) ||
+                    std::memcmp(data.velocity,original.particles.velocity,sizeof(data.velocity)) ||
+                    std::memcmp(data.phase,original.particles.phase,sizeof(data.phase))) return false;
         }
         if(!trace.compare(data.position,count,frame,"position") || !trace.compare(data.velocity,count,frame,"velocity") ||
            !trace.compare(s.volume,16,frame,"volume") || !trace.compare(s.reports,2,frame,"reports")) return false;
@@ -283,8 +303,14 @@ int main(int argc,char** argv)
     ok=ok && cpu && sdk && (capacity || !fopen_s(&total.file,argv[1],openMode));
     if(capacity)
     {
+        Trace baseline,restored;
+        RetryFrame reference[16];
         for(PxU32 mode=10;mode<=11 && ok;++mode)
-            ok=run(*sdk,*ctx,*cpu,mode,total,1) && run(*sdk,*ctx,*cpu,mode,total,count);
+            ok=run(*sdk,*ctx,*cpu,mode,baseline,1,reference) &&
+               run(*sdk,*ctx,*cpu,mode,restored,1,reference,true) &&
+               run(*sdk,*ctx,*cpu,mode,total,count);
+        if(ok && (baseline.samples!=3072 || restored.samples!=3072 || total.samples!=3072)) ok=false;
+        if(ok) std::printf("VolumeParticle retry 3072 components and all phases matched fresh scenes exactly\n");
         std::printf("VolumeParticle capacity %s, %u finite components at exact capacity\n",
                     ok?"passed":"failed",total.samples);
     }

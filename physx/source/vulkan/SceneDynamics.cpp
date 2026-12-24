@@ -210,6 +210,15 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
         PxGetFoundation().error(PxErrorCode::eINTERNAL_ERROR,PX_FL,
             "Vulkan scene failed at %s (status %u). Refusing CPU substitution.",phase,status);
     }
+    bool recoverVolumeOverflow()
+    {
+        if(!volumes.contactOverflow()) return false;
+        particles.cancel();
+        femOverflow=true;
+        PxGetFoundation().error(PxErrorCode::eINTERNAL_ERROR,PX_FL,
+            "Vulkan particle-volume contact capacity exceeded. Increase maxDeformableVolumeContacts or reduce overlap.");
+        return true;
+    }
     bool collide();
     bool collideMeshes(PxU32 materials);
     bool collideSdf(PxU32 materials);
@@ -258,7 +267,7 @@ public:
     SceneParticles particles;
     SceneVolumes volumes;
     SceneSurfaces surfaces;
-    bool surfaceOverflow=false,surfaceCompleted=false;
+    bool femOverflow=false,surfaceCompleted=false;
     bool predictParticles(float dt,const PxVec3& gravity)
     {
         if(!particles.needsPrediction) return true;
@@ -324,7 +333,7 @@ public:
     void invalidate(PxU32 id) { sceneShapes.invalidate(id); }
     const RigidShapeResult* integrated(PxU32 id) const
     {
-        if(surfaceOverflow || hasBroadPhaseError(bp)) return nullptr;
+        if(femOverflow || hasBroadPhaseError(bp)) return nullptr;
         const auto& cache=sceneShapes.output();
         const PxU32 index=cache.find(id);
         if(index!=PX_MAX_U32) return &cache.result(index);
@@ -369,7 +378,7 @@ public:
         reportsReady=false;
         if(hasBroadPhaseError(bp)) { particles.cancel(); return; }
         volumeCompleted=false;
-        surfaceCompleted=surfaceOverflow=false;
+        surfaceCompleted=femOverflow=false;
         mDt=dt;
         mInvDt=1.f/dt;
         mGravity=gravity;
@@ -379,14 +388,14 @@ public:
             if(!surfaceOnly && (!ready || !solve())) { particles.cancel(); fail("surface rigid island"); return; }
             surfaceOnly=false;
             if(surfaceCompleted) return;
-            if(surfaceOverflow) particles.cancel();
-            if(!surfaceOverflow && volumes.hasFrame() && !volumes.collect(mIslandManager,ll,sdf)) { fail("volume contact collection"); return; }
-            if(surfaceOverflow || !surfaces.run(error,volumes.hasFrame()?&volumes:nullptr))
+            if(femOverflow) particles.cancel();
+            if(!femOverflow && volumes.hasFrame() && !volumes.collect(mIslandManager,ll,sdf)) { fail("volume contact collection"); return; }
+            if(femOverflow || !surfaces.run(error,volumes.hasFrame()?&volumes:nullptr))
             {
                 // Only a completed dispatch with no published state can be retried.
-                if(surfaceOverflow || error==SceneSurfaces::ContactOverflow)
+                if(femOverflow || error==SceneSurfaces::ContactOverflow)
                 {
-                    surfaceOverflow=true;
+                    femOverflow=true;
                     PxGetFoundation().error(PxErrorCode::eINTERNAL_ERROR,PX_FL,
                         "Vulkan surface contact capacity exceeded. Increase maxDeformableSurfaceContacts or reduce overlap.");
                 }
@@ -407,6 +416,7 @@ public:
                 if(t!=IG::Edge::eSOFT_BODY_CONTACT && sim.getNbActiveEdges(IG::Edge::EdgeType(t))) { fail("unexpected volume constraint",t); return; }
         }
         else if(!ready || !solve()) { particles.cancel(); fail("rigid island"); return; }
+        if(femOverflow) return;
         PxU32 volumeError=0;
         if(!volumeCompleted && ((volumes.hasFrame() && !volumes.collect(mIslandManager,ll,sdf)) || !volumes.run(volumeError))) { particles.cancel(); fail("deformable volume solve",volumeError); return; }
         if(!particles.mixed && particles.systems.size() && (!particles.contacts || particles.predicted))
@@ -1060,13 +1070,18 @@ bool SceneDynamics::solve()
                 {
                     particles.cancel();
                     if(error!=SceneSurfaces::ContactOverflow) { fail("surface and particle solve",error); return false; }
-                    surfaceOverflow=true;
+                    femOverflow=true;
                 }
                 else surfaceCompleted=true;
             }
             else
             {
-                if(!volumes.run(error)) { fail("volume and particle solve",error); return false; }
+                if(!volumes.run(error))
+                {
+                    if(recoverVolumeOverflow()) return true;
+                    fail("volume and particle solve",error);
+                    return false;
+                }
                 volumeCompleted=true;
             }
         }
@@ -1553,7 +1568,7 @@ bool SceneDynamics::solve()
             // These staged slots were overwritten by a completed GPU frame
             // that cannot be published. Force full uploads after recovery.
             for(PxU32 i=start;i<total;++i) sceneBodies.retire(slots[i].node);
-            if(error==SceneSurfaces::ContactOverflow) { surfaceOverflow=true; return true; }
+            if(error==SceneSurfaces::ContactOverflow) { femOverflow=true; return true; }
             fail("coupled surface solve",error);
             return false;
         }
@@ -1562,7 +1577,16 @@ bool SceneDynamics::solve()
     if(volumes.pending())
     {
         PxU32 error=0;
-        if(!volumes.run(error)) { fail("coupled volume solve",error); return false; }
+        if(!volumes.run(error))
+        {
+            if(recoverVolumeOverflow())
+            {
+                for(PxU32 i=start;i<total;++i) sceneBodies.retire(slots[i].node);
+                return true;
+            }
+            fail("coupled volume solve",error);
+            return false;
+        }
         volumeCompleted=true;
     }
     if(const PxU32 error=sceneShapes.publish()) { fail("integrated shape validation",error); return false; }
@@ -1700,9 +1724,9 @@ bool captureParticles(Dy::Context& dynamics,NpScene& scene,PxPBDParticleSystem* 
     return d.particles.capture(scene,systems,count,rigid) && d.predictParticles(dt,scene.getScScene().getGravity());
 }
 
-bool surfaceCapacityExceeded(Dy::Context& dynamics)
+bool femCapacityExceeded(Dy::Context& dynamics)
 {
-    return static_cast<SceneDynamics&>(dynamics).surfaceOverflow;
+    return static_cast<SceneDynamics&>(dynamics).femOverflow;
 }
 bool captureSurface(Dy::Context& dynamics,NpScene& scene,NpDeformableSurface& actor,float dt,bool dynamicBodies)
 {

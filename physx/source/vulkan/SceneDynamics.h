@@ -36,7 +36,7 @@ PxVulkanContext& dynamicsDevice(Dy::Context&);
 bool readDynamics(Dy::Context&,const NpScene&,PxVulkanContext&,const PxVulkanRigidRead&);
 bool addParticleVolume(Sc::Scene&,PxPBDParticleSystem&);
 bool supportsVolumeRigid(const PxGeometry&);
-bool surfaceCapacityExceeded(Dy::Context&);
+bool femCapacityExceeded(Dy::Context&);
 bool captureSurface(Dy::Context&,NpScene&,NpDeformableSurface&,float dt,bool dynamicBodies);
 void removeSurface(Dy::Context&,NpDeformableSurface&);
 bool captureVolume(Dy::Context&,NpScene&,PxDeformableVolume* const*,PxU32,float dt);

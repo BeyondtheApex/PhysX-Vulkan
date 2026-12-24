@@ -47,6 +47,7 @@ class SceneVolumes : private IslandIterations
     bool finishIterations() override;
     PxU32 rigidCapacity=0;
     bool attach(NpScene&,NpDeformableVolume&);
+    bool overflow=false;
 public:
     SceneVolumes()=default;
     SceneVolumes(const SceneVolumes&)=delete;
@@ -66,6 +67,7 @@ public:
                 SceneArticulations* links=nullptr,const Buffer* prescribedStatus=nullptr,PxU32 nodes=0,
                 bool frictionEveryIteration=false);
     bool run(PxU32& error);
+    bool contactOverflow() const { return overflow; }
     // The surface pool owns the command stream in a mixed island.
     PxU32 positionIterations() const { return pos; }
     PxU32 totalIterations() const { return pos+vel; }

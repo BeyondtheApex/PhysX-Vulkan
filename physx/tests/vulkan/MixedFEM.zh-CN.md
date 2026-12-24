@@ -25,4 +25,4 @@ PxDeformableElementFilter.h 允许空 groupElementCounts 和逐组显式 0 表�
 
 SurfaceParticleClient 用 64 个场景检查接触和过滤，TEST_DYNAMIC 再加入动态球。后者的 Vulkan 分配器用 0xcd 填充新内存，可检出粒子形状误读反序列化标志的问题。SurfaceParticleMany 另测两个系统、每系统 512 个粒子，以及容量不足后在同一场景重试。首次发现动态球偶尔没有收到反馈时，粗筛表里保留了相交对，但粒子形状标志有时是 109 或 255，导致窄相直接跳过。新建形状时初始化基类，且只对三角网格读取布料标志。
 
-VolumeParticleClient 逐帧采集 16 帧。原版常规 PGS 对照仍失败。仅在隔离诊断中设置 CUDA_LAUNCH_BLOCKING=1，PGS 和 TGS 共 15360 个分量均与 Vulkan 逐位一致。PxgSoftBodyCore.cpp 中 PGS 的体积流等粒子输出，但粒子流可能在体积流读取结束前就更新排序位移，TGS 路径另有反向等待。该时序是可疑原因。同步诊断不能替代常规参考。TEST_PARTICLE_DISABLE 保留禁用时机对照。另可执行 volume_particle.exe --capacity，容量 1 时预期两次错误报告、双方公开数组不变，容量 3 时运行 3072 分量。
+VolumeParticleClient 逐帧采集 16 帧。原版常规 PGS 对照仍失败。仅在隔离诊断中设置 CUDA_LAUNCH_BLOCKING=1，PGS 和 TGS 共 15360 个分量均与 Vulkan 逐位一致。PxgSoftBodyCore.cpp 中 PGS 的体积流等粒子输出，但粒子流可能在体积流读取结束前就更新排序位移，TGS 路径另有反向等待。该时序是可疑原因。同步诊断不能替代常规参考。TEST_PARTICLE_DISABLE 保留禁用时机对照。另可执行 volume_particle.exe --capacity，容量 1 时预期两次错误报告、双方公开数组不变，容量 3 时运行 3072 分量。容量 1 的两次试验还在溢出后保持原场景、原求解参数和全部活动粒子，只把两个粒子移出接触范围，连续 16 帧与相同位置开始的全新场景逐位比较。两种求解器共 3072 个分量以及全部相位相同。此为独立状态回滚检查，不计入原版精度通过数。

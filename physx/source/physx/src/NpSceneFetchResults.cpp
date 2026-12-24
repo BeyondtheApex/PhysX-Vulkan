@@ -231,7 +231,7 @@ bool NpScene::fetchResults(bool block, PxU32* errorState)
 		{
 			*errorState = 0;
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
-			if(mScene.isUsingVulkanDynamics() && vk::surfaceCapacityExceeded(*mScene.getDynamicsContext()))
+			if(mScene.isUsingVulkanDynamics() && vk::femCapacityExceeded(*mScene.getDynamicsContext()))
 				*errorState = PxU32(PxErrorCode::eINTERNAL_ERROR);
 #endif
 		}
@@ -678,7 +678,7 @@ void NpScene::fetchResultsFinish(PxU32* errorState)
 		{
 			*errorState = 0;
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
-			if(mScene.isUsingVulkanDynamics() && vk::surfaceCapacityExceeded(*mScene.getDynamicsContext()))
+			if(mScene.isUsingVulkanDynamics() && vk::femCapacityExceeded(*mScene.getDynamicsContext()))
 				*errorState = PxU32(PxErrorCode::eINTERNAL_ERROR);
 #endif
 		}

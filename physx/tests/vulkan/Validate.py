@@ -129,6 +129,7 @@ REQUIRED_OUTPUT = {
     "surface_particle_dynamic": ('surface-particles values=38912 over=0 max=',),
     "surface_particle_many": ('surface-particles-many values=790656 over=', 'surface-particles disable control values=65888 max=', 'surface-particles rollback values=65888 max='),
     "volume_particle_capacity": ("Mode 10 overflow status=20 unchanged=1", "Mode 11 overflow status=20 unchanged=1",
+                                 "VolumeParticle retry 3072 components and all phases matched fresh scenes exactly",
                                  "VolumeParticle capacity passed, 3072 finite components at exact capacity"),
     "volume_particle": ('VolumeParticle full: 15360 components,', 'Mode 15 complete 1536 components'),
     "volume_particle_disable": ('VolumeParticleDisable full: 9216 components,', 'Mode 35 complete 1536 components'),
@@ -351,7 +352,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 89 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 90 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     if data["sha256"]["ref/volume-anchor-v1.ref"] != data["sha256"]["ref/volume-anchor-retain-v1.ref"]:
         raise SystemExit("Recheck CUDA world tetrahedron release behavior")

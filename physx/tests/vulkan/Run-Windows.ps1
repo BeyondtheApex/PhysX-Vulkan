@@ -239,7 +239,8 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     if (!$cuda -and (!$VulkanOnly -or $OfflineReference)) {
         $log="$build/volume_particle_capacity.log"
         & "$bin/volume_particle.exe" --capacity 2>&1 | Tee-Object -FilePath $log
-        if ($LASTEXITCODE -or !(Select-String -Path $log -SimpleMatch 'VolumeParticle capacity passed, 3072') -or
+        if ($LASTEXITCODE -or !(Select-String -Path $log -SimpleMatch 'VolumeParticle retry 3072') -or
+            !(Select-String -Path $log -SimpleMatch 'VolumeParticle capacity passed, 3072') -or
             (Select-String -Path $log -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) { throw 'Volume particle capacity test failed' }
     }
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceFlagClient surface_flags surface-flags-v1.ref 356352

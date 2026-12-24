@@ -867,6 +867,7 @@ bool SceneVolumes::solveSurface(PxU32 i)
 
 bool SceneVolumes::run(PxU32& error)
 {
+    overflow=false;
     if(!prepared) return true;
     prepared=false;
     auto& stream=frames[0]->pass;
@@ -879,7 +880,16 @@ bool SceneVolumes::run(PxU32& error)
         if(!finishIterations() || !stream.finish()) return false;
     }
     inFlight=false;
-    if(!validate(error) || (systems && !systems->validateFem(error))) return false;
+    // Only a verified, pre-publication contact overflow can be retried.
+    // A failure in the subsequent commit must always invalidate the scene.
+    if(!validate(error))
+    {
+        PxU32 other=0;
+        overflow=error==0x4000u && systems && systems->validateFem(other);
+        error|=other;
+        return false;
+    }
+    if(systems && !systems->validateFem(error)) return false;
     ComputePass& out=systems?static_cast<ComputePass&>(*systems->stream):static_cast<ComputePass&>(stream);
     if(!out.begin() || !publish(out.cmd) || (systems && !systems->publishFem()) || !out.finish() ||
        (systems && !systems->completeFem(error))) return false;
@@ -898,9 +908,23 @@ bool SceneVolumes::validate(PxU32& error)
         if(error) return false;
         pairs->complete();
     }
-    for(auto* frame:frames) if(!frame->validate(error)) return false;
-    if(hasSurfaceContacts() && !surfaceContacts->validate(error)) return false;
-    return true;
+    // All frames own transient upload and contact state. Complete even
+    // siblings following an overflow so the next capture can reuse them.
+    bool valid=true;
+    error=0;
+    for(auto* frame:frames)
+    {
+        PxU32 reason=0;
+        if(frame->validate(reason)) continue;
+        valid=false;
+        error|=reason?reason:1u;
+    }
+    if(hasSurfaceContacts())
+    {
+        PxU32 reason=0;
+        if(!surfaceContacts->validate(reason)) { valid=false; error|=reason?reason:1u; }
+    }
+    return valid;
 }
 bool SceneVolumes::publish(VkCommandBuffer cmd)
 {
