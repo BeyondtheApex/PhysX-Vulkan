@@ -68,7 +68,7 @@ static PxDeformableElementFilter* filterPartners(PxPhysics& sdk,PxDeformableVolu
     return sdk.createDeformableElementFilter(filter);
 }
 
-enum class VolumePartner { Volume,Plane,Sphere,Mixed,Filtered,Capsule,Box };
+enum class VolumePartner { Volume,Plane,Sphere,Mixed,Filtered,Capsule,Box,Hull,HullPair };
 
 struct VolumeCase
 {
@@ -85,7 +85,43 @@ static constexpr VolumeCase volumeCases[]={
     {"filtered","volume-static-filter-v1.ref",16,true},
     {"capsule","volume-capsule-v1.ref",48,true},
     {"box","volume-box-v1.ref",48,true},
+    {"hull","volume-hull-v1.ref",64,true},
+    {"hullpair","volume-hull-pair-v1.ref",16,true},
 };
+
+#include "CookPrism.h"
+
+static PxShape* volumeHull(PxPhysics& sdk,PxMaterial& material,PxU32 mode)
+{
+    const PxU32 sides=mode>=32?32:mode>=16?5:4;
+    PxVec3 vertices[64];
+    for(PxU32 j=0;j<sides;++j)
+    {
+        float angle=PxTwoPi*float(j)/float(sides);
+        vertices[j]=PxVec3(PxCos(angle),-.5f,PxSin(angle));
+        vertices[j+sides]=PxVec3(vertices[j].x,.5f,vertices[j].z);
+    }
+    PxConvexMesh* mesh=nullptr;
+    if(sides==32) mesh=cookMaxPrism(sdk,vertices);
+    else
+    {
+        PxCookingParams params(sdk.getTolerancesScale());
+        params.buildGPUData=true;
+        PxConvexMeshDesc desc;
+        desc.points.count=2*sides;
+        desc.points.stride=sizeof(PxVec3);
+        desc.points.data=vertices;
+        desc.flags=PxConvexFlag::eCOMPUTE_CONVEX;
+        mesh=PxCreateConvexMesh(params,desc,sdk.getPhysicsInsertionCallback());
+    }
+    if(!mesh) return nullptr;
+    const PxVec3 scale=mode>=48?PxVec3(.0625f,.25f,.09375f):PxVec3(.1875f,.3125f,.25f);
+    const PxQuat axes=mode>=16 && mode<48?PxQuat(.375f,PxVec3(0,0,1)):PxQuat(PxIdentity);
+    auto* shape=mesh->isGpuCompatible() && mesh->getNbVertices()==2*sides?
+        sdk.createShape(PxConvexMeshGeometry(mesh,PxMeshScale(scale,axes)),material,true):nullptr;
+    mesh->release();
+    return shape;
+}
 
 static PxRigidStatic* volumeGround(PxPhysics& sdk,PxScene& scene,PxU32 mode,VolumePartner kind=VolumePartner::Plane)
 {
@@ -97,13 +133,22 @@ static PxRigidStatic* volumeGround(PxPhysics& sdk,PxScene& scene,PxU32 mode,Volu
     const bool capsule=kind==VolumePartner::Capsule;
     const bool box=kind==VolumePartner::Box;
     const PxVec3 extents=mode>=32?PxVec3(.0625f,.09375f,.125f):PxVec3(.125f,.15625f,.1875f);
-    auto* shape=box?sdk.createShape(PxBoxGeometry(extents),*mat,true):
+    const bool hull=kind==VolumePartner::Hull;
+    auto* shape=hull?volumeHull(sdk,*mat,mode):
+                box?sdk.createShape(PxBoxGeometry(extents),*mat,true):
                 capsule?sdk.createShape(PxCapsuleGeometry(mode>=32?.0625f:.25f,.1875f),*mat,true):
                 sphere?sdk.createShape(PxSphereGeometry(mode>=32?.0625f:.25f),*mat,true):
                        sdk.createShape(PxPlaneGeometry(),*mat,true);
     mat->release();
     if(!shape) return nullptr;
-    if(box)
+    if(hull)
+    {
+        const PxVec3 center=mode>=48?PxVec3(.03125f,2.1875f,.1875f):
+                            mode>=16?PxVec3(-.21875f,2.25f,.109375f):PxVec3(-.1875f,2.25f,.25f);
+        const PxQuat rot=mode>=16?PxQuat(-1.125f,PxVec3(0,1,0)):PxQuat(PxIdentity);
+        shape->setLocalPose(PxTransform(center,rot));
+    }
+    else if(box)
     {
         const PxVec3 center=mode>=40?PxVec3(.03125f,2.1875f,.1875f):
                             mode>=32?PxVec3(-.046875f,2.125f,.125f):
@@ -143,6 +188,27 @@ static void initializeFloorBody(PxDeformableVolume& body,PxU32 mode,PxVec4* x,Px
     Ext::copyToDevice(body,PxDeformableVolumeDataFlag::eALL,x,v,c,r);
 }
 
+static PxRigidStatic* secondHull(PxPhysics& sdk,PxScene& scene,PxRigidStatic& first,PxU32 mode)
+{
+    PxShape* base=nullptr;
+    if(first.getShapes(&base,1)!=1) return nullptr;
+    auto* material=sdk.createMaterial(.35f,.15f,0);
+    if(!material) return nullptr;
+    const bool share=(mode&8)==0;
+    auto geometry=static_cast<const PxConvexMeshGeometry&>(base->getGeometry());
+    geometry.scale=PxMeshScale(PxVec3(.125f,.25f,.09375f),PxQuat(.25f,PxVec3(0,1,0)));
+    auto* shape=share?sdk.createShape(geometry,*material,true):volumeHull(sdk,*material,16);
+    material->release();
+    if(!shape) return nullptr;
+    shape->setRestOffset(.00390625f);
+    const PxVec3 center(1.f+(share?.125f:.1875f),2.f,0.f);
+    auto* actor=sdk.createRigidStatic(PxTransform(center,PxQuat(.25f,PxVec3(0,0,1))));
+    const bool ok=actor && actor->attachShape(*shape) && scene.addActor(*actor);
+    shape->release();
+    if(!ok) PX_RELEASE(actor);
+    return actor;
+}
+
 static bool volumeObstacles(PxPhysics& sdk,PxScene& scene,VolumePartner kind,PxU32 mode,
                             PxRigidStatic*& first,PxRigidStatic*& second)
 {
@@ -153,6 +219,13 @@ static bool volumeObstacles(PxPhysics& sdk,PxScene& scene,VolumePartner kind,PxU
         first=volumeGround(sdk,scene,mode&15,VolumePartner::Plane);
         second=volumeGround(sdk,scene,mode&15,VolumePartner::Sphere);
         return first && second;
+    }
+    if(kind==VolumePartner::HullPair)
+    {
+        first=volumeGround(sdk,scene,32+(mode&7),VolumePartner::Hull);
+        if(!first) return false;
+        second=secondHull(sdk,scene,*first,mode);
+        return second!=nullptr;
     }
     if(kind==VolumePartner::Filtered)
     {

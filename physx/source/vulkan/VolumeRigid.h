@@ -4,21 +4,23 @@
 #include "foundation/PxVec4.h"
 #include "foundation/PxArray.h"
 
-namespace physx { namespace vk {
+namespace physx { class PxConvexMesh; namespace vk {
 class VolumeRigid final : public ComputePass
 {
 public:
-    enum Kind : PxU32 { Plane,Sphere,Capsule,Box,Count };
+    enum Kind : PxU32 { Plane,Sphere,Capsule,Box,Hull,Count };
     struct Shape
     {
         PxVec4 originDistance,rotation;
         PxU32 body,mode;
         Kind kind;
         float friction,bias,rest,radius;
-        PxVec4 extents;
+        PxVec3 extents;
+        PxVec4 scaleRotation;
+        const PxConvexMesh* mesh;
         PxU32 begin,count;
     };
-    explicit VolumeRigid(Context& context):ComputePass(context),spheres(context),capsules(context),boxes(context) {}
+    explicit VolumeRigid(Context& context):ComputePass(context),spheres(context),capsules(context),boxes(context),hulls(context) {}
     ~VolumeRigid() { contacts.destroy(device); }
     bool prepare(VkCommandBuffer,const Buffer&,const Buffer&,const Buffer&,const VolumeResponse::Push&,
                  const PxArray<Shape>&,PxU32 capacity);
@@ -32,9 +34,11 @@ private:
         float dt;
         PxVec4 originDistance,rotation;
         float friction,bias,rest,radius;
-        PxVec4 extents;
+        PxVec3 extents;
+        PxU32 hull;
+        PxVec4 scaleRotation;
     } args={};
-    ComputePass spheres,capsules,boxes;
+    ComputePass spheres,capsules,boxes,hulls;
     Buffer contacts;
     void dispatch(VkCommandBuffer,PxU32 stage,PxU32 count,Kind kind=Plane);
 };

@@ -169,10 +169,13 @@ bool expandCore(Core core,Tetra t,float eps,Simplex s,uint3 ids,float height,flo
             live|=1u<<j;
             float3 e0=vertex[a]-v,e1=vertex[b]-v;
             float3 n=wedge(sq(e0)<sq(e1)?e0:e1,vertex[b]-vertex[a]);
-            float len=sqrt(sq(n));
-            n*=inverseLength(len);
+            // Use one reciprocal square root. Dividing by a rounded
+            // length can select the other end of a support edge.
+            float length2=sq(n);
+            if(length2==0) { valid=false; break; }
+            n*=rsqrt(length2);
             float h=inner(n,v);
-            if(len==0 || (f.w>0 && h-f.w<-.0001f)) { valid=false; break; }
+            if(f.w>0 && h-f.w<-.0001f) { valid=false; break; }
             plane[j]=float4(n,h);
             previous=j;
             a=b;

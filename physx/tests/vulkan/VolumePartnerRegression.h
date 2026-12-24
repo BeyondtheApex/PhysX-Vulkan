@@ -88,6 +88,11 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                 if(!(mode&8) && f==1) scene.scene->removeActor(*floor.body);
                 if(!(mode&8) && f==3 && !scene.scene->addActor(*floor.body)) return false;
             }
+            if(kind==VolumePartner::HullPair)
+            {
+                if(f==8) scene.scene->removeActor(*ball.body);
+                if(f==12 && !scene.scene->addActor(*ball.body)) return false;
+            }
             if(!third && f==4) PX_RELEASE(filter.object);
             if(third && f==3) scene.scene->removeActor(*actors[2].body);
             if(third && f==7 && !scene.scene->addActor(*actors[2].body)) return false;
@@ -171,6 +176,16 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
     if(mixed)
     {
         std::puts("Volume mixed contacts: 768 CUDA frames, 110592 components, two volumes, plane and sphere passed");
+        return true;
+    }
+    if(kind==VolumePartner::Hull)
+    {
+        std::puts("Volume convex hulls: 2048 CUDA frames, 147456 components, rotated scales and 64 vertices passed");
+        return true;
+    }
+    if(kind==VolumePartner::HullPair)
+    {
+        std::puts("Volume hull instances: 512 CUDA frames, 36864 components, shared meshes and reinsertion passed");
         return true;
     }
     if(kind==VolumePartner::Box)

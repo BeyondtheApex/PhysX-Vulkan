@@ -69,6 +69,11 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     if(!rigid && mode>=16 && !(filter=filterPartners(sdk,*actors[0].body,*actors[1].body,mode))) return false;
     for(PxU32 f=0;f<32;++f)
     {
+        if(kind==VolumePartner::HullPair)
+        {
+            if(f==8) scene->removeActor(*ball);
+            if(f==12 && !scene->addActor(*ball)) return false;
+        }
         if(f==4) PX_RELEASE(filter);
         PxU32 status=0;
         if(!scene->simulate(1.f/128.f) || !scene->fetchResults(true,&status) || status) return false;

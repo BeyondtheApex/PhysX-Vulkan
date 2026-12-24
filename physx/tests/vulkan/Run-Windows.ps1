@@ -244,6 +244,18 @@ function New-ParticleBoxReference {
     [IO.File]::Move($surfaces,"$build/particle-meshes-v1.ref",$true)
     [IO.File]::Move($cores,"$build/particle-cores-v1.ref",$true)
 }
+$volumePartnerFiles = [ordered]@{
+    pair     = @("volume-pair-v2.ref",442368)
+    plane    = @("volume-floor-v1.ref",294912)
+    sphere   = @("volume-sphere-v1.ref",331776)
+    mixed    = @("volume-blend-v1.ref",442368)
+    filtered = @("volume-static-filter-v1.ref",147456)
+    capsule  = @("volume-capsule-v1.ref",442368)
+    box      = @("volume-box-v1.ref",442368)
+    hull     = @("volume-hull-v1.ref",589824)
+    hullpair = @("volume-hull-pair-v1.ref",147456)
+}
+
 function New-VolumeSceneReference {
     $build="$OutputRoot/cuda"
     $bin=(Get-ChildItem "$build/lib/bin/*/release/PhysXCommon_64.dll").DirectoryName
@@ -291,34 +303,14 @@ function New-VolumeSceneReference {
     if($LASTEXITCODE){throw 'FEM CUDA grid stress diagnostic failed'}
     cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG "/I$Workspace/upstream/PhysX/physx/include" "$PSScriptRoot/VolumePairReference.cpp" "/Fo$build/volumepair.obj" "/Fe$bin/volumepair.exe" /link "/LIBPATH:$bin" PhysXCooking_64.lib PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXExtensions_static_64.lib
     if($LASTEXITCODE) {throw 'FEM compile failed'}
-    & "$bin/volumepair.exe" $tmp 2>&1 | Tee-Object -FilePath "$tmp.pair.log"
-    if($LASTEXITCODE -or (Select-String -LiteralPath "$tmp.pair.log" -Pattern 'error|warning|failed') -or
-       (Get-Item $tmp).Length -ne 442368) {throw 'Incomplete CUDA volume pair trace'}
-    [IO.File]::Move($tmp,"$build/volume-pair-v2.ref",$true)
-    & "$bin/volumepair.exe" $tmp --plane 2>&1 | Tee-Object -FilePath "$tmp.plane.log"
-    if($LASTEXITCODE -or (Select-String -LiteralPath "$tmp.plane.log" -Pattern 'error|warning|failed') -or
-       (Get-Item $tmp).Length -ne 294912) {throw 'Incomplete CUDA volume plane trace'}
-    [IO.File]::Move($tmp,"$build/volume-floor-v1.ref",$true)
-    & "$bin/volumepair.exe" $tmp --sphere 2>&1 | Tee-Object -FilePath "$tmp.sphere.log"
-    if($LASTEXITCODE -or (Select-String -LiteralPath "$tmp.sphere.log" -Pattern 'error|warning|failed') -or
-       (Get-Item $tmp).Length -ne 331776) {throw 'Incomplete CUDA volume sphere trace'}
-    [IO.File]::Move($tmp,"$build/volume-sphere-v1.ref",$true)
-    & "$bin/volumepair.exe" $tmp --mixed 2>&1 | Tee-Object -FilePath "$tmp.mixed.log"
-    if($LASTEXITCODE -or (Select-String -LiteralPath "$tmp.mixed.log" -Pattern 'error|warning|failed') -or
-       (Get-Item $tmp).Length -ne 442368) {throw 'Incomplete CUDA volume mixed trace'}
-    [IO.File]::Move($tmp,"$build/volume-blend-v1.ref",$true)
-    & "$bin/volumepair.exe" $tmp --filtered 2>&1 | Tee-Object -FilePath "$tmp.filtered.log"
-    if($LASTEXITCODE -or (Select-String -LiteralPath "$tmp.filtered.log" -Pattern 'error|warning|failed') -or
-       (Get-Item $tmp).Length -ne 147456) {throw 'Incomplete CUDA volume filtered trace'}
-    [IO.File]::Move($tmp,"$build/volume-static-filter-v1.ref",$true)
-    & "$bin/volumepair.exe" $tmp --capsule 2>&1 | Tee-Object -FilePath "$tmp.capsule.log"
-    if($LASTEXITCODE -or (Select-String -LiteralPath "$tmp.capsule.log" -Pattern 'error|warning|failed') -or
-       (Get-Item $tmp).Length -ne 442368) {throw 'Incomplete CUDA volume capsule trace'}
-    [IO.File]::Move($tmp,"$build/volume-capsule-v1.ref",$true)
-    & "$bin/volumepair.exe" $tmp --box 2>&1 | Tee-Object -FilePath "$tmp.box.log"
-    if($LASTEXITCODE -or (Select-String -LiteralPath "$tmp.box.log" -Pattern 'error|warning|failed') -or
-       (Get-Item $tmp).Length -ne 442368) {throw 'Incomplete CUDA volume box trace'}
-    [IO.File]::Move($tmp,"$build/volume-box-v1.ref",$true)
+    foreach($kind in $volumePartnerFiles.Keys) {
+        $name,$bytes=$volumePartnerFiles[$kind]
+        $log="$tmp.$kind.log"
+        & "$bin/volumepair.exe" $tmp "--$kind" *> $log
+        if($LASTEXITCODE -or (Select-String -LiteralPath $log -Pattern 'error|warning|failed') -or
+           (Get-Item $tmp).Length -ne $bytes) {throw "Incomplete CUDA volume $kind trace"}
+        [IO.File]::Move($tmp,"$build/$name",$true)
+    }
 }
 
 function New-VolumeReference([ValidateSet("Motion","Elastic","Voxel","Stress","Tree","Response")] [string]$kind) {
@@ -466,21 +458,22 @@ function Invoke-ParticleRegression {
     if(!(Test-Path -LiteralPath $treeRef -PathType Leaf) -or (Get-Item $treeRef).Length -ne 8582304) {
         throw "Missing or truncated CUDA volume tree reference: $treeRef"
     }
-    $gridFiles=@{"volume-pair-v2.ref"=442368;"volume-floor-v1.ref"=294912;"volume-sphere-v1.ref"=331776;"volume-blend-v1.ref"=442368;
-                 "volume-static-filter-v1.ref"=147456;"volume-capsule-v1.ref"=442368;"volume-box-v1.ref"=442368;"volume-filter-v1.ref"=67680;"volume-filter-reports-v1.ref"=4096;
+    $gridFiles=@{"volume-filter-v1.ref"=67680;"volume-filter-reports-v1.ref"=4096;
                  "volume-response-v1.ref"=3669726;"volume-self-v1.ref"=67680;"volume-self-reports-v1.ref"=4096;
                  "volume-grid-v1.ref"=3079344;"volume-grid-reports-v1.ref"=2048;"volume-grid-stress-v1.ref"=7077888}
+    foreach($entry in $volumePartnerFiles.Values) { $gridFiles[$entry[0]]=$entry[1] }
     foreach($grid in $gridFiles.Keys) {
         $gridRef=Join-Path (Split-Path -Parent $primitiveRef) $grid
         if(!(Test-Path -LiteralPath $gridRef -PathType Leaf) -or (Get-Item $gridRef).Length -ne $gridFiles[$grid]) {
             throw "Missing or truncated CUDA grid reference: $gridRef"
         }
     }
-    foreach($name in 'VolumeResponse','VolumeSelf','VolumePair','VolumeRigid','VolumeSphere') {
+    foreach($name in 'VolumeResponse','VolumeSelf','VolumePair','VolumeRigid','VolumeSphere','VolumeCapsule','VolumeBox','VolumeHull') {
         $contact=spirv-dis "$build/vulkan/$name.spv"
         if ($LASTEXITCODE -or !($contact -match ' Fma ') -or !($contact -match 'OpAtomicOr') -or
             ($contact -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform') -or
-            ($name -in 'VolumeResponse','VolumeRigid' -and (!($contact -match 'NoContraction') -or !($contact -match 'OpAtomicCompareExchange')))) {
+            ($name -in 'VolumeResponse','VolumeRigid','VolumeCapsule','VolumeBox','VolumeHull' -and !($contact -match 'NoContraction')) -or
+            ($name -in 'VolumeResponse','VolumeRigid' -and !($contact -match 'OpAtomicCompareExchange'))) {
             throw "$name lost portable FP32 geometry or validated contact writes"
         }
     }

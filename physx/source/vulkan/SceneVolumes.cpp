@@ -456,7 +456,9 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll)
                     if(!other.getActor().isStaticRigid()) return reject("unsupported dynamic rigid in deformable volume pair.");
                     VolumeRigid::Kind kind;
                     float radius=0;
-                    PxVec4 extents(PxZero);
+                    PxVec3 extents(PxZero);
+                    PxVec4 scaleRotation(0,0,0,1);
+                    const PxConvexMesh* mesh=nullptr;
                     switch(geometry.getType())
                     {
                         case PxGeometryType::ePLANE: kind=VolumeRigid::Plane; break;
@@ -474,8 +476,18 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll)
                         }
                         case PxGeometryType::eBOX:
                             kind=VolumeRigid::Box;
-                            extents=PxVec4(static_cast<const PxBoxGeometry&>(geometry).halfExtents,0);
+                            extents=static_cast<const PxBoxGeometry&>(geometry).halfExtents;
                             break;
+                        case PxGeometryType::eCONVEXMESH:
+                        {
+                            kind=VolumeRigid::Hull;
+                            const auto& hull=static_cast<const PxConvexMeshGeometry&>(geometry);
+                            mesh=hull.convexMesh;
+                            extents=hull.scale.scale;
+                            const auto& axes=hull.scale.rotation;
+                            scaleRotation=PxVec4(axes.x,axes.y,axes.z,axes.w);
+                            break;
+                        }
                         default: return reject("unsupported rigid shape in deformable volume pair.");
                     }
                     const auto& pose=ll.getTransformCache().getTransformCache(other.getElementID()).transform;
@@ -489,7 +501,7 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll)
                     const auto& q=pose.q;
                     if(!PxIsFinite(rest) || !PxIsFinite(dist) || !shapes.pushBack(VolumeRigid::Shape{
                         PxVec4(pose.p,dist),PxVec4(q.x,q.y,q.z,q.w),
-                        a,m.fricCombineMode,kind,m.dynamicFriction,v.getCore().getMaxPenetrationBias(),rest,radius,extents,0,0}))
+                        a,m.fricCombineMode,kind,m.dynamicFriction,v.getCore().getMaxPenetrationBias(),rest,radius,extents,scaleRotation,mesh,0,0}))
                         return false;
                 }
             }

@@ -3001,7 +3001,9 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 						   ((flags & PxShapeFlag::eSIMULATION_SHAPE) && shape.getGeometry().getType()!=PxGeometryType::ePLANE &&
 						    shape.getGeometry().getType()!=PxGeometryType::eSPHERE &&
 						    shape.getGeometry().getType()!=PxGeometryType::eCAPSULE &&
-						    shape.getGeometry().getType()!=PxGeometryType::eBOX))
+						    shape.getGeometry().getType()!=PxGeometryType::eBOX &&
+						    (shape.getGeometry().getType()!=PxGeometryType::eCONVEXMESH ||
+						     !static_cast<const PxConvexMeshGeometry&>(shape.getGeometry()).convexMesh->isGpuCompatible())))
 							return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported Vulkan static geometry for deformable volumes.");
 					}
 				}
