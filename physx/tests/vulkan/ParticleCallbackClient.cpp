@@ -8,6 +8,13 @@
 #include <PxAnisotropy.h>
 #else
 #include <PxVulkanAnisotropy.h>
+#ifdef TEST_PARTICLE_CALLBACK_FEM_RETRY
+#include <PxVulkanDeformableSurface.h>
+#pragma warning(push)
+#pragma warning(disable:4505)
+#include "SurfacePinCases.h"
+#pragma warning(pop)
+#endif
 #endif
 
 namespace {
@@ -211,6 +218,10 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     PxAnisotropyCallback ac;
     for(auto& user:users) user=sdk.createParticleBuffer(count+1,&ctx);
 #else
+#ifdef TEST_PARTICLE_CALLBACK_FEM_RETRY
+    desc.gpuDynamicsConfig.maxDeformableSurfaceContacts=1;
+    desc.filterShader=floorFilter;
+#endif
     auto* scene=PxCreateVulkanScene(sdk,desc,ctx);
     auto* system=PxCreateVulkanPBDParticleSystem(sdk,ctx);
     auto* smooth=PxCreateVulkanSmoothedPositionGenerator(ctx,capacity);
@@ -276,6 +287,35 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
         for(PxU32 f=0;f<7;++f)
         {
             probe.frame=f;
+#if defined(TEST_PARTICLE_CALLBACK_FEM_RETRY) && !defined(TEST_CUDA)
+            if(f==2)
+            {
+                auto* cloth=PxCreateVulkanDeformableSurface(sdk,ctx);
+                PxVec4 state[9];
+                const PxVulkanSurfaceHostData fields={state,state+3,state+6,3};
+                if(!cloth || !setupPinnedSurface(sdk,*cloth,*scene,mode,state,6) ||
+                   !PxUploadVulkanSurfaceData(*cloth,fields,PxDeformableSurfaceDataFlag::eALL)) return false;
+                auto changed=data[0];
+                changed.position[0]=PxVec4(.25f,.25f,.0625f,1);
+                changed.position[1]=PxVec4(.625f,.25f,.0625f,1);
+                if(!transfer(ctx,*users[0],changed,true)) return false;
+                users[0]->raiseFlags(PxParticleBufferFlag::eUPDATE_POSITION);
+                probe.rejectPrediction=true;
+                if((mode&Temporal) && !PxSetVulkanParticleSystemCallback(*system,nullptr)) return false;
+                for(PxU32 attempt=0;attempt<2;++attempt)
+                {
+                    PxU32 error=0;
+                    if(!scene->simulate(.03125f) || !scene->fetchResults(true,&error) ||
+                       error!=PxU32(PxErrorCode::eINTERNAL_ERROR)) return false;
+                    scene->fetchResultsParticleSystem();
+                }
+                if(!PxSetVulkanParticleSystemCallback(*system,&chain)) return false;
+                probe.rejectPrediction=false;
+                cloth->release();
+                if(!transfer(ctx,*users[0],data[0],true)) return false;
+                users[0]->raiseFlags(PxParticleBufferFlag::eUPDATE_POSITION);
+            }
+#endif
 #if defined(TEST_PARTICLE_CALLBACK_RETRY) && !defined(TEST_CUDA)
             if(f==2)
             {

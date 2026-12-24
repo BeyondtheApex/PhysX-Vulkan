@@ -10,6 +10,8 @@
 
 Vulkan 还可单独加 `/DTEST_PARTICLE_CALLBACK_FAILURE`，沿用同一份参考。七帧完成后，在不含刚体、没有单独预测提交的场景上传非法相位。要求场景接受派发、`fetchResults` 报告内部错误，再次注册后 `simulate` 在调用回调前拒绝下一步。这种失败使场景失效，测试只检查错误路径。
 
+Vulkan 另加 `/DTEST_PARTICLE_CALLBACK_FEM_RETRY` 时，在第 2 帧临时加入布料并将两个粒子送入接触范围。场景只分配一个接触槽，每组连续触发两次容量溢出。PGS 保持注册，TGS 在失败前解绑回调，重试前再绑定。移除布料、恢复粒子输入后继续与同一份 117600 字节参考比较。混合 FEM 在求解提交后、发布前检查容量，允许回滚。SDK 保留旧排序和有效邻居供重试，用户自有资源中的回调写入仍须按失败帧丢弃。
+
 ## 独立 CUDA 对照
 
 两端另加 `/DTEST_PARTICLE_CALLBACK_DIAGNOSTIC`，把各自的程序放在对应 SDK 的 DLL 目录内。准备 MSVC、CUDA 开发环境、原版 Release Ninja 构建目录、两端专项客户端和一个未创建的输出目录。可选 `--arch 86` 只为对应本机目标编译。

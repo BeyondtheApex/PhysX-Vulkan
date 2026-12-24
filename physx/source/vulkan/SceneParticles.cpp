@@ -38,7 +38,8 @@ bool reserve(Context& ctx,Buffer& b,PxU64 bytes,bool host=false)
 class ParticleVolume final : public Sc::GPUActorSim
 {
     NpPBDParticleSystem& actor;
-    Buffer shapes,deviceShapes,contacts,spray,rows;
+    Buffer shapes,deviceShapes,contacts,spray,rows,history;
+    bool publishedSelfCollision=false;
     VkDeviceSize uploadBytes=0;
     ParticlePrimitiveBatch primary={},diffuse={};
     ParticleConstraintBatch constraints={};
@@ -68,9 +69,48 @@ public:
         contacts.destroy(device);
         spray.destroy(device);
         rows.destroy(device);
+        history.destroy(device);
     }
     PxActor* getPxActor() const override { return &actor; }
 
+    // FEM can reject *after* running constraints. Keep only live,
+    // observable ranges that the submitted solve can overwrite. Other
+    // channels are banked or retired at growth. onBegin can register
+    // between the rejection and retry.
+    bool preserve(VkCommandBuffer cmd,PxVulkanParticleSystemViews& old,const PxVulkanParticleSystemViews& next)
+    {
+        if(!old.hasState || !old.nbParticles || !next.nbParticleBuffers) return true;
+        const bool sorted=old.sortedVelocity.buffer==next.sortedVelocity.buffer;
+        const bool neighbors=old.neighborCount.buffer==next.neighborCount.buffer;
+        if(!sorted && !neighbors) return true;
+        const bool indices=neighbors && publishedSelfCollision;
+        const PxU64 words=(sorted?11ull:0)+(neighbors?1ull:0)+(indices?old.maxNeighborhood:0);
+        const PxU64 bytes=4*words*old.nbParticles;
+        if(!reserve(actor.vulkan().bindings.context(),history,bytes)) return false;
+        VkDeviceSize offset=0;
+        auto save=[&](PxVulkanParticleRange& range) {
+            const VkBufferCopy region={range.offset,offset,range.bytes};
+            vkCmdCopyBuffer(cmd,range.buffer,history.handle,1,&region);
+            range={history.handle,offset,range.bytes};
+            offset+=range.bytes;
+        };
+        if(sorted)
+        {
+            save(old.sortedPositionInvMass);
+            save(old.sortedVelocity);
+            save(old.sortedPhase);
+            save(old.unsortedToSorted);
+            save(old.sortedToUnsorted);
+        }
+        if(neighbors) save(old.neighborCount);
+        if(indices) save(old.neighborIndices);
+        return offset==bytes;
+    }
+    void published(bool keep,bool disabled)
+    {
+        publishedSelfCollision=!disabled;
+        if(history.handle && !keep) history.destroy(actor.vulkan().bindings.context().device);
+    }
     bool update(const PxU32* leaf)
     {
         uploadBytes=0;
@@ -372,7 +412,25 @@ bool SceneParticles::capture(NpScene& scene,PxPBDParticleSystem* const* list,PxU
         systems.pushBack(&state);
     }
     mixed=mixed && !systems.empty();
-    if(mixed) needsPrediction=true;
+    keepHistory=mixed;
+    if(mixed)
+    {
+        needsPrediction=true;
+        // A lone non-self-colliding surface without rigid actors can
+        // emit at most one contact per (triangle, live particle). Skip
+        // the backup when even this upper bound fits the scene budget.
+        PxDeformableSurface* surface=nullptr;
+        if(!rigid && !scene.getNbDeformableVolumes() && scene.getNbDeformableSurfaces()==1 &&
+           scene.getDeformableSurfaces(&surface,1)==1 &&
+           surface->getDeformableBodyFlags().isSet(PxDeformableBodyFlag::eDISABLE_SELF_COLLISION))
+        {
+            const auto& g=static_cast<const PxTriangleMeshGeometry&>(surface->getShape()->getGeometry());
+            const PxU32 faces=g.triangleMesh->getNbTriangles();
+            PxU64 live=0;
+            for(auto* s:systems) live+=s->current.nbParticles;
+            keepHistory=faces && live>scene.getGpuDynamicsConfig().maxDeformableSurfaceContacts/faces;
+        }
+    }
     return true;
 }
 
@@ -460,8 +518,19 @@ bool SceneParticles::predict(ComputePass& owner,const Buffer& leaves,const Buffe
         if(!entry.system.prepare(owner.cmd,entry.step,&leaf)) return false;
         entry.system.predicted=true;
     }
+    PxArray<PxVulkanParticleSystemViews> saved;
+    if(keepHistory)
+    {
+        if(!saved.reserve(systems.size())) return false;
+        for(auto* s:systems)
+        {
+            saved.pushBack(s->previous);
+            if(!s->volume->preserve(owner.cmd,saved.back(),s->current)) return false;
+        }
+    }
     particleEventBarrier(owner.cmd);
     if(!owner.finish() || *static_cast<const PxU32*>(status.mapped)) return false;
+    for(PxU32 i=0;i<saved.size();++i) systems[i]->previous=saved[i];
     const auto* words=static_cast<const PxU32*>(leaves.mapped);
     for(auto* s:systems)
     {
@@ -676,6 +745,7 @@ bool SceneParticles::complete(bool submitted,const Buffer& leaves,PxU32& error)
     for(auto* s:systems)
     {
         s->previous=s->current;
+        s->volume->published(keepHistory && s->current.nbParticles,s->params.disableSelfCollision);
         if(!s->callback && !s->current.nbParticleBuffers) s->previous={};
         if(!s->current.nbParticleBuffers)
         {

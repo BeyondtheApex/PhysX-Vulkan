@@ -42,7 +42,7 @@ struct SceneParticles
     bool validateFem(PxU32& error) const;
     bool publishFem();
     bool completeFem(PxU32& error);
-    bool contacts=false,needsPrediction=false,predicted=false,inFlight=false;
+    bool contacts=false,needsPrediction=false,predicted=false,inFlight=false,keepHistory=false;
     SceneParticles(Context& device,SceneMeshes& meshes,SceneSDF& atlas,PxU32 maxContacts):ctx(device),cache(meshes),sdf(atlas),island(device),limit(maxContacts) {}
     ~SceneParticles() { cancel(); table.destroy(ctx.device); prescribed.destroy(ctx.device); }
     bool collect(const PxsContactManager&,PxsContext&);
