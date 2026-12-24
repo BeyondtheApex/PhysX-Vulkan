@@ -68,6 +68,9 @@ public:
         }
         ++a.tetRevision;
         bound=joined;
+        // Sc::DeformableVolumeCore::removeSoftBodyAttachment wakes both ends.
+        if(!joined)
+            for(auto* item:actors) if(item->getNpScene()) item->setWakeCounter(Sc::ScInternalWakeCounterResetValue);
     }
     void release() override
     {

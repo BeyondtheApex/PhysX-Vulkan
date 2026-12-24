@@ -21,7 +21,11 @@ using namespace physx;
 #endif
 
 namespace {
+#ifdef TEST_FEM_SLEEP
+constexpr PxU32 count=2,modes=8,frames=16;
+#else
 constexpr PxU32 count=2,modes=64,frames=8;
+#endif
 #ifdef TEST_DYNAMIC
 constexpr PxU32 frameWidth=76;
 #else
@@ -110,12 +114,21 @@ bool transfer(Context& context,PxDeformableSurface& actor,PxVec4* state,bool upl
 }
 
 
-bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 mode,Results& results)
+bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 scenario,Results& results)
 {
+#ifdef TEST_FEM_SLEEP
+    // Keep the initial motion, material and geometry fixed in filter controls.
+    const PxU32 mode=scenario&3;
+#else
+    const PxU32 mode=scenario;
+#endif
     PxSceneDesc desc(sdk.getTolerancesScale());
     desc.cpuDispatcher=&cpu;
     desc.filterShader=floorFilter;
     setupPinnedSurfaceScene(desc,mode,6);
+#ifdef TEST_FEM_SLEEP
+    desc.gravity=PxVec3(0.f);
+#endif
 #ifdef TEST_CUDA
     desc.cudaContextManager=&context;
     World world{sdk.createScene(desc),sdk.createDeformableSurface(context),sdk.createPBDParticleSystem(context),
@@ -127,8 +140,17 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 m
     PxVec4 state[9];
     world.material=sdk.createPBDMaterial(mode&4?.2f:0.f,0,0,.1f,0,0,0,0,0);
     if(!world.actor || !world.scene || !world.system || !world.user || !world.material ||
-       !setupPinnedSurface(sdk,*world.actor,*world.scene,mode,state,6) ||
-       !transfer(context,*world.actor,state,true)) return false;
+       !setupPinnedSurface(sdk,*world.actor,*world.scene,mode,state,6)) return false;
+#ifdef TEST_FEM_SLEEP
+    auto& surface=*world.actor;
+    surface.setSleepThreshold(.25f);
+    surface.setSettlingThreshold(.25f);
+    surface.setSettlingDamping(0.f);
+    surface.setWakeCounter(.03125f);
+    for(PxU32 i=0;i<3;++i) state[i+3]=PxVec4(.015625f,0,0,0);
+    if(scenario&4) world.system->setSimulationFilterData(PxFilterData(0,0,1,0));
+#endif
+    if(!transfer(context,*world.actor,state,true)) return false;
     auto& system=*world.system;
     if(mode&32) system.setSimulationFilterData(PxFilterData(0,0,1,0));
     if(!world.scene->addActor(system)) return false;
@@ -142,6 +164,10 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 m
     data.position[1]=PxVec4(.625f,.25f,mode&8?.0859375f:1.f,.5f);
     data.velocity[0]=PxVec4(mode&4?-.25f:0,0,mode&2?.25f:-.25f,0);
     data.velocity[1]=PxVec4(0,0,-.125f,0);
+#ifdef TEST_FEM_SLEEP
+    data.position[0].z=2.f;
+    data.position[1].z=3.f;
+#endif
     auto& user=*world.user;
     if(!transfer(context,user,data,true)) return false;
     user.setNbActiveParticles(count);
@@ -162,11 +188,21 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 m
 #endif
     for(PxU32 frame=0;frame<frames;++frame)
     {
+#ifdef TEST_FEM_SLEEP
+        if(frame==7 && (mode&2))
+        {
+            data.position[0].z=-.08203125f;
+            if(!transfer(context,user,data,true)) return false;
+            user.raiseFlags(PxParticleBufferFlag::eALL);
+        }
+        if(frame==8) world.scene->setGravity(PxVec3(0,-2.f,0));
+        if(frame==12) surface.setWakeCounter(.4f);
+#endif
         PxU32 error=0;
         if(!world.scene->simulate(1.f/64.f) || !world.scene->fetchResults(true,&error) || error) return false;
         world.scene->fetchResultsParticleSystem();
         if(!transfer(context,*world.actor,state,false) || !transfer(context,user,data,false) ||
-           !results.sample(file,mode,frame,state,data,world)) return false;
+           !results.sample(file,scenario,frame,state,data,world)) return false;
     }
     return true;
 }

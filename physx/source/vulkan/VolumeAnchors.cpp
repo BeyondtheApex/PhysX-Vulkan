@@ -43,6 +43,7 @@ public:
     void disconnect() override
     {
         if(!volume) return;
+        if(bound()) volume->setWakeCounter(Sc::ScInternalWakeCounterResetValue);
         if(edge!=PX_MAX_U32) volume->vulkan().disconnect(edge);
         edge=PX_MAX_U32;
         volume->vulkan().anchorsDirty=true;
@@ -92,6 +93,8 @@ public:
     {
         if(!writable()) return;
         if(!value.isValid()) { invalid("Invalid attachment pose."); return; }
+        // The SDK removes and recreates a live handle on updatePose.
+        if(bound()) volume->setWakeCounter(Sc::ScInternalWakeCounterResetValue);
         pose=value;
         refresh();
     }

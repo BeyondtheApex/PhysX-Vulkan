@@ -84,12 +84,18 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     // On the following frame all pairs are old, so the hull comes first.
     // 50/51 compare static and kinematic heightfields. A static
     // triangle and static/kinematic boxes are the controls.
+    // Dual contacts straddle y=4 where the binary32 step changes. The
+    // source below the shapes keeps the aggregate AABB open
+    // while the spray crosses the boundary of a single grid cell.
+    const bool dual=variant>=60;
+    const PxU32 pair=variant%10;
+    const bool cell=variant>=70;
     const bool prior=variant==40 || variant==41;
-    const bool single=variant>=50;
+    const bool single=variant>=50 && !dual;
     const bool field=variant==50 || variant==51;
-    const bool triangle=variant==30 || variant==31 || variant==52;
-    const bool hull=variant==20 || variant==21 || variant==41;
-    const PxU32 contacts=single?1:prior?variant-40:triangle?12:hull?13:variant;
+    const bool triangle=variant==30 || variant==31 || variant==52 || (dual && pair>=2);
+    const bool hull=variant==20 || variant==21 || variant==41 || (dual && pair<2);
+    const PxU32 contacts=dual?2:single?1:prior?variant-40:triangle?12:hull?13:variant;
     PxSceneDesc desc(sdk.getTolerancesScale());
     desc.cpuDispatcher=&cpu;
     desc.filterShader=PxDefaultSimulationFilterShader;
@@ -120,8 +126,15 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
         system->setSolverIterationCounts(4,1);
         system->setContactOffset(.125f);
         system->setRestOffset(.0625f);
+        if(cell)
+        {
+            system->setSolidRestOffset(.03125f);
+            system->setFluidRestOffset(.03125f);
+            system->setParticleContactOffset(variant>=80?.0512f:.0507f);
+            if(variant>=80) system->setGridSizeY(96);
+        }
         Particles data;
-        data.position[0]=PxVec4(0,0,0,1);
+        data.position[0]=PxVec4(0,dual?3.96f:0.f,0,1);
         data.velocity[0]=PxVec4(2,0,0,0);
         data.phase[0]=system->createPhase(fluid,PxParticlePhaseFlags(PxParticlePhaseFlag::eParticlePhaseFluid)|PxParticlePhaseFlag::eParticlePhaseSelfCollide);
         if(!transfer(ctx,*user,data,true)) return false;
@@ -131,7 +144,8 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
         params.pressureWeight=0;
         params.divergenceWeight=0;
         params.kineticEnergyWeight=.01f;
-        params.lifetime=2;
+        params.lifetime=dual?1.f:2.f;
+        if(dual) params.collisionDecay=float(variant&1);
         user->setDiffuseParticleParams(params);
         user->setMaxActiveDiffuseParticles(8);
         user->raiseFlags(PxParticleBufferFlag::eALL);
@@ -144,7 +158,7 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             if(!scene->addActor(*old)) return false;
         }
         PxVec4 pos(PxZero),vel(PxZero);
-        for(PxU32 frame=0;frame<3;++frame)
+        for(PxU32 frame=0;frame<(dual?10u:3u);++frame)
         {
             if(frame==1)
             {
@@ -153,7 +167,7 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
                 params.threshold=1e6f;
                 user->setDiffuseParticleParams(params);
                 user->raiseFlags(PxParticleBufferFlag::eUPDATE_DIFFUSE_PARAM);
-                data.position[0].y=1;
+                data.position[0].y=cell?2.5f:dual?5.f:1.f;
                 if(!transfer(ctx,*user,data,true)) return false;
                 user->raiseFlags(PxParticleBufferFlag::eUPDATE_POSITION);
                 floor->setGlobalPose(PxTransform(pos.getXYZ()-PxVec3(0,.28125f,0)));
@@ -167,14 +181,22 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
                     {
                         if(!addMesh(sdk,*floor,*solid,triangle)) return false;
                     }
-                    else if(!PxRigidActorExt::createExclusiveShape(*floor,PxBoxGeometry(1,.25f,1),*solid)) return false;
+                    else if(!PxRigidActorExt::createExclusiveShape(*floor,PxBoxGeometry(1,dual?.2502f:.25f,1),*solid)) return false;
                 }
                 if(contacts && !scene->addActor(*floor)) return false;
             }
             PxU32 error=0;
             if(!scene->simulate(.125f) || !scene->fetchResults(true,&error) || error) return false;
             scene->fetchResultsParticleSystem();
-            if(user->getNbActiveDiffuseParticles()!=1) return false;
+            const PxU32 active=user->getNbActiveDiffuseParticles();
+            if(active!=PxU32(!dual || frame<8)) return false;
+            if(!active)
+            {
+                if(!transfer(ctx,*user,data,false)) return false;
+                const PxVec4 records[]={data.position[0],data.velocity[0]};
+                if(!trace.compare(records,2,frame,"expired")) return false;
+                continue;
+            }
 #ifdef TEST_CUDA
             if(!transfer(ctx,*user,data,false)) return false;
             ctx.acquireContext();
@@ -187,7 +209,8 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             if(!transfer(ctx,*user,data,false,1,&pos,&vel)) return false;
 #endif
             if(prior && frame==1 && vel.y>=0.f) return false;
-            if(frame==1 && !prior)
+            if(dual && (pos.w!=1.f-.125f*frame || (frame==1 && vel.y<.6f))) return false;
+            if(frame==1 && !prior && !dual)
             {
                 const float expected=field?(dynamic?0.f:.375f):variant==52?.375f:
                                      (hull || triangle)?3.125f:.25f*float(PxMin(contacts,12u));
@@ -221,7 +244,10 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 }
 int main(int argc,char** argv)
 {
-#if defined(TEST_DIFFUSE_TERRAIN)
+#if defined(TEST_DIFFUSE_ORDER)
+    const PxU32 modes[]={60,61,62,63,70,71,72,73,80,82,
+                         160,161,162,163,170,171,172,173,180,182};
+#elif defined(TEST_DIFFUSE_TERRAIN)
     const PxU32 modes[]={50,51,52,54,55,150,151,152,154,155};
 #elif defined(TEST_DIFFUSE_PRIOR)
     const PxU32 modes[]={0,1,12,13,16,20,21,30,31,40,41,100,101,112,113,116,120,121,130,131,140,141};

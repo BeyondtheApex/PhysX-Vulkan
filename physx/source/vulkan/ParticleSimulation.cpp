@@ -215,9 +215,9 @@ bool ParticleSimulation::beginConstraints(VkCommandBuffer cmd,const ParticleBody
         const auto& f=prepared.fluid;
         const ParticlePrimitiveBoundary boundary={fluid,4+4*g.groups+7*g.capacity,f.restOffset,
             1.f/f.radius,f.spiky1,f.boundary};
-        if(!primitives.recordBatch(cmd,*prepared.primitives,ordered,work,g.capacity,transfers[next].count(),
+        if(!primitives.record(cmd,*prepared.primitives,ordered,work,g.capacity,transfers[next].count(),
            prepared.contactDistance,prepared.shapeRestOffset,prepared.speculative,tgs,false,
-           f.boundary>0.f?&boundary:nullptr,nullptr,prepared.views!=nullptr)) return false;
+           f.boundary>0.f?&boundary:nullptr)) return false;
     }
     if(prepared.diffusePrimitives)
     {
@@ -225,7 +225,7 @@ bool ParticleSimulation::beginConstraints(VkCommandBuffer cmd,const ParticleBody
         const auto input=prepared.diffuse->input();
         if(!diffusePrimitives.recordBatch(cmd,*prepared.diffusePrimitives,input.state,work,input.capacity,
             prepared.diffuse->active(),prepared.contactDistance,prepared.shapeRestOffset,prepared.speculative,tgs,true,
-            nullptr,prepared.primitives,prepared.views!=nullptr))
+            nullptr,prepared.primitives))
             return false;
     }
     if(prepared.constraints && (!prepared.primitives || (prepared.constraints->links && (!shared || shared->staged.handle)) ||

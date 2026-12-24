@@ -89,6 +89,7 @@ public:
     }
     void disconnect() override
     {
+        if(bound) actor->setWakeCounter(Sc::ScInternalWakeCounterResetValue);
         if(edge!=PX_MAX_U32) actor->vulkan().disconnect(edge);
         edge=PX_MAX_U32;
         bound=false;
@@ -114,9 +115,9 @@ public:
     {
         if(!writable()) return;
         if(!x.isValid()) { invalid("Invalid attachment pose."); return; }
+        if(bound) actor->setWakeCounter(Sc::ScInternalWakeCounterResetValue);
         pose=x;
         refresh();
-        if(actor && actor->getNpScene()) actor->setWakeCounter(Sc::ScInternalWakeCounterResetValue);
     }
     void release() override
     {
@@ -126,7 +127,6 @@ public:
                                                                  "Missing surface attachment.");
         if(actor)
         {
-            if(actor->getNpScene()) actor->setWakeCounter(Sc::ScInternalWakeCounterResetValue);
             actor->vulkan().pins.findAndReplaceWithLast(this);
         }
         NpFactory::getInstance().untrackVulkanAnchor(this);

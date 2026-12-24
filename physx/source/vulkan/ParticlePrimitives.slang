@@ -77,7 +77,48 @@ uint instanceBase(uint h) { return 4*p.count+2*h; }
 static const uint SDF_MESH=0x200u;
 uint fieldScratch(uint i) { return p.base+8*p.limit+2*i; }
 uint topologyBase() { return instanceBase(p.hulls+p.meshes+p.fields); }
-uint features(uint h) { return topologyBase()+p.topology+128*h; }
+uint rangesBase() { return topologyBase()+p.topology; }
+uint gridInfo() { return rangesBase()+2*(1+p.count); }
+uint features(uint h) { return (p.scene!=0?gridInfo()+1:rangesBase())+128*h; }
+// CUDA enumerates min(span,size) consecutive cells starting at lo.
+// A non-power-of-two dimension masks away internal bits. Find the first
+// cell >= lo with the requested masked hash, including unsigned wrap.
+bool containsCell(uint lo,uint span,uint size,uint cell)
+{
+    uint mask=size-1;
+    if((mask&size)==0) return ((cell-lo)&mask)<span;
+    uint target=cell&mask,difference=(target^lo)&mask;
+    if(difference==0) return true;
+    uint bit=1u<<firstbithigh(difference);
+    if((bit&target)==0)
+    {
+        // Carry into the lowest free zero above the differing bit.
+        uint freeBits=~(mask|lo|(bit-1));
+        bit=freeBits&(0u-freeBits);
+    }
+    uint low=bit-1;
+    uint candidate=(lo&~low)|bit|(target&low);
+    return candidate-lo<span;
+}
+bool overlap(uint k,float contact,float3 prediction)
+{
+    uint a=rangesBase(),b=a+2*(k+1);
+    float3 lo=max(asfloat(packet[a].xyz),asfloat(packet[b].xyz));
+    float3 hi=min(asfloat(packet[a+1].xyz),asfloat(packet[b+1].xyz));
+    if(any(lo>hi)) return false;
+    // Test the predicted cell, even though non-speculative contact
+    // geometry uses the original point. BV32 and SDF do not use this grid.
+    float width=asfloat(packet[a].w);
+    uint3 dims=packet[gridInfo()].xyz;
+    float3 begin=floor((lo-contact)/width),last=floor((hi+contact)/width);
+    if(any(begin< -2147483648.f) || any(last>=2147483648.f)) return true;
+    uint3 first=uint3(int3(begin)),extent=uint3(int3(last))-first;
+    uint3 cell=uint3(int3(floor(prediction/width)));
+    uint3 span=min(extent,dims-1)+1;
+    return containsCell(first.x,span.x,dims.x,cell.x) &&
+           containsCell(first.y,span.y,dims.y,cell.y) &&
+           containsCell(first.z,span.z,dims.z,cell.z);
+}
 float3 scaledDirection(float3 v,float4 rotation,float3 scale)
 {
     return rotatePoint(rotation,rotatePoint(rotation,v,false)*scale,true);
@@ -327,6 +368,7 @@ uint generate(uint i,uint first,uint end,bool write)
             if(!found || !write || p.scale==0.f) break;
         }
         if(!found) continue;
+        if(p.scene!=0 && !overlap(k,p.contact+s.center.w,readPosition(i))) continue;
 #ifdef PX_PARTICLE_CORES
         // Live state fits a Vulkan storage range (48 bytes per particle).
         // Use the high bit only between scatter and depth refinement.
@@ -494,13 +536,22 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
         InterlockedAdd(dst[3],end-begin-12,old);
     }
     float3 pos=readPosition(i);
-    uint used=0;
-    [loop] for(uint bucket=0;bucket<(limited?2*(HEIGHT_PASS+1):1) && used<12;++bucket)
+    bool ordered=p.diffuse==SCENE_DIFFUSE && end-begin>1;
+    uint buckets=0;
+    if(ordered)
     {
+        for(uint k=begin;k<end;++k) buckets|=1u<<dst[p.base+8*k+7];
+    }
+    else buckets=1;
+    uint used=0;
+    [loop] while(buckets!=0 && used<12)
+    {
+        uint bucket=firstbitlow(buckets);
+        buckets&=buckets-1;
         for(uint k=begin;k<end && used<12;++k)
         {
             uint j=p.base+8*k;
-            if(limited && dst[j+7]!=bucket) continue;
+            if(ordered && dst[j+7]!=bucket) continue;
             float3 n=asfloat(uint3(dst[j],dst[j+1],dst[j+2]));
             pos=fma(-n,asfloat(dst[j+3]).xxx,pos);
             ++used;

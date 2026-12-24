@@ -163,7 +163,8 @@ public:
         const PxU64 perParticle=PxU64(count)+5ull*nm;
         const PxU32 limit=PxU32(PxMin(PxU64(capacity),perParticle*live));
         const PxU32 nh=instances.size(),records=hulls.size();
-        const PxU64 bytes=ParticlePrimitiveBatch::shapeBytes(count,nh,records,nm+nf);
+        const PxU64 bytes=ParticlePrimitiveBatch::shapeBytes(count,nh,records,nm+nf)+
+                          ParticlePrimitiveBatch::sceneBytes(count);
         const PxU64 inputBytes=bytes-128ull*nh*sizeof(PxVec4);
         if(!reserve(ctx,shapes,inputBytes,true) || (nh && !reserve(ctx,deviceShapes,bytes)) ||
            !reserve(ctx,contacts,4*ParticlePrimitives::words(live,limit,nf)) ||
@@ -208,9 +209,22 @@ public:
                 uploadBytes=inputBytes;
             }
         }
+        auto* ranges=reinterpret_cast<PxVec4*>(static_cast<PxU8*>(shapes.mapped)+inputBytes-
+                                               ParticlePrimitiveBatch::sceneBytes(count));
+        const auto& boxes=getScene().getBoundsArray();
+        for(PxU32 i=0;i<=count;++i)
+        {
+            const auto& box=boxes.getBounds(i?dst[i-1].shape:mShapeSim.getElementID());
+            ranges[2*i]=PxVec4(box.minimum,0);
+            ranges[2*i+1]=PxVec4(box.maximum,0);
+        }
+        const auto& grid=step.grid;
+        ranges[0].w=grid.cell;
+        const PxU32 dimensions[]={grid.x,grid.y,grid.z,0};
+        PxMemCopy(ranges+2*(count+1),dimensions,sizeof(dimensions));
         const auto& packet=nh?deviceShapes:shapes;
         primary={packet,count,contacts,limit,nh,records,hasCores,nm?&cache.buffer():nullptr,nm,nm?cache.size():0u,
-                 nf?&sdf.fields():nullptr,nf,nf?sdf.fieldSlots():0u};
+                 nf?&sdf.fields():nullptr,nf,nf?sdf.fieldSlots():0u,true};
         constraints={table,rows,nodes,slots,links};
         step.primitives=&primary;
         step.constraints=&constraints;

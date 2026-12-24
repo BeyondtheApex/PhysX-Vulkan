@@ -157,7 +157,8 @@ bool transfer(Context& context,PxDeformableSurface& actor,PxVec4* state,bool upl
 #endif
 }
 
-enum class Case { Alone, Static, Dynamic, Impact, DisableSleep, WithSurface, WithVolume, Scan, Initial };
+enum class Case { Alone, Static, Dynamic, Impact, DisableSleep, WithSurface, WithVolume, Scan, Initial,
+                  MovePin, ReleasePin, RemoveRigid, ReleaseTetra };
 
 bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU32 mode,Case kind,PxU32 updates=0)
 {
@@ -169,7 +170,11 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
     out.updates=updates;
     const bool sweep=kind==Case::Scan || kind==Case::Initial;
     const bool moving=kind==Case::Dynamic || kind==Case::Impact || kind==Case::DisableSleep;
-    const bool paired=kind==Case::WithSurface || kind==Case::WithVolume;
+    const bool pin=kind>=Case::MovePin;
+    const bool tetra=kind==Case::ReleaseTetra;
+    const bool paired=kind==Case::WithSurface || kind==Case::WithVolume || tetra;
+    if(tetra) desc.filterShader=[](PxFilterObjectAttributes,PxFilterData,PxFilterObjectAttributes,PxFilterData,
+                                   PxPairFlags&,const void*,PxU32)->PxFilterFlags { return PxFilterFlag::eSUPPRESS; };
     Events events;
     desc.filterShader=PxDefaultSimulationFilterShader;
     if(moving || kind==Case::Static || sweep)
@@ -195,7 +200,7 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
     if(!world.scene) return false;
     const bool volume=(mode&2)!=0;
     auto& scene=*world.scene;
-    const float drift=sweep?0.f:.015625f;
+    const float drift=sweep || pin?0.f:.015625f;
     const PxU32 setup=(mode&1)?11:0;
     struct Fixture
     {
@@ -208,7 +213,8 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
     struct Target
     {
         PxRigidActor* rigid=nullptr;
-        ~Target() { PX_RELEASE(rigid); }
+        PxDeformableAttachment* attachment=nullptr;
+        ~Target() { PX_RELEASE(attachment); PX_RELEASE(rigid); }
     } target;
     auto initialize=[&](Fixture& sample,bool isVolume,float speed,float offset){
         auto& state=sample.state;
@@ -243,7 +249,7 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
         return true;
     };
     if(!initialize(primary,volume,drift,0)) return false;
-    if(paired && !initialize(sibling,kind==Case::WithVolume,.625f,8.f)) return false;
+    if(paired && !initialize(sibling,tetra || kind==Case::WithVolume,tetra?0.f:.625f,tetra?0.f:8.f)) return false;
     auto sampleState=[&](Fixture& sample){
         if(sample.a.body) return sample.a.sample(out);
         auto& state=sample.state;
@@ -260,6 +266,40 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
     body.setSleepThreshold(.25f);
     body.setSettlingThreshold(.25f);
     body.setSettlingDamping(0.f);
+    if(pin)
+    {
+        // Keep an initially satisfied point fixed until both nodes can sleep.
+        using Type=PxDeformableAttachmentTargetType;
+        PxDeformableAttachmentData data;
+        PxU32 id=0;
+        PxVec4 weights(.25f);
+        PxVec4 point=volume?primary.a.p[0]:primary.state[0];
+        point.w=0;
+        data.actor[0]=&body;
+        data.indices[0]={&id,4,1};
+        if(tetra)
+        {
+            sibling.body().setWakeCounter(1.f/64.f);
+            data.actor[1]=&sibling.body();
+            data.type[0]=data.type[1]=Type::eTETRAHEDRON;
+            data.indices[1]={&id,4,1};
+            data.coords[0]=data.coords[1]={&weights,16,1};
+        }
+        else
+        {
+            if(!(mode&4))
+            {
+                target.rigid=sdk.createRigidStatic(PxTransform(PxIdentity));
+                if(!target.rigid || !scene.addActor(*target.rigid)) return false;
+            }
+            data.actor[1]=target.rigid;
+            data.type[0]=Type::eVERTEX;
+            data.type[1]=target.rigid?Type::eRIGID:Type::eWORLD;
+            data.coords[1]={&point,16,1};
+        }
+        target.attachment=sdk.createDeformableAttachment(data);
+        if(!target.attachment) return false;
+    }
     body.setWakeCounter(sweep?.4f:1.f/64.f);
     if(sweep) primary.cloth->setNbCollisionPairUpdatesPerTimestep(updates);
     if(moving || kind==Case::Static || sweep)
@@ -289,11 +329,23 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
             target.rigid->setGlobalPose(PxTransform(at));
         }
         if(!sweep && f==8) scene.setGravity(PxVec3(0,-9.8125f,0));
-        if(!sweep && f==(kind==Case::Impact?15u:12u)) body.setWakeCounter(.4f);
+        if(!pin && !sweep && f==(kind==Case::Impact?15u:12u)) body.setWakeCounter(.4f);
+        if(pin)
+        {
+            if(f==7)
+            {
+                if(kind==Case::MovePin) target.attachment->updatePose(PxTransform(PxVec3(.0078125f,0,0)));
+                else if(kind==Case::RemoveRigid) scene.removeActor(*target.rigid);
+                else { PX_RELEASE(target.attachment); }
+            }
+            const float before[]={body.getWakeCounter(),float(body.isSleeping()),
+                                  tetra?sibling.body().getWakeCounter():0.f,float(tetra && sibling.body().isSleeping())};
+            if(!out.add(before,sizeof(before))) return false;
+        }
         PxU32 status=0;
         if(!scene.simulate(1.f/128.f) || !scene.fetchResults(true,&status) || status) return false;
         if(!sampleState(primary) || (paired && !sampleState(sibling))) return false;
-        if(target.rigid)
+        if(target.rigid && !pin)
         {
             const auto x=target.rigid->getGlobalPose();
             const auto* driver=moving?static_cast<PxRigidDynamic*>(target.rigid):nullptr;
@@ -310,6 +362,16 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
 int run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file)
 {
     Recorder out{file};
+#ifdef TEST_FEM_ANCHOR_SLEEP
+    for(PxU32 mode=0;mode<8;++mode)
+    {
+        for(Case kind:{Case::MovePin,Case::ReleasePin})
+            if(!test(sdk,context,cpu,out,mode,kind)) return 1;
+        if(mode<4 && !test(sdk,context,cpu,out,mode,Case::RemoveRigid)) return 1;
+        if((mode==2 || mode==3) && !test(sdk,context,cpu,out,mode,Case::ReleaseTetra)) return 1;
+    }
+    if(out.index!=24576 || std::ftell(file)!=98304) return 1;
+#else
     for(PxU32 mode=0;mode<4;++mode)
         for(Case kind:{Case::Alone,Case::Static,Case::Dynamic,Case::Impact,Case::DisableSleep,Case::WithSurface,Case::WithVolume})
             if(!test(sdk,context,cpu,out,mode,kind)) return 1;
@@ -318,6 +380,7 @@ int run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file)
             for(Case kind:{Case::Scan,Case::Initial})
                 if(!test(sdk,context,cpu,out,mode,kind,updates)) return 1;
     if(out.index!=49024 || std::ftell(file)!=196096) return 1;
+#endif
 #ifndef TEST_CUDA
     if(std::fgetc(file)!=EOF || std::ferror(file)) return 1;
     std::printf("FEM sleep and bounds %u/%u above 1e-5 max %.9g\n",out.over,out.index,out.peak);

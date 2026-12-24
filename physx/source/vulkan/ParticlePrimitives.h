@@ -41,6 +41,11 @@ struct ParticlePrimitiveBatch
     // shape slots, independent of atlas relocations or mapped addresses.
     const Buffer* atlas=nullptr;
     PxU32 fieldCount=0,fieldSlots=0;
+    bool scenePacket=false;
+    // Scene packets add the published particle bounds, followed by the
+    // rigid AABBs in packet order and the three wrapping dimensions.
+    // Low-level packets have no such suffix.
+    static PxU64 sceneBytes(PxU32 n) { return 16ull*(3ull+2ull*n); }
     static PxU64 shapeBytes(PxU32 n,PxU32 hulls,PxU32 records,PxU32 meshes=0)
     { return 64ull*n+16ull*(130ull*hulls+2ull*meshes+records); }
 };
@@ -64,7 +69,7 @@ class ParticlePrimitives
     ComputePass depthPass,meshPass,fieldPass;
     bool recordBatch(VkCommandBuffer,const ParticlePrimitiveBatch&,const Buffer&,const Buffer&,
                      PxU32,PxU32,float,float,bool,bool,bool,
-                     const ParticlePrimitiveBoundary*,const ParticlePrimitiveBatch*,bool scene=false);
+                     const ParticlePrimitiveBoundary*,const ParticlePrimitiveBatch*);
 public:
     explicit ParticlePrimitives(Context& context):primitivePass(context),corePass(context),depthPass(context),meshPass(context),fieldPass(context) {}
     enum : PxU32 { invalid=0x01000000,overflow=0x02000000 };

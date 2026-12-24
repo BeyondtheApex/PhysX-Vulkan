@@ -6,8 +6,9 @@
 namespace physx { namespace vk {
 bool ParticlePrimitives::recordBatch(VkCommandBuffer target,const ParticlePrimitiveBatch& batch,const Buffer& state,
     const Buffer& status,PxU32 capacity,PxU32 live,float contact,float rest,bool speculative,bool tgs,bool diffuse,
-    const ParticlePrimitiveBoundary* boundary,const ParticlePrimitiveBatch* prepared,bool scene)
+    const ParticlePrimitiveBoundary* boundary,const ParticlePrimitiveBatch* prepared)
 {
+    const bool scene=batch.scenePacket;
     static_assert(sizeof(ParticlePrimitive)==64,"Shader shape layout");
     static_assert(sizeof(ParticleHull)==32,"Shader hull instance layout");
     if(!target || !capacity || live>capacity || !batch.count ||
@@ -20,7 +21,8 @@ bool ParticlePrimitives::recordBatch(VkCommandBuffer target,const ParticlePrimit
        bool(batch.fieldCount)!=bool(batch.atlas) || bool(batch.fieldCount)!=bool(batch.fieldSlots) ||
        (batch.atlas && batch.atlas->size<4ull*(18ull+batch.fieldSlots)) ||
        (batch.surfaces && batch.surfaces->size<16ull*batch.meshRecords) ||
-       batch.shapes.size<batch.shapeBytes(batch.count,batch.hullCount,batch.topology,batch.meshCount+batch.fieldCount) ||
+       batch.shapes.size<batch.shapeBytes(batch.count,batch.hullCount,batch.topology,batch.meshCount+batch.fieldCount)+
+                         (scene?batch.sceneBytes(batch.count):0ull) ||
        batch.contacts.size<4*words(live,batch.limit,batch.fieldCount)) return false;
     if(boundary && (diffuse || boundary->fluid.size<4ull*(PxU64(boundary->offset)+live) ||
        !std::isfinite(boundary->restOffset) || !std::isfinite(boundary->invRadius) || boundary->invRadius<=0 ||
@@ -115,7 +117,7 @@ bool ParticlePrimitives::recordBatch(VkCommandBuffer target,const ParticlePrimit
     dispatch(0,(batch.count+127)/128);
     // Primary and diffuse passes normally consume the same packet back
     // to back. Primary validation and transform failures are sticky.
-    if(!prepared || prepared->shapes.handle!=batch.shapes.handle || prepared->count!=batch.count ||
+    if(!prepared || prepared->scenePacket!=scene || prepared->shapes.handle!=batch.shapes.handle || prepared->count!=batch.count ||
        prepared->hullCount!=batch.hullCount || prepared->topology!=batch.topology ||
        prepared->meshCount!=batch.meshCount || prepared->fieldCount!=batch.fieldCount)
         dispatch(7,batch.hullCount);

@@ -260,6 +260,12 @@ def main():
         raise SystemExit("Unexpected fem_sleep reference size")
     if files["ref/articulation-tendon-array-v1.ref"].stat().st_size != 1280:
         raise SystemExit("Unexpected articulation_tendon_array reference size")
+    if files["ref/fem-anchor-sleep-v1.ref"].stat().st_size != 98304:
+        raise SystemExit("Unexpected fem_anchor_sleep reference size")
+    if files["ref/surface-particle-sleep-v1.ref"].stat().st_size != 30720:
+        raise SystemExit("Unexpected surface_particle_sleep reference size")
+    if files["ref/particle-diffuse-order-v1.ref"].stat().st_size != 11520:
+        raise SystemExit("Unexpected particle_diffuse_order reference size")
     devices = set()
     for program in REQUIRED_OUTPUT:
         if program == "compare":
@@ -376,7 +382,7 @@ def main():
                       ("volume-grid-stress-v1.ref", 7077888)):
         if files["ref/" + key].stat().st_size != size:
             raise SystemExit("Incomplete CUDA grid trace: " + key)
-    manifest = {"format": 177, "base": BASE, "candidate": candidate,
+    manifest = {"format": 180, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):
