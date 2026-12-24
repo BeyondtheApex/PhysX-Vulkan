@@ -301,6 +301,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_JOINT_CHILD') ParticleJointFeedbackClient particle_joint_child particle-joint-child-v1.ref 32768
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags ParticlePhaseClient particle_phases particle-phases-v1.ref 155520
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_PHASE_DIAGNOSTIC') ParticlePhaseClient particle_phase_switch particle-phase-switch-v1.ref 27648
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags ContactMaskClient contact_mask contact-mask-v1.ref 768
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248

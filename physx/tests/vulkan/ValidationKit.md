@@ -23,6 +23,8 @@ python -I Validate.py
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
 
+格式 153 加入 `contact_mask.exe` 和 `contact-mask-v1.ref`。两种求解器切换离散与 CCD 检测标志，分别改变过滤数据、重插和重建管理器，检查 Direct 接触流。
+
 格式 152 加入 `particle_phase_switch.exe` 和 `particle-phase-switch-v1.ref`。八组多缓冲活动数和运行中禁用自碰撞。保留 CUDA 原版 1457 项超差。详见 [独立诊断](ParticlePhaseDiagnostic.zh-CN.md)。
 
 格式 151 加入 `particle_phases.exe` 和 `particle-phases-v1.ref`。四十组多系统、相位、材料编辑、质量、粒子黏附、禁用与恢复。
