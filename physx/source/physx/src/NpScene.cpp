@@ -645,6 +645,9 @@ bool NpScene::addActorsInternal(PxActor*const* PX_RESTRICT actors, PxU32 nbActor
 				addRigidActorToArray(a, mRigidStatics, mRigidActorIndexPool);
 				updateScStateAndSetupSq(this, getSQAPI(), a, a, a.getShapeManager(), false, shapeBounds.begin(), ps);
 				a.addConstraintsToScene();
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+				vk::bindRigidAnchors(a,true);
+#endif
 				OMNI_PVD_ADD(OMNI_PVD_CONTEXT_HANDLE, PxScene, actors, static_cast<PxScene &>(*this), static_cast<PxActor &>(a))
 			}
 			else
@@ -670,6 +673,9 @@ bool NpScene::addActorsInternal(PxActor*const* PX_RESTRICT actors, PxU32 nbActor
 				}
 				updateScStateAndSetupSq(this, getSQAPI(), a, a, a.getShapeManager(), true, shapeBounds.begin(), ps);
 				a.addConstraintsToScene();
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+				vk::bindRigidAnchors(a,true);
+#endif
 				OMNI_PVD_ADD(OMNI_PVD_CONTEXT_HANDLE, PxScene, actors, static_cast<PxScene &>(*this), static_cast<PxActor &>(a))
 
 				// If sleeping is disabled in the scene, wake up the actor when added
@@ -777,6 +783,9 @@ static void removeActorT(NpScene* npScene, ActorT& actor, PxArray<ActorT*>& acto
 	if (!noSim)
 		actor.removeConstraintsFromScene();
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	vk::bindRigidAnchors(actor,false);
+#endif
 	actor.getShapeManager().teardownAllSceneQuery(npScene->getSQAPI(), actor);
 
 	npScene->scRemoveActor(actor, wakeOnLostTouch, noSim);

@@ -80,7 +80,10 @@ public:
         {
             const auto& core=driverCore(body);
             endpoint=core.getBody2Actor();
-            if(edge==PX_MAX_U32 && core.getSim()) edge=actor->vulkan().connect(core.getInternalIslandNodeIndex());
+            // A scene-query-only dynamic has no simulation node. The
+            // transition back to simulation refreshes the attachment.
+            if(!core.getSim()) { bound=false; return; }
+            if(edge==PX_MAX_U32) edge=actor->vulkan().connect(core.getInternalIslandNodeIndex());
         }
         else endpoint=rigid->getGlobalPose();
     }
