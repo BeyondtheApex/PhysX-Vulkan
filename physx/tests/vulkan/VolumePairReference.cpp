@@ -71,7 +71,7 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     if(!rigid && mode>=16 && !(filter=filterPartners(sdk,*actors[0].body,*actors[1].body,mode))) return false;
     for(PxU32 f=0;f<(dense?4u:32u);++f)
     {
-        if(kind==VolumePartner::HullPair)
+        if(kind==VolumePartner::HullPair || kind==VolumePartner::SdfPair)
         {
             if(f==8) scene->removeActor(*ball);
             if(f==12 && !scene->addActor(*ball)) return false;

@@ -86,15 +86,72 @@ float sdfLinear(uint base,uint bytes,uint3 dims,float3 pos)
     uint3 stride=(b-a)*uint3(1,dims.x,dims.x*dims.y);
     uint4 w0=sdfWeights(f.xy,256-f.z),w1=sdfWeights(f.xy,f.z);
     float sum=0,error=0;
-    [unroll] for(uint j=0;j<8;j++)
+    float low=0,tail=0;
+    uint lowExponent=0,highExponent=0;
+    [unroll] for(uint z=0;z<2;z++)
     {
-        uint index=i+(j&1)*stride.x+((j>>1)&1)*stride.y+(j>>2)*stride.z;
-        float v=sdfValue(base,index,bytes);
-        float w=float(j<4 ? w0[j&3] : w1[j&3]);
-        if(bytes==4) sdfAccumulate(v,w,sum,error);
-        else sum=mad(v,w,sum);
+        uint4 weights=z==0?w0:w1;
+        float4 values;
+        [unroll] for(uint j=0;j<4;j++)
+        {
+            uint index=i+(j&1)*stride.x+(j>>1)*stride.y+z*stride.z;
+            values[j]=sdfValue(base,index,bytes);
+        }
+        if(bytes==4)
+        {
+            // The reference texture unit aligns nonzero-weight texels
+            // within each XY slice, retaining four guard bits below
+            // the largest input's mantissa. Discard low bits toward zero.
+            uint4 exponent=(asuint(values)>>23)&255u;
+            uint4 active=select(weights!=0,exponent,uint4(0));
+            uint largest=max(max(active.x,active.y),max(active.z,active.w));
+            if(z==0) lowExponent=largest; else highExponent=largest;
+            uint4 shift=min(largest-min(largest,exponent+4u),24u);
+            values=asfloat(asuint(values)&(uint4(0xffffffffu)<<shift));
+            values=select(shift<24u,values,float4(0));
+        }
+        [unroll] for(uint j=0;j<4;j++)
+        {
+            if(bytes==4) sdfAccumulate(values[j],float(weights[j]),sum,error);
+            else sum=mad(values[j],float(weights[j]),sum);
+        }
+        if(bytes==4 && z==0)
+        {
+            low=sum;
+            tail=error;
+            sum=error=0;
+        }
     }
-    if(bytes==4) return sdfFiltered(sum,error)*(1.0/256.0);
+    if(bytes==4)
+    {
+        // Combine weighted slices on a common signed grid. The scale
+        // changes in groups of four biased exponents. Alignment of
+        // the smaller contribution rounds toward negative infinity.
+        uint common=max(lowExponent,highExponent)&~3u;
+        if(lowExponent>highExponent)
+        {
+            float tmp=sum;
+            sum=low;
+            low=tmp;
+            tmp=error;
+            error=tail;
+            tail=tmp;
+        }
+        if(common>27u && min(lowExponent,highExponent)<common)
+        {
+            uint biased=common-27u; // 23 fraction bits plus four guard bits
+            float step=asfloat(biased<<23);
+            float inv=asfloat((254u-biased)<<23);
+            precise float hi=low+tail;
+            precise float lo=tail-(hi-low);
+            precise float aligned=floor(hi*inv)*step;
+            precise float remainder=(hi-aligned)+lo;
+            low=aligned;
+            tail=floor(remainder*inv)*step;
+        }
+        sdfAccumulate(low,1.f,sum,error);
+        return sdfFiltered(sum,error+tail)*(1.0/256.0);
+    }
     // Multiplying by the rounded reciprocal alone misses 512 of the
     // 65536 normalized codes. Recover the remainder before the last FMA.
     float code=float((uint(sum)+128u)>>8);

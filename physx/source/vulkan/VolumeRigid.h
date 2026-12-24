@@ -6,10 +6,11 @@
 #include "foundation/PxArray.h"
 
 namespace physx { namespace vk {
+class SceneSDF;
 class VolumeRigid final : public ComputePass
 {
 public:
-    enum Kind : PxU32 { Plane,Sphere,Capsule,Box,Hull,Terrain,Count };
+    enum Kind : PxU32 { Plane,Sphere,Capsule,Box,Hull,Terrain,Sdf,Count };
     struct Shape
     {
         PxVec4 originDistance,rotation;
@@ -19,21 +20,16 @@ public:
         PxVec3 extents;
         PxVec4 scaleRotation;
         PxRefCounted* mesh;
-        PxU32 begin,count;
+        SceneSDF* fields;
+        PxU32 fieldIndex,begin,count;
     };
     explicit VolumeRigid(Context& context):ComputePass(context),solver(context),spheres(context),capsules(context),boxes(context),hulls(context),
-        terrain(context),cache(context) {}
+        terrain(context),fieldsPass(context),cache(context) {}
     ~VolumeRigid() { contacts.destroy(device); }
     bool prepare(VkCommandBuffer,const Buffer&,const Buffer&,const Buffer&,const VolumeResponse::Push&,
                  const PxArray<Shape>&,PxU32 capacity);
     void solve(VkCommandBuffer);
-    bool complete(bool used)
-    {
-        if(used) return !indirect || cache.publish();
-        if(!cache.size()) return true;
-        cache.begin();
-        return cache.prepare() && cache.publish();
-    }
+    bool complete(bool used);
 private:
     struct Push
     {
@@ -47,9 +43,10 @@ private:
         PxU32 hull;
         PxVec4 scaleRotation;
     } args={};
-    ComputePass solver,spheres,capsules,boxes,hulls,terrain;
+    ComputePass solver,spheres,capsules,boxes,hulls,terrain,fieldsPass;
     SceneMeshes cache;
-    bool indirect=false;
+    SceneSDF* atlas=nullptr;
+    bool indirect=false,terrainActive=false;
     Buffer contacts;
     void dispatch(VkCommandBuffer,PxU32 stage,PxU32 count,Kind kind=Plane);
 };

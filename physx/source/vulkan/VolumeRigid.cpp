@@ -1,19 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "VolumeRigid.h"
+#include "SceneSDF.h"
 #include "convex/GuConvexMesh.h"
 #include "geometry/PxHeightField.h"
 #include "geometry/PxTriangleMesh.h"
 #include "foundation/PxHashMap.h"
 
 namespace physx { namespace vk {
+bool VolumeRigid::complete(bool used)
+{
+    if(used)
+    {
+        if(atlas) atlas->publishAtlas();
+        return !terrainActive || cache.publish();
+    }
+    if(!cache.size()) return true;
+    cache.begin();
+    return cache.prepare() && cache.publish();
+}
+
 void VolumeRigid::dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count,Kind kind)
 {
     const PxU32 widthPerGroup=kind>=Capsule?64:128;
     const PxU32 groups=(count+widthPerGroup-1)/widthPerGroup,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
     const bool dynamic=indirect && stage>0 && stage<4;
-    args.stage=kind==Terrain?cache.size():stage;
+    args.stage=kind==Terrain?cache.size():kind==Sdf?PxU32(atlas->fields().size/4):stage;
     args.row=dynamic?65535u*128:width*widthPerGroup;
-    ComputePass* passes[Count]={this,&spheres,&capsules,&boxes,&hulls,&terrain};
+    ComputePass* passes[Count]={this,&spheres,&capsules,&boxes,&hulls,&terrain,&fieldsPass};
     auto& pass=stage==1 || stage==2?solver:*passes[kind];
     pass.bind(target);
     vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(args),&args);
@@ -31,12 +44,18 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
                           const VolumeResponse::Push& p,const PxArray<Shape>& shapes,PxU32 capacity)
 {
     cache.begin();
+    atlas=nullptr;
     PxCoalescedHashMap<PxRefCounted*,PxU32> offsets(0);
     PxU64 potential=0,hullRecords=0;
     bool active[Count]={};
     for(const auto& s:shapes)
     {
         active[s.kind]=true;
+        if(s.kind==Sdf)
+        {
+            if(!s.fields || (atlas && atlas!=s.fields)) return false;
+            atlas=s.fields;
+        }
         if(s.kind==Terrain)
         {
             if(!s.mesh || !cache.collect(s.mesh)) return false;
@@ -103,9 +122,10 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
        !bind(Capsule,capsules,capsuleCode,sizeof(capsuleCode)) ||
        !bind(Box,boxes,boxCode,sizeof(boxCode)) ||
        !bind(Hull,hulls,hullCode,sizeof(hullCode))) return false;
-    indirect=active[Terrain];
+    terrainActive=active[Terrain];
+    indirect=terrainActive || active[Sdf];
     if(!cache.prepare()) return false;
-    if(indirect)
+    if(terrainActive)
     {
         static const PxU32 terrainCode[]={
 #include "VolumeTerrain.inl"
@@ -116,6 +136,16 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
         terrain.updateBindings(bindings,4);
     }
     else if(!cache.publish()) return false;
+    if(atlas)
+    {
+        static const PxU32 sdfCode[]={
+#include "VolumeSdf.inl"
+        };
+        if(!fieldsPass.pipeline && !fieldsPass.create(sdfCode,sizeof(sdfCode),sizeof(args),4)) return false;
+        if(!atlas->recordAtlas(target)) return false;
+        const Buffer* bindings[]={&model,&state,&atlas->fields(),&contacts};
+        fieldsPass.updateBindings(bindings,4);
+    }
     // The immutable upload lives after the full contact reservation. Keep
     // one copy per mesh across all transforms in this submission.
     for(PxU32 i=0;i<offsets.size();++i)
@@ -142,7 +172,8 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
     for(const auto& s:shapes)
     {
         if(s.kind!=group) continue;
-        const PxU32 base=s.kind==Terrain?cache.base(s.mesh):s.kind==Hull?PxU32(contactBytes/16)+offsets.find(s.mesh)->second:0;
+        if(s.kind==Sdf && s.fieldIndex>=atlas->fieldSlots()) return false;
+        const PxU32 base=s.kind==Sdf?s.fieldIndex:s.kind==Terrain?cache.base(s.mesh):s.kind==Hull?PxU32(contactBytes/16)+offsets.find(s.mesh)->second:0;
         args={p.n,p.tets,p.m,p.collisionTets,p.entries,0,0,slots,s.begin,s.count,s.mode,p.dt,
               s.originDistance,s.rotation,s.friction,s.bias,s.rest,s.radius,s.extents,base,s.scaleRotation};
         dispatch(target,0,s.count,s.kind);

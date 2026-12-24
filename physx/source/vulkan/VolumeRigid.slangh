@@ -17,8 +17,24 @@ struct Push
 [[vk::binding(1,0)]] StructuredBuffer<uint4> state;
 [[vk::binding(3,0)]] RWStructuredBuffer<uint4> contacts;
 #ifdef PX_VOLUME_TERRAIN
+#ifdef PX_VOLUME_SDF
+[[vk::binding(2,0)]] StructuredBuffer<uint> atlas;
+#else
 [[vk::binding(2,0)]] StructuredBuffer<uint4> geometry;
+#endif
 void fail(uint reason) { InterlockedOr(contacts[0].y,reason); }
+void rawContact(uint face,float3 x,float3 normal,float sep)
+{
+    uint ticket;
+    InterlockedAdd(contacts[0].x,1,ticket);
+    if(ticket>=p.slots) { fail(0x1000000); return; }
+    // The mapping pass reuses the regular solver bindings. Raw contacts
+    // have a tag above the inactive and active states (0 and 1).
+    uint at=1+4*ticket;
+    contacts[at]=uint4(face,2+p.mode,asuint(p.friction),asuint(p.bias));
+    contacts[at+1]=asuint(float4(x,p.rest));
+    contacts[at+2]=asuint(float4(normal,sep));
+}
 #else
 [[vk::binding(2,0)]] RWStructuredBuffer<uint4> work;
 #include "VolumeMapping.slangh"

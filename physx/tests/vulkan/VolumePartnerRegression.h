@@ -12,6 +12,10 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
     const PxU32 n=interior?729u:4u,words=16*n+8,frames=interior?4u:32u;
     std::vector<float> ref(words),data(words);
     const bool terrain=kind==VolumePartner::Mesh || kind==VolumePartner::Field;
+    const bool sdfPair=kind==VolumePartner::SdfPair;
+    std::ifstream material;
+    float diagnostic[72]={};
+    if(sdfPair) material.open(path.substr(0,path.find_last_of("/\\")+1)+"volume-sdf-material-v1.ref",std::ios::binary);
     PxU32 outside=0,checked=0;
     float maximum=0;
     std::ifstream trace(path.substr(0,path.find_last_of("/\\")+1)+test.trace,std::ios::binary);
@@ -97,7 +101,7 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                 if(!(mode&8) && f==1) scene.scene->removeActor(*floor.body);
                 if(!(mode&8) && f==3 && !scene.scene->addActor(*floor.body)) return false;
             }
-            if(kind==VolumePartner::HullPair)
+            if(kind==VolumePartner::HullPair || kind==VolumePartner::SdfPair)
             {
                 if(f==8) scene.scene->removeActor(*ball.body);
                 if(f==12 && !scene.scene->addActor(*ball.body)) return false;
@@ -130,6 +134,7 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                 if(!PxDownloadVulkanVolumeData(*a.body,view,PxDeformableVolumeDataFlag::eALL)) return false;
                 auto b=a.body->getWorldBounds(1.f);
                 if((!twin || !i) && !trace.read(reinterpret_cast<char*>(ref.data()),words*sizeof(float))) return false;
+                if(sdfPair && (!twin || !i) && !material.read(reinterpret_cast<char*>(diagnostic),sizeof(diagnostic))) return false;
                 std::memcpy(data.data(),a.p,16*n);
                 std::memcpy(data.data()+4*n,a.v,16*n);
                 std::memcpy(data.data()+8*n,a.c,16*n);
@@ -144,14 +149,27 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                     // or more contacts, both GPU schedules can change the FP32
                     // accumulation order between otherwise identical runs.
                     const bool dense=terrain && mode>=16;
-                    if(terrain && i==0)
+                    // The stock SDF writer leaves the material index unset.
+                    // Compare all components against both captures. A stock
+                    // mismatch still fails the run after subsequent suites.
+                    if(sdfPair)
+                    {
+                        const float delta=PxAbs(data[j]-diagnostic[j]);
+                        if(!PxIsFinite(delta) || delta>1.e-5f)
+                        {
+                            std::printf("SDF material mismatch mode %u frame %u actor %u word %u got %.9g expected %.9g\n",
+                                        mode,f,i,j,data[j],diagnostic[j]);
+                            return false;
+                        }
+                    }
+                    if((terrain || sdfPair) && i==0)
                     {
                         ++checked;
                         maximum=PxMax(maximum,err);
                         if(err>1.e-5f) ++outside;
                     }
                     const bool invariant=(j<64 && (j>=48 || (j%4)==3)) || j>=70;
-                    if(!PxIsFinite(err) || (err>1.e-5f && (!dense || invariant)))
+                    if(!PxIsFinite(err) || (err>1.e-5f && ((!dense && !sdfPair) || invariant)))
                     {
                         std::printf("volume %s mismatch mode %u frame %u actor %u word %u got %.9g expected %.9g\n",name,mode,f,i,j,data[j],ref[j]);
                         return false;
@@ -191,10 +209,15 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         std::puts("Volume interior: 3072 tetrahedra, 40 CUDA frames, 466880 components passed");
         return true;
     }
-    if(terrain)
+    if(terrain || sdfPair)
     {
-        if(checked!=110592) return false;
-        std::printf("Volume %s sparse: 512 CUDA frames, 36864 components passed\n",name);
+        if(checked!=(sdfPair?36864u:110592u)) return false;
+        if(sdfPair)
+        {
+            if(material.tellg()!=bytes || material.peek()!=std::char_traits<char>::eof() || material.bad()) return false;
+            std::puts("Volume SDF instances: 512 CUDA material diagnostic frames, 36864 components passed");
+        }
+        else std::printf("Volume %s sparse: 512 CUDA frames, 36864 components passed\n",name);
         std::printf("Volume %s full: %u/%u above 1e-5, max %.9g, parity %s\n",
                     name,outside,checked,maximum,outside?"FAILED":"passed");
         if(!trajectoryDifferences) return outside==0;
@@ -209,6 +232,11 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
     if(mixed)
     {
         std::puts("Volume mixed contacts: 768 CUDA frames, 110592 components, two volumes, plane and sphere passed");
+        return true;
+    }
+    if(kind==VolumePartner::Sdf)
+    {
+        std::puts("Volume SDF: 2048 CUDA frames, 147456 components, dense and sparse 8/16/32 passed");
         return true;
     }
     if(kind==VolumePartner::Hull)
@@ -248,11 +276,11 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
 
 static bool volumeGuard(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
 {
-    for(PxU32 mode=0;mode<12;++mode)
+    for(PxU32 mode=0;mode<16;++mode)
     {
         const bool overflow=(mode&2)!=0;
-        const VolumePartner kind=mode>=8?VolumePartner::Field:mode>=4?VolumePartner::Mesh:VolumePartner::Plane;
-        const PxU32 capacity=mode>=8?34u:mode>=4?4u:3u;
+        const VolumePartner kind=mode>=12?VolumePartner::SdfPair:mode>=8?VolumePartner::Field:mode>=4?VolumePartner::Mesh:VolumePartner::Plane;
+        const PxU32 capacity=mode>=12?2u:mode>=8?34u:mode>=4?4u:3u;
         ParticleSceneMaterials::Dispatcher dispatcher;
         PxSceneDesc desc(sdk.getTolerancesScale());
         desc.gravity=PxVec3(-9.8125f,0,0);
@@ -265,7 +293,7 @@ static bool volumeGuard(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
         struct Trial
         {
             PxScene* scene=nullptr;
-            PxRigidStatic* floor=nullptr;
+            PxRigidStatic *floor=nullptr,*second=nullptr;
             PxDeformableVolumeMesh* asset=nullptr;
             PxDeformableVolume* body=nullptr;
             PxVec4 *p=nullptr,*v=nullptr,*c=nullptr,*r=nullptr;
@@ -274,13 +302,18 @@ static bool volumeGuard(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
                 PxFreeVulkanVolumeHostMirror(p,v,c,r);
                 PX_RELEASE(body);
                 PX_RELEASE(asset);
+                PX_RELEASE(second);
                 PX_RELEASE(floor);
                 PX_RELEASE(scene);
             }
         } t;
         t.scene=PxCreateVulkanScene(sdk,desc,ctx);
         if(!t.scene) return false;
-        t.floor=volumeGround(sdk,*t.scene,mode>=8?32:mode>=4?16:0,kind);
+        if(mode>=12)
+        {
+            if(!volumeObstacles(sdk,*t.scene,kind,mode&1,t.floor,t.second)) return false;
+        }
+        else t.floor=volumeGround(sdk,*t.scene,mode>=8?32:mode>=4?16:0,kind);
         t.body=PxCreateVulkanDeformableVolume(sdk,ctx);
         if(!t.body || !t.floor || !attachPartner(sdk,*t.scene,*t.body,0,mode,t.asset)) return false;
         PxDeformableVolumeExt::allocateAndInitializeHostMirror(*t.body,nullptr,t.p,t.v,t.c,t.r);
@@ -321,6 +354,7 @@ static bool volumeGuard(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
            std::memcmp(initial+8,t.c,64) || std::memcmp(initial+12,t.r,64)) return false;
         if(!overflow && (!t.scene->simulate(1.f/128.f) || !t.scene->fetchResults(true,&status) || status)) return false;
     }
+    std::puts("Volume SDF capacity: 2 contacts, exact fit, overflow and publication passed");
     std::puts("Volume mesh and field capacity: 4 and 34 contacts, exact fit, overflow and publication passed");
     std::puts("Volume plane capacity: exact fit, overflow, publication and reversible preflight passed");
     return true;

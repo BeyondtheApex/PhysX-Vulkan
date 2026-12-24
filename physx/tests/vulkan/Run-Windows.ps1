@@ -257,6 +257,8 @@ $volumePartnerFiles = [ordered]@{
     mesh     = @("volume-mesh-v1.ref",442368)
     field    = @("volume-field-v1.ref",442368)
     interior = @("volume-interior-v1.ref",1867520)
+    sdf      = @("volume-sdf-v1.ref",589824)
+    sdfpair  = @("volume-sdf-pair-v1.ref",147456)
 }
 
 function New-VolumeSceneReference {
@@ -306,6 +308,12 @@ function New-VolumeSceneReference {
     if($LASTEXITCODE){throw 'FEM CUDA grid stress diagnostic failed'}
     cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG "/I$Workspace/upstream/PhysX/physx/include" "$PSScriptRoot/VolumePairReference.cpp" "/Fo$build/volumepair.obj" "/Fe$bin/volumepair.exe" /link "/LIBPATH:$bin" PhysXCooking_64.lib PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXExtensions_static_64.lib
     if($LASTEXITCODE) {throw 'FEM compile failed'}
+    $probe="$build/sdf-texture"
+    nvcc -std=c++17 "-arch=sm_$CudaArch" -O3 "$PSScriptRoot/SDFTextureReference.cu" -o "$probe.exe"
+    if($LASTEXITCODE) { throw "SDF texture reference compilation failed" }
+    & "$probe.exe" "$tmp.texture"
+    if($LASTEXITCODE -or (Get-Item "$tmp.texture").Length -ne 4456448) { throw "SDF texture capture failed" }
+    [IO.File]::Move("$tmp.texture","$build/sdf-texture-v1.ref",$true)
     foreach($kind in $volumePartnerFiles.Keys) {
         $name,$bytes=$volumePartnerFiles[$kind]
         $log="$tmp.$kind.log"
@@ -314,6 +322,8 @@ function New-VolumeSceneReference {
            (Get-Item $tmp).Length -ne $bytes) {throw "Incomplete CUDA volume $kind trace"}
         [IO.File]::Move($tmp,"$build/$name",$true)
     }
+    python -I "$PSScriptRoot/VolumeSdfDiagnostic.py" "$build" "$bin"
+    if($LASTEXITCODE){throw 'FEM CUDA SDF material diagnostic failed'}
 }
 
 function New-VolumeReference([ValidateSet("Motion","Elastic","Voxel","Stress","Tree","Response")] [string]$kind) {
@@ -465,18 +475,21 @@ function Invoke-ParticleRegression {
                  "volume-response-v1.ref"=3669726;"volume-self-v1.ref"=67680;"volume-self-reports-v1.ref"=4096;
                  "volume-grid-v1.ref"=3079344;"volume-grid-reports-v1.ref"=2048;"volume-grid-stress-v1.ref"=7077888}
     foreach($entry in $volumePartnerFiles.Values) { $gridFiles[$entry[0]]=$entry[1] }
+    $gridFiles["volume-sdf-material-v1.ref"]=147456
+    $gridFiles["sdf-texture-v1.ref"]=4456448
     foreach($grid in $gridFiles.Keys) {
         $gridRef=Join-Path (Split-Path -Parent $primitiveRef) $grid
         if(!(Test-Path -LiteralPath $gridRef -PathType Leaf) -or (Get-Item $gridRef).Length -ne $gridFiles[$grid]) {
             throw "Missing or truncated CUDA grid reference: $gridRef"
         }
     }
-    foreach($name in 'VolumeResponse','VolumeSelf','VolumePair','VolumeRigid','VolumeSphere','VolumeCapsule','VolumeBox','VolumeHull','VolumeTerrain') {
+    foreach($name in 'VolumeResponse','VolumeSelf','VolumePair','VolumeRigid','VolumeSphere','VolumeCapsule','VolumeBox','VolumeHull','VolumeTerrain','VolumeSdf','VolumeSolve') {
         $contact=spirv-dis "$build/vulkan/$name.spv"
         if ($LASTEXITCODE -or !($contact -match ' Fma ') -or !($contact -match 'OpAtomicOr') -or
             ($contact -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform') -or
-            ($name -in 'VolumeResponse','VolumeRigid','VolumeCapsule','VolumeBox','VolumeHull','VolumeTerrain' -and !($contact -match 'NoContraction')) -or
-            ($name -in 'VolumeResponse','VolumeRigid' -and !($contact -match 'OpAtomicCompareExchange'))) {
+            ($name -in 'VolumeResponse','VolumeRigid','VolumeCapsule','VolumeBox','VolumeHull','VolumeTerrain','VolumeSdf','VolumeSolve' -and !($contact -match 'NoContraction')) -or
+            ($name -in 'VolumeRigid','VolumeTerrain','VolumeSdf' -and !($contact -match 'OpAtomicIAdd')) -or
+            ($name -in 'VolumeResponse','VolumeSolve' -and !($contact -match 'OpAtomicCompareExchange'))) {
             throw "$name lost portable FP32 geometry or validated contact writes"
         }
     }
@@ -583,7 +596,13 @@ function Invoke-ParticleRegression {
     cl /nologo /c /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_SUPPORT_VULKAN_PHYSX=1 /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleBoxReference.cpp" "/Fo$build/particle-box.obj"
     if ($LASTEXITCODE) { throw 'Public particle scene build failed' }
     $island = 'VolumeSelf','VolumeResponse','VolumeTree','VolumeStress','VolumeMotion','VolumePlan','VolumeStreams','DeformableMaterials','ParticleIsland','ScenePoses','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ArticulationInertia','SDFContacts','SDFTriangles','SDFQueue','SDFMeshes','SDFPatches' | ForEach-Object { "$objects/$_.cpp.obj" }
-    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$sdk/source/lowlevelaabb/include" "/I$sdk/source/common/src" "/I$sdk/source/geomutils/src" "/I$sdk/source/geomutils/include" "/I$sdk/source/geomutils/src/mesh" "/I$sdk/source/geomutils/src/common" "/I$sdk/source/common/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link @island "$build/particle-box.obj" PhysXCooking_64.lib PhysXExtensions_static_64.lib "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/ParticlePredict.cpp.obj" "$objects/ParticleDensity.cpp.obj" "$objects/ParticleFrame.cpp.obj" "$objects/ParticleTransfer.cpp.obj" "$objects/ParticleSimulation.cpp.obj" "$objects/ParticleDiffuse.cpp.obj" "$objects/ParticlePrimitives.cpp.obj" "$objects/ParticleConstraints.cpp.obj" "$objects/ParticleBindings.cpp.obj" "$objects/ParticleParameters.cpp.obj" "$objects/ParticleBounds.cpp.obj" "$objects/ParticleMaterials.cpp.obj" "$objects/BroadPhase.cpp.obj" "$build/sdk_source_bin/CMakeFiles/LowLevelAABB.dir/__/__/lowlevelaabb/src/BpFiltering.cpp.obj" PhysX_64.lib PhysXCommon_64.lib "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
+    slangc "$PSScriptRoot/SDFTexture.slang" -I "$sdk/source/vulkan" -entry main -stage compute -target spirv -profile spirv_1_5 -fp-mode precise -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5 -o "$build/SDFTexture.spv"
+    if($LASTEXITCODE){throw "SDF texture shader compilation failed"}
+    spirv-val --target-env vulkan1.2 "$build/SDFTexture.spv"
+    if($LASTEXITCODE){throw "Invalid SDF texture probe"}
+    cmake "-DINPUT=$build/SDFTexture.spv" "-DOUTPUT=$build/vulkan/SDFTexture.inl" -P "$sdk/source/vulkan/Embed.cmake"
+    if($LASTEXITCODE){throw "SDF texture shader embedding failed"}
+    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$build/vulkan" "/I$sdk/include" "/I$sdk/source/vulkan" "/I$sdk/source/lowlevelaabb/include" "/I$sdk/source/common/src" "/I$sdk/source/geomutils/src" "/I$sdk/source/geomutils/include" "/I$sdk/source/geomutils/src/mesh" "/I$sdk/source/geomutils/src/common" "/I$sdk/source/common/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link @island "$build/particle-box.obj" PhysXCooking_64.lib PhysXExtensions_static_64.lib "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/ParticlePredict.cpp.obj" "$objects/ParticleDensity.cpp.obj" "$objects/ParticleFrame.cpp.obj" "$objects/ParticleTransfer.cpp.obj" "$objects/ParticleSimulation.cpp.obj" "$objects/ParticleDiffuse.cpp.obj" "$objects/ParticlePrimitives.cpp.obj" "$objects/ParticleConstraints.cpp.obj" "$objects/ParticleBindings.cpp.obj" "$objects/ParticleParameters.cpp.obj" "$objects/ParticleBounds.cpp.obj" "$objects/ParticleMaterials.cpp.obj" "$objects/BroadPhase.cpp.obj" "$build/sdk_source_bin/CMakeFiles/LowLevelAABB.dir/__/__/lowlevelaabb/src/BpFiltering.cpp.obj" PhysX_64.lib PhysXCommon_64.lib "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan particle regression compilation failed' }
     & "$bin/particles.exe" $ParticleReference 2>&1 | Tee-Object -FilePath "$build/particles.log"
     $particleStatus=$LASTEXITCODE
@@ -591,7 +610,7 @@ function Invoke-ParticleRegression {
         throw "See $build/particles.log"
     }
     # Finish the independent TGS checks before reporting trajectory errors.
-    $script:terrainMismatch=$particleStatus -eq 7
+    $script:volumeMismatch=$particleStatus -eq 7
 }
 function New-TgsReference {
     $build = "$OutputRoot/cuda"
@@ -1062,7 +1081,7 @@ if (!$VulkanOnly) {
     New-TgsReference
     $TgsReference = "$OutputRoot/cuda/tgs.ref"
 }
-$script:terrainMismatch=$false
+$script:volumeMismatch=$false
 if ($ParticleReference) { Invoke-ParticleRegression }
 if ($TgsReference) { Invoke-TgsRegression $TgsReference }
-if ($script:terrainMismatch) { throw "FEM mesh/heightfield CUDA trajectory mismatch. See $OutputRoot/vk/particles.log" }
+if ($script:volumeMismatch) { throw "FEM mesh/heightfield/SDF CUDA trajectory mismatch. See $OutputRoot/vk/particles.log" }

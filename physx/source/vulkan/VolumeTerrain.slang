@@ -62,15 +62,7 @@ void collide(uint face,Tetra t,Triangle tri,bool field)
     precise float3 normal=field?n:dir*rsqrt(sq(dir));
     float sep=projection(delta,normal);
     if(!all(isfinite(normal)) || sq(normal)==0 || !isfinite(sep)) { fail(0x800000); return; }
-    uint ticket;
-    InterlockedAdd(contacts[0].x,1,ticket);
-    if(ticket>=p.slots) { fail(0x1000000); return; }
-    // The mapping pass reuses the regular solver bindings. Raw contacts
-    // have a tag above the inactive and active states (0 and 1).
-    uint at=1+4*ticket;
-    contacts[at]=uint4(face,2+p.mode,asuint(p.friction),asuint(p.bias));
-    contacts[at+1]=asuint(float4(x,p.rest));
-    contacts[at+2]=asuint(float4(normal,sep));
+    rawContact(face,x,normal,sep);
 }
 
 void fieldScan(uint face,Tetra t,uint4 h,float3 lo,float3 hi)

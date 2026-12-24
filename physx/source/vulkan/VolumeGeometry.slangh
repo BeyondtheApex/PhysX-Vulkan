@@ -25,7 +25,24 @@ float3 nearest(float3 x,float3 a,float3 b,float3 c)
     if(vb<=0 && d2>=0 && d6<=0) return fma(ac,(d2/(d2-d6)).xxx,a);
     float va=fma(d3,d6,-d5*d4);
     if(va<=0 && d4>=d3 && d5>=d6)
+    {
+#ifdef PX_VOLUME_SDF
+        precise float u=d4-d3,v=d5-d6;
+        precise float weight=u*(1.f/(u+v));
+        return fma(c-b,weight.xxx,b);
+#else
         return fma(c-b,((d4-d3)/((d4-d3)+(d5-d6))).xxx,b);
+#endif
+    }
     float denom=1.f/(va+vb+vc);
+#ifdef PX_VOLUME_SDF
+    // Projection onto the four faces of the unit simplex uses only
+    // 0 and +/-1 edge components. Round each weight before subtracting
+    // it from 1. Contracting the products changes later SDF samples.
+    precise float v=vb*denom,w=vc*denom;
+    precise float3 projected=a+ab*v+ac*w;
+    return projected;
+#else
     return fma(ac,(vc*denom).xxx,fma(ab,(vb*denom).xxx,a));
+#endif
 }

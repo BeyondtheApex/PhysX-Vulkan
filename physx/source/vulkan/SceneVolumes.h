@@ -31,7 +31,7 @@ public:
     ~SceneVolumes();
     bool hasFrame() const { return !frames.empty(); }
     void remove(NpDeformableVolume& actor);
-    bool collect(IG::SimpleIslandManager&,PxsContext&);
+    bool collect(IG::SimpleIslandManager&,PxsContext&,SceneSDF&);
     bool capture(NpScene&,PxDeformableVolume* const*,PxU32,bool tgs,bool substeps,float dt);
     bool run(PxU32& error);
 };

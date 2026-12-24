@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneVolumes.h"
+#include "SceneSDF.h"
 #include "SceneVolumeContacts.h"
 #include "VolumeTree.h"
 #include "GuBV32.h"
@@ -34,7 +35,7 @@ bool supportsVolumeStatic(const PxGeometry& geometry)
         {
             const auto& g=static_cast<const PxTriangleMeshGeometry&>(geometry);
             const auto& m=*static_cast<const Gu::TriangleMesh*>(g.triangleMesh);
-            return g.isValid() && !g.triangleMesh->getSDF() && m.mGRB_BV32Tree && m.mGRB_triIndices && m.mGRB_triAdjacencies && m.mGRB_faceRemap;
+            return g.isValid() && (g.triangleMesh->getSDF() || (m.mGRB_BV32Tree && m.mGRB_triIndices && m.mGRB_triAdjacencies && m.mGRB_faceRemap));
         }
         case PxGeometryType::eHEIGHTFIELD:
             return static_cast<const PxHeightFieldGeometry&>(geometry).isValid();
@@ -449,7 +450,7 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
     return true;
 }
 
-bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll)
+bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll,SceneSDF& sdf)
 {
     const auto& islandSim=manager.getAccurateIslandSim();
     for(PxU32 i=0;i<islandSim.getNbActiveIslands();++i)
@@ -483,6 +484,7 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll)
                     PxVec3 extents(PxZero);
                     PxVec4 scaleRotation(0,0,0,1);
                     PxRefCounted* mesh=nullptr;
+                    PxU32 slot=PX_MAX_U32;
                     switch(geometry.getType())
                     {
                         case PxGeometryType::ePLANE: kind=VolumeRigid::Plane; break;
@@ -517,6 +519,12 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll)
                             kind=VolumeRigid::Terrain;
                             const auto& g=static_cast<const PxTriangleMeshGeometry&>(geometry);
                             mesh=g.triangleMesh;
+                            if(g.triangleMesh->getSDF())
+                            {
+                                kind=VolumeRigid::Sdf;
+                                slot=sdf.indexOf(other.getCore());
+                                if(slot==PX_MAX_U32) return false;
+                            }
                             extents=g.scale.scale;
                             const auto& axes=g.scale.rotation;
                             scaleRotation=PxVec4(axes.x,axes.y,axes.z,axes.w);
@@ -543,7 +551,7 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll)
                     const auto& q=pose.q;
                     if(!PxIsFinite(rest) || !PxIsFinite(dist) || !shapes.pushBack(VolumeRigid::Shape{
                         PxVec4(pose.p,dist),PxVec4(q.x,q.y,q.z,q.w),
-                        a,m.fricCombineMode,kind,m.dynamicFriction,v.getCore().getMaxPenetrationBias(),rest,radius,extents,scaleRotation,mesh,0,0}))
+                        a,m.fricCombineMode,kind,m.dynamicFriction,v.getCore().getMaxPenetrationBias(),rest,radius,extents,scaleRotation,mesh,kind==VolumeRigid::Sdf?&sdf:nullptr,slot,0,0}))
                         return false;
                 }
             }
