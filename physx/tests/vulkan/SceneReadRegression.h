@@ -66,6 +66,7 @@ struct Client
     VkCommandBuffer cmds[3]={};
     VkSemaphore producer=VK_NULL_HANDLE,consumer=VK_NULL_HANDLE;
     VkFence fence=VK_NULL_HANDLE;
+    bool pending=false;
     PxVulkanRigidRead request;
     static constexpr unsigned guard=0xcdcdcdcd;
     bool init(DeviceContext& ctx)
@@ -132,6 +133,7 @@ struct Client
         info.signalSemaphoreCount=1;
         info.pSignalSemaphores=&producer;
         if(PxSubmitVulkan(ctx,info)!=VK_SUCCESS) return false;
+        pending=true;
         PxVulkanRigidWrite w;
         w.indices=request.indices;
         w.indexBytes=request.indexBytes;
@@ -156,6 +158,7 @@ struct Client
         if(PxSubmitVulkan(ctx,info,fence)!=VK_SUCCESS ||
            vkWaitForFences(device,1,&fence,VK_TRUE,10000000000ull)!=VK_SUCCESS ||
            vkResetFences(device,1,&fence)!=VK_SUCCESS) return false;
+        pending=false;
         if(success!=(status==0) || words[count+1]!=status || completion!=status)
         {
             std::fprintf(stderr,"Write status %08x expected %08x\n",words[count+1],status);
@@ -175,6 +178,7 @@ struct Client
         info.signalSemaphoreCount=1;
         info.pSignalSemaphores=&producer;
         if(PxSubmitVulkan(ctx,info)!=VK_SUCCESS) return false;
+        pending=true;
         auto r=request;
         r.wait=producer;
         r.signal=async ? consumer : VK_NULL_HANDLE;
@@ -203,6 +207,7 @@ struct Client
         if(PxSubmitVulkan(ctx,info,fence)!=VK_SUCCESS ||
            vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX)!=VK_SUCCESS ||
            vkResetFences(device,1,&fence)!=VK_SUCCESS) return false;
+        pending=false;
         const auto* raw=static_cast<unsigned*>(host.mapped)+count;
         if(raw[1]!=(invalid ? 1u<<24 : 0u)) return false;
         for(unsigned i=0;i<size;++i)
@@ -218,6 +223,9 @@ struct Client
     }
     ~Client()
     {
+        // An API rejection before submission does not consume the test
+        // producer semaphore. Drain outstanding work only on early exit.
+        if(pending) vkDeviceWaitIdle(device);
         if(pool) vkDestroyCommandPool(device,pool,nullptr);
         if(fence) vkDestroyFence(device,fence,nullptr);
         if(producer) vkDestroySemaphore(device,producer,nullptr);
@@ -259,6 +267,10 @@ bool edgeCases(PxPhysics& physics,DeviceContext& ctx)
     auto* scene=PxCreateVulkanScene(physics,d,ctx);
     if(!scene) return false;
     Results r={};
+    {
+        Client rejected;
+        if(!rejected.init(ctx) || rejected.write(ctx,*scene,r,0,1) || !rejected.pending) return false;
+    }
     auto hostRejected=[&](PxVulkanRigidRead request) {
         return !PxGetVulkanRigidDynamicData(*scene,ctx,request);
     };
