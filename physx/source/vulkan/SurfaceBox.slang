@@ -186,7 +186,7 @@ void main(uint3 group:SV_GroupID,uint tid:SV_GroupIndex)
             float mu=friction(mat.x,asfloat(face.w),asuint(mat.y));
             precise float pen=(sep-mat.z)+mass(movement(face.xyz,weights),world);
             uint slot=offsets[tile]+countbits(selected[tile]&((1u<<lane)-1));
-            storeRow(slot,0x80000000u|j,world,pen,mu,weights);
+            storeRow(slot,0x80000000u|j,world,pen,mu,weights,asuint(mat.y),boxRotate(q,hit[tid].xyz)+center.xyz);
         }
         GroupMemoryBarrierWithGroupSync();
     }

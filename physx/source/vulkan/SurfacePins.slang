@@ -187,11 +187,12 @@ void roundContact(uint i)
         float3 n=unitOrZero(fma(end-start,hit.yyy,start)-witness);
         float mu=friction(mat.x,asfloat(face.w),asuint(mat.y));
         precise float pen=((sqrt(hit.x)-mat.w)-mat.z)+mass(movement(face.xyz,w),n);
-        writeRow(0x80000000u|j,n,pen,mu,w);
+        writeRow(0x80000000u|j,n,pen,mu,w,asuint(mat.y),fma(-n,mat.www,fma(end-start,hit.yyy,start)));
         return;
     }
     precise float2 st;
-    precise float3 v=closest(center.xyz,a,b,c,st)-center.xyz;
+    precise float3 witness=closest(center.xyz,a,b,c,st);
+    precise float3 v=witness-center.xyz;
     float bound=mat.w+center.w;
     precise float d2=sq(v);
     if(!isfinite(d2)) { fail(8192); return; }
@@ -208,7 +209,7 @@ void roundContact(uint i)
     precise float3 w=float3(1.f-st.x-st.y,st);
     float mu=friction(mat.x,asfloat(face.w),asuint(mat.y));
     precise float pen=((d-mat.w)-mat.z)+mass(movement(face.xyz,w),n);
-    writeRow(0x80000000u|j,n,pen,mu,w);
+    writeRow(0x80000000u|j,n,pen,mu,w,asuint(mat.y),fma(-n,mat.www,center.xyz));
 }
 // The stock vertex path uses spherebox with radius zero, including
 // nearest-face selection for a vertex already inside the solid.
@@ -239,12 +240,13 @@ void boxVertex(uint i)
     {
         float inv=rsqrt(d2);
         n=r*inv;
-        dist=1.f/inv;
+        // Preserve the rounded reciprocal square root before taking its inverse.
+        dist=inverseLength(inv);
     }
     n=-boxRotate(q,n);
     float mu=friction(mat.x,asfloat(pins[1+j/4][j%4]),asuint(mat.y));
     float pen=(dist-mat.z)+mass(state[2*p.n+j].xyz,n);
-    writeRow(j,n,pen,mu,float3(1,0,0));
+    writeRow(j,n,pen,mu,float3(1,0,0),asuint(mat.y),state[j].xyz+n*dist);
 }
 // Each plane tests the current predicted position of every vertex.
 // Compact contacts before the indirect count and solve dispatches.
@@ -272,7 +274,21 @@ void generate(uint i)
     float3 normal=-axis(q);
     float mu=friction(mat.x,asfloat(pins[1+j/4][j%4]),asuint(mat.y));
     float pen=(dist-mat.z)+mass(state[2*p.n+j].xyz,normal);
-    writeRow(j,normal,pen,mu,float3(1,0,0));
+    writeRow(j,normal,pen,mu,float3(1,0,0),asuint(mat.y),state[j].xyz);
+}
+// Prescribed velocities stay fixed during a solve. Linear locks affect
+// displacement only. Angular locks apply later during pose integration.
+void advanceMotion(uint i)
+{
+    if(i>=p.drivers) return;
+    uint base=motionBase()+5*i;
+    uint locks=pins[base].w;
+    float3 v=asfloat(pins[base+1].xyz),omega=asfloat(pins[base+2].xyz);
+    if((locks&1)!=0) v.x=0;
+    if((locks&2)!=0) v.y=0;
+    if((locks&4)!=0) v.z=0;
+    pins[base+3].xyz=asuint(fma(v,p.dt.xxx,asfloat(pins[base+3].xyz)));
+    pins[base+4].xyz=asuint(fma(omega,p.dt.xxx,asfloat(pins[base+4].xyz)));
 }
 void solve(uint i)
 {
@@ -290,10 +306,28 @@ void solve(uint i)
         w=asfloat(pins[at+2].xyz);
     }
     float4 n=asfloat(pins[at+1]);
-    float3 rel=-movement(ids,w);
+    float3 v=0,omega=0,dx=0,da=0,arm=0;
+    float clampPen=p.pen;
+    if(p.drivers!=0)
+    {
+        uint4 motion=pins[at+(p.faceShapes!=0?3:2)];
+        uint base=motion.w;
+        if(base!=0)
+        {
+            arm=asfloat(motion.xyz);
+            v=asfloat(pins[base+1].xyz);
+            clampPen=max(clampPen,asfloat(pins[base+1].w));
+            omega=asfloat(pins[base+2].xyz);
+            dx=asfloat(pins[base+3].xyz);
+            da=asfloat(pins[base+4].xyz);
+        }
+    }
+    float3 rel=dx-movement(ids,w);
     float3 inv=float3(state[2*p.n+ids.x].w,state[2*p.n+ids.y].w,state[2*p.n+ids.z].w);
     float invDt=1.f/p.dt;
-    float cn=max(p.pen,(n.w+inner(rel,n.xyz))*invDt);
+    float3 rn=wedge(arm,n.xyz);
+    float vn=inner(v,n.xyz)+inner(omega,rn);
+    float cn=max(clampPen,(n.w+inner(rel,n.xyz)+inner(da,rn))*invDt)+vn;
     if(!isfinite(cn)) { fail(8192); return; }
     if(p.stage==6)
     {
@@ -310,7 +344,9 @@ void solve(uint i)
     float old=asfloat(item.w);
     float dn=max(-cn*mult,-old);
     float3 right=tangentAxis(n.xyz),up=wedge(n.xyz,right);
-    float2 ct=float2(inner(right,rel),inner(up,rel))*invDt;
+    float3 rt=wedge(arm,right),ru=wedge(arm,up);
+    float2 velocity=float2(inner(v,right)+inner(omega,rt),inner(v,up)+inner(omega,ru));
+    float2 ct=fma(float2(inner(right,rel)+inner(da,rt),inner(up,rel)+inner(da,ru)),invDt.xx,velocity);
     precise float3 tangentVel=fma(right,ct.xxx,up*ct.y);
     float len2=sq(tangentVel);
     float3 tangent=0;
@@ -345,6 +381,7 @@ void main(uint3 id:SV_DispatchThreadID)
         }
         return;
     }
+    if(p.stage==8) { advanceMotion(i); return; }
     if(p.stage>=6) { solve(i); return; }
     if(p.stage<3)
     {

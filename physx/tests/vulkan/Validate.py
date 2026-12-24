@@ -13,9 +13,9 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parent
-PROGRAMS = ("sdf_builder.exe", "skinning.exe", "anisotropy.exe", "smoothing.exe", "array_converter.exe", "particle_client.exe", "bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
+PROGRAMS = ("surface_kinematic.exe", "sdf_builder.exe", "skinning.exe", "anisotropy.exe", "smoothing.exe", "array_converter.exe", "particle_client.exe", "bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
             "PhysXFoundation_64.dll", "PhysXCooking_64.dll")
-REFERENCES = ("sdf-builder-v1.ref", "deformable-skinning-v1.ref", "anisotropy-v1.ref", "smoothing-v1.ref", "array-converter-v1.ref", "particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "surface-membrane-v1.ref", "surface-shell-v1.ref", "surface-scene-v1.ref", "surface-contact-v1.ref", "surface-self-v1.ref", "surface-pair-v1.ref", "surface-pair-near-v1.ref", "surface-stitch-v1.ref", "surface-patch-v1.ref", "surface-world-v1.ref", "surface-static-v1.ref", "surface-offset-v1.ref", "surface-floor-v1.ref", "surface-corner-v1.ref", "surface-corner-repeat-v1.ref", "surface-ball-v1.ref", "surface-net-v1.ref", "surface-net-repeat-v1.ref", "surface-far-v1.ref", "surface-capsule-v1.ref",
+REFERENCES = ("surface-kinematic-v1.ref", "sdf-builder-v1.ref", "deformable-skinning-v1.ref", "anisotropy-v1.ref", "smoothing-v1.ref", "array-converter-v1.ref", "particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "surface-membrane-v1.ref", "surface-shell-v1.ref", "surface-scene-v1.ref", "surface-contact-v1.ref", "surface-self-v1.ref", "surface-pair-v1.ref", "surface-pair-near-v1.ref", "surface-stitch-v1.ref", "surface-patch-v1.ref", "surface-world-v1.ref", "surface-static-v1.ref", "surface-offset-v1.ref", "surface-floor-v1.ref", "surface-corner-v1.ref", "surface-corner-repeat-v1.ref", "surface-ball-v1.ref", "surface-net-v1.ref", "surface-net-repeat-v1.ref", "surface-far-v1.ref", "surface-capsule-v1.ref",
     "surface-maskplane-v1.ref", "surface-maskball-v1.ref", "surface-maskcapsule-v1.ref", "surface-masknet-v1.ref",
     "surface-box-v1.ref", "surface-tilt-v1.ref", "surface-boxnet-v1.ref", "surface-maskbox-v1.ref", "surface-maskboxnet-v1.ref", "surface-boxnet-repeat-v1.ref", "surface-maskboxnet-repeat-v1.ref",
     "surface-hull-v1.ref", "surface-prism-v1.ref", "surface-cap-v1.ref", "surface-hullnet-v1.ref", "surface-maskprism-v1.ref", "surface-maskhullnet-v1.ref", "surface-hullnet-repeat-v1.ref", "surface-maskhullnet-repeat-v1.ref", "surface-cap-repeat-v1.ref",
@@ -112,6 +112,7 @@ REQUIRED_OUTPUT = {
     "anisotropy": ('Anisotropy cloud: 86832 components', 'Anisotropy full: 166752 components,', ' 0 outliers,'),
     "skinning": ('Skinning CUDA comparison: 0 vectors above 1e-5,', 'Deformable skinning: 1047 normals and 131338 embedded vertices passed'),
     "sdf_builder": ('SDF builder 483248 samples 0 failed checks',),
+    "surface_kinematic": ("Kinematic surface ", "Heightfield cloth first "),
     "smoothing": ("Smoothing fine grid diagnostic Vulkan", "Smoothing cloud: 28944 components", "Smoothing full: 55584 components,", " 0 outliers,"),
     "array_converter": ("Array converter: 6 packed streams, guards and bit patterns passed",),
     "particle_client": ("Renderer device: shared particle buffers and queue lifetime passed", "Diffuse full advection TGS:", "Installed PhysX Vulkan particle client passed"),
@@ -166,8 +167,31 @@ def volume_results(text):
     return results
 
 
+def kinematic_results(text):
+    rows = {}
+    for label, count, peak in re.findall(
+            r"^(Kinematic shape [0-9]+|Heightfield cloth first) (\d+)/14592 above 1e-5 max ([.eE+0-9-]+)\r?$", text, re.M):
+        if label in rows or not 0 <= int(count) <= 14592:
+            return {}
+        try:
+            value = float(peak)
+        except ValueError:
+            return {}
+        if not 0 <= value < float("inf") or (value > 1.e-5) != bool(int(count)):
+            return {}
+        rows[label] = dict(above_1e_5=int(count), max_abs=value, passed=int(count) == 0)
+    if set(rows) != {"Heightfield cloth first", *(f"Kinematic shape {k}" for k in (3, 6, 10, 15, 22, 31, 34, 42))}:
+        return {}
+    total = sum(row["above_1e_5"] for row in rows.values())
+    if re.findall(r"^Kinematic surface (\d+)/131328 above 1e-5\r?$", text, re.M) != [str(total)]:
+        return {}
+    return rows
+
+
 def missing_output(label, text):
     missing = [marker for marker in REQUIRED_OUTPUT[label] if marker not in text]
+    if label == "surface_kinematic" and not kinematic_results(text):
+        missing.append("complete kinematic surface comparisons including both heightfield orders")
     if label == "particles" and len(volume_results(text)) != 65:
         missing.append("complete FEM terrain, SDF, hull and box contacts, self, pair and static surface element filters, spheres, capsules, planes, pins, attachments, self collision, both captures of both surface grids, mesh, heightfield, SDF, anchor, both tetrahedron runs and element filter trajectory comparisons")
     if not text.endswith("\n"):
@@ -279,7 +303,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 68 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 69 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     if data["sha256"]["ref/volume-anchor-v1.ref"] != data["sha256"]["ref/volume-anchor-retain-v1.ref"]:
         raise SystemExit("Recheck CUDA world tetrahedron release behavior")
@@ -316,6 +340,7 @@ def main():
         ("anisotropy", [ROOT / "bin/anisotropy.exe", "../ref/anisotropy-v1.ref", *device]),
         ("skinning", [ROOT / "bin/skinning.exe", "../ref/deformable-skinning-v1.ref", *device]),
         ("sdf_builder", [ROOT / "bin/sdf_builder.exe", "../ref/sdf-builder-v1.ref", *device]),
+        ("surface_kinematic", [ROOT / "bin/surface_kinematic.exe", "../ref/surface-kinematic-v1.ref", *device]),
         ("smoothing", [ROOT / "bin/smoothing.exe", "../ref/smoothing-v1.ref", *device]),
         ("array_converter", [ROOT / "bin/array_converter.exe", "../ref/array-converter-v1.ref", *device]),
         ("particle_client", [ROOT / "bin/particle_client.exe", "particle-scene-v4.trace", *device]),
@@ -348,6 +373,10 @@ def main():
         issues = len(re.findall(r"VUID-|SYNC-HAZARD|Validation Error", text, re.I))
         gpu = re.findall(r"^Regression GPU .+$", text, re.M)
         passed = status == 0 and not issues and not missing
+        if label == "surface_kinematic":
+            comparison = kinematic_results(text)
+            report["surface_kinematic_stock"] = comparison
+            passed &= bool(comparison) and all(row["passed"] for row in comparison.values())
         if label == "particles":
             comparisons = volume_results(text)
             report["surface_pair_filter_stock"] = [comparisons.get(k) for k in ("maskduo", "maskself")]

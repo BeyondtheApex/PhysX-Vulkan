@@ -79,5 +79,5 @@ void main(uint3 tid:SV_DispatchThreadID)
     float3 n=-boxRotate(q,dir);
     float mu=friction(material.x,asfloat(face.w),asuint(material.y));
     precise float pen=(sep-material.z)+mass(movement(face.xyz,weights),n);
-    writeRow(0x80000000u|triangle,n,pen,mu,weights);
+    writeRow(0x80000000u|triangle,n,pen,mu,weights,asuint(material.y),boxRotate(q,scaled(rotation,scale,x))+origin.xyz);
 }

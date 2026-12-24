@@ -38,6 +38,7 @@ Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments 
 if ($env:VCToolsVersion -notlike "$Toolset*") { throw "Requested MSVC $Toolset not available" }
 $env:CL = '/utf-8'
 $env:VK_LAYER_VALIDATE_SYNC = '1'
+$script:utilityMismatch=@()
 function Invoke-UtilityClient([string]$Backend, [string]$SdkRoot, [string]$BinaryDir,
         [string[]]$Flags, [string]$SourceName, [string]$Program, [string]$Reference, [long]$Size) {
     $build = "$OutputRoot/$Backend"
@@ -50,9 +51,14 @@ function Invoke-UtilityClient([string]$Backend, [string]$SdkRoot, [string]$Binar
     cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG "/I$SdkRoot/include" @Flags "$PSScriptRoot/$SourceName.cpp" "/Fo$build/$Program.obj" "/Fe$BinaryDir/$Program.exe" /link "/LIBPATH:$BinaryDir" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib PhysXExtensions_static_64.lib
     if ($LASTEXITCODE) { throw "$Backend $Program build failed" }
     & "$BinaryDir/$Program.exe" $inputPath 2>&1 | Tee-Object -FilePath "$build/$Program.log"
-    if ($LASTEXITCODE -or (Get-Item -LiteralPath $inputPath).Length -ne $Size -or
+    $status=$LASTEXITCODE
+    if (($status -ne 0 -and ($cuda -or $status -ne 2)) -or (Get-Item -LiteralPath $inputPath).Length -ne $Size -or
         (Select-String -Path "$build/$Program.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
         throw "See $build/$Program.log"
+    }
+    if ($status -eq 2) {
+        $script:utilityMismatch+=$Program
+        Write-Warning "CUDA comparison failed for $Program. Continuing the other tests."
     }
     if ($cuda) { [IO.File]::Move($inputPath, $file, $true) }
 }
@@ -207,6 +213,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags ArrayConverterClient array_converter array-converter-v1.ref 1606776
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SmoothingClient smoothing smoothing-v1.ref 222336
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AnisotropyClient anisotropy anisotropy-v1.ref 667008
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceKinematicClient surface_kinematic surface-kinematic-v1.ref 466944
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SDFBuilderRegression sdf_builder sdf-builder-v1.ref 2012672
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags DeformableSkinningClient skinning deformable-skinning-v1.ref 1588620
     # Avoid truncating or exclusively locking a trace used by offline replays.
@@ -1378,4 +1385,7 @@ if (!$VulkanOnly) {
 $script:femMismatch=$false
 if ($ParticleReference) { Invoke-ParticleRegression }
 if ($TgsReference) { Invoke-TgsRegression $TgsReference }
-if ($script:femMismatch) { throw "FEM surface/mesh/heightfield/SDF/element-filter/anchor/tetpair CUDA trajectory mismatch. See $OutputRoot/vk/particles.log" }
+if ($script:femMismatch) { $script:utilityMismatch+='particles' }
+if ($script:utilityMismatch.Count) {
+    throw "CUDA trajectory mismatch in $($script:utilityMismatch -join ', '). See the respective logs in $OutputRoot/vk."
+}

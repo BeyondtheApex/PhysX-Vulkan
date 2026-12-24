@@ -130,7 +130,7 @@ void collide(QueryData t,Tri r)
         if(old==ticket) break;
         ticket=old;
     }
-    storeRow(ticket,0x80000000u|t.id,world,pen,mu,weights);
+    storeRow(ticket,0x80000000u|t.id,world,pen,mu,weights,asuint(t.material.y),location);
 }
 float4 facePlane(float3 a,float3 b,float3 c)
 {

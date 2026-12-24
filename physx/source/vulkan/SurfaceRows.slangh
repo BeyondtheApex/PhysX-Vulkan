@@ -9,7 +9,7 @@ struct Push
     uint tgs,refs;
     uint first,planes,slots;
     float pen;
-    uint tris,faceShapes,boxes,hulls,hullWords,terrain,records,fields,words;
+    uint tris,faceShapes,boxes,hulls,hullWords,terrain,records,fields,words,drivers;
 };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<float4> state;
@@ -34,6 +34,7 @@ float mass(float3 a,float3 b)
 }
 float friction(float a,float b,uint mode)
 {
+    mode&=3;
     if(mode==1) return min(a,b);
     if(mode==2) return a*b;
     if(mode==3) return max(a,b);
@@ -49,9 +50,10 @@ bool filtered(uint i)
 uint hullBase() { return shapeBase()+4*(p.planes+p.faceShapes-p.terrain-p.hulls); }
 uint topologyBase() { return hullBase()+5*p.hulls; }
 uint terrainBase() { return topologyBase()+p.hullWords; }
-uint slotBase() { return terrainBase()+5*p.terrain; }
-uint rowIndex(uint i) { return slotBase()+i*(p.faceShapes!=0?3:2); }
-void storeRow(uint ticket,uint j,float3 normal,float pen,float mu,float3 weights)
+uint motionBase() { return terrainBase()+5*p.terrain; }
+uint slotBase() { return motionBase()+5*p.drivers; }
+uint rowIndex(uint i) { return slotBase()+i*((p.faceShapes!=0?3:2)+(p.drivers!=0?1:0)); }
+void storeRow(uint ticket,uint j,float3 normal,float pen,float mu,float3 weights,uint mode,float3 anchor)
 {
     if(!isfinite(pen) || !isfinite(mu) || !all(isfinite(normal)) || !all(isfinite(weights))) { fail(8192); return; }
     if(ticket>=p.slots) { fail(0x4000u); return; }
@@ -59,12 +61,20 @@ void storeRow(uint ticket,uint j,float3 normal,float pen,float mu,float3 weights
     pins[outAt]=uint4(j,0,asuint(mu),0);
     pins[outAt+1]=asuint(float4(normal,pen));
     if(p.faceShapes!=0) pins[outAt+2]=asuint(float4(weights,0));
+    if(p.drivers!=0)
+    {
+        uint index=mode>>2;
+        if(index>p.drivers) { fail(8192); return; }
+        uint base=index!=0?motionBase()+5*(index-1):0;
+        float3 arm=base!=0?anchor-asfloat(pins[base].xyz):float3(0);
+        pins[outAt+(p.faceShapes!=0?3:2)]=uint4(asuint(arm),base);
+    }
 }
-void writeRow(uint j,float3 normal,float pen,float mu,float3 weights)
+void writeRow(uint j,float3 normal,float pen,float mu,float3 weights,uint mode,float3 anchor)
 {
     uint ticket;
     InterlockedAdd(pins[0].x,1,ticket);
-    storeRow(ticket,j,normal,pen,mu,weights);
+    storeRow(ticket,j,normal,pen,mu,weights,mode,anchor);
 }
 float3 movement(uint3 ids,float3 w)
 {

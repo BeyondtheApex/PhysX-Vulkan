@@ -9,6 +9,7 @@
 namespace physx {
 class NpDeformableSurface;
 class NpScene;
+class NpRigidDynamic;
 namespace vk {
 class SceneSurfaces;
 PxDeformableAttachment* createSurfacePin(const PxDeformableAttachmentData&);
@@ -22,10 +23,11 @@ class SurfacePins final : public ComputePass
         float dt,bias;
         PxU32 tgs,refs,first,planes,slots;
         float pen;
-        PxU32 tris,faceShapes,boxes,hulls,hullWords,terrain,records,fields,words;
+        PxU32 tris,faceShapes,boxes,hulls,hullWords,terrain,records,fields,words,drivers;
     } p={};
     struct Primitive { PxVec4 origin,rotation; float friction; PxU32 mode; float rest,radius; PxVec4 dimensions; };
     struct Face { PxU32 x,y,z; float mu; };
+    PxArray<const NpRigidDynamic*> drivers;
     PxArray<Primitive> planes,roundShapes,boxes;
     struct HullInstance { Primitive shape; PxQuat rotation; };
     ConvexHulls hulls;

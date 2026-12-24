@@ -108,7 +108,7 @@ void vertexContact(uint id)
     precise float3 world=-unitVector(boxRotate(h.q,unitVector(unscaled(h,normal))));
     float mu=friction(h.mat.x,asfloat(pins[1+j/4][j%4]),asuint(h.mat.y));
     precise float pen=(depth-h.mat.z)+mass(state[2*p.n+j].xyz,world);
-    writeRow(j,world,pen,mu,float3(1,0,0));
+    writeRow(j,world,pen,mu,float3(1,0,0),asuint(h.mat.y),state[j].xyz+world*depth);
 }
 
 groupshared float3 vertices[64],normals[64];
@@ -318,7 +318,7 @@ void main(uint3 group:SV_GroupID,uint tid:SV_GroupIndex)
             precise float3 world=boxRotate(h.q,normal);
             float mu=friction(h.mat.x,asfloat(face.w),asuint(h.mat.y));
             precise float pen=(sep-h.mat.z)+mass(movement(face.xyz,weights),world);
-            storeRow(slots[tid],0x80000000u|j,world,pen,mu,weights);
+            storeRow(slots[tid],0x80000000u|j,world,pen,mu,weights,asuint(h.mat.y),boxRotate(h.q,hit[tid].xyz)+h.center.xyz);
         }
         GroupMemoryBarrierWithGroupSync();
     }

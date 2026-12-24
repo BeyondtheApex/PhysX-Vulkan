@@ -173,7 +173,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     const bool substeps,pgs,frictionEveryIteration;
     const bool reportAccelerations;
     bool reportsReady=false;
-    bool ready=false,volumeOnly=false,volumeCompleted=false;
+    bool ready=false,surfaceOnly=false,volumeOnly=false,volumeCompleted=false;
     enum Index { Input,PoseUpload,Poses,Contacts,Changes,Reports,NpStatus,Source,Velocities,Refs,
                  Active,Bodies,Status,Rows,Cache,OldCache,Impulses,ThresholdWork,ThresholdPacket,
                  MeshMaterials,MeshScratch,MeshReadback,MeshOutput,OldMesh,MeshChanges,
@@ -346,7 +346,9 @@ public:
     }
     void runNphase(PxsContactManagers& managers) override
     {
-        if(hasBroadPhaseError(bp) || surfaces.active()) return;
+        if(hasBroadPhaseError(bp)) return;
+        surfaceOnly=!ready && surfaces.active() && !managers.mContactManagerMapping.size();
+        if(surfaceOnly) return;
         // Kinematics with rigid contacts need regular narrow phase. Reused
         // rigid scenes still have to drain their normal contact state.
         volumeOnly=!ready && volumes.hasFrame() && !volumes.hasDynamics() && !particles.systems.size() && !managers.mContactManagerMapping.size();
@@ -374,6 +376,8 @@ public:
         if(surfaces.active())
         {
             PxU32 error=0;
+            if(!surfaceOnly && (!ready || !solve())) { fail("surface rigid island"); return; }
+            surfaceOnly=false;
             if(!surfaces.run(error))
             {
                 // Only a completed dispatch with no published state can be retried.
@@ -979,9 +983,11 @@ bool SceneDynamics::solve()
     sceneShapes.begin();
     const IG::IslandSim& sim=mIslandManager.getAccurateIslandSim();
     for(PxU32 t=IG::Node::eARTICULATION_TYPE+1;t<IG::Node::eTYPE_COUNT;++t)
-        if(t!=IG::Node::ePARTICLESYSTEM_TYPE && t!=IG::Node::eDEFORMABLE_VOLUME_TYPE && sim.getNbActiveNodes(IG::Node::NodeType(t))) { fail("unsupported node",t); return false; }
+        if(t!=IG::Node::ePARTICLESYSTEM_TYPE && t!=IG::Node::eDEFORMABLE_VOLUME_TYPE &&
+           !(surfaces.active() && t==IG::Node::eDEFORMABLE_SURFACE_TYPE) && sim.getNbActiveNodes(IG::Node::NodeType(t))) { fail("unsupported node",t); return false; }
     for(PxU32 t=IG::Edge::eCONSTRAINT+1;t<IG::Edge::eEDGE_TYPE_COUNT;++t)
-        if(t!=IG::Edge::ePARTICLE_SYSTEM_CONTACT && !(volumes.hasFrame() && t==IG::Edge::eSOFT_BODY_CONTACT) && sim.getNbActiveEdges(IG::Edge::EdgeType(t))) { fail("unsupported constraint",t); return false; }
+        if(t!=IG::Edge::ePARTICLE_SYSTEM_CONTACT && !(volumes.hasFrame() && t==IG::Edge::eSOFT_BODY_CONTACT) &&
+           !(surfaces.active() && t==IG::Edge::eFEM_CLOTH_CONTACT) && sim.getNbActiveEdges(IG::Edge::EdgeType(t))) { fail("unsupported constraint",t); return false; }
     if(!partition.update(events,&bucket,1,refresh.begin(),refresh.size()) || !partition.plan(plan,maxPartitions,&linked))
     {
         fail("contact partition");

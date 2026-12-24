@@ -3019,9 +3019,9 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 			if(mDeformableSurfaces.size())
 			{
 				if(mDeformableVolumes.size() || mArticulations.size() ||
-				   mPBDParticleSystems.size() || mRigidDynamics.size())
+				   mPBDParticleSystems.size())
 					return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan surface coupling is not connected.");
-				for(const auto* fixed:mRigidStatics)
+				auto supportsSurfaceShapes=[](const auto* fixed)
 				{
 					const auto& shapes=fixed->getShapeManager();
 					for(PxU32 i=0;i<shapes.getNbShapes();++i)
@@ -3035,8 +3035,18 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 						    shape.getGeometry().getType()!=PxGeometryType::eCONVEXMESH &&
 						    shape.getGeometry().getType()!=PxGeometryType::eHEIGHTFIELD &&
 						    shape.getGeometry().getType()!=PxGeometryType::eTRIANGLEMESH))
-							return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported static shape for surface simulation.");
+							return false;
 					}
+					return true;
+				};
+				for(const auto* fixed:mRigidStatics)
+					if(!supportsSurfaceShapes(fixed))
+						return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported static shape for surface simulation.");
+				for(const auto* body:mRigidDynamics)
+				{
+					if(body->getCore().getActorFlags() & PxActorFlag::eDISABLE_SIMULATION) continue;
+					if(!(body->getRigidBodyFlags() & PxRigidBodyFlag::eKINEMATIC) || !supportsSurfaceShapes(body))
+						return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Surface simulation requires a supported kinematic rigid shape.");
 				}
 				auto& actor = static_cast<NpDeformableSurface&>(*mDeformableSurfaces.getEntries()[0]);
 				if(!vk::captureSurface(*mScene.getDynamicsContext(),*this,actor,elapsedTime)) return false;
