@@ -12,7 +12,7 @@ void clear(ParticleLink& link)
 {
     link.owner=nullptr;
     link.buffer=nullptr;
-    link.start=0;
+    link.start.store(0,std::memory_order_relaxed);
     link.busy=false;
 }
 }
@@ -196,7 +196,7 @@ bool ParticleBindings::complete(bool submitted,PxU32& status)
         link.busy=false;
         if(success)
         {
-            link.start=simulation.committed()->offset(i);
+            link.start.store(simulation.committed()->offset(i),std::memory_order_relaxed);
             if(link.diffuseSlot!=PX_MAX_U32) link.diffuseCount=spray.count(link.diffuseSlot);
         }
         else

@@ -65,6 +65,9 @@ struct PxVulkanParticleSystemViews
 // false cancels the particle submission and fails simulation. Ignore all
 // output on a failed frame. All ranges are read-only except the explicitly
 // writable attributes below. Preserve w (inverse mass or velocity metadata).
+// For buffers in the callback view, getFlatListStartIndex() on this thread
+// refers to the last completed layout in onBegin and to the new layout in
+// onAdvance and onPostSolve. Outside callbacks use offsets after fetchResults.
 // Do not change topology or indices. Check status on device before indirect access.
 class PxVulkanParticleSystemCallback
 {

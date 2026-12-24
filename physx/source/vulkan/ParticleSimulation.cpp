@@ -14,9 +14,27 @@ void particleEventBarrier(VkCommandBuffer cmd)
                          0,1,&b,0,nullptr,0,nullptr);
 }
 
-bool recordParticleEvent(VkCommandBuffer cmd,PxVulkanParticleSystemCallback& callback,
-                         ParticleEvent event,const PxVulkanParticleSystemViews& views)
+namespace {
+// Match getFlatListStartIndex() to the layout visible to this callback.
+// Other threads retain the published offsets until the whole step succeeds.
+thread_local const ParticleTransfer* callbackLayout=nullptr;
+struct CallbackLayout
 {
+    const ParticleTransfer* previous=callbackLayout;
+    explicit CallbackLayout(const ParticleTransfer* layout) { callbackLayout=layout; }
+    ~CallbackLayout() { callbackLayout=previous; }
+};
+}
+
+PxU32 particleBufferOffset(PxU32 id,PxU32 published)
+{
+    return callbackLayout?callbackLayout->offsetById(id,published):published;
+}
+
+bool recordParticleEvent(VkCommandBuffer cmd,PxVulkanParticleSystemCallback& callback,
+                         ParticleEvent event,const PxVulkanParticleSystemViews& views,const ParticleTransfer* layout)
+{
+    CallbackLayout scope(views.hasState && views.nbParticleBuffers?layout:nullptr);
     particleEventBarrier(cmd);
     if(!(callback.*event)(views,cmd)) return false;
     particleEventBarrier(cmd);
@@ -256,7 +274,7 @@ bool ParticleSimulation::advance(VkCommandBuffer cmd)
     if(!cmd || cmd!=recording || !constrained || advanced) return false;
     if(prepared.callback && transfers[next].count() &&
        (!prepared.views || !recordParticleEvent(cmd,*prepared.callback,&PxVulkanParticleSystemCallback::onAdvance,
-                                                *prepared.views))) return false;
+                                                *prepared.views,&transfers[next]))) return false;
     advanced=true;
     return true;
 }

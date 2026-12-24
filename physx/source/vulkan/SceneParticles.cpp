@@ -522,7 +522,8 @@ bool SceneParticles::begin(ComputePass& owner,const Buffer& status)
             before.velocity={sim.work.handle,16*n,16*n};
             sim.beginInput=true;
         }
-        if(!recordParticleEvent(owner.cmd,*s->callback,&PxVulkanParticleSystemCallback::onBegin,before)) return false;
+        if(!recordParticleEvent(owner.cmd,*s->callback,&PxVulkanParticleSystemCallback::onBegin,
+                                before,sim.committed())) return false;
     }
     return true;
 }
@@ -599,7 +600,9 @@ bool SceneParticles::post(VkCommandBuffer cmd)
     for(auto* s:systems)
     {
         s->current.hasState=true;
-        if(s->callback && !recordParticleEvent(cmd,*s->callback,&PxVulkanParticleSystemCallback::onPostSolve,s->current))
+        auto& sim=s->bindings.simulation;
+        if(s->callback && !recordParticleEvent(cmd,*s->callback,&PxVulkanParticleSystemCallback::onPostSolve,
+                                               s->current,&sim.transfers[sim.next]))
             return false;
     }
     particleEventBarrier(cmd);

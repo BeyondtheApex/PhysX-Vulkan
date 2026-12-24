@@ -12,7 +12,9 @@ struct ParticleLink
 {
     ParticleBindings* owner=nullptr;
     PxParticleBuffer* buffer=nullptr;
-    PxU32 flags=0,start=0,index=0;
+    PxU32 flags=0;
+    std::atomic<PxU32> start{0};
+    PxU32 index=0;
     // An application may query the last published count while a worker
     // completes its submission. Never expose a speculative GPU counter.
     std::atomic<PxU32> diffuseCount{0};
@@ -31,7 +33,10 @@ protected:
     explicit BoundStorage(PxType type) : Api(type) {}
 public:
     ParticleLink link;
-    PxU32 getFlatListStartIndex() const override { return link.start; }
+    PxU32 getFlatListStartIndex() const override
+    {
+        return particleBufferOffset(this->getUniqueId(),link.start.load(std::memory_order_relaxed));
+    }
     void raiseFlags(PxParticleBufferFlag::Enum value) override { if(!link.sceneLocked()) link.flags|=value; }
 };
 

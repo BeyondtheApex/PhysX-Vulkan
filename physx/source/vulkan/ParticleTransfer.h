@@ -42,5 +42,10 @@ public:
     void publish();
     PxU32 offset(PxU32 index) const { return offsets[index]; }
     PxU32 count() const { return offsets.back(); }
+    PxU32 offsetById(PxU32 id,PxU32 fallback) const
+    {
+        const Entry* entry=find(id);
+        return entry?entry->first:fallback;
+    }
 };
 } }

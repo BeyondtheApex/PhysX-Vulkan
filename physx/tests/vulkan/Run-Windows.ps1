@@ -366,6 +366,8 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_RIGID_SUBMIT_WRITE' + '/DTEST_ARTICULATION_SUBMIT_WRITE') DirectCcdClient direct_ccd_queued direct-ccd-v1.ref 2880 }
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_SPECULATIVE_LIFETIME') DirectCcdClient direct_ccd_lifetime direct-ccd-lifetime-v1.ref 3456
     if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_SPECULATIVE_LIFETIME' + '/DTEST_RIGID_SUBMIT_WRITE' + '/DTEST_ARTICULATION_SUBMIT_WRITE') DirectCcdClient direct_ccd_lifetime_queued direct-ccd-lifetime-v1.ref 3456 }
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags ParticleBufferCallbackClient particle_buffer_callback particle-buffer-callback-v1.ref 8192
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_BUFFER_CALLBACK_REJECT') ParticleBufferCallbackClient particle_buffer_callback_reject particle-buffer-callback-v1.ref 8192 }
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248
