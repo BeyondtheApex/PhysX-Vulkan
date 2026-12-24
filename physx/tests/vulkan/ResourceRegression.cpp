@@ -160,24 +160,49 @@ bool exercise(vk::Context& ctx)
     if(!s.v.create(ctx,2048,true) || !s.a.create(ctx,4,true) || !s.r.create(ctx,4,true)) return false;
     vk::ComputePass pass(ctx);
     VkDescriptorSet extra[2]={};
-    const auto create=[&]() {
-        static const PxU32 code[]={
+    static const PxU32 code[]={
 #include "TgsAverage.inl"
-        };
-        return pass.create(code,sizeof(code),36,4,extra,2);
     };
     // Five pool/layout/fence/command operations, three set allocations,
     // one pipeline layout, one module and one pipeline.
     for(int i=1;i<=11;++i)
     {
+        // A distinct (still compatible with the shader) push range forces
+        // a cold build at every injection site, including the final three.
+        const PxU32 size=36+4*(i-1);
+        auto create=[&]() { return pass.create(code,sizeof(code),size,4,extra,2); };
         const auto old=pass.pipeline;
         const auto a=extra[0],b=extra[1];
         fault::countdown=i;
         if(create() || fault::pending || fault::countdown || pass.pipeline!=old || extra[0]!=a || extra[1]!=b)
             return false;
         if(old && (!s.dispatch(pass,a) || !s.dispatch(pass,b))) return false;
-        if(!create() || !s.dispatch(pass,pass.set)) return false;
+        if(!create() || pass.pipeline==old || !s.dispatch(pass,pass.set)) return false;
     }
+
+    // Two simultaneous cold requests must publish one immutable program.
+    // Descriptor pools, fences and command recording remain private.
+    vk::ComputePass first(ctx),second(ctx);
+    bool ok=false;
+    std::thread worker([&]() { ok=first.create(code,sizeof(code),80,4); });
+    const bool other=second.create(code,sizeof(code),80,4);
+    worker.join();
+    if(!ok || !other || first.pipeline!=second.pipeline || first.pipelineLayout!=second.pipelineLayout ||
+       first.set==second.set || first.descriptors==second.descriptors || first.cmd==second.cmd ||
+       first.fence==second.fence || !s.dispatch(first,first.set) || !s.dispatch(second,second.set)) return false;
+    const auto original=first.pipeline;
+    if(!first.createCommands() || !second.createCommands()) return false;
+
+    // Check reuse after both original owners are gone. A change to the
+    // SPIR-V id bound keeps this module valid but changes its bytes.
+    PxU32 copy[sizeof(code)/4];
+    std::memcpy(copy,code,sizeof(code));
+    if(!first.create(copy,sizeof(copy),80,4) || first.pipeline!=original || !s.dispatch(first,first.set)) return false;
+    ++copy[3];
+    if(!second.create(copy,sizeof(copy),80,4) || second.pipeline==original || !s.dispatch(second,second.set)) return false;
+    --copy[3];
+    if(!second.create(copy,sizeof(copy),80,4) || second.pipeline!=original || !s.dispatch(second,second.set)) return false;
+    std::puts("Vulkan pipeline reuse: concurrent publication, private descriptors, byte identity and 5 dispatches");
     return true;
 }
 }

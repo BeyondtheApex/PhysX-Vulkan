@@ -33,6 +33,20 @@ inline bool checkedOutput(VkResult result,T& output,const char* operation)
 
 class Context final : public PxVulkanContext, public PxUserAllocated
 {
+    friend class ComputePass;
+    // Only immutable shader state is shared. A pass pins its context, so
+    // programs survive scene teardown and the last referencing command.
+    struct Program : PxUserAllocated
+    {
+        Program* next = nullptr;
+        PxArray<PxU32> code;
+        PxU32 params, buffers;
+        VkDescriptorSetLayout descriptors;
+        VkPipelineLayout layout;
+        VkPipeline pipeline;
+    };
+    PxMutex programLock;
+    Program* programs = nullptr;
     volatile PxI32 refs = 1;
     PxMutex queueLock;
     PxVulkanDeviceOwner* owner = nullptr;

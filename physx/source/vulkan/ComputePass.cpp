@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ComputePass.h"
 #include <chrono>
+#include <cstring>
 
 namespace physx { namespace vk {
 ComputePass::~ComputePass()
 {
-    if(pipeline) vkDestroyPipeline(device, pipeline, NULL);
-    if(pipelineLayout) vkDestroyPipelineLayout(device, pipelineLayout, NULL);
+    if(!sharedProgram && pipeline) vkDestroyPipeline(device, pipeline, NULL);
+    if(!sharedProgram && pipelineLayout) vkDestroyPipelineLayout(device, pipelineLayout, NULL);
     if(descriptors) vkDestroyDescriptorPool(device, descriptors, NULL);
-    if(layout) vkDestroyDescriptorSetLayout(device, layout, NULL);
+    if(!sharedLayout && layout) vkDestroyDescriptorSetLayout(device, layout, NULL);
     if(pool) vkDestroyCommandPool(device, pool, NULL);
     if(fence) vkDestroyFence(device, fence, NULL);
     if(timer) vkDestroyQueryPool(device,timer,NULL);
@@ -18,6 +19,7 @@ ComputePass::~ComputePass()
 bool ComputePass::create(const PxU32* shaderCode, size_t bytes, PxU32 paramsSize, PxU32 numBuffers,VkDescriptorSet* alternate,
                          PxU32 alternateCount)
 {
+    if(!shaderCode || !bytes || bytes%4 || bytes>PX_MAX_U32) return false;
     if((alternate && alternateCount>=PX_MAX_U32/4) || !numBuffers || numBuffers>4 || paramsSize>ctx.properties.limits.maxPushConstantsSize) return false;
     // A later pass in a composite setup can fail. A retry must leave the
     // old pass and all its alternate bindings usable until fully replaced.
@@ -60,14 +62,39 @@ bool ComputePass::build(const PxU32* shaderCode,size_t bytes,PxU32 paramsSize,Px
                         VkDescriptorSet* alternate,PxU32 alternateCount)
 {
     if(!allocateCommands()) return false;
-    VkDescriptorSetLayoutBinding bindings[4] = {};
-    for(PxU32 i=0; i<numBuffers; ++i)
-        bindings[i] = {i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL};
-    VkDescriptorSetLayoutCreateInfo li = {};
-    li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    li.bindingCount = numBuffers;
-    li.pBindings = bindings;
-    if(!checkedOutput(vkCreateDescriptorSetLayout(device,&li,NULL,&layout),layout, "create descriptor layout")) return false;
+    // All passes use one set of consecutive storage bindings and "main".
+    // These fields and the full SPIR-V identify a compatible pipeline,
+    // even when a client supplies transient code or reloads a module.
+    using Program=Context::Program;
+    auto findLocked=[&]() -> Program*
+    {
+        for(Program* item=ctx.programs;item;item=item->next)
+            if(item->params==paramsSize && item->buffers==numBuffers && item->code.size()==bytes/4 &&
+               std::memcmp(item->code.begin(),shaderCode,bytes)==0) return item;
+        return nullptr;
+    };
+    {
+        PxMutex::ScopedLock guard(ctx.programLock);
+        if(Program* found=findLocked())
+        {
+            pipelineLayout=found->layout;
+            pipeline=found->pipeline;
+            sharedProgram=true;
+            layout=found->descriptors;
+            sharedLayout=true;
+        }
+    }
+    if(!sharedLayout)
+    {
+        VkDescriptorSetLayoutBinding bindings[4] = {};
+        for(PxU32 i=0; i<numBuffers; ++i)
+            bindings[i] = {i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL};
+        VkDescriptorSetLayoutCreateInfo li = {};
+        li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        li.bindingCount = numBuffers;
+        li.pBindings = bindings;
+        if(!checkedOutput(vkCreateDescriptorSetLayout(device,&li,NULL,&layout),layout, "create descriptor layout")) return false;
+    }
     const PxU32 sets=alternate ? 1u+alternateCount : 1u;
     VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,numBuffers*sets};
     VkDescriptorPoolCreateInfo pi = {};
@@ -84,6 +111,9 @@ bool ComputePass::build(const PxU32* shaderCode,size_t bytes,PxU32 paramsSize,Px
     if(!check(vkAllocateDescriptorSets(device,&ai,&set), "allocate descriptor set")) return false;
     for(PxU32 i=1;i<sets;++i)
         if(!check(vkAllocateDescriptorSets(device,&ai,alternate+i-1), "allocate alternate descriptor set")) return false;
+    if(sharedProgram) return true;
+    // Compile outside the lock. Never hold it during Vulkan calls, PhysX
+    // allocations, or error callbacks. A racing miss is resolved below.
     VkPushConstantRange push = {VK_SHADER_STAGE_COMPUTE_BIT,0,paramsSize};
     VkPipelineLayoutCreateInfo pl = {};
     pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -106,7 +136,45 @@ bool ComputePass::build(const PxU32* shaderCode,size_t bytes,PxU32 paramsSize,Px
     ci.stage.pName = "main";
     VkResult rc = vkCreateComputePipelines(device,ctx.pipelineCache,1,&ci,NULL,&pipeline);
     vkDestroyShaderModule(device,module,NULL);
-    return checkedOutput(rc,pipeline,"create compute pipeline");
+    if(!checkedOutput(rc,pipeline,"create compute pipeline")) return false;
+    Program* item=PX_NEW(Program)();
+    if(!item) return false;
+    if(!item->code.resize(PxU32(bytes/4)))
+    {
+        PX_DELETE(item);
+        return false;
+    }
+    std::memcpy(item->code.begin(),shaderCode,bytes);
+    item->descriptors=layout;
+    item->layout=pipelineLayout;
+    item->pipeline=pipeline;
+    item->params=paramsSize;
+    item->buffers=numBuffers;
+    {
+        PxMutex::ScopedLock guard(ctx.programLock);
+        if(Program* found=findLocked())
+        {
+            pipelineLayout=found->layout;
+            pipeline=found->pipeline;
+        }
+        else
+        {
+            item->next=ctx.programs;
+            ctx.programs=item;
+            sharedLayout=true;
+            item=nullptr;
+        }
+        sharedProgram=true;
+    }
+    if(item)
+    {
+        // On a racing miss this pass's identical layout is still owned
+        // locally until its private descriptor pool has been destroyed.
+        vkDestroyPipeline(device,item->pipeline,nullptr);
+        vkDestroyPipelineLayout(device,item->layout,nullptr);
+        PX_DELETE(item);
+    }
+    return true;
 }
 
 bool ComputePass::begin()

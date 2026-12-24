@@ -92,6 +92,15 @@ bool Context::createPipelineCache()
 
 Context::~Context()
 {
+    while(programs)
+    {
+        Program* item=programs;
+        programs=item->next;
+        vkDestroyPipeline(device,item->pipeline,nullptr);
+        vkDestroyPipelineLayout(device,item->layout,nullptr);
+        vkDestroyDescriptorSetLayout(device,item->descriptors,nullptr);
+        PX_DELETE(item);
+    }
     if(pipelineCache) vkDestroyPipelineCache(device,pipelineCache,nullptr);
     // Each submitting owner waits on its own fence before dropping its reference.
     if(owner)

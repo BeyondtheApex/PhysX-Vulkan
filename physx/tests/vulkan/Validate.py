@@ -213,7 +213,8 @@ REQUIRED_OUTPUT = {
            "Public Vulkan volume: 16 dirty masks, four device views, child mesh and shape lifetime passed",
            "Particle memory release events: 2"),
     "particles": PARTICLE_CHECKS,
-    "resources": ("Vulkan shared device: 7 rejections, 129 concurrent queue submissions,", "Vulkan resource recovery: 34 injected failures, 31 verified GPU dispatches, 6 volume round trips",),
+    "resources": ("Vulkan pipeline reuse: concurrent publication, private descriptors, byte identity and 5 dispatches",
+                  "Vulkan shared device: 7 rejections, 129 concurrent queue submissions,", "Vulkan resource recovery: 34 injected failures, 31 verified GPU dispatches, 6 volume round trips",),
     "compare": ("SDF reflection:",),
     "tgs": ("Articulation publication:",),
 }

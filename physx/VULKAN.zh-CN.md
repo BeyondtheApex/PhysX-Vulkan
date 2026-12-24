@@ -2,6 +2,12 @@
 
 目标基线为 PhysX SDK 5.9.1 的 `4f5f47733d72bc0966af6b1e469eb76acbae7d69`。上游参考副本位于 `D:\physx\upstream\PhysX`，改动在 `D:\physx\engine` 的 `vulkan` 分支。范围覆盖原 CUDA 功能和既有接入语义。下面的验证记录只代表对应代码路径。
 
+## 计算管线、设备资源与重复创建
+
+[ComputePass](source/vulkan/ComputePass.cpp) 在同一个 [Context](source/vulkan/Context.h) 内按完整 SPIR-V 内容、推送常量范围和存储绑定数共享计算管线。入口名、绑定类型和绑定顺序固定。不同上下文即使由同一逻辑设备创建也不共享对象。编译与驱动分配在锁外进行，发布时重新检查，并发首次创建只保留一份。命令池、围栏、查询池、描述符池与描述符集仍由各使用者单独持有。上下文保留原始描述符集布局和管线布局，最后一个引用释放时先销毁管线及布局，再释放驱动缓存及设备或外部设备持有者。此路径不依赖 maintenance4。
+
+代价是每种实际使用的着色器与布局组合保留一份代码副本及驱动管线对象，直至上下文销毁。当前构建目录 147 份 SPIR-V 合计 12975152 字节，实际保留量依使用路径和布局变体而定，这个数字不含驱动内部资源。启用同步校验，RTX 3070 Laptop 上使用 ParticleConstraints、92 字节推送常量、4 个绑定和 5 份备用描述符集，每批创建并释放 96 个使用者。预热后的 5 批从 240.23–271.90 ms 降到 3.28–3.66 ms。此处只测重复创建，不能外推为物理帧性能。[资源回归](tests/vulkan/ResourceRegression.cpp) 检查同址代码变化、并发首次创建、旧使用者全部释放后的调度，并在每次故障注入前变更布局以确保未命中缓存。
+
 ## 公开场景和诊断（验证格式 135）
 
 应用用 `PxCreateVulkanScene` 创建场景，沿用 `PxConvexCoreGeometry`、形状材料、接触修改和刚体回调。刚体图元与凸包使用 [GJK 和 EPA](source/vulkan/ConvexCoreDistance.slangh)，平面直接生成接触面。设备任务列表保留每个接触管理器的索引。[CoreMesh](source/vulkan/CoreMesh.slang) 遍历 BV32，[CoreField](source/vulkan/CoreField.slang) 并行查询高度场。两者与 SDF 共享压紧后的接触索引，每个凸核管理器按官方上限保留 16 个面，每面最多 4 点。官方对高度场使用 Gu 标量路径，Vulkan 在 GPU 上保留其支撑方向与裁剪顺序。布料由 [SurfaceCore](source/vulkan/SurfaceCore.slang) 查双面三角形，体积由 [VolumeCore](source/vulkan/VolumeCore.slang) 查四面体。两者都支持静态和动态刚体及元素过滤。

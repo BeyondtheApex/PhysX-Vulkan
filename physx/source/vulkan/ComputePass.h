@@ -11,6 +11,8 @@ struct ComputeHandles
     VkFence fence = VK_NULL_HANDLE;
     VkQueryPool timer = VK_NULL_HANDLE;
     bool timed = false;
+    bool sharedProgram = false;
+    bool sharedLayout = false;
     VkDescriptorPool descriptors = VK_NULL_HANDLE;
     VkDescriptorSetLayout layout = VK_NULL_HANDLE;
     VkDescriptorSet set = VK_NULL_HANDLE;
