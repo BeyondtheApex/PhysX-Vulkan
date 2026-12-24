@@ -254,6 +254,13 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
             (Select-String -Path "$build/articulation_submit.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
             throw "See $build/articulation_submit.log"
         }
+        cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG "/I$sdk/include" @clientFlags "$PSScriptRoot/ParticleCallbackGuardClient.cpp" "/Fo$build/particle_callback_guard.obj" "/Fe$bin/particle_callback_guard.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib PhysXExtensions_static_64.lib
+        if ($LASTEXITCODE) { throw 'Vulkan particle callback registration client build failed' }
+        & "$bin/particle_callback_guard.exe" 2>&1 | Tee-Object -FilePath "$build/particle_callback_guard.log"
+        if ($LASTEXITCODE -or !(Select-String -Path "$build/particle_callback_guard.log" -Pattern 'Particle callback registration passed') -or
+            (Select-String -Path "$build/particle_callback_guard.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
+            throw "See $build/particle_callback_guard.log"
+        }
     }
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags MeshPlaneClient mesh_plane mesh-plane-v1.ref 65280
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_MESH_PLANE_BATCH') MeshPlaneClient mesh_plane_batch mesh-plane-batch-v1.ref 26112

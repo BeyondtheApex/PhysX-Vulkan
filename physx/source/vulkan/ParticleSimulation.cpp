@@ -22,11 +22,25 @@ thread_local const bool* callbackScene=nullptr;
 struct CallbackScene
 {
     const bool* previous=callbackScene;
+    NpScene* restore=nullptr;
     explicit CallbackScene(PxPBDParticleSystem* system)
     {
-        callbackScene=system?static_cast<NpPBDParticleSystem*>(system)->vulkan().bindings.sceneGuard:nullptr;
+        auto* actor=static_cast<NpPBDParticleSystem*>(system);
+        callbackScene=actor?actor->vulkan().bindings.sceneGuard:nullptr;
+        // Split prediction records onBegin synchronously before simulate()
+        // forbids writes. Workers already run under the scene write guard.
+        NpScene* scene=actor?actor->getNpScene():nullptr;
+        if(scene && !scene->isAPIWriteForbidden())
+        {
+            scene->setAPIWriteToForbidden();
+            restore=scene;
+        }
     }
-    ~CallbackScene() { callbackScene=previous; }
+    ~CallbackScene()
+    {
+        if(restore) restore->setAPIWriteToAllowed();
+        callbackScene=previous;
+    }
 };
 }
 

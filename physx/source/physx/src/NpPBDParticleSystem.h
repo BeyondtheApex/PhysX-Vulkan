@@ -77,7 +77,11 @@ namespace physx
 		virtual	void				setMaxLinearVelocity(PxReal v) PX_OVERRIDE { scSetMaxVelocity(v); }
 		virtual	PxReal				getMaxLinearVelocity() const PX_OVERRIDE { return mCore.getMaxVelocity(); }
 
+#if PX_SUPPORT_GPU_PHYSX
 		virtual void				setParticleSystemCallback(PxParticleSystemCallback* callback) PX_OVERRIDE { mCore.setParticleSystemCallback(callback); }
+#else
+		virtual void				setParticleSystemCallback(PxParticleSystemCallback* callback) PX_OVERRIDE;
+#endif
 		virtual PxParticleSystemCallback* getParticleSystemCallback() const PX_OVERRIDE { return mCore.getParticleSystemCallback(); }
 
 		virtual PxParticleLockFlags getParticleLockFlags() const PX_OVERRIDE { return mCore.getLockFlags(); }

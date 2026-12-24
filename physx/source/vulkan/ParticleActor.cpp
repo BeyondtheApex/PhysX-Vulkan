@@ -50,16 +50,32 @@ bool PxVulkanMultiCallback::onPostSolve(const PxVulkanParticleSystemViews& views
     return recordChildren(mCallbacks,&Callback::onPostSolve,views,cmd);
 }
 
+static bool allowCallbackChange(const vk::ParticleBindings& bindings)
+{
+    if(!bindings.sceneGuard || !*bindings.sceneGuard) return true;
+    PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"Cannot change a running Vulkan particle callback.");
+    return false;
+}
+
+void NpPBDParticleSystem::setParticleSystemCallback(PxParticleSystemCallback* callback)
+{
+    if(!allowCallbackChange(mVulkan.bindings)) return;
+    NP_WRITE_CHECK(getNpScene());
+    if(callback)
+    {
+        PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,
+            "CUDA stream callbacks cannot run on Vulkan. Use PxSetVulkanParticleSystemCallback.");
+        return;
+    }
+    mCore.setParticleSystemCallback(nullptr);
+}
+
 bool PxSetVulkanParticleSystemCallback(PxPBDParticleSystem& system,PxVulkanParticleSystemCallback* callback)
 {
     auto& actor=static_cast<NpPBDParticleSystem&>(system);
-    NP_WRITE_CHECK(actor.getNpScene());
     auto& state=actor.vulkan();
-    if(state.bindings.sceneGuard && *state.bindings.sceneGuard)
-    {
-        PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"Cannot change a running Vulkan particle callback.");
-        return false;
-    }
+    if(!allowCallbackChange(state.bindings)) return false;
+    NP_WRITE_CHECK(actor.getNpScene());
     state.callback=callback;
     return true;
 }

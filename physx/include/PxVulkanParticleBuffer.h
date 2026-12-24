@@ -134,6 +134,8 @@ public:
 PX_C_EXPORT PX_PHYSX_CORE_API PxU32 PxGetVulkanParticleSystemIndex(PxPBDParticleSystem&);
 
 // Register on an idle Vulkan system. Pass nullptr to unregister.
+// The legacy setParticleSystemCallback rejects non-null CUDA stream callbacks
+// immediately on Vulkan. Passing nullptr there does not clear this registration.
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxSetVulkanParticleSystemCallback(
     PxPBDParticleSystem&, PxVulkanParticleSystemCallback*);
 PX_C_EXPORT PX_PHYSX_CORE_API PxVulkanParticleSystemCallback* PxGetVulkanParticleSystemCallback(
