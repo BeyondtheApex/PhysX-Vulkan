@@ -53,7 +53,7 @@ def pack(build, output, scratch, candidate):
     subprocess.run(["cmake", "--install", build, "--config", "release",
                     "--prefix", dest], check=True)
     files = {p.relative_to(dest).as_posix(): p for p in dest.rglob("*") if p.is_file()}
-    for name in ("CMakeLists.txt", "main.cpp", "Deformable.cpp", "ParticleIO.h", "ParticleCallbacks.h", "ParticleDiffuse.h"):
+    for name in ("CMakeLists.txt", "main.cpp", "RendererDevice.h", "Deformable.cpp", "ParticleIO.h", "ParticleCallbacks.h", "ParticleDiffuse.h"):
         files["example/" + name] = TESTS / "InstalledClient" / name
     for name in ("WindowsCompiler.cmake", "DeformableMaterialRegression.h", "DeformableShapeRegression.h", "SurfaceActorRegression.h", "VolumeActorRegression.h"):
         files["example/" + name] = TESTS / name

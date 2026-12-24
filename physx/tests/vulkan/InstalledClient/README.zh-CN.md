@@ -14,6 +14,19 @@ $env:Path = "$PWD\bin;$env:Path"
 & .\build\DeformableClient.exe
 ```
 
+### 共享渲染设备
+
+原有 `PxCreateVulkanContext`、`PxVulkanContextDesc`、`PxVulkanDevice` 和 `PxSubmitVulkan` 仍可用。新接口在 `PxVulkanDevice.h`。示例 `RendererDevice.h` 从 SDK 上下文借用实例，在同一物理设备上由应用创建另一台逻辑设备，未启用任何可选特性。实际渲染器可直接传入已有实例和设备。
+
+1. 用 `PxVulkanExternalDeviceDesc` 提供匹配的实例、物理设备、逻辑设备、队列族、该族内非保护的计算队列及所有者。填入应用的 API 版本和实际启用的核心特性位。设备创建参数无法通过物理设备支持列表反推。调用方需保证所有句柄有效且相互匹配。
+2. 调用 `PxCreateVulkanContextFromDevice`。成功后每个上下文持有一份所有者引用。最后一个上下文引用释放时归还，SDK 不销毁外部设备或实例。所有者和 PhysX Foundation 的寿命需覆盖其全部引用。示例将所有者限定在同步完成的作用域内，异步引擎应使用真正的引用计数所有权。
+3. 用同一上下文创建场景、系统和缓冲区。可以在应用命令中直接访问粒子视图，也可以向 Direct GPU 接口提供同一设备的存储缓冲区。为同一队列的全部主机访问共用一把锁。渲染器可调用 `PxSubmitVulkan`，也可按所有者协议自行加锁提交。禁止持锁进入 PhysX。SDK 等待 GPU 时不会占用队列锁。
+4. 队列锁只序列化主机访问。应用仍要记录内存屏障，跨队列用信号量，跨族的独占资源还需成对转移所有权。应用提交退休前保留相关对象及上下文。现有 Direct GPU 读写接口的二值信号量约定不变。只有 `PxGetVulkanDeviceCapabilities` 返回的 `enabledFeatures` 含 `eSYNCHRONIZATION_2` 时才可用 `PxSubmitVulkan2`，否则返回 `VK_ERROR_FEATURE_NOT_PRESENT`。
+
+运行 `ParticleClient.exe --benchmark` 可测量自管与借用设备的 1,024 粒子 TGS 稠密流体场景。预热 32 帧，统计后续 128 帧从 simulate 到 fetchResultsParticleSystem 返回的墙钟时间，仅在末帧计时结束后读回校验。完整数值回归应另行运行。
+
+### 可变形体
+
 `DeformableClient` 使用公开接口烘焙网格、创建独立的表面和体积形状、替换和读取材料，并验证两个 GPU 场景中的材料生命周期。`VolumeActorRegression.h` 演示了用 `PxCreateVulkanDeformableVolume` 创建可变形体、挂接碰撞及仿真网格、查询 `VkDescriptorBufferInfo` 和选择性读写四个数组。设备工作完成后才能分离网格。示例通过 `PxCreateVulkanScene` 创建 GPU 场景，调用 `addActor`，以空 CUDA 管理器调用原扩展的 `allocateAndInitializeHostMirror`，变换并更新质量后用默认流 `copyToDevice`。执行八帧 `simulate` 和 `fetchResults`，中途更换材料并单独上传速度。镜像由 `PxFreeVulkanVolumeHostMirror` 释放。示例使用默认自碰撞并在运行中关闭和重新开启。用 `createDeformableElementFilter` 创建同一体积的过滤器，测试带步幅的输入、通配组、模拟间编辑和先释放体积。多体及其他接触、塑性仍受限。
 
 `SurfaceActorRegression.h` 演示 `PxCreateVulkanDeformableSurface`、独占三角网格形状、三种设备缓冲区和按掩码传输。烘焙时启用顶点映射。调用 `PxUploadVulkanSurfaceData` 会自动标记改动，外部设备写入后需要调用 `markDirty`。所有外部工作完成后才能分离或释放形状。示例还运行八次 TGS 模拟，在场景中替换材料并单独上传速度。当前仅支持关闭自碰撞的单个独立表面，模拟前需初始化三个数组。多表面和混合对象接触、附件与耦合仍待接入。

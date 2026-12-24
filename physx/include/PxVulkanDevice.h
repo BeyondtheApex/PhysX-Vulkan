@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include "PxVulkanContext.h"
+#include <vulkan/vulkan.h>
+
+namespace physx
+{
+// Borrowed handles, valid while the context is referenced. Create resources
+// and command pools on this device and family. Do not destroy these handles
+// or submit to the SDK queue directly.
+struct PxVulkanDevice
+{
+    VkInstance instance;
+    VkPhysicalDevice physicalDevice;
+    VkDevice device;
+    PxU32 queueFamily;
+};
+
+PX_C_EXPORT PX_PHYSX_CORE_API PxVulkanDevice PxGetVulkanDevice(PxVulkanContext& context);
+// Includes Vulkan dynamics scenes created by PxPhysics::createScene.
+// Null for other backends. Borrowed for the lifetime of the scene. Acquire
+// a reference before retaining the device or any resource beyond that point.
+PX_C_EXPORT PX_PHYSX_CORE_API PxVulkanContext* PxGetVulkanSceneContext(PxScene& scene);
+// Serialized with internal submissions. The application retains ownership
+// of command buffers, synchronization objects and resources through completion.
+PX_C_EXPORT PX_PHYSX_CORE_API VkResult PxSubmitVulkan(PxVulkanContext& context,
+    const VkSubmitInfo& submission, VkFence fence = VK_NULL_HANDLE);
+
+// Core feature bits used by PhysX interop. A driver may support a feature
+// that the application did not enable when creating the logical device.
+struct PxVulkanDeviceFeature
+{
+    enum Enum : PxU32
+    {
+        eTIMELINE_SEMAPHORE = 1u << 0,   // Vulkan 1.2
+        eSYNCHRONIZATION_2 = 1u << 1,    // Vulkan 1.3
+        eMAINTENANCE_5 = 1u << 2,        // Vulkan 1.4
+        ePUSH_DESCRIPTOR = 1u << 3       // Vulkan 1.4
+    };
+};
+
+struct PxVulkanDeviceCapabilities
+{
+    PxU32 apiVersion;  // Minimum of application and physical device versions.
+    PxU32 supportedFeatures;
+    PxU32 enabledFeatures;
+    PxU32 timestampValidBits;
+    float timestampPeriod; // Nanoseconds per tick. Check timestampValidBits before use.
+};
+PX_C_EXPORT PX_PHYSX_CORE_API PxVulkanDeviceCapabilities PxGetVulkanDeviceCapabilities(PxVulkanContext& context);
+
+// One shared owner per queue. All host access requiring external queue
+// synchronization (including the renderer's own submits) must use the same
+// lock. Never call into PhysX with that lock held. Callbacks must not throw.
+// Keep the instance, device, queue and owner alive until the last release.
+class PxVulkanDeviceOwner
+{
+public:
+    virtual void acquireReference() = 0;
+    virtual void release() = 0;
+    virtual void lockQueue() = 0;
+    virtual void unlockQueue() = 0;
+protected:
+    virtual ~PxVulkanDeviceOwner() {}
+};
+
+struct PxVulkanExternalDeviceDesc
+{
+    // Supply matching, live handles and an unprotected compute queue from
+    // handles.queueFamily. PhysX never destroys any of the supplied handles.
+    PxVulkanDevice handles = {};
+    VkQueue queue = VK_NULL_HANDLE;
+    PxVulkanDeviceOwner* owner = nullptr;
+    PxU32 instanceApiVersion = 0; // VkApplicationInfo::apiVersion, at least 1.2.
+    // Declare only core features actually enabled at vkCreateDevice.
+    // Omitted bits are unavailable to PhysX even if supported by the GPU.
+    PxU32 enabledFeatures = 0;
+};
+
+// On success, acquires one owner reference for the lifetime of the context.
+// External workloads and buffers remain the application's responsibility.
+// Order cross-queue access with semaphores and queue-family transfers as needed.
+PX_C_EXPORT PX_PHYSX_CORE_API PxVulkanContext* PxCreateVulkanContextFromDevice(
+    PxFoundation& foundation, const PxVulkanExternalDeviceDesc& desc);
+
+#if defined(VK_VERSION_1_3)
+// Returns VK_ERROR_FEATURE_NOT_PRESENT when core synchronization2 is unavailable.
+// The submission and fence have the same ownership contract as PxSubmitVulkan.
+PX_C_EXPORT PX_PHYSX_CORE_API VkResult PxSubmitVulkan2(PxVulkanContext& context,
+    const VkSubmitInfo2& submission, VkFence fence = VK_NULL_HANDLE);
+#endif
+}

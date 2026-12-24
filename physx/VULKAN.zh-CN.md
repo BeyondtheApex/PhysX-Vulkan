@@ -67,7 +67,7 @@ python -B ./engine/physx/tests/vulkan/MakeValidationKit.py ./out/physx-validatio
 
 [Vulkan 粒子缓冲区](include/PxVulkanParticleBuffer.h)使用显式上下文。用 `PxCreateVulkanParticleBuffer(physics, capacity, context)` 和 `PxCreateVulkanParticleAndDiffuseBuffer(physics, capacity, diffuseCapacity, context)` 替换需要 CUDA 管理器的两个工厂调用。返回类型继承原有粒子缓冲区接口，可继续设置活跃粒子数、更新标记、名称及弥散参数。新建时，扁平数组起始位置和活跃弥散粒子数均为零。解绑会重置起始位置，弥散计数和对应的设备数组保留在缓冲区内。常规容量必须为正，弥散容量允许为零。设备范围或分配失败会拒绝创建。
 
-应用应保留带类型的 Vulkan 缓冲区指针，通过 `getVulkanViews()` 借用独立的 `VkBuffer`。位置和逆质量、速度、弥散位置和寿命、弥散速度沿用 `PxVec4`，相位沿用 `PxU32`。弥散容量为零时两个弥散句柄为空。原 CUDA 设备指针访问器报告 `eINVALID_OPERATION` 并返回空值。用 [PxSubmitVulkan](include/PxVulkanDirectGPUAPI.h) 提交命令，调用方负责录制访问屏障，并在释放缓冲区或关闭 SDK 前等候应用提交完成。SDK 拥有内存和句柄，缓冲区持有上下文引用。
+应用应保留带类型的 Vulkan 缓冲区指针，通过 `getVulkanViews()` 借用独立的 `VkBuffer`。位置和逆质量、速度、弥散位置和寿命、弥散速度沿用 `PxVec4`，相位沿用 `PxU32`。弥散容量为零时两个弥散句柄为空。原 CUDA 设备指针访问器报告 `eINVALID_OPERATION` 并返回空值。用 [PxSubmitVulkan](include/PxVulkanDevice.h) 提交命令，调用方负责录制访问屏障，并在释放缓冲区或关闭 SDK 前等候应用提交完成。SDK 拥有内存和句柄，缓冲区持有上下文引用。
 
 [应用侧测试](tests/vulkan/ParticleBufferRegression.h)对 513 个常规粒子和 257 个弥散粒子的设备数组逐字写入和读回，同时检查零弥散容量、越界拒绝、引用保活及内存释放通知。SDK 关闭时自动回收未显式释放的 Vulkan 缓冲区。此测试没有向粒子系统添加缓冲区。
 
@@ -708,6 +708,29 @@ RTX 3070 Laptop 双构建完整回归中，双三角形结果全部相等。3×3
 每组 128 种配置、各 16 帧，单三角形 90,112 项，网格 630,784 项，阈值 1e-5。两次原版网格采集之间超差 150 项，峰值约 0.000846。过滤后的两次原版采集无超差。两份端盖原版采集完全一致，端盖差异可稳定复现。
 
 原版 `femClothPrimitives.cu` 的 `convexTriangleContactGen` 用有符号 `int mask` 接收投票。第 31 位选中时，计数仍预留行，但 `mask > 0 && indexer.hasContact()` 跳过写入。配置 64 的第 1 帧观察到上一帧的五行数据。隔离实验仅将该处判断改为 `mask != 0` 重编译 CUDA，端盖轨迹 SHA-256 为 `804c354dd54748681316efc60595b2459be84815d0b0f49826d3b696633bd6af`。它与原版超差 1,285 项，与 Vulkan 超差 0 项，峰值 6.855e-7。Vulkan 写入所有已分配的行。隔离实验只用于定位，验收和诊断包仍使用未改动原版，两次端盖和两次网格超差均计入失败。
+
+### 共享渲染设备
+
+原有 `PxCreateVulkanContext`、`PxVulkanContextDesc`、`PxVulkanDevice` 和 `PxSubmitVulkan` 仍可用。新接口在 `PxVulkanDevice.h`。[安装示例](tests/vulkan/InstalledClient/RendererDevice.h) 从 SDK 上下文借用实例，在同一物理设备上由应用创建另一台逻辑设备，未启用任何可选特性。实际渲染器可直接传入已有实例和设备。
+
+1. 用 `PxVulkanExternalDeviceDesc` 提供匹配的实例、物理设备、逻辑设备、队列族、该族内非保护的计算队列及所有者。填入应用的 API 版本和实际启用的核心特性位。设备创建参数无法通过物理设备支持列表反推。调用方需保证所有句柄有效且相互匹配。
+2. 调用 `PxCreateVulkanContextFromDevice`。成功后每个上下文持有一份所有者引用。最后一个上下文引用释放时归还，SDK 不销毁外部设备或实例。所有者和 PhysX Foundation 的寿命需覆盖其全部引用。示例将所有者限定在同步完成的作用域内，异步引擎应使用真正的引用计数所有权。
+3. 用同一上下文创建场景、系统和缓冲区。可以在应用命令中直接访问粒子视图，也可以向 Direct GPU 接口提供同一设备的存储缓冲区。为同一队列的全部主机访问共用一把锁。渲染器可调用 `PxSubmitVulkan`，也可按所有者协议自行加锁提交。禁止持锁进入 PhysX。SDK 等待 GPU 时不会占用队列锁。
+4. 队列锁只序列化主机访问。应用仍要记录内存屏障，跨队列用信号量，跨族的独占资源还需成对转移所有权。应用提交退休前保留相关对象及上下文。现有 Direct GPU 读写接口的二值信号量约定不变。只有 `PxGetVulkanDeviceCapabilities` 返回的 `enabledFeatures` 含 `eSYNCHRONIZATION_2` 时才可用 `PxSubmitVulkan2`，否则返回 `VK_ERROR_FEATURE_NOT_PRESENT`。
+
+运行 `ParticleClient.exe --benchmark` 可测量自管与借用设备的 1,024 粒子 TGS 稠密流体场景。预热 32 帧，统计后续 128 帧从 simulate 到 fetchResultsParticleSystem 返回的墙钟时间，仅在末帧计时结束后读回校验。完整数值回归应另行运行。
+
+SDK 自建实例将 [Vulkan 版本](https://docs.vulkan.org/refpages/latest/refpages/source/vkEnumerateInstanceVersion.html) 协商到加载器支持的最高 1.4 版本，仍支持 1.2 计算设备。按应用与物理设备的较低版本查询核心能力。自建设备按支持情况启用时间线信号量与同步 2，保留原有提交。在 1.4 头文件和运行时可用时额外查询 [maintenance5 与 pushDescriptor](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceVulkan14Features.html)。目前只做能力记录，尚未依赖这两项来执行物理任务。同步 2 通过设备函数表按需加载 [vkQueueSubmit2](https://docs.vulkan.org/refpages/latest/refpages/source/vkQueueSubmit2.html)。未声明扩展版兼容路径。旧版本着色器仍按 Vulkan 1.2 验证。
+
+RTX 3070 Laptop GPU，UUID `46cf19d085b48dbc0ba4d749eff03aa5`，驱动 `9a0e0000`。本机设备支持上述四项，自建上下文启用前两项，时间戳 64 位，周期 1 ns。双上下文各 64 次并发提交及一次完成栅栏共 129 次，另测时间线信号、非法输入七项、32 处注入失败和回收。旧粒子轨迹 7,324,400 字节 SHA-256 为 `b4895738ee508c86a399194b1d2030f62324bddfc4da72f876b6641507454c84`，与接口改动前相同。尚缺独立渲染队列、跨队列族、帧内异步重叠、真实 Vulkan 1.2 设备和其他厂商验证。
+
+帧时单位为毫秒。Windows x64 Release，MSVC 14.44，关闭校验层，同一示例编译时使用 `TEST_CUDA` 可测固定版 CUDA。每行按三次进程启动顺序列出分位数，Vulkan 每次先运行自管再运行借用设备。包含主机准备、提交和等待，不含末帧读回与检查。未锁定频率或温度，单场景结果不能外推为整体加速比。
+
+| 设备路径 | P50 | P95 |
+|---|---|---|
+| Vulkan 自管 | 1.0249 / 0.8361 / 0.8216 | 1.5022 / 1.0723 / 1.1718 |
+| Vulkan 借用 | 0.8419 / 0.9012 / 0.8108 | 1.2175 / 1.4518 / 1.2281 |
+| CUDA | 2.0915 / 1.9217 / 1.7708 | 2.9817 / 2.5201 / 2.8659 |
 
 ## 复现
 

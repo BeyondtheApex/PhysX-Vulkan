@@ -1,32 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-#include "PxVulkanContext.h"
+#include "PxVulkanDevice.h"
 #include "PxDirectGPUAPI.h"
-#include <vulkan/vulkan.h>
 
 namespace physx
 {
-// Borrowed handles, valid while the context is referenced. Create resources
-// and command pools on this device and family. Do not destroy these handles
-// or submit to the SDK queue directly.
-struct PxVulkanDevice
-{
-    VkInstance instance;
-    VkPhysicalDevice physicalDevice;
-    VkDevice device;
-    PxU32 queueFamily;
-};
-
-PX_C_EXPORT PX_PHYSX_CORE_API PxVulkanDevice PxGetVulkanDevice(PxVulkanContext& context);
-// Includes Vulkan dynamics scenes created by PxPhysics::createScene.
-// Null for other backends. Borrowed for the lifetime of the scene. Acquire
-// a reference before retaining the device or any resource beyond that point.
-PX_C_EXPORT PX_PHYSX_CORE_API PxVulkanContext* PxGetVulkanSceneContext(PxScene& scene);
-// Serialized with internal submissions. The application retains ownership
-// of command buffers, synchronization objects and resources through completion.
-PX_C_EXPORT PX_PHYSX_CORE_API VkResult PxSubmitVulkan(PxVulkanContext& context,
-    const VkSubmitInfo& submission, VkFence fence = VK_NULL_HANDLE);
-
 // Each selected output is a tightly packed array in request order. Use the
 // original PxRigidDynamicGPUAPIReadType values as indices into offsets.
 // eGLOBAL_POSE uses PxTransform. All other fields use PxVec3.

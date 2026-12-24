@@ -9,12 +9,16 @@
 #endif
 #include <PxVulkanParticleBuffer.h>
 #include <PxVulkanDirectGPUAPI.h>
+#include "RendererDevice.h"
 #if !defined(PX_SUPPORT_VULKAN_PHYSX) || !defined(DISABLE_CUDA_PHYSX)
 #error The Vulkan client requires the Vulkan SDK build without CUDA.
 #endif
 #endif
 #include <PxPhysicsAPI.h>
 #include <cstdio>
+#include <chrono>
+#include <algorithm>
+#include <cstring>
 
 using namespace physx;
 constexpr PxU32 count=1024;
@@ -22,7 +26,7 @@ constexpr PxU32 count=1024;
 #include "ParticleCallbacks.h"
 #include "ParticleDiffuse.h"
 
-static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool pairs,bool fluid,FILE* trace)
+static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool pairs,bool fluid,FILE* trace,const char* benchmarkLabel=nullptr)
 {
     PxSceneDesc desc(sdk.getTolerancesScale());
     desc.cpuDispatcher=&cpu;
@@ -64,12 +68,22 @@ static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool p
         user->setNbActiveParticles(count);
         user->raiseFlags(PxParticleBufferFlag::eALL);
         system->addParticleBuffer(user);
-        const PxU32 frames=fluid?32u:8u;
+        const bool benchmark=benchmarkLabel!=nullptr;
+        constexpr PxU32 warmup=32, samples=128;
+        double times[samples]={};
+        const PxU32 frames=benchmark?warmup+samples:(fluid?32u:8u);
         for(PxU32 frame=1;frame<=frames;++frame)
         {
             PxU32 error=0;
+            using Clock=std::chrono::steady_clock;
+            const auto start=benchmark?Clock::now():Clock::time_point{};
             if(!scene->simulate(fluid?1.f/60.f:.125f) || !scene->fetchResults(true,&error) || error) return false;
             scene->fetchResultsParticleSystem();
+            if(benchmark)
+            {
+                if(frame>warmup) times[frame-warmup-1]=std::chrono::duration<double,std::micro>(Clock::now()-start).count();
+                if(frame<frames) continue;
+            }
             if(!transfer(ctx,*user,data,false)) return false;
             if(trace && std::fwrite(&data,sizeof(data),1,trace)!=1) return false;
             const float f=float(frame);
@@ -95,6 +109,13 @@ static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool p
                     return false;
                 }
             }
+        }
+        if(benchmark)
+        {
+            std::sort(times,times+samples);
+            std::printf("Particle frame %s TGS dense fluid: %u warmup, %u frames, p50 %.3f us p95 %.3f us max %.3f us\n",
+                        benchmarkLabel,warmup,samples,times[(samples+1)/2-1],times[(samples*95+99)/100-1],times[samples-1]);
+            return true;
         }
         const char* name=fluid?(pairs?"dense fluid":"sparse fluid"):(pairs?"pairs":"free");
         std::printf("Particle client %s %s: 1024 particles x %u frames passed\n",tgs?"TGS":"PGS",name,frames);
@@ -135,7 +156,8 @@ int main(int argc,char** argv)
     auto* cpu=PxDefaultCpuDispatcherCreate(2);
     bool ok=physics && context && cpu;
     FILE* trace=nullptr;
-    if(argc>1)
+    const bool benchmark=argc>1 && !std::strcmp(argv[1],"--benchmark");
+    if(argc>1 && !benchmark)
     {
 #ifdef _MSC_VER
         if(fopen_s(&trace,argv[1],"wb")!=0) ok=false;
@@ -143,9 +165,37 @@ int main(int argc,char** argv)
         if(!(trace=std::fopen(argv[1],"wb"))) ok=false;
 #endif
     }
-    if(ok)
+    if(ok && benchmark)
+    {
+#ifdef TEST_CUDA
+        ok=run(*physics,*context,*cpu,true,true,true,nullptr,"CUDA");
+#else
+        RendererDevice renderer;
+        auto* shared=renderer.create(*foundation,*context);
+        ok=shared && run(*physics,*context,*cpu,true,true,true,nullptr,"owned") &&
+            run(*physics,*shared,*cpu,true,true,true,nullptr,"borrowed");
+        if(shared) shared->release();
+        ok=ok && renderer.verifyAfterRelease();
+#endif
+    }
+    else if(ok)
     {
         ok=indexTest(*physics,*context,*cpu);
+#ifndef TEST_CUDA
+        {
+            RendererDevice renderer;
+            auto* shared=renderer.create(*foundation,*context);
+            if(!shared) ok=false;
+            else
+            {
+                ok&=PxGetVulkanDeviceCapabilities(*shared).enabledFeatures==0;
+                ok&=run(*physics,*shared,*cpu,true,true,true,nullptr);
+                shared->release();
+                ok&=renderer.verifyAfterRelease();
+                if(ok) std::puts("Renderer device: shared particle buffers and queue lifetime passed");
+            }
+        }
+#endif
         for(int i=0;i<8;++i)
             ok&=run(*physics,*context,*cpu,(i&1)!=0,(i&2)!=0,i>=4,trace);
         for(int i=0;i<2;++i)

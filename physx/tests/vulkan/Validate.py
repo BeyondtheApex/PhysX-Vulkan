@@ -103,7 +103,7 @@ PARTICLE_CHECKS = ("Surface plane rollback: 16 overflows, public buffers and ret
     f"{prefix} link={link} tgs={tgs} iter={iteration} " for prefix in ("Constraint", "CUDA grouped")
     for link in range(2) for tgs in range(2) for iteration in range(2))
 REQUIRED_OUTPUT = {
-    "particle_client": ("Diffuse full advection TGS:", "Installed PhysX Vulkan particle client passed"),
+    "particle_client": ("Renderer device: shared particle buffers and queue lifetime passed", "Diffuse full advection TGS:", "Installed PhysX Vulkan particle client passed"),
     "bp": ("Contact scan:", "Public PBD materials: 257 entries", "Public FEM materials: 257 volumes, 257 surfaces",
            "Public FEM shapes: cooked volume and surface, 17 replacements", "Vulkan particle buffers:",
            "Public Vulkan volume scene: 8 TGS steps, material replacement and velocity upload passed",
@@ -113,7 +113,7 @@ REQUIRED_OUTPUT = {
            "Public Vulkan volume: 16 dirty masks, four device views, child mesh and shape lifetime passed",
            "Particle memory release events: 2"),
     "particles": PARTICLE_CHECKS,
-    "resources": ("Vulkan resource recovery: 32 injected failures, 31 verified GPU dispatches, 6 volume round trips",),
+    "resources": ("Vulkan shared device: 7 rejections, 129 concurrent queue submissions,", "Vulkan resource recovery: 32 injected failures, 31 verified GPU dispatches, 6 volume round trips",),
     "compare": ("SDF reflection:",),
     "tgs": ("Articulation publication:",),
 }
@@ -266,7 +266,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 60 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 61 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     if data["sha256"]["ref/volume-anchor-v1.ref"] != data["sha256"]["ref/volume-anchor-retain-v1.ref"]:
         raise SystemExit("Recheck CUDA world tetrahedron release behavior")

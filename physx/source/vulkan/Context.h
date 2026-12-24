@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-#include "PxVulkanContext.h"
+#include "PxVulkanDevice.h"
 #include "foundation/PxAllocator.h"
 #include "foundation/PxArray.h"
 #include "foundation/PxAtomic.h"
@@ -35,6 +35,29 @@ class Context final : public PxVulkanContext, public PxUserAllocated
 {
     volatile PxI32 refs = 1;
     PxMutex queueLock;
+    PxVulkanDeviceOwner* owner = nullptr;
+    class QueueGuard
+    {
+        Context& ctx;
+        QueueGuard(const QueueGuard&) = delete;
+        QueueGuard& operator=(const QueueGuard&) = delete;
+    public:
+        explicit QueueGuard(Context& context) : ctx(context)
+        {
+            if(ctx.owner) ctx.owner->lockQueue();
+            else ctx.queueLock.lock();
+        }
+        ~QueueGuard()
+        {
+            if(ctx.owner) ctx.owner->unlockQueue();
+            else ctx.queueLock.unlock();
+        }
+    };
+#if defined(VK_VERSION_1_3)
+    PFN_vkQueueSubmit2 submit2 = nullptr;
+#endif
+    void queryCapabilities(PxU32 version);
+    bool loadFunctions(VkDevice logical);
 public:
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physical = VK_NULL_HANDLE;
@@ -44,6 +67,11 @@ public:
     VkQueue queue = VK_NULL_HANDLE;
     PxU32 family = 0;
 
+    PxVulkanDeviceCapabilities capabilities = {};
+    bool init(const PxVulkanExternalDeviceDesc&);
+#if defined(VK_VERSION_1_3)
+    VkResult submit(const VkSubmitInfo2& info,VkFence done);
+#endif
     ~Context() override;
     bool init(const PxVulkanContextDesc&);
     bool submit(VkCommandBuffer cmd, VkFence done);

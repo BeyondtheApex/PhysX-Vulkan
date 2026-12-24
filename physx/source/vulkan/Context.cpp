@@ -1,12 +1,95 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "Context.h"
-#include "PxVulkanDirectGPUAPI.h"
 
 namespace physx { namespace vk {
+
+using Feature = PxVulkanDeviceFeature;
+
+void Context::queryCapabilities(PxU32 version)
+{
+    capabilities.apiVersion=PxMin(version,properties.apiVersion);
+    capabilities.timestampPeriod=properties.limits.timestampPeriod;
+    vkGetPhysicalDeviceMemoryProperties(physical,&memory);
+    VkPhysicalDeviceFeatures2 features={};
+    features.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    VkPhysicalDeviceTimelineSemaphoreFeatures timeline={};
+    timeline.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
+    features.pNext=&timeline;
+#if defined(VK_VERSION_1_3)
+    VkPhysicalDeviceSynchronization2Features sync={};
+    sync.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
+    if(capabilities.apiVersion>=VK_API_VERSION_1_3) timeline.pNext=&sync;
+#endif
+#if defined(VK_VERSION_1_4)
+    VkPhysicalDeviceVulkan14Features core14={};
+    core14.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES;
+    if(capabilities.apiVersion>=VK_API_VERSION_1_4) sync.pNext=&core14;
+#endif
+    vkGetPhysicalDeviceFeatures2(physical,&features);
+    PxU32& supported=capabilities.supportedFeatures;
+    if(timeline.timelineSemaphore) supported|=Feature::eTIMELINE_SEMAPHORE;
+#if defined(VK_VERSION_1_3)
+    if(sync.synchronization2) supported|=Feature::eSYNCHRONIZATION_2;
+#endif
+#if defined(VK_VERSION_1_4)
+    if(core14.maintenance5) supported|=Feature::eMAINTENANCE_5;
+    if(core14.pushDescriptor) supported|=Feature::ePUSH_DESCRIPTOR;
+#endif
+}
+
+bool Context::loadFunctions(VkDevice logical)
+{
+#if defined(VK_VERSION_1_3)
+    if(capabilities.enabledFeatures & Feature::eSYNCHRONIZATION_2)
+    {
+        submit2=reinterpret_cast<PFN_vkQueueSubmit2>(vkGetDeviceProcAddr(logical,"vkQueueSubmit2"));
+        if(!submit2) return false;
+    }
+#else
+    PX_UNUSED(logical);
+#endif
+    return true;
+}
+
+bool Context::init(const PxVulkanExternalDeviceDesc& desc)
+{
+    const PxVulkanDevice& h=desc.handles;
+    if(!desc.owner || !desc.queue || !h.instance || !h.device || !h.physicalDevice ||
+       desc.instanceApiVersion<VK_API_VERSION_1_2 || (desc.instanceApiVersion>>29)!=0) return false;
+    vkGetPhysicalDeviceProperties(h.physicalDevice,&properties);
+    if(properties.apiVersion<VK_API_VERSION_1_2 || properties.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU) return false;
+    PxU32 count=0;
+    vkGetPhysicalDeviceQueueFamilyProperties(h.physicalDevice,&count,nullptr);
+    PxArray<VkQueueFamilyProperties> families;
+    if(h.queueFamily>=count || !families.resize(count)) return false;
+    vkGetPhysicalDeviceQueueFamilyProperties(h.physicalDevice,&count,families.begin());
+    if(h.queueFamily>=count || !(families[h.queueFamily].queueFlags & VK_QUEUE_COMPUTE_BIT)) return false;
+    family=h.queueFamily;
+    capabilities.timestampValidBits=families[family].timestampValidBits;
+    physical=h.physicalDevice;
+    queryCapabilities(desc.instanceApiVersion);
+    if(desc.enabledFeatures & ~capabilities.supportedFeatures) return false;
+    capabilities.enabledFeatures=desc.enabledFeatures;
+    if(!loadFunctions(h.device)) return false;
+
+    // Publish borrowed handles only after all fallible checks. A failed init
+    // can never reach vkDestroyDevice or vkDestroyInstance on caller handles.
+    owner=desc.owner;
+    owner->acquireReference();
+    instance=h.instance;
+    device=h.device;
+    queue=desc.queue;
+    return true;
+}
 
 Context::~Context()
 {
     // Each submitting owner waits on its own fence before dropping its reference.
+    if(owner)
+    {
+        owner->release();
+        return;
+    }
     if(device) vkDestroyDevice(device, NULL);
     if(instance) vkDestroyInstance(instance, NULL);
 }
@@ -16,7 +99,15 @@ bool Context::init(const PxVulkanContextDesc& desc)
     VkApplicationInfo app = {};
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app.pEngineName = "PhysX";
-    app.apiVersion = VK_API_VERSION_1_2;
+    auto enumerate=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
+        vkGetInstanceProcAddr(VK_NULL_HANDLE,"vkEnumerateInstanceVersion"));
+    PxU32 loader=0;
+    if(!enumerate || !check(enumerate(&loader),"query loader version") || loader<VK_API_VERSION_1_2)
+    {
+        PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"PhysX requires a Vulkan 1.2 loader");
+        return false;
+    }
+    app.apiVersion = PxMin(loader,PxU32(VK_MAKE_VERSION(1,4,0)));
     VkInstanceCreateInfo ci = {};
     ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     ci.pApplicationInfo = &app;
@@ -49,6 +140,7 @@ bool Context::init(const PxVulkanContextDesc& desc)
             selected = devices[i];
             properties = props;
             family = j;
+            capabilities.timestampValidBits=families[j].timestampValidBits;
             break;
         }
         if(selected && properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) break;
@@ -60,7 +152,7 @@ bool Context::init(const PxVulkanContextDesc& desc)
         return false;
     }
     physical=selected;
-    vkGetPhysicalDeviceMemoryProperties(selected, &memory);
+    queryCapabilities(app.apiVersion);
     float priority = 1.0f;
     VkDeviceQueueCreateInfo qi = {};
     qi.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
@@ -71,7 +163,26 @@ bool Context::init(const PxVulkanContextDesc& desc)
     di.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     di.queueCreateInfoCount = 1;
     di.pQueueCreateInfos = &qi;
+    VkPhysicalDeviceTimelineSemaphoreFeatures timeline={};
+    timeline.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
+    if(capabilities.supportedFeatures & Feature::eTIMELINE_SEMAPHORE)
+    {
+        timeline.timelineSemaphore=VK_TRUE;
+        capabilities.enabledFeatures|=Feature::eTIMELINE_SEMAPHORE;
+    }
+    di.pNext=&timeline;
+#if defined(VK_VERSION_1_3)
+    VkPhysicalDeviceSynchronization2Features sync={};
+    sync.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
+    if(capabilities.supportedFeatures & Feature::eSYNCHRONIZATION_2)
+    {
+        sync.synchronization2=VK_TRUE;
+        timeline.pNext=&sync;
+        capabilities.enabledFeatures|=Feature::eSYNCHRONIZATION_2;
+    }
+#endif
     if(!checkedOutput(vkCreateDevice(selected, &di, NULL, &device),device, "create compute device")) return false;
+    if(!loadFunctions(device)) return check(VK_ERROR_FEATURE_NOT_PRESENT,"load queue entry points");
     vkGetDeviceQueue(device, family, 0, &queue);
     return true;
 }
@@ -87,9 +198,18 @@ bool Context::submit(VkCommandBuffer cmd, VkFence done)
 
 VkResult Context::submit(const VkSubmitInfo& info,VkFence done)
 {
-    PxMutex::ScopedLock lock(queueLock);
+    QueueGuard lock(*this);
     return vkQueueSubmit(queue,1,&info,done);
 }
+
+#if defined(VK_VERSION_1_3)
+VkResult Context::submit(const VkSubmitInfo2& info,VkFence done)
+{
+    if(!submit2) return VK_ERROR_FEATURE_NOT_PRESENT;
+    QueueGuard lock(*this);
+    return submit2(queue,1,&info,done);
+}
+#endif
 
 bool Buffer::create(Context& ctx, VkDeviceSize bytes, bool host, bool indirectDispatch, bool preferCached)
 {
@@ -179,4 +299,29 @@ physx::PxVulkanContext* physx::PxCreateVulkanContext(PxFoundation& foundation, c
         return NULL;
     }
     return ctx;
+}
+
+physx::PxVulkanDeviceCapabilities physx::PxGetVulkanDeviceCapabilities(PxVulkanContext& context)
+{
+    return static_cast<vk::Context&>(context).capabilities;
+}
+
+#if defined(VK_VERSION_1_3)
+VkResult physx::PxSubmitVulkan2(PxVulkanContext& context,const VkSubmitInfo2& info,VkFence fence)
+{
+    return static_cast<vk::Context&>(context).submit(info,fence);
+}
+#endif
+
+physx::PxVulkanContext* physx::PxCreateVulkanContextFromDevice(PxFoundation& foundation,
+    const PxVulkanExternalDeviceDesc& desc)
+{
+    if(&foundation!=PxIsFoundationValid()) return nullptr;
+    vk::Context* ctx=PX_NEW(vk::Context)();
+    if(!ctx) return nullptr;
+    if(ctx->init(desc)) return ctx;
+    ctx->release();
+    foundation.error(PxErrorCode::eINVALID_PARAMETER,PX_FL,
+        "Invalid external Vulkan device, compute queue family, owner, API version or enabled features");
+    return nullptr;
 }

@@ -6,6 +6,9 @@
 #include "foundation/PxPhysicsVersion.h"
 #include "foundation/PxErrorCallback.h"
 #include <tuple>
+#include <thread>
+#include <atomic>
+#include <mutex>
 #include <cstdio>
 #include <cstring>
 
@@ -54,8 +57,14 @@ namespace {
 struct Errors : PxErrorCallback
 {
     bool failed=false;
+    bool reject=false;
     void reportError(PxErrorCode::Enum code,const char* msg,const char*,int) override
     {
+        if(reject && code==PxErrorCode::eINVALID_PARAMETER)
+        {
+            reject=false;
+            return;
+        }
         if(code==PxErrorCode::eOUT_OF_MEMORY && fault::pending)
         {
             fault::pending=false;
@@ -65,6 +74,8 @@ struct Errors : PxErrorCallback
         std::fprintf(stderr,"Unexpected error %d %s\n",int(code),msg);
     }
 };
+
+#include "SharedDeviceRegression.h"
 
 struct Storage
 {
@@ -187,7 +198,8 @@ int main(int argc,char** argv)
     auto* ctx=PxCreateVulkanContext(*foundation,config);
     if(!ctx) return 3;
     regressionDevice::report(*ctx);
-    const bool ok=exercise(static_cast<vk::Context&>(*ctx)) && exerciseVolume(static_cast<vk::Context&>(*ctx));
+    const bool ok=sharedDevice::checkDevice(*foundation,static_cast<vk::Context&>(*ctx),errors) &&
+        exercise(static_cast<vk::Context&>(*ctx)) && exerciseVolume(static_cast<vk::Context&>(*ctx));
     ctx->release();
     foundation->release();
     if(!ok || errors.failed || fault::injected!=32) return 4;
