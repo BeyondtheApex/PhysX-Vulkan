@@ -155,13 +155,13 @@ def build_cuda(build, folder, arch):
         shutil.copy2(src, folder)
 
 
-def build_vulkan(build, folder):
+def build_vulkan(build, folder, transform=vulkan_control, partners=('Mesh', 'Field'), select=None):
     u = unit(build, 'VolumeRigid.cpp')
     source = Path(u['file']).parent
     binary, = build.glob('lib/bin/*/release/PhysX_64.dll')
     copy_runtime(binary.parent, folder)
     shader = 'VolumeSolve.slang'
-    text = vulkan_control((source / shader).read_text(encoding='utf8'))
+    text = transform((source / shader).read_text(encoding='utf8'))
     (folder / shader).write_text(text, encoding='utf8')
     def run(cmd):
         subprocess.run(cmd, cwd=folder, check=True)
@@ -186,10 +186,10 @@ def build_vulkan(build, folder):
                     '/OUT:'+str(folder / binary.name), '/IMPLIB:'+str(folder / 'probe.lib'),
                     '@'+str(rsp)], cwd=build, check=True)
 
-    build_client(build, folder, ('Mesh', 'Field'))
+    build_client(build, folder, partners, select)
 
 
-def build_client(build, folder, partners):
+def build_client(build, folder, partners, select=None):
     binary, = build.glob('lib/bin/*/release/PhysX_64.dll')
     sdk = Path(unit(build, 'VolumeRigid.cpp')['file']).parents[2]
 
@@ -206,6 +206,8 @@ def build_client(build, folder, partners):
     if s.count(marker) != 1:
         raise ValueError('Unexpected volume capture site')
     s = s.replace(marker, marker+'\n                if((!twin || !i) && !dump.write(reinterpret_cast<const char*>(data.data()),words*4)) return false;')
+    if select is not None:
+        s = select(s)
     (folder / header).write_text(s, encoding='utf8')
     main = (HERE / 'ParticleRegression.cpp').read_text(encoding='utf8')
     start = main.index('#include "VolumePartnerRegression.h"')

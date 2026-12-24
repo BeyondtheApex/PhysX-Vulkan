@@ -13,3 +13,15 @@ python -I -B ./ParticleJointDiagnostic.py $CudaBuild $CudaChildExe $VulkanChildE
 ```
 
 脚本先对照官方库。再复用 `ParticleLinkDiagnostic.py` 在临时目录重编 `rigidDeltaAccum.cu`，把接收粒子冲量的最高连杆号计入 `mLinkWithDeferredImpulse`，子连杆的传入力交由传播阶段记账，避免重复累计。修正仅用于独立调查。两份参考均为 32768 字节，分别保存在输出目录下，任一对照超差均返回 2。保留全部原版结果。正式验收只认原版。
+
+## 布料、关节树和粒子系统
+
+用 `SurfaceParticleLinkClient.cpp` 默认编译选项构建两端的客户端，无需添加上述子连杆宏。运行同一脚本时增加 `--surface`。
+
+```powershell
+python -I -B ./ParticleJointDiagnostic.py $CudaBuild $CudaSurfaceExe $VulkanSurfaceExe $NewOutput --surface
+```
+
+两份参考各 179200 字节。28 组各运行 16 帧，含单系统、双系统、附加动态球、活动附件、固定基座和移动关节。脚本检查对照修改未影响 10 组根连杆控制的任何分量，且其余 18 组首帧只改变根连杆和子连杆的线速度或角速度。首帧的布料、报告、粒子、刚体与连杆位姿保持一致。后续帧会受第一帧的速度差影响。
+
+RTX 3070 Laptop 上模式 6 的首差是第 0 帧根连杆线速度 x，官方为 -0.021517843，独立控制和 Vulkan 为 -0.0216275807。官方 44800 个分量有 11056 个超差，峰值 14.7159786。独立传播对照中全部逐位一致，脚本仍保留原版失败。
