@@ -426,7 +426,15 @@ Vulkan 构建启用 SDK 原有的 `PxPhysics::createDeformableVolumeMaterial` �
 
 双场在本机与原版 CUDA 的 36,864 个分量中有 20,596 个绝对差超过 `1e-5`，峰值约 19.48515。原版在 [SDF 接触生成处](source/gpunarrowphase/src/CUDA/softbodySoftbodyMidPhase.cu#L1249)调用 [writeContactNoBarycentric](source/gpusimulationcontroller/include/PxgDeformableContactInfo.h)，没有写入刚体材料索引和初始碰撞标志，随后[求解器](source/gpusimulationcontroller/src/CUDA/softBody.cu#L2000)按索引读取刚体材料。Vulkan 使用各形状的实际材料并初始化状态。[隔离诊断](tests/vulkan/VolumeSdfDiagnostic.py)在临时目录中重编译这一个 CUDA 翻译单元，改用已有的刚体接触写入函数，并传入三角网格形状的材料索引。该参考在本机与 Vulkan 逐位一致。保留未修改的 CUDA 参考，任何原版轨迹超限仍使整套回归失败。未对未初始化的材料索引作固定值假设。
 
-动态刚体、粒子、关节树混合和非默认塑性阈值仍受限。场景查询和完整形变接触仍待接入。
+### 体积与运动学刚体
+
+现有 `PxRigidDynamic` 设置 `eKINEMATIC` 后，使用 `setKinematicTarget` 和场景的常规 `simulate/fetchResults`。体积接触覆盖平面、球、胶囊、盒、凸包、三角网格、高度场和 SDF。[场景收集](source/vulkan/SceneVolumes.cpp)读取当前世界质心、速度、轴锁和去穿透速度上限。[接触映射](source/vulkan/VolumeRigid.slangh)保存接触点到质心的力臂，和法向累计冲量共用原有 64 字节接触记录。每个运动学形状对另用 80 字节保存运动状态。静态元素过滤位只对静态几何生效。
+
+[求解器](source/vulkan/VolumeSolve.slang)按法向和两个摩擦方向投影速度。PGS 使用给定速度。TGS 每次位置求解后在 GPU 累加位移，速度迭代读最后一次累计值。与原版一致，线轴锁限制累计平移，角轴锁限制刚体变换积分，FEM 的角位移仍取给定角速度。切向速度使用显式融合乘加，避免步长为整帧的五分之一时逐步放大舍入偏差。盒子与凸包共用顶点旋转的运算顺序。
+
+[对照场景](tests/vulkan/VolumePartners.h)含静止、双向平移、旋转、质心偏移、停止设置目标后恢复、轴锁、最大去穿透速度和多次速度迭代。原版 `volume-kinematic-v1.ref` 为 1,474,560 字节，SHA-256 为 `9ae0d9486c173b4b405bd26b946c3a03397c79da38dd618dd74e5a7a43bc04c5`。本机 160 组共 5,120 帧、368,640 个分量逐位匹配。另测两个相互过滤的体积接触同一运动学形状。
+
+受冲量驱动的动态刚体、粒子、关节树混合和非默认塑性阈值仍受限。场景查询和完整形变接触仍待接入。
 
 不同网格的多体批处理、非均匀材料绑定、塑性、表面与体积接触、附件、双向耦合、混合 FEM 场景与 Direct GPU 尚未通过端到端验证。
 

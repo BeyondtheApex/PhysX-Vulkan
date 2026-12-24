@@ -1,26 +1,52 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "VolumeRigid.slangh"
 
+// TGS advances prescribed displacements after each position iteration.
+// Linear locks affect the displacement. Angular locks apply to the rigid
+// transform integration, while FEM consumes the unmasked angular delta.
+void advanceMotion(uint index)
+{
+    uint base=p.begin+5*index;
+    uint locks=uint(asfloat(contacts[base].w));
+    float3 v=asfloat(contacts[base+1].xyz),omega=asfloat(contacts[base+2].xyz);
+    if((locks&1)!=0) v.x=0;
+    if((locks&2)!=0) v.y=0;
+    if((locks&4)!=0) v.z=0;
+    contacts[base+3].xyz=asuint(fma(v,p.dt.xxx,asfloat(contacts[base+3].xyz)));
+    contacts[base+4].xyz=asuint(fma(omega,p.dt.xxx,asfloat(contacts[base+4].xyz)));
+}
 void solve(uint at)
 {
     uint4 item=contacts[at];
     uint4 ids=tet(item.x);
     float4 w=asfloat(contacts[at+1]);
     float4 n=asfloat(contacts[at+2]);
-    float3 rel=-displacement(ids,w);
+    uint motion=item.y>>1;
+    float3 arm=asfloat(contacts[at+3].yzw);
+    float3 v=0,omega=0,dx=0,da=0;
+    if(motion!=0)
+    {
+        v=asfloat(contacts[motion+1].xyz);
+        omega=asfloat(contacts[motion+2].xyz);
+        dx=asfloat(contacts[motion+3].xyz);
+        da=asfloat(contacts[motion+4].xyz);
+    }
+    float3 rel=dx-displacement(ids,w);
     float invDt=1.f/p.dt;
-    float cn=max(asfloat(item.w),(n.w+inner(rel,n.xyz))*invDt);
+    float3 rn=wedge(arm,n.xyz);
+    float vn=inner(v,n.xyz)+inner(omega,rn);
+    float cn=max(asfloat(item.w),(n.w+inner(rel,n.xyz)+inner(da,rn))*invDt)+vn;
     if(!isfinite(cn)) { fail(0x2000000); return; }
     if(p.stage==1)
     {
         // Active contacts remain active for the rest of this step.
-        if(item.y==0 && cn>=0) return;
-        contacts[at].y=1;
+        if((item.y&1)==0 && cn>=0) return;
+        contacts[at].y=item.y|1;
         for(uint j=0;j<4;++j)
             if(w[j]>1.e-3f && delta(ids[j]).w!=0) scatter(ids[j],3,1.f);
         return;
     }
-    if(item.y==0) return;
+    if((item.y&1)==0) return;
     float4 masses;
     for(uint k=0;k<4;++k)
     {
@@ -33,14 +59,11 @@ void solve(uint at)
     float mult=unit>0?1.f/unit:0;
     float old=asfloat(contacts[at+3].x);
     float dn=max(-cn*mult,-old);
-    float3 right=float3(1,0,0);
-    if(abs(n.y)<=.9999f)
-    {
-        right=float3(n.z,0,-n.x);
-        right*=inverseLength(sqrt(sq(right)));
-    }
+    float3 right=tangentAxis(n.xyz);
     float3 up=wedge(n.xyz,right);
-    float2 ct=float2(inner(right,rel),inner(up,rel))*invDt;
+    float3 rt=wedge(arm,right),ru=wedge(arm,up);
+    float2 velocity=float2(inner(v,right)+inner(omega,rt),inner(v,up)+inner(omega,ru));
+    float2 ct=fma(float2(inner(right,rel)+inner(da,rt),inner(up,rel)+inner(da,ru)),invDt.xx,velocity);
     precise float3 tangentVel=fma(right,ct.xxx,up*ct.y);
     float len2=sq(tangentVel);
     float3 tangent=0;
@@ -68,5 +91,6 @@ void solve(uint at)
 void main(uint3 index:SV_DispatchThreadID)
 {
     uint i=index.x+index.y*p.row;
+    if(p.stage==5) { if(i<p.count) advanceMotion(i); return; }
     if(i<p.slots && i<contacts[0].x) solve(1+4*i);
 }

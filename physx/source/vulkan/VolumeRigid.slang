@@ -43,8 +43,8 @@ void main(uint3 index:SV_DispatchThreadID)
     {
         uint at=1+4*i;
         uint4 item=contacts[at];
-        if(item.y<2) return;
+        if((item.y&0x80000000u)==0) return;
         float4 pt=asfloat(contacts[at+1]),n=asfloat(contacts[at+2]);
-        mapRigid(at,item.x,pt.xyz,n.xyz,n.w,pt.w,asfloat(item.z),asfloat(item.w),item.y-2);
+        mapRigid(at,item.x,pt.xyz,n.xyz,n.w,pt.w,asfloat(item.z),asfloat(item.w),item.y&0x7fffffffu);
     }
 }

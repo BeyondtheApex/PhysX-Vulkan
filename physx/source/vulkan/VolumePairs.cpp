@@ -265,11 +265,11 @@ bool VolumePairs::solve(VkCommandBuffer target,Body* bodies,PxU32 count,bool fir
     distribute(target,bodies,count);
     return true;
 }
-void VolumePairs::solveRigid(VkCommandBuffer target,Body* bodies,PxU32 count)
+void VolumePairs::solveRigid(VkCommandBuffer target,Body* bodies,PxU32 count,bool advance)
 {
-    if(count==1) { rigid.solve(target); return; }
+    if(count==1) { rigid.solve(target,advance); return; }
     gather(target,bodies,count,false);
-    rigid.solve(target);
+    rigid.solve(target,advance);
     distribute(target,bodies,count);
 }
 void VolumePairs::distribute(VkCommandBuffer target,Body* bodies,PxU32 count)

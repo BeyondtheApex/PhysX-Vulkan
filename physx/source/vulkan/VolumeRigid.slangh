@@ -29,9 +29,9 @@ void rawContact(uint face,float3 x,float3 normal,float sep)
     InterlockedAdd(contacts[0].x,1,ticket);
     if(ticket>=p.slots) { fail(0x1000000); return; }
     // The mapping pass reuses the regular solver bindings. Raw contacts
-    // have a tag above the inactive and active states (0 and 1).
+    // carry a high tag bit until the mapping pass assigns a motion index.
     uint at=1+4*ticket;
-    contacts[at]=uint4(face,2+p.mode,asuint(p.friction),asuint(p.bias));
+    contacts[at]=uint4(face,0x80000000u|p.mode,asuint(p.friction),asuint(p.bias));
     contacts[at+1]=asuint(float4(x,p.rest));
     contacts[at+2]=asuint(float4(normal,sep));
 }
@@ -51,6 +51,16 @@ float friction(float a,float b,uint mode)
     if(mode==3) return max(a,b);
     return .5f*(a+b);
 }
+float3 tangentAxis(float3 n)
+{
+    float3 right=float3(1,0,0);
+    if(abs(n.y)<=.9999f)
+    {
+        right=float3(n.z,0,-n.x);
+        right*=inverseLength(sqrt(sq(right)));
+    }
+    return right;
+}
 void mapRigid(uint at,uint face,float3 x,float3 normal,float dist,float rest,float mu0,float bias,uint mode)
 {
     contacts[at]=0;
@@ -58,12 +68,16 @@ void mapRigid(uint at,uint face,float3 x,float3 normal,float dist,float rest,flo
     float4 w;
     if(!mapPoint(face,x,t,w)) { fail(0x800000); return; }
     float pen=(dist-rest)+inner(displacement(tet(t),w),normal);
-    float mu=friction(mu0,asfloat(data[4*p.tets+t]),mode);
+    float mu=friction(mu0,asfloat(data[4*p.tets+t]),mode&3);
     if(!isfinite(mu) || !isfinite(pen)) { fail(0x800000); return; }
-    contacts[at]=uint4(t,0,asuint(mu),asuint(bias));
+    uint motion=mode>>2;
+    contacts[at]=uint4(t,motion<<1,asuint(mu),asuint(bias));
     contacts[at+1]=asuint(w);
     contacts[at+2]=asuint(float4(normal,pen));
-    contacts[at+3]=0;
+    // Use the remaining accumulator lanes for the world-space moment arm.
+    float3 arm=0;
+    if(motion!=0) arm=x-asfloat(contacts[motion].xyz);
+    contacts[at+3]=uint4(0,asuint(arm));
 }
 
 void writeContact(uint face,float3 x,float3 normal,float dist)
@@ -85,9 +99,9 @@ bool loadRigidTet(uint face,out Tetra t)
     uint first=5*p.tets+2*p.collisionTets+p.entries+4*face;
 #ifdef PX_VOLUME_SDF
     // SDF sampling considers interior tetrahedra as well.
-    if((data[first]&0x80000000u)!=0) return false;
+    if((data[first]&0x80000000u)!=0 && p.mode<4) return false;
 #else
-    if((data[first]&0xc0000000u)!=0) return false;
+    if((data[first]&(p.mode<4?0xc0000000u:0x40000000u))!=0) return false;
 #endif
     [unroll] for(uint j=0;j<4;++j)
     {

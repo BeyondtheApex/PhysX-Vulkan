@@ -11,6 +11,7 @@ class VolumeRigid final : public ComputePass
 {
 public:
     enum Kind : PxU32 { Plane,Sphere,Capsule,Box,Hull,Terrain,Sdf,Count };
+    struct Motion { PxVec4 center,linear,angular,linearDelta,angularDelta; };
     struct Shape
     {
         PxVec4 originDistance,rotation;
@@ -22,13 +23,15 @@ public:
         PxRefCounted* mesh;
         SceneSDF* fields;
         PxU32 fieldIndex,begin,count;
+        bool prescribed;
+        Motion motion;
     };
     explicit VolumeRigid(Context& context):ComputePass(context),solver(context),spheres(context),capsules(context),boxes(context),hulls(context),
         terrain(context),fieldsPass(context),cache(context) {}
     ~VolumeRigid() { contacts.destroy(device); }
     bool prepare(VkCommandBuffer,const Buffer&,const Buffer&,const Buffer&,const VolumeResponse::Push&,
                  const PxArray<Shape>&,PxU32 capacity);
-    void solve(VkCommandBuffer);
+    void solve(VkCommandBuffer,bool advance);
     bool complete(bool used);
 private:
     struct Push

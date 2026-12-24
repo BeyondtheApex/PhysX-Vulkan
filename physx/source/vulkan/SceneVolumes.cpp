@@ -12,6 +12,7 @@
 #include "ScGpuActorSim.h"
 #include "ScShapeInteraction.h"
 #include "PxsContext.h"
+#include "PxsRigidBody.h"
 #include "PxsMaterialManager.h"
 #include "BpAABBManagerBase.h"
 #include "PxsSimpleIslandManager.h"
@@ -21,7 +22,7 @@
 #include <initializer_list>
 
 namespace physx { namespace vk {
-bool supportsVolumeStatic(const PxGeometry& geometry)
+bool supportsVolumeRigid(const PxGeometry& geometry)
 {
     switch(geometry.getType())
     {
@@ -412,7 +413,7 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
     prepared=false;
     edges.clear();
     shapes.clear();
-    broad=count>1 || scene.getNbActors(PxActorTypeFlag::eRIGID_STATIC)!=0;
+    broad=count>1 || scene.getNbActors(PxActorTypeFlag::eRIGID_STATIC|PxActorTypeFlag::eRIGID_DYNAMIC)!=0;
     pos=vel=0;
     if(!count || !actors) return false;
     for(PxU32 i=0;i<count;++i)
@@ -478,7 +479,22 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll,Scene
                 else
                 {
                     const auto& geometry=other.getCore().getGeometry();
-                    if(!other.getActor().isStaticRigid()) return reject("unsupported dynamic rigid in deformable volume pair.");
+                    const bool prescribed=!other.getActor().isStaticRigid();
+                    VolumeRigid::Motion motion;
+                    PxMemZero(&motion,sizeof(motion));
+                    float bias=bodies[a].actor->getCore().getMaxPenetrationBias();
+                    if(prescribed)
+                    {
+                        const auto id=other.getActor().getNodeIndex();
+                        if(id.index()>=islandSim.getNbNodes() || other.getActor().getActorType()!=PxActorType::eRIGID_DYNAMIC) return false;
+                        const auto* body=static_cast<PxsRigidBody*>(islandSim.getObject(id,IG::Node::eRIGID_BODY_TYPE));
+                        if(!body || !(body->getCore().mFlags&PxRigidBodyFlag::eKINEMATIC)) return false;
+                        const auto& c=body->getCore();
+                        bias=PxMax(bias,c.maxPenBias);
+                        motion.center=PxVec4(c.body2World.p,PxReal(PxU32(c.lockFlags)));
+                        motion.linear=PxVec4(c.linearVelocity,0);
+                        motion.angular=PxVec4(c.angularVelocity,0);
+                    }
                     VolumeRigid::Kind kind;
                     float radius=0;
                     PxVec3 extents(PxZero);
@@ -551,7 +567,7 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll,Scene
                     const auto& q=pose.q;
                     if(!PxIsFinite(rest) || !PxIsFinite(dist) || !shapes.pushBack(VolumeRigid::Shape{
                         PxVec4(pose.p,dist),PxVec4(q.x,q.y,q.z,q.w),
-                        a,m.fricCombineMode,kind,m.dynamicFriction,v.getCore().getMaxPenetrationBias(),rest,radius,extents,scaleRotation,mesh,kind==VolumeRigid::Sdf?&sdf:nullptr,slot,0,0}))
+                        a,m.fricCombineMode,kind,m.dynamicFriction,bias,rest,radius,extents,scaleRotation,mesh,kind==VolumeRigid::Sdf?&sdf:nullptr,slot,0,0,prescribed,motion}))
                         return false;
                 }
             }
@@ -582,7 +598,7 @@ bool SceneVolumes::run(PxU32& error)
         }
         if(rigid)
         {
-            pairs->solveRigid(stream.cmd,bodies.begin(),bodies.size());
+            pairs->solveRigid(stream.cmd,bodies.begin(),bodies.size(),i>0 && i<=frames[0]->time.positionIterations);
             for(auto* frame:frames) if(!frame->pass.applyExternal()) return false;
         }
         for(auto* frame:frames) if(!frame->contacts.solve(i==0)) return false;

@@ -12,6 +12,7 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
     const PxU32 n=interior?729u:4u,words=16*n+8,frames=interior?4u:32u;
     std::vector<float> ref(words),data(words);
     const bool terrain=kind==VolumePartner::Mesh || kind==VolumePartner::Field;
+    const bool prescribed=kind==VolumePartner::Kinematic;
     const bool sdfPair=kind==VolumePartner::SdfPair;
     std::ifstream material;
     float diagnostic[72]={};
@@ -29,7 +30,8 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         desc.filterShader=PxDefaultSimulationFilterShader;
         // Instances with identical initial state touch the same rigid shape,
         // while the filter excludes volume-volume interaction.
-        const bool twin=rigid && !interior && !filtered && (!terrain || mode<16) && (mode%16)<2;
+        const bool twin=rigid && !interior && !filtered && (!terrain || mode<16) &&
+                        (mode%16<(prescribed?4u:2u));
         const PxU32 compared=rigid && !twin?1u:2u;
         if(third || twin)
             desc.filterShader=[](PxFilterObjectAttributes,PxFilterData a,PxFilterObjectAttributes,PxFilterData b,
@@ -44,7 +46,9 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         if(!scene.scene) return false;
         struct Owner { PxRigidStatic* body; ~Owner(){ PX_RELEASE(body); } };
         Owner floor{},ball{};
-        if(!volumeObstacles(sdk,*scene.scene,kind,mode,floor.body,ball.body)) return false;
+        struct Driver { PxRigidDynamic* body; ~Driver(){ PX_RELEASE(body); } } driver{
+            prescribed?volumeDriver(sdk,*scene.scene,mode):nullptr};
+        if(prescribed?!driver.body:!volumeObstacles(sdk,*scene.scene,kind,mode,floor.body,ball.body)) return false;
         struct Actor
         {
             PxDeformableVolume* body=nullptr;
@@ -56,11 +60,12 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         {
             auto& a=actors[i];
             a.body=PxCreateVulkanDeformableVolume(sdk,ctx);
-            if(!a.body || !attachPartner(sdk,*scene.scene,*a.body,rigid?0:i%2,interior?mode%2:mode,a.asset,interior)) return false;
+            if(!a.body || !attachPartner(sdk,*scene.scene,*a.body,rigid?0:i%2,(interior || prescribed)?mode%2:mode,a.asset,interior)) return false;
+            if(prescribed && mode>=128) a.body->setSolverIterationCounts(5,2);
             PxDeformableVolumeExt::allocateAndInitializeHostMirror(*a.body,nullptr,a.p,a.v,a.c,a.r);
             if(!a.p || !a.v || !a.c || !a.r) return false;
             if(interior) initializePartner(*a.body,0,0,a.p,a.v,a.c,a.r);
-            else if(rigid) initializeFloorBody(*a.body,filtered?mode&1:mode,a.p,a.v,a.c,a.r);
+            else if(rigid) initializeFloorBody(*a.body,(filtered || prescribed)?mode&1:mode,a.p,a.v,a.c,a.r);
             else initializePartner(*a.body,i%2,mode,a.p,a.v,a.c,a.r);
             if(twin || (third && i!=1)) a.body->getShape()->setSimulationFilterData(PxFilterData(0,0,1,0));
         }
@@ -106,6 +111,7 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                 if(f==8) scene.scene->removeActor(*ball.body);
                 if(f==12 && !scene.scene->addActor(*ball.body)) return false;
             }
+            if(driver.body) driveVolume(*driver.body,mode,f);
             if(!third && f==4) PX_RELEASE(filter.object);
             if(third && f==3) scene.scene->removeActor(*actors[2].body);
             if(third && f==7 && !scene.scene->addActor(*actors[2].body)) return false;
@@ -207,6 +213,11 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
     if(interior)
     {
         std::puts("Volume interior: 3072 tetrahedra, 40 CUDA frames, 466880 components passed");
+        return true;
+    }
+    if(prescribed)
+    {
+        std::puts("Volume kinematic: 5120 CUDA frames, 368640 components, 8 geometries, rotation, locks and settling passed");
         return true;
     }
     if(terrain || sdfPair)
@@ -347,6 +358,19 @@ static bool volumeGuard(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
             errors.expected="Unsupported Vulkan static geometry";
             if(t.scene->simulate(1.f/128.f) || errors.expected || errors.failed) return false;
             t.floor->detachShape(*shape);
+            if(mode<4)
+            {
+                struct Driver { PxRigidDynamic* body; ~Driver(){ PX_RELEASE(body); } } driver{
+                    sdk.createRigidDynamic(PxTransform(PxVec3(100,0,0)))};
+                if(!driver.body || !driver.body->attachShape(*shape)) return false;
+                driver.body->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,true);
+                if(!t.scene->addActor(*driver.body)) return false;
+                errors.expected="Unsupported Vulkan kinematic geometry";
+                if(t.scene->simulate(1.f/128.f) || errors.expected || errors.failed) return false;
+                driver.body->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,false);
+                errors.expected="Vulkan mixed volume coupling";
+                if(t.scene->simulate(1.f/128.f) || errors.expected || errors.failed) return false;
+            }
             shape->release();
         }
         if(!PxDownloadVulkanVolumeData(*t.body,view,PxDeformableVolumeDataFlag::eALL) ||

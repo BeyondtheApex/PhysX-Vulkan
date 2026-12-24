@@ -27,7 +27,7 @@ void VolumeRigid::dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count,Kind k
     args.stage=kind==Terrain?cache.size():kind==Sdf?PxU32(atlas->fields().size/4):stage;
     args.row=dynamic?65535u*128:width*widthPerGroup;
     ComputePass* passes[Count]={this,&spheres,&capsules,&boxes,&hulls,&terrain,&fieldsPass};
-    auto& pass=stage==1 || stage==2?solver:*passes[kind];
+    auto& pass=stage==1 || stage==2 || stage==5?solver:*passes[kind];
     pass.bind(target);
     vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(args),&args);
     if(dynamic) vkCmdDispatchIndirect(target,contacts.handle,4);
@@ -46,11 +46,12 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
     cache.begin();
     atlas=nullptr;
     PxCoalescedHashMap<PxRefCounted*,PxU32> offsets(0);
-    PxU64 potential=0,hullRecords=0;
+    PxU64 potential=0,hullRecords=0,moving=0;
     bool active[Count]={};
     for(const auto& s:shapes)
     {
         active[s.kind]=true;
+        if(s.prescribed) ++moving;
         if(s.kind==Sdf)
         {
             if(!s.fields || (atlas && atlas!=s.fields)) return false;
@@ -78,7 +79,9 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
     if(!potential || !capacity) return false;
     const PxU32 slots=PxU32(PxMin(PxU64(capacity),potential));
     const PxU64 contactBytes=16+64ull*slots;
-    const PxU64 bytes=contactBytes+16*hullRecords;
+    static_assert(sizeof(Motion)==80,"Kinematic motion layout");
+    const PxU64 start=contactBytes+16*hullRecords;
+    const PxU64 bytes=start+moving*sizeof(Motion);
     if(bytes>ctx.properties.limits.maxStorageBufferRange) return false;
     if(contacts.size<bytes || !contacts.handle)
     {
@@ -159,6 +162,13 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
         for(PxU32 j=0;j<n;++j) payload[1+j]=PxVec4(h.getHullVertices()[j],0);
         vkCmdUpdateBuffer(target,contacts.handle,contactBytes+16ull*item.second,16ull*(1+n),payload);
     }
+    PxU64 cursor=start;
+    for(const auto& s:shapes)
+    {
+        if(!s.prescribed) continue;
+        vkCmdUpdateBuffer(target,contacts.handle,cursor,sizeof(Motion),&s.motion);
+        cursor+=sizeof(Motion);
+    }
     vkCmdFillBuffer(target,contacts.handle,0,16,0);
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -169,14 +179,19 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
     // Match the primitive batches used by the upstream narrow phase.
     // Island traversal order can change when filters or actors are edited.
     for(PxU32 group=0;group<Count;++group)
-    for(const auto& s:shapes)
     {
-        if(s.kind!=group) continue;
-        if(s.kind==Sdf && s.fieldIndex>=atlas->fieldSlots()) return false;
-        const PxU32 base=s.kind==Sdf?s.fieldIndex:s.kind==Terrain?cache.base(s.mesh):s.kind==Hull?PxU32(contactBytes/16)+offsets.find(s.mesh)->second:0;
-        args={p.n,p.tets,p.m,p.collisionTets,p.entries,0,0,slots,s.begin,s.count,s.mode,p.dt,
-              s.originDistance,s.rotation,s.friction,s.bias,s.rest,s.radius,s.extents,base,s.scaleRotation};
-        dispatch(target,0,s.count,s.kind);
+        PxU32 motion=PxU32(start/16);
+        for(const auto& s:shapes)
+        {
+            const PxU32 mode=s.mode|(s.prescribed?motion<<2:0);
+            if(s.prescribed) motion+=5;
+            if(s.kind!=group) continue;
+            if(s.kind==Sdf && s.fieldIndex>=atlas->fieldSlots()) return false;
+            const PxU32 base=s.kind==Sdf?s.fieldIndex:s.kind==Terrain?cache.base(s.mesh):s.kind==Hull?PxU32(contactBytes/16)+offsets.find(s.mesh)->second:0;
+            args={p.n,p.tets,p.m,p.collisionTets,p.entries,0,0,slots,s.begin,s.count,mode,p.dt,
+                  s.originDistance,s.rotation,s.friction,s.bias,s.rest,s.radius,s.extents,base,s.scaleRotation};
+            dispatch(target,0,s.count,s.kind);
+        }
     }
     if(indirect)
     {
@@ -184,11 +199,14 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
         dispatch(target,4,1);
         dispatch(target,3,slots);
     }
+    args.begin=PxU32(start/16);
+    args.count=PxU32(moving);
     return true;
 }
 
-void VolumeRigid::solve(VkCommandBuffer target)
+void VolumeRigid::solve(VkCommandBuffer target,bool advance)
 {
+    if(advance && args.count) dispatch(target,5,args.count);
     dispatch(target,1,args.slots);
     dispatch(target,2,args.slots);
 }

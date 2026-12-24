@@ -76,7 +76,7 @@ static PxDeformableElementFilter* filterPartners(PxPhysics& sdk,PxDeformableVolu
     return sdk.createDeformableElementFilter(filter);
 }
 
-enum class VolumePartner { Volume,Plane,Sphere,Mixed,Filtered,Capsule,Box,Hull,HullPair,Mesh,Field,Interior,Sdf,SdfPair };
+enum class VolumePartner { Volume,Plane,Sphere,Mixed,Filtered,Capsule,Box,Hull,HullPair,Mesh,Field,Interior,Sdf,SdfPair,Kinematic };
 
 struct VolumeCase
 {
@@ -100,6 +100,7 @@ static constexpr VolumeCase volumeCases[]={
     {"interior","volume-interior-v1.ref",10,true},
     {"sdf","volume-sdf-v1.ref",64,true},
     {"sdfpair","volume-sdf-pair-v1.ref",16,true},
+    {"kinematic","volume-kinematic-v1.ref",160,true},
 };
 
 #include "CookPrism.h"
@@ -213,11 +214,10 @@ static PxShape* volumeTerrain(PxPhysics& sdk,PxMaterial& mat,PxU32 mode,bool fie
     return shape;
 }
 
-static PxRigidStatic* volumeGround(PxPhysics& sdk,PxScene& scene,PxU32 mode,VolumePartner kind=VolumePartner::Plane)
+static PxShape* volumeObstacleShape(PxPhysics& sdk,PxU32 mode,VolumePartner kind)
 {
-    auto* floor=sdk.createRigidStatic(PxTransform(PxIdentity));
     auto* mat=sdk.createMaterial(.4f,(mode&4)?.3f:.075f,0);
-    if(!mat || !floor) return nullptr;
+    if(!mat) return nullptr;
     if(mode>=16) mat->setFrictionCombineMode(PxCombineMode::Enum((mode>>1)&3));
     const bool sphere=kind==VolumePartner::Sphere;
     const bool capsule=kind==VolumePartner::Capsule;
@@ -268,7 +268,57 @@ static PxRigidStatic* volumeGround(PxPhysics& sdk,PxScene& scene,PxU32 mode,Volu
     }
     else if(!terrain && !sdf && mode>=16) shape->setLocalPose(PxTransform(PxVec3(.001953125f,0,0),PxQuat(-.375f,PxVec3(0,1,0))));
     shape->setRestOffset(.00390625f);
-    const bool ok=floor->attachShape(*shape) && scene.addActor(*floor);
+    return shape;
+}
+
+static PxRigidDynamic* volumeDriver(PxPhysics& sdk,PxScene& scene,PxU32 mode)
+{
+    const VolumePartner kinds[]={VolumePartner::Plane,VolumePartner::Sphere,VolumePartner::Capsule,VolumePartner::Box,
+                                VolumePartner::Hull,VolumePartner::Mesh,VolumePartner::Field,VolumePartner::Sdf};
+    auto* shape=volumeObstacleShape(sdk,0,kinds[mode<128?mode/16:(mode-128)/4]);
+    if(!shape) return nullptr;
+    auto* body=sdk.createRigidDynamic(PxTransform(PxIdentity));
+    if(body)
+    {
+        body->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,true);
+        if(mode>=128)
+        {
+            if(mode&2) body->setMaxDepenetrationVelocity(.03125f);
+            else body->setRigidDynamicLockFlags(PxRigidDynamicLockFlag::eLOCK_LINEAR_X|PxRigidDynamicLockFlag::eLOCK_ANGULAR_Z);
+        }
+        else if(mode%16>=10 && mode%16<14) body->setCMassLocalPose(PxTransform(PxVec3(.25f,1.875f,.0625f)));
+        if(!body->attachShape(*shape) || !scene.addActor(*body)) PX_RELEASE(body);
+    }
+    shape->release();
+    return body;
+}
+
+static void driveVolume(PxRigidDynamic& body,PxU32 mode,PxU32 frame)
+{
+    const PxU32 motion=mode>=128?5:(mode>>1)&7;
+    if(motion==0 || (motion==6 && frame>=8 && frame<16)) return;
+    const float u=float(frame<16?frame+1:31-frame)/1024.f;
+    PxVec3 offset(0);
+    PxQuat rotation(PxIdentity);
+    if(motion==1) offset.x=u;
+    if(motion==2) offset.y=u;
+    if(motion==3) rotation=PxQuat(-u*.25f,PxVec3(0,0,1));
+    if(motion==4) rotation=PxQuat(u,PxVec3(1,0,0));
+    if(motion>=5)
+    {
+        offset=motion==7?PxVec3(-u,u,-.5f*u):PxVec3(u,.5f*u,-u);
+        rotation=PxQuat(-u,PxVec3(0,0,1));
+    }
+    body.setKinematicTarget(PxTransform(offset,rotation));
+}
+
+static PxRigidStatic* volumeGround(PxPhysics& sdk,PxScene& scene,PxU32 mode,VolumePartner kind=VolumePartner::Plane)
+{
+    auto* shape=volumeObstacleShape(sdk,mode,kind);
+    if(!shape) return nullptr;
+    auto* floor=sdk.createRigidStatic(PxTransform(PxIdentity));
+    const bool ok=floor && floor->attachShape(*shape) && scene.addActor(*floor);
+    if(!ok) PX_RELEASE(floor);
     shape->release();
     return ok?floor:nullptr;
 }

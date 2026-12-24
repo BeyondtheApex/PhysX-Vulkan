@@ -259,6 +259,7 @@ $volumePartnerFiles = [ordered]@{
     interior = @("volume-interior-v1.ref",1867520)
     sdf      = @("volume-sdf-v1.ref",589824)
     sdfpair  = @("volume-sdf-pair-v1.ref",147456)
+    kinematic = @("volume-kinematic-v1.ref",1474560)
 }
 
 function New-VolumeSceneReference {

@@ -2,6 +2,7 @@
 #include "VolumeRigid.slangh"
 #include "VolumeSphere.slangh"
 #include "BoxTopology.slangh"
+#include "VolumeTransform.slangh"
 
 // The transform and the vertex numbering are shared by all queries in
 // this tile. Load all eight support points before skipping inactive lanes.
@@ -30,9 +31,7 @@ void main(uint3 index:SV_DispatchThreadID,uint lane:SV_GroupIndex)
     {
         float4 q=p.rotation;
         float3 v=corners[lane]*(2.f*p.extents.xyz);
-        precise float w2=fma(q.w,q.w,-.5f);
-        precise float3 axis=fma(q.xyz,inner(q.xyz,v).xxx,fma(wedge(q.xyz,v),q.www,v*w2));
-        boxVertex[lane]=p.originDistance.xyz+axis;
+        boxVertex[lane]=p.originDistance.xyz+rotateCore(q,v,false);
     }
     GroupMemoryBarrierWithGroupSync();
     Core core;

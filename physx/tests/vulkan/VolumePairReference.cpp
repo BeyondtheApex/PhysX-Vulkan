@@ -52,18 +52,21 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     auto* scene=sdk.createScene(desc);
     if(!scene) return false;
     PxRigidStatic *floor=nullptr,*ball=nullptr;
-    if(!volumeObstacles(sdk,*scene,kind,mode,floor,ball)) return false;
+    const bool prescribed=kind==VolumePartner::Kinematic;
+    PxRigidDynamic* driver=prescribed?volumeDriver(sdk,*scene,mode):nullptr;
+    if(prescribed?!driver:!volumeObstacles(sdk,*scene,kind,mode,floor,ball)) return false;
     const PxU32 count=rigid?1:2;
     Partner actors[2]={};
     for(PxU32 i=0;i<count;++i)
     {
         auto& a=actors[i];
         a.body=sdk.createDeformableVolume(gpu);
-        if(!a.body || !attachPartner(sdk,*scene,*a.body,i,dense?mode%2:mode,a.asset,dense)) return false;
+        if(!a.body || !attachPartner(sdk,*scene,*a.body,i,(dense || prescribed)?mode%2:mode,a.asset,dense)) return false;
+        if(prescribed && mode>=128) a.body->setSolverIterationCounts(5,2);
         PxDeformableVolumeExt::allocateAndInitializeHostMirror(*a.body,&gpu,a.p,a.v,a.c,a.r);
         if(!a.p || !a.v || !a.c || !a.r) return false;
         if(dense) initializePartner(*a.body,0,0,a.p,a.v,a.c,a.r);
-        else if(rigid) initializeFloorBody(*a.body,filtered?mode&1:mode,a.p,a.v,a.c,a.r);
+        else if(rigid) initializeFloorBody(*a.body,(filtered || prescribed)?mode&1:mode,a.p,a.v,a.c,a.r);
         else initializePartner(*a.body,i,mode,a.p,a.v,a.c,a.r);
     }
     PxDeformableElementFilter* filter=nullptr;
@@ -76,6 +79,7 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
             if(f==8) scene->removeActor(*ball);
             if(f==12 && !scene->addActor(*ball)) return false;
         }
+        if(driver) driveVolume(*driver,mode,f);
         if(f==4) PX_RELEASE(filter);
         PxU32 status=0;
         if(!scene->simulate(1.f/128.f) || !scene->fetchResults(true,&status) || status) return false;
@@ -93,6 +97,7 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
         a.body->release();
         a.asset->release();
     }
+    PX_RELEASE(driver);
     PX_RELEASE(floor);
     PX_RELEASE(ball);
     scene->release();

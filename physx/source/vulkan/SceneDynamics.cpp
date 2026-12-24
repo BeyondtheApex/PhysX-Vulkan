@@ -344,17 +344,10 @@ public:
     void runNphase(PxsContactManagers& managers) override
     {
         if(hasBroadPhaseError(bp)) return;
-        // NpScene excludes mixed volume scenes before dispatch. Reused
+        // Kinematics with rigid contacts need regular narrow phase. Reused
         // rigid scenes still have to drain their normal contact state.
-        volumeOnly=!ready && volumes.hasFrame() && !particles.systems.size();
-        if(volumeOnly)
-        {
-            for(PxU32 i=0;i<managers.mContactManagerMapping.size();++i)
-            {
-                managers.mOutputContactManagers[i]={};
-            }
-            return;
-        }
+        volumeOnly=!ready && volumes.hasFrame() && !particles.systems.size() && !managers.mContactManagerMapping.size();
+        if(volumeOnly) return;
         if(!ready)
         {
             ready=np.init() && solver.init() && sceneBodies.init();
@@ -377,7 +370,7 @@ public:
         {
             const auto& sim=mIslandManager.getAccurateIslandSim();
             volumeOnly=false;
-            if(!volumes.hasFrame() || particles.systems.size() || sim.getNbActiveKinematics())
+            if(!volumes.hasFrame() || particles.systems.size())
             { fail("unexpected mixed volume scene"); return; }
             for(PxU32 t=0;t<IG::Node::eTYPE_COUNT;++t)
                 if(t!=IG::Node::eDEFORMABLE_VOLUME_TYPE && sim.getNbActiveNodes(IG::Node::NodeType(t)))
