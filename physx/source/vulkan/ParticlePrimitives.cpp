@@ -4,14 +4,17 @@
 #include <cmath>
 
 namespace physx { namespace vk {
-bool ParticlePrimitives::record(VkCommandBuffer target,const ParticlePrimitiveBatch& batch,const Buffer& state,
+bool ParticlePrimitives::recordBatch(VkCommandBuffer target,const ParticlePrimitiveBatch& batch,const Buffer& state,
     const Buffer& status,PxU32 capacity,PxU32 live,float contact,float rest,bool speculative,bool tgs,bool diffuse,
-    const ParticlePrimitiveBoundary* boundary)
+    const ParticlePrimitiveBoundary* boundary,const ParticlePrimitiveBatch* prepared)
 {
     static_assert(sizeof(ParticlePrimitive)==64,"Shader shape layout");
+    static_assert(sizeof(ParticleHull)==32,"Shader hull instance layout");
     if(!target || !capacity || live>capacity || !batch.count ||
        !std::isfinite(contact) || !std::isfinite(rest) || contact<0 ||
-       state.size<48ull*capacity || status.size<4 || batch.shapes.size<64ull*batch.count ||
+       state.size<48ull*capacity || status.size<4 || batch.hullCount>batch.count ||
+       (!batch.hullCount && batch.topology) ||
+       batch.shapes.size<batch.shapeBytes(batch.count,batch.hullCount,batch.topology) ||
        batch.contacts.size<4*words(live,batch.limit)) return false;
     if(boundary && (diffuse || boundary->fluid.size<4ull*(PxU64(boundary->offset)+live) ||
        !std::isfinite(boundary->restOffset) || !std::isfinite(boundary->invRadius) || boundary->invRadius<=0 ||
@@ -31,9 +34,10 @@ bool ParticlePrimitives::record(VkCommandBuffer target,const ParticlePrimitiveBa
         float contact,rest,scale;
         PxU32 diffuse;
         float offset,invRadius,spiky1,ceiling;
+        PxU32 hulls,topology;
     };
     Push p={0,0,capacity,live,batch.count,batch.limit,(live+127)/128,PxU32(first(live)),
-            contact,rest,speculative?(tgs&&!diffuse?1.f:.5f):0.f,PxU32(diffuse),0,0,0,0};
+            contact,rest,speculative?(tgs&&!diffuse?1.f:.5f):0.f,PxU32(diffuse),0,0,0,0,batch.hullCount,batch.topology};
     if(!pipeline)
     {
         static const PxU32 code[]={
@@ -55,6 +59,11 @@ bool ParticlePrimitives::record(VkCommandBuffer target,const ParticlePrimitiveBa
         vkCmdDispatch(target,p.width,rows,1);
     };
     dispatch(0,(batch.count+127)/128);
+    // Primary and diffuse passes normally consume the same packet back
+    // to back. Primary validation and transform failures are sticky.
+    if(!prepared || prepared->shapes.handle!=batch.shapes.handle || prepared->count!=batch.count ||
+       prepared->hullCount!=batch.hullCount || prepared->topology!=batch.topology)
+        dispatch(7,batch.hullCount);
     dispatch(5,1);
     dispatch(1,p.tiles);
     dispatch(2,1);

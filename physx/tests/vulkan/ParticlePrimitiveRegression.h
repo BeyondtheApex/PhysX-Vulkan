@@ -16,7 +16,102 @@ struct PrimitiveChecks
     {
         for(auto* b:{&shapes,&state,&status,&output,&boundary}) b->destroy(owner.device);
     }
-    bool bound()
+    static void tetra(U* mesh)
+    {
+        const U meta[]={4,4,6,12};
+        const float a=1.f/std::sqrt(3.f);
+        const PxVec4 features[]={{0,0,0,0},{1,0,0,0},{0,1,0,0},{0,0,1,0},
+                                 {-1,0,0,0},{0,-1,0,0},{0,0,-1,0},{a,a,a,-a}};
+        const U faces[]={0,3,1,0, 3,3,2,0, 6,3,3,0, 9,3,0,0};
+        const U edges[]={1,2,0,1, 0,2,0,2, 0,1,0,3, 2,3,1,2, 1,3,1,3, 0,3,2,3};
+        const U indices[]={0,3,2, 0,1,3, 0,2,1, 1,2,3};
+        std::memset(mesh,0,24*16);
+        std::memcpy(mesh,meta,sizeof(meta));
+        std::memcpy(mesh+12,features,sizeof(features));
+        std::memcpy(mesh+44,faces,sizeof(faces));
+        std::memcpy(mesh+60,edges,sizeof(edges));
+        std::memcpy(mesh+84,indices,sizeof(indices));
+    }
+    bool hulls()
+    {
+        using Batch=vk::ParticlePrimitiveBatch;
+        const PxVec4 identity(0,0,0,1);
+        auto* list=static_cast<vk::ParticlePrimitive*>(shapes.mapped);
+        list[0]={PxVec4(0.f),identity,PxVec4(1,1,1,0),5,11,12,0};
+        list[1]={PxVec4(-3,0,0,0),identity,PxVec4(.25f,0,0,0),0,21,22,23};
+        list[2]={PxVec4(3,0,0,0),identity,PxVec4(2,1,1,0),5,31,32,1};
+        auto* instance=reinterpret_cast<vk::ParticleHull*>(list+3);
+        instance[0]={identity,0,0,13,0};
+        instance[1]={identity,2,0,33,0};
+        // Both instances share one tetrahedron. Only the second stretches X.
+        auto* mesh=reinterpret_cast<U*>(instance+2);
+        tetra(mesh);
+        constexpr U n=7,guard=0x718954af;
+        const PxVec4 points[n]={{.015625f,.25f,.25f,1},{-.03f,-.04f,.2f,2},{-.015f,-.02f,-.06f,3},
+                                {4.0625f,.25f,.25f,4},{-2.6875f,0,0,5},{-.09f,-.09f,.25f,6},{-.3f,.25f,.25f,7}};
+        const PxVec4 expected[]={{-1,0,0,-.015625f},{-.6f,-.8f,0,.05f},{-3.f/13,-4.f/13,-12.f/13,.065f},
+                                 {1.f/3,2.f/3,2.f/3,1.f/48},{1,0,0,.0625f},{-1,0,0,.3f}};
+        const U tag[]={11,11,11,31,21,11};
+        auto* pos=static_cast<PxVec4*>(state.mapped);
+        auto* dst=static_cast<U*>(output.mapped);
+        auto& error=*static_cast<U*>(status.mapped);
+        auto& sentinel=static_cast<U*>(shapes.mapped)[Batch::shapeBytes(3,2,24)/4];
+        Batch batch={shapes,3,output,n,2,24};
+        auto submit=[&](bool diffuse,bool spec,U fault=0,U prior=0){
+            error=prior;
+            sentinel=guard;
+            std::fill_n(dst,Prim::words(n,n)+1,guard);
+            std::copy_n(points,n,pos);
+            std::copy_n(points,n,pos+2*cap);
+            pos[n-1].x=-.05f;
+            const auto last=pos[n-1];
+            if(!owner.begin() || !pass.record(owner.cmd,batch,state,status,cap,n,.125f,.0625f,spec,true,diffuse) ||
+               !owner.finish() || error!=fault || sentinel!=guard || dst[Prim::words(n,n)]!=guard ||
+               std::memcmp(pos+2*cap,points,sizeof(points))) return false;
+            if(fault) return !std::memcmp(pos,points,16*(n-1)) && pos[n-1]==last;
+            if(dst[1]!=(spec?6u:5u)) return false;
+            U row=0;
+            for(U i=0;i<n;++i)
+            {
+                if(dst[4+i]!=row) return false;
+                PxVec4 result=i==n-1?last:points[i];
+                if(i<5 || (i==6 && spec))
+                {
+                    const U* pair=dst+Prim::first(n)+8*row;
+                    PxVec4 actual,target=expected[row];
+                    target.w-=.0625f;
+                    std::memcpy(&actual,pair,16);
+                    if(pair[4]!=i || pair[5]!=tag[row] || pair[6]!=tag[row]+1 || pair[7]!=tag[row]+2 ||
+                       !actual.isFinite() || (actual-target).magnitude()>2.e-6f) return false;
+                    if(diffuse) result-=PxVec4(target.getXYZ()*target.w,0);
+                    ++row;
+                }
+                if(!pos[i].isFinite() || (result-pos[i]).magnitude()>2.e-6f || dst[5+i]!=row) return false;
+            }
+            return true;
+        };
+        if(!submit(false,false) || !submit(false,true) || !submit(true,true)) return false;
+        auto reject=[&](U& value,U bad){
+            const U saved=value;
+            value=bad;
+            const bool ok=submit(true,true,Prim::invalid);
+            value=saved;
+            return ok;
+        };
+        if(!reject(instance[0].offset,1) || !reject(instance[1].shapeIndex,0) ||
+           !reject(list[0].linkData,2) || !reject(mesh[0],65) || !reject(mesh[63],4) ||
+           !reject(batch.topology,23) || !reject(mesh[12],word(NAN))) return false;
+        instance[0].scaleRotation.x=NAN;
+        if(!submit(true,true,Prim::invalid) || !submit(true,true,4,4)) return false;
+        instance[0].scaleRotation=identity;
+        batch.limit=5;
+        if(!submit(true,true,Prim::overflow)) return false;
+        batch.limit=n;
+        if(!submit(true,true)) return false;
+        std::puts("Particle hulls: shared topology, mixed shapes, CCD, diffuse, rejection and retry passed");
+        return true;
+    }
+    bool bound(bool convex)
     {
         vk::ParticleBindings bindings(owner.ctx);
         auto* user=PxCreateVulkanParticleAndDiffuseBuffer(PxGetPhysics(),1,8,owner.ctx);
@@ -49,6 +144,17 @@ struct PrimitiveChecks
             auto* list=static_cast<vk::ParticlePrimitive*>(shapes.mapped);
             list[0]={PxVec4(1.f,0.f,0.f,0.f),PxVec4(0,0,0,1),PxVec4(0.f),1,11,22,0};
             vk::ParticlePrimitiveBatch main={shapes,1,output,1},mist={shapes,1,state,1};
+            if(convex)
+            {
+                // The local x=0 face maps to the wall at world x=1. Both
+                // particle banks use the same transformed scratch region.
+                list[0]={PxVec4(1,-2,2,0),PxVec4(0,1,0,0),PxVec4(8,8,8,0),5,11,22,0};
+                auto* instance=reinterpret_cast<vk::ParticleHull*>(list+1);
+                *instance={PxVec4(0,0,0,1),0,0,0,0};
+                tetra(reinterpret_cast<U*>(instance+1));
+                main.hullCount=mist.hullCount=1;
+                main.topology=mist.topology=24;
+            }
             step.primitives=&main;
             step.diffusePrimitives=&mist;
             vk::Buffer host;
@@ -115,7 +221,8 @@ struct PrimitiveChecks
         };
         bool ok=runFrames();
         user->release();
-        if(ok) std::puts("Primitive integration: sorted contacts, one-way advection, both overflows and retry passed");
+        if(ok && convex) std::puts("Hull integration: shared primary and diffuse packet, both overflows and retry passed");
+        else if(ok) std::puts("Primitive integration: sorted contacts, one-way advection, both overflows and retry passed");
         return ok;
     }
     bool run(const char* reference)
@@ -137,7 +244,7 @@ struct PrimitiveChecks
             std::puts("Missing or invalid particle-primitives.ref");
             return false;
         }
-        if(!boundary.create(owner.ctx,4ull*(cap+5),true) || !shapes.create(owner.ctx,64*13,true) || !state.create(owner.ctx,48*cap,true) ||
+        if(!boundary.create(owner.ctx,4ull*(cap+5),true) || !shapes.create(owner.ctx,vk::ParticlePrimitiveBatch::shapeBytes(3,2,24)+4,true) || !state.create(owner.ctx,48*cap,true) ||
            !status.create(owner.ctx,4,true) || !output.create(owner.ctx,4*(Prim::words(cap,4*cap)+1),true))
             return false;
         auto* list=static_cast<vk::ParticlePrimitive*>(shapes.mapped);
@@ -284,6 +391,6 @@ struct PrimitiveChecks
         if(total!=65568 || hits!=21378 || bad || changed ||
            different[0] || different[1] || different[2] || different[3]) return false;
         std::printf("Particle primitives: %u CUDA queries, %u contacts, 131 tiles, overflow, invalid shapes and recovery passed\n",total,hits);
-        return bound();
+        return hulls() && bound(false) && bound(true);
     }
 };

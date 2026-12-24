@@ -5,11 +5,12 @@ struct Push
     float contact,rest,scale;
     uint diffuse;
     float offset,invRadius,spiky1,ceiling;
+    uint hulls,topology;
 };
 struct Shape { float4 center,rotation,dimensions; uint4 id; };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<uint> state;
-[[vk::binding(1,0)]] StructuredBuffer<Shape> shapes;
+[[vk::binding(1,0)]] RWStructuredBuffer<uint4> packet;
 [[vk::binding(2,0)]] RWStructuredBuffer<uint> status;
 [[vk::binding(3,0)]] RWStructuredBuffer<uint> dst;
 groupshared uint scan[128];
@@ -40,10 +41,127 @@ float3 axisX(float4 q)
     float w=2.0f*q.w,x=2.0f*q.x;
     return fma(q.xyz,x.xxx,float3(fma(q.w,w,-1.0f),q.z*w,-q.y*w));
 }
+// Shape packet, per-instance scale orientation and topology offset,
+// mesh-space ConvexHulls records, then transformed vertices and planes.
+// The latter are relative to the instance origin to retain local precision.
+Shape readShape(uint index)
+{
+    uint a=4*index;
+    Shape s;
+    s.center=asfloat(packet[a]);
+    s.rotation=asfloat(packet[a+1]);
+    s.dimensions=asfloat(packet[a+2]);
+    s.id=packet[a+3];
+    return s;
+}
+uint instanceBase(uint h) { return 4*p.count+2*h; }
+uint topologyBase() { return instanceBase(p.hulls); }
+uint features(uint h) { return topologyBase()+p.topology+128*h; }
+float3 scaledDirection(float3 v,float4 rotation,float3 scale)
+{
+    return rotatePoint(rotation,rotatePoint(rotation,v,false)*scale,true);
+}
+void transformHull(uint h,uint lane)
+{
+    if(h>=p.hulls) return;
+    uint4 info=packet[instanceBase(h)+1];
+    float4 q=asfloat(packet[instanceBase(h)]);
+    if(info.x>=p.count || info.y>=p.topology || !all(isfinite(q)) ||
+       abs(dot(q,q)-1.f)>.00201f || info.w!=0) { fail(INVALID); return; }
+    Shape s=readShape(info.x);
+    if(s.id.x!=5 || s.id.w!=h || any(s.dimensions.xyz<=0)) { fail(INVALID); return; }
+    uint base=topologyBase()+info.y;
+    uint4 meta=packet[base];
+    uint nv=meta.x,nf=meta.y,ne=meta.z;
+    if(nv<4 || nf<4 || nv>64 || nf>64 || ne!=nv+nf-2 || meta.w!=2*ne ||
+       3+nv+2*nf+ne+(meta.w+3)/4>p.topology-info.y) { fail(INVALID); return; }
+    if(lane<ne)
+    {
+        uint4 edge=packet[base+3+nv+2*nf+lane];
+        if(any(edge.xy>=nf) || any(edge.zw>=nv) || edge.z==edge.w) fail(INVALID);
+    }
+    float4 value;
+    if(lane<nv)
+    {
+        float3 v=asfloat(packet[base+3+lane].xyz);
+        v=scaledDirection(v,q,s.dimensions.xyz);
+        value=float4(rotatePoint(s.rotation,v,false),0);
+    }
+    else if(lane>=64 && lane-64<nf)
+    {
+        float4 plane=asfloat(packet[base+3+nv+(lane-64)]);
+        // A plane normal transforms by the inverse transpose. The signed
+        // offset must be divided by the same length as the normal.
+        float3 n=scaledDirection(plane.xyz,q,1.f/s.dimensions.xyz);
+        n=rotatePoint(s.rotation,n,false);
+        float len=lengthSq(n);
+        if(!(len>0.f) || !isfinite(len)) { fail(INVALID); return; }
+        value=float4(n,plane.w)*rsqrt(len);
+    }
+    else return;
+    if(!all(isfinite(value))) { fail(INVALID); return; }
+    packet[features(h)+lane]=asuint(value);
+}
+float signedDistance(float4 plane,float3 x)
+{
+    return inner(plane.xyz,x)+plane.w;
+}
+bool convexPoint(uint h,float3 x,float radius,bool test,out float4 hit)
+{
+    hit=0;
+    uint base=topologyBase()+packet[instanceBase(h)+1].y;
+    uint4 meta=packet[base];
+    uint data=features(h),planes=data+64;
+    float4 nearest=asfloat(packet[planes]);
+    float separation=signedDistance(nearest,x);
+    // Any separating half-space suffices to reject the swept sphere.
+    // A speculative re-query must still find the actual closest feature.
+    if(test && separation>radius) return false;
+    uint face=0;
+    for(uint i=1;i<meta.y;++i)
+    {
+        float4 plane=asfloat(packet[planes+i]);
+        float d=signedDistance(plane,x);
+        if(test && d>radius) return false;
+        if(d>separation){ separation=d; nearest=plane; face=i; }
+    }
+    hit=float4(nearest.xyz,separation);
+    if(separation<=0.f) return true;
+    // For an exterior point the largest plane separation is a lower
+    // bound. It is exact only when the projected point lies on the face.
+    float3 projection=fma(-nearest.xyz,separation.xxx,x);
+    bool onFace=true;
+    for(uint j=0;j<meta.y;++j)
+    {
+        if(j!=face && signedDistance(asfloat(packet[planes+j]),projection)>0.f)
+        { onFace=false; break; }
+    }
+    if(onFace) return true;
+    // The closest feature is an edge or a vertex. Test each cooked edge
+    // once, clamping the segment parameter to include both endpoints.
+    uint edges=base+3+meta.x+2*meta.y;
+    float3 gap=0;
+    float best=3.402823466e+38f;
+    for(uint k=0;k<meta.z;++k)
+    {
+        uint2 ends=packet[edges+k].zw;
+        float3 a=asfloat(packet[data+ends.x].xyz),b=asfloat(packet[data+ends.y].xyz);
+        float3 ab=b-a,ap=x-a;
+        float denom=lengthSq(ab);
+        float t=denom>0.f?saturate(inner(ap,ab)/denom):0.f;
+        precise float3 delta=fma(-ab,t.xxx,ap);
+        float sq=lengthSq(delta);
+        if(sq<best){ best=sq; gap=delta; }
+    }
+    if(test && best>radius*radius) return false;
+    if(best>0.f) hit=float4(gap*rsqrt(best),sqrt(best));
+    return true;
+}
 bool query(Shape s,float3 point,float radius,bool test,out float4 plane)
 {
     plane=0.0f;
     float3 d=point-s.center.xyz;
+    if(s.id.x==5) return convexPoint(s.id.w,d,radius,test,plane);
     float3 a=s.dimensions.xyz;
     float4 q=s.rotation;
     if(s.id.x==1)
@@ -144,7 +262,7 @@ uint generate(uint i,uint first,uint end,bool write)
     uint count=0;
     for(uint k=0;k<p.count;++k)
     {
-        Shape s=shapes[k];
+        Shape s=readShape(k);
         float radius=sweep+(p.contact+s.center.w);
         float4 hit;
         if(!isfinite(radius)) { fail(INVALID); continue; }
@@ -157,7 +275,9 @@ uint generate(uint i,uint first,uint end,bool write)
             if(first+count>=end) { fail(OVERFLOW); break; }
             uint j=p.base+8*(first+count);
             for(uint l=0;l<4;++l) dst[j+l]=asuint(hit[l]);
-            dst[j+4]=i; dst[j+5]=s.id.y; dst[j+6]=s.id.z; dst[j+7]=s.id.w;
+            uint tag=s.id.w;
+            if(s.id.x==5) tag=packet[instanceBase(s.id.w)+1].z;
+            dst[j+4]=i; dst[j+5]=s.id.y; dst[j+6]=s.id.z; dst[j+7]=tag;
         }
         ++count;
     }
@@ -174,12 +294,18 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
         return;
     }
     if(status[0]!=0) return;
+    if(p.stage==7) { transformHull(tile,lane); return; }
     if(p.stage==0)
     {
         if(i>=p.count) return;
-        Shape s=shapes[i];
+        Shape s=readShape(i);
+        if(s.id.x==5)
+        {
+            if(s.id.w>=p.hulls) { fail(INVALID); return; }
+            if(packet[instanceBase(s.id.w)+1].x!=i) fail(INVALID);
+        }
         float4 a=s.dimensions,q=s.rotation;
-        if(s.id.x>3 || !all(isfinite(s.center)) || !all(isfinite(q)) || !all(isfinite(a)) ||
+        if((s.id.x>3 && s.id.x!=5) || !all(isfinite(s.center)) || !all(isfinite(q)) || !all(isfinite(a)) ||
            abs(dot(q,q)-1.0f)>0.00201f || s.center.w<0.0f || !isfinite(p.rest+a.w) ||
            (s.id.x==0 && a.x<=0.0f) || (s.id.x==2 && (a.x<0.0f || a.y<=0.0f)) ||
            (s.id.x==3 && any(a.xyz<=0.0f))) fail(INVALID);

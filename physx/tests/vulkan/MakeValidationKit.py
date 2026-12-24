@@ -78,7 +78,11 @@ def main():
     with pairs.open("rb") as f:
         if pairs.stat().st_size != 17051 or f.read(27) != b"PhysX-4f5f4773/PairFlags/4\0":
             raise SystemExit("Unexpected particle filter reference format")
-    manifest = {"format": 12, "base": BASE, "candidate": candidate,
+    hulls = files["ref/particle-hulls-v1.ref"]
+    with hulls.open("rb") as f:
+        if hulls.stat().st_size != 68119 or f.read(23) != b"PhysX-4f5f4773/Hulls/1\0":
+            raise SystemExit("Unexpected particle hull reference format")
+    manifest = {"format": 13, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

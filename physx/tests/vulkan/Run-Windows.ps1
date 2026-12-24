@@ -219,14 +219,16 @@ function New-ParticleBoxReference {
     $build="$OutputRoot/cuda"
     $bin=(Get-ChildItem "$build/lib/bin/*/release/PhysXCommon_64.dll").DirectoryName
     $sdk="$Workspace/upstream/PhysX/physx"
-    cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG /DTEST_CUDA "/I$sdk/include" "$PSScriptRoot/ParticleBoxReference.cpp" "/Fo$build/particle-box.obj" "/Fe$bin/particle-box.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXExtensions_static_64.lib
+    cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG /DTEST_CUDA "/I$sdk/include" "$PSScriptRoot/ParticleBoxReference.cpp" "/Fo$build/particle-box.obj" "/Fe$bin/particle-box.exe" /link "/LIBPATH:$bin" PhysXCooking_64.lib PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXExtensions_static_64.lib
     if($LASTEXITCODE){throw 'Particle box CUDA client build failed'}
     $pending=Join-Path $build ("box-" + [Guid]::NewGuid().ToString('N') + ".partial")
     $pairs="$pending.pairs"
-    & "$bin/particle-box.exe" $pending $pairs
+    $hulls="$pending.hulls"
+    & "$bin/particle-box.exe" $pending $pairs $hulls
     if($LASTEXITCODE){throw 'Particle box CUDA client failed'}
     [IO.File]::Move($pending,"$build/particle-box-v2.ref",$true)
     [IO.File]::Move($pairs,"$build/particle-pair-modes-v4.ref",$true)
+    [IO.File]::Move($hulls,"$build/particle-hulls-v1.ref",$true)
 }
 function New-ParticleConstraintReference {
     $build="$OutputRoot/cuda"
@@ -291,6 +293,8 @@ function Invoke-ParticleRegression {
     if(!(Test-Path -LiteralPath $constraintRef -PathType Leaf)) { throw "Particle constraint reference required next to particles.ref: $constraintRef" }
     $boxRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-box-v2.ref'
     $filterRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-pair-modes-v4.ref'
+    $hullRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-hulls-v1.ref'
+    if(!(Test-Path -LiteralPath $hullRef -PathType Leaf)) { throw "Missing CUDA particle hull reference: $hullRef" }
     if(!(Test-Path -LiteralPath $filterRef -PathType Leaf)) { throw "Missing CUDA filter reference: $filterRef" }
     if(!(Test-Path -LiteralPath $boxRef -PathType Leaf)) { throw "Missing CUDA box reference: $boxRef" }
     $constraints = spirv-dis "$build/vulkan/ParticleConstraints.spv"
@@ -359,7 +363,7 @@ function Invoke-ParticleRegression {
     cl /nologo /c /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_SUPPORT_VULKAN_PHYSX=1 /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleBoxReference.cpp" "/Fo$build/particle-box.obj"
     if ($LASTEXITCODE) { throw 'Public particle scene build failed' }
     $island = 'ParticleIsland','ScenePoses','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ArticulationInertia','SDFContacts','SDFTriangles','SDFQueue','SDFMeshes','SDFPatches' | ForEach-Object { "$objects/$_.cpp.obj" }
-    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$sdk/source/lowlevelaabb/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link @island "$build/particle-box.obj" PhysXExtensions_static_64.lib "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/ParticlePredict.cpp.obj" "$objects/ParticleDensity.cpp.obj" "$objects/ParticleFrame.cpp.obj" "$objects/ParticleTransfer.cpp.obj" "$objects/ParticleSimulation.cpp.obj" "$objects/ParticleDiffuse.cpp.obj" "$objects/ParticlePrimitives.cpp.obj" "$objects/ParticleConstraints.cpp.obj" "$objects/ParticleBindings.cpp.obj" "$objects/ParticleParameters.cpp.obj" "$objects/ParticleBounds.cpp.obj" "$objects/ParticleMaterials.cpp.obj" "$objects/BroadPhase.cpp.obj" "$build/sdk_source_bin/CMakeFiles/LowLevelAABB.dir/__/__/lowlevelaabb/src/BpFiltering.cpp.obj" PhysX_64.lib PhysXCommon_64.lib "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
+    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$sdk/source/lowlevelaabb/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link @island "$build/particle-box.obj" PhysXCooking_64.lib PhysXExtensions_static_64.lib "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/ParticlePredict.cpp.obj" "$objects/ParticleDensity.cpp.obj" "$objects/ParticleFrame.cpp.obj" "$objects/ParticleTransfer.cpp.obj" "$objects/ParticleSimulation.cpp.obj" "$objects/ParticleDiffuse.cpp.obj" "$objects/ParticlePrimitives.cpp.obj" "$objects/ParticleConstraints.cpp.obj" "$objects/ParticleBindings.cpp.obj" "$objects/ParticleParameters.cpp.obj" "$objects/ParticleBounds.cpp.obj" "$objects/ParticleMaterials.cpp.obj" "$objects/BroadPhase.cpp.obj" "$build/sdk_source_bin/CMakeFiles/LowLevelAABB.dir/__/__/lowlevelaabb/src/BpFiltering.cpp.obj" PhysX_64.lib PhysXCommon_64.lib "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan particle regression compilation failed' }
     & "$bin/particles.exe" $ParticleReference 2>&1 | Tee-Object -FilePath "$build/particles.log"
     if ($LASTEXITCODE -or (Select-String -Path "$build/particles.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {

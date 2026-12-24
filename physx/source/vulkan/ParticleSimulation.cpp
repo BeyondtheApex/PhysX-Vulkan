@@ -218,8 +218,9 @@ bool ParticleSimulation::beginConstraints(VkCommandBuffer cmd,const ParticleBody
     {
         if(!prepared.diffuse) return false;
         const auto input=prepared.diffuse->input();
-        if(!diffusePrimitives.record(cmd,*prepared.diffusePrimitives,input.state,work,input.capacity,
-            prepared.diffuse->active(),prepared.contactDistance,prepared.shapeRestOffset,prepared.speculative,tgs,true))
+        if(!diffusePrimitives.recordBatch(cmd,*prepared.diffusePrimitives,input.state,work,input.capacity,
+            prepared.diffuse->active(),prepared.contactDistance,prepared.shapeRestOffset,prepared.speculative,tgs,true,
+            nullptr,prepared.primitives))
             return false;
     }
     const ParticlePredict::Neighborhood neighbors={contacts,prepared.maxNeighbors,prepared.solidRestOffset,hasRest};

@@ -25,6 +25,14 @@ public:
     void clear() { offsets.clear(); records.clear(); }
     PxU32 size() const { return records.size(); }
 
+    bool lookup(const PxConvexMesh* mesh,PxU32& offset) const
+    {
+        const auto* entry=offsets.find(mesh);
+        if(!entry) return false;
+        offset=entry->second;
+        return true;
+    }
+
     bool collect(const PxConvexMeshGeometry& geo)
     {
         return collect(geo.convexMesh);
@@ -55,7 +63,10 @@ public:
         for(PxU32 i=0;i<count;++i)
             if(indices[i]>=nv || vertices[i]>=nv || faces[i]>=nf) return false;
         const PxU32 required=3+nv+2*nf+ne+(count+3)/4;
-        if(size()>PX_MAX_U32/sizeof(HullRecord)-required || !records.reserve(size()+required)) return false;
+        constexpr PxU32 maxRecords=PX_MAX_U32/sizeof(HullRecord);
+        if(size()>maxRecords-required) return false;
+        if(size()+required>records.capacity() &&
+           !records.reserve(PxMax(size()+required,PxMin(maxRecords,2*records.capacity())))) return false;
         if(!offsets.insert(mesh,size())) return false;
         records.pushBack({nv,nf,ne,count});
         append(h.mInternal.mInternalExtents,h.mInternal.mInternalRadius);
@@ -80,11 +91,9 @@ public:
     }
     bool instance(PrimitiveShape& s,const PxConvexMeshGeometry& geo,HullRecord* dst,PxU32 rotation) const
     {
-        const auto* entry=offsets.find(geo.convexMesh);
-        if(!entry) return false;
+        if(!lookup(geo.convexMesh,s.reserved[0])) return false;
         const PxVec3& scale=geo.scale.scale;
         s.x=scale.x; s.y=scale.y; s.z=scale.z;
-        s.reserved[0]=entry->second;
         s.reserved[1]=rotation;
         PxMemCopy(dst+rotation,&geo.scale.rotation,sizeof(PxQuat));
         return true;

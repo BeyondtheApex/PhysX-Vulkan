@@ -10,8 +10,14 @@ namespace physx { namespace vk {
 struct ParticlePrimitive
 {
     PxVec4 centerContact,rotation,dimensionsRest;
+    // For convex meshes linkData indexes ParticleHull, which holds the link tag.
     // Preserve both halves of PxNodeIndex without requiring shaderInt64.
     PxU32 geometry,shape,node,linkData;
+};
+struct ParticleHull
+{
+    PxVec4 scaleRotation;
+    PxU32 shapeIndex,offset,linkData,reserved;
 };
 struct ParticlePrimitiveBatch
 {
@@ -19,6 +25,11 @@ struct ParticlePrimitiveBatch
     PxU32 count;
     Buffer contacts;
     PxU32 limit;
+    // Extra uint4 records follow the shapes: instances, shared topology,
+    // then GPU scratch for up to 64 vertices and 64 planes per instance.
+    PxU32 hullCount=0,topology=0;
+    static PxU64 shapeBytes(PxU32 n,PxU32 hulls,PxU32 records)
+    { return 64ull*n+16ull*(130ull*hulls+records); }
 };
 
 struct ParticlePrimitiveBoundary
@@ -30,7 +41,11 @@ struct ParticlePrimitiveBoundary
 
 class ParticlePrimitives : private ComputePass
 {
+    friend class ParticleSimulation;
     VkDescriptorSet densitySet=VK_NULL_HANDLE;
+    bool recordBatch(VkCommandBuffer,const ParticlePrimitiveBatch&,const Buffer&,const Buffer&,
+                     PxU32,PxU32,float,float,bool,bool,bool,
+                     const ParticlePrimitiveBoundary*,const ParticlePrimitiveBatch*);
 public:
     explicit ParticlePrimitives(Context& context):ComputePass(context) {}
     enum : PxU32 { invalid=0x01000000,overflow=0x02000000 };
@@ -40,8 +55,11 @@ public:
     static PxU64 words(PxU32 live,PxU32 limit) { return first(live)+8ull*limit; }
     // Primary input is sorted. Diffuse uses the original flat order and
     // receives one-way corrections before advection. One recording per fence.
-    bool record(VkCommandBuffer,const ParticlePrimitiveBatch&,const Buffer& state,const Buffer& status,
+    bool record(VkCommandBuffer target,const ParticlePrimitiveBatch& batch,const Buffer& state,const Buffer& status,
                 PxU32 capacity,PxU32 live,float contact,float rest,bool speculative,bool tgs,bool diffuse,
-                const ParticlePrimitiveBoundary* boundary=nullptr);
+                const ParticlePrimitiveBoundary* boundary=nullptr)
+    {
+        return recordBatch(target,batch,state,status,capacity,live,contact,rest,speculative,tgs,diffuse,boundary,nullptr);
+    }
 };
 } }
