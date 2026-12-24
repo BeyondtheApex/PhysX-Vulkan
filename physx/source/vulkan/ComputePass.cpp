@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ComputePass.h"
+#include <chrono>
 
 namespace physx { namespace vk {
 ComputePass::~ComputePass()
@@ -10,6 +11,7 @@ ComputePass::~ComputePass()
     if(layout) vkDestroyDescriptorSetLayout(device, layout, NULL);
     if(pool) vkDestroyCommandPool(device, pool, NULL);
     if(fence) vkDestroyFence(device, fence, NULL);
+    if(timer) vkDestroyQueryPool(device,timer,NULL);
     ctx.release();
 }
 
@@ -113,16 +115,56 @@ bool ComputePass::begin()
     VkCommandBufferBeginInfo bi = {};
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    return check(vkResetCommandPool(device,pool,0), "reset command pool") &&
-           check(vkBeginCommandBuffer(cmd,&bi), "start recording");
+    if(!check(vkResetCommandPool(device,pool,0), "reset command pool") ||
+       !check(vkBeginCommandBuffer(cmd,&bi), "start recording")) return false;
+    timed=false;
+    if(ctx.profiling && ctx.capabilities.timestampValidBits)
+    {
+        if(!timer)
+        {
+            VkQueryPoolCreateInfo info={};
+            info.sType=VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+            info.queryType=VK_QUERY_TYPE_TIMESTAMP;
+            info.queryCount=2;
+            if(vkCreateQueryPool(device,&info,nullptr,&timer)!=VK_SUCCESS) timer=VK_NULL_HANDLE;
+        }
+        if(timer)
+        {
+            vkCmdResetQueryPool(cmd,timer,0,2);
+            vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,timer,0);
+            timed=true;
+        }
+    }
+    return true;
 }
 
 bool ComputePass::finish()
 {
     if(!cmd || !fence) return false;
-    return check(vkEndCommandBuffer(cmd), "end recording") &&
-           check(vkResetFences(device,1,&fence), "reset fence") && ctx.submit(cmd,fence) &&
-           check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX), "wait for compute");
+    if(timed) vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,timer,1);
+    if(!check(vkEndCommandBuffer(cmd), "end recording") ||
+       !check(vkResetFences(device,1,&fence), "reset fence") || !ctx.submit(cmd,fence)) return false;
+    if(!ctx.profiling)
+        return check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX), "wait for compute");
+
+    using namespace std::chrono;
+    const auto start=steady_clock::now();
+    if(!check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX), "wait for compute")) return false;
+    const auto elapsed=duration_cast<nanoseconds>(steady_clock::now()-start).count();
+    PxU64 ticks[2]={};
+    const bool measured=timed && vkGetQueryPoolResults(device,timer,0,2,sizeof(ticks),ticks,
+                                                       sizeof(PxU64),VK_QUERY_RESULT_64_BIT)==VK_SUCCESS;
+    PxMutex::ScopedLock guard(ctx.statsLock);
+    ++ctx.stats.submissions;
+    ctx.stats.waitNanoseconds+=PxU64(elapsed);
+    if(measured)
+    {
+        const PxU32 bits=ctx.capabilities.timestampValidBits;
+        const PxU64 mask=UINT64_MAX>>(64-bits);
+        ++ctx.stats.timedSubmissions;
+        ctx.stats.gpuNanoseconds+=PxU64(double((ticks[1]-ticks[0])&mask)*ctx.capabilities.timestampPeriod+.5);
+    }
+    return true;
 }
 
 

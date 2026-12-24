@@ -67,6 +67,9 @@ public:
     VkQueue queue = VK_NULL_HANDLE;
     PxU32 family = 0;
 
+    bool profiling=false;
+    PxMutex statsLock;
+    PxVulkanComputeStatistics stats={};
     PxVulkanDeviceCapabilities capabilities = {};
     bool init(const PxVulkanExternalDeviceDesc&);
 #if defined(VK_VERSION_1_3)
@@ -88,6 +91,9 @@ struct Buffer
     VkDeviceSize size = 0;
     void* mapped = NULL;
     bool indirect=false;
+    Context* profiled=nullptr;
+    VkDeviceSize allocation=0;
+    bool local=false;
     bool create(Context&, VkDeviceSize bytes, bool host, bool indirectDispatch=false, bool preferCached=false);
     void destroy(VkDevice);
 };

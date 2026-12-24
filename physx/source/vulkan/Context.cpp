@@ -264,6 +264,18 @@ bool Buffer::create(Context& ctx, VkDeviceSize bytes, bool host, bool indirectDi
         destroy(ctx.device);
         return false;
     }
+    if(ctx.profiling)
+    {
+        profiled=&ctx;
+        allocation=req.size;
+        local=(ctx.memory.memoryTypes[ai.memoryTypeIndex].propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)!=0;
+        PxMutex::ScopedLock guard(ctx.statsLock);
+        auto& stats=ctx.stats;
+        if(local) stats.deviceBytes+=allocation;
+        if(mapped) stats.mappedBytes+=allocation;
+        stats.peakDeviceBytes=PxMax(stats.peakDeviceBytes,stats.deviceBytes);
+        stats.peakMappedBytes=PxMax(stats.peakMappedBytes,stats.mappedBytes);
+    }
     indirect=indirectDispatch;
     size=bytes;
     return true;
@@ -271,12 +283,30 @@ bool Buffer::create(Context& ctx, VkDeviceSize bytes, bool host, bool indirectDi
 
 void Buffer::destroy(VkDevice device)
 {
+    if(profiled)
+    {
+        PxMutex::ScopedLock guard(profiled->statsLock);
+        if(local) profiled->stats.deviceBytes-=allocation;
+        if(mapped) profiled->stats.mappedBytes-=allocation;
+    }
     if(mapped) vkUnmapMemory(device, memory);
     if(handle) vkDestroyBuffer(device, handle, NULL);
     if(memory) vkFreeMemory(device, memory, NULL);
     *this = Buffer();
 }
 } }
+
+void physx::PxSetVulkanComputeStatisticsEnabled(PxVulkanContext& context,bool enabled)
+{
+    static_cast<vk::Context&>(context).profiling=enabled;
+}
+
+physx::PxVulkanComputeStatistics physx::PxGetVulkanComputeStatistics(PxVulkanContext& context)
+{
+    auto& c=static_cast<vk::Context&>(context);
+    PxMutex::ScopedLock guard(c.statsLock);
+    return c.stats;
+}
 
 physx::PxVulkanDevice physx::PxGetVulkanDevice(PxVulkanContext& context)
 {

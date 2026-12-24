@@ -7,8 +7,11 @@
 #include <PxVulkanDeformableSurface.h>
 #include <PxVulkanParticleBuffer.h>
 #include "RegressionDevice.h"
+#include "PxVulkanDevice.h"
 #endif
 #include <cstdio>
+#include <algorithm>
+#include <chrono>
 #include <cstring>
 using namespace physx;
 #ifdef _MSC_VER
@@ -121,7 +124,7 @@ bool transfer(Context& context,PxDeformableSurface& actor,PxVec4* state,bool upl
 #endif
 }
 
-bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 trial,Results& results,Errors& errors)
+bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 trial,Results& results,Errors& errors,PxU32 live=0)
 {
     // The first 16 modes vary side, friction and contact count. The last
     // eight hold the geometry fixed and switch broad-phase membership.
@@ -134,7 +137,7 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
     desc.filterShader=floorFilter;
     setupPinnedSurfaceScene(desc,mode,6);
 #ifndef TEST_CUDA
-    if(trial==8 || trial==9) desc.gpuDynamicsConfig.maxDeformableSurfaceContacts=4;
+    if(!live && (trial==8 || trial==9)) desc.gpuDynamicsConfig.maxDeformableSurfaceContacts=4;
     if(trial>=modes) desc.gpuDynamicsConfig.maxDeformableSurfaceContacts=3;
 #else
     PX_UNUSED(errors);
@@ -174,7 +177,7 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
     }
     auto& user=*world.user;
     if(!transfer(context,user,data,true)) return false;
-    user.setNbActiveParticles(count);
+    user.setNbActiveParticles(live?live:count);
     user.raiseFlags(PxParticleBufferFlag::eALL);
     system.addParticleBuffer(&user);
 #ifdef TEST_CUDA
@@ -195,9 +198,60 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
     more.position[0]=PxVec4(.25f,.625f,.09375f,.75f);
     more.position[1]=PxVec4(.5f,-.015625f,mode&8?-.0859375f:1.f,.75f);
     if(!transfer(context,*world.second,more,true)) return false;
-    world.second->setNbActiveParticles(count);
+    world.second->setNbActiveParticles(live?live:count);
     world.second->raiseFlags(PxParticleBufferFlag::eALL);
     world.next->addParticleBuffer(world.second);
+    if(live)
+    {
+        // Same active counts and scene on both backends. Keep uploads,
+        // first-use allocation, compilation and readback outside the timer.
+        constexpr PxU32 warmup=12,samples=120;
+        double frameTimes[samples]={};
+#ifndef TEST_CUDA
+        PxVulkanComputeStatistics start={};
+#endif
+        using namespace std::chrono;
+        double total=0;
+        for(PxU32 i=0;i<warmup+samples;++i)
+        {
+#ifndef TEST_CUDA
+            if(i==warmup) start=PxGetVulkanComputeStatistics(context);
+#endif
+            PxU32 status=0;
+            const auto begin=steady_clock::now();
+            if(!world.scene->simulate(1.f/64.f) || !world.scene->fetchResults(true,&status) || status) return false;
+            world.scene->fetchResultsParticleSystem();
+            if(i>=warmup)
+            {
+                const double us=duration<double,std::micro>(steady_clock::now()-begin).count();
+                total+=us;
+                frameTimes[i-warmup]=us;
+            }
+        }
+        std::sort(frameTimes,frameTimes+samples);
+        std::printf("%s particles=%u samples=%u mean_us=%.3f p50_us=%.3f p95_us=%.3f",
+                    mode&1?"TGS":"PGS",live*2,samples,total/samples,frameTimes[samples/2],frameTimes[113]);
+#ifndef TEST_CUDA
+        const auto end=PxGetVulkanComputeStatistics(context);
+        const auto calls=end.submissions-start.submissions;
+        const auto timed=end.timedSubmissions-start.timedSubmissions;
+        std::printf(" submits=%llu timed=%llu gpu_us=%.3f wait_us=%.3f device_B=%llu mapped_B=%llu peak_device_B=%llu peak_mapped_B=%llu",
+            (unsigned long long)calls,(unsigned long long)timed,
+            double(end.gpuNanoseconds-start.gpuNanoseconds)/(1000*samples),
+            double(end.waitNanoseconds-start.waitNanoseconds)/(1000*samples),
+            (unsigned long long)end.deviceBytes,(unsigned long long)end.mappedBytes,
+            (unsigned long long)end.peakDeviceBytes,(unsigned long long)end.peakMappedBytes);
+        if(!calls || (PxGetVulkanDeviceCapabilities(context).timestampValidBits && calls!=timed)) return false;
+#endif
+        std::printf("\n");
+        if(!transfer(context,*world.actor,state,false) || !transfer(context,user,data,false) ||
+           !transfer(context,*world.second,more,false)) return false;
+        for(PxU32 j=0;j<live;++j)
+            if(!data.position[j].isFinite() || !more.position[j].isFinite() ||
+               !data.velocity[j].isFinite() || !more.velocity[j].isFinite()) return false;
+        for(const auto& item:state) if(!item.isFinite()) return false;
+        return true;
+    }
 #ifndef TEST_CUDA
     if(trial>=modes)
     {
@@ -239,6 +293,7 @@ int main(int argc,char** argv)
     if(!regressionDevice::parse(argc,argv,2)) return 1;
     constexpr auto flags="rb";
 #endif
+    const bool profile=std::strcmp(argv[1],"--profile")==0 || std::strcmp(argv[1],"--profile-checked")==0;
     PxDefaultAllocator allocator;
     Errors error;
     auto* foundation=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,error);
@@ -256,14 +311,39 @@ int main(int argc,char** argv)
     auto* context=PxCreateCudaContextManager(*foundation,PxCudaContextManagerDesc());
     bool ok=context && context->contextIsValid();
 #else
-    regressionDevice::config.enableValidation=true;
+    regressionDevice::config.enableValidation=std::strcmp(argv[1],"--profile")!=0;
     auto* context=PxCreateVulkanContext(*foundation,regressionDevice::config);
     if(context) regressionDevice::report(*context);
     bool ok=context!=nullptr;
 #endif
     FILE* file=nullptr;
-    ok=ok && sdk && cpu && !fopen_s(&file,argv[1],flags);
     Results results;
+    if(profile)
+    {
+        ok=ok && sdk && cpu;
+#ifndef TEST_CUDA
+        if(ok) PxSetVulkanComputeStatisticsEnabled(*context,true);
+#endif
+        for(PxU32 live : {2u,64u,count})
+            for(PxU32 mode=8;ok && mode<=9;++mode)
+                ok=run(*sdk,*context,*cpu,nullptr,mode,results,error,live);
+#ifndef TEST_CUDA
+        if(ok)
+        {
+            auto stats=PxGetVulkanComputeStatistics(*context);
+            PxSetVulkanComputeStatisticsEnabled(*context,false);
+            std::printf("Released device_B=%llu mapped_B=%llu\n",
+                       (unsigned long long)stats.deviceBytes,(unsigned long long)stats.mappedBytes);
+            if(stats.deviceBytes || stats.mappedBytes) ok=false;
+        }
+#endif
+        if(cpu) cpu->release();
+        if(context) context->release();
+        if(sdk) sdk->release();
+        foundation->release();
+        return ok && !error.failed?0:1;
+    }
+    ok=ok && sdk && cpu && !fopen_s(&file,argv[1],flags);
     for(PxU32 mode=0;ok && mode<modes;++mode)
     {
 #ifndef TEST_CUDA

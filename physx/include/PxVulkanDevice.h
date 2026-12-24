@@ -49,6 +49,28 @@ struct PxVulkanDeviceCapabilities
 };
 PX_C_EXPORT PX_PHYSX_CORE_API PxVulkanDeviceCapabilities PxGetVulkanDeviceCapabilities(PxVulkanContext& context);
 
+// Optional, cumulative diagnostics for synchronous SDK compute passes.
+// Enable on an idle context before creating scene resources. Read snapshots
+// after fetchResults and subtract successive totals. No query pool is
+// allocated until a profiled pass records commands. External submissions,
+// direct API transfers and application allocations are outside this scope.
+struct PxVulkanComputeStatistics
+{
+    PxU64 submissions;       // Completed command buffers with a host fence wait.
+    PxU64 timedSubmissions;  // Device timestamps were available for these passes.
+    PxU64 gpuNanoseconds;    // Sum of device timestamp intervals.
+    PxU64 waitNanoseconds;   // CPU time inside fence waits, summed across threads.
+    PxU64 deviceBytes;       // Live device-local allocations by the buffer manager.
+    PxU64 peakDeviceBytes;   // High-water mark since enabling collection.
+    PxU64 mappedBytes;       // Host-mapped subset, possibly also device-local.
+    PxU64 peakMappedBytes;
+};
+// Enable or disable only when no client is using this context. Toggling
+// preserves totals. Buffers created while disabled are never counted.
+// Timing is best effort. Unsupported timestamps leave timedSubmissions zero.
+PX_C_EXPORT PX_PHYSX_CORE_API void PxSetVulkanComputeStatisticsEnabled(PxVulkanContext&,bool enabled);
+PX_C_EXPORT PX_PHYSX_CORE_API PxVulkanComputeStatistics PxGetVulkanComputeStatistics(PxVulkanContext&);
+
 // One shared owner per queue. All host access requiring external queue
 // synchronization (including the renderer's own submits) must use the same
 // lock. Never call into PhysX with that lock held. Callbacks must not throw.
