@@ -511,6 +511,14 @@ Vulkan 构建启用 SDK 原有的 `PxPhysics::createDeformableVolumeMaterial` �
 
 以上为 RTX 3070 Laptop 上的单内核和分区组合对照。拓扑与材料由测试数据给定，仍需接通任意网格的预处理、完整场景调度、接触和附件。还需验证折角极限、非有限输入、极端变形、非流形网格和跨厂商数值差异。
 
+### 公开表面对象与外部设备写入
+
+[PxVulkanDeformableSurface.h](include/PxVulkanDeformableSurface.h) 提供 `PxCreateVulkanDeformableSurface(physics,context)`。返回 `PxDeformableSurface*`，保留上下文引用，沿用形状、材料、迭代数和碰撞参数接口。烘焙三角网格时设置 `buildGPUData` 和 `eENABLE_VERT_MAPPING`，再挂接独占表面形状。形状归属由 `surface->getShape()` 查询，`PxShape::getActor()` 只返回刚体。
+
+位置与逆质量、速度、静止位置各有一段独立的设备存储。用 `PxGetVulkanSurfaceBuffer` 获取单个借用视图，外部提交须在模拟、分离、释放前完成，写后调用 `markDirty`。主机端用 `PxUploadVulkanSurfaceData` 和 `PxDownloadVulkanSurfaceData` 同步传输，上传自动标记。分离形状会使视图和初始化标志失效。CUDA 指针读取明确报错，Vulkan 缓冲区不能作为 CUDA 地址使用。
+
+[外部客户测试](tests/vulkan/SurfaceActorRegression.h) 校验八种掩码、未初始化读取、错误长度与空数组、三段缓冲区范围与互异性、形状重挂、材料替换和引用回收。常规回归另检验重复挂接及三个 CUDA 读取入口的错误。此处只覆盖场景外生命周期，表面对象的场景模拟、耦合、休眠和回调仍待验证。
+
 ## 复现
 
 在工作区根目录使用 PowerShell 7。默认使用 VS 中的 v143 14.44、Ninja、CMake、CUDA 12.8、Vulkan SDK 1.4.341.1 和 Python。`out/cuda` 与 `out/vk` 为两个独立 Release 构建目录。测试在独立进程加载各自的 DLL。

@@ -8,10 +8,13 @@
 
 #include "foundation/PxAllocator.h"
 #include "foundation/PxPreprocessor.h"
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "PxDeformableSurface.h"
 #include "ScDeformableSurfaceCore.h"
 #include "NpActorTemplate.h"
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "vulkan/SurfaceActor.h"
+#endif
 
 namespace physx
 {
@@ -22,9 +25,15 @@ class PxsMemoryManager;
 class NpDeformableSurface : public NpActorTemplate<PxDeformableSurface>
 {
 public:
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	explicit NpDeformableSurface(vk::Context&);
+	vk::SurfaceActor& vulkan() { return mVulkan; }
+	const vk::SurfaceActor& vulkan() const { return mVulkan; }
+#else
 	NpDeformableSurface(PxCudaContextManager& cudaContextManager);
 	NpDeformableSurface(PxBaseFlags baseFlags, PxCudaContextManager& cudaContextManager);
 	virtual ~NpDeformableSurface() { releaseAllocator(); }
+#endif
 	void exportData(PxSerializationContext& /*context*/) const {}
 
 	// PxActor API
@@ -102,14 +111,20 @@ public:
 	void									updateMaterials();
 
 private:
+#if PX_SUPPORT_GPU_PHYSX
 	void 									createAllocator();
 	void 									releaseAllocator();
 
+#endif
 	NpShape*								mShape; //deformable surface can only have one triangle mesh shape.
 	Sc::DeformableSurfaceCore				mCore;
+#if PX_SUPPORT_GPU_PHYSX
 	PxCudaContextManager*					mCudaContextManager;
 	PxsMemoryManager*						mMemoryManager;
 	Cm::VirtualAllocatorCallback*				mDeviceMemoryAllocator;
+#else
+	vk::SurfaceActor mVulkan;
+#endif
 };
 
 Sc::DeformableSurfaceCore* getDeformableSurfaceCore(PxActor* actor);

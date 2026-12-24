@@ -20,11 +20,11 @@
 #if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "NpPBDParticleSystem.h"
 #include "NpDeformableVolume.h"
+#include "NpDeformableSurface.h"
 #endif
 #if PX_SUPPORT_GPU_PHYSX
 #include "NpDeformableAttachment.h"
 #include "NpDeformableElementFilter.h"
-#include "NpDeformableSurface.h"
 #endif
 
 using namespace physx;
@@ -519,7 +519,7 @@ const PxActor* NpActor::getPxActor() const
 	case PxActorType::ePBD_PARTICLESYSTEM:
 		return static_cast<const NpPBDParticleSystem*>(this);
 #endif
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	case PxActorType::eDEFORMABLE_SURFACE:
 		return static_cast<const NpDeformableSurface*>(this);
 #endif
@@ -549,7 +549,7 @@ NpActor::Offsets::Offsets()
 	pxActorToNpActor[PxConcreteType::eRIGID_DYNAMIC]		= size_t(pxToNpActor<NpRigidDynamic>(n)) - addr;
 	pxActorToNpActor[PxConcreteType::eARTICULATION_LINK]	= size_t(pxToNpActor<NpArticulationLink>(n)) - addr;
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	pxActorToNpActor[PxConcreteType::eDEFORMABLE_SURFACE]	= size_t(pxToNpActor<NpDeformableSurface>(n)) - addr;
 #endif
 #if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
@@ -584,7 +584,7 @@ NpActor::NpOffsets::NpOffsets()
 		const size_t bodyOffset	= NpArticulationLink::getCoreOffset() - npOffset;
 		npToSc[NpType::eBODY_FROM_ARTICULATION_LINK] = bodyOffset;
 	}
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	{
 		size_t addr = 0x100;	// casting the null ptr takes a special-case code path, which we don't want
 		NpDeformableSurface* n = reinterpret_cast<NpDeformableSurface*>(addr);

@@ -37,7 +37,7 @@ def smoke(root, build):
                     "-DCMAKE_BUILD_TYPE=Release", f"-DPhysX_DIR={root}/lib/cmake/PhysX"], check=True)
     subprocess.run(["cmake", "--build", build], check=True)
     deps = subprocess.check_output(["ninja", "-C", build, "-t", "deps"])
-    for header in (b"VolumeActorRegression.h", b"PxVulkanDeformableVolume.h", b"ParticleCallbacks.h"):
+    for header in (b"SurfaceActorRegression.h", b"PxVulkanDeformableSurface.h", b"VolumeActorRegression.h", b"PxVulkanDeformableVolume.h", b"ParticleCallbacks.h"):
         if header not in deps:
             raise SystemExit(f"Example header dependency not tracked: {header!r}")
     env = {k: v for k, v in os.environ.items()
@@ -55,7 +55,7 @@ def pack(build, output, scratch, candidate):
     files = {p.relative_to(dest).as_posix(): p for p in dest.rglob("*") if p.is_file()}
     for name in ("CMakeLists.txt", "main.cpp", "Deformable.cpp", "ParticleIO.h", "ParticleCallbacks.h", "ParticleDiffuse.h"):
         files["example/" + name] = TESTS / "InstalledClient" / name
-    for name in ("WindowsCompiler.cmake", "DeformableMaterialRegression.h", "DeformableShapeRegression.h", "VolumeActorRegression.h"):
+    for name in ("WindowsCompiler.cmake", "DeformableMaterialRegression.h", "DeformableShapeRegression.h", "SurfaceActorRegression.h", "VolumeActorRegression.h"):
         files["example/" + name] = TESTS / name
     files["README.zh-CN.md"] = TESTS / "InstalledClient" / "README.zh-CN.md"
     files["LICENSE.md"] = ENGINE / "physx" / "LICENSE.md"

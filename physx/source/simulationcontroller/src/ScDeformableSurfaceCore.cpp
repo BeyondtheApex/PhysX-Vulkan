@@ -5,17 +5,19 @@
 
 #include "foundation/PxPreprocessor.h"
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 
 #include "ScDeformableSurfaceCore.h"
 
 #include "ScPhysics.h"
+#if PX_SUPPORT_GPU_PHYSX
 #include "ScDeformableSurfaceSim.h"
 #include "DyDeformableSurface.h"
 #include "GuTetrahedronMesh.h"
 #include "GuBV4.h"
 #include "geometry/PxTetrahedronMesh.h"
 #include "cudamanager/PxCudaContextManager.h"
+#endif
 
 using namespace physx;
 
@@ -119,11 +121,13 @@ void Sc::DeformableSurfaceCore::setWakeCounterInternal(const PxReal v)
 	mCore.wakeCounter = v;
 	mCore.dirty = true;
 
+#if PX_SUPPORT_GPU_PHYSX
 	Sc::DeformableSurfaceSim* sim = getSim();
 	if (sim)
 	{
 		sim->onSetWakeCounter();
 	}
+#endif
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////
@@ -152,6 +156,7 @@ void Sc::DeformableSurfaceCore::setNbCollisionSubsteps(const PxU32 frequency)
 // Internal API
 /////////////////////////////////////////////////////////////////////////////////////////
 
+#if PX_SUPPORT_GPU_PHYSX
 PxU32 Sc::DeformableSurfaceCore::addRigidAttachment(Sc::BodyCore* core, PxU32 particleId, const PxVec3& actorSpacePose)
 {
 	Sc::DeformableSurfaceSim* sim = getSim();
@@ -245,6 +250,8 @@ void Sc::DeformableSurfaceCore::removeClothAttachment(Sc::DeformableSurfaceCore*
 		sim->getScene().removeTriClothAttachment(*otherCore, *sim, handle);
 }
 
+#endif
+
 void Sc::DeformableSurfaceCore::addMaterial(const PxU16 handle)
 {
 	mCore.materialHandles.pushBack(handle);
@@ -262,6 +269,7 @@ PxActor* Sc::DeformableSurfaceCore::getPxActor() const
 	return PxPointerOffset<PxActor*>(const_cast<DeformableSurfaceCore*>(this), gOffsetTable.scCore2PxActor[getActorCoreType()]);
 }
 
+#if PX_SUPPORT_GPU_PHYSX
 void Sc::DeformableSurfaceCore::attachShapeCore(ShapeCore* shapeCore)
 {
 	Sc::DeformableSurfaceSim* sim = getSim();
@@ -296,5 +304,6 @@ Sc::DeformableSurfaceSim* Sc::DeformableSurfaceCore::getSim() const
 	return static_cast<Sc::DeformableSurfaceSim*>(ActorCore::getSim());
 }
 
+#endif
 #endif //PX_SUPPORT_GPU_PHYSX
 

@@ -7,7 +7,7 @@
 #define SC_DEFORMABLE_SURFACE_CORE
 
 #include "foundation/PxPreprocessor.h"
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 
 #include "PxDeformableSurface.h"
 #include "../../lowleveldynamics/include/DyDeformableSurfaceCore.h"

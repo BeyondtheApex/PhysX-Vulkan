@@ -2,6 +2,7 @@
 #include "PxPhysicsAPI.h"
 #include "PxVulkanContext.h"
 #include "PxVulkanDeformableVolume.h"
+#include "PxVulkanDeformableSurface.h"
 #include <cstring>
 #include <vector>
 #include "extensions/PxDefaultAllocator.h"
@@ -28,6 +29,7 @@ PxFilterFlags filter(PxFilterObjectAttributes,PxFilterData,PxFilterObjectAttribu
 #include "DeformableMaterialRegression.h"
 #include "DeformableShapeRegression.h"
 #include "VolumeActorRegression.h"
+#include "SurfaceActorRegression.h"
 }
 
 int main()
@@ -39,7 +41,7 @@ int main()
     auto* physics=PxCreatePhysics(PX_PHYSICS_VERSION,*foundation,PxTolerancesScale());
     PxVulkanContextDesc desc;
     auto* context=PxCreateVulkanContext(*foundation,desc);
-    bool ok=context && physics && testDeformableShapes(*physics) && testVolumeActor(*physics,*context) && testDeformableMaterials(*physics,*context);
+    bool ok=context && physics && testDeformableShapes(*physics) && testSurfaceActor(*physics,*context) && testVolumeActor(*physics,*context) && testDeformableMaterials(*physics,*context);
     if(physics) physics->release();
     if(context) context->release();
     foundation->release();

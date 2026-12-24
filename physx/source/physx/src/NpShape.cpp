@@ -10,7 +10,7 @@
 #include "NpRigidStatic.h"
 #include "NpRigidDynamic.h"
 #include "NpArticulationLink.h"
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	#include "NpDeformableSurface.h"
 #endif
 #if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
@@ -503,7 +503,7 @@ void NpShape::setDeformableSurfaceMaterials(PxDeformableSurfaceMaterial*const* m
 
 	NP_CHECK_SCENE_CORRUPTION_AND_RETURN(getNpScene())
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	if (mExclusiveShapeActor)
 		static_cast<NpDeformableSurface*>(mExclusiveShapeActor)->updateMaterials();
 #endif

@@ -93,6 +93,7 @@ REQUIRED_OUTPUT = {
            "Public FEM shapes: cooked volume and surface, 17 replacements", "Vulkan particle buffers:",
            "Public Vulkan volume scene: 8 TGS steps, material replacement and velocity upload passed",
            "Public volume filter lifetime: strided groups, wildcard, live edits and actor release passed",
+           "Public Vulkan surface: 8 dirty masks, three device views, exclusive shape and material lifetime passed",
            "Public Vulkan volume: 16 dirty masks, four device views, child mesh and shape lifetime passed",
            "Particle memory release events: 2"),
     "particles": PARTICLE_CHECKS,
@@ -233,7 +234,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 47 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 48 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     if data["sha256"]["ref/volume-anchor-v1.ref"] != data["sha256"]["ref/volume-anchor-retain-v1.ref"]:
         raise SystemExit("Recheck CUDA world tetrahedron release behavior")

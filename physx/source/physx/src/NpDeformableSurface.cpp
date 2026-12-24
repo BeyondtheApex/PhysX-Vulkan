@@ -8,17 +8,21 @@
 #include "foundation/PxAllocator.h"
 #include "foundation/PxPreprocessor.h"
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "NpDeformableSurface.h"
 #include "NpCheck.h"
 #include "NpScene.h"
 #include "NpShape.h"
 #include "geometry/PxTriangleMesh.h"
 #include "geometry/PxTriangleMeshGeometry.h"
+#if PX_SUPPORT_GPU_PHYSX
 #include "PxPhysXGpu.h"
+#endif
 #include "PxvGlobals.h"
 #include "GuTriangleMesh.h"
+#if PX_SUPPORT_GPU_PHYSX
 #include "ScDeformableSurfaceSim.h"
+#endif
 #include "omnipvd/NpOmniPvdSetData.h"
 
 
@@ -29,6 +33,7 @@ class PxCudaContextManager;
 namespace physx
 {
 
+#if PX_SUPPORT_GPU_PHYSX
 NpDeformableSurface::NpDeformableSurface(PxCudaContextManager& cudaContextManager)
 	:
 	NpActorTemplate(PxConcreteType::eDEFORMABLE_SURFACE, PxBaseFlag::eOWNS_MEMORY | PxBaseFlag::eIS_RELEASABLE, NpType::eDEFORMABLE_SURFACE),
@@ -100,6 +105,8 @@ PxBounds3 NpDeformableSurface::getWorldBounds(float inflation) const
 	const PxVec3 inflatedExtents = bounds.getExtents() * inflation;
 	return PxBounds3::centerExtents(center, inflatedExtents);
 }
+
+#endif
 
 void NpDeformableSurface::setActorFlag(PxActorFlag::Enum flag, bool val)
 {
@@ -314,6 +321,7 @@ PxReal NpDeformableSurface::getWakeCounter() const
 	return mCore.getWakeCounter();
 }
 
+#if PX_SUPPORT_GPU_PHYSX
 bool NpDeformableSurface::isSleeping() const
 {
 	NpScene* npScene = getNpScene();
@@ -328,11 +336,14 @@ bool NpDeformableSurface::isSleeping() const
 	return true;
 }
 
+#endif
+
 PxShape* NpDeformableSurface::getShape()
 {
 	return mShape;
 }
 
+#if PX_SUPPORT_GPU_PHYSX
 bool NpDeformableSurface::attachShape(PxShape& shape)
 {
 	NpShape* npShape = static_cast<NpShape*>(&shape);
@@ -427,6 +438,7 @@ PxCudaContextManager* NpDeformableSurface::getCudaContextManager() const
 {
 	return mCudaContextManager;
 }
+#endif
 
 /////////////////////////////////////////////////////////////////////////////////////////
 // PxDeformableSurface API
@@ -487,6 +499,7 @@ PxU32 NpDeformableSurface::getNbCollisionSubsteps() const
 	return mCore.getNbCollisionSubsteps();
 }
 
+#if PX_SUPPORT_GPU_PHYSX
 PxVec4* NpDeformableSurface::getPositionInvMassBufferD()
 {
 	PX_CHECK_AND_RETURN_NULL(mShape != NULL, " PxDeformableSurface::getPositionInvMassBufferD: Deformable surface does not have a shape, attach shape first.");
@@ -510,6 +523,7 @@ void NpDeformableSurface::markDirty(PxDeformableSurfaceDataFlags flags)
 	NP_WRITE_CHECK(getNpScene());
 	mCore.getCore().dirtyFlags |= flags;
 }
+#endif
 
 /////////////////////////////////////////////////////////////////////////////////////////
 // Internal
@@ -526,6 +540,7 @@ void NpDeformableSurface::updateMaterials()
 	}
 }
 
+#if PX_SUPPORT_GPU_PHYSX
 void NpDeformableSurface::createAllocator()
 {
 	if (!mMemoryManager)
@@ -566,6 +581,8 @@ void NpDeformableSurface::releaseAllocator()
 		PX_DELETE(mMemoryManager);
 	}
 }
+
+#endif
 
 Sc::DeformableSurfaceCore* getDeformableSurfaceCore(PxActor* actor)
 {
