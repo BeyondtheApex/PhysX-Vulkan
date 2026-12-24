@@ -1572,6 +1572,7 @@ bool NpScene::addDeformableSurface(PxDeformableSurface& deformableSurface)
 	npSurface.setNpScene(this);
 	npShape->setSceneIfExclusive(this);
 	vk::bindSurfaceAttachments(npSurface,true);
+	vk::bindSurfacePins(npSurface,true);
 #else
 	scAddDeformableSurface(this, npSurface);
 
@@ -1600,6 +1601,7 @@ void NpScene::removeDeformableSurface(PxDeformableSurface& deformableSurface, bo
 {
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 	auto& actor = static_cast<NpDeformableSurface&>(deformableSurface);
+	vk::bindSurfacePins(actor,false);
 	vk::bindSurfaceAttachments(actor,false);
 	vk::removeSurface(*mScene.getDynamicsContext(),actor);
 	actor.vulkan().leave();
@@ -3017,8 +3019,11 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 			if(mDeformableSurfaces.size())
 			{
 				if(mDeformableVolumes.size() || mArticulations.size() ||
-				   mPBDParticleSystems.size() || mRigidStatics.size() || mRigidDynamics.size())
+				   mPBDParticleSystems.size() || mRigidDynamics.size())
 					return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan surface coupling is not connected.");
+				for(const auto* fixed:mRigidStatics)
+					if(fixed->getNbShapes())
+						return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Surface contacts with static shapes are not connected.");
 				auto& actor = static_cast<NpDeformableSurface&>(*mDeformableSurfaces.getEntries()[0]);
 				if(!vk::captureSurface(*mScene.getDynamicsContext(),*this,actor,elapsedTime)) return false;
 			}

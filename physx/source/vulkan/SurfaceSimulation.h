@@ -5,6 +5,7 @@
 #include "SurfaceShell.h"
 #include "SurfaceMembrane.h"
 #include "SurfaceMotion.h"
+#include "SurfacePins.h"
 #include "SurfaceDamping.h"
 
 namespace physx { namespace vk {
@@ -22,6 +23,7 @@ class SurfaceSimulation
     };
     Context& ctx;
     SurfaceSelf collision;
+    SurfacePins pins;
     SurfaceMotion motion;
     SurfaceDamping damping;
     SurfaceMembrane membrane;
@@ -30,16 +32,17 @@ class SurfaceSimulation
     Buffer model,upload,delta;
     PxU32 vertices=0,triangles=0,pairs=0;
 public:
-    explicit SurfaceSimulation(Context& c):ctx(c),collision(c),motion(c),damping(c),membrane(c),shared(c),bending(c),
+    explicit SurfaceSimulation(Context& c):ctx(c),collision(c),pins(c),motion(c),damping(c),membrane(c),shared(c),bending(c),
                                             single(c),combined(c),extra(c) {}
     ~SurfaceSimulation();
     bool build(VkCommandBuffer,PxU32,const SurfaceTopology&,PxU32 capacity,Buffer& status);
     void complete();
     SurfaceMotion& integrator() { return motion; }
-    bool begin(VkCommandBuffer,const SurfaceTime&,PxU32 iterations,PxU32 updates,float filter,Buffer&,Buffer&);
-    bool energy(bool damp);
+    void pinStep(VkCommandBuffer cmd) { pins.project(cmd); }
+    bool begin(NpDeformableSurface&,VkCommandBuffer,const SurfaceTime&,PxU32 iterations,PxU32 updates,float filter,Buffer&,Buffer&);
+    bool energy();
     bool dampStep() { return damping.plane() && damping.bend() && damping.apply(); }
-    bool record(VkCommandBuffer,const SurfaceTime&,PxU32 iterations,PxU32 updates,
+    bool record(NpDeformableSurface&,VkCommandBuffer,const SurfaceTime&,PxU32 iterations,PxU32 updates,
                 PxU32 substeps,float filter,Buffer& state,Buffer& status);
 };
 } }

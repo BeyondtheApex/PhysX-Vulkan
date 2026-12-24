@@ -591,6 +591,20 @@ RTX 3070 Laptop 双构建完整回归中，双三角形结果全部相等。3×3
 | `surface-stitch-v1.ref` | 1 个三角形 | 360,448 | `7f1e332e43227d475a053740698a2a589313eefefb25ebe07cfe1601f56663e2` |
 | `surface-patch-v1.ref` | 5×5 顶点、32 个三角形 | 2,523,136 | `52f49eb779a94a2f48109674cee581b796ca73cd0b4fe76d31131d5ca67836ea` |
 
+### 表面顶点、三角形与世界和静态刚体之间的附件
+
+在 `PxPhysics::createDeformableAttachment` 传入表面端的 `eVERTEX` 或 `eTRIANGLE` 和另一端的 `eWORLD` 或 `eRIGID`。重心权重和锚点支持带步长数组。当前静态端点测试使用无形状的刚体。静态坐标先经刚体变换，再经附件变换。刚体移动不会自动更新缓存目标，重新入场或调用 `updatePose` 会重新取样。两端脱离后停止投影，任一端释放后 `getActors` 对应位置返回空指针。体积和表面共用刚体连接器的生命周期接口，内部各自管理约束。
+
+`SurfacePins` 从设备数据准备误差与质量，逐次统计共享顶点，按 PGS 速度或 TGS 累积位移求解，累加并更新顶点位置、速度和位移。无 CPU 物理求解。每份对照 128 组、2,048 帧，共 90,112 个值。用例切换单双锚点、顶点和重心、端点次序、固定顶点、求解器、第 4 帧更新姿态及第 8 帧释放。位移组额外在第 2 帧移动静态刚体。三份文件由原版重新采集，哈希与独立运行一致。
+
+| 原版文件 | 超过 1e-5 | 最大绝对差 | SHA-256 |
+|---|---:|---:|---|
+| `surface-world-v1.ref` | 6,108 | 0.201830789 | `5ba2267a4de3400cecd2dec5014a748e7d5d356802cd30daa9ba73606543fdd7` |
+| `surface-static-v1.ref` | 0 | 0 | `4be394c036c0ce2fbaedf3f3c2481cb2c56f5d42586bea1858f8117e7f55a926` |
+| `surface-offset-v1.ref` | 0 | 0 | `0b543b55761395588557b81ed886fce977ad8a6281ccd9718d3c844bd74f0c66` |
+
+**原版差异保留为失败。** 5.9.1 的 `NpDeformableAttachment.cpp` 创建时处理 `eSURFACE_TRI_GLOBAL_POSE`，`updatePose` 和 `removeAttachment` 的对应分支遗漏此类型。原版该类型移动或释放后的记录与无操作组相同。Vulkan 仍执行更新和释放，首次差异为模式 34 第 4 帧。额外要求 Vulkan 世界端点也通过原版单位变换静态刚体对照。顶点附件与未更新、未释放的三角形附件均与世界原版相同。尚需补齐动态和连杆端点、与外部接触共享质量、休眠传播及高密度附件验证。
+
 ## 复现
 
 在工作区根目录使用 PowerShell 7。默认使用 VS 中的 v143 14.44、Ninja、CMake、CUDA 12.8、Vulkan SDK 1.4.341.1 和 Python。`out/cuda` 与 `out/vk` 为两个独立 Release 构建目录。测试在独立进程加载各自的 DLL。

@@ -16,6 +16,16 @@ bool validAttachmentSpan(const PxTypedBoundedData<T>& a,PxU32 count)
            reinterpret_cast<size_t>(a.data)%alignof(T)==0 && (count-1)<=PX_MAX_U32/stride));
 }
 
+// Rigid actors use a single attachment connector list for volumes and surfaces.
+class RigidAnchor : public PxDeformableAttachment, public PxUserAllocated
+{
+public:
+    PxRigidActor* rigid=nullptr;
+    RigidAnchor():PxDeformableAttachment(PxConcreteType::eDEFORMABLE_ATTACHMENT,
+        PxBaseFlag::eOWNS_MEMORY|PxBaseFlag::eIS_RELEASABLE) {}
+    virtual void refresh()=0;
+    virtual void disconnect()=0;
+};
 class VolumeAnchor;
 class VolumeIsland;
 PxDeformableAttachment* createVolumeAnchor(const PxDeformableAttachmentData&);

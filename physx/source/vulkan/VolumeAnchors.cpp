@@ -3,6 +3,7 @@
 #include "VolumeIsland.h"
 #include "VolumeTetPairs.h"
 #include "SurfaceLinks.h"
+#include "SurfacePins.h"
 #include "NpActor.h"
 #include "NpRigidDynamic.h"
 #include "foundation/PxUnionCast.h"
@@ -29,17 +30,16 @@ struct Pin
 static_assert(sizeof(Pin)==64,"Volume anchor layout");
 }
 
-class VolumeAnchor final : public PxDeformableAttachment, public PxUserAllocated
+class VolumeAnchor final : public RigidAnchor
 {
 public:
     struct Entry { PxU32 index; PxVec4 weights; PxVec3 coordinate; };
     PxArray<Entry> points;
     NpDeformableVolume* volume=nullptr;
-    PxRigidActor* rigid=nullptr;
     PxU32 side=0,edge=PX_MAX_U32;
     bool tetra=false,world=false;
     PxTransform pose=PxTransform(PxIdentity),endpoint=PxTransform(PxIdentity);
-    void disconnect()
+    void disconnect() override
     {
         if(!volume) return;
         if(edge!=PX_MAX_U32) volume->vulkan().disconnect(edge);
@@ -48,7 +48,7 @@ public:
     }
     // Upstream stores static targets in world space and moving targets
     // in the mass frame. Rebind on insertion or updatePose.
-    void refresh()
+    void refresh() override
     {
         if(!volume) return;
         volume->vulkan().anchorsDirty=true;
@@ -61,8 +61,6 @@ public:
         }
         else endpoint=rigid->getGlobalPose();
     }
-    VolumeAnchor():PxDeformableAttachment(PxConcreteType::eDEFORMABLE_ATTACHMENT,
-        PxBaseFlag::eOWNS_MEMORY|PxBaseFlag::eIS_RELEASABLE) {}
     void getActors(PxActor*& a,PxActor*& b) const override
     {
         (side?b:a)=volume;
@@ -137,8 +135,9 @@ public:
 
 PxDeformableAttachment* createVolumeAnchor(const PxDeformableAttachmentData& data)
 {
-    if(data.actor[0] && data.actor[1] && data.actor[0]->getConcreteType()==PxConcreteType::eDEFORMABLE_SURFACE &&
-       data.actor[1]->getConcreteType()==PxConcreteType::eDEFORMABLE_SURFACE) return createSurfaceAttachment(data);
+    const auto surface=[](const PxActor* a){ return a && a->getConcreteType()==PxConcreteType::eDEFORMABLE_SURFACE; };
+    if(surface(data.actor[0]) && surface(data.actor[1])) return createSurfaceAttachment(data);
+    if(surface(data.actor[0]) || surface(data.actor[1])) return createSurfacePin(data);
     if(data.actor[0] && data.actor[1] && data.actor[0]->getConcreteType()==PxConcreteType::eDEFORMABLE_VOLUME &&
        data.actor[1]->getConcreteType()==PxConcreteType::eDEFORMABLE_VOLUME) return createTetAttachment(data);
     const PxU32 a=data.actor[0] && data.actor[0]->getConcreteType()==PxConcreteType::eDEFORMABLE_VOLUME?0:1,b=1-a;
@@ -183,7 +182,7 @@ void bindRigidAnchors(PxRigidActor& endpoint,bool joined)
     auto it=NpActor::getFromPxActor(endpoint).getConnectorIterator(NpConnectorType::eAttachment);
     while(auto* base=it.getNext())
     {
-        auto* item=static_cast<VolumeAnchor*>(base);
+        auto* item=static_cast<RigidAnchor*>(base);
         if(joined) item->refresh();
         else item->disconnect();
     }
@@ -202,7 +201,7 @@ bool dynamicVolumeAnchors(NpDeformableVolume& actor)
 void orphanRigidAnchors(PxRigidActor& endpoint)
 {
     auto& actor=NpActor::getFromPxActor(endpoint);
-    VolumeAnchor* anchor=nullptr;
+    RigidAnchor* anchor=nullptr;
     while(actor.getConnectors(NpConnectorType::eAttachment,&anchor,1))
     {
         actor.removeConnector(endpoint,NpConnectorType::eAttachment,anchor,"Missing rigid attachment.");

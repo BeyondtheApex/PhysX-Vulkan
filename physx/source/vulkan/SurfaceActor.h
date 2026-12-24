@@ -11,6 +11,9 @@ namespace Sc { class Scene; }
 namespace vk {
 class SurfaceElement;
 class SurfaceAttachment;
+class SurfacePin;
+void bindSurfacePins(NpDeformableSurface&,bool joined);
+void orphanSurfacePins(NpDeformableSurface&);
 void bindSurfaceAttachments(NpDeformableSurface&,bool joined);
 void orphanSurfaceAttachments(NpDeformableSurface&);
 class SurfaceActor
@@ -33,6 +36,7 @@ public:
     PxArray<SurfaceAttachment*> links;
     PxU64 linkRevision=0;
     PxU32 linkIndex=0;
+    PxArray<SurfacePin*> pins;
     PxNodeIndex node() const;
     PxU32 connect(PxNodeIndex);
     void disconnect(PxU32);

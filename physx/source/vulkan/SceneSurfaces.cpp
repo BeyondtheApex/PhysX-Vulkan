@@ -273,7 +273,7 @@ struct SceneSurfaces::Frame : public PxUserAllocated
     {
         if(state.sleeping() && !resetHistory && !disableSleep && !state.wakeDirty && !mask) return true;
         if(!pass.begin() || !gather(pass.cmd) ||
-           !solver->simulation.record(pass.cmd,time,iterations,updates,substeps,filter,work,control)) return false;
+           !solver->simulation.record(actor,pass.cmd,time,iterations,updates,substeps,filter,work,control)) return false;
         const VkBufferCopy copy={0,0,56};
         vkCmdCopyBuffer(pass.cmd,control.handle,report.handle,1,&copy);
         if(!pass.finish() || !check(error)) return false;
@@ -481,7 +481,7 @@ struct SceneSurfaces::Group : PxUserAllocated
         for(PxU32 i=0;i<frames.size();++i)
         {
             Frame& f=*frames[i];
-            if(!f.gather(cmd) || !f.solver->simulation.begin(cmd,f.time,iterations,updates,f.filter,f.work,f.control))
+            if(!f.gather(cmd) || !f.solver->simulation.begin(f.actor,cmd,f.time,iterations,updates,f.filter,f.work,f.control))
                 return false;
             const PxBounds3 b=f.initialized?f.state.bounds:
                 static_cast<const PxTriangleMeshGeometry&>(f.actor.getShape()->getGeometry()).triangleMesh->getLocalBounds();
@@ -533,7 +533,7 @@ struct SceneSurfaces::Group : PxUserAllocated
             if(!collision.solve(substeps)) return false;
             surfaceSync(cmd);
             for(auto* f:frames) copy(*f,false);
-            for(auto* f:frames) if(!f->solver->simulation.energy(false)) return false;
+            for(auto* f:frames) if(!f->solver->simulation.energy()) return false;
             if(links.active())
             {
                 surfaceSync(cmd);
@@ -541,6 +541,7 @@ struct SceneSurfaces::Group : PxUserAllocated
                 links.project(cmd);
                 for(auto* f:frames) copy(*f,false);
             }
+            for(auto* f:frames) f->solver->simulation.pinStep(cmd);
             if(tgs || i+1==iterations)
                 for(auto* f:frames) if(!f->solver->simulation.dampStep()) return false;
         }

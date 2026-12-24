@@ -80,6 +80,7 @@ struct Errors : PxErrorCallback
 #include "SurfaceSceneRegression.h"
 #include "SurfaceSelfRegression.h"
 #include "SurfacePairRegression.h"
+#include "SurfacePinRegression.h"
 #include "SurfaceMotionRegression.h"
 #include "SurfaceDampingRegression.h"
 #include "SurfaceContactRegression.h"
@@ -586,6 +587,9 @@ int main(int argc,char** argv)
                   surfacePairScenes(*physics,*ctx,argv[1],1,trajectoryDifferences) &&
                   surfacePairScenes(*physics,*ctx,argv[1],2,trajectoryDifferences) &&
                   surfacePairScenes(*physics,*ctx,argv[1],3,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],0,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],1,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],2,trajectoryDifferences) &&
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,0) &&
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,1) &&
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,2) &&

@@ -380,6 +380,31 @@ function New-SurfacePairReference {
     }
 }
 
+$surfacePinReferences = [ordered]@{
+    'surface-world-v1.ref' = 360448
+    'surface-static-v1.ref' = 360448
+    'surface-offset-v1.ref' = 360448
+}
+function New-SurfacePinReference {
+    $build="$OutputRoot/cuda"
+    $bin=(Get-ChildItem "$build/lib/bin/*/release/PhysXCommon_64.dll").DirectoryName
+    cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG "/I$Workspace/upstream/PhysX/physx/include" "$PSScriptRoot/SurfacePinReference.cpp" "/Fo$build/surface-pin.obj" "/Fe$bin/surface-pin.exe" /link "/LIBPATH:$bin" PhysXCooking_64.lib PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXExtensions_static_64.lib
+    if($LASTEXITCODE){throw 'CUDA surface pin build failed'}
+    foreach($entry in $surfacePinReferences.GetEnumerator()) {
+        $file=Join-Path $build $entry.Key
+        $tmp="$file.$([guid]::NewGuid().ToString('N')).partial"
+        $case=switch ($entry.Key) {
+            'surface-world-v1.ref' {'0'}
+            'surface-static-v1.ref' {'1'}
+            'surface-offset-v1.ref' {'2'}
+            default {throw "Unexpected surface reference"}
+        }
+        & "$bin/surface-pin.exe" $tmp $case
+        if($LASTEXITCODE -or (Get-Item -LiteralPath $tmp).Length -ne $entry.Value){throw "CUDA surface pin capture failed: $file"}
+        [IO.File]::Move($tmp,$file,$true)
+    }
+}
+
 $surfaceSelfReferences = [ordered]@{
     'surface-self-v1.ref' = 327680
     'surface-grid-v1.ref' = 917504
@@ -528,7 +553,7 @@ function Invoke-ParticleRegression {
     if(!(Test-Path -LiteralPath $reportsRef -PathType Leaf) -or (Get-Item $reportsRef).Length -ne 24576) {
         throw "Missing or truncated CUDA volume reports: $reportsRef"
     }
-    foreach($entry in ($surfaceSelfReferences+$surfacePairReferences).GetEnumerator()) {
+    foreach($entry in ($surfaceSelfReferences+$surfacePairReferences+$surfacePinReferences).GetEnumerator()) {
         $file=Join-Path (Split-Path -Parent $primitiveRef) $entry.Key
         if(!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item $file).Length -ne $entry.Value){
             throw "Missing or truncated CUDA surface self collision: $file"
@@ -1197,6 +1222,7 @@ if (!$VulkanOnly) {
     New-SurfaceSceneReference
     New-SurfaceSelfReference
     New-SurfacePairReference
+    New-SurfacePinReference
     foreach($kind in $surfaceBytes.Keys) { New-SurfaceReference $kind }
     New-VolumeReference Motion
     New-VolumeReference Elastic

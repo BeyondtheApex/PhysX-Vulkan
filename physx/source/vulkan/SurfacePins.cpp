@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "SurfacePins.h"
+#include "DyCpuGpuBiasCoefficient.h"
+#include "VolumeAnchors.h"
+#include "NpDeformableSurface.h"
+#include "NpFactory.h"
+#include "NpActor.h"
+#include "PxRigidActor.h"
+#include "ScActorSim.h"
+#include "NpScene.h"
+#include "GuTriangleMesh.h"
+#include "geometry/PxTriangleMeshGeometry.h"
+
+namespace physx { namespace vk {
+namespace {
+using Type=PxDeformableAttachmentTargetType;
+bool invalid(const char* reason)
+{
+    PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Vulkan surface pin: %s",reason);
+    return false;
+}
+struct Pin { PxU32 ids[4]; PxVec4 weights,point,prepared; };
+static_assert(sizeof(Pin)==64,"Surface pin layout");
+void barrier(VkCommandBuffer target)
+{
+    VkMemoryBarrier b={};
+    b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
+    b.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
+    vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                         0,1,&b,0,nullptr,0,nullptr);
+}
+}
+
+class SurfacePin final : public RigidAnchor
+{
+public:
+    struct Entry { PxU32 index; PxVec4 w; PxVec3 point; };
+    PxArray<Entry> entries;
+    PxTransform pose=PxTransform(PxIdentity);
+    NpDeformableSurface* actor=nullptr;
+    PxU32 side=0;
+    bool triangle=false,world=false,bound=false;
+    PxTransform endpoint=PxTransform(PxIdentity);
+    void refresh() override
+    {
+        const auto* scene=actor?actor->getNpScene():nullptr;
+        bound=scene && (world || (rigid && NpActor::getFromPxActor(*rigid).getNpScene()==scene));
+        if(bound && rigid) endpoint=rigid->getGlobalPose();
+    }
+    void disconnect() override { bound=false; }
+    void getActors(PxActor*& a,PxActor*& b) const override
+    {
+        (side?b:a)=actor;
+        (side?a:b)=rigid;
+    }
+    bool writable() const
+    {
+        if(rigid)
+        {
+            const auto& target=NpActor::getFromPxActor(*rigid);
+            NP_WRITE_CHECK(target.getNpScene());
+            if(target.isAPIWriteForbidden()) return invalid("Cannot edit a pin during simulation.");
+        }
+        if(!actor) return true;
+        NP_WRITE_CHECK(actor->getNpScene());
+        return !actor->isAPIWriteForbidden() || invalid("Cannot edit a pin during simulation.");
+    }
+    void updatePose(const PxTransform& x) override
+    {
+        if(!writable()) return;
+        if(!x.isValid()) { invalid("Invalid attachment pose."); return; }
+        pose=x;
+        refresh();
+        if(actor && actor->getNpScene()) actor->setWakeCounter(Sc::ScInternalWakeCounterResetValue);
+    }
+    void release() override
+    {
+        if(!writable()) return;
+        if(rigid) NpActor::getFromPxActor(*rigid).removeConnector(*rigid,NpConnectorType::eAttachment,this,
+                                                                 "Missing surface attachment.");
+        if(actor)
+        {
+            if(actor->getNpScene()) actor->setWakeCounter(Sc::ScInternalWakeCounterResetValue);
+            actor->vulkan().pins.findAndReplaceWithLast(this);
+        }
+        NpFactory::getInstance().untrackVulkanAnchor(this);
+        PX_DELETE_THIS;
+    }
+    bool load(const PxDeformableAttachmentData& d)
+    {
+        const PxU32 other=1-side,count=d.indices[side].count;
+        if(!count || !d.pose[other].isValid() || !validAttachmentSpan(d.indices[side],count) ||
+           !validAttachmentSpan(d.coords[side],triangle?count:0) || !validAttachmentSpan(d.coords[other],count) ||
+           d.indices[other].count || PxU64(count)*sizeof(Pin)>actor->vulkan().ctx.properties.limits.maxStorageBufferRange)
+            return invalid("Invalid attachment spans or pose.");
+        pose=d.pose[other];
+        const auto* shape=actor->getShape();
+        const auto* mesh=shape?static_cast<const PxTriangleMeshGeometry&>(shape->getGeometry()).triangleMesh:nullptr;
+        for(PxU32 i=0;i<count;++i)
+        {
+            const Entry e={d.indices[side].at(i),triangle?d.coords[side].at(i):PxVec4(1,0,0,0),d.coords[other].at(i).getXYZ()};
+            if(!e.w.isFinite() || !e.point.isFinite() ||
+               (mesh && e.index>=(triangle?mesh->getNbTriangles():mesh->getNbVertices())))
+                return invalid("Invalid vertex, triangle index, weights or target point.");
+            if(!entries.pushBack(e)) return false;
+        }
+        return true;
+    }
+};
+
+PxDeformableAttachment* createSurfacePin(const PxDeformableAttachmentData& d)
+{
+    const PxU32 side=d.actor[0] && d.actor[0]->getConcreteType()==PxConcreteType::eDEFORMABLE_SURFACE?0:1;
+    auto* target=d.actor[1-side];
+    const bool world=!target && d.type[1-side]==Type::eWORLD;
+    const bool fixed=target && target->getConcreteType()==PxConcreteType::eRIGID_STATIC && d.type[1-side]==Type::eRIGID;
+    if(!d.actor[side] || d.actor[side]->getConcreteType()!=PxConcreteType::eDEFORMABLE_SURFACE || (!world && !fixed) ||
+       (d.type[side]!=Type::eTRIANGLE && d.type[side]!=Type::eVERTEX))
+    {
+        invalid("Expected a surface vertex or triangle and a world or static endpoint.");
+        return nullptr;
+    }
+    auto* pin=PX_NEW(SurfacePin)();
+    if(!pin) return nullptr;
+    pin->side=side;
+    pin->triangle=d.type[side]==Type::eTRIANGLE;
+    pin->actor=static_cast<NpDeformableSurface*>(d.actor[side]);
+    pin->world=world;
+    pin->rigid=static_cast<PxRigidActor*>(target);
+    const auto* scene=pin->rigid?NpActor::getFromPxActor(*pin->rigid).getNpScene():nullptr;
+    if(scene && pin->actor->getNpScene() && scene!=pin->actor->getNpScene())
+    {
+        invalid("Attachment endpoints belong to different scenes.");
+        PX_DELETE(pin);
+        return nullptr;
+    }
+    if(!pin->writable() || !pin->load(d) || !pin->actor->vulkan().pins.pushBack(pin))
+    {
+        PX_DELETE(pin);
+        return nullptr;
+    }
+    if(pin->rigid) NpActor::getFromPxActor(*pin->rigid).addConnector(NpConnectorType::eAttachment,pin,
+                                                                    "Duplicate surface attachment.");
+    pin->refresh();
+    NpFactory::getInstance().trackVulkanAnchor(pin);
+    return pin;
+}
+void bindSurfacePins(NpDeformableSurface& actor,bool joined)
+{
+    for(auto* pin:actor.vulkan().pins) joined?pin->refresh():pin->disconnect();
+}
+void orphanSurfacePins(NpDeformableSurface& actor)
+{
+    auto& pins=actor.vulkan().pins;
+    for(auto* pin:pins) pin->actor=nullptr;
+    pins.clear();
+}
+
+bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,const SurfaceTime& time,Buffer& state,Buffer& status)
+{
+    const auto& pins=actor.vulkan().pins;
+    p.count=0;
+    if(pins.empty()) return true;
+    PxU64 total=0;
+    for(auto* pin:pins) if(pin->bound) total+=pin->entries.size();
+    if(!total) return true;
+    if(total>ctx.properties.limits.maxStorageBufferRange/sizeof(Pin)) return false;
+    const PxU64 bytes=total*sizeof(Pin);
+    if(data.size<bytes)
+    {
+        data.destroy(device);
+        if(!data.create(ctx,bytes,false)) return false;
+    }
+    if(delta.size<16ull*time.n)
+    {
+        delta.destroy(device);
+        if(!delta.create(ctx,16ull*time.n,false)) return false;
+    }
+    const auto& geo=static_cast<const PxTriangleMeshGeometry&>(actor.getShape()->getGeometry());
+    const auto& mesh=*static_cast<const Gu::TriangleMesh*>(geo.triangleMesh);
+    const auto* map=static_cast<const PxU32*>(mesh.mGRB_faceRemapInverse);
+    PxArray<Pin> input;
+    if(!input.resize(PxU32(total))) return false;
+    for(auto* pin:pins) if(pin->bound) for(auto& e:pin->entries)
+    {
+        auto& row=input[p.count++];
+        if(pin->triangle)
+        {
+            if(!map || e.index>=mesh.getNbTriangles() || map[e.index]>=mesh.getNbTriangles()) return false;
+            Gu::getVertexRefs(map[e.index],row.ids[0],row.ids[1],row.ids[2],mesh.mGRB_triIndices,mesh.has16BitIndices());
+        }
+        else
+        {
+            if(e.index>=time.n) return false;
+            row.ids[0]=row.ids[1]=row.ids[2]=e.index;
+        }
+        row.ids[3]=0;
+        row.weights=e.w;
+        row.point=PxVec4(pin->pose.transform(pin->endpoint.transform(e.point)),0);
+        row.prepared=PxVec4(0.f);
+    }
+    static const PxU32 code[]={
+#include "SurfacePins.inl"
+    };
+    if(!pipeline && !create(code,sizeof(code),sizeof(Push),4)) return false;
+    Dy::BiasCoefficientCollection bias;
+    const bool tgs=(time.flags&SurfaceTime::Tgs)!=0;
+    const PxU32 steps=tgs?time.steps:1;
+    bias.set(true,tgs,steps);
+    p={time.n,p.count,0,0,time.dt/float(steps),bias.deformableRigidAttachment,PxU32(tgs),p.count};
+    const Buffer* bindings[]={&state,&data,&delta,&status};
+    updateBindings(bindings,4);
+    barrier(target);
+    for(PxU32 i=0;i<p.count;)
+    {
+        const PxU32 chunk=PxMin(1024u,p.count-i);
+        vkCmdUpdateBuffer(target,data.handle,i*sizeof(Pin),chunk*sizeof(Pin),input.begin()+i);
+        i+=chunk;
+    }
+    vkCmdFillBuffer(target,delta.handle,0,16ull*p.n,0);
+    dispatch(target,0,p.count);
+    return true;
+}
+void SurfacePins::dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count)
+{
+    const PxU32 groups=(count+127)/128,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
+    p.stage=stage;
+    p.row=width*128;
+    barrier(target);
+    bind(target);
+    vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+    vkCmdDispatch(target,width,rows,1);
+    barrier(target);
+}
+void SurfacePins::project(VkCommandBuffer target)
+{
+    if(!p.count) return;
+    dispatch(target,1,p.count);
+    dispatch(target,2,p.count);
+    dispatch(target,3,p.n);
+}
+} }

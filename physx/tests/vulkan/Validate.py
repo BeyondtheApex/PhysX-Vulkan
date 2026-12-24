@@ -15,7 +15,7 @@ import time
 ROOT = Path(__file__).resolve().parent
 PROGRAMS = ("particle_client.exe", "bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
             "PhysXFoundation_64.dll", "PhysXCooking_64.dll")
-REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "surface-membrane-v1.ref", "surface-shell-v1.ref", "surface-scene-v1.ref", "surface-contact-v1.ref", "surface-self-v1.ref", "surface-pair-v1.ref", "surface-pair-near-v1.ref", "surface-stitch-v1.ref", "surface-patch-v1.ref", "surface-grid-v1.ref", "surface-grid-repeat-v1.ref", "surface-layers-v1.ref", "surface-layers-repeat-v1.ref", "surface-motion-v1.ref", "surface-damping-v1.ref", "volume-motion-v1.ref", "volume-elastic-v1.ref", "volume-voxel-v1.ref", "volume-v2.ref", "volume-reports-v1.ref", "volume-sleep-v2.ref", "volume-targets-v1.ref", "volume-stress-v1.ref", "volume-scene-stress-v1.ref", "volume-limit-v1.ref", "volume-tree-v1.ref", "volume-pair-v2.ref", "volume-floor-v1.ref", "volume-sphere-v1.ref", "volume-blend-v1.ref", "volume-static-filter-v1.ref", "volume-capsule-v1.ref", "volume-box-v1.ref", "volume-hull-v1.ref", "volume-hull-pair-v1.ref", "volume-mesh-v1.ref", "volume-field-v1.ref", "volume-interior-v1.ref", "volume-sdf-v1.ref", "volume-sdf-pair-v1.ref", "volume-kinematic-v1.ref", "volume-compound-v1.ref", "volume-dynamic-v1.ref", "volume-moving-v1.ref", "volume-tet-pair-v1.ref", "volume-tet-pair-repeat-v1.ref", "volume-anchor-pair-v1.ref", "volume-anchor-v1.ref", "volume-anchor-identity-v1.ref", "volume-anchor-retain-v1.ref", "volume-driver-filter-v1.ref", "volume-driver-field-mask-v1.ref", "volume-sdf-material-v1.ref", "sdf-texture-v1.ref", "volume-response-v1.ref", "volume-filter-v1.ref", "volume-filter-reports-v1.ref", "volume-self-v1.ref", "volume-self-reports-v1.ref", "volume-grid-v1.ref", "volume-grid-reports-v1.ref", "volume-grid-stress-v1.ref")
+REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "surface-membrane-v1.ref", "surface-shell-v1.ref", "surface-scene-v1.ref", "surface-contact-v1.ref", "surface-self-v1.ref", "surface-pair-v1.ref", "surface-pair-near-v1.ref", "surface-stitch-v1.ref", "surface-patch-v1.ref", "surface-world-v1.ref", "surface-static-v1.ref", "surface-offset-v1.ref", "surface-grid-v1.ref", "surface-grid-repeat-v1.ref", "surface-layers-v1.ref", "surface-layers-repeat-v1.ref", "surface-motion-v1.ref", "surface-damping-v1.ref", "volume-motion-v1.ref", "volume-elastic-v1.ref", "volume-voxel-v1.ref", "volume-v2.ref", "volume-reports-v1.ref", "volume-sleep-v2.ref", "volume-targets-v1.ref", "volume-stress-v1.ref", "volume-scene-stress-v1.ref", "volume-limit-v1.ref", "volume-tree-v1.ref", "volume-pair-v2.ref", "volume-floor-v1.ref", "volume-sphere-v1.ref", "volume-blend-v1.ref", "volume-static-filter-v1.ref", "volume-capsule-v1.ref", "volume-box-v1.ref", "volume-hull-v1.ref", "volume-hull-pair-v1.ref", "volume-mesh-v1.ref", "volume-field-v1.ref", "volume-interior-v1.ref", "volume-sdf-v1.ref", "volume-sdf-pair-v1.ref", "volume-kinematic-v1.ref", "volume-compound-v1.ref", "volume-dynamic-v1.ref", "volume-moving-v1.ref", "volume-tet-pair-v1.ref", "volume-tet-pair-repeat-v1.ref", "volume-anchor-pair-v1.ref", "volume-anchor-v1.ref", "volume-anchor-identity-v1.ref", "volume-anchor-retain-v1.ref", "volume-driver-filter-v1.ref", "volume-driver-field-mask-v1.ref", "volume-sdf-material-v1.ref", "sdf-texture-v1.ref", "volume-response-v1.ref", "volume-filter-v1.ref", "volume-filter-reports-v1.ref", "volume-self-v1.ref", "volume-self-reports-v1.ref", "volume-grid-v1.ref", "volume-grid-reports-v1.ref", "volume-grid-stress-v1.ref")
 PARTICLE_CHECKS = ("Surface duo 0: 0/180224 above 1e-5,",
                    "Surface duo 1: 0/180224 above 1e-5,",
                    "Surface contacts: 2081218 words, VT 10332 EE 9370,",
@@ -115,8 +115,10 @@ def volume_results(text):
                         ("tetpair", 589824), ("tetrepeat", 589824),
                         ("self", 81920), ("grid", 229376), ("gridrepeat", 229376),
                         ("layers", 1581056), ("layersrepeat", 1581056),
-                        ("stitch", 360448), ("patch", 2523136)):
-        family = "Surface" if kind in ("self", "grid", "gridrepeat", "layers", "layersrepeat", "stitch", "patch") else "Volume"
+                        ("stitch", 360448), ("patch", 2523136),
+                        ("worldpin", 90112), ("staticpin", 90112), ("offsetpin", 90112)):
+        family = "Surface" if kind in ("self", "grid", "gridrepeat", "layers", "layersrepeat", "stitch", "patch",
+                                       "worldpin", "staticpin", "offsetpin") else "Volume"
         rows = re.findall(rf"^{family} {kind} full: (\d+)/{total} above 1e-5, max ([\d.eE+-]+), parity (passed|FAILED)\r?$", text, re.M)
         if len(rows) != 1:
             continue
@@ -133,8 +135,8 @@ def volume_results(text):
 
 def missing_output(label, text):
     missing = [marker for marker in REQUIRED_OUTPUT[label] if marker not in text]
-    if label == "particles" and len(volume_results(text)) != 14:
-        missing.append("complete FEM surface attachments, self collision, both captures of both surface grids, mesh, heightfield, SDF, anchor, both tetrahedron runs and element filter trajectory comparisons")
+    if label == "particles" and len(volume_results(text)) != 17:
+        missing.append("complete FEM surface pins, attachments, self collision, both captures of both surface grids, mesh, heightfield, SDF, anchor, both tetrahedron runs and element filter trajectory comparisons")
     if not text.endswith("\n"):
         missing.append("final newline")
     return missing
@@ -244,7 +246,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 53 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 54 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     if data["sha256"]["ref/volume-anchor-v1.ref"] != data["sha256"]["ref/volume-anchor-retain-v1.ref"]:
         raise SystemExit("Recheck CUDA world tetrahedron release behavior")
@@ -310,6 +312,7 @@ def main():
         passed = status == 0 and not issues and not missing
         if label == "particles":
             comparisons = volume_results(text)
+            report["surface_pin_stock"] = [comparisons.get(k) for k in ("worldpin", "staticpin", "offsetpin")]
             report["surface_attachment_stock"] = [comparisons.get(k) for k in ("stitch", "patch")]
             report["surface_self_stock"] = [comparisons.get(k) for k in ("self", "grid", "gridrepeat", "layers", "layersrepeat")]
             report["volume_terrain"] = {k: v for k, v in comparisons.items() if k in ("mesh", "field")}
