@@ -20,6 +20,7 @@
 #include "geometry/PxTriangleMeshGeometry.h"
 #include <cstring>
 #include <cmath>
+#include "FemFilter.h"
 
 namespace physx { namespace vk {
 namespace {
@@ -243,6 +244,16 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         solver=next;
         return true;
     }
+    SceneSurfaces* filterOwner=nullptr;
+    bool captureRigid()
+    {
+        if(!filterOwner) return true;
+        auto* scene=actor.getNpScene();
+        if(!scene || !solver->simulation.capture(*scene,*filterOwner,actor,solver->contact,solver->materials))
+            return reject("surface rigid contacts unavailable.");
+        filterOwner=nullptr;
+        return true;
+    }
     bool prepare(NpScene& scene,SceneSurfaces& owner,bool tgs,float dt)
     {
         const auto& core=actor.getCore().getCore();
@@ -252,7 +263,10 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         collide=self;
         if(!plan(scene,shape,core.surfaceFlags.isSet(PxDeformableSurfaceFlag::eENABLE_FLATTENING),self))
             return reject("failed to build topology or resolve scene material bindings.");
-        if(!solver->simulation.capture(scene,owner,actor,solver->contact,solver->materials)) return reject("surface rigid contacts unavailable.");
+        // A filter callback depends on broad phase. In that case
+        // capture the permitted rigid shapes in begin(), after filtering.
+        filterOwner=&owner;
+        if(!scene.getFilterCallback() && !captureRigid()) return false;
         if(!grouped && !solver->simulation.filters(actor,state.filterRevision,resetHistory)) return false;
         const bool every=tgs && scene.getFlags().isSet(PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS);
         const auto gravity=scene.getScScene().getGravity();
@@ -274,7 +288,9 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         disableSleep=scene.getFlags().isSet(PxSceneFlag::eDISABLE_SLEEPING);
         if(!iterations || !(dt>0) || !std::isfinite(dt)) return false;
         gathered=false;
-        if(!owner.hasDynamics() && !scene.getNbActors(PxActorTypeFlag::eRIGID_DYNAMIC))
+        if(!owner.hasDynamics() && !scene.getNbActors(PxActorTypeFlag::eRIGID_DYNAMIC) &&
+           !(filterOwner && scene.getNbActors(PxActorTypeFlag::eRIGID_STATIC)) &&
+           scene.getNbDeformableSurfaces()==1 && !scene.getNbDeformableVolumes() && !scene.getNbPBDParticleSystems())
         {
             state.element->isolate();
             return true;
@@ -338,7 +354,7 @@ struct SceneSurfaces::Frame : public PxUserAllocated
     }
     bool begin(VkCommandBuffer cmd,VolumeIsland* island)
     {
-        return (gathered || gather(cmd)) && solver->simulation.begin(actor,cmd,time,iterations,updates,filter,work,control,island);
+        return captureRigid() && (gathered || gather(cmd)) && solver->simulation.begin(actor,cmd,time,iterations,updates,filter,work,control,island);
     }
     bool step(VkCommandBuffer cmd,PxU32 i,VolumeIsland* island)
     {
@@ -395,39 +411,24 @@ struct SceneSurfaces::Group : PxUserAllocated
     PxU32 vertices=0,iterations=0,updates=0,substeps=0;
     bool tgs=false;
     PxArray<PxU32> blocked;
-    bool filters(NpScene& scene)
+    bool filters()
     {
         const PxU32 count=frames.size(),words=(count+31)/32;
-        PxArray<PxU32> bits;
-        if(PxU64(words)*count>PX_MAX_U32 || !bits.resize(words*count,0)) return false;
-        auto shader=scene.getFilterShader();
-        // The simulation filter shader is an application callback on the host.
-        // Only its pair mask is uploaded. All geometric tests run on the GPU.
-        const auto attributes=PxFilterObjectType::eDEFORMABLE_SURFACE;
-        if(!shader) return false;
+        // Changing a pair status does not reset the adaptive collision
+        // update schedule. The next scheduled update reads the new mask.
+        PxMemZero(blocked.begin(),sizeof(PxU32)*blocked.size());
         for(PxU32 i=1;i<count;++i)
         {
-            const PxFilterData data=frames[i]->actor.getShape()->getSimulationFilterData();
             for(PxU32 j=0;j<i;++j)
             {
-                PxPairFlags flags;
-                const PxFilterFlags result=shader(attributes,data,attributes,
-                    frames[j]->actor.getShape()->getSimulationFilterData(),flags,
-                    scene.getFilterShaderData(),scene.getFilterShaderDataSize());
-                if(result & (PxFilterFlag::eCALLBACK | PxFilterFlag::eNOTIFY)) return reject("surface pair callbacks are not connected.");
-                if(!(result & (PxFilterFlag::eSUPPRESS | PxFilterFlag::eKILL)) && flags && flags!=PxPairFlag::eCONTACT_DEFAULT)
-                    return reject("unsupported surface pair flags.");
-                if((result & (PxFilterFlag::eSUPPRESS | PxFilterFlag::eKILL)) || !flags)
+                const auto flags=femPairFlags(frames[i]->actor.getCore(),frames[j]->actor.getCore());
+                if(flags && flags!=PxPairFlag::eCONTACT_DEFAULT) return reject("unsupported surface pair flags.");
+                if(!flags)
                 {
-                    bits[words*i+(j>>5)]|=1u<<(j&31);
-                    bits[words*j+(i>>5)]|=1u<<(i&31);
+                    blocked[words*i+(j>>5)]|=1u<<(j&31);
+                    blocked[words*j+(i>>5)]|=1u<<(i&31);
                 }
             }
-        }
-        if(blocked.size()!=bits.size() || std::memcmp(blocked.begin(),bits.begin(),4ull*bits.size()))
-        {
-            blocked.swap(bits);
-            for(auto* f:frames) f->resetHistory=true;
         }
         return true;
     }
@@ -489,7 +490,8 @@ struct SceneSurfaces::Group : PxUserAllocated
     }
     bool prepare(NpScene& scene,SceneSurfaces& owner,bool temporal,float dt)
     {
-        if(!filters(scene)) return false;
+        const PxU64 words=((PxU64(frames.size())+31)/32)*frames.size();
+        if(words>PX_MAX_U32 || !blocked.resize(PxU32(words),0)) return false;
         tgs=temporal;
         updates=substeps=iterations=0;
         offset=0;
@@ -553,6 +555,7 @@ struct SceneSurfaces::Group : PxUserAllocated
     }
     bool begin(VkCommandBuffer cmd,VolumeIsland* island,SceneVolumes* volumes=nullptr)
     {
+        if(!filters()) return false;
         if(volumes)
         {
             iterations=volumes->positionIterations();
@@ -571,7 +574,7 @@ struct SceneSurfaces::Group : PxUserAllocated
         for(PxU32 i=0;i<frames.size();++i)
         {
             Frame& f=*frames[i];
-            if((!f.gathered && !f.gather(cmd)) || !f.solver->simulation.begin(f.actor,cmd,f.time,iterations,updates,f.filter,f.work,f.control,island))
+            if(!f.captureRigid() || (!f.gathered && !f.gather(cmd)) || !f.solver->simulation.begin(f.actor,cmd,f.time,iterations,updates,f.filter,f.work,f.control,island))
                 return false;
             const PxBounds3 b=f.initialized?f.state.bounds:
                 static_cast<const PxTriangleMeshGeometry&>(f.actor.getShape()->getGeometry()).triangleMesh->getLocalBounds();

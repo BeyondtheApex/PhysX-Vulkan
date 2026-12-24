@@ -3,6 +3,7 @@
 #include "NpDeformableVolume.h"
 #include "NpPBDParticleSystem.h"
 #include "NpScene.h"
+#include "FemFilter.h"
 
 namespace physx { namespace vk {
 namespace {
@@ -33,7 +34,6 @@ bool VolumeParticles::prepare(VkCommandBuffer cmd,const VolumePairs::Body* bodie
     if(!bodies || !systems || !systems[0].actor) return false;
     auto* scene=systems[0].actor->getNpScene();
     if(!scene || !scene->getFilterShader()) return false;
-    const auto shader=scene->getFilterShader();
     const PxU32 limit=scene->getGpuDynamicsConfig().maxDeformableVolumeContacts;
     PxU64 possible=0;
     PxU32 maxFaces=0,maxActive=0;
@@ -48,12 +48,8 @@ bool VolumeParticles::prepare(VkCommandBuffer cmd,const VolumePairs::Body* bodie
         {
             const auto& b=bodies[i];
             if(!b.actor || b.actor->getNpScene()!=scene || !b.actor->getShape()) return false;
-            PxPairFlags flags;
-            const auto result=shader(PxFilterObjectType::ePARTICLESYSTEM,s.actor->getSimulationFilterData(),
-                                     PxFilterObjectType::eDEFORMABLE_VOLUME,b.actor->getShape()->getSimulationFilterData(),
-                                     flags,scene->getFilterShaderData(),scene->getFilterShaderDataSize());
-            if(result&(PxFilterFlag::eCALLBACK|PxFilterFlag::eNOTIFY)) return false;
-            if((result&(PxFilterFlag::eSUPPRESS|PxFilterFlag::eKILL)) || !flags) continue;
+            const auto flags=femPairFlags(s.actor->getCore(),b.actor->getCore());
+            if(!flags) continue;
             if(flags!=PxPairFlag::eCONTACT_DEFAULT || !b.tree || !b.next || !b.work ||
                b.tree->tetCount()!=b.faces || b.tree->vertexCount()!=b.collision ||
                b.next->size<16*(2ull*b.vertices+b.collision) || b.work->size<16*(1+2ull*b.vertices))

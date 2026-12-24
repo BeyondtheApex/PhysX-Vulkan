@@ -16,6 +16,7 @@
 #include "NpDeformableSurface.h"
 #include "NpFactory.h"
 #include "NpActor.h"
+#include "NpRigidStatic.h"
 #include "PxRigidActor.h"
 #include "PxArticulationReducedCoordinate.h"
 #include "PxArticulationLink.h"
@@ -26,6 +27,7 @@
 #include "NpScene.h"
 #include "GuTriangleMesh.h"
 #include "geometry/PxTriangleMeshGeometry.h"
+#include "FemFilter.h"
 
 namespace physx { namespace vk {
 namespace {
@@ -277,11 +279,20 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
             const bool triangles=geometry.getType()==PxGeometryType::eTRIANGLEMESH;
             if((!field && !triangles && !hull && !box && !ball && !capsule && geometry.getType()!=PxGeometryType::ePLANE) || !shader) return false;
             PxPairFlags flags;
-            const auto result=shader(attributes,shape->getSimulationFilterData(),
-                                     PxFilterObjectType::eDEFORMABLE_SURFACE,surface.getSimulationFilterData(),flags,
-                                     scene.getFilterShaderData(),scene.getFilterShaderDataSize());
-            if(result & (PxFilterFlag::eCALLBACK | PxFilterFlag::eNOTIFY)) return invalid("Unsupported surface contact filter callback.");
-            if((result & (PxFilterFlag::eKILL | PxFilterFlag::eSUPPRESS)) || !flags) continue;
+            if(scene.getFilterCallback())
+            {
+                const Sc::ActorCore* core=getBodyCore(&rigid);
+                if(!core) core=&static_cast<const NpRigidStatic&>(rigid).getCore();
+                flags=PxPairFlags(PxU16(femRigidFlags(actor.getCore(),*core,*shape)));
+                if(!flags) continue;
+            }
+            else
+            {
+                const auto result=shader(attributes,shape->getSimulationFilterData(),
+                                         PxFilterObjectType::eDEFORMABLE_SURFACE,surface.getSimulationFilterData(),flags,
+                                         scene.getFilterShaderData(),scene.getFilterShaderDataSize());
+                if((result & (PxFilterFlag::eKILL | PxFilterFlag::eSUPPRESS)) || !flags) continue;
+            }
             if(flags!=PxPairFlag::eCONTACT_DEFAULT) return invalid("Unsupported surface contact pair flags.");
             // Match Sc::ShapeSimBase::getAbsPoseAligned. Converting to actor
             // space first changes the contact point for offset mass frames.
@@ -291,7 +302,8 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
                 const auto& local=static_cast<const NpShape*>(shape)->getCore().getShape2Actor();
                 Cm::getDynamicGlobalPoseAligned(driverCore(body).getBody2World(),local,driverCore(body).getBody2Actor(),t);
             }
-            else t=rigid.getGlobalPose()*shape->getLocalPose();
+            else if(body) t=driverCore(body).getBody2World()*shape->getLocalPose();
+            else t=static_cast<const NpRigidStatic&>(rigid).getCore().getActor2World()*shape->getLocalPose();
             PxMaterial* m=nullptr;
             if(shape->getMaterials(&m,1)!=1 || !m || !t.isValid()) return false;
             // The low two mode bits are PxCombineMode. Index zero denotes static geometry.

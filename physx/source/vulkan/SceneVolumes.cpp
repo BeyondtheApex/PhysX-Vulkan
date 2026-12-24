@@ -29,6 +29,7 @@
 #include "foundation/PxInlineArray.h"
 #include <cstring>
 #include <initializer_list>
+#include "FemFilter.h"
 
 namespace physx { namespace vk {
 bool supportsVolumeRigid(const PxGeometry& geometry)
@@ -468,8 +469,6 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
         PxInlineArray<PxDeformableSurface*,8> surfaces;
         if(!surfaces.resize(surfaceCount) || scene.getDeformableSurfaces(surfaces.begin(),surfaceCount)!=surfaceCount)
             return false;
-        auto shader=scene.getFilterShader();
-        if(!shader) return false;
         for(auto* surface:surfaces)
         {
             PxU32 p,v;
@@ -477,21 +476,6 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
             pos=PxMax(pos,p);
             // PxgGpuContext::doPreIntegrationTaskCommon excludes cloth from
             // the global velocity budget. The volume still solves it.
-            for(PxU32 j=0;j<count;++j)
-            {
-                PxPairFlags flags;
-                const PxFilterFlags response=shader(PxFilterObjectType::eDEFORMABLE_SURFACE,
-                    surface->getShape()->getSimulationFilterData(),PxFilterObjectType::eDEFORMABLE_VOLUME,
-                    actors[j]->getShape()->getSimulationFilterData(),flags,scene.getFilterShaderData(),scene.getFilterShaderDataSize());
-                if(response&(PxFilterFlag::eCALLBACK|PxFilterFlag::eNOTIFY))
-                    return reject("surface-volume filter callbacks are not connected.");
-                if(!(response&(PxFilterFlag::eSUPPRESS|PxFilterFlag::eKILL)) && flags)
-                {
-                    if(flags!=PxPairFlag::eCONTACT_DEFAULT) return reject("unsupported surface-volume pair flags.");
-                    if(!surfacePairs.pushBack(SurfaceVolumePair{static_cast<NpDeformableSurface*>(surface),
-                       static_cast<NpDeformableVolume*>(actors[j])})) return false;
-                }
-            }
         }
     }
     for(PxU32 i=0;i<count;++i)
@@ -532,6 +516,26 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
 
 bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll,SceneSDF& sdf)
 {
+    // Broad phase has now created the current step's interactions.
+    // Preserve scene order without storing the full cross product.
+    if(!frames.empty())
+    {
+        auto& scene=*frames[0]->actor.getNpScene();
+        const PxU32 count=scene.getNbDeformableSurfaces();
+        PxInlineArray<PxDeformableSurface*,8> surfaces;
+        if(count && (!surfaces.resize(count) || scene.getDeformableSurfaces(surfaces.begin(),count)!=count)) return false;
+        for(auto* base:surfaces)
+        {
+            auto* surface=static_cast<NpDeformableSurface*>(base);
+            for(auto* frame:frames)
+            {
+                const auto flags=femPairFlags(surface->getCore(),frame->actor.getCore());
+                if(!flags) continue;
+                if(flags!=PxPairFlag::eCONTACT_DEFAULT) return reject("unsupported surface-volume pair flags.");
+                if(!surfacePairs.pushBack(SurfaceVolumePair{surface,&frame->actor})) return false;
+            }
+        }
+    }
     for(auto* frame:frames)
         if(dynamicVolumeAnchors(frame->actor)) anchorExchange=exchange=true;
     const auto& islandSim=manager.getAccurateIslandSim();

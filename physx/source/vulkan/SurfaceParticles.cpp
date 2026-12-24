@@ -6,6 +6,7 @@
 #include "NpScene.h"
 #include "GuTriangleMesh.h"
 #include "geometry/PxTriangleMeshGeometry.h"
+#include "FemFilter.h"
 
 namespace physx { namespace vk {
 namespace {
@@ -66,8 +67,6 @@ bool SurfaceParticles::prepare(VkCommandBuffer target,const SurfaceLinks::Body* 
         if(!b.actor || b.actor->getNpScene()!=&scene || !b.actor->getShape() || b.base>=n ||
            meshOf(*b.actor->getShape()).getNbVertices()>n-b.base) return false;
     }
-    const auto shader=scene.getFilterShader();
-    if(!shader) return false;
     const PxU32 limit=scene.getGpuDynamicsConfig().maxDeformableSurfaceContacts;
     PxInlineArray<Pair,8> pairs;
     PxU32 faces=0,contacts=0,maxLive=0;
@@ -93,12 +92,8 @@ bool SurfaceParticles::prepare(VkCommandBuffer target,const SurfaceLinks::Body* 
             if(size>PX_MAX_U32-faces) return false;
             const PxU32 start=faces;
             faces+=size;
-            PxPairFlags flags;
-            const auto result=shader(PxFilterObjectType::ePARTICLESYSTEM,system.actor->getSimulationFilterData(),
-                                     PxFilterObjectType::eDEFORMABLE_SURFACE,shape.getSimulationFilterData(),flags,
-                                     scene.getFilterShaderData(),scene.getFilterShaderDataSize());
-            if(result&(PxFilterFlag::eCALLBACK|PxFilterFlag::eNOTIFY)) return invalid("Filter callback unsupported.");
-            if((result&(PxFilterFlag::eKILL|PxFilterFlag::eSUPPRESS)) || !flags || !size) continue;
+            const auto flags=femPairFlags(system.actor->getCore(),bodies[j].actor->getCore());
+            if(!flags || !size) continue;
             if(flags!=PxPairFlag::eCONTACT_DEFAULT) return invalid("Unsupported pair flags.");
             if(!pairs.pushBack(Pair{start,size,shape.getContactOffset(),shape.getRestOffset()})) return false;
             contacts+=PxU32(PxMin<PxU64>(limit-contacts,PxU64(size)*system.active));
