@@ -588,6 +588,8 @@ int main(int argc,char** argv)
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::SdfPair,&trajectoryDifferences) &&
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Mesh,&trajectoryDifferences) &&
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Field,&trajectoryDifferences) &&
+                  volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::TetPair,&trajectoryDifferences) &&
+                  tetPairLifetime(*physics,static_cast<vk::Context&>(*ctx),errors) &&
                   volumeGuard(*physics,static_cast<vk::Context&>(*ctx),errors) &&
                   volumeCooked(*physics,static_cast<vk::Context&>(*ctx),argv[1]) &&
                   particlePublicScenes(*physics,*ctx,argv[1]) && test(static_cast<vk::Context&>(*ctx),input,argv[1]);

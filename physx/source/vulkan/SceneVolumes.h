@@ -13,6 +13,7 @@ namespace vk {
 
 // A volume owns its public arrays. The scene owns the persistent rotations,
 // deformation work space and submission resources while the body is active.
+class VolumeTetPairs;
 class SceneVolumes : private IslandIterations
 {
     struct Frame;
@@ -20,6 +21,8 @@ class SceneVolumes : private IslandIterations
     PxArray<VolumePairs::Body> bodies;
     PxArray<VolumePairs::Edge> edges;
     PxArray<VolumeRigid::Shape> shapes;
+    VolumeTetPairs* tetPairs=nullptr;
+    bool hasTetPairs=false;
     VolumePairs* pairs=nullptr;
     PxU32 pos=0,vel=0,capacity=0;
     bool prepared=false,broad=false,dynamic=false,inFlight=false,exchange=false,anchored=false,anchorExchange=false;

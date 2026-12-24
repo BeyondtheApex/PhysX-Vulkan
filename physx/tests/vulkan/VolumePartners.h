@@ -76,7 +76,7 @@ static PxDeformableElementFilter* filterPartners(PxPhysics& sdk,PxDeformableVolu
     return sdk.createDeformableElementFilter(filter);
 }
 
-enum class VolumePartner { Volume,Plane,Sphere,Mixed,Filtered,Capsule,Box,Hull,HullPair,Mesh,Field,Interior,Sdf,SdfPair,Kinematic,DriverFilter,DriverMask,Dynamic,Compound,Anchor,AnchorIdentity,AnchorRetain,AnchorPair,Moving };
+enum class VolumePartner { Volume,Plane,Sphere,Mixed,Filtered,Capsule,Box,Hull,HullPair,Mesh,Field,Interior,Sdf,SdfPair,Kinematic,DriverFilter,DriverMask,Dynamic,Compound,Anchor,AnchorIdentity,AnchorRetain,AnchorPair,Moving,TetPair };
 
 struct VolumeCase
 {
@@ -110,6 +110,7 @@ static constexpr VolumeCase volumeCases[]={
     {"anchorretain","volume-anchor-retain-v1.ref",64,true},
     {"anchorpair","volume-anchor-pair-v1.ref",32,true},
     {"moving","volume-moving-v1.ref",192,true},
+    {"tetpair","volume-tet-pair-v1.ref",128,false},
 };
 
 #include "CookPrism.h"
@@ -462,7 +463,7 @@ static bool volumeObstacles(PxPhysics& sdk,PxScene& scene,VolumePartner kind,PxU
         shape->setLocalPose(PxTransform(PxVec3(.5f,2.5f,.5f)));
         return true;
     }
-    if(kind==VolumePartner::Volume) return true;
+    if(kind==VolumePartner::Volume || kind==VolumePartner::TetPair) return true;
     if(kind==VolumePartner::Mixed)
     {
         first=volumeGround(sdk,scene,mode&15,VolumePartner::Plane);
@@ -616,4 +617,34 @@ static bool moveEndpoint(PxScene& scene,PxRigidDynamic& driver,PxU32 mode,PxU32 
         if(frame==5 && !scene.addActor(driver)) return false;
     }
     return true;
+}
+
+static PxVec4 tetWeights(const PxDeformableVolume& volume,const PxVec4& w)
+{
+    auto* mesh=volume.getSimulationMesh();
+    const auto* ids=mesh->getTetrahedrons();
+    PxVec4 weights;
+    for(PxU32 k=0;k<4;++k)
+    {
+        const PxU32 v=(mesh->getTetrahedronMeshFlags()&PxTetrahedronMeshFlag::e16_BIT_INDICES)?
+                       static_cast<const PxU16*>(ids)[k]:static_cast<const PxU32*>(ids)[k];
+        weights[k]=w[v];
+    }
+    return weights;
+}
+
+static PxDeformableAttachment* attachVolumes(PxPhysics& sdk,PxDeformableVolume& target,PxDeformableVolume& tip,PxU32 mode)
+{
+    const PxU32 indices[]={0,0};
+    const PxVec4 w0[]={tetWeights(target,PxVec4(.5f,.25f,.25f,0)),tetWeights(target,PxVec4(.5625f,.234375f,.203125f,0))};
+    const PxVec4 w1[]={tetWeights(tip,PxVec4(1,0,0,0)),tetWeights(tip,PxVec4(.875f,0,.125f,0))};
+    PxDeformableAttachmentData d;
+    const PxU32 i=(mode>>4)&1,n=(mode&4)?2:1;
+    d.actor[i]=&target;
+    d.actor[1-i]=&tip;
+    d.type[0]=d.type[1]=PxDeformableAttachmentTargetType::eTETRAHEDRON;
+    d.indices[0]=d.indices[1]={indices,sizeof(PxU32),n};
+    d.coords[i]={w0,sizeof(PxVec4),n};
+    d.coords[1-i]={w1,sizeof(PxVec4),n};
+    return sdk.createDeformableAttachment(d);
 }

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 struct Hit { float3 point,normal; float dist; uint id; };
-void face(float3 x,float3 a,float3 b,float3 c,float3 opposite,inout Hit hit)
+void face(float3 x,float3 a,float3 b,float3 c,float3 opposite,bool reverse,inout Hit hit)
 {
     float3 q=nearest(x,a,b,c);
     float r=sq(q-x);
     if(r<hit.dist)
     {
-        float3 n=wedge(b-a,c-a);
+        // Preserve the first face's AC x AB product order. Reversing the
+        // sign after a fused cross product cannot undo its rounding.
+        float3 n=reverse?wedge(c-a,b-a):wedge(b-a,c-a);
         float m=sq(n);
         n=m>0?n*rsqrt(m):0;
         hit.normal=inner(n,opposite-a)>0?-n:n;
@@ -27,10 +29,10 @@ bool query(float3 x,uint4 ids,uint base,uint mask,out Hit hit)
     { fail(2); return false; }
     bool inside=inner(n0,x-a)*inner(n0,ad)>=0 && inner(n1,x-a)*inner(n1,ab)>=0 &&
                 inner(n2,x-a)*inner(n2,ac)>=0 && inner(n3,x-b)*inner(n3,a-b)>=0;
-    if((mask&1)!=0) face(x,a,b,c,d,hit);
-    if((mask&2)!=0) face(x,a,b,d,c,hit);
-    if((mask&4)!=0) face(x,a,c,d,b,hit);
-    if((mask&8)!=0) face(x,b,c,d,a,hit);
+    if((mask&1)!=0) face(x,a,b,c,d,true,hit);
+    if((mask&2)!=0) face(x,a,b,d,c,false,hit);
+    if((mask&4)!=0) face(x,a,c,d,b,false,hit);
+    if((mask&8)!=0) face(x,b,c,d,a,false,hit);
     if(base!=0) return !inside && hit.dist>filterSquared();
     float3 v=x-hit.point;
     float projection=inner(v,hit.normal);

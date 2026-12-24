@@ -474,7 +474,18 @@ Vulkan 构建启用 SDK 原有的 `PxPhysics::createDeformableVolumeMaterial` �
 
 [正式参考](tests/vulkan/VolumePairReference.cpp)的 `volume-moving-v1.ref` 为 2,162,688 字节，SHA-256 为 `e2405b1194fac78fd119911d600918000dcecf0fb94463f0bcfb8e97fc59c20d`。共 192 组、6,144 帧，逐个比较 540,672 个体积及刚体分量。包含 64 组运动学目标、64 组动态响应和 64 组初始休眠或中途离场重入。RTX 3070 Laptop 实测各组最大误差为零。两形状同时接触、另有两点四面体附件的容量用例中，原版 PGS、TGS 首帧 X 速度分别为 −0.314139128 和 +0.207538605，Vulkan 与之相同。
 
-[容量测试](tests/vulkan/VolumePartnerRegression.h)还在运动学与动态之间来回切换，检查先释放刚体后体积能继续模拟。将接触容量从两个降至一个会触发内部错误，四组体积数组及刚体状态保持不变。此时 [NpScene::checkVulkanFailure](source/physx/src/NpScene.cpp) 将场景标为不可继续，应用需要重建场景。原场景重试、附件涉及关节连杆、体积之间和涉及表面的约束仍待处理。
+[容量测试](tests/vulkan/VolumePartnerRegression.h)还在运动学与动态之间来回切换，检查先释放刚体后体积能继续模拟。将接触容量从两个降至一个会触发内部错误，四组体积数组及刚体状态保持不变。此时 [NpScene::checkVulkanFailure](source/physx/src/NpScene.cpp) 将场景标为不可继续，应用需要重建场景。原场景重试、附件涉及关节连杆和涉及表面的约束仍待处理。
+
+### 体积之间的四面体附件
+
+[创建及调度](source/vulkan/VolumeTetPairs.cpp)沿用 `PxPhysics::createDeformableAttachment`。两端为模拟四面体编号及四维重心坐标。兼容带步长的输入，保留调用者的端点顺序。两端同场才启用连接，离场断开，重入后重建。释放任一端点后可查询另一端，失效指针清空。原版 [parseAttachment](source/physx/src/NpDeformableAttachment.cpp) 和 addAttachment 的体积间可执行组合为四面体到四面体。
+
+设备表每对点占 64 字节，按体积对分组，绑定变化时重新展开索引。每轮先应用刚体修正，再执行[双向投影](source/vulkan/VolumeTetPairs.slang)，最后处理体积自碰撞与体积间接触。两个方向读取相同的当前状态，各自只写入一端的累积位移与引用数。所有组写完才一起应用，避免中途读到另一端提前修正的值。使用四个存储绑定和 32 位原子操作。当前每对体积每轮执行两次调度，附件表总量须落入单个 maxStorageBufferRange，仍需大规模分组性能测试和分页。
+
+逐轮采样定位到[第一个面的法线](source/vulkan/VolumeHit.slangh)与 [CUDA](source/gpunarrowphase/src/CUDA/softbodySoftbodyMidPhase.cu#L210) 的叉积操作数顺序差异。零起始模式 0 在帧 2 已出现法线末位偏差，帧 10 首次影响公开状态。保持 AC × AB 的融合乘加顺序后，PGS 的系统性偏差消失。没有改变接触参数或迭代次数。
+
+[场景回归](tests/vulkan/VolumePartnerRegression.h)包含 128 组、4,096 帧，每帧两个体积共 144 个分量。RTX 3070 Laptop 上两份未修改 CUDA 输出散列依次为 `5e26b35f0963bb16766b302b1f206a4e3b79e70c3837fb5312489d68982a3a6f` 和 `d1b99bdacf281c79cd083672eff25b592f0d2dbd2a583d32067332edb67dd08a`。两次采集仅模式 93 存在差异，从帧 7 开始。Vulkan 与第二份逐位一致，与第一份有 642/589,824 超过 `1e-5`，峰值 `0.000928640366`。两套无 CUDA 工具链构建的比较计数相同。仍按失败报告，尚未定位原版两次执行分歧的具体指令。另通过三体积两附件、非连续输入、非法索引与步长、重入和先释放共享端点测试。
+
 
 粒子与体积混合、关节树与体积混合仍受限。非默认塑性阈值属于内部字段，[公开材料接口](include/PxDeformableVolumeMaterial.h)没有对应设置项。固定提交的 [CUDA 调用](source/gpusimulationcontroller/src/PxgSoftBodyCore.cpp#L971)已注释，两个[塑性内核](source/gpusimulationcontroller/src/CUDA/softBodyGM.cu#L2787)也用恒假条件跳过执行。Vulkan 当前显式拒绝非默认内部阈值，不宣称已实现塑性。场景查询和完整形变接触仍待接入。
 

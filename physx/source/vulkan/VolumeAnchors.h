@@ -8,6 +8,14 @@ namespace physx {
 class NpDeformableVolume;
 class PxRigidActor;
 namespace vk {
+template<class T>
+bool validAttachmentSpan(const PxTypedBoundedData<T>& a,PxU32 count)
+{
+    const PxU32 stride=a.stride?a.stride:sizeof(T);
+    return a.count==count && (!count || (a.data && stride>=sizeof(T) && stride%alignof(T)==0 &&
+           reinterpret_cast<size_t>(a.data)%alignof(T)==0 && (count-1)<=PX_MAX_U32/stride));
+}
+
 class VolumeAnchor;
 class VolumeIsland;
 PxDeformableAttachment* createVolumeAnchor(const PxDeformableAttachmentData&);

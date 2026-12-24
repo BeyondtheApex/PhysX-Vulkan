@@ -4,6 +4,7 @@
 static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& path,VolumePartner kind=VolumePartner::Volume,
                            PxU32* trajectoryDifferences=nullptr)
 {
+    const bool tetPair=kind==VolumePartner::TetPair;
     const bool sphere=kind==VolumePartner::Sphere,mixed=kind==VolumePartner::Mixed;
     const auto& test=volumeCases[PxU32(kind)];
     const bool filtered=kind==VolumePartner::Filtered,rigid=test.single;
@@ -25,7 +26,9 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
     if(driverFilter) diagnosticTrace.open(path.substr(0,path.find_last_of("/\\")+1)+"volume-driver-field-mask-v1.ref",std::ios::binary);
     if(fixedAnchor && !anchorPair) diagnosticTrace.open(path.substr(0,path.find_last_of("/\\")+1)+"volume-anchor-identity-v1.ref",std::ios::binary);
     if(sdfPair) diagnosticTrace.open(path.substr(0,path.find_last_of("/\\")+1)+"volume-sdf-material-v1.ref",std::ios::binary);
-    PxU32 outside=0,checked=0;
+    if(tetPair) diagnosticTrace.open(path.substr(0,path.find_last_of("/\\")+1)+"volume-tet-pair-repeat-v1.ref",std::ios::binary);
+    PxU32 outside=0,checked=0,repeatOutside=0;
+    float repeatPeak=0;
     float maximum=0;
     std::ifstream trace(path.substr(0,path.find_last_of("/\\")+1)+test.trace,std::ios::binary);
     for(PxU32 trial=0;trial<test.modes;++trial)
@@ -35,14 +38,14 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         PxSceneDesc desc(sdk.getTolerancesScale());
         desc.gravity=rigid?PxVec3(-9.8125f,0,0):PxVec3(0,-9.8125f,0);
         desc.cpuDispatcher=&dispatcher;
-        const bool third=!rigid && !mixed && mode<2;
+        const bool third=!tetPair && !rigid && !mixed && mode<2;
         desc.filterShader=PxDefaultSimulationFilterShader;
         // Instances with identical initial state touch the same rigid shape,
         // while the filter excludes volume-volume interaction.
         const bool twin=rigid && !fixedAnchor && !dynamic && !driverFilter && !interior && !filtered && (!terrain || mode<16) &&
                         (mode%16<(prescribed?4u:2u));
         const PxU32 compared=rigid && !twin && !anchorPair?1u:2u;
-        if(third || twin || anchorPair) desc.filterShader=suppressVolumeTwins;
+        if(third || twin || anchorPair || (tetPair && (mode&32))) desc.filterShader=suppressVolumeTwins;
         desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
         desc.solverType=(mode&1)?PxSolverType::eTGS:PxSolverType::ePGS;
         desc.broadPhaseType=PxBroadPhaseType::eGPU;
@@ -70,15 +73,25 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
             auto& a=actors[i];
             a.body=PxCreateVulkanDeformableVolume(sdk,ctx);
             if(!a.body || !attachPartner(sdk,*scene.scene,*a.body,rigid?0:i%2,(interior || prescribed || dynamic || fixedAnchor)?mode%2:mode,a.asset,interior)) return false;
+            if(tetPair && mode>=64) a.body->setSolverIterationCounts(i?5:(mode&8)?10:6,2);
             if(prescribed && mode>=128) a.body->setSolverIterationCounts(5,2);
             PxDeformableVolumeExt::allocateAndInitializeHostMirror(*a.body,nullptr,a.p,a.v,a.c,a.r);
             if(!a.p || !a.v || !a.c || !a.r) return false;
             if(interior) initializePartner(*a.body,0,0,a.p,a.v,a.c,a.r);
             else if(rigid) initializeFloorBody(*a.body,(filtered || prescribed || dynamic || fixedAnchor)?mode&1:mode,a.p,a.v,a.c,a.r);
-            else initializePartner(*a.body,i%2,mode,a.p,a.v,a.c,a.r);
-            if(twin || anchorPair || (third && i!=1)) a.body->getShape()->setSimulationFilterData(PxFilterData(0,0,1,0));
+            else initializePartner(*a.body,i%2,tetPair?mode%16:mode,a.p,a.v,a.c,a.r);
+            if(tetPair || twin || anchorPair || (third && i!=1)) a.body->getShape()->setSimulationFilterData(PxFilterData(0,0,1,0));
         }
         struct Anchor { PxDeformableAttachment* object=nullptr; ~Anchor(){ PX_RELEASE(object); } } anchor,extra;
+        if(tetPair)
+        {
+            anchor.object=attachVolumes(sdk,*actors[0].body,*actors[1].body,mode);
+            if(!anchor.object) return false;
+            PxActor *a=nullptr,*b=nullptr;
+            anchor.object->getActors(a,b);
+            const PxU32 first=(mode>>4)&1;
+            if(a!=actors[first].body || b!=actors[1-first].body) return false;
+        }
         if(fixedAnchor || moving)
         {
             PxRigidActor* endpoint=moving?static_cast<PxRigidActor*>(driver.body):floor.body;
@@ -120,7 +133,7 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
             duplicate.object=filterRigid(sdk,*actors[0].body,*floor.body,mode^4);
             if(!duplicate.object || !ends(actors[0].body,floor.body)) return false;
         }
-        if(!rigid && mode>=16)
+        if(!tetPair && !rigid && mode>=16)
         {
             filter.object=filterPartners(sdk,*actors[0].body,*actors[1].body,mode);
             if(!filter.object) return false;
@@ -155,7 +168,8 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                 if(a!=actors[1].body || b) return false;
             }
             if(moving && !moveEndpoint(*scene.scene,*driver.body,mode,f)) return false;
-            if(anchor.object && (f<24 || (f==24 && !(anchorPair && mode>=56))))
+            if(tetPair && f==20) PX_RELEASE(anchor.object);
+            if(!tetPair && anchor.object && (f<24 || (f==24 && !(anchorPair && mode>=56))))
             {
                 if(anchor.object->userData!=actors) return false;
                 moveAnchor(anchor.object,(moving || anchorPair)?mode|16:mode,f);
@@ -223,7 +237,7 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                 auto b=a.body->getWorldBounds(1.f);
                 if((!twin || !i) && !trace.read(reinterpret_cast<char*>(ref.data()),words*sizeof(float))) return false;
                 const bool fieldMask=driverFilter && mode>=48 && mode<52;
-                if((sdfPair || fieldMask || (fixedAnchor && !anchorPair)) && (!twin || !i) && !diagnosticTrace.read(reinterpret_cast<char*>(diagnostic),sizeof(diagnostic))) return false;
+                if((tetPair || sdfPair || fieldMask || (fixedAnchor && !anchorPair)) && (!twin || !i) && !diagnosticTrace.read(reinterpret_cast<char*>(diagnostic),sizeof(diagnostic))) return false;
                 std::memcpy(data.data(),a.p,16*n);
                 std::memcpy(data.data()+4*n,a.v,16*n);
                 std::memcpy(data.data()+8*n,a.c,16*n);
@@ -254,7 +268,16 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                             return false;
                         }
                     }
-                    if((terrain || sdfPair || driverFilter || (fixedAnchor && !anchorPair)) && i==0)
+                    if(tetPair)
+                    {
+                        // Two independent stock runs. Count both, never select
+                        // the nearer value or normalize the reference data.
+                        const float d=PxAbs(data[j]-diagnostic[j]);
+                        if(!PxIsFinite(d)) return false;
+                        repeatPeak=PxMax(repeatPeak,d);
+                        if(d>1.e-5f) ++repeatOutside;
+                    }
+                    if(tetPair || ((terrain || sdfPair || driverFilter || (fixedAnchor && !anchorPair)) && i==0))
                     {
                         ++checked;
                         maximum=PxMax(maximum,err);
@@ -264,7 +287,7 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                     // the volume after release. Still account for every mismatch.
                     const bool released=fixedAnchor && !anchorPair && worldTet(mode) && f>=24;
                     const bool invariant=(j<64 && (j>=48 || (j%4)==3)) || j>=70;
-                    if(!PxIsFinite(err) || (err>1.e-5f && ((!dense && !sdfPair && !fieldMask && !released) || invariant)))
+                    if(!PxIsFinite(err) || (err>1.e-5f && ((!tetPair && !dense && !sdfPair && !fieldMask && !released) || invariant)))
                     {
                         std::printf("volume %s mismatch mode %u frame %u actor %u word %u got %.9g expected %.9g\n",name,mode,f,i,j,data[j],ref[j]);
                         return false;
@@ -323,6 +346,18 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
     }
     const PxU32 bytes=test.modes*frames*(rigid && !anchorPair?1:2)*words*sizeof(float);
     if(trace.tellg()!=bytes || trace.peek()!=std::char_traits<char>::eof() || trace.bad()) return false;
+    if(tetPair)
+    {
+        if(checked!=589824 || diagnosticTrace.tellg()!=bytes ||
+           diagnosticTrace.peek()!=std::char_traits<char>::eof() || diagnosticTrace.bad()) return false;
+        std::printf("Volume tetpair full: %u/%u above 1e-5, max %.9g, parity %s\n",
+                    outside,checked,maximum,outside?"FAILED":"passed");
+        std::printf("Volume tetrepeat full: %u/%u above 1e-5, max %.9g, parity %s\n",
+                    repeatOutside,checked,repeatPeak,repeatOutside?"FAILED":"passed");
+        if(!trajectoryDifferences) return !outside && !repeatOutside;
+        *trajectoryDifferences+=outside+repeatOutside;
+        return true;
+    }
     if(interior)
     {
         std::puts("Volume interior: 3072 tetrahedra, 40 CUDA frames, 466880 components passed");
@@ -425,6 +460,91 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
     }
     std::puts("Volume isolation: scene filtering, third volume removal, reinsertion and filter lifetime passed");
     std::puts("Volume partners: 768 CUDA frames, 110592 components, PGS and TGS with unequal iterations passed");
+    return true;
+}
+
+static bool tetPairLifetime(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
+{
+    for(PxU32 mode=0;mode<2;++mode)
+    {
+        ParticleSceneMaterials::Dispatcher dispatcher;
+        PxSceneDesc desc(sdk.getTolerancesScale());
+        desc.cpuDispatcher=&dispatcher;
+        desc.filterShader=suppressVolumeTwins;
+        desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+        desc.solverType=mode?PxSolverType::eTGS:PxSolverType::ePGS;
+        desc.broadPhaseType=PxBroadPhaseType::eGPU;
+        struct Owner { PxScene* scene; ~Owner(){ PX_RELEASE(scene); } } owner{PxCreateVulkanScene(sdk,desc,ctx)};
+        if(!owner.scene) return false;
+        auto& scene=*owner.scene;
+        struct Volume
+        {
+            PxDeformableVolume* body=nullptr;
+            PxDeformableVolumeMesh* asset=nullptr;
+            PxVec4 *p=nullptr,*v=nullptr,*c=nullptr,*r=nullptr;
+            ~Volume(){ PxFreeVulkanVolumeHostMirror(p,v,c,r); PX_RELEASE(body); PX_RELEASE(asset); }
+        } actors[3];
+        for(PxU32 i=0;i<3;++i)
+        {
+            auto& a=actors[i];
+            a.body=PxCreateVulkanDeformableVolume(sdk,ctx);
+            if(!a.body || !attachPartner(sdk,scene,*a.body,i%2,mode,a.asset)) return false;
+            a.body->getShape()->setSimulationFilterData(PxFilterData(0,0,1,0));
+            PxDeformableVolumeExt::allocateAndInitializeHostMirror(*a.body,nullptr,a.p,a.v,a.c,a.r);
+            if(!a.p || !a.v || !a.c || !a.r) return false;
+            initializePartner(*a.body,i%2,mode,a.p,a.v,a.c,a.r);
+        }
+        auto step=[&](){
+            PxU32 status=0;
+            return scene.simulate(1.f/128.f) && scene.fetchResults(true,&status) && !status && !errors.failed;
+        };
+        auto& tip=actors[1].body;
+        struct Link { PxDeformableAttachment* handle; ~Link(){ PX_RELEASE(handle); } };
+        struct Point { PxU32 id; PxVec4 a,b; };
+        Point points[2]={{0,tetWeights(*actors[0].body,PxVec4(.5f,.25f,.25f,0)),tetWeights(*tip,PxVec4(1,0,0,0))},
+                         {1,tetWeights(*actors[0].body,PxVec4(.5625f,.234375f,.203125f,0)),tetWeights(*tip,PxVec4(.875f,0,.125f,0))}};
+        PxDeformableAttachmentData d;
+        d.actor[0]=actors[0].body;
+        d.actor[1]=tip;
+        d.type[0]=d.type[1]=PxDeformableAttachmentTargetType::eTETRAHEDRON;
+        d.indices[0]=d.indices[1]={&points[0].id,sizeof(Point),2};
+        d.coords[0]={&points[0].a,sizeof(Point),2};
+        d.coords[1]={&points[0].b,sizeof(Point),2};
+        errors.expectedCode=PxErrorCode::eINVALID_PARAMETER;
+        errors.expected="Invalid simulation tetrahedron";
+        Link first{sdk.createDeformableAttachment(d)};
+        if(first.handle || errors.expected || errors.failed) return false;
+        points[1].id=0;
+        d.coords[1].stride=4;
+        errors.expected="Expected matching tetrahedron";
+        first.handle=sdk.createDeformableAttachment(d);
+        if(first.handle || errors.expected || errors.failed) return false;
+        errors.expectedCode=PxErrorCode::eINVALID_OPERATION;
+        d.coords[1].stride=sizeof(Point);
+        first.handle=sdk.createDeformableAttachment(d);
+        points[1].id=1;
+        if(!first.handle || !step()) return false;
+        scene.removeActor(*tip);
+        Link second{attachVolumes(sdk,*actors[2].body,*tip,16)};
+        if(!second.handle || !step() || !scene.addActor(*tip) || !step()) return false;
+        for(PxU32 i=0;i<3;i+=2)
+        {
+            auto& a=actors[i];
+            const PxVulkanVolumeHostData view={a.p,a.v,a.c,a.r,4,4};
+            if(!PxDownloadVulkanVolumeData(*a.body,view,PxDeformableVolumeDataFlag::eALL) ||
+               !a.v[0].isFinite() || PxAbs(a.v[0].z)<1.e-6f) return false;
+        }
+        PX_RELEASE(tip);
+        PxActor *a=nullptr,*b=nullptr;
+        first.handle->getActors(a,b);
+        if(a!=actors[0].body || b) return false;
+        second.handle->getActors(a,b);
+        if(a || b!=actors[2].body || !step()) return false;
+        PX_RELEASE(first.handle);
+        PX_RELEASE(second.handle);
+        if(!step()) return false;
+    }
+    std::puts("Volume tetrahedron attachments: strided endpoints, three volumes, reinsertion and destruction passed");
     return true;
 }
 

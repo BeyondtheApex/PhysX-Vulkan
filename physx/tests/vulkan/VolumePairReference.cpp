@@ -38,6 +38,7 @@ struct Partner
 };
 bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU32 mode,FILE* out,VolumePartner kind)
 {
+    const bool tetPair=kind==VolumePartner::TetPair;
     const bool dense=kind==VolumePartner::Interior;
     const bool filtered=kind==VolumePartner::Filtered;
     const bool rigid=volumeCases[PxU32(kind)].single;
@@ -47,7 +48,7 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     desc.cudaContextManager=&gpu;
     const bool anchorPair=kind==VolumePartner::AnchorPair;
     if(anchorPair) mode+=32;
-    desc.filterShader=anchorPair?suppressVolumeTwins:PxDefaultSimulationFilterShader;
+    desc.filterShader=(anchorPair || (tetPair && (mode&32)))?suppressVolumeTwins:PxDefaultSimulationFilterShader;
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
     desc.solverType=(mode&1)?PxSolverType::eTGS:PxSolverType::ePGS;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
@@ -77,15 +78,17 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
         auto& a=actors[i];
         a.body=sdk.createDeformableVolume(gpu);
         if(!a.body || !attachPartner(sdk,*scene,*a.body,anchorPair?0:i,(dense || prescribed || dynamic || fixedAnchor)?mode%2:mode,a.asset,dense)) return false;
-        if(anchorPair) a.body->getShape()->setSimulationFilterData(PxFilterData(0,0,1,0));
+        if(tetPair && mode>=64) a.body->setSolverIterationCounts(i?5:(mode&8)?10:6,2);
+        if(anchorPair || tetPair) a.body->getShape()->setSimulationFilterData(PxFilterData(0,0,1,0));
         if(prescribed && mode>=128) a.body->setSolverIterationCounts(5,2);
         PxDeformableVolumeExt::allocateAndInitializeHostMirror(*a.body,&gpu,a.p,a.v,a.c,a.r);
         if(!a.p || !a.v || !a.c || !a.r) return false;
         if(dense) initializePartner(*a.body,0,0,a.p,a.v,a.c,a.r);
         else if(rigid) initializeFloorBody(*a.body,(filtered || prescribed || dynamic || fixedAnchor)?mode&1:mode,a.p,a.v,a.c,a.r);
-        else initializePartner(*a.body,i,mode,a.p,a.v,a.c,a.r);
+        else initializePartner(*a.body,i,tetPair?mode%16:mode,a.p,a.v,a.c,a.r);
     }
     PxDeformableAttachment *anchor=nullptr,*extra=nullptr;
+    if(tetPair && !(anchor=attachVolumes(sdk,*actors[0].body,*actors[1].body,mode))) return false;
     if(anchorPair && !(extra=anchorVolume(sdk,*actors[1].body,floor,actors[1].p,mode^8))) return false;
     if(moving && !(anchor=anchorVolume(sdk,*actors[0].body,driver,actors[0].p,mode))) return false;
     if(fixedAnchor && !(anchor=anchorVolume(sdk,*actors[0].body,floor,actors[0].p,mode))) return false;
@@ -106,7 +109,7 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     }
     if(compound && mode>=80 && !(filter=filterRigid(sdk,*actors[0].body,*driver,mode))) return false;
     if(filtered && !(filter=filterRigid(sdk,*actors[0].body,*floor,mode))) return false;
-    if(!rigid && mode>=16 && !(filter=filterPartners(sdk,*actors[0].body,*actors[1].body,mode))) return false;
+    if(!tetPair && !rigid && mode>=16 && !(filter=filterPartners(sdk,*actors[0].body,*actors[1].body,mode))) return false;
     for(PxU32 f=0;f<(dense?4u:32u);++f)
     {
         if(kind==VolumePartner::HullPair || kind==VolumePartner::SdfPair)
@@ -115,6 +118,7 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
             if(f==12 && !scene->addActor(*ball)) return false;
         }
         if(field && f==4) field->setFlag(PxShapeFlag::eSIMULATION_SHAPE,true);
+        if(tetPair && f==20) PX_RELEASE(anchor);
         if(f==4) PX_RELEASE(filter);
         if(anchorPair)
         {
@@ -145,7 +149,7 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
             for(float value:state) if(!PxIsFinite(value)) return false;
             if(std::fwrite(state,sizeof(state),1,out)!=1) return false;
         }
-        if(rigid) continue;
+        if(rigid || tetPair) continue;
         if(!f || (mode>=16 && f==4)) std::printf("mode %u target %.8g tip %.8g\n",mode,actors[0].v[0].z,actors[1].v[0].z);
     }
     PX_RELEASE(extra);

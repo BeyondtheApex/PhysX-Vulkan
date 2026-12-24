@@ -15,7 +15,7 @@ import time
 ROOT = Path(__file__).resolve().parent
 PROGRAMS = ("particle_client.exe", "bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
             "PhysXFoundation_64.dll", "PhysXCooking_64.dll")
-REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "volume-motion-v1.ref", "volume-elastic-v1.ref", "volume-voxel-v1.ref", "volume-v2.ref", "volume-reports-v1.ref", "volume-sleep-v2.ref", "volume-targets-v1.ref", "volume-stress-v1.ref", "volume-scene-stress-v1.ref", "volume-limit-v1.ref", "volume-tree-v1.ref", "volume-pair-v2.ref", "volume-floor-v1.ref", "volume-sphere-v1.ref", "volume-blend-v1.ref", "volume-static-filter-v1.ref", "volume-capsule-v1.ref", "volume-box-v1.ref", "volume-hull-v1.ref", "volume-hull-pair-v1.ref", "volume-mesh-v1.ref", "volume-field-v1.ref", "volume-interior-v1.ref", "volume-sdf-v1.ref", "volume-sdf-pair-v1.ref", "volume-kinematic-v1.ref", "volume-compound-v1.ref", "volume-dynamic-v1.ref", "volume-moving-v1.ref", "volume-anchor-pair-v1.ref", "volume-anchor-v1.ref", "volume-anchor-identity-v1.ref", "volume-anchor-retain-v1.ref", "volume-driver-filter-v1.ref", "volume-driver-field-mask-v1.ref", "volume-sdf-material-v1.ref", "sdf-texture-v1.ref", "volume-response-v1.ref", "volume-filter-v1.ref", "volume-filter-reports-v1.ref", "volume-self-v1.ref", "volume-self-reports-v1.ref", "volume-grid-v1.ref", "volume-grid-reports-v1.ref", "volume-grid-stress-v1.ref")
+REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "volume-motion-v1.ref", "volume-elastic-v1.ref", "volume-voxel-v1.ref", "volume-v2.ref", "volume-reports-v1.ref", "volume-sleep-v2.ref", "volume-targets-v1.ref", "volume-stress-v1.ref", "volume-scene-stress-v1.ref", "volume-limit-v1.ref", "volume-tree-v1.ref", "volume-pair-v2.ref", "volume-floor-v1.ref", "volume-sphere-v1.ref", "volume-blend-v1.ref", "volume-static-filter-v1.ref", "volume-capsule-v1.ref", "volume-box-v1.ref", "volume-hull-v1.ref", "volume-hull-pair-v1.ref", "volume-mesh-v1.ref", "volume-field-v1.ref", "volume-interior-v1.ref", "volume-sdf-v1.ref", "volume-sdf-pair-v1.ref", "volume-kinematic-v1.ref", "volume-compound-v1.ref", "volume-dynamic-v1.ref", "volume-moving-v1.ref", "volume-tet-pair-v1.ref", "volume-tet-pair-repeat-v1.ref", "volume-anchor-pair-v1.ref", "volume-anchor-v1.ref", "volume-anchor-identity-v1.ref", "volume-anchor-retain-v1.ref", "volume-driver-filter-v1.ref", "volume-driver-field-mask-v1.ref", "volume-sdf-material-v1.ref", "sdf-texture-v1.ref", "volume-response-v1.ref", "volume-filter-v1.ref", "volume-filter-reports-v1.ref", "volume-self-v1.ref", "volume-self-reports-v1.ref", "volume-grid-v1.ref", "volume-grid-reports-v1.ref", "volume-grid-stress-v1.ref")
 PARTICLE_CHECKS = ("Volume motion: 480 bodies, 22 CUDA snapshots, 11 device faults and rollback passed",
                    "Volume elastic: 12 CUDA iterations, 111456 components, 15 GPU faults and retry passed",
                    "Volume voxel: 24 CUDA iterations, 900936 components, 30 GPU faults and retry passed",
@@ -31,6 +31,7 @@ PARTICLE_CHECKS = ("Volume motion: 480 bodies, 22 CUDA snapshots, 11 device faul
                    "Volume interior: 3072 tetrahedra, 40 CUDA frames, 466880 components passed",
                    "Volume SDF: 2048 CUDA frames, 147456 components, dense and sparse 8/16/32 passed",
                    "Volume driver filters: 1920 CUDA frames, 128 shape mask diagnostic frames and actor release passed",
+                   "Volume tetrahedron attachments: strided endpoints, three volumes, reinsertion and destruction passed",
                    "Volume moving attachments: 6144 CUDA frames, 540672 components, two-way impulses, wakeup and reinsertion passed",
                    "Volume attachment capacity: two-way overflow isolation, mode switch and endpoint destruction passed",
                    "Volume anchor pairs: 1024 CUDA frames, 147456 components, shared contacts and endpoint lifetime passed",
@@ -101,7 +102,8 @@ REQUIRED_OUTPUT = {
 
 def volume_results(text):
     results = {}
-    for kind, total in (("mesh", 110592), ("field", 110592), ("sdfpair", 36864), ("driverfilter", 147456), ("anchor", 147456)):
+    for kind, total in (("mesh", 110592), ("field", 110592), ("sdfpair", 36864), ("driverfilter", 147456), ("anchor", 147456),
+                        ("tetpair", 589824), ("tetrepeat", 589824)):
         rows = re.findall(rf"^Volume {kind} full: (\d+)/{total} above 1e-5, max ([\d.eE+-]+), parity (passed|FAILED)\r?$", text, re.M)
         if len(rows) != 1:
             continue
@@ -118,8 +120,8 @@ def volume_results(text):
 
 def missing_output(label, text):
     missing = [marker for marker in REQUIRED_OUTPUT[label] if marker not in text]
-    if label == "particles" and len(volume_results(text)) != 5:
-        missing.append("complete FEM mesh, heightfield, SDF, anchor and element filter trajectory comparisons")
+    if label == "particles" and len(volume_results(text)) != 7:
+        missing.append("complete FEM mesh, heightfield, SDF, anchor, both tetrahedron runs and element filter trajectory comparisons")
     if not text.endswith("\n"):
         missing.append("final newline")
     return missing
@@ -229,7 +231,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 44 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 45 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     if data["sha256"]["ref/volume-anchor-v1.ref"] != data["sha256"]["ref/volume-anchor-retain-v1.ref"]:
         raise SystemExit("Recheck CUDA world tetrahedron release behavior")
@@ -297,6 +299,7 @@ def main():
             comparisons = volume_results(text)
             report["volume_terrain"] = {k: v for k, v in comparisons.items() if k in ("mesh", "field")}
             report["volume_driver_filter_stock"] = comparisons.get("driverfilter")
+            report["volume_tet_pair_stock"] = [comparisons.get(k) for k in ("tetpair", "tetrepeat")]
             report["volume_anchor_stock"] = comparisons.get("anchor")
             report["volume_sdf_pair_stock"] = comparisons.get("sdfpair")
             for name, result in comparisons.items():

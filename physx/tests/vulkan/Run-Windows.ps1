@@ -260,6 +260,8 @@ $volumePartnerFiles = [ordered]@{
     sdf      = @("volume-sdf-v1.ref",589824)
     sdfpair  = @("volume-sdf-pair-v1.ref",147456)
     compound = @("volume-compound-v1.ref",1802240)
+    tetpair = @("volume-tet-pair-v1.ref",2359296)
+    tetrepeat = @("volume-tet-pair-repeat-v1.ref",2359296)
     moving = @("volume-moving-v1.ref",2162688)
     anchorpair = @("volume-anchor-pair-v1.ref",589824)
     anchor = @("volume-anchor-v1.ref",589824)
@@ -327,7 +329,8 @@ function New-VolumeSceneReference {
     foreach($kind in $volumePartnerFiles.Keys) {
         $name,$bytes=$volumePartnerFiles[$kind]
         $log="$tmp.$kind.log"
-        & "$bin/volumepair.exe" $tmp "--$kind" *> $log
+        $case=if($kind -eq "tetrepeat"){"tetpair"}else{$kind}
+        & "$bin/volumepair.exe" $tmp "--$case" *> $log
         if($LASTEXITCODE -or (Select-String -LiteralPath $log -Pattern 'error|warning|failed') -or
            (Get-Item $tmp).Length -ne $bytes) {throw "Incomplete CUDA volume $kind trace"}
         [IO.File]::Move($tmp,"$build/$name",$true)
@@ -497,13 +500,13 @@ function Invoke-ParticleRegression {
     if((Get-FileHash "$folder/volume-anchor-v1.ref").Hash -ne (Get-FileHash "$folder/volume-anchor-retain-v1.ref").Hash) {
         throw "Recheck CUDA world tetrahedron release behavior"
     }
-    foreach($name in 'VolumeResponse','VolumeSelf','VolumePair','VolumeRigid','VolumeSphere','VolumeCapsule','VolumeBox','VolumeHull','VolumeTerrain','VolumeSdf','VolumeAnchors','VolumeSolve') {
+    foreach($name in 'VolumeResponse','VolumeSelf','VolumePair','VolumeRigid','VolumeSphere','VolumeCapsule','VolumeBox','VolumeHull','VolumeTerrain','VolumeSdf','VolumeAnchors','VolumeTetPairs','VolumeSolve') {
         $contact=spirv-dis "$build/vulkan/$name.spv"
         if ($LASTEXITCODE -or !($contact -match ' Fma ') -or !($contact -match 'OpAtomicOr') -or
             ($contact -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform') -or
-            ($name -in 'VolumeResponse','VolumeRigid','VolumeCapsule','VolumeBox','VolumeHull','VolumeTerrain','VolumeSdf','VolumeAnchors','VolumeSolve' -and !($contact -match 'NoContraction')) -or
+            ($name -in 'VolumeResponse','VolumeRigid','VolumeCapsule','VolumeBox','VolumeHull','VolumeTerrain','VolumeSdf','VolumeAnchors','VolumeTetPairs','VolumeSolve' -and !($contact -match 'NoContraction')) -or
             ($name -in 'VolumeRigid','VolumeTerrain','VolumeSdf' -and !($contact -match 'OpAtomicIAdd')) -or
-            ($name -in 'VolumeResponse','VolumeAnchors','VolumeSolve' -and !($contact -match 'OpAtomicCompareExchange'))) {
+            ($name -in 'VolumeResponse','VolumeAnchors','VolumeTetPairs','VolumeSolve' -and !($contact -match 'OpAtomicCompareExchange'))) {
             throw "$name lost portable FP32 geometry or validated contact writes"
         }
     }
@@ -1098,4 +1101,4 @@ if (!$VulkanOnly) {
 $script:volumeMismatch=$false
 if ($ParticleReference) { Invoke-ParticleRegression }
 if ($TgsReference) { Invoke-TgsRegression $TgsReference }
-if ($script:volumeMismatch) { throw "FEM mesh/heightfield/SDF/element-filter/anchor CUDA trajectory mismatch. See $OutputRoot/vk/particles.log" }
+if ($script:volumeMismatch) { throw "FEM mesh/heightfield/SDF/element-filter/anchor/tetpair CUDA trajectory mismatch. See $OutputRoot/vk/particles.log" }

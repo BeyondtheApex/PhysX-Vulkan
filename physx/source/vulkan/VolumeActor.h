@@ -11,6 +11,7 @@ namespace vk {
 class VolumeElement;
 class VolumeFilter;
 class VolumeAnchor;
+class VolumeTetAttachment;
 struct VolumeActor
 {
     Context& ctx;
@@ -21,6 +22,8 @@ struct VolumeActor
     VolumeElement* element=nullptr;
     PxArray<VolumeFilter*> filters;
     PxArray<VolumeAnchor*> anchors;
+    PxArray<VolumeTetAttachment*> tetAttachments;
+    PxU64 tetRevision=0;
     PxU32 batchIndex=PX_MAX_U32,collisionBase=0,faceBase=0;
     PxU64 filterRevision=0;
     VkDescriptorBufferInfo targets={},stress={};
@@ -30,6 +33,7 @@ struct VolumeActor
     void endSimulation();
     bool join(Sc::Scene& scene,NpDeformableVolume& actor);
     void leave();
+    PxNodeIndex node() const;
     PxU32 connect(PxNodeIndex node);
     void disconnect(PxU32 edge);
     void setWake(float counter);

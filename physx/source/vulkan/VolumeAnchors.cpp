@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "VolumeAnchors.h"
 #include "VolumeIsland.h"
+#include "VolumeTetPairs.h"
 #include "NpActor.h"
 #include "NpRigidDynamic.h"
 #include "foundation/PxUnionCast.h"
@@ -18,13 +19,6 @@ bool invalid(const char* reason)
 {
     PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Vulkan deformable attachment: %s",reason);
     return false;
-}
-template<class T>
-bool validSpan(const PxTypedBoundedData<T>& a,PxU32 count)
-{
-    const PxU32 stride=a.stride?a.stride:sizeof(T);
-    return a.count==count && (!count || (a.data && stride>=sizeof(T) && stride%alignof(T)==0 &&
-           reinterpret_cast<size_t>(a.data)%alignof(T)==0 && (count-1)<=PX_MAX_U32/stride));
 }
 struct Pin
 {
@@ -123,8 +117,8 @@ public:
     {
         const PxU32 other=1-side,count=data.indices[side].count;
         const auto* mesh=volume->getSimulationMesh();
-        if(!count || !data.pose[other].isValid() || !validSpan(data.indices[side],count) ||
-           !validSpan(data.coords[side],tetra?count:0) || !validSpan(data.coords[other],count) ||
+        if(!count || !data.pose[other].isValid() || !validAttachmentSpan(data.indices[side],count) ||
+           !validAttachmentSpan(data.coords[side],tetra?count:0) || !validAttachmentSpan(data.coords[other],count) ||
            data.indices[other].count || 64ull*count>volume->vulkan().ctx.properties.limits.maxStorageBufferRange)
             return invalid("Invalid attachment pose, count, stride or buffer range.");
         pose=data.pose[other];
@@ -142,6 +136,8 @@ public:
 
 PxDeformableAttachment* createVolumeAnchor(const PxDeformableAttachmentData& data)
 {
+    if(data.actor[0] && data.actor[1] && data.actor[0]->getConcreteType()==PxConcreteType::eDEFORMABLE_VOLUME &&
+       data.actor[1]->getConcreteType()==PxConcreteType::eDEFORMABLE_VOLUME) return createTetAttachment(data);
     const PxU32 a=data.actor[0] && data.actor[0]->getConcreteType()==PxConcreteType::eDEFORMABLE_VOLUME?0:1,b=1-a;
     const bool world=data.type[b]==Type::eWORLD && !data.actor[b];
     const bool supported=data.type[b]==Type::eRIGID && data.actor[b] &&
@@ -191,6 +187,7 @@ void bindRigidAnchors(PxRigidActor& endpoint,bool joined)
 }
 void bindVolumeAnchors(NpDeformableVolume& actor,bool joined)
 {
+    bindTetAttachments(actor,joined);
     for(auto* item:actor.vulkan().anchors) joined?item->refresh():item->disconnect();
 }
 bool dynamicVolumeAnchors(NpDeformableVolume& actor)
@@ -212,6 +209,7 @@ void orphanRigidAnchors(PxRigidActor& endpoint)
 }
 void orphanVolumeAnchors(NpDeformableVolume& actor)
 {
+    orphanTetAttachments(actor);
     auto& items=actor.vulkan().anchors;
     for(auto* item:items) item->volume=nullptr;
     items.clear();

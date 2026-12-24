@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneVolumes.h"
 #include "VolumeAnchors.h"
+#include "VolumeTetPairs.h"
 #include "SceneSDF.h"
 #include "SceneVolumeContacts.h"
 #include "VolumeTree.h"
@@ -114,6 +115,7 @@ bool VolumeActor::join(Sc::Scene& scene,NpDeformableVolume& actor)
     wakeDirty=true;
     return element!=nullptr;
 }
+PxNodeIndex VolumeActor::node() const { return element->getNodeIndex(); }
 PxU32 VolumeActor::connect(PxNodeIndex other)
 {
     auto& islands=*element->getScene().getSimpleIslandManager();
@@ -361,6 +363,7 @@ struct SceneVolumes::Frame : public PxUserAllocated
 SceneVolumes::~SceneVolumes()
 {
     PX_DELETE(bridge);
+    PX_DELETE(tetPairs);
     PX_DELETE(pairs);
     for(auto* frame:frames) PX_DELETE(frame);
 }
@@ -374,6 +377,7 @@ void SceneVolumes::remove(NpDeformableVolume& actor)
         frames.replaceWithLast(i);
         PX_DELETE(frame);
         if(pairs) pairs->invalidate();
+        if(tetPairs) tetPairs->invalidate();
         break;
     }
     prepared=false;
@@ -430,6 +434,7 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
     broad=count>1 || scene.getNbActors(PxActorTypeFlag::eRIGID_STATIC|PxActorTypeFlag::eRIGID_DYNAMIC)!=0;
     pos=vel=0;
     dynamic=exchange=anchorExchange=false;
+    hasTetPairs=false;
     for(const auto* actor:scene.getVulkanDynamics())
     {
         const auto& core=actor->getCore();
@@ -442,6 +447,7 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
     {
         auto& actor=static_cast<NpDeformableVolume&>(*actors[i]);
         if(!attach(scene,actor)) return false;
+        if(!actor.vulkan().tetAttachments.empty()) hasTetPairs=broad=true;
         const PxU32 iterations=actor.getCore().getCore().solverIterationCounts;
         pos=PxMax(pos,iterations&255);
         vel=PxMax(vel,iterations>>8);
@@ -626,6 +632,11 @@ bool SceneVolumes::beginIterations(VkCommandBuffer cmd,VolumeIsland* island)
     }
     for(auto* frame:frames)
         if(!frame->anchors.prepare(cmd,frame->actor,frame->next,frame->work,frame->time,counts,island)) return false;
+    if(hasTetPairs)
+    {
+        if(!tetPairs) tetPairs=PX_NEW(VolumeTetPairs)(frames[0]->pass.ctx);
+        if(!tetPairs || !tetPairs->prepare(cmd,bodies.begin(),bodies.size())) return false;
+    }
     if(!shapes.empty() || !edges.empty())
     {
         if(!pairs) pairs=PX_NEW(VolumePairs)(frames[0]->pass.ctx);
@@ -664,6 +675,12 @@ bool SceneVolumes::iterate(PxU32 i)
     for(auto* frame:frames)
     {
         if((frame->anchors.active() || !shapes.empty()) && !frame->pass.applyExternal()) return false;
+    }
+    if(hasTetPairs)
+    {
+        if(!tetPairs->project(target,bodies.begin(),bodies.size())) return false;
+        for(auto* frame:frames)
+            if(!frame->actor.vulkan().tetAttachments.empty() && !frame->pass.applyExternal()) return false;
     }
     for(auto* frame:frames) if(!frame->contacts.solve(i==0)) return false;
     if(!edges.empty() && !pairs->solve(target,bodies.begin(),bodies.size(),i==0)) return false;
@@ -723,6 +740,7 @@ bool SceneVolumes::run(PxU32& error)
         if(!finishIterations() || !stream.finish()) return false;
     }
     inFlight=false;
+    if(hasTetPairs) tetPairs->complete();
     if(pairs && !pairs->completeRigid(rigid)) return false;
     if(coupled)
     {
