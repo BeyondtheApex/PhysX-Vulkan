@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneSurfaces.h"
+#include "SceneArticulations.h"
 #include "SceneVolumes.h"
 #include "SceneParticles.h"
 #include "SurfaceParticles.h"
@@ -796,8 +797,10 @@ PxU32 SceneSurfaces::positionIterations() const
     return group?group->iterations:(frame?frame->iterations:0);
 }
 bool SceneSurfaces::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,bool forces,SceneVolumes* volumes,
-                           SceneParticles* particles,bool standalone)
+                           SceneParticles* particles,bool standalone,SceneArticulations* trees,
+                           const Buffer* prescribedStatus,PxU32 nodes,bool frictionEveryIteration)
 {
+    if((prescribedStatus && !trees) || (trees && standalone)) return false;
     if((!hasDynamics() && !standalone) || (particles && !group) || pending() || positions<positionIterations() || positions>255) return false;
     if(volumes && (!group || !volumes->configureRigidIterations(positions,velocities))) return false;
     coupledVolumes=volumes;
@@ -806,7 +809,7 @@ bool SceneSurfaces::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,bo
     if(!standalone)
     {
         if(!bridge) bridge=PX_NEW(VolumeIsland)(solver.ctx);
-        if(!bridge || !bridge->prepare(solver)) return false;
+        if(!bridge || !bridge->prepare(solver,trees,prescribedStatus,nodes)) return false;
     }
     activeBridge=standalone?nullptr:bridge;
     // Cloth shares the largest position count, and never adds velocity iterations.
@@ -828,7 +831,8 @@ bool SceneSurfaces::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,bo
         for(PxU32 i=0;i<positions+velocities;++i) if(!iterate(i)) return false;
         return finishIterations();
     }
-    return solver.solveContactIsland(positions,velocities,forces,nullptr,this);
+    if(prescribedStatus) return trees->recordStandalone(solver.cmd,positions,velocities,frictionEveryIteration,this);
+    return solver.solveContactIsland(positions,velocities,forces,trees?trees->iterations():nullptr,this);
 }
 bool SceneSurfaces::iterate(PxU32 index)
 {

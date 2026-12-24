@@ -10,7 +10,6 @@
 namespace physx {
 class NpDeformableSurface;
 class NpScene;
-class NpRigidDynamic;
 namespace vk {
 class SceneSurfaces;
 class VolumeIsland;
@@ -29,7 +28,7 @@ class SurfacePins final : public ComputePass
     } p={};
     struct Primitive { PxVec4 origin,rotation; float friction; PxU32 mode; float rest,radius; PxVec4 dimensions; };
     struct Face { PxU32 x,y,z; float mu; };
-    PxArray<const NpRigidDynamic*> drivers;
+    PxArray<const PxRigidActor*> drivers;
     PxArray<Primitive> planes,roundShapes,boxes;
     struct HullInstance { Primitive shape; PxQuat rotation; };
     ConvexHulls hulls;

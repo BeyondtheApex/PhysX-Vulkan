@@ -7,6 +7,7 @@ namespace physx {
 class NpDeformableSurface;
 class NpScene;
 namespace vk {
+class SceneArticulations;
 class SceneSDF;
 class SceneVolumes;
 struct SceneParticles;
@@ -40,7 +41,9 @@ public:
     bool hasDynamics() const { return active() && dynamic; }
     bool pending() const { return target!=VK_NULL_HANDLE; }
     PxU32 positionIterations() const;
-    bool couple(TgsBodies&,PxU32 positions,PxU32 velocities,bool forces,SceneVolumes* volumes,SceneParticles* particles=nullptr,bool standalone=false);
+    bool couple(TgsBodies&,PxU32 positions,PxU32 velocities,bool forces,SceneVolumes* volumes,
+                SceneParticles* particles=nullptr,bool standalone=false,SceneArticulations* links=nullptr,
+                const Buffer* prescribedStatus=nullptr,PxU32 nodes=0,bool frictionEveryIteration=false);
     bool active() const { return frame || group; }
     bool run(PxU32& error,SceneVolumes* volumes=nullptr);
 };

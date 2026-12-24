@@ -119,12 +119,12 @@ bool SurfaceSimulation::iterate(VkCommandBuffer cmd,const SurfaceTime& time,PxU3
         if(!collision.solve(substeps)) return false;
     }
     if(!energy()) return false;
-    if(island) island->snapshot();
+    if(island && !island->snapshot()) return false;
     pins.count(cmd);
     if(pins.attach(cmd))
     {
         island->applyAnchors();
-        island->refresh();
+        if(!island->refresh()) return false;
     }
     pins.apply(cmd);
     if(island) island->apply();

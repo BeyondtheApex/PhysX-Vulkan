@@ -3026,10 +3026,21 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 		{
 			// Reject incompatible bindings before mutating scratch, frame state or task dependencies.
 			syncMaterialEvents();
+			if(mArticulations.size() && mPBDParticleSystems.size() && (mDeformableSurfaces.size() || mDeformableVolumes.size()))
+				return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan FEM, articulation and particle coupling is not connected.");
+			const auto supportsLinkShapes=[this](const auto& supported)
+			{
+				for(PxU32 t=0;t<mArticulations.size();++t)
+				{
+					auto* tree=mArticulations.getEntries()[t];
+					NpArticulationLink*const* links=static_cast<NpArticulationReducedCoordinate*>(tree)->getLinks();
+					for(PxU32 i=0;i<tree->getNbLinks();++i)
+						if(!supported(links[i])) return false;
+				}
+				return true;
+			};
 			if(mDeformableSurfaces.size())
 			{
-				if(mArticulations.size())
-					return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan surface coupling is not connected.");
 				auto supportsSurfaceShapes=[](const auto* fixed)
 				{
 					const auto& shapes=fixed->getShapeManager();
@@ -3051,7 +3062,9 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 				for(const auto* fixed:mRigidStatics)
 					if(!supportsSurfaceShapes(fixed))
 						return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported static shape for surface simulation.");
-				bool dynamicBodies=false;
+				if(!supportsLinkShapes(supportsSurfaceShapes))
+					return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported Vulkan link geometry for surface simulation.");
+				bool dynamicBodies=mArticulations.size()!=0;
 				for(const auto* body:mRigidDynamics)
 				{
 					if(body->getCore().getActorFlags() & PxActorFlag::eDISABLE_SIMULATION) continue;
@@ -3064,8 +3077,6 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 			}
 			if(mDeformableVolumes.size())
 			{
-				if(mArticulations.size() && mPBDParticleSystems.size())
-					return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan volume, articulation and particle coupling is not connected.");
 				// Reject unsupported simulation geometry before starting a step.
 				// A failure in the island task would permanently invalidate the scene.
 				const auto supportsShapes=[](const auto* actor)
@@ -3091,14 +3102,8 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 					if(!supportsShapes(actor))
 						return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported Vulkan rigid geometry for deformable volumes.");
 				}
-				for(PxU32 t=0;t<mArticulations.size();++t)
-				{
-					auto* tree=mArticulations.getEntries()[t];
-					NpArticulationLink*const* links=static_cast<NpArticulationReducedCoordinate*>(tree)->getLinks();
-					for(PxU32 i=0;i<tree->getNbLinks();++i)
-						if(!supportsShapes(links[i]))
-							return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported Vulkan link geometry for deformable volumes.");
-				}
+				if(!supportsLinkShapes(supportsShapes))
+					return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported Vulkan link geometry for deformable volumes.");
 				if(!vk::captureVolume(*mScene.getDynamicsContext(),*this,mDeformableVolumes.getEntries(),
                                       mDeformableVolumes.size(),elapsedTime)) return false;
 			}

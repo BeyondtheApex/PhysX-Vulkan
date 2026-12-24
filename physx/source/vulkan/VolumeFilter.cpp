@@ -4,7 +4,6 @@
 #include "foundation/PxHashMap.h"
 #include "NpDeformableVolume.h"
 #include "NpActor.h"
-#include "NpRigidDynamic.h"
 #include "NpDeformableSurface.h"
 #include "GuTriangleMesh.h"
 #include "geometry/PxTriangleMeshGeometry.h"
@@ -143,7 +142,8 @@ static PxDeformableElementFilter* createSurfaceFilter(const PxDeformableElementF
     auto* volume=other && other->getConcreteType()==PxConcreteType::eDEFORMABLE_VOLUME?
         static_cast<NpDeformableVolume*>(other):nullptr;
     if(!other || (!pair && !volume && ((other->getConcreteType()!=PxConcreteType::eRIGID_STATIC &&
-       other->getConcreteType()!=PxConcreteType::eRIGID_DYNAMIC) ||
+       other->getConcreteType()!=PxConcreteType::eRIGID_DYNAMIC &&
+       other->getConcreteType()!=PxConcreteType::eARTICULATION_LINK) ||
        data.groupElementCounts[1-side].count || data.groupElementIndices[1-side].count)))
     {
         invalid("Expected a surface, volume or rigid endpoint without rigid element indices.");
@@ -303,7 +303,7 @@ bool collectSurfacePairs(const SurfaceSelf::Body* bodies,PxU32 count,PxArray<Sur
 }
 
 bool collectSurfaceFilters(NpDeformableSurface& surface,PxArray<PxU32>& bits,PxU64& revision,
-                           const PxArray<const NpRigidDynamic*>& drivers,PxArray<SurfaceFilterKey>& keys)
+                           const PxArray<const PxRigidActor*>& drivers,PxArray<SurfaceFilterKey>& keys)
 {
     auto& state=surface.vulkan();
     for(auto* f:state.filters)
@@ -326,11 +326,11 @@ bool collectSurfaceFilters(NpDeformableSurface& surface,PxArray<PxU32>& bits,PxU
     for(const auto* f:state.filters) if(f->rigid && f->bound)
     {
         PxU32 driver=0;
-        if(f->rigid->getConcreteType()==PxConcreteType::eRIGID_DYNAMIC)
+        if(f->rigid->getConcreteType()!=PxConcreteType::eRIGID_STATIC)
         {
             // Slots are local to this frame. Filtered shapes, removal or
             // reinsertion can renumber them without changing the filters.
-            const auto* at=drivers.find(static_cast<const NpRigidDynamic*>(f->rigid));
+            const auto* at=drivers.find(f->rigid);
             if(at==drivers.end()) continue;
             driver=1+PxU32(at-drivers.begin());
         }
@@ -447,7 +447,8 @@ PxDeformableElementFilter* createVolumeFilter(const PxDeformableElementFilterDat
 void orphanRigidFilters(PxRigidActor& endpoint)
 {
     if(endpoint.getConcreteType()!=PxConcreteType::eRIGID_STATIC &&
-       endpoint.getConcreteType()!=PxConcreteType::eRIGID_DYNAMIC) return;
+       endpoint.getConcreteType()!=PxConcreteType::eRIGID_DYNAMIC &&
+       endpoint.getConcreteType()!=PxConcreteType::eARTICULATION_LINK) return;
     auto& actor=NpActor::getFromPxActor(endpoint);
     VolumeFilter* filter=nullptr;
     while(actor.getConnectors(NpConnectorType::eElementFilter,&filter,1))

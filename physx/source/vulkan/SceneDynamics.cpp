@@ -1447,7 +1447,7 @@ bool SceneDynamics::solve()
         {
             SceneVolumes* mixedVolumes=volumes.hasFrame()?&volumes:nullptr;
             if(mixedVolumes && !mixedVolumes->collect(mIslandManager,ll,sdf)) return false;
-            if(!surfaces.couple(solver,pos,vel,substeps,mixedVolumes,shared)) return false;
+            if(!surfaces.couple(solver,pos,vel,substeps,mixedVolumes,shared,false,trees?&articulations:nullptr)) return false;
         }
         else if(volumes.hasDynamics())
         {
@@ -1460,12 +1460,18 @@ bool SceneDynamics::solve()
         }
         else if(!solver.solveContactIsland(pos,vel,substeps,articulations.iterations())) return false;
     }
-    else if(volumes.hasDynamics() && trees)
+    else if(trees && (surfaces.hasDynamics() || volumes.hasDynamics()))
     {
         vkCmdFillBuffer(solver.cmd,buffers[Status].handle,0,4,0);
-        if(!volumes.collect(mIslandManager,ll,sdf) ||
-           !volumes.couple(solver,pos,vel,substeps,nullptr,false,&articulations,&buffers[Status],
-                           capacity,frictionEveryIteration)) return false;
+        SceneVolumes* mixedVolumes=volumes.hasFrame()?&volumes:nullptr;
+        if(mixedVolumes && !mixedVolumes->collect(mIslandManager,ll,sdf)) return false;
+        if(surfaces.hasDynamics())
+        {
+            if(!surfaces.couple(solver,pos,vel,substeps,mixedVolumes,nullptr,false,&articulations,
+                                &buffers[Status],capacity,frictionEveryIteration)) return false;
+        }
+        else if(!volumes.couple(solver,pos,vel,substeps,nullptr,false,&articulations,&buffers[Status],
+                                capacity,frictionEveryIteration)) return false;
     }
     else if(particles.hasLinks)
     {

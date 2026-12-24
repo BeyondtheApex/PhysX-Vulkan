@@ -4,14 +4,15 @@
 #include "SurfaceRows.slangh"
 #ifdef PX_SURFACE_DYNAMIC
 #include "VolumeImpulse.slangh"
-bool lookupRigid(uint key,out uint body,out uint sums)
+bool lookupRigid(uint driver,out uint body,out uint sums,out uint link)
 {
     body=sums=0;
+    link=0xffffffffu;
+    uint key=pins[driver].w;
     if((key&0x80000000u)==0) return true;
     uint node=key&0x7fffffffu;
-    if(node>=p.nodes) { fail(8192); return false; }
-    uint slot=rigidTable[node].x;
-    if(slot==0 || slot>=p.bodies) { fail(8192); return false; }
+    uint slot;
+    if(!volumeSlot(p.nodes,p.bodies,node,pins[driver+2].x,slot,link)) { fail(8192); return false; }
     body=p.nodes+8*slot;
     sums=p.nodes+8*p.bodies+2*slot;
     return true;
@@ -46,8 +47,8 @@ void pin(uint i)
     uint driver=key!=0?motionBase()+5*(key-1):0;
     uint body=0;
 #ifdef PX_SURFACE_DYNAMIC
-    uint sums=0;
-    if(driver!=0 && !lookupRigid(pins[driver].w,body,sums)) return;
+    uint sums=0,link=0xffffffffu;
+    if(driver!=0 && !lookupRigid(driver,body,sums,link)) return;
 #endif
     if(p.stage==1)
     {
@@ -73,6 +74,14 @@ void pin(uint i)
             float3 v=2.f*target;
             precise float3 term=wedge(r.xyz,v)*r.w;
             precise float3 sum=fma(v,fma(r.w,r.w,-.5f).xxx,term);
+            // Preparation runs in the static pass before the island
+            // lookup. A nonzero point.w identifies the link rotation
+            // order in cloth_rigidAttachmentPrepareLaunch.
+            if(pins[base+2].w!=0)
+            {
+                precise float3 axial=v*fma(r.w,r.w,-.5f);
+                sum=fma(wedge(r.xyz,v),r.w.xxx,axial);
+            }
             float3 arm=fma(r.xyz,inner(r.xyz,v).xxx,sum);
             pins[base+2].xyz=asuint(arm);
             target=arm+asfloat(pins[driver].xyz);
@@ -104,7 +113,18 @@ void pin(uint i)
         {
             refs=float(rigidTable[sums+1].w);
             invMass=asfloat(rigidTable[body].w);
-            if(invMass!=0)
+            if(link!=0xffffffffu)
+            {
+                // Links retain world-space angular Jacobians. Deliver
+                // impulses to the tree with unit linear scaling.
+                invMass=1.f;
+                precise float3 unit=float3(linkResponse(p.nodes,p.bodies,link,float3(1,0,0),rx),
+                                           linkResponse(p.nodes,p.bodies,link,float3(0,1,0),ry),
+                                           linkResponse(p.nodes,p.bodies,link,float3(0,0,1),rz))+m;
+                if(!all(isfinite(unit))) { fail(4096); return; }
+                inverse=select(unit>0,1.f/unit,float3(0));
+            }
+            else if(invMass!=0)
             {
                 rx=rotateResponse(body,rx);
                 ry=rotateResponse(body,ry);
@@ -430,7 +450,7 @@ void solve(uint i)
     float3 v=0,omega=0,dx=0,da=0,arm=0;
     float clampPen=p.pen;
 #ifdef PX_SURFACE_DYNAMIC
-    uint body=0,sums=0;
+    uint body=0,sums=0,link=0xffffffffu;
     float mass=0;
 #endif
     if(p.drivers!=0)
@@ -442,7 +462,7 @@ void solve(uint i)
             arm=asfloat(motion.xyz);
             clampPen=max(clampPen,asfloat(pins[base+1].w));
 #ifdef PX_SURFACE_DYNAMIC
-            if(!lookupRigid(pins[base].w,body,sums)) return;
+            if(!lookupRigid(base,body,sums,link)) return;
             if(body!=0)
             {
                 float4 center=asfloat(rigidTable[body]);
@@ -468,7 +488,7 @@ void solve(uint i)
     float invDt=1.f/p.dt;
     float3 rn=wedge(arm,n.xyz);
 #ifdef PX_SURFACE_DYNAMIC
-    if(body!=0) rn=rotateResponse(body,rn);
+    if(body!=0 && link==0xffffffffu) rn=rotateResponse(body,rn);
 #endif
     float vn=inner(v,n.xyz)+inner(omega,rn);
     float cn=max(clampPen,(n.w+inner(rel,n.xyz)+inner(da,rn))*invDt)+vn;
@@ -493,7 +513,9 @@ void solve(uint i)
     if(body!=0)
     {
         refs=float(rigidTable[sums].w);
-        unit=fma(refs,sq(rn)+mass,deformable);
+        float response=sq(rn)+mass;
+        if(link!=0xffffffffu) response=linkResponse(p.nodes,p.bodies,link,n.xyz,rn);
+        unit=fma(refs,response,deformable);
     }
 #endif
     float mult=unit>0?1.f/unit:0;
@@ -502,7 +524,7 @@ void solve(uint i)
     float3 right=tangentAxis(n.xyz),up=wedge(n.xyz,right);
     float3 rt=wedge(arm,right),ru=wedge(arm,up);
 #ifdef PX_SURFACE_DYNAMIC
-    if(body!=0)
+    if(body!=0 && link==0xffffffffu)
     {
         rt=rotateResponse(body,rt);
         ru=rotateResponse(body,ru);
@@ -521,7 +543,11 @@ void solve(uint i)
 #ifdef PX_SURFACE_DYNAMIC
         if(body!=0)
         {
-            float2 response=fma(refs.xx,float2(sq(rt),sq(ru))+mass,deformable.xx);
+            float2 response=float2(sq(rt),sq(ru))+mass;
+            if(link!=0xffffffffu)
+                response=float2(linkResponse(p.nodes,p.bodies,link,right,rt),
+                                linkResponse(p.nodes,p.bodies,link,up,ru));
+            response=fma(refs.xx,response,deformable.xx);
             inverse=select(response>0,1.f/response,float2(0));
         }
 #endif

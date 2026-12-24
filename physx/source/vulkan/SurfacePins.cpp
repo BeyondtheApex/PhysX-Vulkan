@@ -17,7 +17,8 @@
 #include "NpFactory.h"
 #include "NpActor.h"
 #include "PxRigidActor.h"
-#include "NpRigidDynamic.h"
+#include "PxArticulationReducedCoordinate.h"
+#include "PxArticulationLink.h"
 #include "PxMaterial.h"
 #include "foundation/PxInlineArray.h"
 #include "ScActorSim.h"
@@ -29,6 +30,10 @@
 namespace physx { namespace vk {
 namespace {
 using Type=PxDeformableAttachmentTargetType;
+const Sc::BodyCore& driverCore(const PxRigidActor* body)
+{
+    return *getBodyCore(body);
+}
 bool invalid(const char* reason)
 {
     PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Vulkan surface pin: %s",reason);
@@ -57,10 +62,9 @@ public:
     PxU32 side=0,driverId=0,edge=PX_MAX_U32;
     bool triangle=false,world=false,bound=false;
     PxTransform endpoint=PxTransform(PxIdentity);
-    const NpRigidDynamic* driver() const
+    const PxRigidActor* driver() const
     {
-        return rigid && rigid->getConcreteType()==PxConcreteType::eRIGID_DYNAMIC?
-            static_cast<const NpRigidDynamic*>(rigid):nullptr;
+        return getBodyCore(rigid)?rigid:nullptr;
     }
     void refresh() override
     {
@@ -71,7 +75,7 @@ public:
         if(!bound || !rigid) return;
         if(const auto* body=driver())
         {
-            const auto& core=body->getCore();
+            const auto& core=driverCore(body);
             endpoint=core.getBody2Actor();
             if(edge==PX_MAX_U32 && core.getSim()) edge=actor->vulkan().connect(core.getInternalIslandNodeIndex());
         }
@@ -149,7 +153,8 @@ PxDeformableAttachment* createSurfacePin(const PxDeformableAttachmentData& d)
     const PxU32 side=d.actor[0] && d.actor[0]->getConcreteType()==PxConcreteType::eDEFORMABLE_SURFACE?0:1;
     auto* target=d.actor[1-side];
     const bool world=!target && d.type[1-side]==Type::eWORLD;
-    const bool moving=target && target->getConcreteType()==PxConcreteType::eRIGID_DYNAMIC;
+    const bool moving=target && (target->getConcreteType()==PxConcreteType::eRIGID_DYNAMIC ||
+                                 target->getConcreteType()==PxConcreteType::eARTICULATION_LINK);
     const bool rigid=target && d.type[1-side]==Type::eRIGID && (target->getConcreteType()==PxConcreteType::eRIGID_STATIC || moving);
     if(!d.actor[side] || d.actor[side]->getConcreteType()!=PxConcreteType::eDEFORMABLE_SURFACE || (!world && !rigid) ||
        (d.type[side]!=Type::eTRIANGLE && d.type[side]!=Type::eVERTEX))
@@ -208,7 +213,7 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
     drivers.clear();
     movingMask.clear();
     const auto type=PxActorTypeFlag::eRIGID_STATIC|PxActorTypeFlag::eRIGID_DYNAMIC;
-    const PxU32 n=scene.getNbActors(type);
+    const PxU32 n=scene.getNbActors(type),trees=scene.getNbArticulations();
     planes.clear();
     roundShapes.clear();
     boxes.clear();
@@ -216,7 +221,7 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
     hullShapes.clear();
     // A recorded but unpublished buffer belongs to an aborted frame.
     // Its transfers may have run, so collect the geometry again on retry.
-    if(cache && (!n || cache->ready(ctx))) { PX_DELETE(cache); }
+    if(cache && ((!n && !trees) || cache->ready(ctx))) { PX_DELETE(cache); }
     if(cache) cache->begin();
     surfaces=&manager;
     fields.clear();
@@ -228,18 +233,33 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
     // Keep immutable face storage reserved while only planes are present.
     p.tris=faces.size();
     p.planes=p.slots=0;
-    if(!n) return true;
+    if(!n && !trees) return true;
     PxInlineArray<PxActor*,8> bodies;
-    if(!bodies.resize(n,nullptr) || scene.getActors(type,bodies.begin(),n)!=n) return false;
+    if(n && (!bodies.resize(n,nullptr) || scene.getActors(type,bodies.begin(),n)!=n)) return false;
+    if(trees)
+    {
+        PxInlineArray<PxArticulationReducedCoordinate*,4> articulations;
+        if(!articulations.resize(trees,nullptr) ||
+           scene.getArticulations(articulations.begin(),trees)!=trees) return false;
+        PxInlineArray<PxArticulationLink*,8> links;
+        for(auto* tree:articulations)
+        {
+            const PxU32 count=tree->getNbLinks();
+            if(!links.resize(count,nullptr) || tree->getLinks(links.begin(),count)!=count) return false;
+            for(auto* link:links)
+                if(!bodies.pushBack(link)) return false;
+        }
+    }
     auto shader=scene.getFilterShader();
     auto& surface=*actor.getShape();
     for(auto* base:bodies)
     {
         const auto& rigid=static_cast<const PxRigidActor&>(*base);
         if(rigid.getActorFlags()&PxActorFlag::eDISABLE_SIMULATION) continue;
-        const auto* body=rigid.getType()==PxActorType::eRIGID_DYNAMIC?static_cast<const NpRigidDynamic*>(&rigid):nullptr;
+        const auto* body=rigid.getType()==PxActorType::eRIGID_STATIC?nullptr:&rigid;
         PxFilterObjectAttributes attributes=body?PxU32(PxFilterObjectType::eRIGID_DYNAMIC):PxU32(PxFilterObjectType::eRIGID_STATIC);
-        if(body && (body->getCore().getFlags()&PxRigidBodyFlag::eKINEMATIC)) attributes|=PxFilterObjectFlag::eKINEMATIC;
+        if(rigid.getType()==PxActorType::eARTICULATION_LINK) attributes=PxFilterObjectType::eARTICULATION;
+        else if(body && (driverCore(body).getFlags()&PxRigidBodyFlag::eKINEMATIC)) attributes|=PxFilterObjectFlag::eKINEMATIC;
         PxU32 driver=0;
         const PxU32 count=rigid.getNbShapes();
         PxInlineArray<PxShape*,8> shapes;
@@ -266,10 +286,10 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
             // Match Sc::ShapeSimBase::getAbsPoseAligned. Converting to actor
             // space first changes the contact point for offset mass frames.
             PX_ALIGN(16, PxTransform) t;
-            if(body && !body->getCore().getCore().hasIdtBody2Actor())
+            if(body && !driverCore(body).getCore().hasIdtBody2Actor())
             {
                 const auto& local=static_cast<const NpShape*>(shape)->getCore().getShape2Actor();
-                Cm::getDynamicGlobalPoseAligned(body->getCore().getBody2World(),local,body->getCore().getBody2Actor(),t);
+                Cm::getDynamicGlobalPoseAligned(driverCore(body).getBody2World(),local,driverCore(body).getBody2Actor(),t);
             }
             else t=rigid.getGlobalPose()*shape->getLocalPose();
             PxMaterial* m=nullptr;
@@ -427,7 +447,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
         // A body without contact shapes still drives its pins.
         if(const auto* body=pin->driver())
         {
-            if(!body->getCore().getSim() || pin->edge==PX_MAX_U32) return invalid("Pin target is outside simulation.");
+            if(!driverCore(body).getSim() || pin->edge==PX_MAX_U32) return invalid("Pin target is outside simulation.");
             const auto* it=drivers.find(body);
             if(it==drivers.end())
             {
@@ -453,31 +473,37 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     PxInlineArray<Motion,8> motions;
     for(const auto* body:drivers)
     {
-        const auto& c=body->getCore().getCore();
+        const auto& c=driverCore(body).getCore();
         Motion motion={c.body2World.p,PxU32(c.lockFlags),PxVec4(c.linearVelocity,c.maxPenBias),
                        c.angularVelocity,0,PxVec4(0.f),PxVec4(0.f)};
         if(!(c.mFlags&PxRigidBodyFlag::eKINEMATIC))
         {
-            if(body->getCore().isSleeping())
+            if(driverCore(body).isSleeping())
             {
                 motion.linear=PxVec4(0,0,0,c.maxPenBias);
                 motion.angular=PxVec3(0.f);
             }
             else
             {
-                const auto node=body->getCore().getInternalIslandNodeIndex().index();
+                const auto id=driverCore(body).getInternalIslandNodeIndex();
+                const auto node=id.index();
                 if(!island || node>=island->nodes() || node>=0x80000000u)
                     return invalid("Awake surface contact body has no rigid solver slot.");
                 motion.locks=0x80000000u|node;
+                // The island supplies angular velocity for active bodies.
+                // The local angular row instead identifies the link within
+                // its tree. A plain rigid body always has tag zero.
+                const PxU32 tag=id.isArticulation()?id.linkData():0;
+                PxMemCopy(&motion.angular.x,&tag,sizeof(tag));
                 dynamic=true;
-                const auto& previous=body->getCore().getSim()->getLowLevelBody().getLastCCDTransform();
+                const auto& previous=driverCore(body).getSim()->getLowLevelBody().getLastCCDTransform();
                 if(!(previous==c.body2World))
                 {
                     // Initial shape transforms come from ShapeSimBase. Once
                     // integrated, round shape centers follow getAbsPose in
                     // updateCacheAndBound.cuh. Dynamic velocities and deltas
                     // live in the island table, leaving these lanes available.
-                    const auto& local=body->getCore().getBody2Actor();
+                    const auto& local=driverCore(body).getBody2Actor();
                     const auto& q=c.body2World.q;
                     motion.linear=PxVec4(local.p,c.maxPenBias);
                     motion.dx=PxVec4(q.x,q.y,q.z,q.w);
@@ -534,8 +560,9 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
             auto& motion=motions[pin->driverId-1];
             ++motion.refs;
             exchangePins|=(motion.locks&0x80000000u)!=0;
-            const auto& q=pin->driver()->getCore().getCore().body2World.q;
-            row.point=PxVec4(pin->endpoint.transformInv(pin->pose.transform(e.point)),0);
+            const auto& q=driverCore(pin->driver()).getCore().body2World.q;
+            row.point=PxVec4(pin->endpoint.transformInv(pin->pose.transform(e.point)),
+                             pin->rigid->getConcreteType()==PxConcreteType::eARTICULATION_LINK?1.f:0.f);
             row.prepared=PxVec4(q.x,q.y,q.z,q.w);
         }
         else
