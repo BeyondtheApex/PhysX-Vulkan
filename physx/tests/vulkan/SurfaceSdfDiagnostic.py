@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Run isolated cloth/SDF controls. The resulting traces are not stock CUDA.
+"""Run isolated cloth/SDF or convex cap controls. The resulting traces are not stock CUDA.
 
 Use a Release Ninja reference build, its SurfacePinReference executable,
 and a new output directory. Leave the official sources and binaries intact.
@@ -25,11 +25,20 @@ def split(command):
         ctypes.windll.kernel32.LocalFree(vec)
 
 
-def prepare(build, folder, vertex, normal, reflection, arch):
+def prepare(build, folder, vertex, normal, reflection, arch, cap=False):
     units = json.loads((build / 'compile_commands.json').read_text(encoding='utf8'))
     unit, = (u for u in units if Path(u['file']).name == 'femClothPrimitives.cu')
     source = Path(unit['file'])
     text = source.read_text(encoding='utf8')
+    if cap:
+        # When lane 31 survives reduction the ballot is a negative signed int.
+        # The indexer already reserved the output rows. The original positive
+        # check then skips writes for every lane, leaving those rows stale.
+        begin = text.index('static __device__ void convexTriangleContactGen(')
+        end = text.index('void clothConvexCollision(', begin)
+        key = 'if (mask > 0 && indexer.hasContact())'
+        pos = text.index(key, begin, end)
+        text = text[:pos] + key.replace('> 0', '!= 0') + text[pos+len(key):]
     kernel = text.index('void cloth_sdfMeshContactGenLaunch(')
     if vertex:
         key = 'computeBarycentric(v0, v1, v2, pos, tBarycentric);'
@@ -96,13 +105,16 @@ def main():
     parser.add_argument('--normal', action='store_true')
     parser.add_argument('--reflection', action='store_true')
     parser.add_argument('--face-only', action='store_true', help='Use the separate Cartesian face probe as reference')
+    parser.add_argument('--cap', action='store_true', help='Test the signed ballot guard on the 32-sided convex cap')
     args = parser.parse_args()
-    if not (args.vertex or args.normal or args.reflection):
+    if args.cap and (args.vertex or args.normal or args.reflection or args.face_only):
+        parser.error('--cap uses SurfacePinReference and cannot be combined with SDF controls')
+    if not (args.cap or args.vertex or args.normal or args.reflection):
         parser.error('select at least one diagnostic option')
     folder = args.output.resolve()
     exe = args.reference.resolve(strict=True)
     folder.mkdir(parents=True, exist_ok=False)
-    prepare(args.build.resolve(strict=True), folder, args.vertex, args.normal, args.reflection, args.arch)
+    prepare(args.build.resolve(strict=True), folder, args.vertex, args.normal, args.reflection, args.arch, args.cap)
     for name in (exe.name, 'PhysX_64.dll', 'PhysXCommon_64.dll', 'PhysXFoundation_64.dll', 'PhysXCooking_64.dll'):
         shutil.copy2(exe.parent / name, folder)
     manifest = {'vertex': args.vertex, 'normal': args.normal, 'reflection': args.reflection, 'arch': args.arch, 'sha256': {}}
@@ -113,7 +125,12 @@ def main():
         manifest['sha256'][log.name] = hashlib.sha256(log.read_bytes()).hexdigest()
         (folder / 'diagnostic.json').write_text(json.dumps(manifest, indent=2), encoding='utf8')
         raise SystemExit(result.returncode)
-    for i, name in enumerate(('fieldsurface','fieldnet','maskfieldsurface','maskfieldnet'), 42):
+    if args.cap:
+        manifest['cap'] = True
+        cases = [(24, 'cap')]
+    else:
+        cases = enumerate(('fieldsurface','fieldnet','maskfieldsurface','maskfieldnet'), 42)
+    for i, name in cases:
         trace = folder / f'control-{name}-v1.ref'
         subprocess.run([folder / exe.name, trace, str(i)], cwd=folder, check=True)
         count = 308 if 'net' in name else 44
