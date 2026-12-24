@@ -63,7 +63,82 @@ def check(path):
     print("FEM sleep: 28 motion cases and 12 pair callback scans passed")
 
 
+def check_anchor(path, detached):
+    modes = (0, 1, 2, 3, 8, 9, 10, 11) if detached else range(8)
+    with path.open("rb") as src:
+        for mode in modes:
+            width = 72 if mode & 2 else 44
+            # Move, release, remove rigid actor, release volume-volume attachment.
+            count = 2 if detached else 2 + (mode < 4) + (mode in (2, 3))
+            for op in range(count):
+                actors = 2 if op == 3 else 1
+                rows = read(src, 4 + width * actors)
+                sleep = 4 if mode & 8 else 3
+                wake = 12 if detached else 7
+                for i in range(actors):
+                    key = mode, op, i
+                    start = 4 + i * width
+                    body = [row[start:start + width] for row in rows]
+                    require(body[sleep - 1][-1] == 0 and body[sleep][-1] == 1, (key, "sleep timing"))
+                    for frame in range(sleep + 1, wake):
+                        require(body[frame] == body[sleep], (key, frame, "sleeping state changed"))
+                    counter, asleep = rows[wake][2*i:2*i + 2]
+                    require(abs(counter - .4) < 1e-6 and not asleep and not body[wake][-1],
+                            (key, "missing immediate wake"))
+                    if op == 0:
+                        require(body[wake][0] > body[sleep][0], (key, "target ignored"))
+                    else:
+                        require(body[wake + 1][1] < body[sleep][1], (key, "gravity ignored"))
+        require(src.tell() == (63488 if detached else 98304) and not src.read(1), "wrong file size")
+    print("FEM detached controls passed" if detached else "FEM live attachment controls passed")
+
+
+def check_particles(path):
+    with path.open("rb") as src:
+        for mode in range(8):
+            rows = read(src, 60)
+            cloth = [row[:36] + row[52:] for row in rows]
+            impact = (mode & 6) == 2
+            wake = 7 if impact else 12
+            require(cloth[2][-1] == 0 and cloth[3][-1] == 1, (mode, "sleep timing"))
+            for frame in range(4, wake):
+                require(cloth[frame] == cloth[3], (mode, frame, "sleeping state changed"))
+            require(cloth[wake][-1] == 0, (mode, "missing wake"))
+            if impact:
+                require(cloth[7][:-1] == cloth[6][:-1], (mode, "advanced on pair creation"))
+                require(cloth[8][2] > cloth[7][2] and rows[8][38] < rows[7][38],
+                        (mode, "particle response"))
+            else:
+                require(cloth[12][1] < cloth[11][1], (mode, "gravity ignored"))
+        require(src.tell() == 30720 and not src.read(1), "wrong file size")
+    print("FEM particle controls passed")
+
+
+def check_late(path):
+    with path.open("rb") as src:
+        for mode in (4, 5, 6, 7, 12, 13, 14, 15):
+            width = 72 if mode & 2 else 44
+            rows = read(src, width + 16)
+            a = [row[:width] for row in rows]
+            b = [row[width:] for row in rows]
+            require(a[3][-1] == 1 and a[3] == a[6], (mode, "unexpected sleep state"))
+            require(a[7][-1] == 0 and a[7][:-1] == a[6][:-1], (mode, "late rigid wake timing"))
+            require(b[6][-2] == 0 and b[7][-2] == int(not mode & 8), (mode, "callback timing"))
+            require(a[8][2] > a[7][2] and b[8][2] < b[7][2], (mode, "no impact response"))
+        require(src.tell() == 37888 and not src.read(1), "wrong file size")
+    print("FEM late insertion controls passed")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path)
-    check(parser.parse_args().capture)
+    parser.add_argument("--suite", choices=("base", "anchor", "detached", "particles", "late"), default="base")
+    args = parser.parse_args()
+    if args.suite == "base":
+        check(args.capture)
+    elif args.suite == "late":
+        check_late(args.capture)
+    elif args.suite == "particles":
+        check_particles(args.capture)
+    else:
+        check_anchor(args.capture, args.suite == "detached")
