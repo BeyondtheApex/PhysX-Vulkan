@@ -49,8 +49,8 @@ bool VolumeParticles::prepare(VkCommandBuffer cmd,const VolumePairs::Body* bodie
             const auto& b=bodies[i];
             if(!b.actor || b.actor->getNpScene()!=scene || !b.actor->getShape()) return false;
             const auto flags=femPairFlags(s.actor->getCore(),b.actor->getCore());
-            if(!flags) continue;
-            if(flags!=PxPairFlag::eCONTACT_DEFAULT || !b.tree || !b.next || !b.work ||
+            if(!useFemContact(flags)) continue;
+            if(!b.tree || !b.next || !b.work ||
                b.tree->tetCount()!=b.faces || b.tree->vertexCount()!=b.collision ||
                b.next->size<16*(2ull*b.vertices+b.collision) || b.work->size<16*(1+2ull*b.vertices))
                 return false;

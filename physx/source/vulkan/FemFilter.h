@@ -6,6 +6,14 @@
 #include "ScShapeInteraction.h"
 
 namespace physx { namespace vk {
+// PxgNphaseImplementationContext registers FEM kernels only for discrete
+// pairs without contact modification. They write FEM constraints directly
+// and do not use the rigid solver or publish rigid touch reports.
+inline bool useFemContact(PxU32 flags)
+{
+    return (flags&PxPairFlag::eDETECT_DISCRETE_CONTACT)!=0 && !(flags&PxPairFlag::eMODIFY_CONTACTS);
+}
+
 // The scene's narrow phase owns filter callbacks, pair IDs, eKILL,
 // suppressed markers and statusChange. Read the live interaction once
 // broad phase has finished, without invoking the application a second time.

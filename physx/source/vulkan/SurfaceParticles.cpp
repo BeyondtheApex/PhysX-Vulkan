@@ -93,8 +93,7 @@ bool SurfaceParticles::prepare(VkCommandBuffer target,const SurfaceLinks::Body* 
             const PxU32 start=faces;
             faces+=size;
             const auto flags=femPairFlags(system.actor->getCore(),bodies[j].actor->getCore());
-            if(!flags || !size) continue;
-            if(flags!=PxPairFlag::eCONTACT_DEFAULT) return invalid("Unsupported pair flags.");
+            if(!useFemContact(flags) || !size) continue;
             if(!pairs.pushBack(Pair{start,size,shape.getContactOffset(),shape.getRestOffset()})) return false;
             contacts+=PxU32(PxMin<PxU64>(limit-contacts,PxU64(size)*system.active));
         }

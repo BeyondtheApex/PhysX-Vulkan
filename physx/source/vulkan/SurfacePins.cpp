@@ -297,7 +297,7 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
                                          scene.getFilterShaderData(),scene.getFilterShaderDataSize());
                 if((result & (PxFilterFlag::eKILL | PxFilterFlag::eSUPPRESS)) || !flags) continue;
             }
-            if(flags!=PxPairFlag::eCONTACT_DEFAULT) return invalid("Unsupported surface contact pair flags.");
+            if(!useFemContact(PxU32(flags))) continue;
             // Match Sc::ShapeSimBase::getAbsPoseAligned. Converting to actor
             // space first changes the contact point for offset mass frames.
             PX_ALIGN(16, PxTransform) t;

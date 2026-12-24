@@ -422,8 +422,7 @@ struct SceneSurfaces::Group : PxUserAllocated
             for(PxU32 j=0;j<i;++j)
             {
                 const auto flags=femPairFlags(frames[i]->actor.getCore(),frames[j]->actor.getCore());
-                if(flags && flags!=PxPairFlag::eCONTACT_DEFAULT) return reject("unsupported surface pair flags.");
-                if(!flags)
+                if(!useFemContact(flags))
                 {
                     blocked[words*i+(j>>5)]|=1u<<(j&31);
                     blocked[words*j+(i>>5)]|=1u<<(i&31);

@@ -275,6 +275,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CORE_FILTER') SurfaceCoreClient surface_core_filter surface-core-filter-v1.ref 184320
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CORE_HEIGHTFIELD') ConvexCoreMeshClient convex_core_heightfield convex-core-heightfield-v1.ref 301056
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CORE_HEIGHTFIELD' + '/DTEST_CORE_MESH_MIXED') ConvexCoreMeshClient convex_core_heightfield_mixed convex-core-heightfield-mixed-v1.ref 51712
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags FemPairFlagsClient fem_pair_flags fem-pair-flags-v1.ref 80640
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248

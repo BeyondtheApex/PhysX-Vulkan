@@ -536,8 +536,7 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll,Scene
             for(auto* frame:frames)
             {
                 const auto flags=femPairFlags(surface->getCore(),frame->actor.getCore());
-                if(!flags) continue;
-                if(flags!=PxPairFlag::eCONTACT_DEFAULT) return reject("unsupported surface-volume pair flags.");
+                if(!useFemContact(flags)) continue;
                 if(!surfacePairs.pushBack(SurfaceVolumePair{surface,&frame->actor})) return false;
             }
         }
@@ -556,7 +555,7 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll,Scene
             // Attachment edges have no shape interaction. Their constraints
             // are collected directly from the volume's live attachment list.
             const PxU32 flags=pair?PxU32(pair->getPairFlags()):0;
-            if((flags&PxPairFlag::eDETECT_DISCRETE_CONTACT) && (flags&PxPairFlag::eSOLVE_CONTACT))
+            if(useFemContact(flags))
             {
                 const bool first=pair->getActor0().getActorType()==PxActorType::eDEFORMABLE_VOLUME;
                 auto& source=first?pair->getActor0():pair->getActor1();
