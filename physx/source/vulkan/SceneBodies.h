@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "ComputePass.h"
+#include "foundation/PxHashMap.h"
 #include "TgsFrame.h"
 
 namespace physx { namespace vk {
@@ -42,6 +43,35 @@ class SceneBodies
     void dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count,float invDt=0.f);
 
 public:
+    // CUDA's Direct GPU API updates PxgBodySim velocities. Its kinematic
+    // solver inputs come from a separate CPU upload in gpuMemDmaUpBodyData.
+    // Keep only explicitly written components in the Direct snapshot.
+    struct KinematicVelocity
+    {
+        PxVec3 linear=PxVec3(0),angular=PxVec3(0);
+        PxU32 mask=0;
+    };
+    bool reserveKinematics(PxU32 n)
+    {
+        // Reserve before dispatch, including space for hash load factor.
+        return n==0 || kinematic.reserve(2*(kinematic.size()+n));
+    }
+    void writeKinematic(PxU32 node,const PxVec3* linear,const PxVec3* angular)
+    {
+        auto& v=kinematic[node];
+        if(linear) { v.linear=*linear; v.mask|=1; }
+        if(angular) { v.angular=*angular; v.mask|=2; }
+    }
+    const KinematicVelocity* readKinematic(PxU32 node) const
+    {
+        if(!kinematic.size()) return nullptr;
+        const auto* found=kinematic.find(node);
+        return found?&found->second:nullptr;
+    }
+    void eraseKinematic(PxU32 node,PxU32 mask)
+    {
+        if(!(kinematic[node].mask&=~mask)) kinematic.erase(node);
+    }
     explicit SceneBodies(Context& ctx) : exchange(ctx) {}
     ~SceneBodies();
     bool init();
@@ -69,5 +99,7 @@ public:
     }
     PxU32 reportedBodies() const { return reportCount; }
     PxU32 uploadedRows() const { return rows; }
+private:
+    PxHashMap<PxU32,KinematicVelocity> kinematic{0};
 };
 } }

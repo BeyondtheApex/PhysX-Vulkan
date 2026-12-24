@@ -9,8 +9,19 @@
 #include "ScScene.h"
 #include "PxsSimulationController.h"
 #include "ScArticulationSim.h"
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "vulkan/SceneDynamics.h"
+#endif
 
 using namespace physx;
+
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+static void invalidateDirectVelocity(Sc::BodySim* sim, PxU32 mask, bool reset = false)
+{
+	if(sim && sim->getScene().isUsingVulkanDynamics())
+		vk::invalidateDirectVelocity(*sim->getScene().getDynamicsContext(), *sim, mask, reset);
+}
+#endif
 
 static void gpu_updateBodySim(Sc::BodyCore& bodyCore)
 {
@@ -90,6 +101,10 @@ void Sc::BodyCore::setCMassLocalPose(const PxTransform& newBody2Actor)
 
 void Sc::BodyCore::setLinearVelocity(const PxVec3& v, bool skipBodySimUpdate)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(!skipBodySimUpdate)
+		invalidateDirectVelocity(getSim(), 1);
+#endif
 	mCore.linearVelocity = v;
 
 	PX_ASSERT(!skipBodySimUpdate || (getFlags() & PxRigidBodyFlag::eKINEMATIC));
@@ -100,6 +115,10 @@ void Sc::BodyCore::setLinearVelocity(const PxVec3& v, bool skipBodySimUpdate)
 
 void Sc::BodyCore::setAngularVelocity(const PxVec3& v, bool skipBodySimUpdate)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(!skipBodySimUpdate)
+		invalidateDirectVelocity(getSim(), 2);
+#endif
 	mCore.angularVelocity = v;
 
 	PX_ASSERT(!skipBodySimUpdate || (getFlags() & PxRigidBodyFlag::eKINEMATIC));
@@ -503,6 +522,9 @@ bool Sc::BodyCore::isSleeping() const
 
 void Sc::BodyCore::putToSleep()
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	invalidateDirectVelocity(getSim(), 3, true);
+#endif
 	mCore.linearVelocity = PxVec3(0.0f);
 	mCore.angularVelocity = PxVec3(0.0f);
 
@@ -560,6 +582,9 @@ void Sc::BodyCore::setKinematicTarget(const PxTransform& p, PxReal wakeCounter)
 	PX_ASSERT(mCore.mFlags & PxRigidBodyFlag::eKINEMATIC);
 	Sc::BodySim* sim = getSim();
 	PX_ASSERT(sim);
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	invalidateDirectVelocity(sim, 3);
+#endif
 	sim->setKinematicTarget(p);
 	wakeUp(wakeCounter);
 }

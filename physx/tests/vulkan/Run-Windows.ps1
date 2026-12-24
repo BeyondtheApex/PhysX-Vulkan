@@ -280,6 +280,9 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags FemTriggerClient fem_trigger fem-trigger-v1.ref 35712
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags RigidPairFlagsClient rigid_pair_flags rigid-pair-flags-v1.ref 11520
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CORE_HEIGHTFIELD' + '/DTEST_CORE_FIELD_RELIEF') ConvexCoreMeshClient convex_core_heightfield_relief convex-core-heightfield-relief-v1.ref 301056
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags KinematicDirectClient direct_kinematic direct-kinematic-v1.ref 57600
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_KINEMATIC_REBIND') KinematicDirectClient direct_kinematic_rebind_case direct-kinematic-rebind-case-v1.ref 23040
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_KINEMATIC_CPU_TARGET') KinematicDirectClient direct_kinematic_target direct-kinematic-target-v1.ref 11520
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248

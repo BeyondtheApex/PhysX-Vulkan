@@ -49,7 +49,9 @@ void main(uint3 tid:SV_DispatchThreadID)
     uint meta=1+p.nodes+p.stride*node;
     uint4 header=packet[meta];
     if(header.x==0) { InterlockedOr(packet[0].x,1u<<24); return; }
-    if((header.y&2)!=0 && (p.linear!=none || p.angular!=none || p.force!=none || p.torque!=none))
+    // Direct velocity edits are separate from prescribed kinematic
+    // motion. External loads still require a dynamic target.
+    if((header.y&2)!=0 && (p.force!=none || p.torque!=none))
     {
         InterlockedOr(packet[0].x,1u<<28); return;
     }

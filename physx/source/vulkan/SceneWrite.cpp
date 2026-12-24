@@ -60,9 +60,11 @@ bool SceneWrite::init()
     return create(code,sizeof(code),sizeof(Params),4);
 }
 
-bool SceneWrite::prepare(NpScene& scene,const SceneBodies& bodies,SceneShapes& shapes,const Params& p)
+bool SceneWrite::prepare(NpScene& scene,SceneBodies& bodies,SceneShapes& shapes,const Params& p)
 {
     const bool pose=p.offsets[0]!=PX_MAX_U32,torque=p.offsets[4]!=PX_MAX_U32;
+    const bool velocity=p.offsets[1]!=PX_MAX_U32 || p.offsets[2]!=PX_MAX_U32;
+    PxU32 kinematic=0;
     if(pose) shapes.beginWrite();
     const auto& actors=scene.getVulkanDynamics();
     auto* words=static_cast<PxU32*>(packet.mapped);
@@ -78,6 +80,7 @@ bool SceneWrite::prepare(NpScene& scene,const SceneBodies& bodies,SceneShapes& s
         if(dst[0]) return false;
         dst[0]=i+1;
         dst[1]=PxU32(bodies.hasBody(node)) | (core.getFlags() & PxRigidBodyFlag::eKINEMATIC ? 2u : 0u);
+        if(velocity && (dst[1]&2)) ++kinematic;
         const PxReal invMass=core.getInverseMass();
         PxMemCopy(dst+2,&invMass,4);
         if(pose)
@@ -90,7 +93,7 @@ bool SceneWrite::prepare(NpScene& scene,const SceneBodies& bodies,SceneShapes& s
         else if(torque) PxMemCopy(dst+4,&core.getBody2World().q,16);
         if(torque) PxMemCopy(dst+4*(p.stride-1),&core.getInverseInertia(),12);
     }
-    return true;
+    return bodies.reserveKinematics(PxMin(kinematic,p.count));
 }
 
 void SceneWrite::publish(NpScene& scene,SceneBodies& bodies,const Params& p)
@@ -125,6 +128,11 @@ void SceneWrite::publish(NpScene& scene,SceneBodies& bodies,const Params& p)
             manager.markActorForSQUpdate(scene.getSQAPI(),actor);
             if(manager.getPruningStructure()) manager.getPruningStructure()->invalidate(&actor);
             publishWrittenShapes(scene.getScScene(),sim);
+        }
+        if(core.getFlags()&PxRigidBodyFlag::eKINEMATIC)
+        {
+            if(lin || ang) bodies.writeKinematic(r.node,lin?&r.linear:nullptr,ang?&r.angular:nullptr);
+            continue;
         }
         if(lin) core.setLinearVelocity(r.linear);
         if(ang) core.setAngularVelocity(r.angular);

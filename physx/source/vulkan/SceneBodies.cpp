@@ -204,6 +204,7 @@ void SceneBodies::publish()
     for(PxU32 i=start;i<slots.size();++i)
     {
         const PxU32 node=slots[i].node;
+        if(kinematic.size()) kinematic.erase(node);
         auto& body=mirror[node];
         const auto& result=results[i-start];
         body.linearMass=result.linearMass;

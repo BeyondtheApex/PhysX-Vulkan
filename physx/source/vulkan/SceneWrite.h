@@ -18,7 +18,7 @@ class SceneWrite final : public ComputePass
     };
     Buffer packet,dummy;
     bool init();
-    bool prepare(NpScene&,const SceneBodies&,SceneShapes&,const Params&);
+    bool prepare(NpScene&,SceneBodies&,SceneShapes&,const Params&);
     void publish(NpScene&,SceneBodies&,const Params&);
 public:
     explicit SceneWrite(Context& context) : ComputePass(context) {}

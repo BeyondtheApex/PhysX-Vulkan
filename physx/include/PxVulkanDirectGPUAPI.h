@@ -241,8 +241,13 @@ PX_C_EXPORT PX_PHYSX_CORE_API bool PxEvaluateVulkanSDFDistances(
 // Same buffers, sizes, byte offsets and index lifetime as PxVulkanRigidRead.
 // Use PxRigidDynamicGPUAPIWriteType as indices into offsets. A batch applies
 // pose, velocities, force and torque in that order. Force and torque replace
-// their own external acceleration components. Only pose can target a
-// kinematic actor. Duplicate targets reject the entire batch.
+// their own external acceleration components. Kinematic actors accept
+// pose and velocity edits. Kinematic velocity edits change Direct API
+// reads only. They neither move the actor nor drive contacts. Setting
+// a kinematic target or removing the actor clears these edits. After a
+// switch to dynamic they apply on the first active step, unless replaced
+// by another velocity write or cleared by explicitly putting it to sleep.
+// Duplicate targets reject the entire batch.
 struct PxVulkanRigidWrite
 {
     VkBuffer indices = VK_NULL_HANDLE;

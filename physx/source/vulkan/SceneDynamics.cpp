@@ -7,6 +7,8 @@
 #include "SceneVolumes.h"
 #include "SceneSurfaces.h"
 #include "NpScene.h"
+#include "NpRigidDynamic.h"
+#include "ScBodySim.h"
 #include "SceneArticulations.h"
 #include "SceneRead.h"
 #include "SceneD6Read.h"
@@ -342,7 +344,35 @@ public:
         return &context==&np.ctx && !hasBroadPhaseError(bp) && reader.wait() &&
                writer.submit(scene,sceneBodies,sceneShapes,request,mIslandManager.getAccurateIslandSim().getNbNodes());
     }
-    void retire(PxU32 node) { sceneBodies.retire(node); }
+    void retire(PxU32 node)
+    {
+        if(sceneBodies.readKinematic(node)) sceneBodies.eraseKinematic(node,3);
+        sceneBodies.retire(node);
+    }
+    void invalidateDirectVelocity(Sc::BodySim& body,PxU32 mask,bool reset)
+    {
+        const PxU32 node=body.getNodeIndex().index();
+        const auto* v=sceneBodies.readKinematic(node);
+        // On dynamic -> kinematic the body is explicitly put to sleep.
+        // The first acceleration sample measures the change to zero
+        // from the previous Direct sample, even if the body never woke.
+        if(reset && body.isKinematic())
+        {
+            auto& actor=*static_cast<NpRigidDynamic*>(body.getPxActor());
+            auto* scene=actor.getNpScene();
+            const PxU32 index=actor.getRigidActorArrayIndex();
+            if(scene && (scene->getFlagsFast()&PxSceneFlag::eENABLE_BODY_ACCELERATIONS) &&
+               index<scene->getRigidDynamicsAccelerations().size())
+            {
+                const auto& core=body.getBodyCore();
+                auto& a=scene->getRigidDynamicsAccelerations()[index];
+                a.mPrevLinVel=v && (v->mask&1)?v->linear:core.getLinearVelocity();
+                a.mPrevAngVel=v && (v->mask&2)?v->angular:core.getAngularVelocity();
+                body.clearInternalFlag(Sc::ActorSim::BF_RESET_ACCELERATION);
+            }
+        }
+        if(v) sceneBodies.eraseKinematic(node,mask);
+    }
     void invalidate(PxU32 id) { sceneShapes.invalidate(id); }
     const RigidShapeResult* integrated(PxU32 id) const
     {
@@ -1250,6 +1280,14 @@ bool SceneDynamics::solve()
             TgsBodySim current;
             packBody(current,b,node<mRigidExternalAccelerations.mArraySize ?
                      mRigidExternalAccelerations.get(node) : PxsRigidBodyExternalAcceleration());
+            // After a kinematic -> dynamic switch, hand the Direct velocity
+            // to the solver on the first active step. A sleeping CPU actor
+            // must keep zero velocity. Only publish() consumes this edit.
+            if(const auto* v=sceneBodies.readKinematic(node))
+            {
+                if(v->mask&1) current.linearMass=pack(v->linear,current.linearMass.w);
+                if(v->mask&2) current.angularClamp=pack(v->angular,current.angularClamp.w);
+            }
             if(!sceneBodies.stage(i,current) || !sceneShapes.collect(b,node)) return false;
         }
     }
@@ -1897,6 +1935,11 @@ bool readDynamics(Dy::Context& dynamics,const NpScene& scene,PxVulkanContext& co
 void retireBody(Dy::Context& dynamics,PxU32 node)
 {
     static_cast<SceneDynamics&>(dynamics).retire(node);
+}
+
+void invalidateDirectVelocity(Dy::Context& dynamics,Sc::BodySim& body,PxU32 mask,bool reset)
+{
+    static_cast<SceneDynamics&>(dynamics).invalidateDirectVelocity(body,mask,reset);
 }
 
 bool writeDynamics(Dy::Context& dynamics,NpScene& scene,PxVulkanContext& context,const PxVulkanRigidWrite& request)

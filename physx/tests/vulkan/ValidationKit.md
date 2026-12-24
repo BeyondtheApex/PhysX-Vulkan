@@ -23,6 +23,12 @@ python -I Validate.py
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
 
+格式 135 加入 `direct_kinematic_target.exe` 和 `direct-kinematic-target-v1.ref`。混用主机运动学目标和 Direct 速度编辑，保留原版 Direct 模式忽略目标造成的差异。
+
+格式 134 加入 `direct_kinematic_rebind_case.exe` 和 `direct-kinematic-rebind-case-v1.ref`。同一运动学刚体移除再加入，跟踪 CUDA Direct 未回写主机位姿与 Vulkan 常规位姿的差异。
+
+格式 133 加入 `direct_kinematic.exe` 和 `direct-kinematic-v1.ref`。对运动学体单独写入线角速度，含切换、接触、回收、部分覆盖和错误事务回滚。
+
 格式 132 加入 `convex_core_heightfield_relief.exe` 和 `convex-core-heightfield-relief-v1.ref`。凸核对负高度斜面背面、起伏交替网格与独立三角孔洞的双求解器接触。
 
 格式 131 加入 `rigid_pair_flags.exe` 和 `rigid-pair-flags-v1.ref`。运行中切换检测、求解和通知标志，逐帧比对刚体速度、接触点、进入、持续和离开。

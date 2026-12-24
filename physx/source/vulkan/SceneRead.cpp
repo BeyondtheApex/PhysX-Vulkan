@@ -86,8 +86,9 @@ bool SceneRead::snapshot(const NpScene& scene,const SceneBodies& bodies,const Pa
         const auto* b=bodies.hasBody(node) ? &bodies.body(node) : nullptr;
         const auto& world=core.getBody2World();
         const auto& local=core.getBody2Actor();
-        const auto& lin=core.getLinearVelocity();
-        const auto& ang=core.getAngularVelocity();
+        const auto* direct=bodies.readKinematic(node);
+        const auto& lin=direct && (direct->mask&1)?direct->linear:core.getLinearVelocity();
+        const auto& ang=direct && (direct->mask&2)?direct->angular:core.getAngularVelocity();
         PxU32 mask=0;
         if(p.offsets[0]!=PX_MAX_U32 && (!b || std::memcmp(&world.q,&b->rotation,16) ||
            std::memcmp(&world.p,&b->position,12) || std::memcmp(&local.q,&b->actorRotation,16) ||
