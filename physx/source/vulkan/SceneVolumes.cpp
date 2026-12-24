@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneVolumes.h"
 #include "SceneVolumeStress.h"
+#include "VolumeTree.h"
+#include "GuBV32.h"
 #include "NpDeformableVolume.h"
 #include "NpScene.h"
 #include "NpShape.h"
@@ -92,6 +94,7 @@ struct SceneVolumes::Frame : public PxUserAllocated
     VolumeMotion pass;
     VolumePlan plan;
     SceneVolumeStress stress;
+    VolumeTree tree;
     Buffer input,upload,state,next,work,report;
     PxInlineArray<VolumePlan::Material,4> cached;
     bool needsUpload=true;
@@ -100,7 +103,7 @@ struct SceneVolumes::Frame : public PxUserAllocated
     float wake=0;
     bool initialized=false,prepared=false,disableSleep=false;
 
-    explicit Frame(NpDeformableVolume& a):actor(a),pass(a.vulkan().ctx),stress(a.vulkan().ctx) {}
+    explicit Frame(NpDeformableVolume& a):actor(a),pass(a.vulkan().ctx),stress(a.vulkan().ctx),tree(a.vulkan().ctx) {}
     ~Frame()
     {
         actor.vulkan().stress={};
@@ -113,6 +116,12 @@ struct SceneVolumes::Frame : public PxUserAllocated
         if(!plan.build(actor.getDeformableVolumeAuxData(),actor.getSimulationMesh(),actor.getCollisionMesh(),
                        materials,count,actor.getCore().getCore().initialRotation,ctx.properties.limits.maxStorageBufferRange))
             return false;
+        const auto* mesh=static_cast<const Gu::TetrahedronMesh*>(actor.getCollisionMesh());
+        const auto* indices=mesh->getGpuTetrahedrons();
+        if(!indices) return false;
+        const auto* bv=static_cast<const Gu::BVTetrahedronMesh*>(mesh)->mGRB_BV32Tree;
+        if(!bv || !tree.build(mesh->getNbVertices(),mesh->getNbTetrahedrons(),indices,mesh->has16BitIndices(),
+                            bv->mNbPackedNodes,bv->mPackedNodes)) return false;
         const auto l=plan.layout();
         const auto& schedule=plan.schedule();
         time.wakeReset=.4f; // PxgSoftBodyCore::finalizeVelocities resets the device counter to 0.4 s.
@@ -208,7 +217,8 @@ struct SceneVolumes::Frame : public PxUserAllocated
         if(!initialized || actor.vulkan().wakeDirty)
             vkCmdUpdateBuffer(cmd,state.handle,l.stateBytes()-16,4,&wake);
         if(!actor.vulkan().streams.gather(cmd,state,l,initialized?mask:PxU32(Field::eALL)) ||
-           !pass.prepare(cmd,l,time,input,state,next,work,&schedule) || !pass.refit(work) ||
+           !pass.prepare(cmd,l,time,input,state,next,work,&schedule) ||
+           !tree.refit(cmd,next,2*l.vertices,work,(flags&VolumeLayout::Speculative)!=0,actor.getShape()->getContactOffset()) ||
            !stress.predict(cmd,l,next,work)) return false;
         for(PxU32 i=0;i<pos;++i)
             if((tgs && !pass.step()) || !pass.solveElastic()) return false;
@@ -222,6 +232,7 @@ struct SceneVolumes::Frame : public PxUserAllocated
         if(!prepared) return true;
         prepared=false;
         if(!pass.finish()) return false;
+        tree.complete();
         if(upload.handle) upload.destroy(pass.device);
         const auto* raw=static_cast<const PxU32*>(report.mapped);
         error=raw[0];
@@ -230,6 +241,7 @@ struct SceneVolumes::Frame : public PxUserAllocated
         std::memcpy(summary,raw+4,sizeof(summary));
         const PxBounds3 bounds(summary[0].getXYZ(),summary[1].getXYZ());
         const float counter=summary[2].x;
+        if(!PxIsFinite(summary[0].w) || summary[0].w<0 || summary[1].w!=summary[0].w) return false;
         if(!bounds.isValid() || bounds.isEmpty() || !PxIsFinite(counter) || counter<0) return false;
         // The private candidate becomes the persistent state only after
         // every validation has succeeded. No extra commit kernel is needed.
@@ -244,6 +256,7 @@ struct SceneVolumes::Frame : public PxUserAllocated
         core.dirty=false;
         if(!disableSleep && raw[15]) actor.vulkan().completed=counter>0?VolumeActor::Wake:VolumeActor::Sleep;
         actor.vulkan().bounds=bounds;
+        actor.vulkan().contactDistance=summary[0].w;
         needsUpload=false;
         initialized=true;
         return true;

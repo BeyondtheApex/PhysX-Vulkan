@@ -195,17 +195,6 @@ bool VolumeMotion::finalize()
     ready=true;
     return true;
 }
-bool VolumeMotion::refit(const Buffer& work)
-{
-    if(!target || ready || !scheduled || !ep.first || advanced || p.layout.bodies!=1 ||
-       !work.handle || work.size<ep.schedule.workBytes(p.layout)+32 || work.size%16) return false;
-    vkCmdFillBuffer(target,work.handle,work.size-32,16,0xffffffffu);
-    vkCmdFillBuffer(target,work.handle,work.size-16,16,0);
-    dispatch(Bounds,p.layout.collision);
-    dispatch(Summary,1);
-    volumeBarrier(target);
-    return true;
-}
 bool VolumeMotion::report(const Buffer& work,const Buffer& candidate,const Buffer& readback)
 {
     if(!target || !ready || !scheduled || p.layout.bodies!=1 || !work.handle ||

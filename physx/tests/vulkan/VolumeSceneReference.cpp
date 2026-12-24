@@ -42,7 +42,7 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     params.buildGPUData=true;
     auto& insert=sdk.getPhysicsInsertionCallback();
     using ExtVolume=PxDeformableVolumeExt;
-    auto* asset=mode>=8?cookSix(params,surface,insert,vox?8:4,mode>=16):
+    auto* asset=mode>=24?cookDenseVolume(params,insert):mode>=8?cookSix(params,surface,insert,vox?8:4,mode>=16):
                     vox?ExtVolume::createDeformableVolumeMesh(params,surface,4,insert):
                     ExtVolume::createDeformableVolumeMeshNoVoxels(params,surface,insert);
     if(!asset) return false;
@@ -138,11 +138,12 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
 }
 int main(int argc,char** argv)
 {
-    const bool stress=argc==4 && std::strcmp(argv[2],"--stress")==0;
+    const bool grid=argc==4 && (std::strcmp(argv[2],"--grid")==0 || std::strcmp(argv[2],"--grid-stress")==0);
+    const bool stress=argc==4 && (std::strcmp(argv[2],"--stress")==0 || std::strcmp(argv[2],"--grid-stress")==0);
     const bool extended=stress || ((argc==3 || argc==4) && std::strcmp(argv[2],"--extended")==0);
     const bool sleep=argc==3 && std::strcmp(argv[2],"--sleep")==0;
     const bool targets=argc==3 && std::strcmp(argv[2],"--targets")==0;
-    if(argc!=2 && !extended && !sleep && !targets) return 1;
+    if(argc!=2 && !grid && !extended && !sleep && !targets) return 1;
     PxDefaultAllocator allocator;
     PxDefaultErrorCallback error;
     auto* foundation=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,error);
@@ -156,7 +157,12 @@ int main(int argc,char** argv)
     bool ok=physics && context && context->contextIsValid() && cpu && !fopen_s(&out,argv[1],"wb");
     FILE* reports=nullptr;
     if(argc==4 && fopen_s(&reports,argv[3],"wb")) ok=false;
-    for(PxU32 i=0;ok && i<(extended?24u:8u);++i) ok=run(*physics,*context,*cpu,i,out,sleep || targets?out:reports,sleep,targets,stress);
+    if(grid)
+    {
+        for(PxU32 i=28;ok && i<=30;i+=2) ok=run(*physics,*context,*cpu,i,out,reports,false,false,stress);
+    }
+    else for(PxU32 i=0;ok && i<(extended?24u:8u);++i)
+        ok=run(*physics,*context,*cpu,i,out,sleep || targets?out:reports,sleep,targets,stress);
     if(reports && std::fclose(reports)) ok=false;
     if(out && std::fclose(out)) ok=false;
     if(cpu) cpu->release();

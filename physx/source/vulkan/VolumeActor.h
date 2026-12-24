@@ -12,6 +12,7 @@ struct VolumeActor
     Context& ctx;
     VolumeStreams streams;
     PxU32 gpuIndex=0xffffffffu;
+    float contactDistance=0;
     PxBounds3 bounds=PxBounds3::empty();
     VolumeElement* element=nullptr;
     VkDescriptorBufferInfo targets={},stress={};

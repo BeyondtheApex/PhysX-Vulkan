@@ -4,9 +4,13 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
 {
     PxU32 info[6];
     if(!stream.read(reinterpret_cast<char*>(info),24) || info[0]!=mode || info[5]!=(sleep?96u:32u)) return false;
-    const bool six=mode>=8,duplicate=mode>=16;
+    const bool grid=mode>=24,six=!grid && mode>=8,duplicate=six && mode>=16;
     const bool fine=(mode&1)!=0,vox=six || fine,tgs=(mode&2)!=0;
-    if(info[2]!=5 || info[4]!=4 || info[1]!=(six && fine?316u:vox?84u:5u) || info[3]!=(six?((fine?972u:192u)+(duplicate?12u:0u)):vox?160u:4u)) return false;
+    if(grid)
+    {
+        if(info[1]!=729 || info[2]!=729 || info[3]!=3072 || info[4]!=3072) return false;
+    }
+    else if(info[2]!=5 || info[4]!=4 || info[1]!=(six && fine?316u:vox?84u:5u) || info[3]!=(six?((fine?972u:192u)+(duplicate?12u:0u)):vox?160u:4u)) return false;
     const PxVec3 points[]={{0,0,0},{1,0,0},{0,1,0},{0,0,1}};
     const PxU32 triangles[]={0,2,1,0,1,3,0,3,2,1,2,3};
     PxSimpleTriangleMesh surface;
@@ -21,7 +25,7 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
     params.buildGPUData=true;
     auto& insert=sdk.getPhysicsInsertionCallback();
     using ExtVolume=PxDeformableVolumeExt;
-    auto* asset=six?cookSix(params,surface,insert,fine?8:4,duplicate):
+    auto* asset=grid?cookDenseVolume(params,insert):six?cookSix(params,surface,insert,fine?8:4,duplicate):
                     vox?ExtVolume::createDeformableVolumeMesh(params,surface,4,insert):
                     ExtVolume::createDeformableVolumeMeshNoVoxels(params,surface,insert);
     if(!asset) return false;
@@ -349,6 +353,15 @@ static bool volumeCooked(PxPhysics& physics,vk::Context& ctx,const std::string& 
     VolumeSceneMaterials table;
     if(!table.run(physics,ctx)) return false;
     const std::string directory=path.substr(0,path.find_last_of("/\\")+1);
+    std::ifstream dense(directory+"volume-grid-v1.ref",std::ios::binary);
+    std::ifstream gridReports(directory+"volume-grid-reports-v1.ref",std::ios::binary);
+    std::ifstream tensors(directory+"volume-grid-stress-v1.ref",std::ios::binary);
+    for(PxU32 mode=28;mode<=30;mode+=2)
+        if(!volumeCookedCase(physics,ctx,dense,gridReports,mode,table,false,false,&tensors)) return false;
+    if(dense.tellg()!=3079344 || gridReports.tellg()!=2048 || tensors.tellg()!=7077888) return false;
+    for(auto* source:{&dense,&gridReports,&tensors})
+        if(source->peek()!=std::char_traits<char>::eof() || source->bad()) return false;
+    std::puts("Volume grid: 64 frames, 559872 dynamic and 1769472 stress components passed");
     std::ifstream stream(directory+"volume-v2.ref",std::ios::binary);
     std::ifstream stress(directory+"volume-scene-stress-v1.ref",std::ios::binary);
     std::ifstream reports(directory+"volume-reports-v1.ref",std::ios::binary);

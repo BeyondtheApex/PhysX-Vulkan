@@ -67,17 +67,18 @@ def build_diagnostic(build, directory):
                     '@' + str(listing)], cwd=build, check=True)
 
 
-def main(build, binary):
+def main(build, binary, grid=False):
     with tempfile.TemporaryDirectory(dir=build) as tmp:
         folder = Path(tmp)
         build_diagnostic(build, folder)
         for name in ('volume.exe', 'PhysX_64.dll','PhysXCommon_64.dll','PhysXFoundation_64.dll','PhysXCooking_64.dll'):
             shutil.copy2(binary / name, folder)
         trace = folder / 'volume-scene-stress-v1.ref'
+        target = 'volume-grid-stress-v1.ref' if grid else trace.name
         for iteration in range(2):
-            state = folder / 'volume-v2.ref'
-            reports = folder / 'volume-reports-v1.ref'
-            subprocess.run([folder / 'volume.exe', state, '--stress', reports], cwd=folder, check=True)
+            state = folder / ('volume-grid-v1.ref' if grid else 'volume-v2.ref')
+            reports = folder / ('volume-grid-reports-v1.ref' if grid else 'volume-reports-v1.ref')
+            subprocess.run([folder / 'volume.exe', state, '--grid-stress' if grid else '--stress', reports], cwd=folder, check=True)
             for output in (state,reports):
                 if output.read_bytes() != (build/output.name).read_bytes():
                     raise ValueError('Stress capture changed the stock CUDA trajectory')
@@ -87,8 +88,8 @@ def main(build, binary):
             if not iteration:
                 previous = data
                 trace.unlink()
-        trace.replace(build/trace.name)
+        trace.replace(build/target)
 
 
 if __name__ == '__main__':
-    main(*(Path(p).resolve(strict=True) for p in sys.argv[1:]))
+    main(*(Path(p).resolve(strict=True) for p in sys.argv[1:3]), grid='--grid' in sys.argv[3:])

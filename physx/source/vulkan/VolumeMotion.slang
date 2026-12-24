@@ -234,62 +234,12 @@ void sleepBody(uint b)
 }
 
 // Optional scene scratch has two extra uint4 rows beyond the solver.
-// Bounds refer to the predicted mesh at broad phase, before projection.
-uint boundStart()
-{
-    uint count,stride;
-    work.GetDimensions(count,stride);
-    return count-2;
-}
-// Order finite IEEE floats as unsigned integer keys.
-uint boundKey(float x)
-{
-    uint u=asuint(x);
-    return u^((u&0x80000000u)!=0?0xffffffffu:0x80000000u);
-}
-uint boundValue(uint u)
-{
-    return u^((u&0x80000000u)!=0?0x80000000u:0xffffffffu);
-}
-groupshared uint lower[3],upper[3];
-void boundsGroup(uint i,uint lane)
-{
-    if(lane<3) { lower[lane]=0xffffffffu; upper[lane]=0; }
-    GroupMemoryBarrierWithGroupSync();
-    if(i<p.m)
-    {
-        float3 x=asfloat(next[2*p.n+i].xyz);
-        if(!all(isfinite(x))) fail(16);
-        [unroll] for(uint k=0;k<3;++k)
-        {
-            uint v=boundKey(x[k]);
-            InterlockedMin(lower[k],v);
-            InterlockedMax(upper[k],v);
-        }
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if(lane<3)
-    {
-        InterlockedMin(work[boundStart()][lane],lower[lane]);
-        InterlockedMax(work[boundStart()+1][lane],upper[lane]);
-    }
-}
-void summary()
-{
-    uint at=boundStart();
-    uint4 lo=work[at],hi=work[at+1];
-    work[at]=uint4(boundValue(lo.x),boundValue(lo.y),boundValue(lo.z),0);
-    work[at+1]=uint4(boundValue(hi.x),boundValue(hi.y),boundValue(hi.z),0);
-}
-
 groupshared uint owner,maximum,status;
 [numthreads(128,1,1)]
 void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
     uint base=group.y*p.row+128*group.x;
     uint i=base+lane;
-    if(p.stage==10) { boundsGroup(i,lane); return; }
-    if(p.stage==11) { if(i==0) summary(); return; }
     if(p.stage==2 || p.stage==7)
     {
         if(lane==0)

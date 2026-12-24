@@ -26,3 +26,33 @@ static PxDeformableVolumeMesh* cookSix(const PxCookingParams& params,const PxSim
     PxDeformableVolumeSimulationDataDesc remap(mapping);
     return PxCreateDeformableVolumeMesh(params,simulation,collision,remap,insert);
 }
+
+// A connected cube with a consistently oriented six-tet decomposition
+// about each cell's main diagonal. It has a multi-level collision BV32.
+static inline PxDeformableVolumeMesh* cookDenseVolume(const PxCookingParams& params,PxInsertionCallback& insert)
+{
+    PxArray<PxVec3> vertices;
+    PxArray<PxU32> indices;
+    constexpr PxU32 side=9,layer=side*side;
+    for(PxU32 z=0;z<side;++z)
+    for(PxU32 y=0;y<side;++y)
+    for(PxU32 x=0;x<side;++x)
+        vertices.pushBack(PxVec3(float(x),float(y),float(z))*.125f);
+    constexpr PxU32 ring[]={1,1+side,side,side+layer,layer,layer+1,1};
+    for(PxU32 z=0;z+1<side;++z)
+    for(PxU32 y=0;y+1<side;++y)
+    for(PxU32 x=0;x+1<side;++x)
+    {
+        const PxU32 start=x+side*y+layer*z;
+        for(PxU32 j=0;j<6;++j)
+        {
+            indices.pushBack(start);
+            indices.pushBack(start+ring[j]);
+            indices.pushBack(start+ring[j+1]);
+            indices.pushBack(start+1+side+layer);
+        }
+    }
+    PxTetrahedronMeshDesc mesh(vertices,indices);
+    PxDeformableVolumeSimulationDataDesc mapping;
+    return PxCreateDeformableVolumeMesh(params,mesh,mesh,mapping,insert);
+}
