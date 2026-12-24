@@ -77,6 +77,13 @@ CoreFace triangleFace(Shape s,float3 dir,float3 witness)
         f.count=coreReduceClip(poly,dir,points);
     }
     if(f.count<2) f.count=0;
+#ifdef CORE_SURFACE_QUERY
+    // The deformable writer reuses the rounded margin vector across
+    // all three triangle vertices before projecting onto the core.
+    precise float3 padding=f.n*asfloat(s.mesh.y);
+    [loop] for(uint i=0;i<f.count;i++) { precise float3 shifted=points[i].xyz+padding; f.pts[i]=shifted; }
+#else
     [loop] for(uint i=0;i<f.count;i++) f.pts[i]=mad(f.n,asfloat(s.mesh.y),points[i].xyz);
+#endif
     return f;
 }
