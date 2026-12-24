@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SurfaceSimulation.h"
 #include "VolumeIsland.h"
+#include <cmath>
 #include <cstring>
 namespace physx { namespace vk {
 SurfaceSimulation::~SurfaceSimulation()
@@ -50,6 +51,36 @@ void SurfaceSimulation::complete()
     combined.plan.complete();
     extra.plan.complete();
     upload.destroy(ctx.device);
+}
+
+// Material edits affect the membrane and its damping. Preserve the contact
+// buffers and TGS history, including the adaptive broad-phase bounds.
+bool SurfaceSimulation::refreshMaterials(VkCommandBuffer cmd,const PxArray<PxU16>& slots,
+                                         const PxArray<SurfaceMaterial>& materials)
+{
+    if(!cmd || slots.size()!=2*triangles) return false;
+    for(const auto& m:materials)
+        if(!m.membrane.isFinite() || m.membrane.x<0 || m.membrane.y<0 || m.membrane.y>=.5f ||
+           m.membrane.z<0 || m.membrane.w<0 || !std::isfinite(m.friction) || m.friction<0) return false;
+    for(auto i:slots) if(i>=materials.size()) return false;
+    PxVec4 values[256];
+    auto update=[&](const Buffer& buffer,PxU32 offset,PxU32 first,PxU32 count,bool damp){
+        for(PxU32 i=0;i<count;i+=256)
+        {
+            const PxU32 size=PxMin(count-i,256u);
+            for(PxU32 j=0;j<size;++j)
+            {
+                const auto& v=materials[slots[first+i+j]].membrane;
+                values[j]=damp?PxVec4(v.w,0,0,0):v;
+            }
+            vkCmdUpdateBuffer(cmd,buffer.handle,16ull*(offset+i),16ull*size,values);
+        }
+    };
+    update(model,triangles+pairs,0,triangles,true);
+    update(single.plan.model,2*single.plan.units,triangles,single.plan.units,false);
+    update(combined.plan.model,5*combined.plan.units,triangles+single.plan.units,2*combined.plan.units,false);
+    pins.refreshFriction(slots,materials);
+    return true;
 }
 
 bool SurfaceSimulation::begin(NpDeformableSurface& actor,VkCommandBuffer cmd,const SurfaceTime& time,PxU32 iterations,PxU32 updates,

@@ -54,6 +54,7 @@ public:
                                            fieldPass(context),dynamicPass(context) {}
     ~SurfacePins() { PX_DELETE(cache); data.destroy(device); delta.destroy(device); }
     bool capture(NpScene&,SceneSurfaces&,NpDeformableSurface&,const PxArray<float>&,const PxArray<SurfaceMaterial>&);
+    void refreshFriction(const PxArray<PxU16>& slots,const PxArray<SurfaceMaterial>&);
     bool prepare(VkCommandBuffer,NpDeformableSurface&,const SurfaceTime&,Buffer&,Buffer&,VolumeIsland* island=nullptr);
     VkBuffer rigidCounts() const { return p.planes || p.faceShapes ? data.handle : VK_NULL_HANDLE; }
     void publish()

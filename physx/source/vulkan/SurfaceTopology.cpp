@@ -149,8 +149,10 @@ PxVec4 restPair(const PxVec3* p,const Unit& u,const SurfaceMaterial& a,const Sur
 }
 }
 
-bool SurfaceTopology::cook(const Gu::TriangleMesh& mesh,const SurfaceMaterial* materials,PxU32 count,bool flatten)
+bool SurfaceTopology::cook(const Gu::TriangleMesh& mesh,const SurfaceMaterial* materials,PxU32 count,bool flatten,
+                           const SurfaceMaterial* rest)
 {
+    if(!rest) rest=materials;
     const PxU32 n=mesh.getNbVerticesFast(),t=mesh.getNbTrianglesFast();
     const auto* indices=mesh.getMaterials();
     const auto* points=mesh.getVertices();
@@ -160,7 +162,7 @@ bool SurfaceTopology::cook(const Gu::TriangleMesh& mesh,const SurfaceMaterial* m
     PxArray<Edge> edges;
     PxArray<Unit> faces,single,combined,extra;
     PxArray<PxU8> used;
-    if(!edges.resize(3*t) || !faces.resize(t) || !used.resize(t,0)) return false;
+    if(!edges.resize(3*t) || !faces.resize(t) || !used.resize(t,0) || !slots.resize(2*t)) return false;
     for(PxU32 i=0;i<t;++i)
     {
         Unit& face=faces[i];
@@ -170,6 +172,7 @@ bool SurfaceTopology::cook(const Gu::TriangleMesh& mesh,const SurfaceMaterial* m
         if(indices && mesh.mGRB_faceRemap[i]>=t) return false;
         face.a=face.b=indices?indices[mesh.mGRB_faceRemap[i]]:0;
         if(face.a>=count) return false;
+        slots[i]=PxU16(face.a);
         for(PxU32 j=0;j<3;++j)
         {
             const PxU32 a=v[j],b=v[(j+1)%3];
@@ -230,7 +233,7 @@ bool SurfaceTopology::cook(const Gu::TriangleMesh& mesh,const SurfaceMaterial* m
     for(const Unit& face:faces) for(PxU32 j=0;j<3;++j)
     {
         const PxU32 v=face.v[j];
-        contact[2*v]+=materials[face.a].friction;
+        contact[2*v]+=rest[face.a].friction;
         contact[2*v+1]=materials[face.a].rest;
         ++degree[v];
     }
@@ -252,6 +255,7 @@ bool SurfaceTopology::cook(const Gu::TriangleMesh& mesh,const SurfaceMaterial* m
         for(PxU32 i=0;i<num;++i)
         {
             const auto& u=single[sequence[i]];
+            slots[t+i]=PxU16(u.a);
             std::memcpy(membrane.words.begin()+4*i,u.v,16);
             store(membrane.words,num+i,restTriangle(points,u));
             store(membrane.words,2*num+i,materials[u.a].membrane);
@@ -268,7 +272,12 @@ bool SurfaceTopology::cook(const Gu::TriangleMesh& mesh,const SurfaceMaterial* m
             const auto& a=materials[u.a];
             const auto& b=materials[u.b];
             PxVec4 restEdges,lengths;
-            const PxVec4 hinge=restPair(points,u,a,b,flatten,restEdges,lengths);
+            const PxVec4 hinge=restPair(points,u,rest[u.a],rest[u.b],flatten,restEdges,lengths);
+            if(&batch==&shared)
+            {
+                slots[t+num+i]=PxU16(u.a);
+                slots[t+num+m+i]=PxU16(u.b);
+            }
             std::memcpy(batch.words.begin()+4*i,u.v,16);
             store(batch.words,2*m+i,hinge);
             store(batch.words,3*m+i,restEdges);

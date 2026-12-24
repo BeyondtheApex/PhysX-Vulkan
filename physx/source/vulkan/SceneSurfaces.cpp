@@ -37,10 +37,10 @@ struct Solver : public PxUserAllocated
 {
     SurfaceSimulation simulation;
     PxArray<SurfaceMaterial> materials;
+    PxArray<PxU16> slots;
     PxArray<PxU32> faces;
     PxArray<float> contact;
     PxU32 activeEdges=0;
-    bool flatten=false;
     PxU32 capacity=0;
     explicit Solver(Context& ctx):simulation(ctx) {}
 };
@@ -118,6 +118,7 @@ void SurfaceActor::disconnect(PxU32 edge)
 }
 void SurfaceActor::leave()
 {
+    restMaterials.clear();
     PX_DELETE(element);
     element=nullptr;
 }
@@ -185,13 +186,34 @@ struct SceneSurfaces::Frame : public PxUserAllocated
             if(!sources[i] || !DeformableMaterials::snapshot(scene,state.ctx,*sources[i],mat)) return false;
             values[i]={PxVec4(mat.young,mat.poisson,mat.thickness,mat.damping),
                        mat.bendingStiffness,mat.bendingDamping,mat.friction,shape.getRestOffset()};
+            if(i<state.restMaterials.size())
+            {
+                values[i].stiffness=state.restMaterials[i].stiffness;
+                values[i].bendingDamping=state.restMaterials[i].bendingDamping;
+            }
         }
-        if(solver && solver->capacity==capacity && solver->flatten==flatten && solver->materials.size()==count &&
-           !std::memcmp(solver->materials.begin(),values.begin(),count*sizeof(SurfaceMaterial))) return true;
+        if(solver && solver->capacity==capacity && solver->materials.size()==count && solver->materials[0].rest==values[0].rest)
+        {
+            if(!std::memcmp(solver->materials.begin(),values.begin(),count*sizeof(SurfaceMaterial))) return true;
+            if(!pass.begin() || !solver->simulation.refreshMaterials(pass.cmd,solver->slots,values) || !pass.finish()) return false;
+            solver->materials.swap(values);
+            return true;
+        }
+        // Only commit a rest configuration after the complete model has
+        // been accepted. Failed first captures may be corrected and retried.
+        const PxU32 old=state.restMaterials.size();
+        PxArray<SurfaceMaterial> initial;
+        if(old<count)
+        {
+            if(!initial.resize(count)) return false;
+            for(PxU32 i=0;i<count;++i) initial[i]=i<old?state.restMaterials[i]:values[i];
+        }
+        if(old) flatten=state.flatten;
+        const auto* rest=old<count?initial.begin():state.restMaterials.begin();
         const auto* mesh=static_cast<const PxTriangleMeshGeometry&>(shape.getGeometry()).triangleMesh;
         SurfaceTopology topology;
         if(!mesh || mesh->getNbVertices()!=state.vertices ||
-           !topology.cook(static_cast<const Gu::TriangleMesh&>(*mesh),values.begin(),count,flatten)) return false;
+           !topology.cook(static_cast<const Gu::TriangleMesh&>(*mesh),values.begin(),count,flatten,rest)) return false;
         Solver* next=PX_NEW(Solver)(state.ctx);
         if(!next || !pass.begin() || !next->simulation.build(pass.cmd,state.vertices,topology,capacity,control) || !pass.finish())
         {
@@ -207,9 +229,11 @@ struct SceneSurfaces::Frame : public PxUserAllocated
                 next->activeEdges+=PxU32(next->faces[4*j+3]!=0);
             rebuilt=true;
         }
+        if(old<count) state.restMaterials.swap(initial);
+        state.flatten=flatten;
         next->contact.swap(topology.contact);
         next->materials.swap(values);
-        next->flatten=flatten;
+        next->slots.swap(topology.slots);
         next->capacity=capacity;
         resetHistory=true;
         PX_DELETE(solver);
@@ -704,9 +728,8 @@ bool SceneSurfaces::capture(NpScene& scene,NpDeformableSurface& actor,bool tgs,f
     auto& state=actor.vulkan();
     if(!state.vertices || state.initialized!=PxU32(Field::eALL))
         return reject("initialize and mark all three arrays before the first simulation.");
-    const auto& core=actor.getCore().getCore();
-    if(core.bodyFlags&PxDeformableBodyFlag::eKINEMATIC || core.surfaceFlags&PxDeformableSurfaceFlag::eUSE_ANISOTROPIC_MODEL)
-        return reject("kinematic or anisotropic surface simulation is not connected.");
+    // SDK 5.9.1 preserves eKINEMATIC and eUSE_ANISOTROPIC_MODEL in the
+    // actor flags. Neither selects a different FEM cloth kernel or motion.
     const PxU32 count=scene.getNbDeformableSurfaces();
     if(count>1 || group || !state.links.empty() || scene.getNbDeformableVolumes())
     {
@@ -715,9 +738,7 @@ bool SceneSurfaces::capture(NpScene& scene,NpDeformableSurface& actor,bool tgs,f
         for(auto* a:actors)
         {
             auto& item=*static_cast<NpDeformableSurface*>(a);
-            const auto& c=item.getCore().getCore();
-            if(item.vulkan().initialized!=PxU32(Field::eALL) || c.bodyFlags&PxDeformableBodyFlag::eKINEMATIC ||
-               c.surfaceFlags&PxDeformableSurfaceFlag::eUSE_ANISOTROPIC_MODEL) return reject("invalid grouped surface.");
+            if(item.vulkan().initialized!=PxU32(Field::eALL)) return reject("invalid grouped surface.");
         }
         if(!group || group->frames.size()!=count)
         {

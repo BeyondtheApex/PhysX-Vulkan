@@ -23,8 +23,10 @@ struct SurfaceTopology
 {
     SurfaceBatch membrane,shared,bending;
     PxArray<PxU32> damping;
+    // First triangle slots in mesh order, then in membrane solve order.
+    PxArray<PxU16> slots;
     PxArray<float> contact;
     PxU32 triangles=0,pairs=0;
-    bool cook(const Gu::TriangleMesh&,const SurfaceMaterial*,PxU32 count,bool flatten);
+    bool cook(const Gu::TriangleMesh&,const SurfaceMaterial*,PxU32 count,bool flatten,const SurfaceMaterial* rest=nullptr);
 };
 } }

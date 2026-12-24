@@ -193,6 +193,15 @@ void orphanSurfacePins(NpDeformableSurface& actor)
     pins.clear();
 }
 
+void SurfacePins::refreshFriction(const PxArray<PxU16>& slots,const PxArray<SurfaceMaterial>& materials)
+{
+    for(PxU32 i=0;i<faces.size();++i)
+    {
+        const float mu=materials[slots[i]].friction;
+        if(faces[i].mu!=mu) { faces[i].mu=mu; dirty=true; }
+    }
+}
+
 bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurface& actor,const PxArray<float>& contact,
                           const PxArray<SurfaceMaterial>& materials)
 {

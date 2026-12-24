@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "Context.h"
+#include "SurfaceTopology.h"
 #include "foundation/PxArray.h"
 #include "PxNodeIndex.h"
 #include "foundation/PxBounds3.h"
@@ -42,6 +43,10 @@ public:
     PxU64 linkRevision=0;
     PxU32 linkIndex=0;
     PxArray<SurfacePin*> pins;
+    // Rest angles, flexural compliance and vertex friction are cooked on
+    // insertion. Keep them across single/group solver transitions.
+    PxArray<SurfaceMaterial> restMaterials;
+    bool flatten=false;
     PxArray<VolumeFilter*> filters;
     PxU64 filterRevision=0;
     PxNodeIndex node() const;

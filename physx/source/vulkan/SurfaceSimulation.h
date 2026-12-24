@@ -38,6 +38,7 @@ public:
     ~SurfaceSimulation();
     bool build(VkCommandBuffer,PxU32,const SurfaceTopology&,PxU32 capacity,Buffer& status);
     void complete();
+    bool refreshMaterials(VkCommandBuffer,const PxArray<PxU16>& slots,const PxArray<SurfaceMaterial>& materials);
     SurfaceMotion& integrator() { return motion; }
     bool capture(NpScene& scene,SceneSurfaces& owner,NpDeformableSurface& actor,const PxArray<float>& contact,const PxArray<SurfaceMaterial>& materials)
     {

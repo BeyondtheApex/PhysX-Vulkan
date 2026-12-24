@@ -11,6 +11,7 @@ class SurfacePlan
     PX_NOCOPY(SurfacePlan)
     friend class SurfaceShell;
     friend class SurfaceMembrane;
+    friend class SurfaceSimulation;
     Context& ctx;
     Buffer model,upload;
     PxArray<PxU32> ends;
