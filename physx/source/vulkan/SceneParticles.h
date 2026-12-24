@@ -45,7 +45,7 @@ struct SceneParticles
     bool contacts=false,needsPrediction=false,predicted=false,inFlight=false,keepHistory=false;
     SceneParticles(Context& device,SceneMeshes& meshes,SceneSDF& atlas,PxU32 maxContacts):ctx(device),cache(meshes),sdf(atlas),island(device),limit(maxContacts) {}
     ~SceneParticles() { cancel(); table.destroy(ctx.device); prescribed.destroy(ctx.device); }
-    bool collect(const PxsContactManager&,PxsContext&);
+    bool collect(const PxsContactManager&,PxsContext&,bool newPair);
     bool configure(const Buffer& status,const PxVec3&,float,bool,bool);
     bool begin(ComputePass&,const Buffer&);
     bool predict(ComputePass&,const Buffer&,const Buffer&,const PxVec3&,float,bool,bool);

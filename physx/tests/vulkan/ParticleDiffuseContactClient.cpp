@@ -64,9 +64,12 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     // 20/21 put the hull first/last among twelve boxes. Its higher top
     // gives a different correction, so selecting twelve boxes will fail.
     // 30/31 use eleven boxes and a triangle at the exact contact limit.
-    const PxU32 contacts=variant>=30?12:variant>=20?13:variant;
+    // In 40/41, twelve existing boxes precede a new hull for one frame.
+    // On the following frame all pairs are old, so the hull comes first.
+    const bool prior=variant>=40;
+    const PxU32 contacts=prior?variant-40:variant>=30?12:variant>=20?13:variant;
     const bool mixed=variant>=20;
-    const bool triangle=variant>=30;
+    const bool triangle=variant>=30 && !prior;
     PxSceneDesc desc(sdk.getTolerancesScale());
     desc.cpuDispatcher=&cpu;
     desc.filterShader=PxDefaultSimulationFilterShader;
@@ -88,6 +91,7 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     auto* fluid=sdk.createPBDMaterial(.2f,0,0,.1f,0,0,0,0,0);
     auto* solid=sdk.createMaterial(0,0,0);
     auto* floor=sdk.createRigidStatic(PxTransform(PxIdentity));
+    auto* old=prior?sdk.createRigidStatic(PxTransform(PxVec3(0,-.3125f,0))):nullptr;
     auto simulate=[&]() {
         if(!scene || !system || !user || !fluid || !solid || !floor || !scene->addActor(*system)) return false;
         system->setSolverIterationCounts(4,1);
@@ -109,6 +113,13 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
         user->setMaxActiveDiffuseParticles(8);
         user->raiseFlags(PxParticleBufferFlag::eALL);
         system->addParticleBuffer(user);
+        if(prior)
+        {
+            if(!old) return false;
+            for(PxU32 k=0;k<12;++k)
+                if(!PxRigidActorExt::createExclusiveShape(*old,PxBoxGeometry(1,.25f,1),*solid)) return false;
+            if(!scene->addActor(*old)) return false;
+        }
         PxVec4 pos(PxZero),vel(PxZero);
         for(PxU32 frame=0;frame<3;++frame)
         {
@@ -148,7 +159,8 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 #else
             if(!transfer(ctx,*user,data,false,1,&pos,&vel)) return false;
 #endif
-            if(frame==1)
+            if(prior && frame==1 && vel.y>=0.f) return false;
+            if(frame==1 && !prior)
             {
                 const float expected=mixed?3.125f:.25f*float(PxMin(contacts,12u));
                 if(std::abs(vel.y-expected)>1e-6f) return false;
@@ -165,11 +177,14 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     PxGetFoundation().registerErrorCallback(warning);
     bool ok=simulate();
     PxGetFoundation().deregisterErrorCallback(warning);
-    if(warning.count!=PxU32(contacts>12) || warning.ignored!=(contacts>12?contacts-12:0u)) ok=false;
+    const PxU32 excess=prior?contacts:contacts>12?contacts-12:0u;
+    const PxU32 frames=excess?(prior?2u:1u):0u;
+    if(warning.count!=frames || warning.ignored!=frames*excess) ok=false;
 #endif
     if(system) system->release();
     if(user) user->release();
     if(floor) floor->release();
+    if(old) old->release();
     if(fluid) fluid->release();
     if(solid) solid->release();
     if(scene) scene->release();
@@ -178,6 +193,10 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 }
 int main(int argc,char** argv)
 {
+#ifdef TEST_DIFFUSE_PRIOR
+    const PxU32 modes[]={0,1,12,13,16,20,21,30,31,40,41,100,101,112,113,116,120,121,130,131,140,141};
+#else
     const PxU32 modes[]={0,1,12,13,16,20,21,30,31,100,101,112,113,116,120,121,130,131};
+#endif
     return sceneTraceMain(argc,argv,"Diffuse contacts",modes,run);
 }

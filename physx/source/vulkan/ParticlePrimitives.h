@@ -11,7 +11,8 @@ struct ParticlePrimitive
 {
     // Core tags use coreBase + PxConvexCore::Type. Lengths on X and
     // box dimensions are half-extents. Keep the link identity independent.
-    enum : PxU32 { sdfMesh=0x200u,coreBase=0x100u };
+    enum : PxU32 { sdfMesh=0x200u,coreBase=0x100u,newPair=0x80000000u };
+    PxU32 type() const { return geometry&~newPair; }
     PxVec4 centerContact,rotation,dimensionsRest;
     // For convex meshes linkData indexes ParticleHull, which holds the link tag.
     // Preserve both halves of PxNodeIndex without requiring shaderInt64.
@@ -63,7 +64,7 @@ class ParticlePrimitives
     ComputePass depthPass,meshPass,fieldPass;
     bool recordBatch(VkCommandBuffer,const ParticlePrimitiveBatch&,const Buffer&,const Buffer&,
                      PxU32,PxU32,float,float,bool,bool,bool,
-                     const ParticlePrimitiveBoundary*,const ParticlePrimitiveBatch*,bool sceneDiffuse=false);
+                     const ParticlePrimitiveBoundary*,const ParticlePrimitiveBatch*,bool scene=false);
 public:
     explicit ParticlePrimitives(Context& context):primitivePass(context),corePass(context),depthPass(context),meshPass(context),fieldPass(context) {}
     enum : PxU32 { invalid=0x01000000,overflow=0x02000000 };

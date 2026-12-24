@@ -850,7 +850,7 @@ void PxsNphaseImplementationContext::appendContactManagers()
 
 	appendNewLostPairs();
 	if(mBatch)
-		mBatch->runNphase(mNarrowPhasePairs);
+		mBatch->runNphase(mNarrowPhasePairs, existingSize);
 }
 
 void PxsNphaseImplementationContext::appendContactManagersFallback(PxsContactManagerOutput* cmOutputs)

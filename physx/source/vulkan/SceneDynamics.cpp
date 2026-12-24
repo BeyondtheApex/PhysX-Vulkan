@@ -235,7 +235,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
             "Vulkan particle-volume contact capacity exceeded. Increase maxDeformableVolumeContacts or reduce overlap.");
         return true;
     }
-    bool collide();
+    bool collide(PxU32 existingSize);
     bool collideMeshes(PxU32 materials);
     bool collideSdf(PxU32 materials);
     bool bindMeshes();
@@ -470,7 +470,7 @@ public:
         }
         else linear=angular=PxVec3(0);
     }
-    void runNphase(PxsContactManagers& managers) override
+    void runNphase(PxsContactManagers& managers,PxU32 existingSize) override
     {
         if(hasBroadPhaseError(bp)) return;
         surfaceOnly=!ready && surfaces.active() && !surfaces.hasDynamics() && !managers.mContactManagerMapping.size();
@@ -486,7 +486,7 @@ public:
         }
         bucket={managers.mContactManagerMapping.begin(),managers.mOutputContactManagers.begin(),
                 managers.mContactManagerMapping.size()};
-        if(!collide()) fail("discrete narrow phase");
+        if(!collide(existingSize)) fail("discrete narrow phase");
     }
     void update(Cm::FlushPool&,PxBaseTask*,PxBaseTask*,PxBaseTask*,PxvNphaseImplementationContext*,
                 PxU32,PxU32,PxReal dt,const PxVec3& gravity,Cm::PinnableBitMap&) override
@@ -824,7 +824,7 @@ bool SceneDynamics::bindMeshes()
     return active==header.active && points==header.points;
 }
 
-bool SceneDynamics::collide()
+bool SceneDynamics::collide(PxU32 existingSize)
 {
     if(!contactReader.nextFrame(bucket.count)) return false;
     coreMeshSlots.clear();
@@ -850,7 +850,7 @@ bool SceneDynamics::collide()
         }
         if(u.getGeomType0()==PxGeometryType::ePARTICLESYSTEM || u.getGeomType1()==PxGeometryType::ePARTICLESYSTEM)
         {
-            if(!particles.collect(*cm,ll)) { fail("particle shape pair",i); return false; }
+            if(!particles.collect(*cm,ll,i>=existingSize)) { fail("particle shape pair",i); return false; }
             firstSolver[i]=PX_MAX_U32;
             bucket.outputs[i]={};
             continue;

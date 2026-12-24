@@ -203,7 +203,7 @@ uint surfaceContacts(Shape s,uint particle,float3 origin,float3 center,float rad
             if(!all(isfinite(contact))) { fail(INVALID); return 0; }
             uint j=p.base+8*(first+k);
             for(uint m=0;m<4;++m) dst[j+m]=asuint(contact[m]);
-            dst[j+4]=particle; dst[j+5]=s.id.y; dst[j+6]=s.id.z; dst[j+7]=p.diffuse==SCENE_DIFFUSE?(s.id.x==9?HEIGHT_PASS:MESH_PASS):info.z;
+            dst[j+4]=particle; dst[j+5]=s.id.y; dst[j+6]=s.id.z; dst[j+7]=p.diffuse==SCENE_DIFFUSE?s.passBase+(s.id.x==9?HEIGHT_PASS:MESH_PASS):info.z;
             // The first twelve static mesh contacts use the CUDA one-way
             // accumulator. Additional primary contacts use ordinary rows.
             if(s.id.z==0xffffffffu && p.diffuse==0 && oneWay<12)

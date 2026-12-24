@@ -54,7 +54,7 @@ private:
 // have been joined. The registry keeps ownership of IDs and output storage.
 struct PxsBatchNphase
 {
-	virtual void runNphase(PxsContactManagers& managers) = 0;
+	virtual void runNphase(PxsContactManagers& managers, PxU32 existingSize) = 0;
 	virtual void trackShape(const PxsShapeCore& shape, bool added) = 0;
 protected:
 	~PxsBatchNphase() {}

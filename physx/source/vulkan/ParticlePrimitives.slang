@@ -6,9 +6,9 @@ struct Push
     uint diffuse; // 0 primary, 1 strict diffuse stream, 2 scene diffuse projection
     float offset,invRadius,spiky1,ceiling;
     uint hulls,topology,meshes,records;
-    uint fields,slots,atlasWords;
+    uint fields,slots,atlasWords,scene;
 };
-struct Shape { float4 center,rotation,dimensions; uint4 id; };
+struct Shape { float4 center,rotation,dimensions; uint4 id; uint passBase; };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<uint> state;
 [[vk::binding(1,0)]] RWStructuredBuffer<uint4> packet;
@@ -63,6 +63,14 @@ Shape readShape(uint index)
     s.rotation=asfloat(packet[a+1]);
     s.dimensions=asfloat(packet[a+2]);
     s.id=packet[a+3];
+    // CUDA processes existing pairs first, then new pairs in the same
+    // bucket order. Direct low-level packets carry plain geometry tags.
+    s.passBase=0;
+    if(p.scene!=0)
+    {
+        s.passBase=(s.id.x>>31)*(HEIGHT_PASS+1);
+        s.id.x&=0x7fffffffu;
+    }
     return s;
 }
 uint instanceBase(uint h) { return 4*p.count+2*h; }
@@ -333,7 +341,7 @@ uint generate(uint i,uint first,uint end,bool write)
             for(uint l=0;l<4;++l) dst[j+l]=asuint(hit[l]);
             uint tag=s.id.w;
             if(s.id.x==5) tag=packet[instanceBase(s.id.w)+1].z;
-            if(p.diffuse==SCENE_DIFFUSE) tag=s.id.x==5?HULL_PASS:PRIMITIVE_PASS;
+            if(p.diffuse==SCENE_DIFFUSE) tag=s.passBase+(s.id.x==5?HULL_PASS:PRIMITIVE_PASS);
             dst[j+4]=i; dst[j+5]=s.id.y; dst[j+6]=s.id.z; dst[j+7]=tag;
 #ifdef PX_PARTICLE_CORES
             if(pending) { dst[j+4]=i|DEPTH_BIT; dst[j+5]=k; }
@@ -487,7 +495,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     }
     float3 pos=readPosition(i);
     uint used=0;
-    [loop] for(uint bucket=0;bucket<=(limited?HEIGHT_PASS:0) && used<12;++bucket)
+    [loop] for(uint bucket=0;bucket<(limited?2*(HEIGHT_PASS+1):1) && used<12;++bucket)
     {
         for(uint k=begin;k<end && used<12;++k)
         {

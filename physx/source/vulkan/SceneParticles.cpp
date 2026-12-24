@@ -180,7 +180,7 @@ public:
             if(nm>1) PxSort(surfaces.begin(),nm,[&](const Surface& x,const Surface& y) {
                 const auto& a=candidates[x.instance.shapeIndex];
                 const auto& b=candidates[y.instance.shapeIndex];
-                return a.geometry!=b.geometry?a.geometry<b.geometry:a.shape<b.shape;
+                return a.type()!=b.type()?a.type()<b.type():a.shape<b.shape;
             });
             PxU32 slot=0;
             for(PxU32 m=0;m<nm;++m)
@@ -192,8 +192,8 @@ public:
                 {
                     // Leave the primitive and SDF slots untouched. Both
                     // directions of the surface descriptor map must agree.
-                    while(slot<count && candidates[slot].geometry!=PxGeometryType::eTRIANGLEMESH &&
-                          candidates[slot].geometry!=PxGeometryType::eHEIGHTFIELD) ++slot;
+                    while(slot<count && candidates[slot].type()!=PxGeometryType::eTRIANGLEMESH &&
+                          candidates[slot].type()!=PxGeometryType::eHEIGHTFIELD) ++slot;
                     if(slot==count) return false;
                     dst[slot]=candidates[instance.shapeIndex];
                     dst[slot].linkData=m;
@@ -242,7 +242,7 @@ void detachVolume(PxPBDParticleSystem& user)
     actor.vulkan().volume=nullptr;
 }
 
-bool SceneParticles::collect(const PxsContactManager& cm,PxsContext& ll)
+bool SceneParticles::collect(const PxsContactManager& cm,PxsContext& ll,bool newPair)
 {
     const auto& unit=cm.getWorkUnit();
     // CUDA excludes modifiable pairs from its particle narrow phase.
@@ -346,6 +346,9 @@ bool SceneParticles::collect(const PxsContactManager& cm,PxsContext& ll)
     auto& list=volume.candidates;
     if(list.size()==list.capacity() &&
        (list.size()>PX_MAX_U32/2 || !list.reserve(PxMax(8u,2*list.size())))) return false;
+    // Keep the original pass through any mesh reordering. Neither the
+    // element ID nor the contact manager mapping is modified.
+    if(newPair) geometry|=ParticlePrimitive::newPair;
     list.pushBack(ParticlePrimitive{PxVec4(pose.p,shape.getContactOffset()),PxVec4(pose.q.x,pose.q.y,pose.q.z,pose.q.w),
         PxVec4(size,shape.getRestOffset()),geometry,id,owner.isStaticRigid()?PX_MAX_U32:owner.getNodeIndex().index(),tag});
     contacts=true;
