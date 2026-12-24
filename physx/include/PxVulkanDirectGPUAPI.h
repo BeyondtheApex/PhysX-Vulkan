@@ -106,6 +106,22 @@ struct PxVulkanArticulationWrite
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxSetVulkanArticulationData(
     PxScene& scene, PxVulkanContext& context, const PxVulkanArticulationWrite& request);
 
+// Queue commands for device-resident articulations in a Direct scene
+// after the first simulation. Supports joint force, both drive targets,
+// link force and torque, and all four tendon types. Use the synchronous
+// setter for joint or root pose and velocity edits. A tree inserted since
+// the last successful step has no device state yet and reports bit 24.
+//
+// Submit between steps with exclusive scene access. A binary signal, a
+// separate status word in data and null completionStatus are required.
+// An optional binary wait must already have a producer. False means no
+// submission and neither semaphore is used. True means submitted. Wait
+// for signal before consuming status or releasing the request resources.
+// A nonzero status rejects the entire batch. Later Direct accesses use
+// the same queue and observe the commands in submission order.
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxSubmitVulkanArticulationWrite(
+    PxScene& scene, PxVulkanContext& context, const PxVulkanArticulationWrite& request);
+
 // Explicit eUPDATE_KINEMATIC propagates joint and root edits to the links,
 // refreshes shapes and clears joint/link accelerations and incoming forces.
 // Without this call simulation propagates pending edits before collision.

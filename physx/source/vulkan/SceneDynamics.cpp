@@ -359,10 +359,11 @@ public:
         if(asynchronous) return request && articulations.update.enqueue(scene,articulations.reader,sceneShapes,*request);
         return articulations.update.submit(scene,articulations.reader,sceneShapes,request);
     }
-    bool setTrees(PxVulkanContext& context,const PxVulkanArticulationWrite& request,PxReal wake)
+    bool setTrees(PxVulkanContext& context,const PxVulkanArticulationWrite& request,PxReal wake,bool asynchronous)
     {
-        return &context==&np.ctx && !hasBroadPhaseError(bp) &&
-               articulations.writer.submit(articulations.reader,request,wake);
+        if(&context!=&np.ctx || hasBroadPhaseError(bp)) return false;
+        auto* slot=articulations.writer.acquire();
+        return slot && slot->submit(articulations.reader,request,wake,asynchronous);
     }
     bool getTrees(PxVulkanContext& context,const PxVulkanArticulationRead& request)
     {
@@ -2092,9 +2093,10 @@ bool enqueueArticulationCompute(Dy::Context& dynamics,NpScene& scene,PxVulkanCon
     return static_cast<SceneDynamics&>(dynamics).updateTrees(scene,&context,&request,true);
 }
 
-bool writeArticulations(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanArticulationWrite& request,float wake)
+bool writeArticulations(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanArticulationWrite& request,
+                        float wake,bool asynchronous)
 {
-    return static_cast<SceneDynamics&>(dynamics).setTrees(context,request,wake);
+    return static_cast<SceneDynamics&>(dynamics).setTrees(context,request,wake,asynchronous);
 }
 
 bool readArticulations(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanArticulationRead& request)

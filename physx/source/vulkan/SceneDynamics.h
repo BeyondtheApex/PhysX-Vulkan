@@ -54,7 +54,7 @@ void trackArticulation(Dy::Context&,Sc::ArticulationSim&,bool added);
 const PxArticulationGPUAPIMaxCounts& articulationMaxCounts(Dy::Context&);
 bool updateArticulations(Dy::Context&,NpScene&,PxVulkanContext*,const PxVulkanArticulationCompute*);
 bool enqueueArticulationCompute(Dy::Context&,NpScene&,PxVulkanContext&,const PxVulkanArticulationCompute&);
-bool writeArticulations(Dy::Context&,PxVulkanContext&,const PxVulkanArticulationWrite&,float wake);
+bool writeArticulations(Dy::Context&,PxVulkanContext&,const PxVulkanArticulationWrite&,float wake,bool asynchronous=false);
 bool readArticulations(Dy::Context&,PxVulkanContext&,const PxVulkanArticulationRead&);
 bool readD6(Dy::Context&,PxVulkanContext&,const PxVulkanD6Read&);
 bool readContacts(Dy::Context&,PxVulkanContext&,const PxVulkanContactRead&);

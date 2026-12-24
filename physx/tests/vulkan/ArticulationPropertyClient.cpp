@@ -12,8 +12,10 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     desc.cpuDispatcher=&cpu;
     desc.filterShader=PxDefaultSimulationFilterShader;
     desc.gravity=PxVec3(0,-2,0);
-#ifdef TEST_CUDA
+#if defined(TEST_CUDA) || defined(TEST_DEVICE_MOTION)
     desc.flags|=PxSceneFlag::eENABLE_DIRECT_GPU_API;
+#endif
+#ifdef TEST_CUDA
     desc.cudaContextManager=&gpu;
     w.scene=sdk.createScene(desc);
 #else

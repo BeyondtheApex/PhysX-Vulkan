@@ -25,7 +25,7 @@ bool SceneArticulationWrite::init()
 // Storage for the transaction is compact in the scene's actual topology.
 // No count * scene maxima allocation, no mapping of the user's selection.
 // [status, ID -> header ...] [claim, outer count, payload, optional metadata ...]
-bool SceneArticulationWrite::prepare(const SceneArticulationRead& registry,const Params& p)
+bool SceneArticulationWrite::prepare(const SceneArticulationRead& registry,const Params& p,bool asynchronous)
 {
     const PxU32 limit=ctx.properties.limits.maxStorageBufferRange/4;
     if(p.capacity>=limit || !reserve(1+p.capacity,0)) return false;
@@ -38,7 +38,9 @@ bool SceneArticulationWrite::prepare(const SceneArticulationRead& registry,const
     for(PxU32 id=0;id<p.capacity;++id)
     {
         auto* owner=registry.objects[id].owner;
-        if(!owner) continue;
+        // An asynchronous transaction cannot publish into the SDK seed
+        // of a newly inserted tree. A selected hole rejects all writes.
+        if(!owner || (asynchronous && !registry.objects[id].published)) continue;
         auto& d=owner->getArticulationData();
         const PxU32 n=t<5?d.getDofs():t<8?1:t<10?d.getLinkCount():
                       t<12?d.getFixedTendonCount():d.getSpatialTendonCount();
@@ -230,10 +232,15 @@ void SceneArticulationWrite::publish(SceneArticulationRead& registry,const Param
     }
 }
 
-bool SceneArticulationWrite::submit(SceneArticulationRead& registry,const PxVulkanArticulationWrite& r,PxReal wake)
+bool SceneArticulationWrite::submit(SceneArticulationRead& registry,const PxVulkanArticulationWrite& r,
+                                   PxReal wake,bool asynchronous)
 {
     constexpr PxU32 strides[]={1,1,1,1,1,7,3,3,3,3,8,4,4,8};
     const PxU32 t=PxU32(r.type),limit=ctx.properties.limits.maxStorageBufferRange;
+    // Pose and velocity edits also dirty the scene's host-side kinematic
+    // selection. Other resident channels commit entirely on the device.
+    if(asynchronous && (!registry.state || !r.signal || r.completionStatus || t<2 || (t>=5 && t<=7)))
+        return false;
     if(t>=PX_ARRAY_SIZE(strides) || !r.indices || !r.data || r.indices==r.data || !r.count ||
        !r.dataBytes || r.indexBytes>limit || r.dataBytes>limit || (r.indexOffset&3) || (r.dataOffset&3) ||
        r.indexOffset>r.indexBytes || r.count>(r.indexBytes-r.indexOffset)/4 || r.dataOffset>r.dataBytes ||
@@ -259,7 +266,7 @@ bool SceneArticulationWrite::submit(SceneArticulationRead& registry,const PxVulk
            (r.statusOffset>=r.dataOffset && r.statusOffset<r.dataOffset+span*r.count*p.stride*4)) return false;
         p.status=PxU32(r.statusOffset/4);
     }
-    if(!wait() || (!pipeline && !init()) || !prepare(registry,p) || !begin()) return false;
+    if((!pipeline && !init()) || !prepare(registry,p,asynchronous) || !begin()) return false;
     Buffer indices,data;
     indices.handle=r.indices;
     indices.size=r.indexBytes;
@@ -283,6 +290,7 @@ bool SceneArticulationWrite::submit(SceneArticulationRead& registry,const PxVulk
         vkCmdDispatch(cmd,width,height,1);
         vkCmdPipelineBarrier(cmd,compute,p.stage?all:compute,0,1,&barrier,0,nullptr,0,nullptr);
     }
+    if(asynchronous) return submitRead(r.wait,r.signal);
     if(!submitAndWait(r.wait,r.signal)) return false;
     const PxU32 status=*static_cast<const PxU32*>(packet.mapped);
     if(r.completionStatus) *r.completionStatus=status;
@@ -301,4 +309,14 @@ bool physx::PxSetVulkanArticulationData(PxScene& scene,PxVulkanContext& context,
     if(!sc.isUsingVulkanDynamics() || np.isAPIWriteForbidden() ||
        !np.vulkanAccessReady()) return false;
     return vk::writeArticulations(*sc.getDynamicsContext(),context,request,np.getWakeCounterResetValueInternal());
+}
+
+bool physx::PxSubmitVulkanArticulationWrite(PxScene& scene,PxVulkanContext& context,
+                                            const PxVulkanArticulationWrite& request)
+{
+    auto& np=static_cast<NpScene&>(scene);
+    NP_WRITE_CHECK(&np);
+    Sc::Scene& sc=np.getScScene();
+    if(!sc.isUsingVulkanDynamics() || np.isAPIWriteForbidden() || !np.vulkanAccessReady()) return false;
+    return vk::writeArticulations(*sc.getDynamicsContext(),context,request,0,true);
 }

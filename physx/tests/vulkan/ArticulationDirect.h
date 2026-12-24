@@ -39,16 +39,8 @@ template<PxU32 Width> struct DirectAPI
         if(signal) vkDestroySemaphore(device,signal,nullptr);
         if(fence) vkDestroyFence(device,fence,nullptr);
     }
-    bool asynchronous(PxVulkanArticulationCompute r,const Block& original)
+    bool consume(const Block& expected)
     {
-        Block expected;
-        std::memcpy(&expected,buf.mapped,sizeof(expected));
-        // Centroidal momentum consumes the mass and bias from this same buffer.
-        std::memcpy(buf.mapped,&original,sizeof(original));
-        r.statusOffset=sizeof(Block)-4;
-        r.signal=signal;
-        static_cast<PxU32*>(buf.mapped)[Width-1]=PX_MAX_U32;
-        if(!PxSubmitVulkanArticulationData(scene,ctx,r)) return false;
         VkSubmitInfo info={};
         info.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO;
         const VkPipelineStageFlags stage=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
@@ -62,6 +54,17 @@ template<PxU32 Width> struct DirectAPI
             return false;
         }
         return vkResetFences(device,1,&fence)==VK_SUCCESS && !std::memcmp(&expected,buf.mapped,sizeof(expected));
+    }
+    bool asynchronous(PxVulkanArticulationCompute r,const Block& original)
+    {
+        Block expected;
+        std::memcpy(&expected,buf.mapped,sizeof(expected));
+        // Centroidal momentum consumes the mass and bias from this same buffer.
+        std::memcpy(buf.mapped,&original,sizeof(original));
+        r.statusOffset=sizeof(Block)-4;
+        r.signal=signal;
+        static_cast<PxU32*>(buf.mapped)[Width-1]=PX_MAX_U32;
+        return PxSubmitVulkanArticulationData(scene,ctx,r) && consume(expected);
     }
 #endif
     DirectAPI(PxScene& s,Context& c):scene(s),ctx(c) {}
@@ -117,7 +120,20 @@ template<PxU32 Width> struct DirectAPI
         r.type=type;
         r.count=1;
         if constexpr(std::is_same_v<T,Write::Enum>)
-            { if(!PxSetVulkanArticulationData(scene,ctx,r)) return false; }
+        {
+#ifdef TEST_ARTICULATION_SUBMIT_WRITE
+            if((type>=Write::eJOINT_FORCE && type<=Write::eJOINT_TARGET_POSITION) || type>=Write::eLINK_FORCE)
+            {
+                r.statusOffset=sizeof(Block)-4;
+                r.signal=signal;
+                static_cast<PxU32*>(buf.mapped)[Width-1]=PX_MAX_U32;
+                Block expected=p;
+                expected.data[Width-1]=0;
+                return PxSubmitVulkanArticulationWrite(scene,ctx,r) && consume(expected);
+            }
+#endif
+            if(!PxSetVulkanArticulationData(scene,ctx,r)) return false;
+        }
         else if constexpr(std::is_same_v<T,Read::Enum>)
         {
             if(!PxGetVulkanArticulationData(scene,ctx,r)) return false;

@@ -39,7 +39,7 @@ class SceneArticulations
 public:
     enum class Motion { Mirror, Device };
     SceneArticulationRead reader;
-    SceneArticulationWrite writer;
+    SceneReadQueue<SceneArticulationWrite> writer;
     SceneArticulationUpdate update;
     explicit SceneArticulations(Context& ctx,Motion mode=Motion::Mirror) :
         pass(ctx),exchange(ctx),reader(ctx),writer(ctx),update(ctx)

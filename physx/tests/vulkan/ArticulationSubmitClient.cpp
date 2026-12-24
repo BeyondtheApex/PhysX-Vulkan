@@ -50,7 +50,7 @@ struct Fixture
         for(auto s:chain) if(s) vkDestroySemaphore(device,s,nullptr);
     }
 
-    bool setup(PxPhysics& sdk,PxCpuDispatcher& cpu,PxVulkanContext& ctx)
+    bool setup(PxPhysics& sdk,PxCpuDispatcher& cpu,PxVulkanContext& ctx,bool direct=false)
     {
         const auto d=PxGetVulkanDevice(ctx);
         device=d.device;
@@ -59,6 +59,7 @@ struct Fixture
         desc.gravity=PxVec3(0,-2,0);
         desc.filterShader=filter;
         desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+        if(direct) desc.flags|=PxSceneFlag::eENABLE_DIRECT_GPU_API|PxSceneFlag::eDISABLE_SLEEPING;
         desc.broadPhaseType=PxBroadPhaseType::eGPU;
         scene=PxCreateVulkanScene(sdk,desc,ctx);
         if(!scene) return false;
@@ -501,8 +502,173 @@ struct Fixture
         return true;
     }
 
+    bool writes(PxVulkanContext& ctx)
+    {
+        using Write=PxArticulationGPUAPIWriteType;
+        auto write=[&](PxU32 j,bool delayed) {
+            auto q=request(j,true);
+            PxVulkanArticulationWrite w;
+            w.type=Write::eJOINT_FORCE;
+            w.indices=q.indices;
+            w.indexBytes=q.indexBytes;
+            w.data=q.data;
+            w.dataBytes=q.dataBytes;
+            w.dataOffset=q.dataOffset;
+            w.statusOffset=q.statusOffset;
+            w.count=2;
+            w.wait=delayed?VK_NULL_HANDLE:q.wait;
+            w.signal=q.signal;
+            return w;
+        };
+        auto submit=[&](const PxVulkanArticulationWrite& w) {
+            return PxSubmitVulkanArticulationWrite(*scene,ctx,w);
+        };
+        auto step=[&]() {return scene->simulate(1.f/64.f) && scene->fetchResults(true);};
+        if(submit(write(0,true)) || !step() || !overwrite(ctx,true)) return false;
+        auto* data=static_cast<PxU32*>(src.mapped);
+        auto put=[&](PxU32 j,PxU32 k,float value){std::memcpy(data+words*j+2+k,&value,4);};
+        auto get=[&](PxU32 j,PxU32 k) {
+            float v;
+            std::memcpy(&v,data+words*j+2+k,4);
+            return v;
+        };
+        for(PxU32 round=0;round<3;++round)
+        {
+            // Reuse an ID before simulation initializes its new device row.
+            const bool hole=round==1;
+            if(hole)
+            {
+                const auto id=trees[1]->getGPUIndex();
+                scene->removeArticulation(*trees[1]);
+                if(!scene->addArticulation(*trees[1]) || trees[1]->getGPUIndex()!=id) return false;
+            }
+            const float force=4.f+round;
+            std::memset(data,0xcd,4*words*jobs);
+            for(PxU32 j=0;j<jobs;++j)
+            {
+                put(j,0,j==0?force:50.f+round);
+                put(j,1,j==0?-force:51.f);
+                put(j,2,52.f);
+            }
+            data[4*words+3]=0x7fc00000u;
+            if(!submitBatch(ctx,round!=1,round+1,[&](bool delayed) {
+                auto w=write(0,delayed);
+                for(auto type:{Write::eJOINT_POSITION,Write::eJOINT_VELOCITY,Write::eROOT_GLOBAL_POSE,
+                               Write::eROOT_LINEAR_VELOCITY,Write::eROOT_ANGULAR_VELOCITY})
+                {
+                    w.type=type;
+                    if(submit(w)) return false;
+                }
+                PxU32 untouched=123;
+                w=write(0,delayed); w.completionStatus=&untouched;
+                if(submit(w) || untouched!=123) return false;
+                w=write(0,delayed); w.signal=VK_NULL_HANDLE;
+                if(submit(w)) return false;
+                w=write(0,delayed); w.statusOffset=VK_WHOLE_SIZE;
+                if(submit(w)) return false;
+                w=write(0,delayed); w.statusOffset=w.dataOffset;
+                if(submit(w)) return false;
+                w=write(0,delayed); w.wait=w.signal;
+                if(submit(w)) return false;
+                for(PxU32 j=0;j<jobs;++j)
+                {
+                    w=write(j,delayed);
+                    if(j==1 || j==6)
+                    {
+                        PxVulkanArticulationRead r;
+                        r.type=PxArticulationGPUAPIReadType::eJOINT_FORCE;
+                        r.count=2;
+                        r.indices=w.indices;
+                        r.indexBytes=w.indexBytes;
+                        r.data=w.data;
+                        r.dataBytes=w.dataBytes;
+                        r.dataOffset=w.dataOffset;
+                        r.statusOffset=w.statusOffset;
+                        r.wait=w.wait;
+                        r.signal=w.signal;
+                        if(!PxGetVulkanArticulationData(*scene,ctx,r)) return false;
+                    }
+                    else if(j==5)
+                    {
+                        auto r=request(j,true);
+                        r.type=Op::eMASS_MATRICES;
+                        r.count=1;
+                        r.wait=w.wait;
+                        if(!PxSubmitVulkanArticulationData(*scene,ctx,r)) return false;
+                    }
+                    else
+                    {
+                        if(j==0 && hole) w.count=1;
+                        if(j==2) w.count=3;
+                        if(j==3) { w.count=2; w.indexOffset=8; }
+                        if(j==7) w.type=Write::eJOINT_TARGET_VELOCITY;
+                        if(!submit(w)) return false;
+                    }
+                }
+                return true;
+            },round==2)) return false;
+            const PxU32 absent=hole?1u<<24:0;
+            const PxU32 status[]={0,0,(1u<<25)|absent,1u<<24,hole?absent:1u<<26,0,0,absent};
+            for(PxU32 j=0;j<jobs;++j)
+                if(data[words*j]!=status[j] || data[words*j+1]!=0xcdcdcdcdu) return false;
+            if(get(1,0)!=force || get(1,1)!=(hole?0:-force) || get(5,0)!=2 ||
+               get(6,0)!=force || get(6,1)!=(hole?0:-force)) return false;
+            std::printf("Articulation command round %u, %u jobs in queue order\n",round,jobs);
+            if(round==2) break;
+            PxVulkanArticulationRead r;
+            r.type=PxArticulationGPUAPIReadType::eJOINT_TARGET_VELOCITY;
+            r.count=1;
+            r.indices=host.buffer;
+            r.indexBytes=4;
+            r.data=src.buffer;
+            r.dataBytes=16;
+            r.dataOffset=8;
+            // A mixed command with a newly inserted tree cannot change
+            // even the previously published tree's drive target.
+            if(!PxGetVulkanArticulationData(*scene,ctx,r) || get(0,0)!=50.f) return false;
+            if(!step()) return false;
+        }
+        return !scene;
+    }
+
+    bool overwrite(PxVulkanContext& ctx,bool direct)
+    {
+        // A synchronous edit queued after an asynchronous one must win
+        // without a caller-side wait between the two. Keep their inputs
+        // disjoint and consume the binary signal after reading the result.
+        auto w=PxVulkanArticulationWrite();
+        w.indices=host.buffer;
+        w.indexBytes=4;
+        w.count=1;
+        w.data=src.buffer;
+        w.dataBytes=32;
+        w.statusOffset=0;
+        w.dataOffset=4;
+        w.signal=chain[0];
+        const float input[]={-1,8,-1,9};
+        std::memcpy(src.mapped,input,sizeof(input));
+        if(!direct) return !PxSubmitVulkanArticulationWrite(*scene,ctx,w);
+        if(!PxSubmitVulkanArticulationWrite(*scene,ctx,w)) return false;
+        w.signal=VK_NULL_HANDLE;
+        w.statusOffset=8;
+        w.dataOffset=12;
+        if(!PxSetVulkanArticulationData(*scene,ctx,w)) return false;
+        PxVulkanArticulationRead r;
+        r.type=PxArticulationGPUAPIReadType::eJOINT_FORCE;
+        r.indices=w.indices;
+        r.indexBytes=w.indexBytes;
+        r.count=1;
+        r.data=w.data;
+        r.dataBytes=w.dataBytes;
+        r.dataOffset=16;
+        r.wait=chain[0];
+        if(!PxGetVulkanArticulationData(*scene,ctx,r)) return false;
+        const float expected[]={0,8,0,9,9};
+        return !std::memcmp(src.mapped,expected,sizeof(expected));
+    }
+
     template<class Batch>
-    bool submitBatch(PxVulkanContext& ctx,bool hold,uint64_t target,Batch batch)
+    bool submitBatch(PxVulkanContext& ctx,bool hold,uint64_t target,Batch batch,bool releaseScene=false)
     {
         // Hold the application's producer on a host timeline. The watchdog
         // releases the queue if a regression blocks inside submission.
@@ -550,6 +716,7 @@ struct Fixture
         wake.notify_one();
         watchdog.join();
         if(!ok || early) return false;
+        if(releaseScene) PX_RELEASE(scene);
         VkPipelineStageFlags waits[jobs+1];
         for(auto& mask:waits) mask=stage;
         info.signalSemaphoreCount=0;
@@ -582,8 +749,10 @@ int main(int argc,char** argv)
     if(ctx && sdk && cpu)
     {
         Fixture test;
-        ok=test.setup(*sdk,*cpu,*ctx) && test.verify(*ctx,false) && test.verify(*ctx,true) && test.rigid(*sdk,*ctx) && test.reports(*sdk,*ctx) &&
+        ok=test.setup(*sdk,*cpu,*ctx) && test.overwrite(*ctx,false) && test.verify(*ctx,false) && test.verify(*ctx,true) && test.rigid(*sdk,*ctx) && test.reports(*sdk,*ctx) &&
            test.linkReads(*ctx) && test.sdfReads(*sdk,*ctx);
+        Fixture direct;
+        ok=ok && direct.setup(*sdk,*cpu,*ctx,true) && direct.writes(*ctx);
     }
     PX_RELEASE(cpu);
     PX_RELEASE(sdk);

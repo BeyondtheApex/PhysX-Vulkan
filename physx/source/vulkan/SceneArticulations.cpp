@@ -32,6 +32,7 @@ void SceneArticulations::thresholdSlots(TgsBodySlot* slots) const
 SceneArticulations::~SceneArticulations()
 {
     reader.wait();
+    writer.wait();
     if(reader.state) update.waitForState();
     for(Buffer& buffer:buffers) buffer.destroy(pass.device);
 }
@@ -249,7 +250,7 @@ bool SceneArticulations::prepare(SceneShapes& shapes,const IG::IslandSim& sim,co
     error=links=dofs=mimics=tendons=attachments=0;
     dt=timestep;
     disableSleep=noSleep;
-    if(!reader.nextFrame() || (reader.state && !update.waitForState())) return false;
+    if(!reader.nextFrame() || !writer.wait() || (reader.state && !update.waitForState())) return false;
     owners.clear();
     const PxU32 count=sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE);
     if(!count)
