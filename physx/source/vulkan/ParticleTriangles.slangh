@@ -43,11 +43,11 @@ bool triangleHit(float3 x,float3 center,float radius,float3 a,float3 b,float3 c,
         gap=x-triangleClosest(x,a,b,c);
         sq=lengthSq(gap);
     }
-    // A reciprocal square root can leave even a unit axis one ULP
-    // short. Apply one Newton correction in vector space.
-    precise float3 direction=sq>0.f?gap*rsqrt(sq):n;
-    precise float residual=.5f*(1.f-lengthSq(direction));
-    hit=float4(fma(direction,residual.xxx,direction),sqrt(sq));
+    // PxRecipSqrt rounds the distance first. Preserve that same
+    // distance for both contact selection and the reciprocal.
+    precise float distance=sqrt(sq);
+    precise float inv=1.f/max(distance,1.17549435e-38f);
+    hit=float4(sq>0.f?gap*inv:n,distance);
     if(!all(isfinite(hit))) { fail(INVALID); return false; }
     return true;
 }

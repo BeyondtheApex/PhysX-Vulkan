@@ -199,6 +199,11 @@ void solve(uint i)
     if(!all(isfinite(d)) || d.w<0 || !all(isfinite(float3(friction,adhesion,scale)))) { fail(); return; }
     float4 normal=loadRow(r),rn=loadRow(r+4),tangent=loadRow(r+8),rt=loadRow(r+12),rb=loadRow(r+16);
     float3 n=normal.xyz,t=tangent.xyz,b=cp(n,t);
+    bool oneWay=rows[r+22]==none && rows[r+23]==surfaceTag;
+    // Static terrain contacts use both PxComputeBasisVectors outputs
+    // directly. Ordinary rows instead reconstruct b from the cross product.
+    if(oneWay && abs(n.y)>.9999f)
+        b*=1.f/max(sqrt(dp(b,b)),1.192092896e-7f);
     precise float3 vel=project(body(j+16).xyz,body(j+20).xyz,n,t,b,rn.xyz,rt.xyz,rb.xyz);
     float3 motion=0;
     if(p.tgs!=0) motion=project(body(j+24).xyz,body(j+28).xyz,n,t,b,rn.xyz,rt.xyz,rb.xyz);
@@ -215,7 +220,6 @@ void solve(uint i)
     {
         precise float3 f=impulse(last.xy,p.tgs!=0?projected:error,slip,mult,friction,adhesion,scale,projected,left);
         precise float3 delta=fma(b,f.zzz,fma(t,f.yyy,-n*f.x));
-        bool oneWay=rows[r+22]==none && rows[r+23]==surfaceTag;
         precise float3 correction=delta*d.w*(oneWay?p.staticCoefficient:p.coefficient);
         particleDelta=float4(correction,f.x!=0?1.f:0.f);
     }

@@ -178,6 +178,12 @@ def main():
         raise SystemExit("Unexpected direct_kinematic_rebind_case reference size")
     if files["ref/direct-kinematic-target-v1.ref"].stat().st_size != 11520:
         raise SystemExit("Unexpected direct_kinematic_target reference size")
+    if files["ref/particle-terrain-v1.ref"].stat().st_size != 297216:
+        raise SystemExit("Unexpected particle_terrain reference size")
+    if files["ref/particle-mixed-field-v1.ref"].stat().st_size != 99072:
+        raise SystemExit("Unexpected particle_mixed_field reference size")
+    if files["ref/particle-mixed-quad-v1.ref"].stat().st_size != 99072:
+        raise SystemExit("Unexpected particle_mixed_quad reference size")
     devices = set()
     for program in REQUIRED_OUTPUT:
         if program == "compare":
@@ -294,7 +300,7 @@ def main():
                       ("volume-grid-stress-v1.ref", 7077888)):
         if files["ref/" + key].stat().st_size != size:
             raise SystemExit("Incomplete CUDA grid trace: " + key)
-    manifest = {"format": 135, "base": BASE, "candidate": candidate,
+    manifest = {"format": 138, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):
