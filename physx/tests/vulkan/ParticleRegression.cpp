@@ -567,6 +567,7 @@ int main(int argc,char** argv)
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Sphere) &&
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Mixed) &&
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Filtered) &&
+                  volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Capsule) &&
                   volumeGuard(*physics,static_cast<vk::Context&>(*ctx),errors) &&
                   volumeCooked(*physics,static_cast<vk::Context&>(*ctx),argv[1]) &&
                   particlePublicScenes(*physics,*ctx,argv[1]) && test(static_cast<vk::Context&>(*ctx),input,argv[1]);

@@ -68,7 +68,7 @@ static PxDeformableElementFilter* filterPartners(PxPhysics& sdk,PxDeformableVolu
     return sdk.createDeformableElementFilter(filter);
 }
 
-enum class VolumePartner { Volume,Plane,Sphere,Mixed,Filtered };
+enum class VolumePartner { Volume,Plane,Sphere,Mixed,Filtered,Capsule };
 
 struct VolumeCase
 {
@@ -83,6 +83,7 @@ static constexpr VolumeCase volumeCases[]={
     {"sphere","volume-sphere-v1.ref",36,true},
     {"mixed","volume-blend-v1.ref",24,false},
     {"filtered","volume-static-filter-v1.ref",16,true},
+    {"capsule","volume-capsule-v1.ref",48,true},
 };
 
 static PxRigidStatic* volumeGround(PxPhysics& sdk,PxScene& scene,PxU32 mode,VolumePartner kind=VolumePartner::Plane)
@@ -92,11 +93,22 @@ static PxRigidStatic* volumeGround(PxPhysics& sdk,PxScene& scene,PxU32 mode,Volu
     if(!mat || !floor) return nullptr;
     if(mode>=16) mat->setFrictionCombineMode(PxCombineMode::Enum((mode>>1)&3));
     const bool sphere=kind==VolumePartner::Sphere;
-    auto* shape=sphere?sdk.createShape(PxSphereGeometry(mode>=32?.0625f:.25f),*mat,true):
+    const bool capsule=kind==VolumePartner::Capsule;
+    auto* shape=capsule?sdk.createShape(PxCapsuleGeometry(mode>=32?.0625f:.25f,.1875f),*mat,true):
+                sphere?sdk.createShape(PxSphereGeometry(mode>=32?.0625f:.25f),*mat,true):
                        sdk.createShape(PxPlaneGeometry(),*mat,true);
     mat->release();
     if(!shape) return nullptr;
-    if(sphere)
+    if(capsule)
+    {
+        const PxVec3 center=mode>=40?PxVec3(.0625f,2.125f,.125f):
+                            mode>=32?PxVec3(.15625f,2.125f,.125f):
+                            mode>=16?PxVec3(-.28125f,2.25f,-.09375f):PxVec3(-.4375f,2.25f,.25f);
+        const PxQuat rot=mode>=40?PxQuat(PxHalfPi,PxVec3(0,0,1)):
+                         mode>=16 && mode<32?PxQuat(-1.25f,PxVec3(0,1,0)):PxQuat(PxIdentity);
+        shape->setLocalPose(PxTransform(center,rot));
+    }
+    else if(sphere)
     {
         const PxVec3 center=mode>=32?PxVec3(.03125f,2.125f,.125f):
                             mode>=16?PxVec3(-.21875f,2.25f,-.09375f):PxVec3(-.25f,2.25f,.25f);

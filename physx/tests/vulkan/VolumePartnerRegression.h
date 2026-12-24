@@ -173,6 +173,11 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         std::puts("Volume mixed contacts: 768 CUDA frames, 110592 components, two volumes, plane and sphere passed");
         return true;
     }
+    if(kind==VolumePartner::Capsule)
+    {
+        std::puts("Volume capsules: 1536 CUDA frames, 110592 components, tilted axes and penetrating cores passed");
+        return true;
+    }
     if(sphere)
     {
         std::puts("Volume spheres: 1152 CUDA frames, 82944 components, face, edge and interior contacts passed");
