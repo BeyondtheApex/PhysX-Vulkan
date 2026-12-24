@@ -9,12 +9,18 @@ struct Push
     uint tgs,refs;
     uint first,planes,slots;
     float pen;
-    uint tris,faceShapes,boxes,hulls,hullWords;
+    uint tris,faceShapes,boxes,hulls,hullWords,terrain,records,fields,words;
 };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<float4> state;
 [[vk::binding(1,0)]] RWStructuredBuffer<uint4> pins;
+#ifdef PX_SURFACE_SDF
+[[vk::binding(2,0)]] StructuredBuffer<uint> atlas;
+#elif defined(PX_SURFACE_TERRAIN)
+[[vk::binding(2,0)]] StructuredBuffer<uint4> geometry;
+#else
 [[vk::binding(2,0)]] RWStructuredBuffer<uint4> delta;
+#endif
 [[vk::binding(3,0)]] RWStructuredBuffer<uint> status;
 void fail(uint bit) { InterlockedOr(status[0],bit); }
 float3 point(float3 x,float3 y,float3 z,float3 weights)
@@ -40,9 +46,10 @@ bool filtered(uint i)
     const uint word=pins[triBase()+p.tris+i/128][(i/32)%4];
     return (word&(1u<<(i%32)))!=0;
 }
-uint hullBase() { return shapeBase()+4*(p.planes+p.faceShapes-p.hulls); }
+uint hullBase() { return shapeBase()+4*(p.planes+p.faceShapes-p.terrain-p.hulls); }
 uint topologyBase() { return hullBase()+5*p.hulls; }
-uint slotBase() { return topologyBase()+p.hullWords; }
+uint terrainBase() { return topologyBase()+p.hullWords; }
+uint slotBase() { return terrainBase()+5*p.terrain; }
 uint rowIndex(uint i) { return slotBase()+i*(p.faceShapes!=0?3:2); }
 void storeRow(uint ticket,uint j,float3 normal,float pen,float mu,float3 weights)
 {
@@ -71,4 +78,4 @@ float3 boxRotate(float4 q,float3 x)
     return fma(q.xyz,inner(q.xyz,v).xxx,first);
 }
 float4 conjugateBox(float4 q) { return float4(-q.xyz,q.w); }
-uint boxBase(uint i) { return shapeBase()+4*(p.planes+p.faceShapes-p.hulls-p.boxes+i); }
+uint boxBase(uint i) { return shapeBase()+4*(p.planes+p.faceShapes-p.terrain-p.hulls-p.boxes+i); }

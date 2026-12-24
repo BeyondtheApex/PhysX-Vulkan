@@ -439,6 +439,24 @@ $surfacePinReferences = [ordered]@{
     'surface-hullnet-repeat-v1.ref' = 2523136
     'surface-maskhullnet-repeat-v1.ref' = 2523136
     'surface-cap-repeat-v1.ref' = 360448
+    'surface-ground-v1.ref' = 360448
+    'surface-groundmirror-v1.ref' = 360448
+    'surface-tiles-v1.ref' = 360448
+    'surface-tilesnet-v1.ref' = 2523136
+    'surface-height-v1.ref' = 360448
+    'surface-heightnet-v1.ref' = 2523136
+    'surface-masktiles-v1.ref' = 360448
+    'surface-maskheight-v1.ref' = 360448
+    'surface-masktilesnet-v1.ref' = 2523136
+    'surface-maskheightnet-v1.ref' = 2523136
+    'surface-tilesnet-repeat-v1.ref' = 2523136
+    'surface-heightnet-repeat-v1.ref' = 2523136
+    'surface-fieldsurface-v1.ref' = 360448
+    'surface-fieldnet-v1.ref' = 2523136
+    'surface-maskfieldsurface-v1.ref' = 360448
+    'surface-maskfieldnet-v1.ref' = 2523136
+    'surface-fieldnet-repeat-v1.ref' = 2523136
+    'surface-maskfieldnet-repeat-v1.ref' = 2523136
 }
 function New-SurfacePinReference {
     $build="$OutputRoot/cuda"
@@ -480,6 +498,24 @@ function New-SurfacePinReference {
             'surface-hullnet-repeat-v1.ref' {'25'}
             'surface-maskhullnet-repeat-v1.ref' {'27'}
             'surface-cap-repeat-v1.ref' {'24'}
+            'surface-ground-v1.ref' {'31'}
+            'surface-groundmirror-v1.ref' {'48'}
+            'surface-tiles-v1.ref' {'32'}
+            'surface-tilesnet-v1.ref' {'33'}
+            'surface-height-v1.ref' {'34'}
+            'surface-heightnet-v1.ref' {'35'}
+            'surface-masktiles-v1.ref' {'36'}
+            'surface-maskheight-v1.ref' {'37'}
+            'surface-masktilesnet-v1.ref' {'38'}
+            'surface-maskheightnet-v1.ref' {'39'}
+            'surface-tilesnet-repeat-v1.ref' {'33'}
+            'surface-heightnet-repeat-v1.ref' {'35'}
+            'surface-fieldsurface-v1.ref' {'42'}
+            'surface-fieldnet-v1.ref' {'43'}
+            'surface-maskfieldsurface-v1.ref' {'44'}
+            'surface-maskfieldnet-v1.ref' {'45'}
+            'surface-fieldnet-repeat-v1.ref' {'43'}
+            'surface-maskfieldnet-repeat-v1.ref' {'45'}
             default {throw "Unexpected surface reference"}
         }
         & "$bin/surface-pin.exe" $tmp $case

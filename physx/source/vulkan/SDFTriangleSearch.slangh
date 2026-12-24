@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: Apache-2.0
+float3 projectBary(float3 x)
+{
+    // Orthogonal projection onto u+v+w=1, followed by edge/vertex clamping.
+#ifdef PX_SDF_EDIT
+    precise float3 projected=x-(1.0/3.0)*(x.x+x.y+x.z-1.0);
+    x=projected;
+#else
+    x=mad(-(1.0/3.0),x.x+x.y+x.z-1.0,x);
+#endif
+    if(x.y<0 && x.z<0) return float3(1,0,0);
+    if(x.x<0 && x.z<0) return float3(0,1,0);
+    if(x.x<0 && x.y<0) return float3(0,0,1);
+    if(any(x<0))
+    {
+        uint i=x.x<0 ? 0 : (x.y<0 ? 1 : 2);
+        x=mad(0.5,x[i],x);
+        x[i]=0;
+        if(x.x>1) return float3(1,0,0);
+        if(x.y>1) return float3(0,1,0);
+        if(x.z>1) return float3(0,0,1);
+    }
+    return x;
+}
+#ifndef PX_SDF_EDIT
+float3 search(SdfField s,float3 a,float3 b,float3 c)
+{
+    const float third=1.0/3.0;
+    float3 center=(a+b+c)*third;
+    float4 dist;
+    [loop] for(uint i=0;i<4;i++)
+        dist[i]=sdfDistance(s,i==0 ? a : (i==1 ? b : (i==2 ? c : center)));
+    float3 p=center,uvw=third;
+    if(dist.x<min(dist.y,min(dist.z,dist.w))) { p=a; uvw=float3(1,0,0); }
+    else if(dist.y<min(dist.z,dist.w)) { p=b; uvw=float3(0,1,0); }
+    else if(dist.z<dist.w) { p=c; uvw=float3(0,0,1); }
+    float r2=max(sq(a-p),max(sq(b-p),sq(c-p)));
+    if(r2==0) return p;
+    // Preserve the rounded length before taking its reciprocal, as in
+    // PxVec3::normalize. Direct rsqrt can move the next sample across a
+    // texture rounding boundary and change the search direction.
+    precise float diameter=2.0*sqrt(r2);
+    float stepSize=1.0/max(diameter,1.17549435e-38);
+    [loop] for(uint iter=0;iter<16;iter++)
+    {
+        float3 grad=sdfRaw(s,p,false).xyz;
+        float g2=sq(grad);
+        precise float magnitude=sqrt(g2);
+        grad=magnitude>0 ? grad*(1.0/max(magnitude,1.17549435e-38)) : float3(0.571846586,0.705545099,0.418566116);
+        float3 deriv=float3(inner(grad,a-p),inner(grad,b-p),inner(grad,c-p));
+        float3 updated=projectBary(mad(-stepSize,deriv,uvw));
+        p=mad(c,updated.z,mad(a,updated.x,b*updated.y));
+        if(sq(uvw-updated)<1.e-3*1.e-3) break;
+        uvw=updated;
+        stepSize*=0.8;
+    }
+    return p;
+}
+#endif

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneSurfaces.h"
+#include "SceneSDF.h"
 #include "SurfaceSimulation.h"
 #include "SurfaceLinks.h"
 #include "DeformableMaterials.h"
@@ -193,7 +194,7 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         solver=next;
         return true;
     }
-    bool prepare(NpScene& scene,bool tgs,float dt)
+    bool prepare(NpScene& scene,SceneSurfaces& owner,bool tgs,float dt)
     {
         const auto& core=actor.getCore().getCore();
         PxShape& shape=*actor.getShape();
@@ -202,7 +203,7 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         collide=self;
         if(!plan(scene,shape,core.surfaceFlags.isSet(PxDeformableSurfaceFlag::eENABLE_FLATTENING),self))
             return reject("failed to build topology or resolve scene material bindings.");
-        if(!solver->simulation.capture(scene,actor,solver->contact,solver->materials)) return reject("surface rigid contacts unavailable.");
+        if(!solver->simulation.capture(scene,owner,actor,solver->contact,solver->materials)) return reject("surface rigid contacts unavailable.");
         if(!grouped && !solver->simulation.filters(actor,state.filterRevision,resetHistory)) return false;
         const bool every=tgs && scene.getFlags().isSet(PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS);
         const auto gravity=scene.getScScene().getGravity();
@@ -411,7 +412,7 @@ struct SceneSurfaces::Group : PxUserAllocated
         target.collision.complete();
         return true;
     }
-    bool prepare(NpScene& scene,bool temporal,float dt)
+    bool prepare(NpScene& scene,SceneSurfaces& owner,bool temporal,float dt)
     {
         if(!filters(scene)) return false;
         tgs=temporal;
@@ -420,7 +421,7 @@ struct SceneSurfaces::Group : PxUserAllocated
         bool rebuild=!pool,reset=false,adaptive=false;
         for(auto* f:frames)
         {
-            if(!f->prepare(scene,tgs,dt)) return false;
+            if(!f->prepare(scene,owner,tgs,dt)) return false;
             iterations=PxMax(iterations,f->iterations);
             substeps=PxMax(substeps,f->substeps);
             updates=PxMax(updates,f->updates);
@@ -483,7 +484,7 @@ struct SceneSurfaces::Group : PxUserAllocated
         auto& control=pool->control;
         const float dt=frames[0]->time.dt/(tgs?float(iterations):1.f);
         const PxU32 period=updates?1+(iterations-1)/updates:0;
-        vkCmdFillBuffer(cmd,control.handle,0,4,0);
+        vkCmdFillBuffer(cmd,control.handle,0,8,0);
         for(PxU32 k=0;k<blocked.size();)
         {
             const PxU32 words=PxMin(16384u,blocked.size()-k);
@@ -523,8 +524,17 @@ struct SceneSurfaces::Group : PxUserAllocated
                 {
                     const VkBufferCopy request={12,info(j)+40,4};
                     vkCmdCopyBuffer(cmd,frames[j]->control.handle,control.handle,1,&request);
+                    if(i==0)
+                    {
+                        // Preserve per-actor row layouts. Only the first word
+                        // of each indirect header participates in the total.
+                        const VkBuffer count=frames[j]->solver->simulation.rigidCounts();
+                        const VkBufferCopy rows={0,info(j)+44,4};
+                        if(count) vkCmdCopyBuffer(cmd,count,control.handle,1,&rows);
+                        else vkCmdFillBuffer(cmd,control.handle,rows.dstOffset,4,0);
+                    }
                 }
-                collision.requests(frames.size(),tgs);
+                collision.requests(frames.size(),tgs,i==0);
                 if(tgs)
                 {
                     for(auto* f:frames)
@@ -623,7 +633,7 @@ bool SceneSurfaces::capture(NpScene& scene,NpDeformableSurface& actor,bool tgs,f
             PX_DELETE(group);
             group=next;
         }
-        return group->prepare(scene,tgs,dt);
+        return group->prepare(scene,*this,tgs,dt);
     }
     if(!frame)
     {
@@ -635,11 +645,18 @@ bool SceneSurfaces::capture(NpScene& scene,NpDeformableSurface& actor,bool tgs,f
             return reject("could not allocate surface simulation resources.");
         }
     }
-    return &frame->actor==&actor && frame->prepare(scene,tgs,dt);
+    return &frame->actor==&actor && frame->prepare(scene,*this,tgs,dt);
+}
+bool SceneSurfaces::recordFields(VkCommandBuffer cmd)
+{
+    if(!recorded) recorded=atlas.recordAtlas(cmd);
+    return recorded;
 }
 bool SceneSurfaces::run(PxU32& error)
 {
+    recorded=false;
     const bool ok=group?group->run(error):(frame && frame->run(error));
+    if(ok && recorded) atlas.publishAtlas();
     if(!ok && error==SceneSurfaces::ContactOverflow)
     {
         // A fresh capture gathers the original public arrays and rebuilds contact history.

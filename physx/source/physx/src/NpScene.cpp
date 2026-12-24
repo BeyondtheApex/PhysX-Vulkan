@@ -3032,7 +3032,9 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 						    shape.getGeometry().getType()!=PxGeometryType::eSPHERE &&
 						    shape.getGeometry().getType()!=PxGeometryType::eCAPSULE &&
 						    shape.getGeometry().getType()!=PxGeometryType::eBOX &&
-						    shape.getGeometry().getType()!=PxGeometryType::eCONVEXMESH))
+						    shape.getGeometry().getType()!=PxGeometryType::eCONVEXMESH &&
+						    shape.getGeometry().getType()!=PxGeometryType::eHEIGHTFIELD &&
+						    shape.getGeometry().getType()!=PxGeometryType::eTRIANGLEMESH))
 							return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported static shape for surface simulation.");
 					}
 				}

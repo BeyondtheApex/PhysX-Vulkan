@@ -33,7 +33,14 @@ public:
     bool filters(const Body*,PxU32,bool& reset);
     void publish() { dirty=false; }
     bool prepare(VkCommandBuffer,Buffer& state,Buffer& status,float dt,float offset,float filter);
-    void requests(PxU32 actors,bool tgs) { p.actors=actors; p.tgs=PxU32(tgs); dispatch(3,actors); dispatch(4,1); }
+    void requests(PxU32 actors,bool tgs,bool countRigid)
+    {
+        p.actors=actors;
+        p.tgs=PxU32(tgs);
+        p.first=PxU32(countRigid);
+        dispatch(3,actors);
+        dispatch(4,1);
+    }
     void update();
     bool solve(PxU32 steps);
 };

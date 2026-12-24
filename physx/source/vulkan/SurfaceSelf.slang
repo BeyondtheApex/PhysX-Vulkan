@@ -229,6 +229,14 @@ void main(uint3 id:SV_DispatchThreadID)
     if(p.stage==3)
     {
         if(status[entry(i)+10]!=0) InterlockedOr(status[3],1);
+        // Static rigid rows are generated once per frame. Their scene
+        // budget is independent of the VT and EE contact counters.
+        if(p.first!=0)
+        {
+            uint rows=status[entry(i)+11],prior;
+            InterlockedAdd(status[1],rows,prior);
+            if(prior>p.capacity || rows>p.capacity-prior) InterlockedOr(status[0],0x4000u);
+        }
         return;
     }
     if(status[3]==0) return;

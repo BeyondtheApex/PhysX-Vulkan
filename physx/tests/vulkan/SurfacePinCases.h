@@ -8,7 +8,7 @@ static PxFilterFlags floorFilter(PxFilterObjectAttributes,PxFilterData a,PxFilte
     return a.word2 || b.word2 ? PxFilterFlag::eSUPPRESS : PxFilterFlag::eDEFAULT;
 }
 // Cases 5 and 8 are independent repeats of the preceding CUDA captures.
-static bool usesSurfaceGrid(PxU32 kind) { return (kind>=7 && kind<=9) || kind==17 || kind==25; }
+static bool usesSurfaceGrid(PxU32 kind) { return (kind>=7 && kind<=9) || kind==17 || kind==25 || kind==33 || kind==35 || kind==43; }
 static void setupPinnedSurfaceScene(PxSceneDesc& desc,PxU32 mode,PxU32 kind)
 {
     desc.gravity=kind>=3?PxVec3(-1.f,kind==4?-1.f:0,0):PxVec3(0,-1.f,0);
@@ -147,8 +147,11 @@ static PxShape* addSurfaceHull(PxPhysics& sdk,PxRigidStatic& rigid,PxMaterial& m
     PX_RELEASE(mesh);
     return shape;
 }
+#include "SurfaceTerrainCases.h"
 static PxRigidStatic* addSurfaceObstacle(PxPhysics& sdk,PxScene& scene,PxU32 mode,PxU32 kind)
 {
+    if(kind>=42) return addSurfaceField(sdk,scene,mode,kind);
+    if(kind>=31) return addSurfaceTerrain(sdk,scene,mode,kind);
     if(kind<6) return addSurfacePlanes(sdk,scene,mode,kind==4);
     const bool grid=usesSurfaceGrid(kind);
     const float z=grid?(kind==9?-10.f:-.27734375f):((mode&32)?-.28515625f:-.27734375f);
@@ -174,7 +177,7 @@ static PxRigidStatic* addSurfaceObstacle(PxPhysics& sdk,PxScene& scene,PxU32 mod
 static PxU32 surfaceScenario(PxU32 index)
 {
     if(index<11) return index;
-    const PxU32 scenarios[]={3,6,10,7,15,16,17,15,17,17,17,22,23,24,25,23,25};
+    const PxU32 scenarios[]={3,6,10,7,15,16,17,15,17,17,17,22,23,24,25,23,25,25,25,24,31,32,33,34,35,32,34,33,35,33,35,42,43,42,43,43,43,31};
     return scenarios[index-11];
 }
 static PxDeformableElementFilter* filterSurface(PxPhysics& sdk,PxDeformableSurface& actor,PxRigidStatic& rigid,

@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SurfacePins.h"
+#include "SceneSurfaces.h"
+#include "SceneSDF.h"
+#include "NpShape.h"
 #include "SurfaceTopology.h"
 #include "geometry/PxSphereGeometry.h"
 #include "geometry/PxBoxGeometry.h"
+#include "geometry/PxHeightFieldGeometry.h"
+#include "geometry/PxHeightField.h"
 #include "geometry/PxCapsuleGeometry.h"
 #include "DyCpuGpuBiasCoefficient.h"
 #include "VolumeAnchors.h"
@@ -164,7 +169,7 @@ void orphanSurfacePins(NpDeformableSurface& actor)
     pins.clear();
 }
 
-bool SurfacePins::capture(NpScene& scene,NpDeformableSurface& actor,const PxArray<float>& contact,
+bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurface& actor,const PxArray<float>& contact,
                           const PxArray<SurfaceMaterial>& materials)
 {
     const auto type=PxActorTypeFlag::eRIGID_STATIC;
@@ -174,7 +179,17 @@ bool SurfacePins::capture(NpScene& scene,NpDeformableSurface& actor,const PxArra
     boxes.clear();
     hulls.clear();
     hullShapes.clear();
-    p.hulls=p.hullWords=p.boxes=p.faceShapes=0;
+    // A recorded but unpublished buffer belongs to an aborted frame.
+    // Its transfers may have run, so collect the geometry again on retry.
+    if(cache && (!n || cache->ready(ctx))) { PX_DELETE(cache); }
+    if(cache) cache->begin();
+    surfaces=&manager;
+    fields.clear();
+    p.fields=p.words=0;
+    terrain.clear();
+    meshes.clear();
+    PxU64 terrainFaces=0;
+    p.terrain=p.records=p.hulls=p.hullWords=p.boxes=p.faceShapes=0;
     // Keep immutable face storage reserved while only planes are present.
     p.tris=faces.size();
     p.planes=p.slots=0;
@@ -199,7 +214,9 @@ bool SurfacePins::capture(NpScene& scene,NpDeformableSurface& actor,const PxArra
             const bool capsule=geometry.getType()==PxGeometryType::eCAPSULE;
             const bool box=geometry.getType()==PxGeometryType::eBOX;
             const bool hull=geometry.getType()==PxGeometryType::eCONVEXMESH;
-            if((!hull && !box && !ball && !capsule && geometry.getType()!=PxGeometryType::ePLANE) || !shader) return false;
+            const bool field=geometry.getType()==PxGeometryType::eHEIGHTFIELD;
+            const bool triangles=geometry.getType()==PxGeometryType::eTRIANGLEMESH;
+            if((!field && !triangles && !hull && !box && !ball && !capsule && geometry.getType()!=PxGeometryType::ePLANE) || !shader) return false;
             PxPairFlags flags;
             const auto result=shader(PxFilterObjectType::eRIGID_STATIC,shape->getSimulationFilterData(),
                                      PxFilterObjectType::eDEFORMABLE_SURFACE,surface.getSimulationFilterData(),flags,
@@ -213,6 +230,41 @@ bool SurfacePins::capture(NpScene& scene,NpDeformableSurface& actor,const PxArra
             Primitive entry={PxVec4(t.p,shape->getContactOffset()+surface.getContactOffset()),
                          PxVec4(t.q.x,t.q.y,t.q.z,t.q.w),m->getDynamicFriction(),PxU32(m->getFrictionCombineMode()),
                          shape->getRestOffset()+surface.getRestOffset(),0,PxVec4(0.f)};
+            if(field || triangles)
+            {
+                PxRefCounted* resource=nullptr;
+                PxQuat rotation(PxIdentity);
+                if(field)
+                {
+                    const auto& g=static_cast<const PxHeightFieldGeometry&>(geometry);
+                    if(!g.isValid()) return false;
+                    entry.dimensions=PxVec4(g.rowScale,g.heightScale,g.columnScale,0);
+                    resource=g.heightField;
+                    terrainFaces+=2ull*(g.heightField->getNbRows()-1)*(g.heightField->getNbColumns()-1);
+                }
+                else
+                {
+                    const auto& g=static_cast<const PxTriangleMeshGeometry&>(geometry);
+                    if(!g.isValid()) return false;
+                    entry.dimensions=PxVec4(g.scale.scale,0);
+                    rotation=g.scale.rotation;
+                    if(g.triangleMesh->getSDF())
+                    {
+                        const PxU32 slot=manager.atlas.indexOf(static_cast<const NpShape*>(shape)->getCore());
+                        if(slot==PX_MAX_U32) return invalid("SDF shape is missing from the scene atlas.");
+                        PxMemCopy(&entry.dimensions.w,&slot,sizeof(slot));
+                        if(!fields.pushBack({entry,rotation})) return false;
+                        ++terrainFaces;
+                        continue;
+                    }
+                    resource=g.triangleMesh;
+                    terrainFaces+=PxMin(g.triangleMesh->getNbTriangles(),4u);
+                }
+                if(!cache) cache=PX_NEW(TerrainCache)(ctx);
+                if(!cache || !cache->collect(resource) || !terrain.pushBack({entry,rotation}) ||
+                   !meshes.pushBack(resource)) return false;
+                continue;
+            }
             if(hull)
             {
                 const auto& geo=static_cast<const PxConvexMeshGeometry&>(geometry);
@@ -235,12 +287,27 @@ bool SurfacePins::capture(NpScene& scene,NpDeformableSurface& actor,const PxArra
             if(!(box?boxes:((ball || capsule)?roundShapes:planes)).pushBack(entry)) return false;
         }
     }
-    if(planes.empty() && roundShapes.empty() && boxes.empty() && hullShapes.empty()) return true;
+    if(terrain.empty()) { PX_DELETE(cache); }
+    else
+    {
+        if(!cache->prepare()) return invalid("Unsupported terrain geometry or device buffer size.");
+        p.terrain=terrain.size();
+        p.records=cache->size();
+        for(PxU32 i=0;i<p.terrain;++i)
+        {
+            const PxU32 base=cache->base(meshes[i]);
+            PxMemCopy(&terrain[i].shape.dimensions.w,&base,sizeof(base));
+        }
+    }
+    p.fields=fields.size();
+    if(PxU64(p.terrain)+p.fields>PX_MAX_U32) return false;
+    p.terrain+=p.fields;
+    if(planes.empty() && roundShapes.empty() && boxes.empty() && hullShapes.empty() && !p.terrain) return true;
     const PxU64 previous=filterRevision;
     if(!collectSurfaceFilters(actor,mask,filterRevision)) return false;
     if(previous!=filterRevision) maskDirty=true;
     const PxU32 vertices=actor.vulkan().vertices;
-    if(!roundShapes.empty() || !boxes.empty() || !hullShapes.empty())
+    if(!roundShapes.empty() || !boxes.empty() || !hullShapes.empty() || p.terrain)
     {
         if(faces.empty())
         {
@@ -265,8 +332,8 @@ bool SurfacePins::capture(NpScene& scene,NpDeformableSurface& actor,const PxArra
         p.boxes=boxes.size();
         p.hulls=hullShapes.size();
         p.hullWords=hulls.size();
-        if(PxU64(p.boxes)+p.hulls+roundShapes.size()>PX_MAX_U32) return false;
-        p.faceShapes=roundShapes.size()+p.boxes+p.hulls;
+        if(PxU64(p.boxes)+p.hulls+roundShapes.size()+p.terrain>PX_MAX_U32) return false;
+        p.faceShapes=roundShapes.size()+p.boxes+p.hulls+p.terrain;
     }
     p.tris=faces.size();
     // Boxes and convex hulls can select two polygons, each with up to five reduced contacts.
@@ -276,7 +343,10 @@ bool SurfacePins::capture(NpScene& scene,NpDeformableSurface& actor,const PxArra
        (roundShapes.size()+10ull*polyhedra)>(PX_MAX_U32-vertexRows)/PxMax(p.tris,1u)) return false;
     const PxU64 potential=vertexRows+PxU64(p.tris)*(roundShapes.size()+10ull*polyhedra);
     p.planes=planes.size();
-    p.slots=PxMin(PxU32(potential),scene.getGpuDynamicsConfig().maxDeformableSurfaceContacts);
+    if(PxU64(p.tris)*p.terrain>PX_MAX_U32) return false;
+    const PxU32 capacity=scene.getGpuDynamicsConfig().maxDeformableSurfaceContacts;
+    const PxU64 maxRows=potential+PxU64(p.tris)*PxMin<PxU64>(capacity,terrainFaces);
+    p.slots=PxU32(PxMin<PxU64>(maxRows,capacity));
     p.pen=actor.getCore().getMaxPenetrationBias();
     if(!p.slots) return false;
     if(coefficients.empty())
@@ -299,7 +369,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     static_assert(sizeof(HullInstance)==80,"Convex instance layout");
     p.first=1+(time.n+3)/4+p.tris+(time.n+127)/128;
     const PxU64 bytes=16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*(PxU64(p.planes)+p.faceShapes)+
-                      16ull*(PxU64(p.hulls)+p.hullWords)+(p.faceShapes?48ull:32ull)*p.slots;
+                      16ull*(PxU64(p.hulls)+p.hullWords+p.terrain)+(p.faceShapes?48ull:32ull)*p.slots;
     if(bytes>ctx.properties.limits.maxStorageBufferRange) return false;
     if(data.size<bytes)
     {
@@ -343,7 +413,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     const bool tgs=(time.flags&SurfaceTime::Tgs)!=0;
     const PxU32 steps=tgs?time.steps:1;
     bias.set(true,tgs,steps);
-    p={time.n,p.count,0,0,time.dt/float(steps),bias.deformableRigidAttachment,PxU32(tgs),p.count,p.first,p.planes,p.slots,p.pen,p.tris,p.faceShapes,p.boxes,p.hulls,p.hullWords};
+    p={time.n,p.count,0,0,time.dt/float(steps),bias.deformableRigidAttachment,PxU32(tgs),p.count,p.first,p.planes,p.slots,p.pen,p.tris,p.faceShapes,p.boxes,p.hulls,p.hullWords,p.terrain,p.records,p.fields,0};
     const Buffer* bindings[]={&state,&data,&delta,&status};
     updateBindings(bindings,4);
     if(p.boxes)
@@ -361,6 +431,28 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
         };
         if(!hullPass.pipeline && !hullPass.create(hullCode,sizeof(hullCode),sizeof(Push),4)) return false;
         hullPass.updateBindings(bindings,4);
+    }
+    if(p.fields)
+    {
+        static const PxU32 fieldCode[]={
+#include "SurfaceSdf.inl"
+        };
+        if(!fieldPass.pipeline && !fieldPass.create(fieldCode,sizeof(fieldCode),sizeof(Push),4)) return false;
+        if(!surfaces->recordFields(target)) return false;
+        const auto& atlas=surfaces->atlas;
+        p.words=PxU32(atlas.fields().size/4);
+        const Buffer* fieldBindings[]={&state,&data,&atlas.fields(),&status};
+        fieldPass.updateBindings(fieldBindings,4);
+    }
+    if(p.terrain>p.fields)
+    {
+        static const PxU32 terrainCode[]={
+#include "SurfaceTerrain.inl"
+        };
+        if(!terrainPass.pipeline && !terrainPass.create(terrainCode,sizeof(terrainCode),sizeof(Push),4)) return false;
+        if(!cache->record(target)) return false;
+        const Buffer* terrainBindings[]={&state,&data,&cache->buffer(),&status};
+        terrainPass.updateBindings(terrainBindings,4);
     }
     barrier(target);
     auto upload=[&](PxU64 offset,const void* ptr,PxU64 remaining){
@@ -389,9 +481,17 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
         upload(16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*(p.planes+roundShapes.size()),boxes.begin(),sizeof(Primitive)*p.boxes);
         if(p.hulls)
         {
-            const PxU64 begin=16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*(p.planes+p.faceShapes-p.hulls);
+            const PxU64 begin=16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*(p.planes+p.faceShapes-p.hulls-p.terrain);
             upload(begin,hullShapes.begin(),sizeof(HullInstance)*p.hulls);
             upload(begin+sizeof(HullInstance)*p.hulls,hulls.data(),16ull*p.hullWords);
+        }
+        if(p.terrain)
+        {
+            const PxU64 begin=16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*(p.planes+p.faceShapes-p.terrain)
+                              +16ull*(p.hulls+p.hullWords);
+            const PxU64 bytesTerrain=sizeof(HullInstance)*terrain.size();
+            upload(begin,terrain.begin(),bytesTerrain);
+            upload(begin+bytesTerrain,fields.begin(),sizeof(HullInstance)*p.fields);
         }
         vkCmdFillBuffer(target,data.handle,0,16,0);
     }
@@ -422,6 +522,17 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
         }
         if(p.planes || p.boxes || !roundShapes.empty())
             dispatch(target,4,(p.planes+p.boxes)*p.n+p.tris*roundShapes.size());
+        auto dispatchMesh=[&](ComputePass& pass,PxU32 shapes) {
+            if(!shapes) return;
+            barrier(target);
+            pass.bind(target);
+            const PxU32 groups=1+(p.tris*shapes-1)/64,rows=1+(groups-1)/65535;
+            p.row=64*(1+(groups-1)/rows);
+            vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+            vkCmdDispatch(target,p.row/64,rows,1);
+        };
+        dispatchMesh(terrainPass,p.terrain-p.fields);
+        dispatchMesh(fieldPass,p.fields);
         dispatch(target,5,1);
     }
     return true;

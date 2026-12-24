@@ -235,7 +235,7 @@ public:
           pgs(desc.solverType==PxSolverType::ePGS),
           frictionEveryIteration(desc.flags & PxSceneFlag::eENABLE_FRICTION_EVERY_ITERATION),
           reportAccelerations(desc.flags & PxSceneFlag::eENABLE_BODY_ACCELERATIONS),
-          particles(np.ctx,geometryCache,sdf,desc.gpuDynamicsConfig.maxParticleContacts)
+          particles(np.ctx,geometryCache,sdf,desc.gpuDynamicsConfig.maxParticleContacts),surfaces(sdf)
     {
         mMaxSolverConstraintSize=0;
         mSimulationController=NULL;

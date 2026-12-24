@@ -19,8 +19,14 @@ REFERENCES = ("smoothing-v1.ref", "array-converter-v1.ref", "particle-scene-v4.t
     "surface-maskplane-v1.ref", "surface-maskball-v1.ref", "surface-maskcapsule-v1.ref", "surface-masknet-v1.ref",
     "surface-box-v1.ref", "surface-tilt-v1.ref", "surface-boxnet-v1.ref", "surface-maskbox-v1.ref", "surface-maskboxnet-v1.ref", "surface-boxnet-repeat-v1.ref", "surface-maskboxnet-repeat-v1.ref",
     "surface-hull-v1.ref", "surface-prism-v1.ref", "surface-cap-v1.ref", "surface-hullnet-v1.ref", "surface-maskprism-v1.ref", "surface-maskhullnet-v1.ref", "surface-hullnet-repeat-v1.ref", "surface-maskhullnet-repeat-v1.ref", "surface-cap-repeat-v1.ref",
+    "surface-ground-v1.ref", "surface-groundmirror-v1.ref", "surface-tiles-v1.ref", "surface-tilesnet-v1.ref", "surface-height-v1.ref", "surface-heightnet-v1.ref", "surface-masktiles-v1.ref", "surface-maskheight-v1.ref", "surface-masktilesnet-v1.ref", "surface-maskheightnet-v1.ref", "surface-tilesnet-repeat-v1.ref", "surface-heightnet-repeat-v1.ref", "surface-fieldsurface-v1.ref", "surface-fieldnet-v1.ref", "surface-maskfieldsurface-v1.ref", "surface-maskfieldnet-v1.ref", "surface-fieldnet-repeat-v1.ref", "surface-maskfieldnet-repeat-v1.ref",
     "surface-maskduo-v1.ref", "surface-masktrio-v1.ref", "surface-maskself-v1.ref", "surface-maskreset-v1.ref", "surface-maskcontrol-v1.ref", "surface-grid-v1.ref", "surface-grid-repeat-v1.ref", "surface-layers-v1.ref", "surface-layers-repeat-v1.ref", "surface-motion-v1.ref", "surface-damping-v1.ref", "volume-motion-v1.ref", "volume-elastic-v1.ref", "volume-voxel-v1.ref", "volume-v2.ref", "volume-reports-v1.ref", "volume-sleep-v2.ref", "volume-targets-v1.ref", "volume-stress-v1.ref", "volume-scene-stress-v1.ref", "volume-limit-v1.ref", "volume-tree-v1.ref", "volume-pair-v2.ref", "volume-floor-v1.ref", "volume-sphere-v1.ref", "volume-blend-v1.ref", "volume-static-filter-v1.ref", "volume-capsule-v1.ref", "volume-box-v1.ref", "volume-hull-v1.ref", "volume-hull-pair-v1.ref", "volume-mesh-v1.ref", "volume-field-v1.ref", "volume-interior-v1.ref", "volume-sdf-v1.ref", "volume-sdf-pair-v1.ref", "volume-kinematic-v1.ref", "volume-compound-v1.ref", "volume-dynamic-v1.ref", "volume-moving-v1.ref", "volume-tet-pair-v1.ref", "volume-tet-pair-repeat-v1.ref", "volume-anchor-pair-v1.ref", "volume-anchor-v1.ref", "volume-anchor-identity-v1.ref", "volume-anchor-retain-v1.ref", "volume-driver-filter-v1.ref", "volume-driver-field-mask-v1.ref", "volume-sdf-material-v1.ref", "sdf-texture-v1.ref", "volume-response-v1.ref", "volume-filter-v1.ref", "volume-filter-reports-v1.ref", "volume-self-v1.ref", "volume-self-reports-v1.ref", "volume-grid-v1.ref", "volume-grid-reports-v1.ref", "volume-grid-stress-v1.ref")
 PARTICLE_CHECKS = ("Surface plane rollback: 16 overflows, public buffers and retry verified",
+                   "Surface ground reflections: 90112 values identical under eight sign masks",
+                   "Surface rigid scene capacity: PGS and TGS shared limits, rollback and retry passed",
+                   "Surface terrain pairs: 14 exact fits, 14 overflows and retries verified",
+                   "Surface height rollback: 16 exact fits, 16 overflows and retries verified",
+                   "Surface tiles rollback: 16 exact fits, 16 overflows and retries verified",
                    "Surface filter reset: 81920 values exact,",
                    "Surface filter scope: 135168 three-actor values exact",
                    "Surface cap rollback: 16 exact fits, 16 overflows and retries verified",
@@ -134,13 +140,15 @@ def volume_results(text):
                         ("maskplane", 90112), ("maskball", 90112), ("maskcapsule", 90112), ("masknet", 630784),
                         ("maskduo", 180224), ("maskself", 81920),
                         ("box", 90112), ("tilt", 90112), ("boxnet", 630784), ("maskbox", 90112), ("maskboxnet", 630784), ("boxnetrepeat", 630784), ("maskboxnetrepeat", 630784),
-                        ("hull", 90112), ("prism", 90112), ("cap", 90112), ("hullnet", 630784), ("maskprism", 90112), ("maskhullnet", 630784), ("hullnetrepeat", 630784), ("maskhullnetrepeat", 630784), ("caprepeat", 90112)):
+                        ("hull", 90112), ("prism", 90112), ("cap", 90112), ("hullnet", 630784), ("maskprism", 90112), ("maskhullnet", 630784), ("hullnetrepeat", 630784), ("maskhullnetrepeat", 630784), ("caprepeat", 90112),
+                        ("ground", 90112), ("groundmirror", 90112), ("tiles", 90112), ("tilesnet", 630784), ("height", 90112), ("heightnet", 630784), ("masktiles", 90112), ("maskheight", 90112), ("masktilesnet", 630784), ("maskheightnet", 630784), ("tilesnetrepeat", 630784), ("heightnetrepeat", 630784), ("fieldsurface", 90112), ("fieldnet", 630784), ("maskfieldsurface", 90112), ("maskfieldnet", 630784), ("fieldnetrepeat", 630784), ("maskfieldnetrepeat", 630784)):
         family = "Surface" if kind in ("self", "grid", "gridrepeat", "layers", "layersrepeat", "stitch", "patch",
                                        "worldpin", "staticpin", "offsetpin", "floor", "corner", "cornerrepeat",
                                        "ball", "net", "netrepeat", "far", "capsule",
                                        "maskplane", "maskball", "maskcapsule", "masknet", "maskduo", "maskself",
                                        "box", "tilt", "boxnet", "maskbox", "maskboxnet", "boxnetrepeat", "maskboxnetrepeat",
-                                       "hull", "prism", "cap", "hullnet", "maskprism", "maskhullnet", "hullnetrepeat", "maskhullnetrepeat", "caprepeat") else "Volume"
+                                       "hull", "prism", "cap", "hullnet", "maskprism", "maskhullnet", "hullnetrepeat", "maskhullnetrepeat", "caprepeat",
+                                       "ground", "groundmirror", "tiles", "tilesnet", "height", "heightnet", "masktiles", "maskheight", "masktilesnet", "maskheightnet", "tilesnetrepeat", "heightnetrepeat", "fieldsurface", "fieldnet", "maskfieldsurface", "maskfieldnet", "fieldnetrepeat", "maskfieldnetrepeat") else "Volume"
         rows = re.findall(rf"^{family} {kind} full: (\d+)/{total} above 1e-5, max ([\d.eE+-]+), parity (passed|FAILED)\r?$", text, re.M)
         if len(rows) != 1:
             continue
@@ -157,8 +165,8 @@ def volume_results(text):
 
 def missing_output(label, text):
     missing = [marker for marker in REQUIRED_OUTPUT[label] if marker not in text]
-    if label == "particles" and len(volume_results(text)) != 47:
-        missing.append("complete FEM hull and box contacts, self, pair and static surface element filters, spheres, capsules, planes, pins, attachments, self collision, both captures of both surface grids, mesh, heightfield, SDF, anchor, both tetrahedron runs and element filter trajectory comparisons")
+    if label == "particles" and len(volume_results(text)) != 65:
+        missing.append("complete FEM terrain, SDF, hull and box contacts, self, pair and static surface element filters, spheres, capsules, planes, pins, attachments, self collision, both captures of both surface grids, mesh, heightfield, SDF, anchor, both tetrahedron runs and element filter trajectory comparisons")
     if not text.endswith("\n"):
         missing.append("final newline")
     return missing
@@ -268,7 +276,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 64 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 65 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     if data["sha256"]["ref/volume-anchor-v1.ref"] != data["sha256"]["ref/volume-anchor-retain-v1.ref"]:
         raise SystemExit("Recheck CUDA world tetrahedron release behavior")
@@ -337,6 +345,8 @@ def main():
         if label == "particles":
             comparisons = volume_results(text)
             report["surface_pair_filter_stock"] = [comparisons.get(k) for k in ("maskduo", "maskself")]
+            report["surface_terrain_stock"] = [comparisons.get(k) for k in ("ground", "groundmirror", "tiles", "tilesnet", "height", "heightnet", "masktiles", "maskheight", "masktilesnet", "maskheightnet", "tilesnetrepeat", "heightnetrepeat")]
+            report["surface_sdf_stock"] = [comparisons.get(k) for k in ("fieldsurface", "fieldnet", "maskfieldsurface", "maskfieldnet", "fieldnetrepeat", "maskfieldnetrepeat")]
             report["surface_hull_stock"] = [comparisons.get(k) for k in ("hull", "prism", "cap", "hullnet", "maskprism", "maskhullnet", "hullnetrepeat", "maskhullnetrepeat", "caprepeat")]
             report["surface_box_stock"] = [comparisons.get(k) for k in ("box", "tilt", "boxnet", "maskbox", "maskboxnet", "boxnetrepeat", "maskboxnetrepeat")]
             report["surface_mask_stock"] = [comparisons.get(k) for k in ("maskplane", "maskball", "maskcapsule", "masknet")]

@@ -578,7 +578,9 @@ int main(int argc,char** argv)
     regressionDevice::report(*ctx);
     auto* physics=PxCreatePhysics(PX_PHYSICS_VERSION,*foundation,PxTolerancesScale());
     PxU32 trajectoryDifferences=0;
-    const bool ok=physics && volumeTexture::FilterPass(static_cast<vk::Context&>(*ctx)).compare(argv[1]) &&
+    const bool ok=physics && surfaceSharedRigidCapacity(*physics,*ctx,errors) &&
+                  surfaceTerrainPairs(*physics,*ctx,errors) &&
+                  volumeTexture::FilterPass(static_cast<vk::Context&>(*ctx)).compare(argv[1]) &&
                   VolumeImpulseChecks(static_cast<vk::Context&>(*ctx)).check() &&
                   surfaceMembrane(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   surfaceTopology(*physics,static_cast<vk::Context&>(*ctx)) &&
@@ -620,10 +622,32 @@ int main(int argc,char** argv)
                   surfacePinScenes(*physics,*ctx,argv[1],28,trajectoryDifferences) &&
                   surfacePinScenes(*physics,*ctx,argv[1],29,trajectoryDifferences) &&
                   surfacePinScenes(*physics,*ctx,argv[1],30,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],31,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],32,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],33,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],34,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],35,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],36,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],37,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],38,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],39,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],40,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],41,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],42,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],43,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],44,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],45,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],46,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],47,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],48,trajectoryDifferences) &&
                   surfaceRigidRollback(*physics,*ctx,errors,3) &&
                   surfaceRigidRollback(*physics,*ctx,errors,15) &&
                   surfaceRigidRollback(*physics,*ctx,errors,22) &&
                   surfaceRigidRollback(*physics,*ctx,errors,24) &&
+                  surfaceRigidRollback(*physics,*ctx,errors,32) &&
+                  surfaceRigidRollback(*physics,*ctx,errors,34) &&
+                  surfaceGroundReflections(*physics,*ctx) &&
+
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,0) &&
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,1) &&
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,2) &&

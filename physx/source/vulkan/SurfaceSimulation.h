@@ -38,9 +38,9 @@ public:
     bool build(VkCommandBuffer,PxU32,const SurfaceTopology&,PxU32 capacity,Buffer& status);
     void complete();
     SurfaceMotion& integrator() { return motion; }
-    bool capture(NpScene& scene,NpDeformableSurface& actor,const PxArray<float>& contact,const PxArray<SurfaceMaterial>& materials)
+    bool capture(NpScene& scene,SceneSurfaces& owner,NpDeformableSurface& actor,const PxArray<float>& contact,const PxArray<SurfaceMaterial>& materials)
     {
-        return pins.capture(scene,actor,contact,materials);
+        return pins.capture(scene,owner,actor,contact,materials);
     }
     bool filters(NpDeformableSurface& actor,PxU64 revision,bool& reset)
     {
@@ -49,6 +49,7 @@ public:
     }
     void publish() { pins.publish(); collision.publish(); }
     void pinStep(VkCommandBuffer cmd) { pins.project(cmd); }
+    VkBuffer rigidCounts() const { return pins.rigidCounts(); }
     bool begin(NpDeformableSurface&,VkCommandBuffer,const SurfaceTime&,PxU32 iterations,PxU32 updates,float filter,Buffer&,Buffer&);
     bool energy();
     bool dampStep() { return damping.plane() && damping.bend() && damping.apply(); }

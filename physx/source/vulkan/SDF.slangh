@@ -216,7 +216,19 @@ float4 sdfRaw(SdfField s,float3 point,bool center)
             float3 x=point+v*s.dx;
             float3 boundary=clamp(x,s.lower,s.upper);
             q=(boundary-s.lower)*s.invDx;
+#ifdef PX_SURFACE_SDF
+            // PxVolumeGrad reuses the squared offsets on the two unchanged
+            // axes for both taps. Only fuse the displaced axis's product.
+            // Different rounding changes the gradient outside the SDF box.
+            float3 d=x-boundary;
+            precise float3 squares=d*d;
+            precise float len2=axis==0 ? fma(d.x,d.x,squares.y)+squares.z :
+                               axis==1 ? fma(d.y,d.y,squares.x)+squares.z :
+                                         fma(d.z,d.z,squares.x+squares.y);
+            extra=sqrt(len2);
+#else
             extra=sdfLength(x-boundary);
+#endif
         }
         float value=sdfSample(s,q)+extra;
         if(tap==6) distance=value;
