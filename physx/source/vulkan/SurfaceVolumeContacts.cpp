@@ -81,7 +81,9 @@ bool SurfaceVolumeContacts::prepare(VkCommandBuffer cmd,const SurfaceLinks::Body
 {
     vertices=n;
     dt=step;
-    PxU32 maxFaces=0;
+    PxU32 maxFaces=0,maxFilters=0;
+    PxArray<PxArray<VolumeFilterPair>> filters;
+    if(!filters.resize(pairs.size())) return false;
     PxU64 possible=0;
     if(batches.size()<nv && !batches.resize(nv,Batch{})) return false;
     for(auto& b:batches) b.active=false;
@@ -91,13 +93,17 @@ bool SurfaceVolumeContacts::prepare(VkCommandBuffer cmd,const SurfaceLinks::Body
         if(v>=nv || vv[v].actor!=pair.volume || s>=count || ss[s].actor!=pair.surface) return false;
         maxFaces=PxMax(maxFaces,vv[v].faces);
         possible=PxMin<PxU64>(capacity,possible+PxU64(vv[v].faces)*pair.surface->vulkan().vertices);
+        auto& slice=filters[PxU32(&pair-pairs.begin())];
+        if(!collectMixedFilters(*pair.surface,*pair.volume,slice)) return false;
+        maxFilters=PxMax(maxFilters,slice.size());
         batches[v].active=true;
     }
     // The global append stream never requires one scene-sized allocation
     // per actor. Per-volume indirect descriptors point into disjoint slices.
     const PxU64 base=1ull+2ull*nv;
     const PxU64 positions=base+5*possible,friction=positions+n,masks=friction+(n+3)/4;
-    if(!allocate(rows,16*(masks+(maxFaces+3)/4)) || !allocate(delta,16ull*(1+2ull*n)) ||
+    const PxU64 filterBase=masks+(maxFaces+3ull)/4;
+    if(!allocate(rows,16*(filterBase+(maxFilters+1ull)/2)) || !allocate(delta,16ull*(1+2ull*n)) ||
        !allocate(metadata,4ull*n,true) || !allocate(report,16,true)) return false;
     auto* values=static_cast<float*>(metadata.mapped);
     for(PxU32 i=0;i<count;++i)
@@ -159,7 +165,7 @@ bool SurfaceVolumeContacts::prepare(VkCommandBuffer cmd,const SurfaceLinks::Body
         vkCmdCopyBuffer(cmd,batch.model.handle,rows.handle,1,&hints);
         barrier(cmd);
         Find p={b.vertices,b.collision,b.faces,tree.nodeCount(),tree.slotCount(),0,0,0,0,1+2*i,
-                PxU32(possible),PxU32(base),PxU32(positions),PxU32(friction),PxU32(masks),0.f,0.f};
+                PxU32(possible),PxU32(base),PxU32(positions),PxU32(friction),PxU32(masks),0.f,0.f,PxU32(filterBase),0};
         find.bind(cmd,queries[i]);
         auto dispatch=[&](PxU32 num) {
             const PxU32 groups=(num+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
@@ -177,6 +183,17 @@ bool SurfaceVolumeContacts::prepare(VkCommandBuffer cmd,const SurfaceLinks::Body
             p.distance=b.distance+surface.actor->getShape()->getContactOffset();
             p.thickness=b.actor->getShape()->getRestOffset()+surface.actor->getShape()->getRestOffset();
             if(!PxIsFinite(p.distance) || !PxIsFinite(p.thickness) || p.distance<0.f) return false;
+            const auto& slice=filters[PxU32(&pair-pairs.begin())];
+            p.maskCount=slice.size();
+            // Dispatches consume the same scratch range in order. Avoid a
+            // Cartesian mask or one allocation per pair.
+            for(PxU32 j=0;j<p.maskCount;)
+            {
+                const PxU32 chunk=PxMin(8192u,p.maskCount-j);
+                vkCmdUpdateBuffer(cmd,rows.handle,16*filterBase+8ull*j,8ull*chunk,slice.begin()+j);
+                j+=chunk;
+            }
+            if(p.maskCount) barrier(cmd);
             dispatch(p.count);
         }
         p.stage=1;

@@ -139,10 +139,12 @@ static PxDeformableElementFilter* createSurfaceFilter(const PxDeformableElementF
 {
     auto* other=data.actor[1-side];
     const bool pair=other && other->getConcreteType()==PxConcreteType::eDEFORMABLE_SURFACE;
-    if(!other || (!pair && (other->getConcreteType()!=PxConcreteType::eRIGID_STATIC ||
+    auto* volume=other && other->getConcreteType()==PxConcreteType::eDEFORMABLE_VOLUME?
+        static_cast<NpDeformableVolume*>(other):nullptr;
+    if(!other || (!pair && !volume && (other->getConcreteType()!=PxConcreteType::eRIGID_STATIC ||
        data.groupElementCounts[1-side].count || data.groupElementIndices[1-side].count)))
     {
-        invalid("Expected two surfaces or a surface and a static rigid endpoint without element indices.");
+        invalid("Expected a surface, volume or static rigid endpoint without rigid element indices.");
         return nullptr;
     }
     auto& surface=*static_cast<NpDeformableSurface*>(data.actor[side]);
@@ -151,6 +153,7 @@ static PxDeformableElementFilter* createSurfaceFilter(const PxDeformableElementF
     NP_WRITE_CHECK(target.getNpScene());
     if(surface.isAPIWriteForbidden() || target.isAPIWriteForbidden() ||
        (surface.getNpScene() && target.getNpScene() && surface.getNpScene()!=target.getNpScene()) ||
+       (volume && &volume->vulkan().ctx!=&surface.vulkan().ctx) ||
        (pair && &surface.vulkan().ctx!=&static_cast<NpDeformableSurface*>(other)->vulkan().ctx))
     {
         invalid("Surface filters require idle endpoints, a shared device and a shared scene.");
@@ -160,6 +163,7 @@ static PxDeformableElementFilter* createSurfaceFilter(const PxDeformableElementF
     if(!filter) return nullptr;
     filter->surfaces[side]=&surface;
     if(pair) filter->surfaces[1-side]=static_cast<NpDeformableSurface*>(other);
+    else if(volume) filter->owner[1-side]=volume;
     else
     {
         filter->rigid=static_cast<PxRigidActor*>(other);
@@ -172,6 +176,7 @@ static PxDeformableElementFilter* createSurfaceFilter(const PxDeformableElementF
         const auto* mesh=shape?static_cast<const PxTriangleMeshGeometry&>(shape->getGeometry()).triangleMesh:nullptr;
         limit[i]=mesh?mesh->getNbTriangles():PX_MAX_NB_DEFORMABLE_SURFACE_TRI;
     }
+    if(volume) limit[1-side]=volume->getCollisionMesh()?volume->getCollisionMesh()->getNbTetrahedrons():wildcard;
     if(!filter->load(data,limit))
     {
         PX_DELETE(filter);
@@ -190,7 +195,17 @@ static PxDeformableElementFilter* createSurfaceFilter(const PxDeformableElementF
         }
         ++state.filterRevision;
     }
-    if(!pair) target.addConnector(NpConnectorType::eElementFilter,filter,"Duplicate surface element filter.");
+    if(volume)
+    {
+        if(!volume->vulkan().filters.pushBack(filter))
+        {
+            surface.vulkan().filters.findAndReplaceWithLast(filter);
+            PX_DELETE(filter);
+            return nullptr;
+        }
+        ++volume->vulkan().filterRevision;
+    }
+    else if(!pair) target.addConnector(NpConnectorType::eElementFilter,filter,"Duplicate surface element filter.");
     NpFactory::getInstance().trackVulkanFilter(filter);
     return filter;
 }
@@ -526,6 +541,40 @@ bool collectVolumeFilters(NpDeformableVolume& actor,PxArray<VolumeFilterPair>& p
         }
     }
     return worldFaces || sortVolumeFilters(pairs);
+}
+
+// Each shape pair owns one sorted slice. Keep wildcards sparse even for
+// large collision meshes. The public indices address BV4, not BV32.
+bool collectMixedFilters(NpDeformableSurface& surface,NpDeformableVolume& volume,PxArray<VolumeFilterPair>& pairs)
+{
+    pairs.clear();
+    const auto& geo=static_cast<const PxTriangleMeshGeometry&>(surface.getShape()->getGeometry());
+    const auto& mesh=*static_cast<const Gu::TriangleMesh*>(geo.triangleMesh);
+    const auto& tet=*static_cast<const Gu::BVTetrahedronMesh*>(volume.getCollisionMesh());
+    const auto* map=static_cast<const PxU32*>(mesh.mGRB_faceRemapInverse);
+    const auto* remap=tet.mGRB_faceRemapInverse;
+    for(const auto* f:surface.vulkan().filters)
+    {
+        const bool reverse=f->surfaces[0]!=&surface;
+        if(f->owner[reverse?0:1]!=&volume) continue;
+        for(const auto& pair:f->pairs)
+        {
+            const PxU32 tri=reverse?pair.second:pair.first,cell=reverse?pair.first:pair.second;
+            if(cell!=wildcard && (!remap || cell>=tet.getNbTetrahedrons() || remap[cell]>=tet.getNbTetrahedrons())) return false;
+            const PxU32 key=cell==wildcard?PX_MAX_U32:remap[cell];
+            if(tri==wildcard)
+            {
+                if(!pairs.pushBack(VolumeFilterPair{PX_MAX_U32,key})) return false;
+                continue;
+            }
+            if(!map || tri>=mesh.getNbTriangles() || map[tri]>=mesh.getNbTriangles()) return false;
+            PxU32 ids[3];
+            Gu::getVertexRefs(map[tri],ids[0],ids[1],ids[2],mesh.mGRB_triIndices,mesh.has16BitIndices());
+            for(PxU32 id:ids)
+                if(id>=surface.vulkan().vertices || !pairs.pushBack(VolumeFilterPair{id,key})) return false;
+        }
+    }
+    return sortVolumeFilters(pairs);
 }
 
 bool sortVolumeFilters(PxArray<VolumeFilterPair>& pairs)

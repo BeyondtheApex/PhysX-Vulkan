@@ -225,6 +225,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DYNAMIC') SurfaceVolumeClient surface_volume_dynamic surface-volume-dynamic-v1.ref 84480
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceFlagClient surface_flags surface-flags-v1.ref 356352
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CONTACTS') SurfaceVolumeClient surface_volume_contacts surface-volume-contacts-v1.ref 103936
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_MIXED_FILTER') SurfaceVolumeClient surface_volume_filter surface-volume-filter-v1.ref 148480
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceVolumeClient surface_volume surface-volume-v2.ref 74240
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceKinematicClient surface_kinematic surface-kinematic-v1.ref 466944
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SDFBuilderRegression sdf_builder sdf-builder-v1.ref 2012672

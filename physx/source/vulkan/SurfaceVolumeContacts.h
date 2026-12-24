@@ -19,6 +19,7 @@ class SurfaceVolumeContacts : public PxUserAllocated
         PxU32 n,m,tets,nodes,edges,first,count,row;
         PxU32 stage,header,capacity,contacts,positions,friction,masks;
         float distance,thickness;
+        PxU32 masksBase,maskCount;
     };
     struct Solve
     {

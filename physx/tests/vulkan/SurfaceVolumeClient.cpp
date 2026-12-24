@@ -10,6 +10,9 @@
 #include <PxVulkanDeformableVolume.h>
 #include "RegressionDevice.h"
 #endif
+#ifdef TEST_MIXED_FILTER
+#define TEST_CONTACTS
+#endif
 #include <cstdio>
 #include <cmath>
 #include <cstring>
@@ -46,11 +49,13 @@ struct World
     PxDeformableVolume* volume=nullptr;
     PxDeformableSurface* surface=nullptr;
     PxDeformableAttachment* link=nullptr;
+    PxDeformableElementFilter* mask=nullptr;
     PxDeformableVolumeMesh* asset=nullptr;
     PxDeformableVolumeMaterial* material=nullptr;
     PxShape* shape=nullptr;
     ~World()
     {
+        PX_RELEASE(mask);
         PX_RELEASE(link);
         PX_RELEASE(rigid);
         PX_RELEASE(surface);
@@ -252,6 +257,35 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     Snapshot s;
     if(!w.scene || !w.surface || !w.volume || !setup(sdk,w,s,mode) || !s.transfer(ctx,w,true)) return false;
     if(mode&2 && !attach(sdk,w,mode)) return false;
+#ifdef TEST_MIXED_FILTER
+    PxDeformableElementFilterData data;
+    const PxU32 side=(mode>>8)&1;
+    data.actor[side]=w.surface;
+    data.actor[1-side]=w.volume;
+    const PxU32 id=0,one=1;
+    for(PxU32 i=0;i<2;++i)
+    {
+        if(mode&(i==side?512u:1024u))
+        {
+            if(mode&2048u)
+            {
+                data.groupElementCounts[i].count=1;
+                data.groupElementCounts[i].data=&id;
+                data.groupElementCounts[i].stride=4;
+            }
+            continue;
+        }
+        data.groupElementCounts[i].count=data.groupElementIndices[i].count=1;
+        data.groupElementCounts[i].data=&one;
+        data.groupElementIndices[i].data=&id;
+        data.groupElementCounts[i].stride=data.groupElementIndices[i].stride=4;
+    }
+    w.mask=sdk.createDeformableElementFilter(data);
+    if(!w.mask) return false;
+    PxActor *left=nullptr,*right=nullptr;
+    w.mask->getActors(left,right);
+    if(left!=data.actor[0] || right!=data.actor[1]) return false;
+#endif
 #ifdef TEST_DYNAMIC
     // One dynamic sphere touches both FEM actors. It must see impulses
     // from the surface before the volume reads its velocities.
@@ -318,10 +352,15 @@ int main(int argc,char** argv)
     Trace total;
     ok=ok && cpu && sdk && !fopen_s(&total.file,argv[1],openMode);
 #ifdef TEST_CONTACTS
+#ifdef TEST_MIXED_FILTER
+    const PxU32 modes[]={0,1,256,257,512,513,768,769,1024,1025,1280,1281,
+                         2560,2561,2816,2817,3072,3073,3328,3329};
+#else
     // 16/17 move the live state before step one. 128/129 translate
     // both cooked rest meshes too, including their starting broad phase.
     // The final pair also projects the triangle-tetrahedron attachment.
     const PxU32 modes[]={0,1,8,9,16,17,128,129,32,33,64,65,2,3};
+#endif
 #else
     const PxU32 modes[]={0,1,2,3,6,7,10,11,14,15};
 #endif
@@ -342,7 +381,11 @@ int main(int argc,char** argv)
 #endif
     if(total.file && std::fclose(total.file)) ok=false;
 #ifdef TEST_CONTACTS
+#ifdef TEST_MIXED_FILTER
+    const auto label="SurfaceVolumeFilter";
+#else
     const auto label="SurfaceVolumeContacts";
+#endif
 #else
     const auto label="SurfaceVolume";
 #endif

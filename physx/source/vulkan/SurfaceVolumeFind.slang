@@ -8,6 +8,7 @@ struct Push
     uint n,m,tets,nodes,edges,first,count,row;
     uint stage,header,capacity,contacts,positions,friction,masks;
     float distance,thickness;
+    uint masksBase,maskCount;
 };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint> tree;
@@ -32,10 +33,26 @@ void face(float3 x,float3 a,float3 b,float3 c,float3 opposite,bool reverse,inout
     }
 }
 
+bool filtered(uint v,uint t)
+{
+    uint lo=0,hi=p.maskCount;
+    while(lo<hi)
+    {
+        uint mid=lo+(hi-lo)/2;
+        uint4 r=rows[p.masksBase+mid/2];
+        uint2 key=(mid&1)!=0?r.zw:r.xy;
+        if(key.x==v && key.y==t) return true;
+        if(key.x<v || (key.x==v && key.y<t)) lo=mid+1;
+        else hi=mid;
+    }
+    return false;
+}
+
 void consider(uint v,float3 x,uint t)
 {
     uint mask=rows[p.masks+t/4][t&3]&15;
     if(mask==0) return;
+    if(p.maskCount!=0 && (filtered(v-p.first,t) || filtered(v-p.first,0xffffffffu) || filtered(0xffffffffu,t))) return;
     uint4 ids=uint4(tree[4*t],tree[4*t+1],tree[4*t+2],tree[4*t+3]);
     if(any(ids>=p.m)) { fail(1); return; }
     float3 a=state[2*p.n+ids.x].xyz,b=state[2*p.n+ids.y].xyz;

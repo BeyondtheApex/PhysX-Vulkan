@@ -5,6 +5,7 @@
 
 namespace physx {
 class NpDeformableVolume;
+class NpDeformableSurface;
 class PxRigidActor;
 namespace vk {
 struct RigidFilterPair
@@ -27,5 +28,6 @@ void refreshRigidFilters(NpDeformableVolume&);
 bool markStaticFilters(NpDeformableVolume&,PxU32* faces);
 void orphanVolumeFilters(NpDeformableVolume&);
 bool collectVolumeFilters(NpDeformableVolume&,PxArray<VolumeFilterPair>& pairs,PxU32 worldFaces=0);
+bool collectMixedFilters(NpDeformableSurface&,NpDeformableVolume&,PxArray<VolumeFilterPair>&);
 bool sortVolumeFilters(PxArray<VolumeFilterPair>&);
 } }
