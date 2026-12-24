@@ -10,6 +10,27 @@
 
 using namespace physx;
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "PxVulkanDirectGPUAPI.h"
+namespace {
+bool unsupportedCudaTransfer(const char* operation)
+{
+    PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,
+        "PxDirectGPUAPI::%s cannot use CUDA pointers or events in a Vulkan scene. "
+        "Use the VkBuffer and VkSemaphore entry points in PxVulkanDirectGPUAPI.h.",operation);
+    return false;
+}
+PxArticulationGPUAPIMaxCounts vulkanCounts(NpScene& scene)
+{
+    PxArticulationGPUAPIMaxCounts result{};
+    if(!scene.isDirectGPUAPIInitialized() || !PxGetVulkanArticulationGPUAPIMaxCounts(scene,result))
+        PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,
+            "Direct articulation counts require an initialized scene between simulation steps.");
+    return result;
+}
+}
+#endif
+
 #if PX_SUPPORT_GPU_PHYSX
 
 #include "NpBase.h"
@@ -39,6 +60,9 @@ NpDirectGPUAPI::NpDirectGPUAPI(NpScene& scene) :
 
 bool NpDirectGPUAPI::getRigidDynamicData(void* PX_RESTRICT data, const PxRigidDynamicGPUIndex* PX_RESTRICT gpuIndices, PxRigidDynamicGPUAPIReadType::Enum dataType, PxU32 nbElements, CUevent startEvent, CUevent finishEvent) const
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if(mNpScene.getScScene().isUsingVulkanDynamics()) return unsupportedCudaTransfer("getRigidDynamicData");
+#endif
 	if (mNpScene.isAPIWriteForbidden())
 		return NP_API_READ_WRITE_ERROR_MSG("PxDirectGPUAPI::getRigidDynamicData(): not allowed while simulation is running. Call will be ignored.");
 
@@ -53,6 +77,9 @@ bool NpDirectGPUAPI::getRigidDynamicData(void* PX_RESTRICT data, const PxRigidDy
 
 bool NpDirectGPUAPI::setRigidDynamicData(const void* PX_RESTRICT data, const PxRigidDynamicGPUIndex* PX_RESTRICT gpuIndices, PxRigidDynamicGPUAPIWriteType::Enum dataType, PxU32 nbElements, CUevent startEvent, CUevent finishEvent)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if(mNpScene.getScScene().isUsingVulkanDynamics()) return unsupportedCudaTransfer("setRigidDynamicData");
+#endif
 	if (mNpScene.isAPIWriteForbidden())
 		return NP_API_READ_WRITE_ERROR_MSG("PxDirectGPUAPI::setRigidDynamicData(): not allowed while simulation is running. Call will be ignored.");
 
@@ -67,6 +94,9 @@ bool NpDirectGPUAPI::setRigidDynamicData(const void* PX_RESTRICT data, const PxR
 
 bool NpDirectGPUAPI::getArticulationData(void* PX_RESTRICT data, const PxArticulationGPUIndex* PX_RESTRICT gpuIndices, PxArticulationGPUAPIReadType::Enum dataType, PxU32 nbElements, CUevent startEvent, CUevent finishEvent) const
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if(mNpScene.getScScene().isUsingVulkanDynamics()) return unsupportedCudaTransfer("getArticulationData");
+#endif
 	if (mNpScene.isAPIWriteForbidden())
 		return NP_API_READ_WRITE_ERROR_MSG("PxDirectGPUAPI::getArticulationData(): not allowed while simulation is running. Call will be ignored.");
 
@@ -81,6 +111,9 @@ bool NpDirectGPUAPI::getArticulationData(void* PX_RESTRICT data, const PxArticul
 
 bool NpDirectGPUAPI::setArticulationData(const void* PX_RESTRICT data, const PxArticulationGPUIndex* PX_RESTRICT gpuIndices, PxArticulationGPUAPIWriteType::Enum dataType, PxU32 nbElements, CUevent startEvent, CUevent finishEvent)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if(mNpScene.getScScene().isUsingVulkanDynamics()) return unsupportedCudaTransfer("setArticulationData");
+#endif
 	if (mNpScene.isAPIWriteForbidden())
 		return NP_API_READ_WRITE_ERROR_MSG("PxDirectGPUAPI::setArticulationData(): not allowed while simulation is running. Call will be ignored.");
 
@@ -95,6 +128,9 @@ bool NpDirectGPUAPI::setArticulationData(const void* PX_RESTRICT data, const PxA
 
 bool NpDirectGPUAPI::computeArticulationData(void* data, const PxArticulationGPUIndex* gpuIndices, PxArticulationGPUAPIComputeType::Enum operation, PxU32 nbElements, CUevent startEvent, CUevent finishEvent)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if(mNpScene.getScScene().isUsingVulkanDynamics()) return unsupportedCudaTransfer("computeArticulationData");
+#endif
 	if (mNpScene.isAPIWriteForbidden())
 		return NP_API_READ_WRITE_ERROR_MSG("PxDirectGPUAPI::computeArticulationData(): not allowed while simulation is running. Call will be ignored.");
 
@@ -110,6 +146,9 @@ bool NpDirectGPUAPI::computeArticulationData(void* data, const PxArticulationGPU
 
 bool NpDirectGPUAPI::copyContactData(void* PX_RESTRICT data, PxU32* PX_RESTRICT numContactPairs, PxU32 maxPairs, CUevent startEvent, CUevent finishEvent) const
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if(mNpScene.getScScene().isUsingVulkanDynamics()) return unsupportedCudaTransfer("copyContactData");
+#endif
 	if (mNpScene.isAPIWriteForbidden())
 		return NP_API_READ_WRITE_ERROR_MSG("PxDirectGPUAPI::copyContactData(): not allowed while simulation is running. Call will be ignored.");
 
@@ -124,6 +163,9 @@ bool NpDirectGPUAPI::copyContactData(void* PX_RESTRICT data, PxU32* PX_RESTRICT 
 
 bool NpDirectGPUAPI::evaluateSDFDistances(PxVec4* PX_RESTRICT localGradientAndSDFConcatenated, const PxShapeGPUIndex* PX_RESTRICT gpuIndices, const PxVec4* PX_RESTRICT localSamplePointsConcatenated, const PxU32* PX_RESTRICT samplePointCountPerShape, PxU32 nbElements, PxU32 maxPointCount, CUevent startEvent, CUevent finishEvent) const
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if(mNpScene.getScScene().isUsingVulkanDynamics()) return unsupportedCudaTransfer("evaluateSDFDistances");
+#endif
 	if (mNpScene.isAPIWriteForbidden())
 		return NP_API_READ_WRITE_ERROR_MSG("PxDirectGPUAPI::evaluateSDFDistances(): not allowed while simulation is running. Call will be ignored.");
 
@@ -138,6 +180,9 @@ bool NpDirectGPUAPI::evaluateSDFDistances(PxVec4* PX_RESTRICT localGradientAndSD
 
 PxArticulationGPUAPIMaxCounts NpDirectGPUAPI::getArticulationGPUAPIMaxCounts() const
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if(mNpScene.getScScene().isUsingVulkanDynamics()) return vulkanCounts(mNpScene);
+#endif
 	if (!mNpScene.isDirectGPUAPIInitialized())
 	{
 		outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "PxDirectGPUAPI::getArticulationGPUAPIMaxCounts(): it is illegal to call this function if the scene is not configured for direct-GPU access or the direct-GPU API has not been initialized yet.");
@@ -149,6 +194,9 @@ PxArticulationGPUAPIMaxCounts NpDirectGPUAPI::getArticulationGPUAPIMaxCounts() c
 
 bool NpDirectGPUAPI::getD6JointData(void* data, const PxD6JointGPUIndex* gpuIndices, PxD6JointGPUAPIReadType::Enum dataType, PxU32 nbElements, CUevent startEvent, CUevent finishEvent) const
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if(mNpScene.getScScene().isUsingVulkanDynamics()) return unsupportedCudaTransfer("getD6JointData");
+#endif
 	if (mNpScene.isAPIWriteForbidden())
 		return NP_API_READ_WRITE_ERROR_MSG("PxDirectGPUAPI::getD6JointData(): not allowed while simulation is running. Call will be ignored.");
 
@@ -168,7 +216,7 @@ bool NpDirectGPUAPI::getD6JointData(void* data, const PxD6JointGPUIndex* gpuIndi
 
 /**
  * The following implementations are provided for CPU-only builds to ensure proper vtable generation.
- * These methods are never actually called in CPU-only mode because NpScene::getDirectGPUAPI()
+ * Without either GPU backend, NpScene::getDirectGPUAPI()
  * returns a null pointer. However, GCC requires implementations for all virtual methods to
  * generate a complete vtable, which is why these empty implementations are necessary.
  */
@@ -184,6 +232,9 @@ NpDirectGPUAPI::NpDirectGPUAPI(NpScene& scene) :
 
 bool NpDirectGPUAPI::getRigidDynamicData(void* data, const PxRigidDynamicGPUIndex* gpuIndices, PxRigidDynamicGPUAPIReadType::Enum dataType, PxU32 nbElements, CUevent startEvent, CUevent finishEvent) const
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if(mNpScene.getScScene().isUsingVulkanDynamics()) return unsupportedCudaTransfer("getRigidDynamicData");
+#endif
 	PX_UNUSED(data);
 	PX_UNUSED(gpuIndices);
 	PX_UNUSED(dataType);
@@ -195,6 +246,9 @@ bool NpDirectGPUAPI::getRigidDynamicData(void* data, const PxRigidDynamicGPUInde
 
 bool NpDirectGPUAPI::setRigidDynamicData(const void* data, const PxRigidDynamicGPUIndex* gpuIndices, PxRigidDynamicGPUAPIWriteType::Enum dataType, PxU32 nbElements, CUevent startEvent, CUevent finishEvent)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if(mNpScene.getScScene().isUsingVulkanDynamics()) return unsupportedCudaTransfer("setRigidDynamicData");
+#endif
 	PX_UNUSED(data);
 	PX_UNUSED(gpuIndices);
 	PX_UNUSED(dataType);
@@ -206,6 +260,9 @@ bool NpDirectGPUAPI::setRigidDynamicData(const void* data, const PxRigidDynamicG
 
 bool NpDirectGPUAPI::getArticulationData(void* data, const PxArticulationGPUIndex* gpuIndices, PxArticulationGPUAPIReadType::Enum dataType, PxU32 nbElements, CUevent startEvent, CUevent finishEvent) const
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if(mNpScene.getScScene().isUsingVulkanDynamics()) return unsupportedCudaTransfer("getArticulationData");
+#endif
 	PX_UNUSED(data);
 	PX_UNUSED(gpuIndices);
 	PX_UNUSED(dataType);
@@ -217,6 +274,9 @@ bool NpDirectGPUAPI::getArticulationData(void* data, const PxArticulationGPUInde
 
 bool NpDirectGPUAPI::setArticulationData(const void* data, const PxArticulationGPUIndex* gpuIndices, PxArticulationGPUAPIWriteType::Enum dataType, PxU32 nbElements, CUevent startEvent, CUevent finishEvent)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if(mNpScene.getScScene().isUsingVulkanDynamics()) return unsupportedCudaTransfer("setArticulationData");
+#endif
 	PX_UNUSED(data);
 	PX_UNUSED(gpuIndices);
 	PX_UNUSED(dataType);
@@ -228,6 +288,9 @@ bool NpDirectGPUAPI::setArticulationData(const void* data, const PxArticulationG
 
 bool NpDirectGPUAPI::computeArticulationData(void* data, const PxArticulationGPUIndex* gpuIndices, PxArticulationGPUAPIComputeType::Enum operation, PxU32 nbElements, CUevent startEvent, CUevent finishEvent)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if(mNpScene.getScScene().isUsingVulkanDynamics()) return unsupportedCudaTransfer("computeArticulationData");
+#endif
 	PX_UNUSED(data);
 	PX_UNUSED(gpuIndices);
 	PX_UNUSED(operation);
@@ -239,6 +302,9 @@ bool NpDirectGPUAPI::computeArticulationData(void* data, const PxArticulationGPU
 
 bool NpDirectGPUAPI::copyContactData(void* data, PxU32* numContactPairs, PxU32 maxPairs, CUevent startEvent, CUevent finishEvent) const
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if(mNpScene.getScScene().isUsingVulkanDynamics()) return unsupportedCudaTransfer("copyContactData");
+#endif
 	PX_UNUSED(data);
 	PX_UNUSED(numContactPairs);
 	PX_UNUSED(maxPairs);
@@ -249,6 +315,9 @@ bool NpDirectGPUAPI::copyContactData(void* data, PxU32* numContactPairs, PxU32 m
 
 bool NpDirectGPUAPI::evaluateSDFDistances(PxVec4* localGradientAndSDFConcatenated, const PxShapeGPUIndex* shapeIndices, const PxVec4* localSamplePointsConcatenated, const PxU32* samplePointCountPerShape, PxU32 nbElements, PxU32 maxPointCount, CUevent startEvent, CUevent finishEvent) const
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if(mNpScene.getScScene().isUsingVulkanDynamics()) return unsupportedCudaTransfer("evaluateSDFDistances");
+#endif
 	PX_UNUSED(localGradientAndSDFConcatenated);
 	PX_UNUSED(shapeIndices);
 	PX_UNUSED(localSamplePointsConcatenated);
@@ -262,11 +331,17 @@ bool NpDirectGPUAPI::evaluateSDFDistances(PxVec4* localGradientAndSDFConcatenate
 
 PxArticulationGPUAPIMaxCounts NpDirectGPUAPI::getArticulationGPUAPIMaxCounts() const
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if(mNpScene.getScScene().isUsingVulkanDynamics()) return vulkanCounts(mNpScene);
+#endif
 	return PxArticulationGPUAPIMaxCounts();
 }
 
 bool NpDirectGPUAPI::getD6JointData(void* data, const PxD6JointGPUIndex* gpuIndices, PxD6JointGPUAPIReadType::Enum dataType, PxU32 nbElements, CUevent startEvent, CUevent finishEvent) const
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if(mNpScene.getScScene().isUsingVulkanDynamics()) return unsupportedCudaTransfer("getD6JointData");
+#endif
 	PX_UNUSED(data);
 	PX_UNUSED(gpuIndices);
 	PX_UNUSED(dataType);

@@ -5,6 +5,12 @@
 
 namespace physx
 {
+// eENABLE_DIRECT_GPU_API selects device-owned motion and disables sleep.
+// Finish one simulation step before the first Direct request. Use these
+// entry points with Vulkan buffers and binary semaphores. CUDA addresses
+// and events are invalid for a Vulkan scene. Without this flag the normal
+// scene retains its CPU actor updates and accepts requests before stepping.
+//
 // Each selected output is a tightly packed array in request order. Use the
 // original PxRigidDynamicGPUAPIReadType values as indices into offsets.
 // eGLOBAL_POSE uses PxTransform. All other fields use PxVec3.

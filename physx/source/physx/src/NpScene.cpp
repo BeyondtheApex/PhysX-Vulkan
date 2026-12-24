@@ -157,8 +157,10 @@ NpScene::NpScene(const PxSceneDesc& desc, NpPhysics& physics, Bp::BroadPhase* ex
 	mBuildFrozenActors			(false),
 	mCorruptedState				(false),
 	mScene						(desc, getContextId(), externalBP),
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	mDirectGPUAPI				(NULL),
+#endif
+#if PX_SUPPORT_GPU_PHYSX
 	mGpuAccelerationsCopyPending(false),  // Start false - nothing to copy until first simulate
 	mDirectGpuAccelGetterWarningIssued(false),
 	mGpuAccelerationCopyTaskCounter(0),
@@ -267,7 +269,7 @@ NpScene::~NpScene()
 #endif
 	mScene.release();
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	PX_DELETE(mDirectGPUAPI);
 #endif
 	// unlock the lock taken in release(), must unlock before 
@@ -4033,9 +4035,16 @@ void NpScene::setDeformableVolumeGpuPostSolveCallback(PxPostSolveCallback* postS
 	mScene.setDeformableVolumeGpuPostSolveCallback(postSolveCallback);
 }
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+bool NpScene::warnVulkanAcceleration()
+{
+    return PxAtomicCompareExchange(&mVulkanAccelerationWarning,1,0)==0;
+}
+#endif
+
 PxDirectGPUAPI& NpScene::getDirectGPUAPI()
 {
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	if (!mDirectGPUAPI)
 		mDirectGPUAPI = PX_NEW(NpDirectGPUAPI)(*this);
 
@@ -4134,6 +4143,7 @@ namespace
 void NpScene::computeBodyAccelerations(PxBaseTask* continuation)
 {
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if(mScene.isUsingVulkanDynamics() && (getFlagsFast() & PxSceneFlag::eENABLE_DIRECT_GPU_API)) return;
 	// An uncommitted step has no new sample or velocity baseline.
 	if(mScene.isUsingVulkanDynamics() && vk::femCapacityExceeded(*mScene.getDynamicsContext()))
 		return;

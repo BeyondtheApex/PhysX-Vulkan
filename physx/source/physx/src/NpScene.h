@@ -25,7 +25,7 @@
 #include "NpSceneQueries.h"
 #include "NpSceneAccessor.h"
 #include "NpPruningStructure.h"
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	#include "NpDirectGPUAPI.h"
 #endif
 
@@ -516,6 +516,13 @@ class NpScene : public NpSceneAccessor, public PxUserAllocated
 
 	PX_FORCE_INLINE bool							isDirectGPUAPIInitialized()				 	{ return mScene.isDirectGPUAPIInitialized(); }
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
+    bool warnVulkanAcceleration();
+    bool vulkanAccessReady()
+    {
+        // Only Direct scenes require the SDK warm-up simulation.
+        return getSimulationStage()==Sc::SimulationStage::eCOMPLETE &&
+               (!(getFlagsFast() & PxSceneFlag::eENABLE_DIRECT_GPU_API) || isDirectGPUAPIInitialized());
+    }
     const PxArray<NpRigidDynamic*>& getVulkanDynamics() const { return mRigidDynamics; }
 #endif
 
@@ -774,8 +781,13 @@ private:
 					PxArray<MaterialEvent>		mSceneDeformableVolumeMaterialBuffer;
 					PxArray<MaterialEvent>		mScenePBDMaterialBuffer;
 					Sc::Scene					mScene;
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+                    volatile PxI32              mVulkanAccelerationWarning=0;
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
+                    NpDirectGPUAPI*             mDirectGPUAPI;
+#endif
 #if PX_SUPPORT_GPU_PHYSX
-					NpDirectGPUAPI*				mDirectGPUAPI;
 					// PdHC: Lazy GPU acceleration copy - set at simulate() start if copy will be needed
 					// Getter checks this single flag; if true, triggers bulk copy then clears flag
 					volatile bool				mGpuAccelerationsCopyPending;

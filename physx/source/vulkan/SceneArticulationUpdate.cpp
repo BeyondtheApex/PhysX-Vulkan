@@ -464,7 +464,7 @@ bool physx::PxComputeVulkanArticulationData(PxScene& scene,PxVulkanContext& cont
     NP_WRITE_CHECK(&np);
     Sc::Scene& sc=np.getScScene();
     if(!sc.isUsingVulkanDynamics() || np.isAPIWriteForbidden() ||
-       np.getSimulationStage()!=Sc::SimulationStage::eCOMPLETE) return false;
+       !np.vulkanAccessReady()) return false;
     return vk::updateArticulations(*sc.getDynamicsContext(),np,&context,&request);
 }
 
@@ -474,6 +474,6 @@ bool physx::PxSubmitVulkanArticulationData(PxScene& scene,PxVulkanContext& conte
     NP_WRITE_CHECK(&np);
     Sc::Scene& sc=np.getScScene();
     if(!sc.isUsingVulkanDynamics() || np.isAPIWriteForbidden() ||
-       np.getSimulationStage()!=Sc::SimulationStage::eCOMPLETE) return false;
+       !np.vulkanAccessReady()) return false;
     return vk::enqueueArticulationCompute(*sc.getDynamicsContext(),np,context,request);
 }

@@ -422,7 +422,7 @@ bool physx::PxGetVulkanArticulationGPUAPIMaxCounts(PxScene& scene,PxArticulation
     auto& np=static_cast<NpScene&>(scene);
     NP_READ_CHECK(&np);
     Sc::Scene& sc=np.getScScene();
-    if(!sc.isUsingVulkanDynamics() || np.getSimulationStage()!=Sc::SimulationStage::eCOMPLETE) return false;
+    if(!sc.isUsingVulkanDynamics() || !np.vulkanAccessReady()) return false;
     counts=vk::articulationMaxCounts(*sc.getDynamicsContext());
     return true;
 }
@@ -433,6 +433,6 @@ bool physx::PxGetVulkanArticulationData(PxScene& scene,PxVulkanContext& context,
     NP_WRITE_CHECK(&np);
     Sc::Scene& sc=np.getScScene();
     if(!sc.isUsingVulkanDynamics() || np.isAPIWriteForbidden() ||
-       np.getSimulationStage()!=Sc::SimulationStage::eCOMPLETE) return false;
+       !np.vulkanAccessReady()) return false;
     return vk::readArticulations(*sc.getDynamicsContext(),context,request);
 }

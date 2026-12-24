@@ -227,6 +227,6 @@ bool physx::PxEvaluateVulkanSDFDistances(PxScene& scene,PxVulkanContext& context
     NP_WRITE_CHECK(&np);
     Sc::Scene& sc=np.getScScene();
     if(!sc.isUsingVulkanDynamics() || np.isAPIWriteForbidden() ||
-       np.getSimulationStage()!=Sc::SimulationStage::eCOMPLETE) return false;
+       !np.vulkanAccessReady()) return false;
     return vk::evaluateSDF(*sc.getDynamicsContext(),context,request);
 }

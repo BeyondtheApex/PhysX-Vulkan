@@ -23,6 +23,8 @@ python -I Validate.py
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
 
+格式 177 增加 10 个以 `_device.exe` 结尾的 Vulkan 客户端，全部复用相同名称去掉后缀后所对应的原版 Direct GPU 参考。场景使用 `eENABLE_DIRECT_GPU_API`，保留之前未开启此标志的 Vulkan 对照。覆盖重绑、主机目标、速度和载荷、质心、矩阵、驱动、关节树增删和碰撞。另在 `surface_particle_many` 加入四轮设备状态失败恢复和 Direct 接触报告校验。两种接入方式见 [Direct 模式](DirectMode.zh-CN.md)。
+
 格式 176 加入 `articulation_tendon_array.exe` 和 `articulation-tendon-array-v1.ref`。双腱子数据重写。用关节运动独立验证写入端，保留 CUDA 第 8 至 11 模式真实差异。
 
 格式 175 加入 `fem_sleep.exe` 和 `fem-sleep-v1.ref`。40 场景各 16 帧。包含布料和体积休眠、受撞唤醒、邻居和包围盒过滤回调。生产轨迹之外可用 FemSleep.py 检查冻结、重力和过滤时序。

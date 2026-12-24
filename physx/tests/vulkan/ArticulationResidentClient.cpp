@@ -85,12 +85,18 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     desc.cpuDispatcher=&cpu;
     desc.filterShader=PxDefaultSimulationFilterShader;
     desc.gravity=PxVec3(0,-2,0);
-#ifdef TEST_CUDA
+#if defined(TEST_CUDA) || defined(TEST_DEVICE_MOTION)
     desc.flags|=PxSceneFlag::eENABLE_DIRECT_GPU_API;
+#endif
+#ifdef TEST_CUDA
     desc.cudaContextManager=&gpu;
     w.scene=sdk.createScene(desc);
 #else
     w.scene=PxCreateVulkanScene(sdk,desc,gpu);
+#endif
+#ifdef TEST_DEVICE_MOTION
+    PxArticulationGPUAPIMaxCounts limits;
+    if(!w.scene || PxGetVulkanArticulationGPUAPIMaxCounts(*w.scene,limits)) return false;
 #endif
     const bool fixed=bool(mode&2);
     e.material=sdk.createMaterial(.5f,.5f,0);
@@ -109,6 +115,14 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     if(!w.scene || !e.material ||
        !insert(sdk,*w.scene,e.tree,*e.material,-5,2,!fixed,cable) ||
        !insert(sdk,*w.scene,w.tree,*e.material,5,2,fixed,cable) || !step()) return false;
+#ifdef TEST_DEVICE_MOTION
+    if(!PxGetVulkanArticulationGPUAPIMaxCounts(*w.scene,limits)) return false;
+    const auto counts=w.scene->getDirectGPUAPI().getArticulationGPUAPIMaxCounts();
+    if(!limits.maxDofs || !limits.maxLinks || counts.maxDofs!=limits.maxDofs || counts.maxLinks!=limits.maxLinks ||
+       counts.maxFixedTendons!=limits.maxFixedTendons || counts.maxFixedTendonJoints!=limits.maxFixedTendonJoints ||
+       counts.maxSpatialTendons!=limits.maxSpatialTendons ||
+       counts.maxSpatialTendonAttachments!=limits.maxSpatialTendonAttachments) return false;
+#endif
     Direct api(*w.scene,gpu);
     const PxU32 id=w.tree->getGPUIndex();
     if(!api.init(id)) return false;

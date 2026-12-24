@@ -236,7 +236,17 @@ struct RetryLoads
         const PxVec4 loads[]={PxVec4(0,4,0,0),PxVec4(0,0,4,0)};
         std::memcpy(values.mapped,loads,sizeof(loads));
         if(!PxSetVulkanRigidDynamicData(scene,context,pair)) return false;
-        rigid->addForce(PxVec3(0,.25f,0),PxForceMode::eIMPULSE);
+        if(scene.getFlags()&PxSceneFlag::eENABLE_DIRECT_GPU_API)
+        {
+            // Direct mode forbids SDK impulses. The same delta-v is
+            // visible immediately and must survive the rejected solve.
+            PxVulkanRigidWrite velocity;
+            setup(velocity,rigid->getGPUIndex());
+            velocity.offsets[1]=0;
+            *static_cast<PxVec3*>(values.mapped)=PxVec3(0,.03125f,0);
+            if(!PxSetVulkanRigidDynamicData(scene,context,velocity)) return false;
+        }
+        else rigid->addForce(PxVec3(0,.25f,0),PxForceMode::eIMPULSE);
         return check(scene,context,false);
     }
     bool check(PxScene& scene,Context& context,bool advanced)
@@ -251,9 +261,20 @@ struct RetryLoads
         PxVulkanArticulationRead joint;
         setup(joint,tree->getGPUIndex());
         joint.type=PxArticulationGPUAPIReadType::eJOINT_VELOCITY;
-        return PxGetVulkanArticulationData(scene,context,joint) &&
-               *static_cast<float*>(values.mapped)==(advanced?.03125f:0.f) &&
-               rigid->getLinearVelocity()==PxVec3(0,advanced?.0390625f:0.f,0) &&
+        if(!PxGetVulkanArticulationData(scene,context,joint) ||
+           *static_cast<float*>(values.mapped)!=(advanced?.03125f:0.f)) return false;
+        if(scene.getFlags()&PxSceneFlag::eENABLE_DIRECT_GPU_API)
+        {
+            PxVulkanRigidRead read;
+            setup(read,rigid->getGPUIndex());
+            read.offsets[1]=0;
+            read.offsets[2]=12;
+            if(!PxGetVulkanRigidDynamicData(scene,context,read)) return false;
+            const auto* v=static_cast<const PxVec3*>(values.mapped);
+            return v[0]==PxVec3(0,advanced?.0390625f:.03125f,0) &&
+                   v[1]==PxVec3(0,0,advanced?.015625f:0.f);
+        }
+        return rigid->getLinearVelocity()==PxVec3(0,advanced?.0390625f:0.f,0) &&
                rigid->getAngularVelocity()==PxVec3(0,0,advanced?.015625f:0.f);
     }
     bool reports(PxScene& scene,Context& context,bool advanced)
@@ -331,7 +352,18 @@ struct RetryBodies
         body[1]->setKinematicTarget(PxTransform(-9.984375f,0,0));
         if(!scene.simulate(1.f/64.f) || !scene.fetchResults(true)) return false;
         // First touch must be detected in the rejected solve.
-        if(firstTouch) body[2]->setGlobalPose(PxTransform(-7.75f,0,0));
+        if(firstTouch && (scene.getFlags()&PxSceneFlag::eENABLE_DIRECT_GPU_API))
+        {
+            PxVulkanRigidWrite move;
+            setup(move);
+            move.offsets[1]=VK_WHOLE_SIZE;
+            move.offsets[0]=0;
+            move.indexOffset=8;
+            move.count=1;
+            *static_cast<PxTransform*>(values.mapped)=PxTransform(-7.75f,0,0);
+            if(!PxSetVulkanRigidDynamicData(scene,context,move)) return false;
+        }
+        else if(firstTouch) body[2]->setGlobalPose(PxTransform(-7.75f,0,0));
         const PxVec3 velocity[]={PxVec3(5,0,0),PxVec3(7,0,0),PxVec3(0)};
         std::memcpy(values.mapped,velocity,sizeof(velocity));
         PxVulkanRigidWrite r;
@@ -346,6 +378,16 @@ struct RetryBodies
     {
         Sample sample;
         if(!read(scene,context,sample) || (!retry && std::memcmp(&prior,&sample,sizeof(prior)))) return false;
+        if(scene.getFlags()&PxSceneFlag::eENABLE_DIRECT_GPU_API)
+        {
+            // Kinematic solver inputs use SDK targets. Direct velocity
+            // reads retain explicit device edits in a separate snapshot.
+            if(!retry) return true;
+            for(PxU32 i=0;i<3;++i)
+                if(sample.linear[i]!=PxVec3(i==2?2.f:i==1?7.f:5.f,0,0) ||
+                   !sample.angular[i].isZero() || sample.acceleration[i]!=PxVec3(i==2?128.f:0.f,0,0)) return false;
+            return true;
+        }
         const float x[]={-8,-9.984375f,-7.75f},v[]={0,1,0};
         const float target[]={-7.96875f,-10,-7.71875f},speed[]={2,-1,2};
         for(PxU32 i=0;i<3;i++)
@@ -383,7 +425,9 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
     if(!live && trial>=modes) desc.gpuDynamicsConfig.maxDeformableSurfaceContacts=3;
 #ifndef TEST_PARTICLE_ROUTING
     const bool probe=!live && trial>=modes+2;
-    const bool firstTouch=probe && trial>=modes+4;
+    const bool directScene=probe && trial>=modes+6;
+    const bool firstTouch=probe && trial>=modes+(directScene?8:4);
+    if(directScene) desc.flags|=PxSceneFlag::eENABLE_DIRECT_GPU_API|PxSceneFlag::eDISABLE_SLEEPING;
     RetryEvents events;
     if(probe) desc.flags|=PxSceneFlag::eENABLE_BODY_ACCELERATIONS;
     if(firstTouch)
@@ -566,7 +610,7 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
         world.scene->fetchResultsParticleSystem();
 #ifndef TEST_PARTICLE_ROUTING
         if(probe && (!bodies.check(*world.scene,context,false) || !loads.check(*world.scene,context,false) ||
-                     (firstTouch && (!events.valid || events.reports!=1)) || !loads.reports(*world.scene,context,false))) return false;
+                     (firstTouch && (!events.valid || events.reports!=(directScene?0u:1u))) || !loads.reports(*world.scene,context,false))) return false;
 #endif
         PxVec4 check[9];
         Particles a,b;
@@ -595,7 +639,7 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
         world.scene->fetchResultsParticleSystem();
 #if !defined(TEST_CUDA) && !defined(TEST_PARTICLE_ROUTING)
         if(probe && ((!frame && (!bodies.check(*world.scene,context,true) ||
-                                 (firstTouch && (!events.valid || events.reports!=2)) || !loads.reports(*world.scene,context,true))) ||
+                                 (firstTouch && (!events.valid || events.reports!=(directScene?0u:2u))) || !loads.reports(*world.scene,context,true))) ||
                      !loads.check(*world.scene,context,true))) return false;
 #endif
         if(!transfer(context,*world.actor,state,false) || !transfer(context,user,data,false) ||
@@ -753,6 +797,15 @@ int main(int argc,char** argv)
            run(*sdk,*context,*cpu,file,modes+4+i,notified,error);
     if(ok && notified.checked==2*frames*words && !notified.over)
         std::printf("surface-particles report rollback values=%u max=%.9g\n",notified.checked,notified.maximum);
+    else ok=false;
+    // ScFiltering disables CPU reports in Direct mode. The same GPU
+    // contact and D6 checks apply to both ordinary and split simulation.
+    Results device;
+    for(PxU32 i=0;ok && i<4;++i)
+        ok=!std::fseek(file,long(18+(i&1))*caseBytes,SEEK_SET) &&
+           run(*sdk,*context,*cpu,file,modes+6+i,device,error);
+    if(ok && device.checked==4*frames*words && !device.over)
+        std::printf("surface-particles device rollback values=%u max=%.9g\n",device.checked,device.maximum);
     else ok=false;
 #endif
 #endif

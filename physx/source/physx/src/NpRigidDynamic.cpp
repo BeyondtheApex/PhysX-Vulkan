@@ -198,6 +198,15 @@ static PX_FORCE_INLINE PxVec3 getAcceleration(const NpRigidDynamic& dynamic)
 	if(!npScene || !(npScene->getFlagsFast() & PxSceneFlag::eENABLE_BODY_ACCELERATIONS))
 		return PxVec3(0.0f);
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+    if((npScene->getFlagsFast() & PxSceneFlag::eENABLE_DIRECT_GPU_API) && npScene->getScScene().isUsingVulkanDynamics())
+    {
+        if(npScene->warnVulkanAcceleration())
+            outputError<PxErrorCode::eDEBUG_WARNING>(__LINE__, "Direct Vulkan accelerations are available via "
+                "PxGetVulkanRigidDynamicData(). Actor acceleration getters return zero.");
+        return PxVec3(0.f);
+    }
+#endif
 #if PX_SUPPORT_GPU_PHYSX
 	// PdHC: For DirectGPU API mode, accelerations are only available via PxDirectGPUAPI.
 	// Emit a one-time warning to help users discover they should use PxDirectGPUAPI instead.

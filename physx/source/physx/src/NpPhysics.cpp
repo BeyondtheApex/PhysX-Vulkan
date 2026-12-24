@@ -369,10 +369,12 @@ PxScene* NpPhysics::createSceneInternal(const PxSceneDesc& desc, PxVulkanContext
 		(desc.solverType == PxSolverType::eTGS || desc.solverType == PxSolverType::ePGS) &&
 		(desc.flags & PxSceneFlag::eENABLE_PCM);
 	if(!cudaScene && (((desc.flags & PxSceneFlag::eENABLE_GPU_DYNAMICS) && !vulkanRigid) ||
-	   (desc.flags & PxSceneFlag::eENABLE_DIRECT_GPU_API) || desc.cudaContextManager))
+	   ((desc.flags & PxSceneFlag::eENABLE_DIRECT_GPU_API) && !(desc.flags & PxSceneFlag::eENABLE_GPU_DYNAMICS)) ||
+       desc.cudaContextManager))
 	{
 		mFoundation.error(PxErrorCode::eINVALID_OPERATION, PX_FL,
-			"Vulkan: GPU dynamics requires eGPU, PCM and PGS or TGS. CUDA interop is unavailable. Refusing CPU substitution.");
+			"Vulkan GPU dynamics requires eGPU, PCM and PGS or TGS. Direct mode requires GPU dynamics. "
+            "CUDA interop is unavailable. Refusing CPU substitution.");
 		return NULL;
 	}
 	if(vulkan && desc.broadPhaseType != PxBroadPhaseType::eGPU)

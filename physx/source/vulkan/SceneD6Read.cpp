@@ -165,6 +165,6 @@ bool physx::PxGetVulkanD6JointData(PxScene& scene,PxVulkanContext& context,const
     NP_WRITE_CHECK(&np);
     Sc::Scene& sc=np.getScScene();
     if(!sc.isUsingVulkanDynamics() || np.isAPIWriteForbidden() ||
-       np.getSimulationStage()!=Sc::SimulationStage::eCOMPLETE) return false;
+       !np.vulkanAccessReady()) return false;
     return vk::readD6(*sc.getDynamicsContext(),context,request);
 }

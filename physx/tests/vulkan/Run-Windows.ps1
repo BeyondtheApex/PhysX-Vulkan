@@ -329,6 +329,16 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_ARTICULATION_DRIVE_MOTION') ArticulationStateClient articulation_drive_motion articulation-drive-motion-v1.ref 37632
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags FemSleep fem_sleep fem-sleep-v1.ref 196096
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags ArticulationTendonArrayClient articulation_tendon_array articulation-tendon-array-v1.ref 1280
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DEVICE_MOTION') ArticulationResidentClient articulation_residence_device articulation-residence-v1.ref 18944 }
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DEVICE_MOTION' + '/DTEST_ARTICULATION_RESIDENT_CONTACT') ArticulationResidentClient articulation_residence_contact_device articulation-residence-contact-v1.ref 18432 }
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DEVICE_MOTION') KinematicDirectClient direct_kinematic_device direct-kinematic-v1.ref 57600 }
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DEVICE_MOTION' + '/DTEST_KINEMATIC_LOADS') KinematicDirectClient direct_kinematic_loads_device direct-kinematic-loads-v1.ref 276480 }
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DEVICE_MOTION' + '/DTEST_KINEMATIC_MASS_FRAME') KinematicDirectClient direct_mass_frame_device direct-mass-frame-v1.ref 110592 }
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DEVICE_MOTION' + '/DTEST_KINEMATIC_REBIND') KinematicDirectClient direct_kinematic_rebind_case_device direct-kinematic-rebind-case-v1.ref 23040 }
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DEVICE_MOTION' + '/DTEST_KINEMATIC_CPU_TARGET') KinematicDirectClient direct_kinematic_target_device direct-kinematic-target-v1.ref 11520 }
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DEVICE_MOTION') ArticulationMatrixClient articulation_matrices_device articulation-matrices-v1.ref 75264 }
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DEVICE_MOTION' + '/DTEST_ARTICULATION_DRIVE_MOTION') ArticulationStateClient articulation_drive_motion_device articulation-drive-motion-v1.ref 37632 }
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DEVICE_MOTION') ArticulationStateClient articulation_state_device articulation-state-v1.ref 56960 }
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248

@@ -167,8 +167,10 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     desc.cpuDispatcher=&cpu;
     desc.filterShader=PxDefaultSimulationFilterShader;
     desc.gravity=PxVec3(0);
-#ifdef TEST_CUDA
+#if defined(TEST_CUDA) || defined(TEST_DEVICE_MOTION)
     desc.flags|=PxSceneFlag::eENABLE_DIRECT_GPU_API;
+#endif
+#ifdef TEST_CUDA
     desc.cudaContextManager=&gpu;
     w.scene=sdk.createScene(desc);
 #else
@@ -199,6 +201,34 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     PxU32 ids[count]={w.body[2]->getGPUIndex(),w.body[1]->getGPUIndex(),w.body[0]->getGPUIndex()};
     Direct api;
     if(!api.init(gpu,ids)) return false;
+#ifdef TEST_DEVICE_MOTION
+    if(mode==0)
+    {
+        // The legacy API accepts CUDA pointers, never Vulkan handles.
+        // Its metadata entry point is exercised in ArticulationResidentClient.
+        struct Diagnostics final : PxErrorCallback
+        {
+            unsigned warnings=0,transfers=0,edits=0;
+            void reportError(PxErrorCode::Enum code,const char* message,const char*,int) override
+            {
+                if(code==PxErrorCode::eDEBUG_WARNING && std::strstr(message,"PxGetVulkanRigidDynamicData")) ++warnings;
+                if(code==PxErrorCode::eINVALID_OPERATION && std::strstr(message,"PxVulkanDirectGPUAPI.h")) ++transfers;
+                if(code==PxErrorCode::eINVALID_OPERATION && std::strstr(message,"PxRigidDynamic::set")) ++edits;
+            }
+        } diagnostic;
+        PxGetFoundation().registerErrorCallback(diagnostic);
+        auto& body=*w.body[1];
+        const bool zero=body.getLinearAcceleration().isZero() && body.getAngularAcceleration().isZero();
+        body.setLinearVelocity(PxVec3(5));
+        body.setGlobalPose(PxTransform(2,3,4));
+        const bool rejected=!w.scene->getDirectGPUAPI().getRigidDynamicData(nullptr,nullptr,
+            PxRigidDynamicGPUAPIReadType::eGLOBAL_POSE,1);
+        PxGetFoundation().deregisterErrorCallback(diagnostic);
+        if(!zero || !rejected || diagnostic.warnings!=1 || diagnostic.transfers!=1 || diagnostic.edits!=2 ||
+           !(w.scene->getFlags()&PxSceneFlag::eDISABLE_SLEEPING)) return false;
+        std::puts("Direct ownership: warm-up, disabled sleep, SDK edits, CUDA transfer and acceleration warning passed");
+    }
+#endif
     for(PxU32 frame=0;frame<(mode&128?16u:10u);frame++)
     {
         Packet p={};
@@ -349,6 +379,7 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
         }
     }
 #ifndef TEST_CUDA
+#ifndef TEST_DEVICE_MOTION
     // Native scenes also publish SDK kinematic targets. A queued target
     // must leave the last completed Direct velocities visible until the
     // step. Newer writes to either field still take precedence.
@@ -393,6 +424,7 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             if(!api.refresh(gpu,ids) || !check(2.03125f,0,0) || !step() || !check(2.03125f,0,0)) return false;
         }
     }
+#endif
     // A Vulkan atomic pose + torque batch uses the current mass frame.
     // A following single torque still uses the last uploaded local frame
     // until the simulation succeeds. Test both with diagonal inertia and
@@ -424,10 +456,17 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
         const float first=replace?1.f/128.f:1.f/512.f;
         auto check=[&](float x)
         {
+#ifdef TEST_DEVICE_MOTION
+            Packet sample={};
+            if(!api.submit(*w.scene,gpu,sample,0)) return false;
+            const auto v=sample.fields[1][1];
+#else
             const auto v=body.getAngularVelocity();
+#endif
             return v.isFinite() && (v-PxVec3(x,0,0)).magnitude()<=1e-8f;
         };
         if(!check(first) || !api.submit(*w.scene,gpu,p,16) || !step() || !check(first+1.f/512.f)) return false;
+#ifndef TEST_DEVICE_MOTION
         // Native scenes also permit a CPU teleport and origin shift.
         // The next local edit must preserve both the new position and
         // orientation. The two cyclic rotations map local y onto world x
@@ -441,6 +480,7 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
         const auto current=body.getGlobalPose();
         if(!(current.q==q) || !(current.p==PxVec3(.875f,0,0)) ||
            !api.submit(*w.scene,gpu,p,16) || !step() || !check(1.f/256.f)) return false;
+#endif
     }
     // The native Vulkan API can address newly inserted actors before
     // their first simulation. Last-frame state never belongs to them.
@@ -462,8 +502,12 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             p.fields[2][1]=PxVec3(2,0,0);
             p.fields[3][1]=PxVec3(1,0,0);
             if(!api.refresh(gpu,ids) || !api.submit(*w.scene,gpu,p,8) || !api.submit(*w.scene,gpu,p,16) ||
-               !step() || actor->getLinearVelocity().x!=.00390625f || actor->getAngularVelocity().x!=.00390625f)
-                return false;
+               !step()) return false;
+#ifdef TEST_DEVICE_MOTION
+            if(!api.submit(*w.scene,gpu,p,0) || p.fields[0][1].x!=.00390625f || p.fields[1][1].x!=.00390625f) return false;
+#else
+            if(actor->getLinearVelocity().x!=.00390625f || actor->getAngularVelocity().x!=.00390625f) return false;
+#endif
         }
     }
 #endif
