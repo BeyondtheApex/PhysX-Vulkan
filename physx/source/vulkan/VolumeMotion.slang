@@ -60,6 +60,8 @@ void topology(uint i)
 {
     if(i<p.tets)
     {
+        uint rotation=report(p.bodies)+i;
+        if((p.flags&4)!=0) next[rotation]=current[rotation];
         uint b=locate(i,1,0);
         uint4 ids=tet(i);
         if(any(ids>=data[3*b].x-startOf(b).x) || any(ids.xxx==ids.yzw) ||
@@ -211,8 +213,11 @@ uint settle(uint i,uint b)
     if(!isfinite(q) || !all(isfinite(avg))) fail(16);
     bool slow=q<threshold.x*threshold.x;
     float damp=slow?1.f-min(1.f,params.z*p.dt):1.f;
-    if(p.flags==1 && norm2(avg)<norm2(v.xyz))
-        v.xyz=fma(v.xyz,p.velocityScale.xxx,avg*(1.f-p.velocityScale));
+    if((p.flags&3)==1 && norm2(avg)<norm2(v.xyz))
+    {
+        precise float3 scaledVelocity=v.xyz*p.velocityScale;
+        v.xyz=fma(avg,(1.f-p.velocityScale).xxx,scaledVelocity);
+    }
     save(p.n+i,float4(damp*v.xyz,v.w));
     return uint(!slow || q>=threshold.y*threshold.y);
 }
@@ -282,5 +287,5 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     if(p.stage==5 && i<p.jacobi) correct(i,true);
     if(p.stage==6 && i<p.m) embed(i);
     if(p.stage==8 && i<p.bodies) sleepBody(i);
-    if(p.stage==9 && i<2*p.n+p.m+p.bodies) current[i]=next[i];
+    if(p.stage==9 && i<report(p.bodies)+((p.flags&4)!=0?p.tets:0)) current[i]=next[i];
 }

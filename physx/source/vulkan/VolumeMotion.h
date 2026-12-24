@@ -33,6 +33,26 @@ struct VolumeLayout
 };
 static_assert(sizeof(VolumeLayout::Body)==48,"FEM volume descriptor");
 
+// Ordered tetrahedral partitions. Each tetrahedron produces four slots.
+// A slot feeds either one later partition or a vertex's final copy range.
+// All offsets are in uint4 rows, except for the packed vertex prefix sums.
+struct VolumeSchedule
+{
+    PxU32 copies,ends[8]; // cumulative tetrahedron counts, last equals tets
+    // Append initial quaternion per body, then six rows per scheduled tet
+    // [tet ID, forwarded-corner mask, 0, 0], uint4 output slots, three
+    // inverse rest columns, [Young, Poisson, damping, model], then one
+    // cumulative uint copy count per simulation vertex.
+    PxU64 inputBytes(VolumeLayout l) const
+    {
+        return l.inputBytes()+16*(l.bodies+6ull*l.tets+(PxU64(l.vertices)+3)/4);
+    }
+    // Append the persistent simulation rotation of each tetrahedron.
+    PxU64 stateBytes(VolumeLayout l) const { return l.stateBytes()+16ull*l.tets; }
+    // Two float4 rows per slot, used first for validation then for x,v.
+    PxU64 workBytes(VolumeLayout l) const { return l.workBytes()+32*(4ull*l.tets+copies); }
+};
+
 struct VolumeTime
 {
     float gx,gy,gz,dt;
@@ -41,7 +61,7 @@ struct VolumeTime
     bool forcesEachStep;
 };
 
-// One descriptor set for the whole active batch. Do not prepare another
+// One descriptor set per pipeline and active batch. Do not prepare another
 // batch on the same instance until the previous submission has finished
 // or its command buffer has been discarded. The current state stays
 // intact until commit. The solver reads and writes the candidate and work
@@ -57,14 +77,28 @@ class VolumeMotion final : public ComputePass
     } p={};
     static_assert(sizeof(Push)==64,"FEM push layout");
     PxU32 remaining=0;
-    bool ready=false;
+    ComputePass elastic;
+    struct ElasticPush
+    {
+        VolumeLayout l;
+        VolumeSchedule schedule;
+        PxU32 phase,row,start,count,first,tgs;
+        float invStep;
+    } ep={};
+    static_assert(sizeof(ElasticPush)==84,"Volume elastic layout");
+    void elasticDispatch(PxU32 stage,PxU32 count,PxU32 start);
+    bool ready=false,scheduled=false,advanced=false;
     VkCommandBuffer target=VK_NULL_HANDLE;
     void dispatch(Stage stage,PxU32 count);
 public:
-    explicit VolumeMotion(Context& context):ComputePass(context) {}
+    explicit VolumeMotion(Context& context):ComputePass(context),elastic(context) {}
     bool init();
     bool prepare(VkCommandBuffer,const VolumeLayout&,const VolumeTime&,const Buffer& input,
-                 const Buffer& current,const Buffer& candidate,const Buffer& work);
+                 const Buffer& current,const Buffer& candidate,const Buffer& work,
+                 const VolumeSchedule* schedule=nullptr);
+    // TGS position iterations follow step(). Subsequent velocity
+    // iterations solve again at the substep dt without advancing time.
+    bool solveElastic(bool velocityIteration=false);
     bool step();
     bool applyExternal();
     bool applyDeformation();

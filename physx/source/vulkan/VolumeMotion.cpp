@@ -34,8 +34,43 @@ void VolumeMotion::dispatch(Stage stage,PxU32 count)
     vkCmdDispatch(target,width,rows,1);
 }
 
+void VolumeMotion::elasticDispatch(PxU32 stage,PxU32 count,PxU32 start)
+{
+    const PxU32 groups=(count+127)/128,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
+    ep.phase=stage;
+    ep.row=width*128;
+    ep.start=start;
+    ep.count=count;
+    volumeBarrier(target);
+    elastic.bind(target);
+    vkCmdPushConstants(target,elastic.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(ep),&ep);
+    vkCmdDispatch(target,width,rows,1);
+}
+
+bool VolumeMotion::solveElastic(bool velocityIteration)
+{
+    if(!target || ready || !scheduled) return false;
+    if(velocityIteration)
+    {
+        if(remaining || advanced || ep.first) return false;
+    }
+    else if((p.flags&1) && !advanced) return false;
+    PxU32 start=0;
+    for(PxU32 end:ep.schedule.ends)
+    {
+        if(end>start) elasticDispatch(2,end-start,start);
+        start=end;
+    }
+    elasticDispatch(3,p.layout.vertices,0);
+    volumeBarrier(target);
+    ep.first=0;
+    advanced=false;
+    return true;
+}
+
 bool VolumeMotion::prepare(VkCommandBuffer commands,const VolumeLayout& l,const VolumeTime& t,
-                           const Buffer& input,const Buffer& current,const Buffer& candidate,const Buffer& work)
+                           const Buffer& input,const Buffer& current,const Buffer& candidate,const Buffer& work,
+                           const VolumeSchedule* schedule)
 {
     target=VK_NULL_HANDLE;
     const PxU64 limit=ctx.properties.limits.maxStorageBufferRange;
@@ -48,7 +83,22 @@ bool VolumeMotion::prepare(VkCommandBuffer commands,const VolumeLayout& l,const 
     const float substep=t.dt/float(t.positionIterations?t.positionIterations:1);
     if(!(substep>0) || !std::isfinite(1.f/substep)) return false;
     const Buffer* data[]={&input,&current,&candidate,&work};
-    const PxU64 bytes[]={l.inputBytes(),l.stateBytes(),l.stateBytes(),l.workBytes()};
+    scheduled=schedule!=nullptr;
+    advanced=false;
+    if(scheduled)
+    {
+        PxU32 start=0;
+        for(PxU32 end:schedule->ends)
+        {
+            if(end<start || end>l.tets) return false;
+            start=end;
+        }
+        if(start!=l.tets || schedule->copies<l.vertices || schedule->copies>4ull*l.tets) return false;
+        ep={l,*schedule,0,0,0,0,1,PxU32(t.positionIterations!=0),1.f/substep};
+    }
+    const PxU64 stateSize=scheduled?schedule->stateBytes(l):l.stateBytes();
+    const PxU64 bytes[]={scheduled?schedule->inputBytes(l):l.inputBytes(),stateSize,stateSize,
+                         scheduled?schedule->workBytes(l):l.workBytes()};
     for(PxU32 i=0;i<4;++i)
     {
         if(!data[i]->handle || data[i]->size>limit || data[i]->size<bytes[i]) return false;
@@ -57,16 +107,29 @@ bool VolumeMotion::prepare(VkCommandBuffer commands,const VolumeLayout& l,const 
                (data[i]->memory && data[i]->memory==data[j]->memory)) return false;
     }
     if(!init()) return false;
+    if(scheduled)
+    {
+        static const PxU32 code[]={
+#include "VolumeElastic.inl"
+        };
+        if(!elastic.pipeline && !elastic.create(code,sizeof(code),sizeof(ep),4)) return false;
+        elastic.updateBindings(data,4);
+    }
     updateBindings(data,4);
     target=commands;
     ready=false;
     remaining=t.positionIterations;
-    p={l,0,0,PxU32(remaining!=0)|(PxU32(t.forcesEachStep)<<1),
+    p={l,0,0,PxU32(remaining!=0)|(PxU32(t.forcesEachStep)<<1)|(PxU32(scheduled)<<2),
        t.gx,t.gy,t.gz,t.dt,substep,1.f/t.dt,t.velocityScale,t.wakeReset};
     volumeBarrier(target);
-    vkCmdFillBuffer(target,work.handle,0,l.workBytes(),0);
+    vkCmdFillBuffer(target,work.handle,0,bytes[3],0);
     dispatch(Headers,l.bodies);
     dispatch(Topology,PxMax(l.tets,l.jacobi));
+    if(scheduled)
+    {
+        elasticDispatch(0,PxMax(l.vertices,l.tets),0);
+        elasticDispatch(1,PxMax(l.vertices,l.tets),0);
+    }
     dispatch(Predict,PxU32(padded));
     return embed();
 }
@@ -74,6 +137,8 @@ bool VolumeMotion::prepare(VkCommandBuffer commands,const VolumeLayout& l,const 
 bool VolumeMotion::step()
 {
     if(!target || !remaining || ready) return false;
+    if(scheduled && advanced) return false;
+    advanced=true;
     --remaining;
     dispatch(Step,p.layout.vertices);
     volumeBarrier(target);
@@ -105,7 +170,7 @@ bool VolumeMotion::embed()
 }
 bool VolumeMotion::finalize()
 {
-    if(!target || ready || remaining || !embed()) return false;
+    if(!target || ready || remaining || (scheduled && (ep.first || advanced)) || !embed()) return false;
     dispatch(Finalize,p.layout.vertices+127*(p.layout.bodies-1));
     dispatch(Sleep,p.layout.bodies);
     volumeBarrier(target);
@@ -115,7 +180,7 @@ bool VolumeMotion::finalize()
 bool VolumeMotion::commit()
 {
     if(!target || !ready) return false;
-    dispatch(Commit,PxU32(p.layout.stateBytes()/16));
+    dispatch(Commit,PxU32(p.layout.stateBytes()/16)+(scheduled?p.layout.tets:0));
     volumeBarrier(target);
     target=VK_NULL_HANDLE;
     return true;

@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: Apache-2.0
+// Column vectors throughout. The rest transform maps material coordinates
+// to edge coefficients. Its transpose sends stress back to vertex forces.
+struct Frame { float3 x,y,z; };
+Frame frame(float3 x,float3 y,float3 z) { Frame r={x,y,z}; return r; }
+Frame transposed(Frame a) { return frame(float3(a.x.x,a.y.x,a.z.x),float3(a.x.y,a.y.y,a.z.y),float3(a.x.z,a.y.z,a.z.z)); }
+float inner(float3 a,float3 b) { return fma(a.z,b.z,fma(a.x,b.x,a.y*b.y)); }
+float squared(float3 a) { return inner(a,a); }
+float3 wedge(float3 a,float3 b)
+{
+    precise float3 neg=a.zxy*b.yzx;
+    return fma(a.yzx,b.zxy,-neg);
+}
+float determinant(Frame a) { return inner(a.x,wedge(a.y,a.z)); }
+float3 applyFrame(Frame a,float3 x)
+{
+    precise float3 value=a.y*x.y;
+    value=fma(a.x,x.xxx,value);
+    return fma(a.z,x.zzz,value);
+}
+Frame product(Frame a,Frame b) { return frame(applyFrame(a,b.x),applyFrame(a,b.y),applyFrame(a,b.z)); }
+Frame scaled(Frame a,float s)
+{
+    precise float3 x=a.x*s,y=a.y*s,z=a.z*s;
+    return frame(x,y,z);
+}
+Frame cofactors(Frame a) { return frame(wedge(a.y,a.z),wedge(a.z,a.x),wedge(a.x,a.y)); }
+float frobenius(Frame a) { return squared(a.x)+squared(a.y)+squared(a.z); }
+Frame orientation(float4 q)
+{
+    float3 d=q.xyz*2;
+    precise float3 twist=d*q.w;
+    float3 base=fma(-d,q.xyz,float3(1));
+    float3 plus=fma(d.xxy,q.yzz,twist.zyx);
+    float3 minus=fma(d.xxy,q.yzz,-twist.zyx);
+    return frame(float3(fma(-d.z,q.z,base.y),plus.x,minus.y),
+                 float3(minus.x,fma(-d.z,q.z,base.x),plus.z),
+                 float3(plus.y,minus.z,fma(-d.y,q.y,base.x)));
+}
+float4 polar(Frame f,float4 q,uint limit)
+{
+    for(uint i=0;i<limit;++i)
+    {
+        Frame r=orientation(q);
+        float3 torque=wedge(r.x,f.x)+wedge(r.y,f.y)+wedge(r.z,f.z);
+        float trace=inner(r.x,f.x)+inner(r.y,f.y)+inner(r.z,f.z);
+        float3 w=torque*(1.f/(abs(trace)+1.e-6f));
+        float magnitude=sqrt(squared(w));
+        if(!isfinite(magnitude) || !isfinite(trace)) return 0;
+        if(magnitude>=1.e-6f)
+        {
+            // Keep the rounded length before taking its reciprocal. A
+            // direct 1/sqrt can contract to rsqrt and move the rotation
+            // across the stopping threshold on subsequent iterations.
+            float3 axis=(w*(1.f/max(magnitude,1.e-6f)))*sin(magnitude*.5f);
+            float c=cos(magnitude*.5f);
+            precise float3 v=fma(q.www,axis,c*q.xyz);
+            v=fma(q.zxy,axis.yzx,v);
+            v=fma(-q.yzx,axis.zxy,v);
+            float scalar=fma(-q.z,axis.z,fma(-q.y,axis.y,fma(q.w,c,-q.x*axis.x)));
+            q=float4(v,scalar);
+        }
+        q*=rsqrt(fma(q.w,q.w,squared(q.xyz)));
+        if(magnitude<1.e-6f) break;
+    }
+    return q;
+}
+struct Rates { float4 a,b,c,d; };
+float3 opposite(Frame g) { return -g.x-g.y-g.z; }
+float massMetric(Frame g,Rates v)
+{
+    return fma(squared(g.z),v.d.w,fma(squared(g.y),v.c.w,
+               fma(squared(opposite(g)),v.a.w,squared(g.x)*v.b.w)));
+}
+Frame corrected(Frame edges,Frame adjustment,Rates v,bool neo)
+{
+    // Preserve which product rounds first in the two material updates.
+    precise float3 sum=-opposite(adjustment);
+    precise float3 x=adjustment.x*v.b.w;
+    precise float3 y=adjustment.y*v.c.w;
+    precise float3 z=adjustment.z*v.d.w;
+    precise float3 origin=sum*v.a.w;
+    return frame(edges.x+(neo?fma(adjustment.x,v.b.www,origin):fma(sum,v.a.www,x)),
+                 edges.y+(neo?fma(adjustment.y,v.c.www,origin):fma(sum,v.a.www,y)),
+                 edges.z+fma(sum,v.a.www,z));
+}
+void accumulate(inout Frame result,Frame g,float increment)
+{
+    result.x=fma(g.x,increment.xxx,result.x);
+    result.y=fma(g.y,increment.xxx,result.y);
+    result.z=fma(g.z,increment.xxx,result.z);
+}
+void constrained(inout Frame result,inout float lambda,float error,Frame g,Rates v,
+                 float alpha,float invStep,float damping)
+{
+    float weight=massMetric(g,v);
+    float denom=fma(fma(damping,invStep,1.f),weight,alpha);
+    if(abs(denom)<1.e-15f)
+    {
+        if(damping!=0) result=frame(0,0,0);
+        return;
+    }
+    float rhs=fma(-alpha,lambda,-error);
+    if(damping!=0)
+    {
+        float derivative=inner(opposite(g),v.a.xyz)+inner(g.x,v.b.xyz)+inner(g.y,v.c.xyz)+inner(g.z,v.d.xyz);
+        rhs=fma(-damping,derivative,rhs);
+    }
+    float increment=rhs/denom;
+    lambda+=increment;
+    accumulate(result,g,increment);
+}
+
+// Corotational and Neo-Hookean materials both project shear before volume.
+// Their compliance, damping, multiplier and coordinate conventions differ.
+Frame project(Frame edges,Frame rest,float4 rotation,float4 mat,Rates v,float invStep,inout float2 lambda)
+{
+    Frame result=frame(0,0,0);
+    float young=mat.x,nu=mat.y,drag=mat.z;
+    if(young<1.e-18f || frobenius(rest)==0) return result;
+    float invStepSq=invStep*invStep;
+    float volume=1.f/(6.f*determinant(rest));
+    Frame r=orientation(rotation);
+    Frame rt=transposed(rest);
+    if(mat.w==1)
+    {
+        Frame local=product(transposed(r),edges);
+        Frame f=product(local,rest);
+        Frame g=product(scaled(f,2),rt);
+        float error=frobenius(f)-3;
+        float alpha=invStepSq*(1.f/young);
+        float change=-fma(alpha,lambda.x,error)/(massMetric(g,v)+alpha);
+        lambda.x+=change;
+        result=scaled(g,change);
+        if(nu>1.e-18f)
+        {
+            f=product(corrected(local,result,v,true),rest);
+            Frame cof=cofactors(f);
+            g=product(cof,rt);
+            float compliance=nu<.5f?nu/((1.f-2.f*nu)*young):0;
+            alpha=compliance==0?0:1.f/(compliance*volume*invStepSq);
+            accumulate(result,g,(1.f-inner(cof.z,f.z))/(massMetric(g,v)+alpha));
+        }
+        return product(r,result);
+    }
+
+    float mu=young/(2.f*(1.f+nu));
+    Frame f=product(edges,rest);
+    Frame residual=frame(f.x-r.x,f.y-r.y,f.z-r.z);
+    float error=sqrt(frobenius(residual)+1.e-18f);
+    Frame g=product(scaled(residual,rsqrt(frobenius(residual)+1.e-18f)),rt);
+    constrained(result,lambda.x,error,g,v,invStepSq/(2.f*mu*volume),invStep,drag);
+    if(nu>1.e-18f)
+    {
+        float alpha=0,ratio=0;
+        if(nu<.5f)
+        {
+            float lame=young*nu/((1.f+nu)*(1.f-2.f*nu));
+            alpha=invStepSq/(lame*volume);
+            ratio=2.f*mu/lame;
+        }
+        f=product(corrected(edges,result,v,false),rest);
+        constrained(result,lambda.y,determinant(f)-1,product(cofactors(f),rt),v,alpha,invStep,drag*ratio);
+    }
+    return result;
+}
