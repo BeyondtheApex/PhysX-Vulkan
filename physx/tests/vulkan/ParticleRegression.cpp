@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "VolumeMotion.h"
 #include "ParticleDensity.h"
 #include "ParticleFrame.h"
 #include "ParticleTransfer.h"
@@ -52,6 +53,7 @@ struct Errors : PxErrorCallback
 
 #include "ParticleDensityRegression.h"
 #include "ParticleFrameRegression.h"
+#include "VolumeMotionRegression.h"
 #include "ParticleTransferRegression.h"
 #include "ParticleBoundsRegression.h"
 #include "ParticlePrimitiveRegression.h"
@@ -532,7 +534,8 @@ int main(int argc,char** argv)
     if(!ctx) return 5;
     regressionDevice::report(*ctx);
     auto* physics=PxCreatePhysics(PX_PHYSICS_VERSION,*foundation,PxTolerancesScale());
-    const bool ok=physics && particlePublicScenes(*physics,*ctx,argv[1]) && test(static_cast<vk::Context&>(*ctx),input,argv[1]);
+    const bool ok=physics && volumeMotion(static_cast<vk::Context&>(*ctx),argv[1]) &&
+                  particlePublicScenes(*physics,*ctx,argv[1]) && test(static_cast<vk::Context&>(*ctx),input,argv[1]);
     if(physics) physics->release();
     ctx->release();
     foundation->release();

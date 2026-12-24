@@ -15,8 +15,10 @@ import time
 ROOT = Path(__file__).resolve().parent
 PROGRAMS = ("particle_client.exe", "bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
             "PhysXFoundation_64.dll", "PhysXCooking_64.dll")
-REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref")
-PARTICLE_CHECKS = ("Particle links standalone and impact: 512 propagation diagnostic frames matched",
+REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "volume-motion-v1.ref")
+PARTICLE_CHECKS = ("Volume motion: 480 bodies, 22 CUDA snapshots, 11 device faults and rollback passed",
+                   "Volume motion: 65537 bodies, two dispatch rows, late rejection and retry passed",
+                   "Particle links standalone and impact: 512 propagation diagnostic frames matched",
                    "Particle links bystander: 256 propagation diagnostic frames matched",
                    "Particle public SDF: 3136 CUDA frames, 53312 components",
                    "Particle SDF: mixed BV32, static spill, dynamic, heightfield, diffuse and recovery passed",
@@ -158,7 +160,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 18 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 19 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     for name, expected in data["sha256"].items():
         if digest(ROOT / name) != expected:
