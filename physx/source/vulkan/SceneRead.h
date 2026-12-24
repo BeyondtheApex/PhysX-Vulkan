@@ -58,6 +58,12 @@ public:
         // SceneReadPass drains each fence before destroying its packet.
         while(head) { auto* slot=pop(); PX_DELETE(slot); }
     }
+    // Exclusive scene access. Invalidate retired element IDs in every
+    // snapshot without waiting for its (possibly delayed) producer.
+    template<class F> void visit(F f)
+    {
+        for(Entry* slot=head;slot;slot=slot->next) f(slot->pass);
+    }
     bool wait(bool block=true)
     {
         while(head)

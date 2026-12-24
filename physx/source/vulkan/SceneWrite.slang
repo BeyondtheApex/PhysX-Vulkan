@@ -29,7 +29,7 @@ void main(uint3 tid:SV_DispatchThreadID)
     {
         uint status=packet[0].x|(packet[0].y!=0 ? 1u<<27 : 0u);
         if(i==0 && p.status!=none) data[p.status]=status;
-        if(i==0 && p.deviceMotion==1) { indices[0]=packet[0].x; indices[1]=packet[0].y; }
+        if(i==0 && p.deviceMotion!=0 && (p.deviceMotion==1 || p.pose!=none)) { indices[0]=packet[0].x; indices[1]=packet[0].y; }
         if(status!=0) return;
         uint node=packet[dst+1].w;
         uint meta=1+p.nodes+p.stride*node;

@@ -16,6 +16,8 @@ class SceneWrite final : public SceneReadPass
         PxU32 nodes,count,indices,base;
         PxU32 offsets[5],status,rowSize,stage,stride,deviceMotion;
     };
+    struct Poses;
+    Poses* poses=nullptr;
     Buffer provisional,dummy;
     PxArray<PxU32> clearMasks;
     VkDescriptorSet commitSet=VK_NULL_HANDLE;
@@ -25,6 +27,9 @@ class SceneWrite final : public SceneReadPass
 public:
     explicit SceneWrite(Context& context) : SceneReadPass(context) {}
     ~SceneWrite();
+    bool wait();
+    void invalidate(PxU32 id);
+    void abandon();
     bool submit(NpScene&,SceneBodies&,SceneShapes&,const PxVulkanRigidWrite&,PxU32 nodes,bool asynchronous);
 };
 } }

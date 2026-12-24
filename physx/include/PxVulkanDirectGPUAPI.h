@@ -318,8 +318,10 @@ struct PxVulkanRigidWrite
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxSetVulkanRigidDynamicData(
     PxScene& scene, PxVulkanContext& context, const PxVulkanRigidWrite& request);
 
-// Queue velocities, force or torque in a Direct scene after warmup. Pose
-// edits also publish shape bounds and require the synchronous setter.
+// Queue pose, velocities, force or torque in a Direct scene after warmup.
+// Queued pose writes validate shapes as of submission. Direct reads see
+// committed poses in queue order. Internal bounds are published before
+// the next broad phase, skipping shapes removed or edited in the interim.
 // Only actors already resident from a successful step may be selected
 // (otherwise status bit 24). All validation and scatter are on device.
 // Same submission, semaphore, status and lifetime rules as

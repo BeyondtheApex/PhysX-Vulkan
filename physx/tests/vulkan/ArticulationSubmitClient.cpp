@@ -28,6 +28,8 @@ struct Fixture
 {
     PxScene* scene=nullptr;
     PxRigidDynamic* bodies[2]={};
+    PxRigidStatic* stops[2]={};
+    PxMaterial* poseMaterial=nullptr;
     PxD6Joint* joint=nullptr;
     PxArticulationReducedCoordinate* trees[2]={};
     RegressionAllocation host,ids,src,dst;
@@ -41,6 +43,8 @@ struct Fixture
     {
         if(device) vkDeviceWaitIdle(device);
         PX_RELEASE(joint);
+        PX_RELEASE(poseMaterial);
+        for(auto& stop:stops) PX_RELEASE(stop);
         for(auto& body:bodies) PX_RELEASE(body);
         for(auto& tree:trees) PX_RELEASE(tree);
         PX_RELEASE(scene);
@@ -502,6 +506,128 @@ struct Fixture
         return true;
     }
 
+    bool poseWrites(PxPhysics& sdk,PxVulkanContext& ctx)
+    {
+        poseMaterial=sdk.createMaterial(0.f,0.f,0.f);
+        if(!poseMaterial) return false;
+        auto add=[&](PxU32 i) {
+            auto* body=bodies[i]=sdk.createRigidDynamic(PxTransform(24.f+4*i,0,0));
+            return body && PxRigidActorExt::createExclusiveShape(*body,PxSphereGeometry(.5f),*poseMaterial) &&
+                   scene->addActor(*body);
+        };
+        for(PxU32 i=0;i<2;++i)
+        {
+            auto* stop=stops[i]=sdk.createRigidStatic(PxTransform(12.f+4*i,0,0));
+            if(!stop || !PxRigidActorExt::createExclusiveShape(*stop,PxSphereGeometry(.5f),*poseMaterial) ||
+               !scene->addActor(*stop) || !add(i)) return false;
+        }
+        auto step=[&]() { return scene->simulate(1.f/64.f) && scene->fetchResults(true); };
+        if(!step()) return false;
+        auto* it=static_cast<PxU32*>(host.mapped);
+        auto* data=static_cast<PxU32*>(src.mapped);
+        const PxTransform targets[]={PxTransform(12.75f,0,0),PxTransform(16.75f,0,0)};
+        for(PxU32 round=0;round<3;++round)
+        {
+            it[0]=it[2]=bodies[0]->getGPUIndex();
+            it[1]=bodies[1]->getGPUIndex();
+            std::memset(data,0,4*words*jobs);
+            for(PxU32 j=0;j<jobs;++j)
+            {
+                data[j*words]=PX_MAX_U32;
+                if(j==3 || j==7) continue;
+                const PxTransform pose=j==5 ? PxTransform(32,0,0) : targets[j==1?1:0];
+                for(PxU32 k=0;k<(j==2?3u:1u);++k) std::memcpy(data+j*words+2+7*k,&pose,sizeof(pose));
+            }
+            data[4*words+5]=0; // zero-length quaternion
+            auto batch=[&](bool delayed)
+            {
+                for(PxU32 j=0;j<jobs;++j)
+                {
+                    const auto q=request(j,true);
+                    auto setup=[&](auto& r) {
+                        r.indices=q.indices;
+                        r.indexBytes=q.indexBytes;
+                        r.data=q.data;
+                        r.dataBytes=q.dataBytes;
+                        r.statusOffset=q.statusOffset;
+                        r.offsets[0]=q.dataOffset;
+                        r.wait=delayed?VK_NULL_HANDLE:q.wait;
+                        r.signal=q.signal;
+                    };
+                    if(j==3 || j==7)
+                    {
+                        PxVulkanRigidRead r;
+                        setup(r);
+                        r.count=2;
+                        if(!PxGetVulkanRigidDynamicData(*scene,ctx,r)) return false;
+                        continue;
+                    }
+                    PxVulkanRigidWrite w;
+                    setup(w);
+                    w.count=1;
+                    w.indexOffset=j==1?4:0;
+                    w.offsets[1]=q.dataOffset+128;
+                    if(j==2) w.count=3;
+                    if(!PxSubmitVulkanRigidDynamicWrite(*scene,ctx,w)) return false;
+                }
+                // The old descriptor and queued pose must not cross a
+                // release and ID recycle, even before the producer runs.
+                if(round==1)
+                {
+                    PxShape* shape=nullptr;
+                    if(bodies[1]->getShapes(&shape,1)!=1) return false;
+                    const PxU32 oldShape=shape->getGPUIndex();
+                    PX_RELEASE(bodies[1]);
+                    if(!add(1) || bodies[1]->getShapes(&shape,1)!=1) return false;
+                    std::printf("Rigid pose reuse: body %u -> %u, shape %u -> %u\n",
+                                it[1],bodies[1]->getGPUIndex(),oldShape,shape->getGPUIndex());
+                    if(oldShape==PX_MAX_U32 ||
+                       oldShape!=shape->getGPUIndex()) return false;
+                }
+                return true;
+            };
+            if(!submitBatch(ctx,round!=0,round+1,batch,round==2)) return false;
+            for(PxU32 j=0;j<jobs;++j)
+                if(data[j*words]!=(j==2?1u<<25:j==4?1u<<26:0)) return false;
+            for(PxU32 j:{3u,7u}) if(std::memcmp(data+j*words+2,targets,sizeof(targets))) return false;
+            if(round!=2)
+            {
+                const PxU32 oldBody=it[1];
+                it[1]=bodies[1]->getGPUIndex();
+                if(!step()) return false;
+                PxVulkanRigidRead r;
+                r.count=2;
+                r.indices=host.buffer;
+                r.indexBytes=8;
+                r.data=src.buffer;
+                r.dataBytes=64;
+                r.offsets[0]=0;
+                if(!PxGetVulkanRigidDynamicData(*scene,ctx,r)) return false;
+                PxTransform after[2];
+                std::memcpy(after,data,sizeof(after));
+                if(!(after[0].p.x>targets[0].p.x) ||
+                   !(round==1?after[1].p.x==28.f:after[1].p.x>targets[1].p.x)) return false;
+                if(round==1)
+                {
+                    // Shape IDs recycle immediately. The island allocator
+                    // can defer reuse of a body node through one solve.
+                    if(it[1]!=oldBody)
+                    {
+                        PX_RELEASE(bodies[1]);
+                        if(!add(1) || !step()) return false;
+                        it[1]=bodies[1]->getGPUIndex();
+                    }
+                    std::printf("Rigid pose recycled node %u -> %u\n",oldBody,it[1]);
+                    if(it[1]!=oldBody || !PxGetVulkanRigidDynamicData(*scene,ctx,r)) return false;
+                    std::memcpy(after,data,sizeof(after));
+                    if(after[1].p.x!=28.f) return false;
+                }
+            }
+            std::printf("Rigid pose round %u, %u jobs in queue order\n",round,jobs);
+        }
+        return true;
+    }
+
     bool rigidWrites(PxPhysics& sdk,PxVulkanContext& ctx)
     {
         for(PxU32 i=0;i<2;++i)
@@ -566,7 +692,7 @@ struct Fixture
                         bad.signal=VK_NULL_HANDLE;
                         if(PxSubmitVulkanRigidDynamicWrite(*scene,ctx,bad)) return false;
                         bad=w;
-                        bad.offsets[0]=q.dataOffset+32;
+                        bad.offsets[0]=q.dataOffset+4;
                         if(PxSubmitVulkanRigidDynamicWrite(*scene,ctx,bad)) return false;
                         bad=w;
                         bad.statusOffset=q.dataOffset;
@@ -924,6 +1050,8 @@ int main(int argc,char** argv)
         ok=ok && direct.setup(*sdk,*cpu,*ctx,true) && direct.writes(*ctx);
         Fixture rigid;
         ok=ok && rigid.setup(*sdk,*cpu,*ctx,true) && rigid.rigidWrites(*sdk,*ctx);
+        Fixture pose;
+        ok=ok && pose.setup(*sdk,*cpu,*ctx,true) && pose.poseWrites(*sdk,*ctx);
     }
     PX_RELEASE(cpu);
     PX_RELEASE(sdk);

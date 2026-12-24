@@ -46,6 +46,9 @@ public:
         trees=treeCount;
         links=linkCount;
     }
+    // A queued pose slot owns its buffers and has no inherited results.
+    // The shared cache takes only the valid rows after a successful fence.
+    void exchangeOutput(SceneShapeCache& snapshot) { cache.swap(snapshot); }
     void beginWrite();
     void finishWrite(bool submitted,bool success);
     bool collect(const PxsRigidBody& rigid,PxU32 node);

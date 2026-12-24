@@ -269,6 +269,7 @@ public:
     }
     ~SceneDynamics() override
     {
+        writer.visit([](SceneWrite& pass){ pass.abandon(); });
         reader.wait();
         writer.wait();
         d6Reader.wait();
@@ -358,6 +359,9 @@ public:
     bool updateTrees(NpScene& scene,PxVulkanContext* context,const PxVulkanArticulationCompute* request,bool asynchronous)
     {
         if((request && context!=&np.ctx) || hasBroadPhaseError(bp)) return false;
+        // A queued rigid pose publishes only at a safe point, before
+        // the broad phase can consume its shape transforms and bounds.
+        if(!request && !writer.wait()) return false;
         // Simulation and synchronous computations consume the exact dirty
         // selection. An asynchronous read may never wait for its producer.
         if(articulations.reader.hasPendingMotion() && !articulations.writer.wait(!asynchronous)) return false;
@@ -390,7 +394,7 @@ public:
     }
     bool write(NpScene& scene,PxVulkanContext& context,const PxVulkanRigidWrite& request,bool asynchronous)
     {
-        if(&context!=&np.ctx || hasBroadPhaseError(bp) || (!asynchronous && !reader.wait())) return false;
+        if(&context!=&np.ctx || hasBroadPhaseError(bp) || (!asynchronous && (!reader.wait() || !writer.wait()))) return false;
         auto* slot=writer.acquire();
         return slot && slot->submit(scene,sceneBodies,sceneShapes,request,
                                     mIslandManager.getAccurateIslandSim().getNbNodes(),asynchronous);
@@ -461,7 +465,11 @@ public:
         }
         if(v) sceneBodies.eraseKinematic(node,mask);
     }
-    void invalidate(PxU32 id) { sceneShapes.invalidate(id); }
+    void invalidate(PxU32 id)
+    {
+        sceneShapes.invalidate(id);
+        writer.visit([id](SceneWrite& pass){ pass.invalidate(id); });
+    }
     const RigidShapeResult* integrated(PxU32 id) const
     {
         if(femOverflow || hasBroadPhaseError(bp)) return nullptr;

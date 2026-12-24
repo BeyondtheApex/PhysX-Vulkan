@@ -175,11 +175,8 @@ struct Direct
             PxVulkanRigidWrite r;
             setup(r);
 #ifdef TEST_RIGID_SUBMIT_WRITE
-            if(!(mask&1))
-            {
-                if(!newActor) return queued(scene,gpu,r,expected,p);
-                if(!queued(scene,gpu,r,1u<<24,p)) return false;
-            }
+            if(!newActor) return queued(scene,gpu,r,expected,p);
+            if(!queued(scene,gpu,r,1u<<24,p)) return false;
 #else
             PX_UNUSED(newActor);
 #endif

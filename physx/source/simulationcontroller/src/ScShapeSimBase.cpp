@@ -424,6 +424,29 @@ void physx::vk::publishWrittenShapes(Sc::Scene& scene,const BodySim& body)
 	scene.getBoundsArray().setChangedState();
 }
 
+static void copyVulkanShape(const UpdateCachedParams& params, PxU32 id, const physx::vk::RigidShapeResult& result)
+{
+	PxsCachedTransform& ct = params.mTransformCache.getTransformCache(id);
+	PxMemCopy(&ct.transform.q, &result.rotation, sizeof(PxQuat));
+	PxMemCopy(&ct.transform.p, result.position, sizeof(PxVec3));
+	ct.flags = params.mTransformFlags;
+	PxMemCopy(params.mBoundsArray.begin()+id, result.minimum, sizeof(PxBounds3));
+}
+
+void physx::vk::publishWrittenShape(Sc::Scene& scene,const ShapeSim& shape,const RigidShapeResult& result)
+{
+	const PxU32 id=shape.getElementID();
+	PxsTransformCache& cache=scene.getLowLevelContext()->getTransformCache();
+	copyVulkanShape(UpdateCachedParams(cache,scene.getBoundsArray()),id,result);
+	if(shape.isInBroadPhase())
+	{
+		scene.getDirtyShapeSimMap().boundedReset(id);
+		scene.getAABBManager()->getChangedAABBMgActorHandleMap().growAndSet(id);
+	}
+	cache.setChangedState();
+	scene.getBoundsArray().setChangedState();
+}
+
 void physx::vk::publishShapes(const Dy::Context& dynamics, const BodySim& body, const UpdateCachedParams& params,
                              PinnableBitMap& changed)
 {
@@ -438,11 +461,7 @@ void physx::vk::publishShapes(const Dy::Context& dynamics, const BodySim& body, 
 		const RigidShapeResult* result = integratedShape(dynamics, id);
 		if(!result)
 			continue; // Scene failure has already cancelled publication.
-		PxsCachedTransform& ct = params.mTransformCache.getTransformCache(id);
-		PxMemCopy(&ct.transform.q, &result->rotation, sizeof(PxQuat));
-		PxMemCopy(&ct.transform.p, result->position, sizeof(PxVec3));
-		ct.flags = params.mTransformFlags;
-		PxMemCopy(params.mBoundsArray.begin()+id, result->minimum, sizeof(PxBounds3));
+		copyVulkanShape(params,id,*result);
 		if(shape.isInBroadPhase())
 		{
 			PX_ASSERT(id < changed.getWordCount()*32);

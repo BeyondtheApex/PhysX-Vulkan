@@ -2,6 +2,7 @@
 #include "NpScene.h"
 #include "NpRigidDynamic.h"
 #include "ScBodySim.h"
+#include "ScShapeSim.h"
 #include "SceneWrite.h"
 #include "SceneAccess.h"
 #include "SceneBodies.h"
@@ -41,13 +42,67 @@ struct Transaction
 {
     SceneShapes& shapes;
     bool submitted=false;
-    ~Transaction() { shapes.finishWrite(submitted,false); }
+    bool deferred=false;
+    ~Transaction() { if(!deferred) shapes.finishWrite(submitted,false); }
 };
+}
+
+// Keep the descriptor set, geometry snapshot and provisional shape
+// results alive through the write fence. Never retain actor pointers.
+struct SceneWrite::Poses : PxUserAllocated
+{
+    SceneShapeCache cache;
+    SceneShapes shapes;
+    NpScene* scene=nullptr;
+    SceneShapes* destination=nullptr;
+    explicit Poses(Context& ctx) : shapes(ctx,cache) {}
+};
+
+void SceneWrite::invalidate(PxU32 id)
+{
+    if(poses) poses->shapes.invalidate(id);
+}
+
+void SceneWrite::abandon()
+{
+    if(poses) poses->scene=nullptr;
+}
+
+bool SceneWrite::wait()
+{
+    if(!SceneReadPass::wait()) return false;
+    if(!poses || !poses->scene) return true;
+    NpScene& scene=*poses->scene;
+    poses->scene=nullptr;
+    const auto* status=static_cast<const PxU32*>(packet.mapped);
+    const bool success=!status[0] && !status[1];
+    poses->shapes.finishWrite(true,success);
+    if(!success || !poses->cache.published) return true;
+    // Retired shapes and subsequent SDK edits invalidate individual IDs.
+    // The next step will resolve those edits from the committed body pose.
+    poses->destination->exchangeOutput(poses->cache);
+    const SceneShapeCache& cache=poses->destination->output();
+    for(auto* actor:scene.getVulkanDynamics())
+    {
+        auto* body=actor->getCore().getSim();
+        if(!body) continue;
+        for(PxU32 i=0;i<body->getNbElements();++i)
+        {
+            const auto& shape=*static_cast<const Sc::ShapeSim*>(body->getElements()[i]);
+            const PxU32 index=cache.find(shape.getElementID());
+            if(index!=PX_MAX_U32 && cache.result(index).updated)
+                publishWrittenShape(scene.getScScene(),shape,cache.result(index));
+        }
+    }
+    return true;
 }
 
 SceneWrite::~SceneWrite()
 {
+    abandon();
     wait();
+    if(poses) poses->cache.destroy(device);
+    PX_DELETE(poses);
     provisional.destroy(device);
     dummy.destroy(device);
 }
@@ -195,12 +250,12 @@ void SceneWrite::publish(NpScene& scene,SceneBodies& bodies,const Params& p)
     }
 }
 
-bool SceneWrite::submit(NpScene& scene,SceneBodies& bodies,SceneShapes& shapes,const PxVulkanRigidWrite& r,PxU32 nodes,bool asynchronous)
+bool SceneWrite::submit(NpScene& scene,SceneBodies& bodies,SceneShapes& shared,const PxVulkanRigidWrite& r,PxU32 nodes,bool asynchronous)
 {
     const VkDeviceSize limit=ctx.properties.limits.maxStorageBufferRange;
     if(!validRequest(r,limit,true)) return false;
     const bool pose=r.offsets[0]!=VK_WHOLE_SIZE,torque=r.offsets[4]!=VK_WHOLE_SIZE;
-    if(asynchronous && (pose || !bodies.deviceMotion() || !r.signal || r.completionStatus)) return false;
+    if(asynchronous && (!bodies.deviceMotion() || !r.signal || r.completionStatus)) return false;
     const PxU32 stride=pose ? (torque ? 4u : 3u) : (torque ? 3u : 1u);
     const VkDeviceSize base=8+VkDeviceSize(nodes)*(1+stride);
     const VkDeviceSize size=16*base+VkDeviceSize(r.count)*sizeof(Result);
@@ -235,6 +290,14 @@ bool SceneWrite::submit(NpScene& scene,SceneBodies& bodies,SceneShapes& shapes,c
     Params p={nodes,r.count,PxU32(r.indexOffset/4),PxU32(base),{},PX_MAX_U32,width*128,0,stride,asynchronous?2u:PxU32(bodies.deviceMotion())};
     for(PxU32 i=0;i<5;++i) p.offsets[i]=r.offsets[i]==VK_WHOLE_SIZE ? PX_MAX_U32 : PxU32(r.offsets[i]/4);
     if(r.statusOffset!=VK_WHOLE_SIZE) p.status=PxU32(r.statusOffset/4);
+    const bool snapshot=pose && asynchronous;
+    if(snapshot)
+    {
+        if(!poses) poses=PX_NEW(Poses)(ctx);
+        if(!poses) return false;
+        poses->cache.published=false;
+    }
+    SceneShapes& shapes=snapshot?poses->shapes:shared;
     Transaction transaction{shapes};
     if(!prepare(scene,bodies,shapes,p) || !begin()) return false;
     Buffer indices,data;
@@ -278,6 +341,12 @@ bool SceneWrite::submit(NpScene& scene,SceneBodies& bodies,SceneShapes& shapes,c
     }
     if(!submitRead(r.wait,r.signal)) return false;
     for(PxU32 node:clearMasks) bodies.beginWriteMask(node);
+    if(snapshot)
+    {
+        poses->scene=&scene;
+        poses->destination=&shared;
+        transaction.deferred=true;
+    }
     if(asynchronous) return true;
     if(!wait()) return false;
     transaction.submitted=true;

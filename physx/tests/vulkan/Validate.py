@@ -180,6 +180,10 @@ REQUIRED_OUTPUT = {
                             "Rigid command round 0, 8 jobs in queue order",
                             "Rigid command round 1, 8 jobs in queue order",
                             "Rigid command round 2, 8 jobs in queue order",
+                            "Rigid pose round 0, 8 jobs in queue order",
+                            "Rigid pose round 1, 8 jobs in queue order",
+                            "Rigid pose round 2, 8 jobs in queue order",
+                            "Rigid pose reuse: body ", "Rigid pose recycled node ",
                             "Articulation submit passed"),
     "convex_core_plane": ('Convex core vs plane full: 16384 components,', 'Mode 31 complete 512 components'),
     "convex_core_contact": ('Convex core contacts full: 24576 components,', 'Mode 47 complete 512 components'),
@@ -534,7 +538,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 186 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 187 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     if data["sha256"]["ref/volume-anchor-v1.ref"] != data["sha256"]["ref/volume-anchor-retain-v1.ref"]:
         raise SystemExit("Recheck CUDA world tetrahedron release behavior")
