@@ -90,7 +90,9 @@ struct SceneVolumes::Frame : public PxUserAllocated
     NpDeformableVolume& actor;
     VolumeMotion pass;
     VolumePlan plan;
-    Buffer input,state,next,work,report;
+    Buffer input,upload,state,next,work,report;
+    PxInlineArray<VolumePlan::Material,4> cached;
+    bool needsUpload=true;
     VolumeTime time={};
     PxU32 pos=0,vel=0,mask=0;
     float wake=0;
@@ -99,7 +101,7 @@ struct SceneVolumes::Frame : public PxUserAllocated
     explicit Frame(NpDeformableVolume& a):actor(a),pass(a.vulkan().ctx) {}
     ~Frame()
     {
-        for(auto* b:{&input,&state,&next,&work,&report}) b->destroy(pass.device);
+        for(auto* b:{&input,&upload,&state,&next,&work,&report}) b->destroy(pass.device);
     }
 
     bool init(NpScene& scene,const VolumePlan::Material* materials,PxU32 count)
@@ -112,9 +114,25 @@ struct SceneVolumes::Frame : public PxUserAllocated
         const auto& schedule=plan.schedule();
         time.wakeReset=.4f; // PxgSoftBodyCore::finalizeVelocities resets the device counter to 0.4 s.
         disableSleep=scene.getFlags().isSet(PxSceneFlag::eDISABLE_SLEEPING);
-        return pass.init() && input.create(ctx,schedule.inputBytes(l),true) &&
+        if(!cached.resize(count,VolumePlan::Material{})) return false;
+        std::memcpy(cached.begin(),materials,count*sizeof(*materials));
+        return pass.init() && input.create(ctx,schedule.inputBytes(l),false) &&
                state.create(ctx,schedule.stateBytes(l),false) && next.create(ctx,state.size,false) &&
                work.create(ctx,schedule.workBytes(l)+32,false) && report.create(ctx,64,true,false,true);
+    }
+
+    bool refresh(const VolumePlan::Material* materials,PxU32 count)
+    {
+        static_assert(sizeof(VolumePlan::Material)==32,"packed material expected");
+        if(count==cached.size() && !std::memcmp(cached.begin(),materials,count*sizeof(*materials))) return true;
+        if(!cached.resize(count,VolumePlan::Material{}) || !plan.refresh(materials,count))
+        {
+            cached.clear();
+            return false;
+        }
+        std::memcpy(cached.begin(),materials,count*sizeof(*materials));
+        needsUpload=true;
+        return true;
     }
 
     bool record(NpScene& scene,bool tgs,bool forces,float dt)
@@ -143,10 +161,40 @@ struct SceneVolumes::Frame : public PxUserAllocated
         if(core.bodyFlags&PxDeformableBodyFlag::eENABLE_SPECULATIVE_CCD) flags|=VolumeLayout::Speculative;
         if(core.bodyFlags&PxDeformableBodyFlag::eKINEMATIC) flags|=VolumeLayout::Kinematic;
         if(core.volumeFlags&PxDeformableVolumeFlag::ePARTIALLY_KINEMATIC) flags|=VolumeLayout::Partial;
-        const VolumeLayout::Body body={0,0,0,0,flags,core.linearDamping,core.maxLinearVelocity,0,
+        VolumeLayout::Body body={0,0,0,0,flags,core.linearDamping,core.maxLinearVelocity,0,
                                        core.settlingThreshold,core.sleepThreshold,core.settlingDamping,0};
-        if(!plan.write(input.mapped,input.size,body) || !pass.begin()) return false;
+        const auto& targets=actor.vulkan().targets;
+        const bool bound=targets.buffer && (flags&(VolumeLayout::Kinematic|VolumeLayout::Partial));
+        if(bound && (targets.range!=16ull*l.vertices || targets.buffer==input.handle)) return false;
+        if(needsUpload)
+        {
+            if(!upload.handle && !upload.create(pass.ctx,input.size,true)) return false;
+            if(!plan.write(upload.mapped,upload.size,body)) return false;
+        }
+        if(!pass.begin()) return false;
         const auto cmd=pass.cmd;
+        // Keep cooked topology, weights and elastic data resident across frames.
+        // The three destination regions are disjoint, including on first use.
+        if(needsUpload)
+        {
+            const VkDeviceSize start=sizeof(body)+(bound?16ull*l.vertices:0);
+            const VkBufferCopy copy={start,start,input.size-start};
+            vkCmdCopyBuffer(cmd,upload.handle,input.handle,1,&copy);
+        }
+        plan.setGeometry(body);
+        if(bound) body.flags|=VolumeLayout::Targets;
+        vkCmdUpdateBuffer(cmd,input.handle,0,sizeof(body),&body);
+        if(bound)
+        {
+            VkMemoryBarrier barrier={};
+            barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            barrier.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
+            barrier.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+            vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 0,1,&barrier,0,nullptr,0,nullptr);
+            const VkBufferCopy copy={targets.offset,sizeof(VolumeLayout::Body),targets.range};
+            vkCmdCopyBuffer(cmd,targets.buffer,input.handle,1,&copy);
+        }
         if(!initialized)
         {
             // Initialize only private state. The application owns the first
@@ -170,6 +218,7 @@ struct SceneVolumes::Frame : public PxUserAllocated
         if(!prepared) return true;
         prepared=false;
         if(!pass.finish()) return false;
+        if(upload.handle) upload.destroy(pass.device);
         const auto* raw=static_cast<const PxU32*>(report.mapped);
         error=raw[0];
         if(error) return false;
@@ -188,6 +237,7 @@ struct SceneVolumes::Frame : public PxUserAllocated
         core.dirty=false;
         if(!disableSleep && raw[15]) actor.vulkan().completed=counter>0?VolumeActor::Wake:VolumeActor::Sleep;
         actor.vulkan().bounds=bounds;
+        needsUpload=false;
         initialized=true;
         return true;
     }
@@ -237,7 +287,7 @@ bool SceneVolumes::capture(NpScene& scene,NpDeformableVolume& actor,bool tgs,boo
             return reject("cannot prepare cooked volume geometry or allocate device state.");
         }
     }
-    else if(!frame->plan.refresh(materials.begin(),count)) return reject("invalid material update.");
+    else if(!frame->refresh(materials.begin(),count)) return reject("invalid material update.");
     return frame->record(scene,tgs,substeps,dt) || reject("cannot record motion and elasticity dispatches.");
 }
 

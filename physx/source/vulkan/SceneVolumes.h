@@ -18,6 +18,7 @@ public:
     SceneVolumes(const SceneVolumes&)=delete;
     SceneVolumes& operator=(const SceneVolumes&)=delete;
     ~SceneVolumes();
+    bool hasFrame() const { return frame!=nullptr; }
     void remove(NpDeformableVolume& actor);
     bool capture(NpScene&,NpDeformableVolume&,bool tgs,bool substeps,float dt);
     bool run(PxU32& error);

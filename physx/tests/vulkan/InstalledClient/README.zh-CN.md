@@ -28,3 +28,5 @@ $env:Path = "$PWD\bin;$env:Path"
 - `ParticleDiffuse.h` 演示用 `setDiffuseParticleParams` 和 `setMaxActiveDiffuseParticles` 配置喷雾、泡沫和气泡。位置和寿命位于 `diffusePositionLife`，速度位于 `diffuseVelocity`。在 `fetchResults` 与 `fetchResultsParticleSystem` 后调用 `getNbActiveDiffuseParticles()`，只读有效项。测试程序为核对 CUDA 结果在读回后排序，模拟在 GPU 上执行。达到上限时保留存活项优先的稳定前缀，CUDA 原子追加选择的子集可能不同。
 - 系统先加入场景再绑定缓冲区。必须在场景空闲时修改或释放缓冲区。粒子系统可与刚体的盒、球、胶囊、平面、六类 `PxConvexCoreGeometry`、`isGpuCompatible()` 的凸包、普通三角网格及高度场配对。粒子与凸核接触沿用 CUDA 5.9.1 的核心距离定义，外扩半径参与粗筛，不从最终核心距离中扣除。烘焙凸包或三角网格时启用 `PxCookingParams::buildGPUData`。可用 `PxParticleFlag::eDISABLE_RIGID_COLLISION` 禁用。已用公开接口对照静态、动态和运动学盒体、静态和动态球、胶囊、凸核与凸包，静态平面，以及静态和运动学三角网格与高度场。带 SDF 的网格、连杆与粒子的碰撞和刚柔体耦合尚未接通。
 - 其他已知差距及复现命令见对应提交的 physx/VULKAN.zh-CN.md。包含弥散势散度索引修正、SDF 零法线和部分 TGS 与多关节体对照差异。跨厂商结果待验证。
+
+需要运动学目标时，在同一设备上创建支持传输源的缓冲区，为每个仿真顶点提供一个 `PxVec4`，使用 16 字节对齐偏移和精确字节数构造 `VkDescriptorBufferInfo`。调用 `PxSetVulkanVolumeKinematicTargets(volume, context, &range)` 并设置原版运动学标志。每次 `simulate` 前完成目标写入，等待 `fetchResults` 结束再修改。缓冲区归应用所有，释放前用 `nullptr` 解绑。

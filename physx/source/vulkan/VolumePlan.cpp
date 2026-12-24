@@ -183,17 +183,22 @@ bool VolumePlan::build(const PxDeformableVolumeAuxData* auxiliary,const PxTetrah
     return true;
 }
 
+void VolumePlan::setGeometry(VolumeLayout::Body& body) const
+{
+    body.endVertex=geometry.vertices;
+    body.endTet=geometry.tets;
+    body.endCollision=geometry.collision;
+    body.endJacobi=geometry.jacobi;
+    std::memcpy(&body.jacobiScale,words.begin()+7,4);
+}
+
 bool VolumePlan::write(void* destination,PxU64 bytes,VolumeLayout::Body body,
                        const PxVec4* targets,PxU32 count) const
 {
     if(words.empty() || !destination || bytes<4ull*words.size()) return false;
     const bool needsTargets=(body.flags&VolumeLayout::Targets)!=0;
     if(needsTargets!=(targets!=nullptr) || count!=(needsTargets?geometry.vertices:0u)) return false;
-    body.endVertex=geometry.vertices;
-    body.endTet=geometry.tets;
-    body.endCollision=geometry.collision;
-    body.endJacobi=geometry.jacobi;
-    std::memcpy(&body.jacobiScale,words.begin()+7,4);
+    setGeometry(body);
     auto* output=static_cast<PxU8*>(destination);
     std::memcpy(output,&body,sizeof(body));
     const size_t start=sizeof(body)+16ull*count;

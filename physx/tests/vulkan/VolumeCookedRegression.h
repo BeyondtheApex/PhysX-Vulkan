@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& stream,std::istream& reports,PxU32 mode,
-                             const VolumeSceneMaterials& table,bool sleep=false)
+                             const VolumeSceneMaterials& table,bool sleep=false,bool targets=false)
 {
     PxU32 info[6];
     if(!stream.read(reinterpret_cast<char*>(info),24) || info[0]!=mode || info[5]!=(sleep?96u:32u)) return false;
@@ -80,7 +80,7 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
     if(!body.pos || !body.vel || !body.col || !body.rest) return false;
     ExtVolume::transform(*body.actor,PxTransform(PxVec3(0,2,0)),1.f,body.pos,body.vel,body.col,body.rest);
     ExtVolume::updateMass(*body.actor,100.f,50.f,body.pos);
-    if(mode&4)
+    if((mode&4) && !targets)
         for(PxU32 i=0;i<n;++i) body.vel[i].x=sleep?.015625f:(body.pos[i].y-2.f)*.75f;
     ExtVolume::copyToDevice(*body.actor,PxDeformableVolumeDataFlag::eALL,body.pos,body.vel,body.col,body.rest);
     body.actor->setDeformableBodyFlag(PxDeformableBodyFlag::eDISABLE_SELF_COLLISION,true);
@@ -170,7 +170,7 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
             }
             reportPeak=PxMax(reportPeak,err);
         }
-        if(sleep && !stream.read(reinterpret_cast<char*>(truth.data()),truth.size()*4)) return false;
+        if((sleep || targets) && !stream.read(reinterpret_cast<char*>(truth.data()),truth.size()*4)) return false;
         if(std::memcmp(actual+4*(2*n+m),truth.data()+4*(2*n+m),16*m)) return false;
         for(PxU32 j=0;j<4*(2*n+m);++j)
         {
@@ -184,6 +184,50 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
         }
         return true;
     };
+    if(targets)
+    {
+        struct Input
+        {
+            vk::Context& ctx;
+            PxDeformableVolume& actor;
+            vk::Buffer data;
+            ~Input()
+            {
+                PxSetVulkanVolumeKinematicTargets(actor,ctx,nullptr);
+                data.destroy(ctx.device);
+            }
+        } goal{ctx,*body.actor,{}};
+        if(!goal.data.create(ctx,16ull*(n+2),true)) return false;
+        auto* p=static_cast<PxVec4*>(goal.data.mapped);
+        p[0]=p[n+1]=PxVec4(-37.f);
+        const VkDescriptorBufferInfo range={goal.data.handle,16,16ull*n};
+        const bool partial=(mode&4)!=0;
+        if(partial) body.actor->setDeformableVolumeFlag(PxDeformableVolumeFlag::ePARTIALLY_KINEMATIC,true);
+        else body.actor->setDeformableBodyFlag(PxDeformableBodyFlag::eKINEMATIC,true);
+        for(PxU32 f=1;f<=32;++f)
+        {
+            for(PxU32 i=0;i<n;++i)
+                p[i+1]=PxVec4(body.pos[i].getXYZ()+PxVec3(f/1024.f,0,0),partial && i%2?1.f:0.f);
+            if((f==1 || f==17) && !PxSetVulkanVolumeKinematicTargets(*body.actor,ctx,&range)) return false;
+            if(f==2)
+            {
+                auto wrongRange=range;
+                wrongRange.offset=4;
+                if(PxSetVulkanVolumeKinematicTargets(*body.actor,ctx,&wrongRange)) return false;
+                wrongRange.offset=16;
+                wrongRange.range-=16;
+                if(PxSetVulkanVolumeKinematicTargets(*body.actor,ctx,&wrongRange)) return false;
+                wrongRange=range;
+                wrongRange.offset=UINT64_MAX-15;
+                if(PxSetVulkanVolumeKinematicTargets(*body.actor,ctx,&wrongRange)) return false;
+            }
+            if(f==13 && !PxSetVulkanVolumeKinematicTargets(*body.actor,ctx,nullptr)) return false;
+            if(f==29) body.actor->setKinematicTargetBufferD(nullptr);
+            if(!publicFrame(f) || p[0]!=PxVec4(-37.f) || p[n+1]!=PxVec4(-37.f)) return false;
+        }
+        std::printf("Volume targets mode %u max %.9g reports %.9g\n",mode,publicPeak,reportPeak);
+        return true;
+    }
     if(sleep)
     {
         for(PxU32 f=1;f<=96;++f)
@@ -266,6 +310,11 @@ static bool volumeCooked(PxPhysics& physics,vk::Context& ctx,const std::string& 
     for(PxU32 mode=0;mode<8;++mode)
         if(!volumeCookedCase(physics,ctx,sleep,sleep,mode,table,true)) return false;
     if(sleep.tellg()!=1253952 || sleep.peek()!=std::char_traits<char>::eof() || sleep.bad()) return false;
+    std::ifstream targets(directory+"volume-targets-v1.ref",std::ios::binary);
+    for(PxU32 mode=0;mode<8;++mode)
+        if(!volumeCookedCase(physics,ctx,targets,targets,mode,table,false,true)) return false;
+    if(targets.tellg()!=426560 || targets.peek()!=std::char_traits<char>::eof() || targets.bad()) return false;
+    std::puts("Volume targets: 256 full and partial kinematic frames, unbind and rebind passed");
     std::puts("Volume sleep: 768 frames, resting and drifting bodies, sleep and wake cycles passed");
     std::puts("Volume public scenes: 768 frames, 925696 CUDA components, 6144 report values and scene lifetimes passed");
     std::puts("Volume initialization: 24 public Vulkan actors, 29408 CUDA initial components passed");

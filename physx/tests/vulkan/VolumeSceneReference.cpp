@@ -15,7 +15,7 @@ struct Hook : PxGpuLoadHook
 {
     const char* getPhysXGpuDllName() const override { return "PhysXGpu.dll"; }
 };
-bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU32 mode,FILE* out,FILE* reports,bool sleep)
+bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU32 mode,FILE* out,FILE* reports,bool sleep,bool targets)
 {
     const bool vox=(mode&1)!=0, tgs=(mode&2)!=0, strain=(mode&4)!=0;
     PxSceneDesc desc(sdk.getTolerancesScale());
@@ -62,7 +62,7 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     ExtVolume::updateMass(*body,100.f,50.f,pos);
     const PxU32 n=sim->getNbVertices(),m=coll->getNbVertices();
     if(!n || !m) return false;
-    if(strain)
+    if(strain && !targets)
         for(PxU32 i=0;i<n;++i) vel[i].x=sleep?.015625f:(pos[i].y-2.f)*.75f;
     ExtVolume::copyToDevice(*body,PxDeformableVolumeDataFlag::eALL,pos,vel,vertices,rest);
     body->setDeformableBodyFlag(PxDeformableBodyFlag::eDISABLE_SELF_COLLISION,true);
@@ -82,8 +82,24 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
             if(!dst[i].isFinite()) return false;
         return std::fwrite(dst,size,1,out)==1;
     };
+    PxVec4* target=targets?PX_EXT_DEVICE_MEMORY_ALLOC(PxVec4,gpu,n):nullptr;
+    if(targets && !target) return false;
+    std::vector<PxVec4> original(pos,pos+n);
     for(PxU32 frame=0;frame<=frames;++frame)
     {
+        if(targets && frame)
+        {
+            if(frame==1)
+            {
+                if(strain) body->setDeformableVolumeFlag(PxDeformableVolumeFlag::ePARTIALLY_KINEMATIC,true);
+                else body->setDeformableBodyFlag(PxDeformableBodyFlag::eKINEMATIC,true);
+            }
+            for(PxU32 j=0;j<n;++j)
+                pos[j]=PxVec4(original[j].getXYZ()+PxVec3(frame/1024.f,0,0),strain && j%2?1.f:0.f);
+            Ext::PxCudaHelpersExt::copyHToD(gpu,target,pos,n);
+            if(frame==1 || frame==17) body->setKinematicTargetBufferD(target);
+            if(frame==13 || frame==29) body->setKinematicTargetBufferD(nullptr);
+        }
         if(sleep && frame==64) body->setWakeCounter(.125f);
         if(sleep && frame==84)
         {
@@ -111,6 +127,7 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     PX_EXT_PINNED_MEMORY_FREE(gpu,vertices);
     PX_EXT_PINNED_MEMORY_FREE(gpu,rest);
     body->release();
+    if(target) PX_EXT_DEVICE_MEMORY_FREE(gpu,target);
     shape->release();
     mat->release();
     asset->release();
@@ -122,7 +139,8 @@ int main(int argc,char** argv)
 {
     const bool extended=(argc==3 || argc==4) && std::strcmp(argv[2],"--extended")==0;
     const bool sleep=argc==3 && std::strcmp(argv[2],"--sleep")==0;
-    if(argc!=2 && !extended && !sleep) return 1;
+    const bool targets=argc==3 && std::strcmp(argv[2],"--targets")==0;
+    if(argc!=2 && !extended && !sleep && !targets) return 1;
     PxDefaultAllocator allocator;
     PxDefaultErrorCallback error;
     auto* foundation=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,error);
@@ -136,7 +154,7 @@ int main(int argc,char** argv)
     bool ok=physics && context && context->contextIsValid() && cpu && !fopen_s(&out,argv[1],"wb");
     FILE* reports=nullptr;
     if(argc==4 && fopen_s(&reports,argv[3],"wb")) ok=false;
-    for(PxU32 i=0;ok && i<(extended?24u:8u);++i) ok=run(*physics,*context,*cpu,i,out,sleep?out:reports,sleep);
+    for(PxU32 i=0;ok && i<(extended?24u:8u);++i) ok=run(*physics,*context,*cpu,i,out,sleep || targets?out:reports,sleep,targets);
     if(reports && std::fclose(reports)) ok=false;
     if(out && std::fclose(out)) ok=false;
     if(cpu) cpu->release();

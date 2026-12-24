@@ -172,7 +172,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     const bool substeps,pgs,frictionEveryIteration;
     const bool reportAccelerations;
     bool reportsReady=false;
-    bool ready=false;
+    bool ready=false,volumeOnly=false;
     enum Index { Input,PoseUpload,Poses,Contacts,Changes,Reports,NpStatus,Source,Velocities,Refs,
                  Active,Bodies,Status,Rows,Cache,OldCache,Impulses,ThresholdWork,ThresholdPacket,
                  MeshMaterials,MeshScratch,MeshReadback,MeshOutput,OldMesh,MeshChanges,
@@ -344,6 +344,10 @@ public:
     void runNphase(PxsContactManagers& managers) override
     {
         if(hasBroadPhaseError(bp)) return;
+        // NpScene excludes mixed volume scenes before dispatch. Reused
+        // rigid scenes still have to drain their normal contact state.
+        volumeOnly=!ready && volumes.hasFrame() && !managers.mContactManagerMapping.size() && !particles.systems.size();
+        if(volumeOnly) return;
         if(!ready)
         {
             ready=np.init() && solver.init() && sceneBodies.init();
@@ -362,7 +366,19 @@ public:
         mDt=dt;
         mInvDt=1.f/dt;
         mGravity=gravity;
-        if(!ready || !solve()) { particles.cancel(); fail("rigid island"); return; }
+        if(volumeOnly)
+        {
+            const auto& sim=mIslandManager.getAccurateIslandSim();
+            volumeOnly=false;
+            if(!volumes.hasFrame() || particles.systems.size() || sim.getNbActiveKinematics())
+            { fail("unexpected mixed volume scene"); return; }
+            for(PxU32 t=0;t<IG::Node::eTYPE_COUNT;++t)
+                if(t!=IG::Node::eDEFORMABLE_VOLUME_TYPE && sim.getNbActiveNodes(IG::Node::NodeType(t)))
+                { fail("unexpected mixed volume node",t); return; }
+            for(PxU32 t=0;t<IG::Edge::eEDGE_TYPE_COUNT;++t)
+                if(sim.getNbActiveEdges(IG::Edge::EdgeType(t))) { fail("unexpected volume constraint",t); return; }
+        }
+        else if(!ready || !solve()) { particles.cancel(); fail("rigid island"); return; }
         PxU32 volumeError=0;
         if(!volumes.run(volumeError)) { particles.cancel(); fail("deformable volume solve",volumeError); return; }
         if(particles.systems.size() && (!particles.contacts || particles.predicted))

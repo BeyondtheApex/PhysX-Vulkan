@@ -119,6 +119,7 @@ void NpDeformableVolume::detachSimulationMesh()
     NP_WRITE_CHECK(getNpScene());
     if(getNpScene()) { invalid("Remove volume from scene before detaching its simulation mesh."); return; }
     if(!mSimulationMesh) return;
+    mVulkan.targets={};
     mVulkan.streams.detachSimulation();
     mCore.getCore().dirtyFlags.clear(Field::eSIM_POSITION_INVMASS);
     mCore.getCore().dirtyFlags.clear(Field::eSIM_VELOCITY);
@@ -148,9 +149,28 @@ PxVec4* NpDeformableVolume::getPositionInvMassBufferD() { return noCudaAddress()
 PxVec4* NpDeformableVolume::getRestPositionBufferD() { return noCudaAddress(); }
 PxVec4* NpDeformableVolume::getSimPositionInvMassBufferD() { return noCudaAddress(); }
 PxVec4* NpDeformableVolume::getSimVelocityBufferD() { return noCudaAddress(); }
-void NpDeformableVolume::setKinematicTargetBufferD(const PxVec4*)
+void NpDeformableVolume::setKinematicTargetBufferD(const PxVec4* ptr)
 {
-    invalid("Cannot set CUDA kinematic targets on a Vulkan volume.");
+    if(ptr || !PxSetVulkanVolumeKinematicTargets(*this,mVulkan.ctx,nullptr))
+        invalid("Use PxSetVulkanVolumeKinematicTargets on an idle Vulkan volume.");
+}
+
+bool PxSetVulkanVolumeKinematicTargets(PxDeformableVolume& volume,PxVulkanContext& context,
+                                       const VkDescriptorBufferInfo* range)
+{
+    auto& actor=static_cast<NpDeformableVolume&>(volume);
+    NP_WRITE_CHECK(actor.getNpScene());
+    auto& state=actor.vulkan();
+    if(actor.isAPIWriteForbidden() || &context!=&state.ctx) return false;
+    if(range)
+    {
+        const auto* sim=state.streams.get(Field::eSIM_POSITION_INVMASS);
+        if(!sim || !range->buffer || range->offset%16 || range->range!=sim->size ||
+           range->offset>UINT64_MAX-range->range) return false;
+    }
+    state.targets=range?*range:VkDescriptorBufferInfo{};
+    actor.getCore().getCore().dirty=true;
+    return true;
 }
 
 PxVulkanContext* PxGetVulkanVolumeContext(PxDeformableVolume& volume)

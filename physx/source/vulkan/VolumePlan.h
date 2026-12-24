@@ -17,10 +17,12 @@ namespace vk {
 // order. The snapshot owns its data. No mesh pointers survive compilation.
 class VolumePlan
 {
+    friend class SceneVolumes;
     PxArray<PxU32> words;
     PxArray<PxU16> materialSlots;
     VolumeSchedule plan={};
     VolumeLayout geometry={};
+    void setGeometry(VolumeLayout::Body& body) const;
 public:
     using Material=DeformableMaterials::Volume;
     // Update the host attachment snapshot after a scene sync. Validate all

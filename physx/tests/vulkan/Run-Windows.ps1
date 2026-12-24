@@ -257,6 +257,10 @@ function New-VolumeSceneReference {
     & "$bin/volume.exe" "$tmp.sleep" --sleep 2>&1 | Tee-Object -FilePath "$tmp.sleep.log"
     if($LASTEXITCODE -or (Select-String -LiteralPath "$tmp.sleep.log" -Pattern 'error|warning|failed') -or
        (Get-Item "$tmp.sleep").Length -ne 1253952){throw 'Incomplete CUDA volume sleep trace'}
+    & "$bin/volume.exe" "$tmp.targets" --targets 2>&1 | Tee-Object -FilePath "$tmp.targets.log"
+    if($LASTEXITCODE -or (Select-String -LiteralPath "$tmp.targets.log" -Pattern 'error|warning|failed') -or
+       (Get-Item "$tmp.targets").Length -ne 426560){throw 'Incomplete CUDA volume targets trace'}
+    [IO.File]::Move("$tmp.targets","$build/volume-targets-v1.ref",$true)
     [IO.File]::Move("$tmp.sleep","$build/volume-sleep-v2.ref",$true)
     [IO.File]::Move("$tmp.reports","$build/volume-reports-v1.ref",$true)
     [IO.File]::Move($tmp,$ref,$true)
@@ -343,6 +347,10 @@ function Invoke-ParticleRegression {
     $volumeRef=Join-Path (Split-Path -Parent $primitiveRef) 'volume-v2.ref'
     if(!(Test-Path -LiteralPath $volumeRef -PathType Leaf) -or (Get-Item $volumeRef).Length -ne 3882432) {
         throw "Missing or truncated CUDA volume scene reference: $volumeRef"
+    }
+    $targetsRef=Join-Path (Split-Path -Parent $primitiveRef) 'volume-targets-v1.ref'
+    if(!(Test-Path -LiteralPath $targetsRef -PathType Leaf) -or (Get-Item $targetsRef).Length -ne 426560) {
+        throw "Missing or truncated CUDA volume targets trace: $targetsRef"
     }
     $sleepRef=Join-Path (Split-Path -Parent $primitiveRef) 'volume-sleep-v2.ref'
     if(!(Test-Path -LiteralPath $sleepRef -PathType Leaf) -or (Get-Item $sleepRef).Length -ne 1253952) {

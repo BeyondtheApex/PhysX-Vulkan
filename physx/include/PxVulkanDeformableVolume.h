@@ -20,6 +20,15 @@ PX_C_EXPORT PX_PHYSX_CORE_API PxVulkanContext* PxGetVulkanVolumeContext(PxDeform
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxGetVulkanVolumeBuffer(
     PxDeformableVolume& volume,PxDeformableVolumeDataFlag::Enum field,VkDescriptorBufferInfo& range);
 
+// Persistent borrowed target range on the actor's device. Supply exactly
+// one PxVec4 per simulation vertex, a 16-byte aligned offset and a buffer
+// with VK_BUFFER_USAGE_TRANSFER_SRC_BIT. Complete writes before simulate.
+// Do not modify or free the data until fetchResults returns. Clear before
+// freeing the buffer. A null range or detaching the simulation mesh clears
+// the binding. The standard full and partial kinematic flags still apply.
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxSetVulkanVolumeKinematicTargets(
+    PxDeformableVolume& volume,PxVulkanContext& context,const VkDescriptorBufferInfo* range);
+
 struct PxVulkanVolumeHostData
 {
     PxVec4* simPositionInvMass = nullptr;
