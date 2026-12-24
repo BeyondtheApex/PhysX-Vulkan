@@ -10,6 +10,7 @@ struct Params
 [[vk::binding(1,0)]] StructuredBuffer<uint> request;
 [[vk::binding(2,0)]] RWStructuredBuffer<uint> output;
 [[vk::binding(3,0)]] RWStructuredBuffer<float4> staged;
+#define PX_DIRECT_SDF_QUERY
 #include "SDF.slangh"
 
 [numthreads(128,1,1)]

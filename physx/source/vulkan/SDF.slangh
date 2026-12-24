@@ -216,7 +216,7 @@ float4 sdfRaw(SdfField s,float3 point,bool center)
             float3 x=point+v*s.dx;
             float3 boundary=clamp(x,s.lower,s.upper);
             q=(boundary-s.lower)*s.invDx;
-#ifdef PX_SURFACE_SDF
+#if defined(PX_SURFACE_SDF) || defined(PX_DIRECT_SDF_QUERY)
             // PxVolumeGrad reuses the squared offsets on the two unchanged
             // axes for both taps. Only fuse the displaced axis's product.
             // Different rounding changes the gradient outside the SDF box.
@@ -225,6 +225,11 @@ float4 sdfRaw(SdfField s,float3 point,bool center)
             precise float len2=axis==0 ? fma(d.x,d.x,squares.y)+squares.z :
                                axis==1 ? fma(d.y,d.y,squares.x)+squares.z :
                                          fma(d.z,d.z,squares.x+squares.y);
+#ifdef PX_DIRECT_SDF_QUERY
+            // evaluatePointDistancesSDFBatch computes the center distance
+            // independently of the six gradient taps. It rounds Y first.
+            if(tap==6) len2=mad(d.z,d.z,mad(d.x,d.x,squares.y));
+#endif
             extra=sqrt(len2);
 #else
             extra=sdfLength(x-boundary);
@@ -240,7 +245,9 @@ float4 sdfRaw(SdfField s,float3 point,bool center)
 float4 sdfEvaluate(SdfField s,float3 point)
 {
     float4 value=sdfRaw(s,point,true);
-    float magnitude=sdfLength(value.xyz);
-    if(magnitude>=1.e-20) value.xyz*=1.0/magnitude;
+    // Match normalizeSafe: round the length before taking the reciprocal.
+    // The clamp also prevents fusion into a reciprocal square root.
+    precise float magnitude=sdfLength(value.xyz);
+    if(magnitude>=1.e-20) value.xyz*=1.0/max(magnitude,1.17549435e-38);
     return value;
 }
