@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// Public API single-mode probe for net and boxnet 110. The only
-// simulation option is a one-frame element filter. Keep both controls.
+// Public net probes. raw/filter retain mode 110. A numeric list selects
+// unmodified public cases, used for independent contact-order controls.
 #include <PxPhysicsAPI.h>
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 #ifdef TEST_CUDA
@@ -28,9 +29,10 @@ using Context=PxCudaContextManager;
 using Context=PxVulkanContext;
 #endif
 
-bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 kind,bool filtered,FILE* out)
+bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 index,PxU32 mode,bool filtered,FILE* out)
 {
-    const PxU32 mode=110,n=25;
+    const PxU32 n=25,kind=surfaceScenario(index);
+    const bool masked=index==38 || index==39;
     PxSceneDesc desc(sdk.getTolerancesScale());
     desc.cpuDispatcher=&cpu;
     desc.filterShader=PxDefaultSimulationFilterShader;
@@ -66,9 +68,11 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 kind,bool filter
 #endif
     bool ok=scene && actor && setupPinnedSurface(sdk,*actor,*scene,mode,state,kind) && transfer(true);
     auto* rigid=ok?addSurfaceObstacle(sdk,*scene,mode,kind):nullptr;
-    auto* link=rigid?anchorSurface(sdk,*actor,mode,nullptr):nullptr;
-    ok=ok && link;
-    PxDeformableElementFilter* mask=nullptr;
+    auto* mask=rigid && masked?filterSurface(sdk,*actor,*rigid,mode,true,false):nullptr;
+    auto* extra=rigid && masked && (mode&64)?filterSurface(sdk,*actor,*rigid,mode,true,true):nullptr;
+    const bool attached=!masked && (mode&64);
+    auto* link=rigid && attached?anchorSurface(sdk,*actor,mode,nullptr):nullptr;
+    ok=ok && rigid && (!masked || (mask && (!(mode&64) || extra))) && (!attached || link);
     for(PxU32 f=0;ok && f<pinFrames;++f)
     {
         if(filtered && f==1)
@@ -82,9 +86,11 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 kind,bool filter
             mask=sdk.createDeformableElementFilter(d);
             if(!mask) { ok=false; break; }
         }
-        if(f==2) PX_RELEASE(mask);
-        if(f==5) scene->removeActor(*rigid);
-        if(f==9 && !scene->addActor(*rigid)) { ok=false; break; }
+        if(filtered && f==2) PX_RELEASE(mask);
+        if(masked && (mode&8) && f==4) PX_RELEASE(mask);
+        if(masked && f==11) PX_RELEASE(extra);
+        if((mode&32) && f==5) scene->removeActor(*rigid);
+        if((mode&32) && f==9 && !scene->addActor(*rigid)) { ok=false; break; }
         PxU32 error=0;
         ok=scene->simulate(1.f/64.f) && scene->fetchResults(true,&error) && !error && transfer(false);
         if(!ok) break;
@@ -95,6 +101,7 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 kind,bool filter
         ok=ok && !b.isEmpty() && b.isValid() &&
             std::fwrite(state,sizeof(state),1,out)==1 && std::fwrite(stats,sizeof(stats),1,out)==1;
     }
+    PX_RELEASE(extra);
     PX_RELEASE(mask);
     PX_RELEASE(link);
     PX_RELEASE(actor);
@@ -111,9 +118,29 @@ int main(int argc,char** argv)
 #else
     if(!regressionDevice::parse(argc,argv,4)) return 1;
 #endif
-    if(std::strcmp(argv[2],"raw") && std::strcmp(argv[2],"filter")) return 1;
-    if(std::strcmp(argv[3],"net") && std::strcmp(argv[3],"boxnet")) return 1;
-    const PxU32 kind=surfaceScenario(!std::strcmp(argv[3],"net")?7u:17u);
+    const bool filtered=!std::strcmp(argv[2],"filter");
+    PxU32 modes[pinModes],count=0;
+    if(filtered || !std::strcmp(argv[2],"raw")) modes[count++]=110;
+    else
+    {
+        const char* text=argv[2];
+        const char* end=text+std::strlen(text);
+        for(;;)
+        {
+            if(count>=pinModes) return 1;
+            const auto result=std::from_chars(text,end,modes[count]);
+            if(result.ec!=std::errc{} || modes[count]>=pinModes) return 1;
+            ++count;
+            if(result.ptr==end) break;
+            if(*result.ptr!=',') return 1;
+            text=result.ptr+1;
+        }
+    }
+    const PxU32 index=!std::strcmp(argv[3],"net")?7u:!std::strcmp(argv[3],"boxnet")?17u:
+                      !std::strcmp(argv[3],"hullnet")?25u:!std::strcmp(argv[3],"tilesnet")?33u:
+                      !std::strcmp(argv[3],"heightnet")?35u:!std::strcmp(argv[3],"masktilesnet")?38u:
+                      !std::strcmp(argv[3],"maskheightnet")?39u:0u;
+    if(!index || (filtered && index>17)) return 1;
     PxDefaultAllocator allocator;
     PxDefaultErrorCallback error;
     auto* foundation=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,error);
@@ -134,8 +161,8 @@ int main(int argc,char** argv)
 #endif
     auto* cpu=PxDefaultCpuDispatcherCreate(2);
     FILE* out=nullptr;
-    bool ok=physics && valid && cpu && !fopen_s(&out,argv[1],"wbx") &&
-            run(*physics,*context,*cpu,kind,!std::strcmp(argv[2],"filter"),out);
+    bool ok=physics && valid && cpu && !fopen_s(&out,argv[1],"wbx");
+    for(PxU32 i=0;ok && i<count;++i) ok=run(*physics,*context,*cpu,index,modes[i],filtered,out);
     if(out && std::fclose(out)) ok=false;
     PX_RELEASE(cpu);
     if(physics) physics->release();
