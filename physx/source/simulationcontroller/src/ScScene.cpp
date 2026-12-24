@@ -243,7 +243,11 @@ namespace
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 			// A failed Vulkan step has no validated body output. Scheduling
 			// post-integration would publish a stale solverWakeCounter.
-			if(mScene->isUsingVulkanDynamics() && vk::hasBroadPhaseError(*mScene->getAABBManager()->getBroadPhase()))
+			// Recoverable FEM overflow also skips rigid solver publication.
+			// On a body's first step its solver counter has never been written.
+			if(mScene->isUsingVulkanDynamics() &&
+			   (vk::hasBroadPhaseError(*mScene->getAABBManager()->getBroadPhase()) ||
+			    vk::femCapacityExceeded(*mScene->getDynamicsContext())))
 				return;
 #endif
 			PxsContext* contextLL = mScene->getLowLevelContext();

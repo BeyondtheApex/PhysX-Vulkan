@@ -543,6 +543,7 @@ static bool surfaceSharedRigidCapacity(PxPhysics& sdk,PxVulkanContext& ctx,Error
             if(!w.plane) return false;
         }
         auto step=[&](bool fault){
+            const float wakeBefore=moving?w.driver->getWakeCounter():0.f;
             if(fault)
             {
                 errors.expected="Vulkan surface contact capacity exceeded.";
@@ -558,7 +559,8 @@ static bool surfaceSharedRigidCapacity(PxPhysics& sdk,PxVulkanContext& ctx,Error
                 const auto x=w.driver->getGlobalPose();
                 const auto v=w.driver->getLinearVelocity(),omega=w.driver->getAngularVelocity();
                 if(!x.isValid() || !v.isFinite() || !omega.isFinite()) return false;
-                if(fault && (!(x==initial) || !v.isZero() || !omega.isZero())) return false;
+                if(fault && (!(x==initial) || !v.isZero() || !omega.isZero() ||
+                             w.driver->getWakeCounter()!=wakeBefore || w.driver->isSleeping())) return false;
                 if(!fault && !(v.z<-.015625f)) return false;
             }
             for(PxU32 i=0;i<2;++i) if(w.cloth[i])
