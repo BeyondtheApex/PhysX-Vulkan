@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: Apache-2.0
+void fail(uint reason) { InterlockedOr(work[0].x,reason); }
+uint4 tet(uint i)
+{
+    return uint4(data[4*i],data[4*i+1],data[4*i+2],data[4*i+3]);
+}
+float4 weights(float3 x,float3 a,float3 ab,float3 ac,float3 ad,float det)
+{
+    float3 v=x-a;
+    float y=inner(v,wedge(ac,ad))/det;
+    float z=inner(ab,wedge(v,ad))/det;
+    float w=inner(ab,wedge(ac,v))/det;
+    precise float u=1.f-y;
+    u-=z;
+    u-=w;
+    return float4(u,y,z,w);
+}
+void closest(float3 x,float3 a,float3 b,float3 c,inout float dist,inout float3 point)
+{
+    float3 q=nearest(x,a,b,c);
+    float d=sq(x-q);
+    if(d<dist) { point=q; dist=d; }
+}
+bool mapPoint(uint id,float3 x,out uint index,out float4 bary)
+{
+    index=0;
+    bary=0;
+    if(id>=p.collisionTets || !all(isfinite(x))) return false;
+    uint ends=5*p.tets;
+    if(p.slots!=0)
+    {
+        index=data[ends+p.collisionTets+p.entries+id];
+        if(index>=p.tets) return false;
+    }
+    uint begin=id==0?0:data[ends+id-1];
+    uint end=data[ends+id];
+    if(end>p.entries || begin>end) return false;
+    float limit=3.402823466e38f;
+    uint lane=32;
+    for(uint j=begin;j<end;++j)
+    {
+        uint t=data[ends+p.collisionTets+j];
+        if(t>=p.tets) return false;
+        uint4 ids=tet(t);
+        if(any(ids>=p.n)) return false;
+        float3 a=asfloat(state[ids.x].xyz),b=asfloat(state[ids.y].xyz);
+        float3 c=asfloat(state[ids.z].xyz),d=asfloat(state[ids.w].xyz);
+        float3 ab=b-a,ac=c-a,ad=d-a;
+        float det=inner(ab,wedge(ac,ad));
+        if(!isfinite(det)) return false;
+        if(det<=1.e-9f) continue;
+        float4 w=weights(x,a,ab,ac,ad,det);
+        if(all(w>=-1.e-5f) && all(w<=1.f+1.e-5f))
+        {
+            index=t;
+            bary=saturate(w);
+            return true;
+        }
+        float3 q=0;
+        float dist=3.402823466e38f;
+        closest(x,a,b,c,dist,q);
+        closest(x,a,c,d,dist,q);
+        closest(x,a,d,b,dist,q);
+        closest(x,b,d,c,dist,q);
+        uint local=(j-begin)%32;
+        if(dist<limit || (dist==limit && local<lane))
+        {
+            limit=dist;
+            index=t;
+            lane=local;
+            bary=saturate(weights(q,a,ab,ac,ad,det));
+        }
+    }
+    // The upstream mapping uses zero weights on tet zero when every
+    // candidate is inverted or degenerate.
+    return all(isfinite(bary));
+}
+float4 combine(float4 a,float4 b,float4 c,float4 d,float4 w)
+{
+    precise float4 v=b*w.y;
+    v=fma(a,w.xxxx,v);
+    v=fma(c,w.zzzz,v);
+    return fma(d,w.wwww,v);
+}
+void scatter(uint id,uint k,float delta)
+{
+    uint at=1+p.n+id;
+    uint old;
+    InterlockedOr(work[at][k],0,old);
+    for(;;)
+    {
+        float sum=asfloat(old)+delta;
+        if(!isfinite(sum)) { fail(0x400000); return; }
+        uint prev;
+        InterlockedCompareExchange(work[at][k],old,asuint(sum),prev);
+        if(old==prev) break;
+        old=prev;
+    }
+}

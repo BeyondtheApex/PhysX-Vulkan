@@ -387,7 +387,7 @@ public:
         }
         else if(!ready || !solve()) { particles.cancel(); fail("rigid island"); return; }
         PxU32 volumeError=0;
-        if((volumes.hasFrame() && !volumes.collect(mIslandManager)) || !volumes.run(volumeError)) { particles.cancel(); fail("deformable volume solve",volumeError); return; }
+        if((volumes.hasFrame() && !volumes.collect(mIslandManager,ll)) || !volumes.run(volumeError)) { particles.cancel(); fail("deformable volume solve",volumeError); return; }
         if(particles.systems.size() && (!particles.contacts || particles.predicted))
         {
             PxU32 error=0;

@@ -2,7 +2,7 @@
 #pragma once
 #include "VolumeTree.h"
 #include "VolumePlan.h"
-#include "VolumeResponse.h"
+#include "VolumeRigid.h"
 #include "VolumeFilter.h"
 
 namespace physx {
@@ -25,9 +25,11 @@ public:
         bool changed;
     };
     struct Edge { PxU32 a,b; };
-    explicit VolumePairs(Context& context):ComputePass(context),response(context) {}
+    explicit VolumePairs(Context& context):ComputePass(context),response(context),rigid(context) {}
     ~VolumePairs();
-    bool prepare(VkCommandBuffer,Body* bodies,PxU32 count,const PxArray<Edge>& edges,PxU32 capacity,const VolumeTime&);
+    bool prepare(VkCommandBuffer,Body* bodies,PxU32 count,const PxArray<Edge>& edges,PxU32 capacity,const VolumeTime&,
+                 PxArray<VolumeRigid::Shape>& shapes,PxU32 rigidCapacity);
+    void solveRigid(VkCommandBuffer,Body*,PxU32);
     bool solve(VkCommandBuffer,Body* bodies,PxU32 count,bool first);
     void report(VkCommandBuffer cmd,Buffer& dest) const;
     void complete();
@@ -42,6 +44,8 @@ private:
         PxU32 pairs,target;
     };
     VolumeResponse response;
+    VolumeRigid rigid;
+    void distribute(VkCommandBuffer,Body*,PxU32);
     PxArray<VkDescriptorSet> sets;
     PxArray<VolumeFilterPair> filters;
     Buffer model,data,state,work,contacts,upload;

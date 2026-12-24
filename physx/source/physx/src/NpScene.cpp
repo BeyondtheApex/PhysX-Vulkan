@@ -2984,9 +2984,24 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 			syncMaterialEvents();
 			if(mDeformableVolumes.size())
 			{
-				if(mRigidStatics.size() || mRigidDynamics.size() ||
-				   mArticulations.size() || mPBDParticleSystems.size())
+				if(mRigidDynamics.size() || mArticulations.size() || mPBDParticleSystems.size())
 					return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan mixed volume coupling is not connected.");
+				// Reject unsupported simulation geometry before starting a step.
+				// A failure in the island task would permanently invalidate the scene.
+				for(auto* actor : mRigidStatics)
+				{
+					if(actor->getCore().getActorFlags() & PxActorFlag::eDISABLE_SIMULATION)
+						continue;
+					const auto& shapes = actor->getShapeManager();
+					for(PxU32 i=0; i<shapes.getNbShapes(); ++i)
+					{
+						const auto& shape = *shapes.getShapes()[i];
+						const PxShapeFlags flags = shape.getFlagsFast();
+						if((flags & PxShapeFlag::eTRIGGER_SHAPE) ||
+						   ((flags & PxShapeFlag::eSIMULATION_SHAPE) && shape.getGeometry().getType()!=PxGeometryType::ePLANE))
+							return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported Vulkan static geometry for deformable volumes.");
+					}
+				}
 				if(!vk::captureVolume(*mScene.getDynamicsContext(),*this,mDeformableVolumes.getEntries(),
                                       mDeformableVolumes.size(),elapsedTime)) return false;
 			}

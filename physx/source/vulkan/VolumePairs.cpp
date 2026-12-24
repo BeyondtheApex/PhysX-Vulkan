@@ -37,7 +37,7 @@ void VolumePairs::complete()
 // positions, inverse masses and all iterative solver fields stay on device.
 bool VolumePairs::stage(Body* bodies,PxU32 count)
 {
-    const PxU64 bytes=model.size+data.size-16ull*p.m;
+    const PxU64 bytes=model.size+(count==1?0:data.size-16ull*p.m);
     if(upload.handle && upload.size!=bytes) upload.destroy(device);
     if(!upload.handle && !upload.create(ctx,bytes,true)) return false;
     auto* indices=static_cast<PxU32*>(upload.mapped);
@@ -45,8 +45,9 @@ bool VolumePairs::stage(Body* bodies,PxU32 count)
     auto* ends=friction+p.tets;
     auto* list=ends+p.collisionTets;
     auto* bases=list+p.entries;
-    auto* owners=bases+p.collisionTets;
-    auto* masks=owners+p.m;
+    auto* faces=bases+p.collisionTets;
+    auto* owners=faces+4*p.collisionTets;
+    auto* masks=count==1?nullptr:owners+p.m;
     PxU32 cursor=0;
     for(PxU32 k=0;k<count;++k)
     {
@@ -72,10 +73,18 @@ bool VolumePairs::stage(Body* bodies,PxU32 count)
             if(slot>=b.count || !PxIsFinite(b.materials[slot].friction) || b.materials[slot].friction<0) return false;
             std::memcpy(friction+b.tetBase+i,&b.materials[slot].friction,4);
         }
+        const auto* collision=mesh.getGpuTetrahedrons();
+        if(!collision) return false;
+        for(PxU32 i=0;i<4*b.faces;++i)
+        {
+            PxU32 v=mesh.has16BitIndices()?static_cast<const PxU16*>(collision)[i]:static_cast<const PxU32*>(collision)[i];
+            if(v>=b.collision) return false;
+            faces[4*b.faceBase+i]=b.collisionBase+v;
+        }
         for(PxU32 i=0;i<b.faces;++i)
         {
             if(offsets[i]>b.entries || (i && offsets[i]<offsets[i-1])) return false;
-            masks[b.faceBase+i]=mesh.mGRB_tetraSurfaceHint[i];
+            if(masks) masks[b.faceBase+i]=mesh.mGRB_tetraSurfaceHint[i];
             ends[b.faceBase+i]=cursor+offsets[i];
             bases[b.faceBase+i]=b.tetBase;
         }
@@ -85,6 +94,7 @@ bool VolumePairs::stage(Body* bodies,PxU32 count)
             if(local>=b.tets) return false;
             list[cursor++]=b.tetBase+local;
         }
+        if(count==1) continue;
         for(PxU32 i=0;i<b.collision;++i)
         {
             PxU32 owner=PX_MAX_U32;
@@ -97,7 +107,7 @@ bool VolumePairs::stage(Body* bodies,PxU32 count)
             owners[b.collisionBase+i]=owner;
         }
     }
-    if(!filters.empty()) std::memcpy(masks+p.collisionTets,filters.begin(),8ull*filters.size());
+    if(masks && !filters.empty()) std::memcpy(masks+p.collisionTets,filters.begin(),8ull*filters.size());
     return cursor==p.entries;
 }
 
@@ -114,9 +124,9 @@ void VolumePairs::gather(VkCommandBuffer target,Body* bodies,PxU32 count,bool in
             copy(target,*b.next,2*length,state,32ull*p.n+16ull*b.collisionBase,16ull*b.collision);
         }
         if(initial || !p.tgs) copy(target,*b.next,0,state,offset,length);
+        copy(target,*b.work,16,work,16+offset,length);
         if(initial) continue;
-        if(p.tgs) copy(target,*b.work,16,work,16+offset,length);
-        else copy(target,*b.next,length,state,16ull*p.n+offset,length);
+        if(!p.tgs) copy(target,*b.next,length,state,16ull*p.n+offset,length);
         // Seed with all contributions from self contact. Cross-body
         // corrections must be averaged in the same pass.
         copy(target,*b.work,16+length,work,16+16ull*p.n+offset,length);
@@ -125,9 +135,9 @@ void VolumePairs::gather(VkCommandBuffer target,Body* bodies,PxU32 count,bool in
 }
 
 bool VolumePairs::prepare(VkCommandBuffer target,Body* bodies,PxU32 count,const PxArray<Edge>& edges,
-                          PxU32 capacity,const VolumeTime& time)
+                          PxU32 capacity,const VolumeTime& time,PxArray<VolumeRigid::Shape>& shapes,PxU32 rigidCapacity)
 {
-    if(!count || !bodies || edges.empty()) return false;
+    if(!count || !bodies || (edges.empty() && shapes.empty())) return false;
     PxU64 n=0,t=0,m=0,c=0,entries=0,potential=0;
     for(PxU32 k=0;k<count;++k)
     {
@@ -172,7 +182,26 @@ bool VolumePairs::prepare(VkCommandBuffer target,Body* bodies,PxU32 count,const 
             if(!collectVolumeFilters(*bodies[k].actor,filters,p.collisionTets)) return false;
         if(!sortVolumeFilters(filters)) return false;
     }
-    if(!allocate(data,20*m+4*c+8ull*filters.size()) || !allocate(model,response.inputBytes(p)) ||
+    for(auto& s:shapes)
+    {
+        if(s.body>=count) return false;
+        const auto& b=bodies[s.body];
+        s.begin=b.faceBase;
+        s.count=4*b.faces;
+    }
+    if(!allocate(model,response.inputBytes(p)+16*c)) return false;
+    // One volume already has exactly the state and work layout used by
+    // the rigid solver. Keep every iteration in the actor's own buffers.
+    if(count==1)
+    {
+        if(dirty)
+        {
+            if(!stage(bodies,count)) return false;
+            copy(target,upload,0,model,0,model.size);
+        }
+        return rigid.prepare(target,model,*bodies[0].next,*bodies[0].work,p,shapes,rigidCapacity);
+    }
+    if(!allocate(data,20*m+4*c+8ull*filters.size()) ||
        !allocate(state,32*n+16*m) || !allocate(work,16+32*n) ||
        !allocate(contacts,response.bufferBytes(p))) return false;
     static const PxU32 code[]={
@@ -218,7 +247,8 @@ bool VolumePairs::prepare(VkCommandBuffer target,Body* bodies,PxU32 count,const 
             barrier(target);
         }
     }
-    return response.prepare(target,model,state,work,contacts,p);
+    if(!shapes.empty() && !rigid.prepare(target,model,state,work,p,shapes,rigidCapacity)) return false;
+    return edges.empty() || response.prepare(target,model,state,work,contacts,p);
 }
 
 void VolumePairs::report(VkCommandBuffer target,Buffer& dst) const
@@ -230,6 +260,18 @@ bool VolumePairs::solve(VkCommandBuffer target,Body* bodies,PxU32 count,bool fir
 {
     gather(target,bodies,count,false);
     if(!response.solve(first)) return false;
+    distribute(target,bodies,count);
+    return true;
+}
+void VolumePairs::solveRigid(VkCommandBuffer target,Body* bodies,PxU32 count)
+{
+    if(count==1) { rigid.solve(target); return; }
+    gather(target,bodies,count,false);
+    rigid.solve(target);
+    distribute(target,bodies,count);
+}
+void VolumePairs::distribute(VkCommandBuffer target,Body* bodies,PxU32 count)
+{
     for(PxU32 k=0;k<count;++k)
     {
         const auto& b=bodies[k];
@@ -237,6 +279,5 @@ bool VolumePairs::solve(VkCommandBuffer target,Body* bodies,PxU32 count,bool fir
         copy(target,work,16+16ull*(p.n+b.vertexBase),*b.work,16+length,length);
     }
     barrier(target);
-    return true;
 }
 } }

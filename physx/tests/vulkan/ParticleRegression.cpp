@@ -563,6 +563,8 @@ int main(int argc,char** argv)
                   volumeStress(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumeVoxel(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1]) &&
+                  volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],true) &&
+                  volumeGuard(*physics,static_cast<vk::Context&>(*ctx),errors) &&
                   volumeCooked(*physics,static_cast<vk::Context&>(*ctx),argv[1]) &&
                   particlePublicScenes(*physics,*ctx,argv[1]) && test(static_cast<vk::Context&>(*ctx),input,argv[1]);
     if(physics) physics->release();

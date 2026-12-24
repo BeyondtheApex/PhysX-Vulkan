@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& path)
+static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& path,bool plane=false)
 {
-    std::ifstream trace(path.substr(0,path.find_last_of("/\\")+1)+"volume-pair-v2.ref",std::ios::binary);
-    for(PxU32 mode=0;mode<24;++mode)
+    std::ifstream trace(path.substr(0,path.find_last_of("/\\")+1)+(plane?"volume-floor-v1.ref":"volume-pair-v2.ref"),std::ios::binary);
+    for(PxU32 mode=0;mode<(plane?32u:24u);++mode)
     {
         ParticleSceneMaterials::Dispatcher dispatcher;
         PxSceneDesc desc(sdk.getTolerancesScale());
-        desc.gravity=PxVec3(0,-9.8125f,0);
+        desc.gravity=plane?PxVec3(-9.8125f,0,0):PxVec3(0,-9.8125f,0);
         desc.cpuDispatcher=&dispatcher;
-        const bool third=mode<2;
+        const bool third=!plane && mode<2;
         desc.filterShader=PxDefaultSimulationFilterShader;
-        if(third)
+        // Instances with identical initial state touch the same plane,
+        // while the filter excludes volume-volume interaction.
+        const bool twin=plane && (mode%16)<2;
+        const PxU32 compared=plane && !twin?1u:2u;
+        if(third || twin)
             desc.filterShader=[](PxFilterObjectAttributes,PxFilterData a,PxFilterObjectAttributes,PxFilterData b,
                                  PxPairFlags& flags,const void*,PxU32)->PxFilterFlags {
                 flags=PxPairFlag::eCONTACT_DEFAULT;
@@ -22,6 +26,8 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         desc.broadPhaseType=PxBroadPhaseType::eGPU;
         struct SceneOwner { PxScene* scene; ~SceneOwner(){ PX_RELEASE(scene); } } scene{PxCreateVulkanScene(sdk,desc,ctx)};
         if(!scene.scene) return false;
+        struct Owner { PxRigidStatic* body; ~Owner(){ PX_RELEASE(body); } } floor{plane?volumeGround(sdk,*scene.scene,mode):nullptr};
+        if(plane && !floor.body) return false;
         struct Actor
         {
             PxDeformableVolume* body=nullptr;
@@ -29,18 +35,19 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
             PxVec4 *p=nullptr,*v=nullptr,*c=nullptr,*r=nullptr;
             ~Actor(){ PxFreeVulkanVolumeHostMirror(p,v,c,r); PX_RELEASE(body); PX_RELEASE(asset); }
         } actors[3];
-        for(PxU32 i=0;i<(third?3u:2u);++i)
+        for(PxU32 i=0;i<(third?3u:compared);++i)
         {
             auto& a=actors[i];
             a.body=PxCreateVulkanDeformableVolume(sdk,ctx);
-            if(!a.body || !attachPartner(sdk,*scene.scene,*a.body,i%2,mode,a.asset)) return false;
+            if(!a.body || !attachPartner(sdk,*scene.scene,*a.body,plane?0:i%2,mode,a.asset)) return false;
             PxDeformableVolumeExt::allocateAndInitializeHostMirror(*a.body,nullptr,a.p,a.v,a.c,a.r);
             if(!a.p || !a.v || !a.c || !a.r) return false;
-            initializePartner(*a.body,i%2,mode,a.p,a.v,a.c,a.r);
-            if(third && i!=1) a.body->getShape()->setSimulationFilterData(PxFilterData(0,0,1,0));
+            if(plane) initializeFloorBody(*a.body,mode,a.p,a.v,a.c,a.r);
+            else initializePartner(*a.body,i%2,mode,a.p,a.v,a.c,a.r);
+            if(twin || (third && i!=1)) a.body->getShape()->setSimulationFilterData(PxFilterData(0,0,1,0));
         }
         struct Filter { PxDeformableElementFilter* object=nullptr; ~Filter(){ PX_RELEASE(object); } } filter;
-        if(mode>=16)
+        if(!plane && mode>=16)
         {
             filter.object=filterPartners(sdk,*actors[0].body,*actors[1].body,mode);
             if(!filter.object) return false;
@@ -79,14 +86,15 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                 for(PxU32 j=0;j<4;++j)
                     if(!a.v[j].isFinite() || PxAbs(a.v[j].z)>1.e-5f) return false;
             }
-            for(PxU32 i=0;i<2;++i)
+            float ref[72];
+            for(PxU32 i=0;i<compared;++i)
             {
                 auto& a=actors[i];
                 const PxVulkanVolumeHostData view={a.p,a.v,a.c,a.r,4,4};
                 if(!PxDownloadVulkanVolumeData(*a.body,view,PxDeformableVolumeDataFlag::eALL)) return false;
                 auto b=a.body->getWorldBounds(1.f);
-                float data[72]={},ref[72];
-                if(!trace.read(reinterpret_cast<char*>(ref),sizeof(ref))) return false;
+                float data[72]={};
+                if((!twin || !i) && !trace.read(reinterpret_cast<char*>(ref),sizeof(ref))) return false;
                 std::memcpy(data,a.p,64);
                 std::memcpy(data+16,a.v,64);
                 std::memcpy(data+32,a.c,64);
@@ -99,17 +107,99 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                     const float err=PxAbs(data[j]-ref[j]);
                     if(!PxIsFinite(err) || err>1.e-5f)
                     {
-                        std::printf("volume pair mismatch mode %u frame %u actor %u word %u got %.9g expected %.9g\n",mode,f,i,j,data[j],ref[j]);
+                        std::printf("volume %s mismatch mode %u frame %u actor %u word %u got %.9g expected %.9g\n",plane?"plane":"pair",mode,f,i,j,data[j],ref[j]);
                         return false;
                     }
                     peak=PxMax(peak,err);
                 }
             }
         }
-        std::printf("Volume pair mode %u max %.9g\n",mode,peak);
+        std::printf("Volume %s mode %u max %.9g\n",plane?"plane":"pair",mode,peak);
     }
-    if(trace.tellg()!=442368 || trace.peek()!=std::char_traits<char>::eof() || trace.bad()) return false;
+    if(trace.tellg()!=(plane?294912:442368) || trace.peek()!=std::char_traits<char>::eof() || trace.bad()) return false;
+    if(plane)
+    {
+        std::puts("Volume planes: 1024 CUDA frames, 73728 components, rotated planes and four friction modes passed");
+        return true;
+    }
     std::puts("Volume isolation: scene filtering, third volume removal, reinsertion and filter lifetime passed");
     std::puts("Volume partners: 768 CUDA frames, 110592 components, PGS and TGS with unequal iterations passed");
+    return true;
+}
+
+static bool volumeGuard(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
+{
+    for(PxU32 mode=0;mode<4;++mode)
+    {
+        const bool overflow=mode>=2;
+        ParticleSceneMaterials::Dispatcher dispatcher;
+        PxSceneDesc desc(sdk.getTolerancesScale());
+        desc.gravity=PxVec3(-9.8125f,0,0);
+        desc.cpuDispatcher=&dispatcher;
+        desc.filterShader=PxDefaultSimulationFilterShader;
+        desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+        desc.solverType=(mode&1)?PxSolverType::eTGS:PxSolverType::ePGS;
+        desc.broadPhaseType=PxBroadPhaseType::eGPU;
+        desc.gpuDynamicsConfig.maxDeformableVolumeContacts=overflow?2:3;
+        struct Trial
+        {
+            PxScene* scene=nullptr;
+            PxRigidStatic* floor=nullptr;
+            PxDeformableVolumeMesh* asset=nullptr;
+            PxDeformableVolume* body=nullptr;
+            PxVec4 *p=nullptr,*v=nullptr,*c=nullptr,*r=nullptr;
+            ~Trial()
+            {
+                PxFreeVulkanVolumeHostMirror(p,v,c,r);
+                PX_RELEASE(body);
+                PX_RELEASE(asset);
+                PX_RELEASE(floor);
+                PX_RELEASE(scene);
+            }
+        } t;
+        t.scene=PxCreateVulkanScene(sdk,desc,ctx);
+        if(!t.scene) return false;
+        t.floor=volumeGround(sdk,*t.scene,0);
+        t.body=PxCreateVulkanDeformableVolume(sdk,ctx);
+        if(!t.body || !t.floor || !attachPartner(sdk,*t.scene,*t.body,0,mode,t.asset)) return false;
+        PxDeformableVolumeExt::allocateAndInitializeHostMirror(*t.body,nullptr,t.p,t.v,t.c,t.r);
+        if(!t.p || !t.v || !t.c || !t.r) return false;
+        initializeFloorBody(*t.body,mode&1,t.p,t.v,t.c,t.r);
+        PxVec4 initial[16];
+        const PxVulkanVolumeHostData view={t.p,t.v,t.c,t.r,4,4};
+        if(!PxDownloadVulkanVolumeData(*t.body,view,PxDeformableVolumeDataFlag::eALL)) return false;
+        std::memcpy(initial,t.p,64);
+        std::memcpy(initial+4,t.v,64);
+        std::memcpy(initial+8,t.c,64);
+        std::memcpy(initial+12,t.r,64);
+        PxU32 status=0;
+        if(overflow)
+        {
+            // A completed fetch can report a failed step. The error code
+            // and callback must agree, and the published arrays stay intact.
+            errors.expectedCode=PxErrorCode::eINTERNAL_ERROR;
+            errors.expected="deformable volume solve (status 16777216)";
+            if(!t.scene->simulate(1.f/128.f) || !t.scene->fetchResults(true,&status) ||
+               status!=PxErrorCode::eINTERNAL_ERROR || errors.expected || errors.failed) return false;
+            errors.expectedCode=PxErrorCode::eINVALID_OPERATION;
+        }
+        else
+        {
+            auto* mat=sdk.createMaterial(.3f,.2f,0.f);
+            if(!mat) return false;
+            auto* shape=sdk.createShape(PxBoxGeometry(1,1,1),*mat,true);
+            mat->release();
+            if(!shape || !t.floor->attachShape(*shape)) return false;
+            errors.expected="Unsupported Vulkan static geometry";
+            if(t.scene->simulate(1.f/128.f) || errors.expected || errors.failed) return false;
+            t.floor->detachShape(*shape);
+            shape->release();
+        }
+        if(!PxDownloadVulkanVolumeData(*t.body,view,PxDeformableVolumeDataFlag::eALL) ||
+           std::memcmp(initial,t.p,64) || std::memcmp(initial+4,t.v,64) ||
+           std::memcmp(initial+8,t.c,64) || std::memcmp(initial+12,t.r,64)) return false;
+        if(!overflow && (!t.scene->simulate(1.f/128.f) || !t.scene->fetchResults(true,&status) || status)) return false;
+    }
+    std::puts("Volume plane capacity: exact fit, overflow, publication and reversible preflight passed");
     return true;
 }

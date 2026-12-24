@@ -295,6 +295,10 @@ function New-VolumeSceneReference {
     if($LASTEXITCODE -or (Select-String -LiteralPath "$tmp.pair.log" -Pattern 'error|warning|failed') -or
        (Get-Item $tmp).Length -ne 442368) {throw 'Incomplete CUDA volume pair trace'}
     [IO.File]::Move($tmp,"$build/volume-pair-v2.ref",$true)
+    & "$bin/volumepair.exe" $tmp --plane 2>&1 | Tee-Object -FilePath "$tmp.plane.log"
+    if($LASTEXITCODE -or (Select-String -LiteralPath "$tmp.plane.log" -Pattern 'error|warning|failed') -or
+       (Get-Item $tmp).Length -ne 294912) {throw 'Incomplete CUDA volume plane trace'}
+    [IO.File]::Move($tmp,"$build/volume-floor-v1.ref",$true)
 }
 
 function New-VolumeReference([ValidateSet("Motion","Elastic","Voxel","Stress","Tree","Response")] [string]$kind) {
@@ -442,7 +446,7 @@ function Invoke-ParticleRegression {
     if(!(Test-Path -LiteralPath $treeRef -PathType Leaf) -or (Get-Item $treeRef).Length -ne 8582304) {
         throw "Missing or truncated CUDA volume tree reference: $treeRef"
     }
-    $gridFiles=@{"volume-pair-v2.ref"=442368;"volume-filter-v1.ref"=67680;"volume-filter-reports-v1.ref"=4096;
+    $gridFiles=@{"volume-pair-v2.ref"=442368;"volume-floor-v1.ref"=294912;"volume-filter-v1.ref"=67680;"volume-filter-reports-v1.ref"=4096;
                  "volume-response-v1.ref"=3669726;"volume-self-v1.ref"=67680;"volume-self-reports-v1.ref"=4096;
                  "volume-grid-v1.ref"=3079344;"volume-grid-reports-v1.ref"=2048;"volume-grid-stress-v1.ref"=7077888}
     foreach($grid in $gridFiles.Keys) {
@@ -451,11 +455,11 @@ function Invoke-ParticleRegression {
             throw "Missing or truncated CUDA grid reference: $gridRef"
         }
     }
-    foreach($name in 'VolumeResponse','VolumeSelf','VolumePair') {
+    foreach($name in 'VolumeResponse','VolumeSelf','VolumePair','VolumeRigid') {
         $contact=spirv-dis "$build/vulkan/$name.spv"
         if ($LASTEXITCODE -or !($contact -match ' Fma ') -or !($contact -match 'OpAtomicOr') -or
             ($contact -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform') -or
-            ($name -eq 'VolumeResponse' -and (!($contact -match 'NoContraction') -or !($contact -match 'OpAtomicCompareExchange')))) {
+            ($name -in 'VolumeResponse','VolumeRigid' -and (!($contact -match 'NoContraction') -or !($contact -match 'OpAtomicCompareExchange')))) {
             throw "$name lost portable FP32 geometry or validated contact writes"
         }
     }

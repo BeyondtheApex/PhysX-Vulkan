@@ -67,3 +67,28 @@ static PxDeformableElementFilter* filterPartners(PxPhysics& sdk,PxDeformableVolu
     if(!(mode&2)) filter.groupElementIndices[1]={&id,4,1};
     return sdk.createDeformableElementFilter(filter);
 }
+
+static PxRigidStatic* volumeGround(PxPhysics& sdk,PxScene& scene,PxU32 mode)
+{
+    auto* floor=sdk.createRigidStatic(PxTransform(PxIdentity));
+    auto* mat=sdk.createMaterial(.4f,(mode&4)?.3f:.075f,0);
+    if(!mat || !floor) return nullptr;
+    if(mode>=16) mat->setFrictionCombineMode(PxCombineMode::Enum((mode>>1)&3));
+    auto* shape=sdk.createShape(PxPlaneGeometry(),*mat,true);
+    mat->release();
+    if(!shape) return nullptr;
+    if(mode>=16) shape->setLocalPose(PxTransform(PxVec3(.001953125f,0,0),PxQuat(-.375f,PxVec3(0,1,0))));
+    shape->setRestOffset(.00390625f);
+    const bool ok=floor->attachShape(*shape) && scene.addActor(*floor);
+    shape->release();
+    return ok?floor:nullptr;
+}
+
+static void initializeFloorBody(PxDeformableVolume& body,PxU32 mode,PxVec4* x,PxVec4* v,PxVec4* c,PxVec4* r)
+{
+    using Ext=PxDeformableVolumeExt;
+    Ext::transform(body,PxTransform(PxVec3((mode&2)?.125f:.00390625f,2,0)),1.f,x,v,c,r);
+    Ext::updateMass(body,100.f,50.f,x);
+    for(PxU32 i=0;i<4;++i) v[i]=PxVec4(0,(mode&8)?.75f:.0625f,0,v[i].w);
+    Ext::copyToDevice(body,PxDeformableVolumeDataFlag::eALL,x,v,c,r);
+}

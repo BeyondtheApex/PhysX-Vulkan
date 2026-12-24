@@ -5,6 +5,7 @@
 #include <extensions/PxCudaHelpersExt.h>
 #include <extensions/PxDeformableVolumeExt.h>
 #include <cstdio>
+#include <cstring>
 using namespace physx;
 #include "VolumePartners.h"
 namespace {
@@ -35,10 +36,10 @@ struct Partner
         return ok && !b.isEmpty() && b.isValid() && std::fwrite(metadata,sizeof(metadata),1,out)==1;
     }
 };
-bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU32 mode,FILE* out)
+bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU32 mode,FILE* out,bool plane)
 {
     PxSceneDesc desc(sdk.getTolerancesScale());
-    desc.gravity=PxVec3(0,-9.8125f,0);
+    desc.gravity=plane?PxVec3(-9.8125f,0,0):PxVec3(0,-9.8125f,0);
     desc.cpuDispatcher=&dispatch;
     desc.cudaContextManager=&gpu;
     desc.filterShader=PxDefaultSimulationFilterShader;
@@ -47,28 +48,34 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
     auto* scene=sdk.createScene(desc);
     if(!scene) return false;
+    auto* floor=plane?volumeGround(sdk,*scene,mode):nullptr;
+    if(plane && !floor) return false;
+    const PxU32 count=plane?1:2;
     Partner actors[2]={};
-    for(PxU32 i=0;i<2;++i)
+    for(PxU32 i=0;i<count;++i)
     {
         auto& a=actors[i];
         a.body=sdk.createDeformableVolume(gpu);
         if(!a.body || !attachPartner(sdk,*scene,*a.body,i,mode,a.asset)) return false;
         PxDeformableVolumeExt::allocateAndInitializeHostMirror(*a.body,&gpu,a.p,a.v,a.c,a.r);
         if(!a.p || !a.v || !a.c || !a.r) return false;
-        initializePartner(*a.body,i,mode,a.p,a.v,a.c,a.r);
+        if(plane) initializeFloorBody(*a.body,mode,a.p,a.v,a.c,a.r);
+        else initializePartner(*a.body,i,mode,a.p,a.v,a.c,a.r);
     }
     PxDeformableElementFilter* filter=nullptr;
-    if(mode>=16 && !(filter=filterPartners(sdk,*actors[0].body,*actors[1].body,mode))) return false;
+    if(!plane && mode>=16 && !(filter=filterPartners(sdk,*actors[0].body,*actors[1].body,mode))) return false;
     for(PxU32 f=0;f<32;++f)
     {
         if(f==4) PX_RELEASE(filter);
         PxU32 status=0;
         if(!scene->simulate(1.f/128.f) || !scene->fetchResults(true,&status) || status) return false;
-        for(auto& a:actors) if(!a.write(gpu,out)) return false;
+        for(PxU32 i=0;i<count;++i) if(!actors[i].write(gpu,out)) return false;
+        if(plane) continue;
         if(!f || (mode>=16 && f==4)) std::printf("mode %u target %.8g tip %.8g\n",mode,actors[0].v[0].z,actors[1].v[0].z);
     }
-    for(auto& a:actors)
+    for(PxU32 i=0;i<count;++i)
     {
+        auto& a=actors[i];
         PX_EXT_PINNED_MEMORY_FREE(gpu,a.p);
         PX_EXT_PINNED_MEMORY_FREE(gpu,a.v);
         PX_EXT_PINNED_MEMORY_FREE(gpu,a.c);
@@ -76,6 +83,7 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
         a.body->release();
         a.asset->release();
     }
+    PX_RELEASE(floor);
     scene->release();
     return true;
 }
@@ -92,8 +100,9 @@ int main(int argc,char** argv)
     auto* context=PxCreateCudaContextManager(*foundation,PxCudaContextManagerDesc());
     auto* cpu=PxDefaultCpuDispatcherCreate(2);
     FILE* out=nullptr;
-    bool ok=physics && context && context->contextIsValid() && cpu && argc==2 && !fopen_s(&out,argv[1],"wb");
-    for(PxU32 i=0;ok && i<24;++i) ok=run(*physics,*context,*cpu,i,out);
+    const bool plane=argc==3 && std::strcmp(argv[2],"--plane")==0;
+    bool ok=physics && context && context->contextIsValid() && cpu && (plane || argc==2) && !fopen_s(&out,argv[1],"wb");
+    for(PxU32 i=0;ok && i<(plane?32u:24u);++i) ok=run(*physics,*context,*cpu,i,out,plane);
     if(out && std::fclose(out)) ok=false;
     if(cpu) cpu->release();
     if(context) context->release();

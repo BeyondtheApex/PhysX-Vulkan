@@ -5,6 +5,7 @@
 namespace physx {
 class NpDeformableVolume;
 class NpScene;
+class PxsContext;
 namespace IG { class SimpleIslandManager; }
 class PxDeformableVolume;
 namespace vk {
@@ -17,9 +18,11 @@ class SceneVolumes
     PxArray<Frame*> frames;
     PxArray<VolumePairs::Body> bodies;
     PxArray<VolumePairs::Edge> edges;
+    PxArray<VolumeRigid::Shape> shapes;
     VolumePairs* pairs=nullptr;
     PxU32 pos=0,vel=0,capacity=0;
-    bool prepared=false;
+    bool prepared=false,broad=false;
+    PxU32 rigidCapacity=0;
     bool attach(NpScene&,NpDeformableVolume&);
 public:
     SceneVolumes()=default;
@@ -28,7 +31,7 @@ public:
     ~SceneVolumes();
     bool hasFrame() const { return !frames.empty(); }
     void remove(NpDeformableVolume& actor);
-    bool collect(IG::SimpleIslandManager&);
+    bool collect(IG::SimpleIslandManager&,PxsContext&);
     bool capture(NpScene&,PxDeformableVolume* const*,PxU32,bool tgs,bool substeps,float dt);
     bool run(PxU32& error);
 };

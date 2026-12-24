@@ -23,6 +23,8 @@ python -I Validate.py
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
 
+格式 31 增加 `volume-floor-v1.ref`（294,912 字节）。`Volume planes` 比较 32 组静态平面和体积接触，覆盖 PGS 与 TGS、初始贴近和自由下落、两种切向速度、形状局部偏移、旋转和四种摩擦合并模式。共 1,024 帧、73,728 个分量，绝对误差上限为 `1e-5`。其中四组另加一个由形状过滤隔离的相同体积，要求两个实例都符合原版单体轨迹。`Volume plane capacity` 检查容量恰满、超限后的错误回调和数据保留、移除不支持的形状后继续模拟。
+
 格式 30 增加 `volume-pair-v2.ref`（442,368 字节）。`Volume partners` 要求 24 组双体场景通过原版 CUDA 逐帧对照，包含不同迭代数、PGS、TGS 和过滤器变化。共 768 帧、110,592 个分量，绝对误差上限为 `1e-5`。`Volume isolation` 另检查第三个体积的形状过滤、移除、重加和过滤器生命周期。
 
 格式 29 新增 `volume-response-v1.ref`、`volume-self-v1.ref` 和 `volume-self-reports-v1.ref`。`Volume response` 核对 2,410 个 CUDA 自碰撞接触、映射、两类求解器各两轮冲量和顶点修正，检查容量不足和重试。`Volume public self` 对照指定静止过滤距离前后的 128 帧、12,288 个动态分量和 1,024 项报告。绝对误差上限为 `1e-5`。

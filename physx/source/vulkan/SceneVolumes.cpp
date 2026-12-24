@@ -9,6 +9,7 @@
 #include "ScGpuActorSim.h"
 #include "ScShapeInteraction.h"
 #include "PxsContext.h"
+#include "PxsMaterialManager.h"
 #include "BpAABBManagerBase.h"
 #include "PxsSimpleIslandManager.h"
 #include "lowleveldynamics/shared/DyCpuGpuBiasCoefficient.h"
@@ -384,6 +385,8 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
 {
     prepared=false;
     edges.clear();
+    shapes.clear();
+    broad=count>1 || scene.getNbActors(PxActorTypeFlag::eRIGID_STATIC)!=0;
     pos=vel=0;
     if(!count || !actors) return false;
     for(PxU32 i=0;i<count;++i)
@@ -396,7 +399,7 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
     }
     if(frames.size()!=count || !pos || !bodies.resize(count)) return reject("volume registration mismatch.");
     auto& stream=frames[0]->pass;
-    if(count==1)
+    if(!broad)
     {
         auto& a=frames[0]->actor.vulkan();
         a.element->isolate();
@@ -408,12 +411,12 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
         auto& f=*frames[i];
         f.actor.vulkan().batchIndex=i;
         if(!f.record(stream.cmd,scene,tgs,substeps,dt,pos,vel)) return reject("volume prediction failed.");
-        if(count>1) f.readPrediction(stream.cmd);
+        if(broad) f.readPrediction(stream.cmd);
     }
-    if(count>1)
+    if(broad)
     {
         if(!stream.finish()) return false;
-        capacity=scene.getGpuDynamicsConfig().maxDeformableVolumeContacts;
+        capacity=rigidCapacity=scene.getGpuDynamicsConfig().maxDeformableVolumeContacts;
         for(PxU32 i=0;i<count;++i)
             if(!frames[i]->predicted(bodies[i],capacity)) return reject("invalid volume prediction or contact capacity.");
     }
@@ -421,7 +424,7 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
     return true;
 }
 
-bool SceneVolumes::collect(IG::SimpleIslandManager& manager)
+bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll)
 {
     const auto& islandSim=manager.getAccurateIslandSim();
     for(PxU32 i=0;i<islandSim.getNbActiveIslands();++i)
@@ -431,14 +434,39 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager)
         {
             GET_CURRENT_ISLAND_EDGE
             auto* pair=static_cast<Sc::ShapeInteraction*>(manager.getInteractionFromEdgeIndex(edgeId));
-            if(!prepared || !pair || pair->getActor0().getActorType()!=PxActorType::eDEFORMABLE_VOLUME ||
-               pair->getActor1().getActorType()!=PxActorType::eDEFORMABLE_VOLUME) return false;
+            if(!prepared || !pair) return false;
             const PxU32 flags=pair->getPairFlags();
             if((flags&PxPairFlag::eDETECT_DISCRETE_CONTACT) && (flags&PxPairFlag::eSOLVE_CONTACT))
             {
-                const PxU32 a=static_cast<VolumeElement&>(pair->getActor0()).index();
-                const PxU32 b=static_cast<VolumeElement&>(pair->getActor1()).index();
-                if(a==b || a>=frames.size() || b>=frames.size() || !edges.pushBack(VolumePairs::Edge{a,b})) return false;
+                const bool first=pair->getActor0().getActorType()==PxActorType::eDEFORMABLE_VOLUME;
+                auto& source=first?pair->getActor0():pair->getActor1();
+                auto& other=first?pair->getShape1():pair->getShape0();
+                if(source.getActorType()!=PxActorType::eDEFORMABLE_VOLUME) return false;
+                const PxU32 a=static_cast<VolumeElement&>(source).index();
+                if(a>=frames.size()) return false;
+                if(other.getActor().getActorType()==PxActorType::eDEFORMABLE_VOLUME)
+                {
+                    const PxU32 b=static_cast<VolumeElement&>(other.getActor()).index();
+                    if(a==b || b>=frames.size() || !edges.pushBack(VolumePairs::Edge{a,b})) return false;
+                }
+                else
+                {
+                    if(!other.getActor().isStaticRigid() || other.getCore().getGeometry().getType()!=PxGeometryType::ePLANE)
+                        return reject("unsupported rigid shape in deformable volume pair.");
+                    const auto& pose=ll.getTransformCache().getTransformCache(other.getElementID()).transform;
+                    const auto* indices=other.getCore().getMaterialIndices();
+                    auto& materials=*ll.getMaterialManager();
+                    if(!pose.isValid() || !indices || indices[0]>=materials.getMaxSize()) return false;
+                    const auto& m=*materials.getMaterial(indices[0]);
+                    auto& v=*bodies[a].actor;
+                    const float rest=v.getShape()->getRestOffset()+other.getRestOffset();
+                    const float dist=bodies[a].distance+other.getContactOffset();
+                    const auto& q=pose.q;
+                    if(!PxIsFinite(rest) || !PxIsFinite(dist) || !shapes.pushBack(VolumeRigid::Shape{
+                        PxVec4(pose.p,dist),PxVec4(q.x,q.y,q.z,q.w),
+                        a,m.fricCombineMode,m.dynamicFriction,v.getCore().getMaxPenetrationBias(),rest,0,0}))
+                        return false;
+                }
             }
             GET_NEXT_ISLAND_EDGE
         }
@@ -451,30 +479,36 @@ bool SceneVolumes::run(PxU32& error)
     if(!prepared) return true;
     prepared=false;
     auto& stream=frames[0]->pass;
-    const bool coupled=!edges.empty();
-    if(frames.size()>1 && !stream.begin()) return false;
+    const bool rigid=!shapes.empty(),coupled=rigid || !edges.empty();
+    if(broad && !stream.begin()) return false;
     if(coupled)
     {
         if(!pairs) pairs=PX_NEW(VolumePairs)(stream.ctx);
-        if(!pairs || !pairs->prepare(stream.cmd,bodies.begin(),bodies.size(),edges,capacity,frames[0]->time)) return false;
+        if(!pairs || !pairs->prepare(stream.cmd,bodies.begin(),bodies.size(),edges,capacity,frames[0]->time,shapes,rigidCapacity)) return false;
     }
     for(PxU32 i=0;i<pos+vel;++i)
     {
         for(auto* frame:frames)
         {
             if(i<pos && frame->time.positionIterations && !frame->pass.step()) return false;
-            if(!frame->pass.solveElastic(i>=pos) || !frame->contacts.solve(i==0)) return false;
+            if(!frame->pass.solveElastic(i>=pos)) return false;
         }
-        if(coupled && !pairs->solve(stream.cmd,bodies.begin(),bodies.size(),i==0)) return false;
+        if(rigid)
+        {
+            pairs->solveRigid(stream.cmd,bodies.begin(),bodies.size());
+            for(auto* frame:frames) if(!frame->pass.applyExternal()) return false;
+        }
+        for(auto* frame:frames) if(!frame->contacts.solve(i==0)) return false;
+        if(!edges.empty() && !pairs->solve(stream.cmd,bodies.begin(),bodies.size(),i==0)) return false;
         for(auto* frame:frames)
-            if((coupled || frame->contacts.enabled()) && !frame->pass.applyExternal()) return false;
+            if((!edges.empty() || frame->contacts.enabled()) && !frame->pass.applyExternal()) return false;
     }
     for(auto* frame:frames) if(!frame->finalize()) return false;
-    if(coupled) pairs->report(stream.cmd,frames[0]->report);
+    if(coupled && frames.size()>1) pairs->report(stream.cmd,frames[0]->report);
     if(!stream.finish()) return false;
     if(coupled)
     {
-        error=static_cast<const PxU32*>(frames[0]->report.mapped)[16];
+        if(frames.size()>1) error=static_cast<const PxU32*>(frames[0]->report.mapped)[16];
         if(error) return false;
         pairs->complete();
     }
