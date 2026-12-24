@@ -1162,7 +1162,8 @@ PX_INLINE bool PxSceneDesc::isValid() const
 	if(solverType == PxSolverType::ePGS && (flags & PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS))
 		return false;
 
-#if PX_SUPPORT_GPU_PHYSX
+	// These descriptor fields also apply to Vulkan. Clients disabling
+	// CUDA must see the same validation as the scene factory.
 	if(!PxIsPowerOfTwo(gpuMaxNumPartitions))
 		return false;
 	if(gpuMaxNumPartitions > 32)
@@ -1183,7 +1184,6 @@ PX_INLINE bool PxSceneDesc::isValid() const
 
 	if(gpuBroadPhaseDesc && broadPhaseType != PxBroadPhaseType::eGPU)
 		return false;
-#endif
 
 	if(contactPairSlabSize == 0)
 		return false;
