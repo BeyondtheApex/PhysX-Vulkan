@@ -371,6 +371,7 @@ bool SceneVolumes::attach(NpScene& scene,NpDeformableVolume& actor)
         }
     }
     else if(!frame->refresh(materials.begin(),count)) return reject("invalid material update.");
+    refreshStaticFilters(actor);
     if(pairs && (frame->needsUpload || frame->filterRevision!=state.filterRevision)) pairs->invalidate();
     frame->filterRevision=state.filterRevision;
     if(!frame->stress.prepare(actor,materials.begin(),count,frame->needsUpload))

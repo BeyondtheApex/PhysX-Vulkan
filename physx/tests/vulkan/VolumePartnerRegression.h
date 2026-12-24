@@ -3,12 +3,11 @@
 static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& path,VolumePartner kind=VolumePartner::Volume)
 {
     const bool sphere=kind==VolumePartner::Sphere,mixed=kind==VolumePartner::Mixed;
-    const bool rigid=sphere || kind==VolumePartner::Plane;
-    const char* name=mixed?"mixed":sphere?"sphere":rigid?"plane":"pair";
-    const char* refName=mixed?"volume-blend-v1.ref":sphere?"volume-sphere-v1.ref":
-                        rigid?"volume-floor-v1.ref":"volume-pair-v2.ref";
-    std::ifstream trace(path.substr(0,path.find_last_of("/\\")+1)+refName,std::ios::binary);
-    for(PxU32 mode=0;mode<(sphere?36u:rigid?32u:24u);++mode)
+    const auto& test=volumeCases[PxU32(kind)];
+    const bool filtered=kind==VolumePartner::Filtered,rigid=test.single;
+    const char* name=test.flag;
+    std::ifstream trace(path.substr(0,path.find_last_of("/\\")+1)+test.trace,std::ios::binary);
+    for(PxU32 mode=0;mode<test.modes;++mode)
     {
         ParticleSceneMaterials::Dispatcher dispatcher;
         PxSceneDesc desc(sdk.getTolerancesScale());
@@ -18,7 +17,7 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         desc.filterShader=PxDefaultSimulationFilterShader;
         // Instances with identical initial state touch the same rigid shape,
         // while the filter excludes volume-volume interaction.
-        const bool twin=rigid && (mode%16)<2;
+        const bool twin=rigid && !filtered && (mode%16)<2;
         const PxU32 compared=rigid && !twin?1u:2u;
         if(third || twin)
             desc.filterShader=[](PxFilterObjectAttributes,PxFilterData a,PxFilterObjectAttributes,PxFilterData b,
@@ -32,10 +31,8 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         struct SceneOwner { PxScene* scene; ~SceneOwner(){ PX_RELEASE(scene); } } scene{PxCreateVulkanScene(sdk,desc,ctx)};
         if(!scene.scene) return false;
         struct Owner { PxRigidStatic* body; ~Owner(){ PX_RELEASE(body); } };
-        Owner floor{mixed?volumeGround(sdk,*scene.scene,mode&15,VolumePartner::Plane):
-                    rigid?volumeGround(sdk,*scene.scene,mode,kind):nullptr};
-        Owner ball{mixed?volumeGround(sdk,*scene.scene,mode&15,VolumePartner::Sphere):nullptr};
-        if(((mixed || rigid) && !floor.body) || (mixed && !ball.body)) return false;
+        Owner floor{},ball{};
+        if(!volumeObstacles(sdk,*scene.scene,kind,mode,floor.body,ball.body)) return false;
         struct Actor
         {
             PxDeformableVolume* body=nullptr;
@@ -50,11 +47,23 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
             if(!a.body || !attachPartner(sdk,*scene.scene,*a.body,rigid?0:i%2,mode,a.asset)) return false;
             PxDeformableVolumeExt::allocateAndInitializeHostMirror(*a.body,nullptr,a.p,a.v,a.c,a.r);
             if(!a.p || !a.v || !a.c || !a.r) return false;
-            if(rigid) initializeFloorBody(*a.body,mode,a.p,a.v,a.c,a.r);
+            if(rigid) initializeFloorBody(*a.body,filtered?mode&1:mode,a.p,a.v,a.c,a.r);
             else initializePartner(*a.body,i%2,mode,a.p,a.v,a.c,a.r);
             if(twin || (third && i!=1)) a.body->getShape()->setSimulationFilterData(PxFilterData(0,0,1,0));
         }
-        struct Filter { PxDeformableElementFilter* object=nullptr; ~Filter(){ PX_RELEASE(object); } } filter;
+        struct Filter { PxDeformableElementFilter* object=nullptr; ~Filter(){ PX_RELEASE(object); } } filter,duplicate;
+        const auto ends=[&](PxDeformableVolume* v,PxRigidStatic* s) {
+            PxActor *x=nullptr,*y=nullptr;
+            if(!filter.object) return false;
+            filter.object->getActors(x,y);
+            return (mode&4)?(x==s && y==v):(x==v && y==s);
+        };
+        if(filtered)
+        {
+            filter.object=filterRigid(sdk,*actors[0].body,*floor.body,mode);
+            duplicate.object=filterRigid(sdk,*actors[0].body,*floor.body,mode^4);
+            if(!duplicate.object || !ends(actors[0].body,floor.body)) return false;
+        }
         if(!rigid && mode>=16)
         {
             filter.object=filterPartners(sdk,*actors[0].body,*actors[1].body,mode);
@@ -73,6 +82,12 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         float peak=0;
         for(PxU32 f=0;f<32;++f)
         {
+            if(filtered)
+            {
+                if(f==1) PX_RELEASE(duplicate.object);
+                if(!(mode&8) && f==1) scene.scene->removeActor(*floor.body);
+                if(!(mode&8) && f==3 && !scene.scene->addActor(*floor.body)) return false;
+            }
             if(!third && f==4) PX_RELEASE(filter.object);
             if(third && f==3) scene.scene->removeActor(*actors[2].body);
             if(third && f==7 && !scene.scene->addActor(*actors[2].body)) return false;
@@ -122,9 +137,37 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                 }
             }
         }
+        if(filtered)
+        {
+            auto& body=actors[0].body;
+            filter.object=filterRigid(sdk,*body,*floor.body,mode);
+            if(!ends(body,floor.body)) return false;
+            struct Aggregate { PxAggregate* ptr=nullptr; ~Aggregate(){ PX_RELEASE(ptr); } } agg;
+            if(mode&8)
+            {
+                scene.scene->removeActor(*floor.body);
+                agg.ptr=sdk.createAggregate(2,2,PxGetAggregateFilterHint(PxAggregateType::eSTATIC,false));
+                if(!agg.ptr || !agg.ptr->addActor(*floor.body)) return false;
+            }
+            if(mode&1)
+            {
+                PX_RELEASE(floor.body);
+                if(!ends(body,nullptr)) return false;
+            }
+            PX_RELEASE(body);
+            if(!ends(nullptr,floor.body)) return false;
+            PX_RELEASE(floor.body);
+            if(!ends(nullptr,nullptr) || (agg.ptr && agg.ptr->getNbActors()!=0)) return false;
+        }
         std::printf("Volume %s mode %u max %.9g\n",name,mode,peak);
     }
-    if(trace.tellg()!=(sphere?331776:rigid?294912:442368) || trace.peek()!=std::char_traits<char>::eof() || trace.bad()) return false;
+    const PxU32 bytes=test.modes*32*(rigid?1:2)*72*sizeof(float);
+    if(trace.tellg()!=bytes || trace.peek()!=std::char_traits<char>::eof() || trace.bad()) return false;
+    if(filtered)
+    {
+        std::puts("Volume static filters: 512 CUDA frames, 36864 components, duplicate filters, reinsertion and release passed");
+        return true;
+    }
     if(mixed)
     {
         std::puts("Volume mixed contacts: 768 CUDA frames, 110592 components, two volumes, plane and sphere passed");

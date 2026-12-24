@@ -46,3 +46,10 @@ void writeContact(uint face,float3 x,float3 normal,float dist)
     contacts[at+2]=asuint(float4(normal,pen));
     contacts[at+3]=0;
 }
+
+// Bit 31 is free because each collision vertex occupies sixteen bytes
+// in a single storage-buffer range. The flag never changes a vertex ID.
+bool staticFiltered(uint face)
+{
+    return (data[5*p.tets+2*p.collisionTets+p.entries+4*face]&0x80000000u)!=0;
+}

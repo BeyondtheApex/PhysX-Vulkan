@@ -68,7 +68,22 @@ static PxDeformableElementFilter* filterPartners(PxPhysics& sdk,PxDeformableVolu
     return sdk.createDeformableElementFilter(filter);
 }
 
-enum class VolumePartner { Volume,Plane,Sphere,Mixed };
+enum class VolumePartner { Volume,Plane,Sphere,Mixed,Filtered };
+
+struct VolumeCase
+{
+    const char* flag;
+    const char* trace;
+    PxU32 modes;
+    bool single;
+};
+static constexpr VolumeCase volumeCases[]={
+    {"pair","volume-pair-v2.ref",24,false},
+    {"plane","volume-floor-v1.ref",32,true},
+    {"sphere","volume-sphere-v1.ref",36,true},
+    {"mixed","volume-blend-v1.ref",24,false},
+    {"filtered","volume-static-filter-v1.ref",16,true},
+};
 
 static PxRigidStatic* volumeGround(PxPhysics& sdk,PxScene& scene,PxU32 mode,VolumePartner kind=VolumePartner::Plane)
 {
@@ -101,4 +116,38 @@ static void initializeFloorBody(PxDeformableVolume& body,PxU32 mode,PxVec4* x,Px
     Ext::updateMass(body,100.f,50.f,x);
     for(PxU32 i=0;i<4;++i) v[i]=PxVec4(0,(mode&8)?.75f:.0625f,0,v[i].w);
     Ext::copyToDevice(body,PxDeformableVolumeDataFlag::eALL,x,v,c,r);
+}
+
+static bool volumeObstacles(PxPhysics& sdk,PxScene& scene,VolumePartner kind,PxU32 mode,
+                            PxRigidStatic*& first,PxRigidStatic*& second)
+{
+    first=second=nullptr;
+    if(kind==VolumePartner::Volume) return true;
+    if(kind==VolumePartner::Mixed)
+    {
+        first=volumeGround(sdk,scene,mode&15,VolumePartner::Plane);
+        second=volumeGround(sdk,scene,mode&15,VolumePartner::Sphere);
+        return first && second;
+    }
+    if(kind==VolumePartner::Filtered)
+    {
+        first=volumeGround(sdk,scene,0,(mode&2)?VolumePartner::Sphere:VolumePartner::Plane);
+        if(mode&8)
+            second=volumeGround(sdk,scene,0,(mode&2)?VolumePartner::Plane:VolumePartner::Sphere);
+        return first && (!(mode&8) || second);
+    }
+    first=volumeGround(sdk,scene,mode,kind);
+    return first!=nullptr;
+}
+
+static PxDeformableElementFilter* filterRigid(PxPhysics& sdk,PxDeformableVolume& volume,PxRigidStatic& rigid,PxU32 mode)
+{
+    PxDeformableElementFilterData data;
+    const PxU32 side=(mode>>2)&1;
+    data.actor[side]=&volume;
+    data.actor[1-side]=&rigid;
+    PxU32 id=0,count=1;
+    data.groupElementCounts[side]={&count,4,1};
+    data.groupElementIndices[side]={&id,4,1};
+    return sdk.createDeformableElementFilter(data);
 }

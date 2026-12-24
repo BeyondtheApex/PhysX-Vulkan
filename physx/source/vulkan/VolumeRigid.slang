@@ -4,6 +4,7 @@
 void plane(uint i)
 {
     uint face=p.begin+i/4;
+    if(staticFiltered(face)) return;
     uint index=data[5*p.tets+2*p.collisionTets+p.entries+4*face+(i%4)];
     if(index>=p.m) { fail(0x800000); return; }
     float3 x=asfloat(state[2*p.n+index].xyz);

@@ -38,8 +38,8 @@ struct Partner
 };
 bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU32 mode,FILE* out,VolumePartner kind)
 {
-    const bool mixed=kind==VolumePartner::Mixed;
-    const bool rigid=!mixed && kind!=VolumePartner::Volume;
+    const bool filtered=kind==VolumePartner::Filtered;
+    const bool rigid=volumeCases[PxU32(kind)].single;
     PxSceneDesc desc(sdk.getTolerancesScale());
     desc.gravity=rigid?PxVec3(-9.8125f,0,0):PxVec3(0,-9.8125f,0);
     desc.cpuDispatcher=&dispatch;
@@ -50,10 +50,8 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
     auto* scene=sdk.createScene(desc);
     if(!scene) return false;
-    auto* floor=mixed?volumeGround(sdk,*scene,mode&15,VolumePartner::Plane):
-                rigid?volumeGround(sdk,*scene,mode,kind):nullptr;
-    auto* ball=mixed?volumeGround(sdk,*scene,mode&15,VolumePartner::Sphere):nullptr;
-    if(((mixed || rigid) && !floor) || (mixed && !ball)) return false;
+    PxRigidStatic *floor=nullptr,*ball=nullptr;
+    if(!volumeObstacles(sdk,*scene,kind,mode,floor,ball)) return false;
     const PxU32 count=rigid?1:2;
     Partner actors[2]={};
     for(PxU32 i=0;i<count;++i)
@@ -63,10 +61,11 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
         if(!a.body || !attachPartner(sdk,*scene,*a.body,i,mode,a.asset)) return false;
         PxDeformableVolumeExt::allocateAndInitializeHostMirror(*a.body,&gpu,a.p,a.v,a.c,a.r);
         if(!a.p || !a.v || !a.c || !a.r) return false;
-        if(rigid) initializeFloorBody(*a.body,mode,a.p,a.v,a.c,a.r);
+        if(rigid) initializeFloorBody(*a.body,filtered?mode&1:mode,a.p,a.v,a.c,a.r);
         else initializePartner(*a.body,i,mode,a.p,a.v,a.c,a.r);
     }
     PxDeformableElementFilter* filter=nullptr;
+    if(filtered && !(filter=filterRigid(sdk,*actors[0].body,*floor,mode))) return false;
     if(!rigid && mode>=16 && !(filter=filterPartners(sdk,*actors[0].body,*actors[1].body,mode))) return false;
     for(PxU32 f=0;f<32;++f)
     {
@@ -105,12 +104,15 @@ int main(int argc,char** argv)
     auto* context=PxCreateCudaContextManager(*foundation,PxCudaContextManagerDesc());
     auto* cpu=PxDefaultCpuDispatcherCreate(2);
     FILE* out=nullptr;
-    const bool plane=argc==3 && std::strcmp(argv[2],"--plane")==0;
-    const bool sphere=argc==3 && std::strcmp(argv[2],"--sphere")==0;
-    const bool mixed=argc==3 && std::strcmp(argv[2],"--mixed")==0;
-    const auto kind=mixed?VolumePartner::Mixed:sphere?VolumePartner::Sphere:plane?VolumePartner::Plane:VolumePartner::Volume;
-    bool ok=physics && context && context->contextIsValid() && cpu && (mixed || sphere || plane || argc==2) && !fopen_s(&out,argv[1],"wb");
-    for(PxU32 i=0;ok && i<(sphere?36u:plane?32u:24u);++i) ok=run(*physics,*context,*cpu,i,out,kind);
+    PxU32 index=0;
+    if(argc==3)
+    {
+        for(;index<PX_ARRAY_SIZE(volumeCases);++index)
+            if(std::strncmp(argv[2],"--",2)==0 && std::strcmp(argv[2]+2,volumeCases[index].flag)==0) break;
+    }
+    bool ok=physics && context && context->contextIsValid() && cpu && (argc==2 || argc==3) &&
+            index<PX_ARRAY_SIZE(volumeCases) && !fopen_s(&out,argv[1],"wb");
+    for(PxU32 i=0;ok && i<volumeCases[index].modes;++i) ok=run(*physics,*context,*cpu,i,out,VolumePartner(index));
     if(out && std::fclose(out)) ok=false;
     if(cpu) cpu->release();
     if(context) context->release();

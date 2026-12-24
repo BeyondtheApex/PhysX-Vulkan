@@ -6,6 +6,10 @@
 #ifndef NP_RIGID_ACTOR_TEMPLATE_INTERNAL_H
 #define NP_RIGID_ACTOR_TEMPLATE_INTERNAL_H
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "vulkan/VolumeFilter.h"
+#endif
+
 namespace physx
 {
 
@@ -24,6 +28,9 @@ static PX_FORCE_INLINE void removeRigidActorT(T& rigidActor)
 
 	//Remove element filters (if any element filter is attached to the actor).
 	rigidActor.NpRigidActorTemplate<APIClass>::removeElementFilters(rigidActor, true);
+#elif defined(PX_SUPPORT_VULKAN_PHYSX)
+	// removeFromAggregate requires all non-aggregate connectors to be gone.
+	vk::orphanRigidFilters(rigidActor);
 #endif
 
 	//Remove from aggregate (if it is in an aggregate).

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "VolumeFilter.h"
 #include "NpDeformableVolume.h"
+#include "NpRigidStatic.h"
 #include "NpScene.h"
 #include "NpFactory.h"
 #include "GuTetrahedronMesh.h"
@@ -30,12 +31,16 @@ public:
     struct Pair { PxU32 first,second; };
     PxArray<Pair> pairs;
     NpDeformableVolume* owner[2]={};
+    NpRigidStatic* rigid=nullptr;
+    PxU32 rigidSide=0;
+    bool bound=false;
     VolumeFilter():PxDeformableElementFilter(PxConcreteType::eDEFORMABLE_ELEMENT_FILTER,
         PxBaseFlag::eOWNS_MEMORY|PxBaseFlag::eIS_RELEASABLE) {}
     void getActors(PxActor*& first,PxActor*& second) const override
     {
         first=owner[0];
         second=owner[1];
+        if(rigid) (rigidSide?second:first)=rigid;
     }
     void release() override
     {
@@ -46,6 +51,16 @@ public:
                 invalid("Cannot release a filter while simulation is running.");
                 return;
             }
+        }
+        if(rigid)
+        {
+            NP_WRITE_CHECK(rigid->getNpScene());
+            if(rigid->isAPIWriteForbidden())
+            {
+                invalid("Cannot release a filter while simulation is running.");
+                return;
+            }
+            rigid->removeConnector(*rigid,NpConnectorType::eElementFilter,this,"Missing static element filter.");
         }
         for(PxU32 side=0;side<2;++side)
         {
@@ -79,6 +94,7 @@ public:
                 if(sizes[side].count) n[side]=sizes[side].at(i);
                 if(n[side]>ids[side].count-offset[side]) return invalid("Missing element indices.");
             }
+            if(rigid && !n[1-rigidSide]) return invalid("Rigid filters require explicit volume elements.");
             if(!n[0] && !n[1]) continue;
             const PxU64 add=PxU64(PxMax(1u,n[0]))*PxMax(1u,n[1]);
             if(add>PX_MAX_U32-pairs.size()) return invalid("Too many element pairs.");
@@ -98,12 +114,31 @@ public:
 PxDeformableElementFilter* createVolumeFilter(const PxDeformableElementFilterData& data)
 {
     NpDeformableVolume* actors[2]={};
-    PxU32 limit[2];
+    PxU32 limit[2]={};
+    NpRigidStatic* rigid=nullptr;
+    PxU32 rigidSide=0;
     for(PxU32 i=0;i<2;++i)
     {
+        if(data.actor[i] && data.actor[i]->getConcreteType()==PxConcreteType::eRIGID_STATIC)
+        {
+            if(rigid || data.groupElementCounts[i].count || data.groupElementIndices[i].count)
+            {
+                invalid("A static endpoint must be paired with a volume and cannot specify elements.");
+                return nullptr;
+            }
+            rigid=static_cast<NpRigidStatic*>(data.actor[i]);
+            rigidSide=i;
+            NP_WRITE_CHECK(rigid->getNpScene());
+            if(rigid->isAPIWriteForbidden())
+            {
+                invalid("Cannot create a filter while simulation is running.");
+                return nullptr;
+            }
+            continue;
+        }
         if(!data.actor[i] || data.actor[i]->getConcreteType()!=PxConcreteType::eDEFORMABLE_VOLUME)
         {
-            invalid("Both endpoints must be Vulkan volumes.");
+            invalid("Expected a Vulkan volume and a volume or static rigid actor.");
             return nullptr;
         }
         auto& actor=*static_cast<NpDeformableVolume*>(data.actor[i]);
@@ -117,14 +152,19 @@ PxDeformableElementFilter* createVolumeFilter(const PxDeformableElementFilterDat
         const auto* mesh=actor.getCollisionMesh();
         limit[i]=mesh?mesh->getNbTetrahedrons():wildcard;
     }
-    if(&actors[0]->vulkan().ctx!=&actors[1]->vulkan().ctx ||
-       (actors[0]->getNpScene() && actors[1]->getNpScene() && actors[0]->getNpScene()!=actors[1]->getNpScene()))
+    auto* scene0=actors[0]?actors[0]->getNpScene():rigid->getNpScene();
+    auto* scene1=actors[1]?actors[1]->getNpScene():rigid->getNpScene();
+    if((!rigid && &actors[0]->vulkan().ctx!=&actors[1]->vulkan().ctx) ||
+       (scene0 && scene1 && scene0!=scene1))
     {
         invalid("Volume filters require a shared device and scene.");
         return nullptr;
     }
     auto* filter=PX_NEW(VolumeFilter)();
-    if(!filter || !filter->load(data,limit))
+    if(!filter) return nullptr;
+    filter->rigid=rigid;
+    filter->rigidSide=rigidSide;
+    if(!filter->load(data,limit))
     {
         PX_DELETE(filter);
         return nullptr;
@@ -132,18 +172,65 @@ PxDeformableElementFilter* createVolumeFilter(const PxDeformableElementFilterDat
     for(PxU32 i=0;i<2;++i)
     {
         filter->owner[i]=actors[i];
-        if(i && actors[i]==actors[0]) continue;
+        if(!actors[i] || (i && actors[i]==actors[0])) continue;
         auto& state=actors[i]->vulkan();
         if(!state.filters.pushBack(filter))
         {
-            if(i) actors[0]->vulkan().filters.findAndReplaceWithLast(filter);
+            if(i && actors[0]) actors[0]->vulkan().filters.findAndReplaceWithLast(filter);
             PX_DELETE(filter);
             return nullptr;
         }
         ++state.filterRevision;
     }
+    if(rigid) rigid->addConnector(NpConnectorType::eElementFilter,filter,"Duplicate Vulkan element filter.");
     NpFactory::getInstance().trackVulkanFilter(filter);
     return filter;
+}
+
+void orphanRigidFilters(PxRigidActor& endpoint)
+{
+    if(endpoint.getConcreteType()!=PxConcreteType::eRIGID_STATIC) return;
+    auto& actor=static_cast<NpRigidStatic&>(endpoint);
+    VolumeFilter* filter=nullptr;
+    while(actor.getConnectors(NpConnectorType::eElementFilter,&filter,1))
+    {
+        actor.removeConnector(endpoint,NpConnectorType::eElementFilter,filter,"Missing static element filter.");
+        filter->rigid=nullptr;
+        if(auto* volume=filter->owner[1-filter->rigidSide]) ++volume->vulkan().filterRevision;
+    }
+}
+
+void refreshStaticFilters(NpDeformableVolume& actor)
+{
+    auto& state=actor.vulkan();
+    for(auto* f:state.filters)
+    {
+        if(!f->rigid) continue;
+        const bool bound=f->rigid->getNpScene()==actor.getNpScene();
+        if(f->bound==bound) continue;
+        f->bound=bound;
+        ++state.filterRevision;
+    }
+}
+
+bool markStaticFilters(NpDeformableVolume& actor,PxU32* faces)
+{
+    const auto& mesh=*static_cast<const Gu::BVTetrahedronMesh*>(actor.getCollisionMesh());
+    const auto* remap=mesh.mGRB_faceRemapInverse;
+    const PxU32 count=mesh.getNbTetrahedrons();
+    for(const auto* f:actor.vulkan().filters)
+    {
+        if(!f->rigid || !f->bound) continue;
+        for(const auto& pair:f->pairs)
+        {
+            const PxU32 id=f->rigidSide?pair.first:pair.second;
+            if(!remap || id>=count || remap[id]>=count) return false;
+            // All statics share the invalid rigid node index in the CUDA
+            // filter table. Mark only static contact queries for this tet.
+            faces[4*remap[id]]|=0x80000000u;
+        }
+    }
+    return true;
 }
 
 void orphanVolumeFilters(NpDeformableVolume& actor)

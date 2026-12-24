@@ -307,6 +307,10 @@ function New-VolumeSceneReference {
     if($LASTEXITCODE -or (Select-String -LiteralPath "$tmp.mixed.log" -Pattern 'error|warning|failed') -or
        (Get-Item $tmp).Length -ne 442368) {throw 'Incomplete CUDA volume mixed trace'}
     [IO.File]::Move($tmp,"$build/volume-blend-v1.ref",$true)
+    & "$bin/volumepair.exe" $tmp --filtered 2>&1 | Tee-Object -FilePath "$tmp.filtered.log"
+    if($LASTEXITCODE -or (Select-String -LiteralPath "$tmp.filtered.log" -Pattern 'error|warning|failed') -or
+       (Get-Item $tmp).Length -ne 147456) {throw 'Incomplete CUDA volume filtered trace'}
+    [IO.File]::Move($tmp,"$build/volume-static-filter-v1.ref",$true)
 }
 
 function New-VolumeReference([ValidateSet("Motion","Elastic","Voxel","Stress","Tree","Response")] [string]$kind) {
@@ -454,7 +458,8 @@ function Invoke-ParticleRegression {
     if(!(Test-Path -LiteralPath $treeRef -PathType Leaf) -or (Get-Item $treeRef).Length -ne 8582304) {
         throw "Missing or truncated CUDA volume tree reference: $treeRef"
     }
-    $gridFiles=@{"volume-pair-v2.ref"=442368;"volume-floor-v1.ref"=294912;"volume-sphere-v1.ref"=331776;"volume-blend-v1.ref"=442368;"volume-filter-v1.ref"=67680;"volume-filter-reports-v1.ref"=4096;
+    $gridFiles=@{"volume-pair-v2.ref"=442368;"volume-floor-v1.ref"=294912;"volume-sphere-v1.ref"=331776;"volume-blend-v1.ref"=442368;
+                 "volume-static-filter-v1.ref"=147456;"volume-filter-v1.ref"=67680;"volume-filter-reports-v1.ref"=4096;
                  "volume-response-v1.ref"=3669726;"volume-self-v1.ref"=67680;"volume-self-reports-v1.ref"=4096;
                  "volume-grid-v1.ref"=3079344;"volume-grid-reports-v1.ref"=2048;"volume-grid-stress-v1.ref"=7077888}
     foreach($grid in $gridFiles.Keys) {

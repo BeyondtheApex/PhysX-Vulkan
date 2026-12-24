@@ -15,7 +15,7 @@ import time
 ROOT = Path(__file__).resolve().parent
 PROGRAMS = ("particle_client.exe", "bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
             "PhysXFoundation_64.dll", "PhysXCooking_64.dll")
-REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "volume-motion-v1.ref", "volume-elastic-v1.ref", "volume-voxel-v1.ref", "volume-v2.ref", "volume-reports-v1.ref", "volume-sleep-v2.ref", "volume-targets-v1.ref", "volume-stress-v1.ref", "volume-scene-stress-v1.ref", "volume-limit-v1.ref", "volume-tree-v1.ref", "volume-pair-v2.ref", "volume-floor-v1.ref", "volume-sphere-v1.ref", "volume-blend-v1.ref", "volume-response-v1.ref", "volume-filter-v1.ref", "volume-filter-reports-v1.ref", "volume-self-v1.ref", "volume-self-reports-v1.ref", "volume-grid-v1.ref", "volume-grid-reports-v1.ref", "volume-grid-stress-v1.ref")
+REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "volume-motion-v1.ref", "volume-elastic-v1.ref", "volume-voxel-v1.ref", "volume-v2.ref", "volume-reports-v1.ref", "volume-sleep-v2.ref", "volume-targets-v1.ref", "volume-stress-v1.ref", "volume-scene-stress-v1.ref", "volume-limit-v1.ref", "volume-tree-v1.ref", "volume-pair-v2.ref", "volume-floor-v1.ref", "volume-sphere-v1.ref", "volume-blend-v1.ref", "volume-static-filter-v1.ref", "volume-response-v1.ref", "volume-filter-v1.ref", "volume-filter-reports-v1.ref", "volume-self-v1.ref", "volume-self-reports-v1.ref", "volume-grid-v1.ref", "volume-grid-reports-v1.ref", "volume-grid-stress-v1.ref")
 PARTICLE_CHECKS = ("Volume motion: 480 bodies, 22 CUDA snapshots, 11 device faults and rollback passed",
                    "Volume elastic: 12 CUDA iterations, 111456 components, 15 GPU faults and retry passed",
                    "Volume voxel: 24 CUDA iterations, 900936 components, 30 GPU faults and retry passed",
@@ -25,6 +25,7 @@ PARTICLE_CHECKS = ("Volume motion: 480 bodies, 22 CUDA snapshots, 11 device faul
                    "Volume public self: 128 CUDA frames, 12288 dynamic components, 1024 reports and rest filtering passed",
                    "Volume filters: 128 CUDA frames, pairs, wildcard, duplicate and release passed",
                    "Volume plane capacity: exact fit, overflow, publication and reversible preflight passed",
+                   "Volume static filters: 512 CUDA frames, 36864 components, duplicate filters, reinsertion and release passed",
                    "Volume mixed contacts: 768 CUDA frames, 110592 components, two volumes, plane and sphere passed",
                    "Volume spheres: 1152 CUDA frames, 82944 components, face, edge and interior contacts passed",
                    "Volume planes: 1024 CUDA frames, 73728 components, rotated planes and four friction modes passed",
@@ -187,7 +188,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 32 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 33 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     for name, expected in data["sha256"].items():
         if digest(ROOT / name) != expected:

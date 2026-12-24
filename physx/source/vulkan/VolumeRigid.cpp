@@ -62,8 +62,12 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
     b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          0,1,&b,0,nullptr,0,nullptr);
+    // Match the primitive batches used by the upstream narrow phase.
+    // Island traversal order can change when filters or actors are edited.
+    for(PxU32 group=0;group<(hasSpheres?2u:1u);++group)
     for(const auto& s:shapes)
     {
+        if((s.radius>0)!=(group!=0)) continue;
         args={p.n,p.tets,p.m,p.collisionTets,p.entries,0,0,slots,s.begin,s.count,s.mode,p.dt,
               s.originDistance,s.rotation,s.friction,s.bias,s.rest,s.radius};
         dispatch(target,0,s.count);

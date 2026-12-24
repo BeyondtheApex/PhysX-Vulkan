@@ -81,6 +81,7 @@ bool VolumePairs::stage(Body* bodies,PxU32 count)
             if(v>=b.collision) return false;
             faces[4*b.faceBase+i]=b.collisionBase+v;
         }
+        if(!markStaticFilters(*b.actor,faces+4*b.faceBase)) return false;
         for(PxU32 i=0;i<b.faces;++i)
         {
             if(offsets[i]>b.entries || (i && offsets[i]<offsets[i-1])) return false;
@@ -154,7 +155,7 @@ bool VolumePairs::prepare(VkCommandBuffer target,Body* bodies,PxU32 count,const 
         m+=b.collision;
         c+=b.faces;
         entries+=b.entries;
-        if(n>PX_MAX_U32 || t>PX_MAX_U32 || m>PX_MAX_U32 || c>PX_MAX_U32 || entries>PX_MAX_U32) return false;
+        if(n>PX_MAX_U32 || t>PX_MAX_U32 || m>0x7fffffffu || c>PX_MAX_U32 || entries>PX_MAX_U32) return false;
     }
     for(const auto& edge:edges)
     {

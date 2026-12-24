@@ -8,6 +8,7 @@ void main(uint3 index:SV_DispatchThreadID)
     uint i=index.x+index.y*p.row;
     if(i>=p.count) return;
     uint face=p.begin+i;
+    if(staticFiltered(face)) return;
     Tetra t;
     [unroll] for(uint j=0;j<4;++j)
     {
