@@ -134,7 +134,10 @@ void solve(uint i,uint live,uint span,uint base,uint tmp)
                             float cap=max(-force.x,0.0f)*friction;
                             float inc=min(cap,sqrt(l2)+force.y)-force.y;
                             force.y+=inc;
-                            delta=fma(-(t*inc*mass),rsqrt(l2).xxx,delta);
+                            // CUDA rounds the tangential components before
+                            // mass weighting, then fuses the normalization.
+                            precise float3 impulse=(t*inc)*mass;
+                            delta=fma(-impulse,rsqrt(l2).xxx,delta);
                         }
                     }
                     weight+=1.0f;

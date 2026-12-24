@@ -25,7 +25,9 @@ bool ParticlePredict::record(VkCommandBuffer target,const ParticleGrid& g,const 
     const PxU64 n=g.capacity;
     const bool diffuse=(g.flags&G::eDIFFUSE)!=0;
     const PxU64 limit=ctx.properties.limits.maxStorageBufferRange;
-    if(!target || !n || (g.flags&~15u) || (!diffuse && (g.flags&G::eDIFFUSE_CONTACTS)) ||
+    const bool skipNeighbors=(g.flags&G::eDISABLE_NEIGHBORS)!=0;
+    if(!target || !n || (g.flags&~31u) || (diffuse && skipNeighbors) ||
+       (!diffuse && (g.flags&G::eDIFFUSE_CONTACTS)) ||
        !std::isfinite(g.dt) || g.dt<=0 || !std::isfinite(g.cell) || g.cell<=0 ||
        !std::isfinite(g.gx) || !std::isfinite(g.gy) || !std::isfinite(g.gz) ||
        !g.x || !g.y || !g.z || (g.x&(g.x-1)) || (g.y&(g.y-1)) || (g.z&(g.z-1)) ||
@@ -69,9 +71,17 @@ bool ParticlePredict::record(VkCommandBuffer target,const ParticleGrid& g,const 
         static const PxU32 code[]={
 #include "ParticleNeighbors.inl"
         };
-        if(!neighbors.pipeline && !neighbors.create(code,sizeof(code),sizeof(NeighborPush),4)) return false;
+        if(!skipNeighbors && !neighbors.pipeline &&
+           !neighbors.create(code,sizeof(code),sizeof(NeighborPush),4)) return false;
     }
     if(!init()) return false;
+    if(neighborhood && skipNeighbors)
+    {
+        // Vorticity and public callbacks consume counts even when the
+        // solver is off. Do not reuse an earlier frame's sorted indices.
+        vkCmdFillBuffer(target,neighborhood->result.handle,12*n*neighborhood->limit,4*n,0);
+        neighborhood=nullptr;
+    }
     const PxU32 blocks=(g.capacity+127)/128,rows=(blocks+65534)/65535,width=(blocks+rows-1)/rows;
     ParticlePush p={g,width*128,0,rest};
     updateBindings(streams,3);

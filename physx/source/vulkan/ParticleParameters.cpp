@@ -153,6 +153,10 @@ bool ParticleCalibration::configure(ParticleStep& step,const ParticleParameters&
     step.grid.z=p.z;
     step.grid.flags=tgs?PxU32(ParticleGrid::eTGS):0;
     if(tgs && forcesEachIteration) step.grid.flags|=ParticleGrid::eFORCES_EACH_ITERATION;
+    // A scene disabling self collision skips neighborhood generation
+    // as well as the density and Jacobi passes. Low-level callers can
+    // still run those passes independently on an explicit neighborhood.
+    if(p.disableSelfCollision) step.grid.flags|=ParticleGrid::eDISABLE_NEIGHBORS;
     step.grid.dt=dt;
     step.grid.cell=cell;
     step.contactDistance=p.shapeContactDistance;

@@ -299,6 +299,8 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_KINEMATIC_MASS_FRAME') KinematicDirectClient direct_mass_frame direct-mass-frame-v1.ref 110592
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags ParticleJointFeedbackClient particle_joint_feedback particle-joint-feedback-v1.ref 86016
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_JOINT_CHILD') ParticleJointFeedbackClient particle_joint_child particle-joint-child-v1.ref 32768
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags ParticlePhaseClient particle_phases particle-phases-v1.ref 155520
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_PHASE_DIAGNOSTIC') ParticlePhaseClient particle_phase_switch particle-phase-switch-v1.ref 27648
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248

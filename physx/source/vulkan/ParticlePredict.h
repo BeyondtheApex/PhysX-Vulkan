@@ -10,7 +10,7 @@ struct ParticleGrid
     PxU32 x,y,z,flags;
     float gx,gy,gz,dt;
     float cell;
-    enum : PxU32 { eTGS=1,eFORCES_EACH_ITERATION=2,eDIFFUSE=4,eDIFFUSE_CONTACTS=8 };
+    enum : PxU32 { eTGS=1,eFORCES_EACH_ITERATION=2,eDIFFUSE=4,eDIFFUSE_CONTACTS=8,eDISABLE_NEIGHBORS=16 };
 };
 
 // One set per concurrently recorded system. State has capacity-strided
