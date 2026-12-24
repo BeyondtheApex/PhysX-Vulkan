@@ -111,7 +111,7 @@ def main():
             raise SystemExit("Unexpected CUDA volume voxel reference")
     if files["ref/volume-v2.ref"].stat().st_size != 3882432:
         raise SystemExit("Incomplete CUDA volume scene trace")
-    manifest = {"format": 22, "base": BASE, "candidate": candidate,
+    manifest = {"format": 23, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

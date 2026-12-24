@@ -3,6 +3,7 @@
 #include "PxPhysicsAPI.h"
 #include "extensions/PxDeformableVolumeExt.h"
 #include "VolumePlan.h"
+#include "VolumeStreams.h"
 #include "extensions/PxTetMakerExt.h"
 #include "ParticleDensity.h"
 #include "ParticleFrame.h"

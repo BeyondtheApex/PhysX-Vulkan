@@ -57,9 +57,22 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
     auto& state=check.state;
     auto& next=check.next;
     auto& work=check.work;
-    if(!input.create(ctx,schedule.inputBytes(l),true) || !state.create(ctx,schedule.stateBytes(l),true) ||
-       !next.create(ctx,state.size,true) || !work.create(ctx,schedule.workBytes(l),true)) return false;
-    std::memset(state.mapped,0,size_t(state.size));
+    auto& stage=check.recorded;
+    using Field=PxDeformableVolumeDataFlag;
+    vk::VolumeStreams buffers(ctx);
+    if(!input.create(ctx,schedule.inputBytes(l),true) || !state.create(ctx,schedule.stateBytes(l),false) ||
+       !next.create(ctx,state.size,false) || !work.create(ctx,schedule.workBytes(l),true) ||
+       !stage.create(ctx,32ull*(n+m),true,false,true)) return false;
+    if(buffers.attachSimulation(0) || !buffers.attachSimulation(n) || !buffers.attachCollision(m) ||
+       buffers.attachCollision(m) || buffers.attachSimulation(n) || buffers.get(Field::eALL)) return false;
+    auto* sim=buffers.get(Field::eSIM_POSITION_INVMASS);
+    const auto handle=sim?sim->handle:VK_NULL_HANDLE;
+    buffers.detachCollision();
+    if(!handle || !buffers.attachCollision(m) || sim->handle!=handle) return false;
+    const auto* rest=buffers.get(Field::eREST_POSITION_INVMASS);
+    const auto other=rest?rest->handle:VK_NULL_HANDLE;
+    buffers.detachSimulation();
+    if(!other || !buffers.attachSimulation(n) || rest->handle!=other) return false;
     vk::VolumeLayout::Body header={0,0,0,0,0,.05f,PX_MAX_F32,0,.1f,.05f,10,0};
     if(baked.write(input.mapped,input.size-1,header)) return false;
     header.flags=vk::VolumeLayout::Targets;
@@ -68,20 +81,49 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
     if(!baked.write(input.mapped,input.size,header)) return false;
     std::vector<float> truth(8*(n+m));
     if(!stream.read(reinterpret_cast<char*>(truth.data()),truth.size()*4)) return false;
-    auto* x=static_cast<float*>(state.mapped);
-    std::memcpy(x,truth.data(),16*(2*n+m));
-    x[4*(2*n+m)]=.4f;
+    auto* x=static_cast<float*>(stage.mapped);
+    std::memcpy(x,truth.data(),size_t(stage.size));
+    if(!pass.init() || !pass.begin()) return false;
+    vkCmdFillBuffer(pass.cmd,state.handle,0,state.size,0);
+    auto shortStage=stage;
+    --shortStage.size;
+    auto bad=l;
+    ++bad.vertices;
+    if(buffers.upload(pass.cmd,stage,16) || buffers.download(pass.cmd,shortStage,Field::eALL) ||
+       buffers.gather(pass.cmd,state,bad,Field::eALL) || buffers.publish(pass.cmd,*rest,l) ||
+       !buffers.upload(pass.cmd,stage,Field::ePOSITION_INVMASS|Field::eREST_POSITION_INVMASS) ||
+       !buffers.upload(pass.cmd,stage,Field::eSIM_POSITION_INVMASS|Field::eSIM_VELOCITY) ||
+       !buffers.gather(pass.cmd,state,l,Field::eALL)) return false;
+    const float wake=.4f;
+    vkCmdUpdateBuffer(pass.cmd,state.handle,16ull*(2*n+m),4,&wake);
+    vkCmdFillBuffer(pass.cmd,stage.handle,0,stage.size,0xcdcdcdcdu);
+    if(!buffers.download(pass.cmd,stage,Field::eALL) || !pass.finish() ||
+       std::memcmp(x,truth.data(),size_t(stage.size))) return false;
     float peak[3]={};
     PxU32 diff[3]={};
-    for(PxU32 f=1;f<=32;++f)
+    for(PxU32 f=0;f<=32;++f)
     {
+        std::memset(x,0xcd,size_t(stage.size));
         if(!pass.init() || !pass.begin() || !pass.prepare(pass.cmd,l,check.time,input,state,next,work,&schedule)) return false;
         for(PxU32 j=0;j<9;++j)
+        {
+            if(!f && j==8)
+                vkCmdFillBuffer(pass.cmd,next.handle,l.stateBytes()+16ull*(t-1),4,0x7f800000u);
             if((tgs && j<8 && !pass.step()) || !pass.solveElastic(j==8)) return false;
-        if(!pass.finalize() || !pass.commit() || !pass.finish()) return false;
+        }
+        if(!pass.finalize() || !pass.commit() || !buffers.publish(pass.cmd,state,l) ||
+           !buffers.download(pass.cmd,stage,Field::eALL) || !pass.finish()) return false;
         PxU32 error=static_cast<PxU32*>(work.mapped)[0];
+        // The extra first submission poisons the final rotation late.
+        // Publishing the last committed state must preserve every word.
+        if(!f)
+        {
+            if(error!=512 || std::memcmp(x,truth.data(),size_t(stage.size))) return false;
+            continue;
+        }
         if(error){ std::printf("Error %u\n",error);return false; }
         if(!stream.read(reinterpret_cast<char*>(truth.data()),truth.size()*4)) return false;
+        if(std::memcmp(x+4*(2*n+m),truth.data()+4*(2*n+m),16*m)) return false;
         for(PxU32 j=0;j<4*(2*n+m);++j)
         {
             if(!std::isfinite(x[j]) || !std::isfinite(truth[j])) return false;
@@ -103,6 +145,7 @@ static bool volumeCooked(PxPhysics& physics,vk::Context& ctx,const std::string& 
     for(PxU32 mode=0;mode<24;++mode)
         if(!volumeCookedCase(physics,ctx,stream,mode,table)) return false;
     if(stream.tellg()!=3882432 || stream.peek()!=std::char_traits<char>::eof() || stream.bad()) return false;
+    std::puts("Volume streams: 24 device rollbacks, independent attachment lifetimes, 15360 rest words preserved");
     std::puts("Volume cooked: 768 direct and voxel frames, 925696 CUDA scene components passed");
     return true;
 }
