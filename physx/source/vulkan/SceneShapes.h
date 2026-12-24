@@ -3,12 +3,14 @@
 #include "ComputePass.h"
 #include "SceneShapeCache.h"
 #include "foundation/PxHashMap.h"
+#include "foundation/PxBitMap.h"
 
 namespace physx {
 class PxsRigidBody;
 struct PxsShapeCore;
 class PxConvexMesh;
 namespace Sc { class Scene; class ShapeSimBase; class BodySim; }
+namespace IG { class IslandSim; }
 namespace vk {
 class SceneBodies;
 class SceneArticulationRead;
@@ -43,6 +45,8 @@ public:
     void invalidate(PxU32 id);
     bool editedShape(const Sc::BodySim&,const SceneBodies&,const SceneArticulationRead&);
     bool refresh(Sc::Scene&,const SceneBodies&,const SceneArticulationRead&);
+    bool contactDistances(Sc::Scene&,const SceneBodies&,const SceneArticulationRead&,const IG::IslandSim&,
+                          const PxBitMap& rigid,const PxBitMap& links,float dt);
     void begin();
     // Collect link shapes first. Their dense link indices have a separate
     // namespace from the rigid island nodes used in the second dispatch.

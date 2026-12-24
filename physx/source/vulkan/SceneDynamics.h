@@ -3,6 +3,7 @@
 #include "foundation/PxSimpleTypes.h"
 #include "foundation/PxVec3.h"
 #include "foundation/PxQuat.h"
+#include "foundation/PxBitMap.h"
 
 namespace physx {
 class PxSceneDesc;
@@ -67,6 +68,7 @@ void publishWrittenShapes(Sc::Scene&,const Sc::BodySim&);
 void publishWrittenShape(Sc::Scene&,const Sc::ShapeSim&,const RigidShapeResult&);
 void invalidateShape(Dy::Context& dynamics,PxU32 id);
 bool editedShape(Dy::Context&,const Sc::BodySim&);
+void updateContactDistances(Dy::Context&,Sc::Scene&,const PxBitMap&,const PxBitMap&,float dt);
 const RigidShapeResult* integratedShape(const Dy::Context& dynamics,PxU32 id);
 // Called before returning an island node to the allocation pool.
 void retireBody(Dy::Context&,PxU32 node);

@@ -14,11 +14,46 @@ struct Params {
 float3 shapeVertex(uint i) { return points[i].xyz; }
 #include "RigidBounds.slangh"
 
+// One compact batch for speculative CCD. A link stores angular, linear
+// velocities in that order, while rigid nodes store linear, angular.
+// Mirror scenes and unpublished actors supply current SDK inputs inline.
+void contactDistance(uint i)
+{
+    uint base=4*i;
+    uint2 route=asuint(points[base].xy);
+    float2 step=points[base].zw;
+    float3 extents=points[base+1].xyz;
+    float3 linear=points[base+2].xyz,angular=points[base+3].xyz;
+    if((route.y&11)!=0)
+    {
+        uint node=route.x;
+        if((node&0x80000000u)!=0)
+        {
+            node^=0x80000000u;
+            if(node>=p.links || p.links-node<6) { results[p.status+(i>>2)][i&3]=0xffffffffu; return; }
+            linear=asfloat(shapes[node+5].xyz);
+            angular=asfloat(shapes[node+4].xyz);
+        }
+        else
+        {
+            if(node>=p.capacity) { results[p.status+(i>>2)][i&3]=0xffffffffu; return; }
+            uint written=(route.y&8)!=0?scene[14*node+12].w:route.y;
+            if((written&1)!=0) linear=asfloat(scene[14*node].xyz);
+            if((written&2)!=0) angular=asfloat(scene[14*node+1].xyz);
+        }
+    }
+    precise float translation=(route.y&4)!=0?0.f:length(linear)*step.y;
+    precise float rotation=(length(angular)*step.y)*length(extents);
+    precise float value=(translation+step.x)+rotation;
+    results[p.status+(i>>2)][i&3]=asuint(value);
+}
+
 [numthreads(128,1,1)]
 void main(uint3 tid:SV_DispatchThreadID)
 {
     uint i=p.first+tid.x+tid.y*p.rowSize;
     if(i>=p.end) return;
+    if(p.shapeCapacity==0) { contactDistance(i); return; }
     uint id=results[p.count*4+(i>>2)][i&3];
     if(id>=p.shapeCapacity) { InterlockedOr(results[p.status].x,1u); return; }
     uint k=id*6,node=shapes[k+1].w;

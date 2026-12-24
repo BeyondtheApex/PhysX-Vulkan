@@ -7,6 +7,7 @@
 #include "ScArticulationCore.h"
 #include "BpAABBManagerBase.h"
 #include "SceneDynamics.h"
+#include "DyIslandManager.h"
 #include "ScBodySim.h"
 #include "ScShapeSim.h"
 #include "GuBounds.h"
@@ -274,6 +275,111 @@ bool SceneShapes::grow(Buffer& buffer,VkDeviceSize bytes,Buffer* previous,bool h
     if(previous) *previous=buffer;
     else buffer.destroy(pass.device);
     buffer=next;
+    return true;
+}
+
+// Mirror ScCCD's active maps and frozen/dual-CCD rules. A Direct write
+// changes device velocity without updating PxsBodyCore. Read that velocity
+// in the shader, even on frames with no other shape edits. The SDK BP/NP
+// share one array of distances, so only one float per element returns.
+bool SceneShapes::contactDistances(Sc::Scene& scene,const SceneBodies& bodies,const SceneArticulationRead& registry,
+                                   const IG::IslandSim& islands,const PxBitMap& rigid,const PxBitMap& treesMap,float dt)
+{
+    struct Distance
+    {
+        PxU32 node,mask;
+        float offset,dt;
+        PxVec3 extents;
+        PxU32 id;
+        PxVec3 linear;
+        PxU32 simulationShape;
+        PxVec3 angular;
+        PxU32 pad1;
+    };
+    static_assert(sizeof(Distance)==64,"CCD shader input rows");
+    PxArray<Distance> work;
+    auto collectBody=[&](const Sc::BodySim& sim) {
+        const PxsRigidBody& body=sim.getLowLevelBody();
+        const auto flags=body.getCore().mFlags;
+        if(!(flags&PxRigidBodyFlag::eENABLE_SPECULATIVE_CCD) || (body.mInternalFlags&PxsRigidBody::eFROZEN))
+            return true;
+        Distance d={};
+        d.dt=dt;
+        d.node=bodies.deviceMotion()?deviceNode(sim,bodies,registry):PX_MAX_U32;
+        if(d.node!=PX_MAX_U32)
+        {
+            if((d.node&linkTag) || !bodies.needsReset(d.node)) d.mask|=3;
+            // Queued writes choose components on device. The first step
+            // after a kinematic transition must also supply both defaults.
+            else if(bodies.hasWriteMask(d.node)) d.mask|=8;
+        }
+        if(flags&PxRigidBodyFlag::eENABLE_CCD) d.mask|=4;
+        if(!(d.mask&1)) d.linear=body.getLinearVelocity();
+        if(!(d.mask&2)) d.angular=body.getAngularVelocity();
+        for(PxU32 i=0;i<sim.getNbElements();++i)
+        {
+            const auto& shape=*static_cast<const Sc::ShapeSim*>(sim.getElements()[i]);
+            d.id=shape.getElementID();
+            d.offset=shape.getContactOffset();
+            d.simulationShape=shape.getFlags()&PxShapeFlag::eSIMULATION_SHAPE;
+            d.extents=scene.getBoundsArray().getBounds(d.id).getExtents();
+            if(!append(work,d)) return false;
+        }
+        return true;
+    };
+    PxBitMap::Iterator rigids(rigid),articulations(treesMap);
+    PxU32 node;
+    while((node=rigids.getNext())!=PxBitMap::Iterator::DONE)
+    {
+        const auto* body=getRigidBodyFromIG(islands,PxNodeIndex(node));
+        if(!body) return false;
+        const auto* sim=reinterpret_cast<const Sc::BodySim*>(reinterpret_cast<const PxU8*>(body)-Sc::BodySim::getRigidBodyOffset());
+        if(!collectBody(*sim)) return false;
+    }
+    while((node=articulations.getNext())!=PxBitMap::Iterator::DONE)
+    {
+        auto* tree=Sc::getArticulationSim(islands,PxNodeIndex(node));
+        if(!tree) return false;
+        for(PxU32 i=0;i<tree->getNbBodies();++i)
+            if(!collectBody(*tree->getBodies()[i])) return false;
+    }
+    const PxU32 count=work.size();
+    if(!count) return true;
+    // Reuse the spare write bank without evicting any integrated shapes.
+    const VkDeviceSize bytes=VkDeviceSize(count)*sizeof(Distance);
+    const VkDeviceSize resultBytes=VkDeviceSize(count)*4;
+    if(writing || !init() || !grow(saved.host,bytes,nullptr,true) ||
+       !grow(saved.gpu,bytes+((resultBytes+15)&~VkDeviceSize(15))) || !pass.begin()) return false;
+    saved.published=false;
+    PxMemCopy(saved.host.mapped,work.begin(),size_t(bytes));
+    const Buffer* live=registry.state;
+    const Buffer* streams[]={bodies.scene().handle?&bodies.scene():&saved.gpu,
+                             live && live->handle?live:&saved.gpu,&saved.gpu,&saved.gpu};
+    pass.updateBindings(streams,4);
+    const VkBufferCopy upload={0,0,bytes},read={bytes,0,resultBytes};
+    order(pass.cmd);
+    vkCmdCopyBuffer(pass.cmd,saved.host.handle,saved.gpu.handle,1,&upload);
+    order(pass.cmd);
+    pass.bind();
+    const PxU32 groups=(count+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
+    const Params p={bodies.nodeCapacity(),count,0,width*128,0,0,0,PxU32(bytes/16),0,count,
+                    0,live?PxU32(live->size/16):0u};
+    vkCmdPushConstants(pass.cmd,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+    vkCmdDispatch(pass.cmd,width,height,1);
+    order(pass.cmd);
+    vkCmdCopyBuffer(pass.cmd,saved.gpu.handle,saved.host.handle,1,&read);
+    order(pass.cmd,true);
+    if(!pass.finish()) return false;
+    const auto* result=static_cast<const float*>(saved.host.mapped);
+    for(PxU32 i=0;i<count;++i)
+        if(!PxIsFinite(result[i]) || result[i]<0.f) return false;
+    auto& changed=scene.getAABBManager()->getChangedAABBMgActorHandleMap();
+    for(PxU32 i=0;i<count;++i)
+    {
+        const auto& d=work[i];
+        scene.updateContactDistance(d.id,result[i]);
+        if(d.simulationShape) changed.growAndSet(d.id);
+    }
     return true;
 }
 

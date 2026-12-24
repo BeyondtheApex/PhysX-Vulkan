@@ -9,6 +9,9 @@
 #include "ScArticulationSim.h"
 #include "ScArticulationCore.h"
 #include "DyIslandManager.h"
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "vulkan/SceneDynamics.h"
+#endif
 
 using namespace physx;
 using namespace Sc;
@@ -154,6 +157,14 @@ static SpeculativeCCDContactDistanceUpdateTask* createCCDTask(Cm::FlushPool& poo
 void Sc::Scene::updateContactDistances(PxBaseTask* continuation)
 {
 	PX_PROFILE_ZONE("Scene.updateContactDistances", mContextId);
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(isUsingVulkanDynamics())
+	{
+		vk::updateContactDistances(*getDynamicsContext(), *this, mSpeculativeCCDRigidBodyBitMap,
+		                           mSpeculativeCDDArticulationBitMap, mDt);
+		return;
+	}
+#endif
 	
 	Cm::FlushPool& pool = mLLContext->getTaskPool();
 	IG::IslandSim& islandSim = mSimpleIslandManager->getAccurateIslandSim();

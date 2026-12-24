@@ -476,6 +476,12 @@ public:
     {
         return sceneBodies.deviceMotion() && sceneShapes.editedShape(body,sceneBodies,articulations.reader);
     }
+    void distances(Sc::Scene& scene,const PxBitMap& rigid,const PxBitMap& links,float dt)
+    {
+        if(!sceneShapes.contactDistances(scene,sceneBodies,articulations.reader,mIslandManager.getAccurateIslandSim(),
+                                         rigid,links,dt))
+            fail("speculative CCD contact distances");
+    }
     const RigidShapeResult* integrated(PxU32 id) const
     {
         if(femOverflow || hasBroadPhaseError(bp)) return nullptr;
@@ -1985,6 +1991,11 @@ void invalidateShape(Dy::Context& dynamics,PxU32 id)
 bool editedShape(Dy::Context& dynamics,const Sc::BodySim& body)
 {
     return static_cast<SceneDynamics&>(dynamics).editedShape(body);
+}
+
+void updateContactDistances(Dy::Context& dynamics,Sc::Scene& scene,const PxBitMap& rigid,const PxBitMap& links,float dt)
+{
+    static_cast<SceneDynamics&>(dynamics).distances(scene,rigid,links,dt);
 }
 
 const RigidShapeResult* integratedShape(const Dy::Context& dynamics,PxU32 id)
