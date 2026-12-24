@@ -9,7 +9,7 @@ struct Push
     uint tgs,refs;
     uint first,planes,slots;
     float pen;
-    uint tris,faceShapes,boxes,hulls,hullWords,terrain,records,fields,words,drivers,nodes,bodies,filterCount;
+    uint tris,faceShapes,boxes,hulls,hullWords,terrain,records,fields,words,drivers,nodes,bodies,filterCount,cores;
 };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<float4> state;

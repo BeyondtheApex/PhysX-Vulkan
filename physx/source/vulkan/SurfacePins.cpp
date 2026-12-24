@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SurfacePins.h"
+#include "ConvexCoreShape.h"
 #include "SceneSurfaces.h"
 #include "SceneSDF.h"
 #include "NpShape.h"
@@ -219,6 +220,8 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
     planes.clear();
     roundShapes.clear();
     boxes.clear();
+    cores.clear();
+    p.cores=0;
     hulls.clear();
     hullShapes.clear();
     // A recorded but unpublished buffer belongs to an aborted frame.
@@ -273,11 +276,12 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
             const auto& geometry=shape->getGeometry();
             const bool ball=geometry.getType()==PxGeometryType::eSPHERE;
             const bool capsule=geometry.getType()==PxGeometryType::eCAPSULE;
+            const bool convexCore=geometry.getType()==PxGeometryType::eCONVEXCORE;
             const bool box=geometry.getType()==PxGeometryType::eBOX;
             const bool hull=geometry.getType()==PxGeometryType::eCONVEXMESH;
             const bool field=geometry.getType()==PxGeometryType::eHEIGHTFIELD;
             const bool triangles=geometry.getType()==PxGeometryType::eTRIANGLEMESH;
-            if((!field && !triangles && !hull && !box && !ball && !capsule && geometry.getType()!=PxGeometryType::ePLANE) || !shader) return false;
+            if((!convexCore && !field && !triangles && !hull && !box && !ball && !capsule && geometry.getType()!=PxGeometryType::ePLANE) || !shader) return false;
             PxPairFlags flags;
             if(scene.getFilterCallback())
             {
@@ -350,6 +354,16 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
                    !meshes.pushBack(resource)) return false;
                 continue;
             }
+            if(convexCore)
+            {
+                const auto& geo=static_cast<const PxConvexCoreGeometry&>(geometry);
+                PxVec3 dimensions;
+                if(!coreDimensions(geo,dimensions)) return false;
+                entry.dimensions=PxVec4(dimensions,float(geo.getCoreType()));
+                entry.radius=geo.getMargin();
+                if(!cores.pushBack(entry)) return false;
+                continue;
+            }
             if(hull)
             {
                 const auto& geo=static_cast<const PxConvexMeshGeometry&>(geometry);
@@ -392,12 +406,12 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
     p.fields=fields.size();
     if(PxU64(p.terrain)+p.fields>PX_MAX_U32) return false;
     p.terrain+=p.fields;
-    if(planes.empty() && roundShapes.empty() && boxes.empty() && hullShapes.empty() && !p.terrain) return true;
+    if(planes.empty() && roundShapes.empty() && cores.empty() && boxes.empty() && hullShapes.empty() && !p.terrain) return true;
     const PxU64 previous=filterRevision;
     if(!collectSurfaceFilters(actor,mask,filterRevision,drivers,movingMask)) return false;
     if(previous!=filterRevision) maskDirty=true;
     const PxU32 vertices=actor.vulkan().vertices;
-    if(!roundShapes.empty() || !boxes.empty() || !hullShapes.empty() || p.terrain)
+    if(!roundShapes.empty() || !cores.empty() || !boxes.empty() || !hullShapes.empty() || p.terrain)
     {
         if(faces.empty())
         {
@@ -419,19 +433,20 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
             // The mask follows the optional face table in the device buffer.
             dirty=maskDirty=true;
         }
+        p.cores=cores.size();
         p.boxes=boxes.size();
         p.hulls=hullShapes.size();
         p.hullWords=hulls.size();
-        if(PxU64(p.boxes)+p.hulls+roundShapes.size()+p.terrain>PX_MAX_U32) return false;
-        p.faceShapes=roundShapes.size()+p.boxes+p.hulls+p.terrain;
+        if(PxU64(p.boxes)+p.hulls+p.cores+roundShapes.size()+p.terrain>PX_MAX_U32) return false;
+        p.faceShapes=roundShapes.size()+p.cores+p.boxes+p.hulls+p.terrain;
     }
     p.tris=faces.size();
     // Boxes and convex hulls can select two polygons, each with up to five reduced contacts.
     const PxU64 polyhedra=PxU64(p.boxes)+p.hulls;
     const PxU64 vertexRows=PxU64(vertices)*(planes.size()+polyhedra);
     if(vertexRows>PX_MAX_U32 || contact.size()!=2ull*vertices ||
-       (roundShapes.size()+10ull*polyhedra)>(PX_MAX_U32-vertexRows)/PxMax(p.tris,1u)) return false;
-    const PxU64 potential=vertexRows+PxU64(p.tris)*(roundShapes.size()+10ull*polyhedra);
+       (roundShapes.size()+4ull*p.cores+10ull*polyhedra)>(PX_MAX_U32-vertexRows)/PxMax(p.tris,1u)) return false;
+    const PxU64 potential=vertexRows+PxU64(p.tris)*(roundShapes.size()+4ull*p.cores+10ull*polyhedra);
     p.planes=planes.size();
     if(PxU64(p.tris)*p.terrain>PX_MAX_U32) return false;
     const PxU32 capacity=scene.getGpuDynamicsConfig().maxDeformableSurfaceContacts;
@@ -594,7 +609,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     bias.set(true,tgs,steps);
     p={time.n,p.count,0,0,time.dt/float(steps),bias.deformableRigidAttachment,PxU32(tgs),fixedRefs,p.first,p.planes,p.slots,
        p.pen,p.tris,p.faceShapes,p.boxes,p.hulls,p.hullWords,p.terrain,p.records,p.fields,0,motions.size(),
-       dynamic?island->nodes():0,dynamic?island->slots():0,movingMask.size()};
+       dynamic?island->nodes():0,dynamic?island->slots():0,movingMask.size(),p.cores};
     const Buffer* bindings[]={&state,&data,&delta,&status};
     updateBindings(bindings,4);
     if(dynamic)
@@ -605,6 +620,14 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
         if(!dynamicPass.pipeline && !dynamicPass.create(dynamicCode,sizeof(dynamicCode),sizeof(Push),4)) return false;
         const Buffer* dynamicBindings[]={&state,&data,&delta,&island->buffer()};
         dynamicPass.updateBindings(dynamicBindings,4);
+    }
+    if(p.cores)
+    {
+        static const PxU32 coreCode[]={
+#include "SurfaceCore.inl"
+        };
+        if(!corePass.pipeline && !corePass.create(coreCode,sizeof(coreCode),sizeof(Push),4)) return false;
+        corePass.updateBindings(bindings,4);
     }
     if(p.boxes)
     {
@@ -670,7 +693,9 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     {
         upload(16ull*p.first+total*sizeof(Pin),planes.begin(),sizeof(Primitive)*p.planes);
         upload(16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*p.planes,roundShapes.begin(),sizeof(Primitive)*roundShapes.size());
-        upload(16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*(p.planes+roundShapes.size()),boxes.begin(),sizeof(Primitive)*p.boxes);
+        const PxU64 firstCore=16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*(p.planes+roundShapes.size());
+        upload(firstCore,cores.begin(),sizeof(Primitive)*p.cores);
+        upload(firstCore+sizeof(Primitive)*p.cores,boxes.begin(),sizeof(Primitive)*p.boxes);
         if(p.hulls)
         {
             const PxU64 begin=16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*(p.planes+p.faceShapes-p.hulls-p.terrain);
@@ -724,6 +749,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
             vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
             vkCmdDispatch(target,p.row/64,rows,1);
         };
+        dispatchMesh(corePass,p.cores);
         dispatchMesh(terrainPass,p.terrain-p.fields);
         dispatchMesh(fieldPass,p.fields);
         dispatch(target,5,1);

@@ -271,7 +271,7 @@ float3 axis(float4 q)
 // actor pose changes the center, and in turn the normal and tangential impulse.
 void updateRoundCenter(uint i)
 {
-    if(i>=p.faceShapes-p.boxes-p.hulls-p.terrain) return;
+    if(i>=p.faceShapes-p.boxes-p.hulls-p.terrain-p.cores) return;
     uint at=shapeBase()+4*(p.planes+i);
     uint key=pins[at+2].y>>2;
     if(key==0) return;
@@ -285,7 +285,7 @@ void updateRoundCenter(uint i)
 }
 void roundContact(uint i)
 {
-    if(i>=p.tris*(p.faceShapes-p.boxes-p.hulls-p.terrain)) return;
+    if(i>=p.tris*(p.faceShapes-p.boxes-p.hulls-p.terrain-p.cores)) return;
     uint j=i%p.tris,k=i/p.tris;
     uint at=shapeBase()+4*(p.planes+k);
     float4 center=asfloat(pins[at]),mat=asfloat(pins[at+2]);

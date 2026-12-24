@@ -3046,6 +3046,7 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 						    shape.getGeometry().getType()!=PxGeometryType::eSPHERE &&
 						    shape.getGeometry().getType()!=PxGeometryType::eCAPSULE &&
 						    shape.getGeometry().getType()!=PxGeometryType::eBOX &&
+						    shape.getGeometry().getType()!=PxGeometryType::eCONVEXCORE &&
 						    shape.getGeometry().getType()!=PxGeometryType::eCONVEXMESH &&
 						    shape.getGeometry().getType()!=PxGeometryType::eHEIGHTFIELD &&
 						    shape.getGeometry().getType()!=PxGeometryType::eTRIANGLEMESH))
