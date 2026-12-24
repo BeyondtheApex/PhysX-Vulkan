@@ -22,9 +22,9 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& cpu,PxU32 mod
     setupPinnedSurfaceScene(desc,mode,kind);
     auto* scene=sdk.createScene(desc);
     auto* actor=sdk.createDeformableSurface(gpu);
-    PxVec4 state[9];
+    PxVec4 state[75];
     bool ok=scene && actor && setupPinnedSurface(sdk,*actor,*scene,mode,state,kind);
-    const PxU32 n=3;
+    const PxU32 n=usesSurfaceGrid(kind)?25u:3u;
     auto transfer=[&](bool upload){
         gpu.acquireContext();
         auto* ctx=gpu.getCudaContext();
@@ -41,11 +41,11 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& cpu,PxU32 mod
         return valid;
     };
     ok=ok && transfer(true);
-    const bool plane=kind>=3;
+    const bool obstacle=kind>=3;
     PxRigidStatic* rigid=nullptr;
-    if(plane && ok)
+    if(obstacle && ok)
     {
-        rigid=addSurfacePlanes(sdk,*scene,mode,kind==4);
+        rigid=addSurfaceObstacle(sdk,*scene,mode,kind);
         ok=rigid!=nullptr;
     }
     else if(kind)
@@ -53,14 +53,19 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& cpu,PxU32 mod
         rigid=sdk.createRigidStatic(kind==2?pinStaticPose(false):PxTransform(PxIdentity));
         ok=ok && rigid && scene->addActor(*rigid);
     }
-    const bool attached=!plane || (mode&64);
-    auto* link=ok && attached?anchorSurface(sdk,*actor,mode,plane?nullptr:rigid):nullptr;
+    const bool attached=!obstacle || (mode&64);
+    auto* link=ok && attached?anchorSurface(sdk,*actor,mode,obstacle?nullptr:rigid):nullptr;
     ok=ok && (!attached || link);
     for(PxU32 f=0;ok && f<pinFrames;++f)
     {
         if(kind==2 && f==2) rigid->setGlobalPose(pinStaticPose(true));
-        if(!plane && f==4 && (mode&32)) link->updatePose(PxTransform(PxVec3(0,.00390625f,0)));
-        if(!plane && f==8 && (mode&64)) PX_RELEASE(link);
+        if(!obstacle && f==4 && (mode&32)) link->updatePose(PxTransform(PxVec3(0,.00390625f,0)));
+        if(!obstacle && f==8 && (mode&64)) PX_RELEASE(link);
+        if(usesSurfaceGrid(kind) && (mode&32))
+        {
+            if(f==5) scene->removeActor(*rigid);
+            if(f==9 && !scene->addActor(*rigid)) { ok=false; break; }
+        }
         scene->simulate(1.f/64.f);
         ok=scene->fetchResults(true) && transfer(false);
         if(!ok) break;
@@ -90,9 +95,15 @@ int main(int argc,char** argv)
     auto* context=PxCreateCudaContextManager(*foundation,PxCudaContextManagerDesc());
     auto* cpu=PxDefaultCpuDispatcherCreate(2);
     FILE* out=nullptr;
-    bool ok=physics && context && context->contextIsValid() && cpu && argc==3 && argv[2][0]>='0' &&
-            argv[2][0]<='4' && !argv[2][1] && !fopen_s(&out,argv[1],"wb");
-    for(PxU32 i=0;ok && i<pinModes;++i) ok=run(*physics,*context,*cpu,i,PxU32(argv[2][0]-'0'),out);
+    PxU32 kind=PX_MAX_U32;
+    if(argc==3)
+    {
+        if(!std::strcmp(argv[2],"10")) kind=10;
+        else if(argv[2][0]>='0' && argv[2][0]<='9' && !argv[2][1]) kind=PxU32(argv[2][0]-'0');
+    }
+    bool ok=physics && context && context->contextIsValid() && cpu && kind<=10 && kind!=5 && kind!=8 &&
+            !fopen_s(&out,argv[1],"wb");
+    for(PxU32 i=0;ok && i<pinModes;++i) ok=run(*physics,*context,*cpu,i,kind,out);
     if(out && std::fclose(out)) ok=false;
     if(cpu) cpu->release();
     if(context) context->release();

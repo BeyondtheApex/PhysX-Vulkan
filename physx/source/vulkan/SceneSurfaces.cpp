@@ -202,7 +202,7 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         collide=self;
         if(!plan(scene,shape,core.surfaceFlags.isSet(PxDeformableSurfaceFlag::eENABLE_FLATTENING),self))
             return reject("failed to build topology or resolve scene material bindings.");
-        if(!solver->simulation.capture(scene,actor,solver->contact)) return reject("surface rigid contacts unavailable.");
+        if(!solver->simulation.capture(scene,actor,solver->contact,solver->materials)) return reject("surface rigid contacts unavailable.");
         const bool every=tgs && scene.getFlags().isSet(PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS);
         const auto gravity=scene.getScScene().getGravity();
         iterations=core.solverIterationCounts&255u;

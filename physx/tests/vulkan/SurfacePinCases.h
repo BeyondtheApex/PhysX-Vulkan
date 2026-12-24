@@ -7,9 +7,12 @@ static PxFilterFlags floorFilter(PxFilterObjectAttributes,PxFilterData a,PxFilte
     flags=PxPairFlag::eCONTACT_DEFAULT;
     return a.word2 || b.word2 ? PxFilterFlag::eSUPPRESS : PxFilterFlag::eDEFAULT;
 }
+// Cases 5 and 8 are independent repeats of the preceding CUDA captures.
+static bool usesSurfaceGrid(PxU32 kind) { return kind>=7 && kind<=9; }
 static void setupPinnedSurfaceScene(PxSceneDesc& desc,PxU32 mode,PxU32 kind)
 {
     desc.gravity=kind>=3?PxVec3(-1.f,kind==4?-1.f:0,0):PxVec3(0,-1.f,0);
+    if(kind>=6) desc.gravity=PxVec3(0,0,-1.f);
     if(kind==4) desc.filterShader=floorFilter;
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
     desc.solverType=(mode&1)?PxSolverType::eTGS:PxSolverType::ePGS;
@@ -17,15 +20,26 @@ static void setupPinnedSurfaceScene(PxSceneDesc& desc,PxU32 mode,PxU32 kind)
 }
 static bool setupPinnedSurface(PxPhysics& sdk,PxDeformableSurface& actor,PxScene& scene,PxU32 mode,PxVec4* state,PxU32 kind)
 {
-    PxVec3 points[]={{0,0,0},{1,0,0},{0,1,0}};
-    const PxU32 indices[]={0,1,2};
+    const bool grid=usesSurfaceGrid(kind);
+    const PxU32 n=grid?25u:3u;
+    PxVec3 points[25]={{0,0,0},{1,0,0},{0,1,0}};
+    PxU32 indices[96]={0,1,2},w=0;
+    if(grid) for(PxU32 i=0;i<n;++i)
+    {
+        points[i]=PxVec3(float(i%5),float(i/5),0.f);
+        if(i%5!=4 && i/5!=4)
+        {
+            indices[w++]=i; indices[w++]=i+1; indices[w++]=i+5;
+            indices[w++]=i+1; indices[w++]=i+6; indices[w++]=i+5;
+        }
+    }
     PxTriangleMeshDesc meshDesc;
     meshDesc.points.data=points;
     meshDesc.points.stride=sizeof(PxVec3);
-    meshDesc.points.count=3;
+    meshDesc.points.count=n;
     meshDesc.triangles.data=indices;
     meshDesc.triangles.stride=3*sizeof(PxU32);
-    meshDesc.triangles.count=1;
+    meshDesc.triangles.count=grid?32:1;
     PxCookingParams params(sdk.getTolerancesScale());
     params.buildGPUData=true;
     params.meshPreprocessParams|=PxMeshPreprocessingFlag::eENABLE_VERT_MAPPING;
@@ -47,11 +61,13 @@ static bool setupPinnedSurface(PxPhysics& sdk,PxDeformableSurface& actor,PxScene
     actor.setSolverIterationCounts(4,1);
     actor.setNbCollisionPairUpdatesPerTimestep(mode&16?2:0);
     actor.setNbCollisionSubsteps(1);
-    for(PxU32 i=0;i<3;++i)
+    for(PxU32 i=0;i<n;++i)
     {
         state[i]=PxVec4(points[i],i==2 && (mode&16)?0.f:1.f);
-        state[3+i]=kind>=3 && state[i].w!=0?PxVec4((mode&2)?-.25f:0.f,(mode&4)?.125f:0.f,0,0):PxVec4(0.f);
-        state[6+i]=PxVec4(points[i],0);
+        state[n+i]=kind>=3 && state[i].w!=0?PxVec4((mode&2)?-.25f:0.f,(mode&4)?.125f:0.f,0,0):PxVec4(0.f);
+        if(kind>=6 && state[i].w!=0)
+            state[n+i]=PxVec4((mode&4)?.125f:0.f,(mode&8)?.0625f:0.f,(mode&2)?-.25f:0.f,0);
+        state[2*n+i]=PxVec4(points[i],0);
     }
     return true;
 }
@@ -96,5 +112,25 @@ static PxRigidStatic* addSurfacePlanes(PxPhysics& sdk,PxScene& scene,PxU32 mode,
     }
     PX_RELEASE(mat);
     if(!shape || (corner && !wall) || !scene.addActor(*rigid)) PX_RELEASE(rigid);
+    return rigid;
+}
+static PxRigidStatic* addSurfaceObstacle(PxPhysics& sdk,PxScene& scene,PxU32 mode,PxU32 kind)
+{
+    if(kind<6) return addSurfacePlanes(sdk,scene,mode,kind==4);
+    const bool grid=usesSurfaceGrid(kind);
+    const float z=grid?(kind==9?-10.f:-.27734375f):((mode&32)?-.28515625f:-.27734375f);
+    const PxVec3 centers[]={PxVec3(.25f,.25f,z),PxVec3(.5f,-.015625f,z),PxVec3(-.015625f,-.015625f,z),PxVec3(.5f,.515625f,z)};
+    const PxVec3 interior[]={PxVec3(1.25f,1.25f,z),PxVec3(1.5f,1.5f,z),PxVec3(2.f,2.f,z),PxVec3(1.5f,1.515625f,z)};
+    const PxQuat q=kind==10?PxQuat(mode&16?.125f:0.f,PxVec3(0,0,1)):PxQuat(PxIdentity);
+    auto* rigid=sdk.createRigidStatic(PxTransform((grid?interior:centers)[(mode>>1)&3],q));
+    auto* mat=sdk.createMaterial(.375f,(mode&8)?.25f:0,0);
+    PxShape* shape=nullptr;
+    if(rigid && mat)
+    {
+        if(kind==10) shape=PxRigidActorExt::createExclusiveShape(*rigid,PxCapsuleGeometry(.25f,.1875f),*mat);
+        else shape=PxRigidActorExt::createExclusiveShape(*rigid,PxSphereGeometry(.25f),*mat);
+    }
+    PX_RELEASE(mat);
+    if(!shape || !scene.addActor(*rigid)) PX_RELEASE(rigid);
     return rigid;
 }

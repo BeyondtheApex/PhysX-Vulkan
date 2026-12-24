@@ -387,6 +387,11 @@ $surfacePinReferences = [ordered]@{
     'surface-floor-v1.ref' = 360448
     'surface-corner-v1.ref' = 360448
     'surface-corner-repeat-v1.ref' = 360448
+    'surface-ball-v1.ref' = 360448
+    'surface-net-v1.ref' = 2523136
+    'surface-net-repeat-v1.ref' = 2523136
+    'surface-far-v1.ref' = 2523136
+    'surface-capsule-v1.ref' = 360448
 }
 function New-SurfacePinReference {
     $build="$OutputRoot/cuda"
@@ -403,6 +408,11 @@ function New-SurfacePinReference {
             'surface-floor-v1.ref' {'3'}
             'surface-corner-v1.ref' {'4'}
             'surface-corner-repeat-v1.ref' {'4'}
+            'surface-ball-v1.ref' {'6'}
+            'surface-net-v1.ref' {'7'}
+            'surface-net-repeat-v1.ref' {'7'}
+            'surface-far-v1.ref' {'9'}
+            'surface-capsule-v1.ref' {'10'}
             default {throw "Unexpected surface reference"}
         }
         & "$bin/surface-pin.exe" $tmp $case

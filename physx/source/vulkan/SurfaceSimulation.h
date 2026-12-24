@@ -38,9 +38,9 @@ public:
     bool build(VkCommandBuffer,PxU32,const SurfaceTopology&,PxU32 capacity,Buffer& status);
     void complete();
     SurfaceMotion& integrator() { return motion; }
-    bool capture(NpScene& scene,NpDeformableSurface& actor,const PxArray<float>& contact)
+    bool capture(NpScene& scene,NpDeformableSurface& actor,const PxArray<float>& contact,const PxArray<SurfaceMaterial>& materials)
     {
-        return pins.capture(scene,actor,contact);
+        return pins.capture(scene,actor,contact,materials);
     }
     void publish() { pins.publish(); }
     void pinStep(VkCommandBuffer cmd) { pins.project(cmd); }

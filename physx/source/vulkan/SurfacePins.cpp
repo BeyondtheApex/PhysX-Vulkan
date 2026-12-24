@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SurfacePins.h"
+#include "SurfaceTopology.h"
+#include "geometry/PxSphereGeometry.h"
+#include "geometry/PxCapsuleGeometry.h"
 #include "DyCpuGpuBiasCoefficient.h"
 #include "VolumeAnchors.h"
 #include "NpDeformableSurface.h"
@@ -160,11 +163,16 @@ void orphanSurfacePins(NpDeformableSurface& actor)
     pins.clear();
 }
 
-bool SurfacePins::capture(NpScene& scene,NpDeformableSurface& actor,const PxArray<float>& contact)
+bool SurfacePins::capture(NpScene& scene,NpDeformableSurface& actor,const PxArray<float>& contact,
+                          const PxArray<SurfaceMaterial>& materials)
 {
     const auto type=PxActorTypeFlag::eRIGID_STATIC;
     const PxU32 n=scene.getNbActors(type);
     planes.clear();
+    roundShapes.clear();
+    p.roundShapes=0;
+    // Keep immutable face storage reserved while round shapes are absent.
+    p.tris=faces.size();
     p.planes=p.slots=0;
     if(!n) return true;
     PxInlineArray<PxActor*,8> bodies;
@@ -182,26 +190,60 @@ bool SurfacePins::capture(NpScene& scene,NpDeformableSurface& actor,const PxArra
         for(auto* shape:shapes)
         {
             if(!(shape->getFlags()&PxShapeFlag::eSIMULATION_SHAPE)) continue;
-            if(shape->getGeometry().getType()!=PxGeometryType::ePLANE || !shader) return false;
+            const auto& geometry=shape->getGeometry();
+            const bool ball=geometry.getType()==PxGeometryType::eSPHERE;
+            const bool capsule=geometry.getType()==PxGeometryType::eCAPSULE;
+            if((!ball && !capsule && geometry.getType()!=PxGeometryType::ePLANE) || !shader) return false;
             PxPairFlags flags;
             const auto result=shader(PxFilterObjectType::eRIGID_STATIC,shape->getSimulationFilterData(),
                                      PxFilterObjectType::eDEFORMABLE_SURFACE,surface.getSimulationFilterData(),flags,
                                      scene.getFilterShaderData(),scene.getFilterShaderDataSize());
-            if(result & (PxFilterFlag::eCALLBACK | PxFilterFlag::eNOTIFY)) return invalid("Unsupported plane filter callback.");
+            if(result & (PxFilterFlag::eCALLBACK | PxFilterFlag::eNOTIFY)) return invalid("Unsupported static contact filter callback.");
             if((result & (PxFilterFlag::eKILL | PxFilterFlag::eSUPPRESS)) || !flags) continue;
-            if(flags!=PxPairFlag::eCONTACT_DEFAULT) return invalid("Unsupported plane pair flags.");
+            if(flags!=PxPairFlag::eCONTACT_DEFAULT) return invalid("Unsupported static contact pair flags.");
             const auto t=rigid.getGlobalPose()*shape->getLocalPose();
             PxMaterial* m=nullptr;
             if(shape->getMaterials(&m,1)!=1 || !m || !t.isValid()) return false;
-            Plane entry={PxVec4(t.p,shape->getContactOffset()+surface.getContactOffset()),
+            Primitive entry={PxVec4(t.p,shape->getContactOffset()+surface.getContactOffset()),
                          PxVec4(t.q.x,t.q.y,t.q.z,t.q.w),m->getDynamicFriction(),PxU32(m->getFrictionCombineMode()),
-                         shape->getRestOffset()+surface.getRestOffset(),0};
-            if(!planes.pushBack(entry)) return false;
+                         shape->getRestOffset()+surface.getRestOffset(),0,PxVec4(0.f)};
+            if(ball) entry.radius=static_cast<const PxSphereGeometry&>(geometry).radius;
+            if(capsule)
+            {
+                const auto& g=static_cast<const PxCapsuleGeometry&>(geometry);
+                entry.radius=g.radius;
+                entry.dimensions.x=g.halfHeight;
+            }
+            if(!((ball || capsule)?roundShapes:planes).pushBack(entry)) return false;
         }
     }
-    if(planes.empty()) return true;
+    if(planes.empty() && roundShapes.empty()) return true;
     const PxU32 vertices=actor.vulkan().vertices;
-    const PxU64 potential=PxU64(vertices)*planes.size();
+    if(!roundShapes.empty())
+    {
+        if(faces.empty())
+        {
+            const auto& geo=static_cast<const PxTriangleMeshGeometry&>(surface.getGeometry());
+            const auto& mesh=*static_cast<const Gu::TriangleMesh*>(geo.triangleMesh);
+            const auto* indices=mesh.getMaterials();
+            PxArray<Face> next;
+            if(!next.resize(mesh.getNbTriangles())) return false;
+            for(PxU32 i=0;i<next.size();++i)
+            {
+                auto& f=next[i];
+                Gu::getVertexRefs(i,f.x,f.y,f.z,mesh.mGRB_triIndices,mesh.has16BitIndices());
+                if(indices && (!mesh.mGRB_faceRemap || mesh.mGRB_faceRemap[i]>=next.size())) return false;
+                const PxU32 slot=indices?indices[mesh.mGRB_faceRemap[i]]:0;
+                if(slot>=materials.size()) return false;
+                f.mu=materials[slot].friction;
+            }
+            faces.swap(next);
+            dirty=true;
+        }
+        p.roundShapes=roundShapes.size();
+    }
+    p.tris=faces.size();
+    const PxU64 potential=PxU64(vertices)*planes.size()+PxU64(p.tris)*p.roundShapes;
     if(potential>PX_MAX_U32 || contact.size()!=2ull*vertices) return false;
     p.planes=planes.size();
     p.slots=PxMin(PxU32(potential),scene.getGpuDynamicsConfig().maxDeformableSurfaceContacts);
@@ -220,12 +262,12 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     p.count=0;
     PxU64 total=0;
     for(auto* pin:pins) if(pin->bound) total+=pin->entries.size();
-    if(!total && !p.planes) return true;
+    if(!total && !p.planes && !p.roundShapes) return true;
     if(total>ctx.properties.limits.maxStorageBufferRange/sizeof(Pin)) return false;
-    // Indirect arguments, vertex coefficients, attachments, planes, then contact rows.
-    static_assert(sizeof(Plane)==48,"Plane layout");
-    p.first=1+(time.n+3)/4;
-    const PxU64 bytes=16ull*p.first+total*sizeof(Pin)+sizeof(Plane)*PxU64(p.planes)+32ull*p.slots;
+    // Indirect arguments, vertex coefficients, triangle data, attachments, shapes, then contact rows.
+    static_assert(sizeof(Primitive)==64,"Primitive layout");
+    p.first=1+(time.n+3)/4+p.tris;
+    const PxU64 bytes=16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*(PxU64(p.planes)+p.roundShapes)+(p.roundShapes?48ull:32ull)*p.slots;
     if(bytes>ctx.properties.limits.maxStorageBufferRange) return false;
     if(data.size<bytes)
     {
@@ -269,7 +311,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     const bool tgs=(time.flags&SurfaceTime::Tgs)!=0;
     const PxU32 steps=tgs?time.steps:1;
     bias.set(true,tgs,steps);
-    p={time.n,p.count,0,0,time.dt/float(steps),bias.deformableRigidAttachment,PxU32(tgs),p.count,p.first,p.planes,p.slots,p.pen};
+    p={time.n,p.count,0,0,time.dt/float(steps),bias.deformableRigidAttachment,PxU32(tgs),p.count,p.first,p.planes,p.slots,p.pen,p.tris,p.roundShapes};
     const Buffer* bindings[]={&state,&data,&delta,&status};
     updateBindings(bindings,4);
     barrier(target);
@@ -284,18 +326,23 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
             src+=bytesToCopy;
         }
     };
-    if(dirty && p.planes) upload(16,coefficients.begin(),4ull*p.n);
-    upload(16ull*p.first,input.begin(),total*sizeof(Pin));
-    if(p.planes)
+    if(dirty && (p.planes || p.roundShapes))
     {
-        upload(16ull*p.first+total*sizeof(Pin),planes.begin(),sizeof(Plane)*p.planes);
+        upload(16,coefficients.begin(),4ull*p.n);
+        upload(16ull*(p.first-p.tris),faces.begin(),16ull*p.tris);
+    }
+    upload(16ull*p.first,input.begin(),total*sizeof(Pin));
+    if(p.planes || p.roundShapes)
+    {
+        upload(16ull*p.first+total*sizeof(Pin),planes.begin(),sizeof(Primitive)*p.planes);
+        upload(16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*p.planes,roundShapes.begin(),sizeof(Primitive)*p.roundShapes);
         vkCmdFillBuffer(target,data.handle,0,16,0);
     }
     vkCmdFillBuffer(target,delta.handle,0,16ull*p.n,0);
     if(p.count) dispatch(target,0,p.count);
-    if(p.planes)
+    if(p.planes || p.roundShapes)
     {
-        dispatch(target,4,p.planes*p.n);
+        dispatch(target,4,p.planes*p.n+p.tris*p.roundShapes);
         dispatch(target,5,1);
     }
     return true;
@@ -314,11 +361,12 @@ void SurfacePins::dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count)
 }
 void SurfacePins::project(VkCommandBuffer target)
 {
-    if(!p.count && !p.planes) return;
-    if(p.planes) dispatch(target,6,1);
+    if(!p.count && !p.planes && !p.roundShapes) return;
+    // Accumulate attachment corrections before rigid contacts, as in PxgFEMClothCore.
     if(p.count) dispatch(target,1,p.count);
-    if(p.planes) dispatch(target,7,1);
+    if(p.planes || p.roundShapes) dispatch(target,6,1);
     if(p.count) dispatch(target,2,p.count);
+    if(p.planes || p.roundShapes) dispatch(target,7,1);
     dispatch(target,3,p.n);
 }
 } }

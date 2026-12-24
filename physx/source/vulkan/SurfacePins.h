@@ -10,6 +10,7 @@ class NpScene;
 namespace vk {
 PxDeformableAttachment* createSurfacePin(const PxDeformableAttachmentData&);
 void orphanSurfacePins(NpDeformableSurface&);
+struct SurfaceMaterial;
 class SurfacePins final : public ComputePass
 {
     struct Push
@@ -18,9 +19,12 @@ class SurfacePins final : public ComputePass
         float dt,bias;
         PxU32 tgs,refs,first,planes,slots;
         float pen;
+        PxU32 tris,roundShapes;
     } p={};
-    struct Plane { PxVec4 origin,rotation; float friction; PxU32 mode; float rest,pad; };
-    PxArray<Plane> planes;
+    struct Primitive { PxVec4 origin,rotation; float friction; PxU32 mode; float rest,radius; PxVec4 dimensions; };
+    struct Face { PxU32 x,y,z; float mu; };
+    PxArray<Primitive> planes,roundShapes;
+    PxArray<Face> faces;
     PxArray<float> coefficients;
     bool dirty=true;
     Buffer data,delta;
@@ -28,9 +32,9 @@ class SurfacePins final : public ComputePass
 public:
     explicit SurfacePins(Context& context):ComputePass(context) {}
     ~SurfacePins() { data.destroy(device); delta.destroy(device); }
-    bool capture(NpScene&,NpDeformableSurface&,const PxArray<float>&);
+    bool capture(NpScene&,NpDeformableSurface&,const PxArray<float>&,const PxArray<SurfaceMaterial>&);
     bool prepare(VkCommandBuffer,NpDeformableSurface&,const SurfaceTime&,Buffer&,Buffer&);
-    void publish() { if(p.planes) dirty=false; }
+    void publish() { if(p.planes || p.roundShapes) dirty=false; }
     void project(VkCommandBuffer);
 };
 } }

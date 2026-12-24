@@ -9,6 +9,7 @@ struct Push
     uint tgs,refs;
     uint first,planes,slots;
     float pen;
+    uint tris,roundShapes;
 };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<float4> state;
@@ -35,6 +36,7 @@ float3 point(float3 x,float3 y,float3 z,float3 weights)
 {
     return fma(z,weights.z.xxx,fma(x,weights.x.xxx,y*weights.y));
 }
+// The contact preparation dot product rounds x first, unlike the contact solve.
 float mass(float3 a,float3 b)
 {
     return fma(a.z,b.z,fma(a.y,b.y,a.x*b.x));
@@ -97,15 +99,171 @@ float3 tangentAxis(float3 n)
     }
     return right;
 }
-uint planeBase() { return p.first+4*p.count; }
-uint slotBase() { return planeBase()+3*p.planes; }
+uint shapeBase() { return p.first+4*p.count; }
+uint triBase() { return 1+(p.n+3)/4; }
+uint slotBase() { return shapeBase()+4*(p.planes+p.roundShapes); }
+uint rowIndex(uint i) { return slotBase()+i*(p.roundShapes!=0?3:2); }
+void writeRow(uint j,float3 normal,float pen,float mu,float3 weights)
+{
+    if(!isfinite(pen) || !isfinite(mu) || !all(isfinite(normal)) || !all(isfinite(weights))) { fail(8192); return; }
+    uint ticket;
+    InterlockedAdd(pins[0].x,1,ticket);
+    if(ticket>=p.slots) { fail(0x4000u); return; }
+    uint outAt=rowIndex(ticket);
+    pins[outAt]=uint4(j,0,asuint(mu),0);
+    pins[outAt+1]=asuint(float4(normal,pen));
+    if(p.roundShapes!=0) pins[outAt+2]=asuint(float4(weights,0));
+}
+float3 closest(float3 x,float3 a,float3 b,float3 c,out float2 st)
+{
+    float3 ab=b-a,ac=c-a;
+    float d1=inner(ab,x-a),d2=inner(ac,x-a);
+    st=0;
+    if(d1<=0 && d2<=0) return a;
+    float d3=inner(ab,x-b),d4=inner(ac,x-b);
+    if(d3>=0 && d4<=d3) { st.x=1; return b; }
+    float vc=fma(d1,d4,-d3*d2);
+    if(vc<=0 && d1>=0 && d3<=0)
+    {
+        st.x=d1*(1.f/(d1-d3));
+        return fma(ab,st.xxx,a);
+    }
+    float d5=inner(ab,x-c),d6=inner(ac,x-c);
+    if(d6>=0 && d5<=d6) { st.y=1; return c; }
+    float vb=fma(d5,d2,-d1*d6);
+    if(vb<=0 && d2>=0 && d6<=0)
+    {
+        st.y=d2*(1.f/(d2-d6));
+        return fma(ac,st.yyy,a);
+    }
+    float va=fma(d3,d6,-d5*d4);
+    if(va<=0 && d4>=d3 && d5>=d6)
+    {
+        st.y=(d4-d3)*(1.f/((d4-d3)+(d5-d6)));
+        st.x=1-st.y;
+        return fma(c-b,st.yyy,b);
+    }
+    st=float2(vb,vc)*(1.f/(va+vb+vc));
+    return fma(ac,st.yyy,fma(ab,st.xxx,a));
+}
+float3 movement(uint3 ids,float3 w)
+{
+    return point(state[2*p.n+ids.x].xyz,state[2*p.n+ids.y].xyz,state[2*p.n+ids.z].xyz,w);
+}
+// Segment-triangle candidates follow capsuleTriangle.cuh. Equal distances
+// choose the second end or the last edge to preserve the contact location.
+float3 edgeDistance(float3 p0,float3 u,float3 a,float3 b)
+{
+    float3 r=p0-a;
+    float aa=sq(u),bb=sq(b),ab=inner(u,b),ar=inner(u,r),br=inner(b,r);
+    float den=fma(aa,bb,-ab*ab);
+    float s=den<1.e-6f?.5f:saturate(fma(ab,br,-ar*bb)*(1.f/den));
+    float t=bb>1.e-6f?saturate(fma(ab,s,br)*(1.f/bb)):0;
+    s=aa>1.e-6f?saturate(fma(ab,t,-ar)*(1.f/aa)):0;
+    precise float3 first=fma(u,s.xxx,p0);
+    precise float3 last=fma(b,t.xxx,a);
+    return float3(sq(first-last),s,t);
+}
+bool inside(float2 st)
+{
+    return all(st>=-1.e-6f) && all(st<=1.000001f) && st.x+st.y<=1.000001f;
+}
+float2 bary(float3 r,float3 ab,float3 ac,float4 g)
+{
+    float d=inner(r,ab),e=inner(r,ac);
+    return float2(fma(g.z,d,-g.y*e),fma(g.x,e,-g.y*d))*g.w;
+}
+float3 unitOrZero(float3 v)
+{
+    float m=sq(v);
+    return m>0?v*rsqrt(m):float3(0);
+}
+float4 capsuleCandidate(float3 start,float3 end,float3 a,float3 b,float3 c)
+{
+    float3 ab=b-a,ac=c-a,v=end-start;
+    float4 g=float4(sq(ab),inner(ab,ac),sq(ac),0);
+    float det=fma(g.x,g.z,-g.y*g.y);
+    g.w=det>0?1.f/det:3.402823466e38f;
+    float3 n=unitOrZero(wedge(ab,ac));
+    float h=inner(n,start-a),k=inner(n,end-a),den=inner(n,v);
+    if(h*k<=0 && den!=0)
+    {
+        float t=-h*(1.f/den);
+        float2 st=bary(fma(v,t.xxx,start)-a,ab,ac,g);
+        if(inside(st)) return float4(0,t,st);
+    }
+    float2 p0=bary(fma(n,(-h).xxx,start)-a,ab,ac,g);
+    float2 p1=bary(fma(n,(-k).xxx,end)-a,ab,ac,g);
+    float4 x=float4(h*h,0,p0),y=float4(k*k,1,p1);
+    if(inside(p0) && inside(p1)) return x.x<y.x?x:y;
+    float3 r=edgeDistance(start,v,a,ab);
+    float3 s=edgeDistance(start,v,b,c-b);
+    float3 t=edgeDistance(start,v,a,ac);
+    float4 hit=float4(t.xy,0,t.z);
+    if(s.x<t.x) hit=float4(s.xy,1-s.z,s.z);
+    if(r.x<hit.x) hit=float4(r,0);
+    if(inside(p0) && x.x<hit.x) return x;
+    if(inside(p1) && y.x<hit.x) return y;
+    return hit;
+}
+float3 axis(float4 q)
+{
+    return float3(fma(q.x,2*q.x,fma(q.w,2*q.w,-1.f)),fma(q.z,2*q.w,2*q.y*q.x),fma(-q.y,2*q.w,2*q.z*q.x));
+}
+void roundContact(uint i)
+{
+    if(p.roundShapes==0 || i>=p.tris*p.roundShapes) return;
+    uint j=i%p.tris,k=i/p.tris;
+    uint at=shapeBase()+4*(p.planes+k);
+    float4 center=asfloat(pins[at]),mat=asfloat(pins[at+2]);
+    uint4 face=pins[triBase()+j];
+    if(any(face.xyz>=p.n)) { fail(8192); return; }
+    float3 a=state[face.x].xyz,b=state[face.y].xyz,c=state[face.z].xyz;
+    float height=asfloat(pins[at+3].x);
+    if(height>0)
+    {
+        precise float3 extent=axis(asfloat(pins[at+1]))*height;
+        float3 start=center.xyz+extent,end=center.xyz-extent;
+        float4 hit=capsuleCandidate(start,end,a,b,c);
+        if(!all(isfinite(hit))) { fail(8192); return; }
+        float reach=mat.w+center.w;
+        if(hit.x>=reach*reach) return;
+        precise float3 w=float3(1.f-hit.z-hit.w,hit.zw);
+        float3 n=unitOrZero(fma(end-start,hit.yyy,start)-point(a,b,c,w));
+        float mu=friction(mat.x,asfloat(face.w),asuint(mat.y));
+        precise float pen=((sqrt(hit.x)-mat.w)-mat.z)+mass(movement(face.xyz,w),n);
+        writeRow(0x80000000u|j,n,pen,mu,w);
+        return;
+    }
+    precise float2 st;
+    precise float3 v=closest(center.xyz,a,b,c,st)-center.xyz;
+    float bound=mat.w+center.w;
+    precise float d2=sq(v);
+    if(!isfinite(d2)) { fail(8192); return; }
+    if(d2>=bound*bound) return;
+    // Round the distance before the reciprocal, also when the contact lies on an edge.
+    precise float d=sqrt(d2);
+    float3 n;
+    if(d>1.e-8f) n=-v*inverseLength(d);
+    else
+    {
+        float3 crossN=wedge(b-a,c-a);
+        n=-crossN*inverseLength(sqrt(sq(crossN)));
+    }
+    precise float3 w=float3(1.f-st.x-st.y,st);
+    float mu=friction(mat.x,asfloat(face.w),asuint(mat.y));
+    precise float pen=((d-mat.w)-mat.z)+mass(movement(face.xyz,w),n);
+    writeRow(0x80000000u|j,n,pen,mu,w);
+}
 // Each plane tests the current predicted position of every vertex.
 // Compact contacts before the indirect count and solve dispatches.
 void generate(uint i)
 {
+    uint vertices=p.n*p.planes;
+    if(i>=vertices) { roundContact(i-vertices); return; }
     uint j=i%p.n,k=i/p.n;
     if(k>=p.planes) return;
-    uint at=planeBase()+3*k;
+    uint at=shapeBase()+4*k;
     float4 origin=asfloat(pins[at]),q=asfloat(pins[at+1]);
     float4 mat=asfloat(pins[at+2]);
     precise float3 v=(state[j].xyz-origin.xyz)*2.f;
@@ -114,26 +272,29 @@ void generate(uint i)
     precise float dist=fma(q.x,inner(q.xyz,v),first);
     if(!isfinite(dist)) { fail(8192); return; }
     if(dist>origin.w) return;
-    float3 normal=-float3(fma(q.x,2*q.x,fma(q.w,2*q.w,-1.f)),fma(q.z,2*q.w,2*q.y*q.x),fma(-q.y,2*q.w,2*q.z*q.x));
+    float3 normal=-axis(q);
     float mu=friction(mat.x,asfloat(pins[1+j/4][j%4]),asuint(mat.y));
-    float pen=(dist-mat.z)+inner(state[2*p.n+j].xyz,normal);
-    if(!isfinite(pen) || !isfinite(mu)) { fail(8192); return; }
-    uint ticket;
-    InterlockedAdd(pins[0].x,1,ticket);
-    if(ticket>=p.slots) { fail(0x4000u); return; }
-    uint outAt=slotBase()+ticket*2;
-    pins[outAt]=uint4(j,0,asuint(mu),0);
-    pins[outAt+1]=asuint(float4(normal,pen));
+    float pen=(dist-mat.z)+mass(state[2*p.n+j].xyz,normal);
+    writeRow(j,normal,pen,mu,float3(1,0,0));
 }
 void solve(uint i)
 {
     if(i>=p.slots || i>=pins[0].x) return;
-    uint at=slotBase()+2*i;
+    uint at=rowIndex(i);
     uint4 item=pins[at];
-    if(item.x>=p.n) { fail(8192); return; }
+    bool isFace=(item.x&0x80000000u)!=0;
+    uint id=item.x&0x7fffffffu;
+    if(id>=(isFace?p.tris:p.n)) { fail(8192); return; }
+    uint3 ids=id.xxx;
+    float3 w=float3(1,0,0);
+    if(isFace)
+    {
+        ids=pins[triBase()+id].xyz;
+        w=asfloat(pins[at+2].xyz);
+    }
     float4 n=asfloat(pins[at+1]);
-    float4 dx=state[2*p.n+item.x];
-    float3 rel=-dx.xyz;
+    float3 rel=-movement(ids,w);
+    float3 inv=float3(state[2*p.n+ids.x].w,state[2*p.n+ids.y].w,state[2*p.n+ids.z].w);
     float invDt=1.f/p.dt;
     float cn=max(p.pen,(n.w+inner(rel,n.xyz))*invDt);
     if(!isfinite(cn)) { fail(8192); return; }
@@ -141,11 +302,13 @@ void solve(uint i)
     {
         if(item.y==0 && cn>=0) return;
         pins[at].y=1;
-        if(dx.w!=0) accumulate(item.x,3,1.f);
+        [unroll] for(uint k=0;k<3;++k)
+            if(inv[k]!=0 && w[k]>1.e-3f) accumulate(ids[k],3,1.f);
         return;
     }
-    if(item.y==0 || dx.w==0) return;
-    float unit=dx.w*asfloat(delta[item.x].w);
+    if(item.y==0) return;
+    float3 masses=inv*asfloat(uint3(delta[ids.x].w,delta[ids.y].w,delta[ids.z].w));
+    float unit=inner(w*w,masses);
     float mult=unit>0?1.f/unit:0;
     float old=asfloat(item.w);
     float dn=max(-cn*mult,-old);
@@ -164,7 +327,11 @@ void solve(uint i)
     precise float3 shift=-fma(n.xyz,dn.xxx,tangent*df)*p.dt;
     if(!isfinite(old+dn) || !isfinite(unit) || !all(isfinite(shift))) { fail(8192); return; }
     pins[at].w=asuint(old+dn);
-    for(uint j=0;j<3;++j) accumulate(item.x,j,shift[j]*unit);
+    [unroll] for(uint k=0;k<3;++k)
+    {
+        float factor=w[k]*masses[k];
+        if(factor!=0) for(uint j=0;j<3;++j) accumulate(ids[k],j,shift[j]*factor);
+    }
 }
 [numthreads(128,1,1)]
 void main(uint3 id:SV_DispatchThreadID)

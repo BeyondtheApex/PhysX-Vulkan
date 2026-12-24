@@ -3028,7 +3028,9 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 					{
 						const auto& shape=*shapes.getShapes()[i];
 						if((shape.getFlags() & PxShapeFlag::eTRIGGER_SHAPE) ||
-						   ((shape.getFlags() & PxShapeFlag::eSIMULATION_SHAPE) && shape.getGeometry().getType()!=PxGeometryType::ePLANE))
+						   ((shape.getFlags() & PxShapeFlag::eSIMULATION_SHAPE) && shape.getGeometry().getType()!=PxGeometryType::ePLANE &&
+						    shape.getGeometry().getType()!=PxGeometryType::eSPHERE &&
+						    shape.getGeometry().getType()!=PxGeometryType::eCAPSULE))
 							return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported static shape for surface simulation.");
 					}
 				}
