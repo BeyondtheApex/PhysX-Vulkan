@@ -10,6 +10,7 @@
 #endif
 #include <PxPhysicsAPI.h>
 #include <geometry/PxConvexCoreGeometry.h>
+#include "SDFCook.h"
 #include <cstdio>
 #include <vector>
 
@@ -483,24 +484,127 @@ static bool primitive(PxPhysics& physics,Context& context,PxCpuDispatcher& cpu,T
     return true;
 }
 
-enum class Series { box,filters,hulls,cores,surfaces };
+// Axial, skewed with rotated nonuniform scaling, fast entry with
+// speculative CCD on and off, and initially penetrating.
+static bool runField(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,
+                     Trace& trace,unsigned test,unsigned field,bool rotated,bool dynamic,bool pin)
+{
+    PxSceneDesc desc(sdk.getTolerancesScale());
+    desc.cpuDispatcher=&cpu;
+    desc.filterShader=PxDefaultSimulationFilterShader;
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+    desc.solverType=tgs?PxSolverType::eTGS:PxSolverType::ePGS;
+    if(tgs) desc.flags|=PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS;
+    desc.gravity=PxVec3(0);
+#ifdef TEST_CUDA
+    desc.cudaContextManager=&ctx;
+    auto* scene=sdk.createScene(desc);
+    auto* system=sdk.createPBDParticleSystem(ctx);
+    auto* user=sdk.createParticleBuffer(count+1,&ctx);
+#else
+    auto* scene=PxCreateVulkanScene(sdk,desc,ctx);
+    auto* system=PxCreateVulkanPBDParticleSystem(sdk,ctx);
+    auto* user=PxCreateVulkanParticleBuffer(sdk,count+1,ctx);
+#endif
+    auto* material=sdk.createPBDMaterial(.2f,0,0,.1f,0,0,0,0,0);
+    auto* rigid=sdk.createMaterial(.5f,.5f,0);
+    const PxQuat q=rotated?PxQuat(.5f*PxPi,PxVec3(0,0,1)):PxQuat(PxIdentity);
+    const PxTransform tr(PxVec3(0),q);
+    auto* wall=dynamic?static_cast<PxRigidActor*>(sdk.createRigidDynamic(tr)):
+                       static_cast<PxRigidActor*>(sdk.createRigidStatic(tr));
+    auto* mesh=scenesdf::cook(field?field-1:0,test==1,sdk.getPhysicsInsertionCallback(),field!=0);
+    if(!mesh || !rigid || !scene || !material || !wall || !system || !user) return false;
+    if(dynamic)
+    {
+        auto* d=wall->is<PxRigidDynamic>();
+        if(pin) d->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,true);
+        d->setMass(1.f);
+        d->setMassSpaceInertiaTensor(PxVec3(1.f));
+        d->setLinearDamping(0.f);
+        d->setAngularDamping(0.f);
+    }
+    PxMeshScale scale=test==1?PxMeshScale(PxVec3(1.25f,.875f,.75f),PxQuat(.31f,PxVec3(0,1,0))):PxMeshScale();
+    auto* shape=sdk.createShape(PxTriangleMeshGeometry(mesh,scale),*rigid,true);
+    if(!shape || !wall->attachShape(*shape) || !scene->addActor(*wall) || !scene->addActor(*system)) return false;
+    system->setSolverIterationCounts(4,1);
+    system->setContactOffset(.125f);
+    system->setRestOffset(.0625f);
+    system->setParticleFlag(PxParticleFlag::eDISABLE_SELF_COLLISION,true);
+    system->setParticleFlag(PxParticleFlag::eENABLE_SPECULATIVE_CCD,test!=3);
+    const PxU32 phase=system->createPhase(material,{});
+    Particles data={};
+    data.position[0]=PxVec4(q.rotate(scale.transform(test==1?PxVec3(1.127f,-.043f,.133f):PxVec3(test==0?1.03125f:test==4?.98f:1.15625f,0,0))),1);
+    data.velocity[0]=PxVec4(q.rotate(PxVec3(test==2 || test==3?-3.f:0.f,0,0)),0);
+    data.phase[0]=phase;
+    if(!transfer(ctx,*user,data,true)) return false;
+    user->setNbActiveParticles(count);
+    user->raiseFlags(PxParticleBufferFlag::eALL);
+    system->addParticleBuffer(user);
+    for(PxU32 f=0;f<8;++f)
+    {
+        PxU32 error=0;
+        if(!scene->simulate(.0625f) || !scene->fetchResults(true,&error) || error) return false;
+        scene->fetchResultsParticleSystem();
+        if(!transfer(ctx,*user,data,false)) return false;
+        const PxVec3 l=dynamic?wall->is<PxRigidDynamic>()->getLinearVelocity():PxVec3(0);
+        const PxVec3 v=data.velocity[0].getXYZ();
+        auto pose=wall->getGlobalPose();
+        if(!data.position[0].isFinite() || !v.isFinite() || !l.isFinite() || !pose.isValid()) return false;
+        const auto& p=data.position[0];
+        const auto& r=pose.q;
+        const auto& c=pose.p;
+        const float values[]={p.x,p.y,p.z,p.w,v.x,v.y,v.z,r.x,r.y,r.z,r.w,c.x,c.y,c.z,l.x,l.y,l.z};
+        if(!trace.sample(values,f)) return false;
+        if(!f && !test)
+        {
+            // Independent sign and frame check, even when generating the oracle.
+            const float dx=p.x-(rotated?0.f:1.03125f),dy=p.y-(rotated?1.03125f:0.f);
+            const bool alongY=rotated && (!field || dynamic);
+            if((alongY?dy:dx)<=.01f || PxAbs(alongY?dx:dy)>1.e-5f || PxAbs(p.z)>1.e-5f ||
+               (dynamic && !pin && !tgs && (alongY?l.y:l.x)>=-.1f)) return false;
+        }
+    }
+    system->release(); user->release(); material->release(); shape->release();
+    wall->release(); mesh->release(); rigid->release(); scene->release();
+    return true;
+}
+
+enum class Series { box,filters,hulls,cores,surfaces,fields };
 static bool suite(PxPhysics& physics,Context& context,PxCpuDispatcher& cpu,Trace& trace,Series series)
 {
     const bool filters=series==Series::filters,hulls=series==Series::hulls;
     const bool cores=series==Series::cores,surfaces=series==Series::surfaces;
+    const bool fields=series==Series::fields;
+    constexpr char sdf[]="PhysX-4f5f4773/SDF/1";
     constexpr char mesh[]="PhysX-4f5f4773/Mesh/1";
     constexpr char core[]="PhysX-4f5f4773/Cores/1";
     constexpr char convex[]="PhysX-4f5f4773/Hulls/1";
     constexpr char box[]="PhysX-4f5f4773/Box/2",pairs[]="PhysX-4f5f4773/PairFlags/4";
-    const char* tag=surfaces?mesh:cores?core:hulls?convex:filters?pairs:box;
-    const size_t bytes=surfaces?sizeof(mesh):cores?sizeof(core):hulls?sizeof(convex):filters?sizeof(pairs):sizeof(box);
+    const char* tag=fields?sdf:surfaces?mesh:cores?core:hulls?convex:filters?pairs:box;
+    const size_t bytes=fields?sizeof(sdf):surfaces?sizeof(mesh):cores?sizeof(core):hulls?sizeof(convex):filters?sizeof(pairs):sizeof(box);
 #ifdef TEST_CUDA
     if(std::fwrite(tag,bytes,1,trace.file)!=1) return false;
 #else
     char header[sizeof(pairs)];
     if(std::fread(header,bytes,1,trace.file)!=1 || std::memcmp(header,tag,bytes)) return false;
 #endif
-    if(surfaces)
+    if(fields)
+    {
+        for(unsigned test=0;test<5;++test)
+        for(unsigned field=test?1u:0u;field<5;++field)
+        for(unsigned actor=0;actor<3;++actor)
+        for(unsigned mode=0;mode<4;++mode)
+        {
+            if(!field && actor==1) continue;
+            if(!runField(physics,context,cpu,(mode&1)!=0,trace,test,field,(mode&2)!=0,actor!=0,actor==2))
+            {
+                std::printf("Particle SDF test %u field %u actor %u mode %u failed\n",test,field,actor,mode);
+                return false;
+            }
+        }
+    }
+    else if(surfaces)
     {
         for(PxU32 variant=0;variant<20;++variant)
             for(PxU32 i=0;i<10;++i)
@@ -600,7 +704,8 @@ static bool suite(PxPhysics& physics,Context& context,PxCpuDispatcher& cpu,Trace
     else if(!primitive(physics,context,cpu,trace,PxGeometryType::eBOX)) return false;
 #ifndef TEST_CUDA
     if(std::fgetc(trace.file)!=EOF || std::ferror(trace.file)) return false;
-    if(surfaces) std::printf("Particle public meshes: 960 CUDA frames, 640 heightfield frames, 320 reinsert frames, max %.9g\n",trace.peak);
+    if(fields) std::printf("Particle public SDF: 1984 CUDA frames, 33728 components, max %.9g\n",trace.peak);
+    else if(surfaces) std::printf("Particle public meshes: 960 CUDA frames, 640 heightfield frames, 320 reinsert frames, max %.9g\n",trace.peak);
     else if(cores) std::printf("Particle public cores: 3360 CUDA frames, max %.9g\n",trace.peak);
     else if(hulls) std::printf("Particle public hulls: 896 CUDA frames, max %.9g\n",trace.peak);
     else if(filters) std::printf("Particle public primitives: 256 CUDA frames, max %.9g\n",trace.peak);
@@ -609,7 +714,7 @@ static bool suite(PxPhysics& physics,Context& context,PxCpuDispatcher& cpu,Trace
     return true;
 }
 
-bool compareScenes(PxPhysics& physics,Context& context,const char* box,const char* pairs,const char* hulls,const char* cores,const char* surfaces)
+bool compareScenes(PxPhysics& physics,Context& context,const char* box,const char* pairs,const char* hulls,const char* cores,const char* surfaces,const char* fields)
 {
     auto* cpu=PxDefaultCpuDispatcherCreate(2);
     if(!cpu) return false;
@@ -619,8 +724,8 @@ bool compareScenes(PxPhysics& physics,Context& context,const char* box,const cha
     constexpr auto mode="rb";
 #endif
     bool ok=true;
-    const char* paths[]={box,pairs,hulls,cores,surfaces};
-    for(int i=0;i<5 && ok;++i)
+    const char* paths[]={box,pairs,hulls,cores,surfaces,fields};
+    for(int i=0;i<6 && ok;++i)
     {
         Trace trace={};
         if(fopen_s(&trace.file,paths[i],mode)!=0) {ok=false; break;}
@@ -635,7 +740,7 @@ bool compareScenes(PxPhysics& physics,Context& context,const char* box,const cha
 #ifdef TEST_CUDA
 int main(int argc,char** argv)
 {
-    if(argc!=6) return 1;
+    if(argc!=7) return 1;
     PxDefaultAllocator allocator;
     PxDefaultErrorCallback errors;
     auto* foundation=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,errors);
@@ -647,8 +752,8 @@ int main(int argc,char** argv)
     } module;
     PxSetPhysXGpuLoadHook(&module);
     auto* context=PxCreateCudaContextManager(*foundation,PxCudaContextManagerDesc());
-    const bool ok=physics && context && compareScenes(*physics,*context,argv[1],argv[2],argv[3],argv[4],argv[5]);
-    if(ok) std::puts("Particle box CUDA: 112 public scene frames and 704 filter/lifecycle/primitive frames and 896 hull frames and 3360 core frames and 960 mesh frames and 640 heightfield frames");
+    const bool ok=physics && context && compareScenes(*physics,*context,argv[1],argv[2],argv[3],argv[4],argv[5],argv[6]);
+    if(ok) std::puts("Particle box CUDA: 112 public scene frames and 704 filter/lifecycle/primitive frames and 896 hull frames and 3360 core frames and 960 mesh frames and 640 heightfield frames and 1984 SDF suite frames");
     if(context) context->release();
     if(physics) physics->release();
     foundation->release();
@@ -661,6 +766,7 @@ bool particlePublicScenes(PxPhysics& physics,PxVulkanContext& context,const char
     const std::string file(path),folder=file.substr(0,file.find_last_of("/\\")+1);
     return compareScenes(physics,context,(folder+"particle-box-v2.ref").c_str(),
                          (folder+"particle-pair-modes-v4.ref").c_str(),(folder+"particle-hulls-v1.ref").c_str(),
-                         (folder+"particle-cores-v1.ref").c_str(),(folder+"particle-meshes-v1.ref").c_str());
+                         (folder+"particle-cores-v1.ref").c_str(),(folder+"particle-meshes-v1.ref").c_str(),
+                         (folder+"particle-sdf-v1.ref").c_str());
 }
 #endif

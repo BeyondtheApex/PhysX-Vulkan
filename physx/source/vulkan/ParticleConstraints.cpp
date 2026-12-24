@@ -56,7 +56,7 @@ bool ParticleConstraints::prepare(VkCommandBuffer target,const ParticlePrimitive
     const bool tgs=(g.flags&ParticleGrid::eTGS)!=0;
     p={0,0,g.capacity,live,pairs.limit,PxU32(ParticlePrimitives::first(live)),batch.nodes,batch.slots,
        batch.links,g.groups,g.materials,g.materialStride,PxU32(tgs),0,it.dt,
-       tgs?PxMin(.7f,it.coefficient):it.coefficient,rest,(pairs.limit+127)/128,0,0,0,it.coefficient,PxU32(pairs.meshCount!=0)};
+       tgs?PxMin(.7f,it.coefficient):it.coefficient,rest,(pairs.limit+127)/128,0,0,0,it.coefficient,PxU32(pairs.meshCount || pairs.fieldCount)};
     if(!pipeline)
     {
         static const PxU32 code[]={

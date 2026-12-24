@@ -10,12 +10,12 @@ struct PrimitiveChecks
     static constexpr U size=2049,cap=16643;
     vk::ComputePass& owner;
     vk::ParticlePrimitives pass;
-    vk::Buffer shapes,state,status,output,boundary;
+    vk::Buffer shapes,state,status,output,boundary,atlas;
     using Prim=vk::ParticlePrimitives;
     explicit PrimitiveChecks(vk::ComputePass& queue):owner(queue),pass(queue.ctx) {}
     ~PrimitiveChecks()
     {
-        for(auto* b:{&shapes,&state,&status,&output,&boundary}) b->destroy(owner.device);
+        for(auto* b:{&shapes,&state,&status,&output,&boundary,&atlas}) b->destroy(owner.device);
     }
     static void tetra(U* mesh)
     {
@@ -123,6 +123,91 @@ struct PrimitiveChecks
            !reject(instances[1].offset,records+1) || !reject(batch.meshRecords,records) ||
            !reject(list[0].linkData,1) || !submit(true)) return false;
         std::puts("Particle meshes: BV32, six contacts, mixed packets, diffuse, overflow and retry passed");
+        return true;
+    }
+    // Reuse the BV32 layers from surfaces(). Put the height field first
+    // in the packet to distinguish instance order from contact order.
+    bool mixedFields()
+    {
+        constexpr U live=257,instances=8,shapesCount=instances+2;
+        constexpr U oneWay=0xfffffffeu,stationary=0xffffffffu;
+        if(!atlas.create(owner.ctx,4*(19+125),true)) return false;
+        auto* a=static_cast<U*>(atlas.mapped);
+        std::fill_n(a,19,0u);
+        a[1]=2;
+        a[2]=a[3]=a[4]=word(-.3125f);
+        a[5]=word(.125f);
+        a[6]=a[7]=a[8]=5;
+        a[10]=19;
+        for(U i=0;i<125;++i) a[19+i]=word((float(i%5)-2)*.125f);
+        auto* hf=static_cast<U*>(boundary.mapped)+4*61;
+        hf[0]=0x48460001u; hf[1]=hf[2]=2; hf[3]=4;
+        std::fill_n(hf+4,4,0u);
+        const PxVec4 identity(0,0,0,1),unit(1,1,1,0);
+        auto* list=static_cast<vk::ParticlePrimitive*>(shapes.mapped);
+        auto* inst=reinterpret_cast<vk::ParticleHull*>(list+shapesCount);
+        list[0]={PxVec4(-.25f,0,-.25f,0),identity,unit,9,29,stationary,0};
+        list[1]={PxVec4(0.f),identity,unit,8,28,stationary,1};
+        inst[0]={identity,0,61,0,0};
+        inst[1]={identity,1,1,0,0};
+        for(U h=0;h<instances;++h)
+        {
+            list[h+2]={PxVec4(0.f),identity,unit,vk::ParticlePrimitive::sdfMesh,30+h,h==7?42:stationary,h};
+            inst[h+2]={identity,2+h,0,0,0};
+        }
+        auto* pos=static_cast<PxVec4*>(state.mapped);
+        auto* dst=static_cast<U*>(output.mapped);
+        auto& error=*static_cast<U*>(status.mapped);
+        vk::ParticlePrimitiveBatch batch={shapes,shapesCount,output,live*15,0,0,false,&boundary,2,63,&atlas,instances,1};
+        auto submit=[&](bool diffuse,U fault=0,U prior=0){
+            error=prior;
+            for(U i=0;i<live;++i)
+                pos[i]=pos[2*cap+i]=PxVec4(i==128?4.f:.03125f,.03125f,0,1);
+            // The far particle only sees the translated fields if their
+            // local x coordinate is close to zero.
+            const U guard=U(Prim::words(live,batch.limit,instances));
+            dst[guard]=0x7f88aa55u;
+            if(!owner.begin() || !pass.record(owner.cmd,batch,state,status,cap,live,.125f,.0625f,true,true,diffuse) ||
+               !owner.finish() || error!=fault || dst[guard]!=0x7f88aa55u) return false;
+            if(fault) return std::memcmp(pos,pos+2*cap,live*16)==0;
+            const U hits=diffuse?12u:15u;
+            if(dst[1]!=hits*(live-1)) return false;
+            for(U i=0;i<live;++i)
+            {
+                const U first=dst[4+i],end=dst[5+i];
+                if(end>dst[1] || end-first!=(i==128?0u:hits)) return false;
+                PxVec4 expected=pos[2*cap+i];
+                for(U j=0;j<end-first;++j)
+                {
+                    const auto* pair=dst+Prim::first(live)+8*(first+j);
+                    PxVec4 hit;
+                    std::memcpy(&hit,pair,16);
+                    const bool last=j==hits-1;
+                    if(!hit.isFinite() || pair[4]!=i || pair[5]!=(j<6?28:last?29:30+j-6) ||
+                       pair[6]!=(j==13?42:stationary) || pair[7]!=(!diffuse && j<12?oneWay:0) ||
+                       (j>=6 && hit!=PxVec4(last?0.f:1.f,last?1.f:0.f,0,-.03125f))) return false;
+                    if(diffuse) expected-=PxVec4(hit.getXYZ()*hit.w,0);
+                }
+                if(pos[i]!=expected) return false;
+            }
+            return true;
+        };
+        if(!submit(false) || !submit(true,Prim::overflow) || !submit(true,4,4)) return false;
+        batch.limit=(live-1)*15-1;
+        if(!submit(false,Prim::overflow)) return false;
+        ++batch.limit;
+        list[7].centerContact.x=list[8].centerContact.x=8.f;
+        if(!submit(true)) return false;
+        a[1]=0;
+        if(!submit(true,Prim::invalid)) return false;
+        a[1]=2;
+        inst[3].offset=1;
+        if(!submit(true,Prim::invalid)) return false;
+        inst[3].offset=0;
+        if(!submit(true)) return false;
+        list[7].centerContact.x=list[8].centerContact.x=0.f;
+        if(!submit(false)) return false;
+        std::puts("Particle SDF: mixed BV32, static spill, dynamic, heightfield, diffuse and recovery passed");
         return true;
     }
     bool cores()
@@ -541,6 +626,6 @@ struct PrimitiveChecks
         if(total!=65568 || hits!=21378 || bad || changed ||
            different[0] || different[1] || different[2] || different[3]) return false;
         std::printf("Particle primitives: %u CUDA queries, %u contacts, 131 tiles, overflow, invalid shapes and recovery passed\n",total,hits);
-        return cores() && surfaces() && hulls() && bound(false) && bound(true);
+        return cores() && surfaces() && mixedFields() && hulls() && bound(false) && bound(true);
     }
 };

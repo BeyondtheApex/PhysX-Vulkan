@@ -12,18 +12,21 @@ class PxPBDParticleSystem;
 namespace vk {
 void detachVolume(PxPBDParticleSystem&);
 class SceneMeshes;
+class SceneSDF;
 struct SceneParticles
 {
     PxArray<ParticleActor*> systems;
     Context& ctx;
     SceneMeshes& cache;
+    SceneSDF& sdf;
+    bool needsAtlas=false;
     ParticleBatch batch;
     ParticleIsland island;
     Buffer table,prescribed;
     PxArray<ParticleBatch::Entry> entries;
     const PxU32 limit;
     bool contacts=false,needsPrediction=false,predicted=false,inFlight=false;
-    SceneParticles(Context& device,SceneMeshes& meshes,PxU32 maxContacts):ctx(device),cache(meshes),island(device),limit(maxContacts) {}
+    SceneParticles(Context& device,SceneMeshes& meshes,SceneSDF& atlas,PxU32 maxContacts):ctx(device),cache(meshes),sdf(atlas),island(device),limit(maxContacts) {}
     ~SceneParticles() { cancel(); table.destroy(ctx.device); prescribed.destroy(ctx.device); }
     bool collect(const PxsContactManager&,PxsContext&);
     bool configure(const Buffer& status,const PxVec3&,float,bool,bool);

@@ -11,7 +11,7 @@ struct ParticlePrimitive
 {
     // Core tags use coreBase + PxConvexCore::Type. Lengths on X and
     // box dimensions are half-extents. Keep the link identity independent.
-    enum : PxU32 { coreBase=0x100u };
+    enum : PxU32 { sdfMesh=0x200u,coreBase=0x100u };
     PxVec4 centerContact,rotation,dimensionsRest;
     // For convex meshes linkData indexes ParticleHull, which holds the link tag.
     // Preserve both halves of PxNodeIndex without requiring shaderInt64.
@@ -36,6 +36,10 @@ struct ParticlePrimitiveBatch
     // descriptors sit directly after the convex instance descriptors.
     const Buffer* surfaces=nullptr;
     PxU32 meshCount=0,meshRecords=0;
+    // SDF instances follow ordinary mesh instances. Offsets are scene
+    // shape slots, independent of atlas relocations or mapped addresses.
+    const Buffer* atlas=nullptr;
+    PxU32 fieldCount=0,fieldSlots=0;
     static PxU64 shapeBytes(PxU32 n,PxU32 hulls,PxU32 records,PxU32 meshes=0)
     { return 64ull*n+16ull*(130ull*hulls+2ull*meshes+records); }
 };
@@ -56,17 +60,18 @@ class ParticlePrimitives
         explicit Pass(Context& context):ComputePass(context) {}
     };
     Pass primitivePass,corePass;
-    ComputePass depthPass,meshPass;
+    ComputePass depthPass,meshPass,fieldPass;
     bool recordBatch(VkCommandBuffer,const ParticlePrimitiveBatch&,const Buffer&,const Buffer&,
                      PxU32,PxU32,float,float,bool,bool,bool,
                      const ParticlePrimitiveBoundary*,const ParticlePrimitiveBatch*);
 public:
-    explicit ParticlePrimitives(Context& context):primitivePass(context),corePass(context),depthPass(context),meshPass(context) {}
+    explicit ParticlePrimitives(Context& context):primitivePass(context),corePass(context),depthPass(context),meshPass(context),fieldPass(context) {}
     enum : PxU32 { invalid=0x01000000,overflow=0x02000000 };
     // CSR: error, total, two reserved, live+1 offsets, tile scratch,
     // then float4 normal/separation and uint4 particle/shape/node/linkData.
     static PxU64 first(PxU32 live) { return 5ull+live+(PxU64(live)+127)/128; }
-    static PxU64 words(PxU32 live,PxU32 limit) { return first(live)+8ull*limit; }
+    static PxU64 words(PxU32 live,PxU32 limit,PxU32 fields=0)
+    { return first(live)+8ull*limit+(fields?2ull*live:0ull); }
     // Primary input is sorted. Diffuse uses the original flat order and
     // receives one-way corrections before advection. One recording per fence.
     bool record(VkCommandBuffer target,const ParticlePrimitiveBatch& batch,const Buffer& state,const Buffer& status,

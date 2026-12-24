@@ -233,7 +233,7 @@ public:
           pgs(desc.solverType==PxSolverType::ePGS),
           frictionEveryIteration(desc.flags & PxSceneFlag::eENABLE_FRICTION_EVERY_ITERATION),
           reportAccelerations(desc.flags & PxSceneFlag::eENABLE_BODY_ACCELERATIONS),
-          particles(np.ctx,geometryCache,desc.gpuDynamicsConfig.maxParticleContacts)
+          particles(np.ctx,geometryCache,sdf,desc.gpuDynamicsConfig.maxParticleContacts)
     {
         mMaxSolverConstraintSize=0;
         mSimulationController=NULL;
@@ -759,6 +759,9 @@ bool SceneDynamics::collide()
     }
     const bool particleMeshes=!meshes.size() && !sdfPairs.size() && geometryCache.size();
     if(ok && particleMeshes) ok=geometryCache.record(np.cmd);
+    // A rigid SDF pair already prepared the shared atlas in collideSdf.
+    const bool particleFields=particles.needsAtlas && !sdfPairs.size();
+    if(ok && particleFields) ok=sdf.recordAtlas(np.cmd);
     ok=ok && scenePoses.record(np.cmd,sceneShapes.output(),buffers[PoseUpload],buffers[Poses]) && np.record(np.cmd,stream);
     if(ok && meshes.size())
     {
@@ -774,6 +777,7 @@ bool SceneDynamics::collide()
     }
     ok=ok && np.finish();
     if(ok && particleMeshes) ok=geometryCache.publish();
+    if(ok && particleFields) sdf.publishAtlas();
     old.destroy(np.device);
     if(!ok) return false;
     const PxU32 status=*static_cast<PxU32*>(buffers[NpStatus].mapped);

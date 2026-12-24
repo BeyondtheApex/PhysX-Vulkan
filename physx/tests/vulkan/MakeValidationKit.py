@@ -90,7 +90,11 @@ def main():
     with meshes.open("rb") as f:
         if meshes.stat().st_size != 121622 or f.read(22) != b"PhysX-4f5f4773/Mesh/1\0":
             raise SystemExit("Unexpected particle mesh reference format")
-    manifest = {"format": 15, "base": BASE, "candidate": candidate,
+    fields = files["ref/particle-sdf-v1.ref"]
+    with fields.open("rb") as f:
+        if fields.stat().st_size != 134933 or f.read(21) != b"PhysX-4f5f4773/SDF/1\0":
+            raise SystemExit("Unexpected particle SDF reference format")
+    manifest = {"format": 16, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

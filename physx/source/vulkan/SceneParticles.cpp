@@ -2,6 +2,7 @@
 #include "SceneParticles.h"
 #include "ConvexHull.h"
 #include "SceneMeshes.h"
+#include "SceneSDF.h"
 #include "geometry/PxTriangleMeshGeometry.h"
 #include "geometry/PxHeightFieldGeometry.h"
 #include "geometry/PxConvexCoreGeometry.h"
@@ -46,6 +47,7 @@ public:
     ConvexHulls hulls;
     struct Surface { PxRefCounted* mesh; ParticleHull instance; };
     PxArray<Surface> surfaces;
+    PxArray<ParticleHull> fields;
     explicit ParticleVolume(Sc::Scene& scene,NpPBDParticleSystem& owner)
         :GPUActorSim(scene,owner.getCore(),&owner.getCore().getShapeCore()),actor(owner)
     {
@@ -74,6 +76,7 @@ public:
         instances.clear();
         hulls.clear();
         surfaces.clear();
+        fields.clear();
         if(!leaf || !leaf[15] || actor.getCore().getFlags()&PxParticleFlag::eDISABLE_RIGID_COLLISION)
         {
             destroyLowLevelVolume();
@@ -105,7 +108,7 @@ public:
         const VkBufferCopy region={0,0,uploadBytes};
         vkCmdCopyBuffer(cmd,shapes.handle,deviceShapes.handle,1,&region);
     }
-    bool bind(const Buffer& table,PxU32 nodes,PxU32 slots,PxU32 capacity,const SceneMeshes& cache)
+    bool bind(const Buffer& table,PxU32 nodes,PxU32 slots,PxU32 capacity,const SceneMeshes& cache,const SceneSDF& sdf)
     {
         const PxU32 count=candidates.size();
         if(!count) return true;
@@ -113,18 +116,18 @@ public:
         auto& ctx=state.bindings.context();
         auto& step=state.step;
         const PxU32 live=state.current.nbParticles;
-        const PxU32 nm=surfaces.size();
+        const PxU32 nm=surfaces.size(),nf=fields.size();
         const PxU64 perParticle=PxU64(count)+5ull*nm;
         const PxU32 limit=PxU32(PxMin(PxU64(capacity),perParticle*live));
         const PxU32 nh=instances.size(),records=hulls.size();
-        const PxU64 bytes=ParticlePrimitiveBatch::shapeBytes(count,nh,records,nm);
+        const PxU64 bytes=ParticlePrimitiveBatch::shapeBytes(count,nh,records,nm+nf);
         const PxU64 inputBytes=bytes-128ull*nh*sizeof(PxVec4);
         if(!reserve(ctx,shapes,inputBytes,true) || (nh && !reserve(ctx,deviceShapes,bytes)) ||
-           !reserve(ctx,contacts,4*ParticlePrimitives::words(live,limit)) ||
+           !reserve(ctx,contacts,4*ParticlePrimitives::words(live,limit,nf)) ||
            !reserve(ctx,rows,4*ParticleConstraintBatch::words(limit,slots))) return false;
         auto* dst=static_cast<ParticlePrimitive*>(shapes.mapped);
         PxMemCopy(dst,candidates.begin(),sizeof(*dst)*count);
-        if(nh || nm)
+        if(nh || nm || nf)
         {
             auto* descriptors=reinterpret_cast<ParticleHull*>(dst+count);
             if(nh) PxMemCopy(descriptors,instances.begin(),sizeof(*descriptors)*nh);
@@ -135,14 +138,16 @@ public:
                 if(instance.offset>=cache.size()) return false;
                 descriptors[nh+m]=instance;
             }
+            if(nf) PxMemCopy(descriptors+nh+nm,fields.begin(),sizeof(*descriptors)*nf);
             if(nh)
             {
-                hulls.copyTo(descriptors+nh+nm);
+                hulls.copyTo(descriptors+nh+nm+nf);
                 uploadBytes=inputBytes;
             }
         }
         const auto& packet=nh?deviceShapes:shapes;
-        primary={packet,count,contacts,limit,nh,records,hasCores,nm?&cache.buffer():nullptr,nm,nm?cache.size():0u};
+        primary={packet,count,contacts,limit,nh,records,hasCores,nm?&cache.buffer():nullptr,nm,nm?cache.size():0u,
+                 nf?&sdf.fields():nullptr,nf,nf?sdf.fieldSlots():0u};
         constraints={table,rows,nodes,slots,0};
         step.primitives=&primary;
         step.constraints=&constraints;
@@ -150,7 +155,7 @@ public:
         if(extra)
         {
             const PxU32 d=PxU32(PxMin(PxU64(capacity),perParticle*extra));
-            if(!reserve(ctx,spray,4*ParticlePrimitives::words(extra,d))) return false;
+            if(!reserve(ctx,spray,4*ParticlePrimitives::words(extra,d,nf))) return false;
             diffuse=primary;
             diffuse.contacts=spray;
             diffuse.limit=d;
@@ -237,8 +242,22 @@ bool SceneParticles::collect(const PxsContactManager& cm,PxsContext& ll)
         {
             static_assert(PxGeometryType::eTRIANGLEMESH==8,"particle surface layout");
             const auto& mesh=static_cast<const PxTriangleMeshGeometry&>(g);
-            // Signed distance fields have a distinct CUDA narrow phase.
-            if(!mesh.isValid() || mesh.triangleMesh->getSDF() || !cache.collect(mesh.triangleMesh)) return false;
+            if(!mesh.isValid()) return false;
+            if(mesh.triangleMesh->getSDF())
+            {
+                const PxU32 slot=sdf.indexOf(shape.getCore());
+                auto& list=volume.fields;
+                tag=list.size();
+                if(slot==PX_MAX_U32 || (tag==list.capacity() &&
+                   (tag>PX_MAX_U32/2 || !list.reserve(PxMax(8u,tag*2))))) return false;
+                const auto& q=mesh.scale.rotation;
+                list.pushBack(ParticleHull{PxVec4(q.x,q.y,q.z,q.w),volume.candidates.size(),slot,0,0});
+                geometry=ParticlePrimitive::sdfMesh;
+                size=mesh.scale.scale;
+                needsAtlas=true;
+                break;
+            }
+            if(!cache.collect(mesh.triangleMesh)) return false;
             auto& list=volume.surfaces;
             tag=list.size();
             if(tag==list.capacity() && (tag>PX_MAX_U32/2 || !list.reserve(PxMax(8u,tag*2)))) return false;
@@ -295,7 +314,7 @@ bool SceneParticles::capture(NpScene& scene,PxPBDParticleSystem* const* list,PxU
 {
     cancel();
     systems.clear();
-    contacts=needsPrediction=false;
+    contacts=needsPrediction=needsAtlas=false;
     positions=velocities=0;
     if(!systems.reserve(count)) return reject("cannot allocate the system list");
     for(PxU32 i=0;i<count;++i)
@@ -452,7 +471,7 @@ bool SceneParticles::bind(PxU32 nodes,PxU32 slots,const IG::IslandSim* sim)
         }
     }
     for(auto* s:systems)
-        if(!s->volume->bind(input,nodes,slots,limit,cache)) return false;
+        if(!s->volume->bind(input,nodes,slots,limit,cache,sdf)) return false;
     return true;
 }
 

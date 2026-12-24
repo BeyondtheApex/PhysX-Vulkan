@@ -6,6 +6,7 @@ struct Push
     uint diffuse;
     float offset,invRadius,spiky1,ceiling;
     uint hulls,topology,meshes,records;
+    uint fields,slots,atlasWords;
 };
 struct Shape { float4 center,rotation,dimensions; uint4 id; };
 [[vk::push_constant]] ConstantBuffer<Push> p;
@@ -13,6 +14,8 @@ struct Shape { float4 center,rotation,dimensions; uint4 id; };
 [[vk::binding(1,0)]] RWStructuredBuffer<uint4> packet;
 #ifdef PX_PARTICLE_MESH
 [[vk::binding(2,0)]] StructuredBuffer<uint4> geometry;
+#elif defined(PX_PARTICLE_SDF)
+[[vk::binding(2,0)]] StructuredBuffer<uint> atlas;
 #else
 [[vk::binding(2,0)]] RWStructuredBuffer<uint> status;
 #endif
@@ -59,7 +62,9 @@ Shape readShape(uint index)
     return s;
 }
 uint instanceBase(uint h) { return 4*p.count+2*h; }
-uint topologyBase() { return instanceBase(p.hulls+p.meshes); }
+static const uint SDF_MESH=0x200u;
+uint fieldScratch(uint i) { return p.base+8*p.limit+2*i; }
+uint topologyBase() { return instanceBase(p.hulls+p.meshes+p.fields); }
 uint features(uint h) { return topologyBase()+p.topology+128*h; }
 float3 scaledDirection(float3 v,float4 rotation,float3 scale)
 {
@@ -285,12 +290,14 @@ uint generate(uint i,uint first,uint end,bool write)
     float sweep=sqrt(lengthSq(offset));
     if(!all(isfinite(center)) || !isfinite(sweep)) { fail(INVALID); return 0; }
     uint count=0;
-#ifdef PX_PARTICLE_MESH
     uint oneWay=0;
-#endif
-    for(uint k=0;k<p.count;++k)
+    for(uint k=0;k<p.count && p.count!=p.fields;++k)
     {
         Shape s=readShape(k);
+        if(s.id.x==SDF_MESH) continue;
+#ifdef PX_PARTICLE_MESH
+        if(write && p.fields!=0 && s.id.x==9) continue;
+#endif
         float radius=sweep+(p.contact+s.center.w);
         float4 hit;
         if(!isfinite(radius)) { fail(INVALID); continue; }
@@ -329,9 +336,33 @@ uint generate(uint i,uint first,uint end,bool write)
         }
         ++count;
     }
+    // The atlas and BV32 passes share binding 2. Reserve a contiguous
+    // interval after triangles, before height fields. Carry the static
+    // contact budget across dispatches in the high nibble of each word.
+    if(p.fields!=0)
+    {
+        uint temp=fieldScratch(i),packed=dst[temp],n=packed&0x0fffffffu;
+        if(write)
+        {
+            if(first+count>end || n>end-(first+count)) { fail(OVERFLOW); return 0; }
+            dst[temp+1]=(first+count)|(oneWay<<28);
+            oneWay=min(12u,oneWay+(packed>>28));
+        }
+        count+=n;
+#ifdef PX_PARTICLE_MESH
+        if(write) for(uint h=0;h<p.meshes;++h)
+        {
+            uint idx=packet[instanceBase(p.hulls+h)+1].x;
+            if(idx>=p.count) { fail(INVALID); return 0; }
+            Shape s=readShape(idx);
+            if(s.id.x==9)
+                count+=surfaceContacts(s,i,origin,center,sweep+(p.contact+s.center.w),first+count,end,true,oneWay);
+        }
+#endif
+    }
     return count;
 }
-#ifndef PX_CORE_DEPTH
+#if !defined(PX_CORE_DEPTH) && !defined(PX_PARTICLE_SDF)
 [numthreads(128,1,1)]
 void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
@@ -346,7 +377,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
         {
             uint old;
             InterlockedOr(status[0],dst[0],old);
-            if(p.meshes!=0) dst[2]=old|dst[0];
+            if(p.meshes!=0 || p.fields!=0) dst[2]=old|dst[0];
         }
         return;
     }
@@ -370,8 +401,17 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
             if((s.id.x==9 && any(s.dimensions.xyz<=0)) || info.x!=i || info.y>=p.records || info.w!=0 || any(s.dimensions.xyz==0.f) ||
                !all(isfinite(r)) || abs(dot(r,r)-1.f)>.00201f) fail(INVALID);
         }
+        if(s.id.x==SDF_MESH)
+        {
+            if(s.id.w>=p.fields) { fail(INVALID); return; }
+            uint inst=instanceBase(p.hulls+p.meshes+s.id.w);
+            float4 r=asfloat(packet[inst]);
+            uint4 info=packet[inst+1];
+            if(info.x!=i || info.y>=p.slots || info.w!=0 || any(s.dimensions.xyz==0.f) ||
+               !all(isfinite(r)) || abs(dot(r,r)-1.f)>.00201f) fail(INVALID);
+        }
         float4 a=s.dimensions,q=s.rotation;
-        if((s.id.x>3 && s.id.x!=5 && s.id.x!=8 && s.id.x!=9 && !validCore(s.id.x,a.xyz)) || !all(isfinite(s.center)) || !all(isfinite(q)) || !all(isfinite(a)) ||
+        if((s.id.x>3 && s.id.x!=5 && s.id.x!=8 && s.id.x!=9 && s.id.x!=SDF_MESH && !validCore(s.id.x,a.xyz)) || !all(isfinite(s.center)) || !all(isfinite(q)) || !all(isfinite(a)) ||
            abs(dot(q,q)-1.0f)>0.00201f || s.center.w<0.0f || !isfinite(p.rest+a.w) ||
            (s.id.x==0 && a.x<=0.0f) || (s.id.x==2 && (a.x<0.0f || a.y<=0.0f)) ||
            (s.id.x==3 && any(a.xyz<=0.0f))) fail(INVALID);

@@ -239,10 +239,10 @@ static bool planBodyGroups(const ParticleBatch::Entry* entries,PxU32 count,const
     });
     // Prevent an output stream from overwriting another system's
     // rows, source geometry, body table or publication status.
-    enum Role { unique,geometry,table,surface };
+    enum Role { unique,geometry,table,surface,atlas };
     struct Use { const Buffer* buffer; Role role; };
     PxArray<Use> uses;
-    if(count>(PX_MAX_U32-2)/8 || !uses.reserve(2+8*count)) return false;
+    if(count>(PX_MAX_U32-2)/10 || !uses.reserve(2+10*count)) return false;
     uses.pushBack(Use{&cache,unique});
     uses.pushBack(Use{&status,unique});
     for(PxU32 i=0;i<count;++i)
@@ -255,6 +255,7 @@ static bool planBodyGroups(const ParticleBatch::Entry* entries,PxU32 count,const
             uses.pushBack(Use{&list->shapes,geometry});
             uses.pushBack(Use{&list->contacts,unique});
             if(list->surfaces) uses.pushBack(Use{list->surfaces,surface});
+            if(list->atlas) uses.pushBack(Use{list->atlas,atlas});
         }
         if(!step.constraints) continue;
         if(!step.primitives || step.constraints->links) return false;
