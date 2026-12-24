@@ -42,6 +42,9 @@
 #include "ScConstraintCore.h"
 #include "ScConstraintSim.h"
 #include "DyIslandManager.h"
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "vulkan/SceneDynamics.h"
+#endif
 
 using namespace physx;
 using namespace Cm;
@@ -1929,6 +1932,12 @@ namespace
 void Sc::Scene::beforeSolver(PxBaseTask* continuation)
 {
 	PX_PROFILE_ZONE("Sim.updateForces", mContextId);
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	// The worker tasks below consume per-step impulses and non-retained
+	// forces even if a later FEM contact capacity check rejects the step.
+	const bool preserveLoads=isUsingVulkanDynamics() &&
+		vk::beginFemLoads(*mDynamicsContext,mDirtyArticulationSims.getEntries(),mDirtyArticulationSims.size());
+#endif
 
 	// Note: For contact notifications it is important that force threshold checks are done after new/lost touches have been processed
 	//       because pairs might get added to the list processed below
@@ -1987,6 +1996,10 @@ void Sc::Scene::beforeSolver(PxBaseTask* continuation)
 					mVelocityModifyMap.reset(i);
 			}
 			task->mNumBodies = count;
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+			if(preserveLoads)
+				vk::saveFemRigidLoads(*mDynamicsContext,task->mBodies,count);
+#endif
 			startTask(task, continuation);
 		}
 	}
@@ -2549,6 +2562,11 @@ void Sc::Scene::postSolver(PxBaseTask* /*continuation*/)
 	}
 
 	mDynamicsContext->getExternalRigidAccelerations().clearAll();
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	// Restore only after the normal articulation and acceleration cleanup.
+	if(isUsingVulkanDynamics())
+		vk::finishFemLoads(*mDynamicsContext);
+#endif
 
 	//afterIntegration(continuation);
 }

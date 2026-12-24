@@ -9,6 +9,7 @@
 #include "NpScene.h"
 #include "NpRigidDynamic.h"
 #include "ScBodySim.h"
+#include "ScArticulationSim.h"
 #include "SceneArticulations.h"
 #include "SceneRead.h"
 #include "SceneD6Read.h"
@@ -284,6 +285,27 @@ public:
     bool femOverflow=false,surfaceCompleted=false;
     struct KinematicInput { Sc::BodyCore* body; PxVec3 linear,angular; };
     PxArray<KinematicInput> kinematicInputs;
+    struct PendingLoad
+    {
+        Sc::BodySim* body;
+        PxVec3 linearPerSec,angularPerSec,linearPerStep,angularPerStep;
+        PxVec3 linear,angular;
+        bool acceleration,impulse,direct;
+    };
+    PxArray<PendingLoad> pendingLoads;
+    void saveLoad(Sc::BodySim& body)
+    {
+        const bool acceleration=body.readVelocityModFlag(Sc::VMF_ACC_DIRTY);
+        const bool impulse=body.readVelocityModFlag(Sc::VMF_VEL_DIRTY);
+        if(!acceleration && !impulse) return;
+        const auto* state=body.getSimStateData(false);
+        if(!state) return;
+        const auto& core=body.getBodyCore();
+        const auto& v=*state->getVelocityModData();
+        if(!pendingLoads.pushBack({&body,v.linearPerSec,v.angularPerSec,v.linearPerStep,v.angularPerStep,core.getLinearVelocity(),
+            core.getAngularVelocity(),acceleration,impulse,body.readInternalFlag(Sc::ActorSim::BF_VULKAN_ACCELERATION)!=0}))
+            fail("FEM load snapshot");
+    }
     void saveFemKinematics(Sc::BodyCore* const* bodies,PxU32 count)
     {
         if(!surfaces.active() && !volumes.hasFrame()) return;
@@ -1912,6 +1934,43 @@ bool femCapacityExceeded(Dy::Context& dynamics)
 void saveFemKinematics(Dy::Context& dynamics,Sc::BodyCore* const* bodies,PxU32 count)
 {
     static_cast<SceneDynamics&>(dynamics).saveFemKinematics(bodies,count);
+}
+bool beginFemLoads(Dy::Context& dynamics,Sc::ArticulationSim* const* trees,PxU32 count)
+{
+    auto& d=static_cast<SceneDynamics&>(dynamics);
+    if(!d.surfaces.active() && !d.volumes.hasFrame()) return false;
+    for(PxU32 t=0;t<count;t++)
+        for(PxU32 i=0;i<trees[t]->getNbBodies();i++) d.saveLoad(*trees[t]->getBodies()[i]);
+    return true;
+}
+void saveFemRigidLoads(Dy::Context& dynamics,PxsRigidBody* const* bodies,PxU32 count)
+{
+    // Reuse the already gathered active, modified bodies. No additional
+    // island scan or node-indexed allocation is needed.
+    auto& d=static_cast<SceneDynamics&>(dynamics);
+    for(PxU32 i=0;i<count;i++)
+        d.saveLoad(*Sc::BodyCore::getCore(bodies[i]->getCore()).getSim());
+}
+void finishFemLoads(Dy::Context& dynamics)
+{
+    auto& d=static_cast<SceneDynamics&>(dynamics);
+    if(d.femOverflow)
+    {
+        for(const auto& saved:d.pendingLoads)
+        {
+            auto& body=*saved.body;
+            // Without acceleration reports SDK forces can modify CPU
+            // velocity before upload. Direct loads use a separate buffer.
+            auto& core=body.getBodyCore().getCore();
+            core.linearVelocity=saved.linear;
+            core.angularVelocity=saved.angular;
+            // Preserve original units: a retry may have a different dt.
+            if(saved.acceleration) body.setSpatialAcceleration(&saved.linearPerSec,&saved.angularPerSec);
+            if(saved.impulse) body.addSpatialVelocity(&saved.linearPerStep,&saved.angularPerStep);
+            if(saved.direct) body.raiseInternalFlag(Sc::ActorSim::BF_VULKAN_ACCELERATION);
+        }
+    }
+    d.pendingLoads.clear();
 }
 bool captureSurface(Dy::Context& dynamics,NpScene& scene,NpDeformableSurface& actor,float dt,bool dynamicBodies)
 {

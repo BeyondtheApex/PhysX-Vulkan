@@ -133,6 +133,93 @@ bool transfer(Context& context,PxDeformableSurface& actor,PxVec4* state,bool upl
 }
 
 #if !defined(TEST_CUDA) && !defined(TEST_PARTICLE_ROUTING)
+// A separate free sphere and a fixed-base prismatic tree each receive a
+// one-shot load before the failed step. Use the same scene, time step and
+// FEM data as the kinematic probe, with no contacts between the probes.
+struct RetryLoads
+{
+    PxRigidDynamic* rigid=nullptr;
+    PxArticulationReducedCoordinate* tree=nullptr;
+    PxArticulationLink* tip=nullptr;
+    RegressionAllocation id,values;
+    ~RetryLoads() { PX_RELEASE(rigid); PX_RELEASE(tree); }
+    template<class Request> void setup(Request& r,PxU32 index)
+    {
+        *static_cast<PxU32*>(id.mapped)=index;
+        r.count=1;
+        r.indices=id.buffer;
+        r.indexBytes=4;
+        r.data=values.buffer;
+        r.dataBytes=7*7*sizeof(float);
+    }
+    bool init(PxPhysics& sdk,PxScene& scene,Context& context)
+    {
+        const auto device=PxGetVulkanDevice(context);
+        if(!id.init(device,4,true) || !values.init(device,7*7*sizeof(float),true)) return false;
+        tree=sdk.createArticulationReducedCoordinate();
+        rigid=sdk.createRigidDynamic(PxTransform(-11,0,0));
+        if(!tree || !rigid) return false;
+        tree->setArticulationFlag(PxArticulationFlag::eFIX_BASE,true);
+        auto* root=tree->createLink(nullptr,PxTransform(-17,0,0));
+        tip=root?tree->createLink(root,PxTransform(-16,0,0)):nullptr;
+        if(!tip) return false;
+        auto* joint=tip->getInboundJoint();
+        joint->setJointType(PxArticulationJointType::ePRISMATIC);
+        joint->setMotion(PxArticulationAxis::eY,PxArticulationMotion::eFREE);
+        joint->setParentPose(PxTransform(1,0,0));
+        auto* mat=sdk.createMaterial(0,0,0);
+        auto* shape=mat?PxRigidActorExt::createExclusiveShape(*rigid,PxSphereGeometry(.125f),*mat):nullptr;
+        PX_RELEASE(mat);
+        if(!shape) return false;
+        PxRigidBody* bodies[]={root,tip,rigid};
+        for(auto* actor:bodies)
+        {
+            actor->setMass(2);
+            actor->setMassSpaceInertiaTensor(PxVec3(1,2,4));
+            actor->setLinearDamping(0);
+            actor->setAngularDamping(0);
+            actor->setActorFlag(PxActorFlag::eDISABLE_GRAVITY,true);
+        }
+        return scene.addActor(*rigid) && scene.addArticulation(*tree);
+    }
+    bool apply(PxScene& scene,Context& context)
+    {
+        tip->setMass(4);
+        rigid->setMass(8);
+        PxVulkanArticulationWrite link;
+        setup(link,tree->getGPUIndex());
+        link.type=PxArticulationGPUAPIWriteType::eLINK_FORCE;
+        const PxVec3 force[]={PxVec3(0),PxVec3(0,4,0)};
+        std::memcpy(values.mapped,force,sizeof(force));
+        if(!PxSetVulkanArticulationData(scene,context,link)) return false;
+        PxVulkanRigidWrite pair;
+        setup(pair,rigid->getGPUIndex());
+        pair.offsets[3]=0;
+        pair.offsets[4]=16;
+        const PxVec4 loads[]={PxVec4(0,4,0,0),PxVec4(0,0,4,0)};
+        std::memcpy(values.mapped,loads,sizeof(loads));
+        if(!PxSetVulkanRigidDynamicData(scene,context,pair)) return false;
+        rigid->addForce(PxVec3(0,.25f,0),PxForceMode::eIMPULSE);
+        return check(scene,context,false);
+    }
+    bool check(PxScene& scene,Context& context,bool advanced)
+    {
+        // Direct link force uses the uploaded mass (2), the rigid batch
+        // uses the current SDK mass (8). The added impulse acts once.
+        PxVulkanArticulationCompute mass;
+        setup(mass,tree->getGPUIndex());
+        mass.type=PxArticulationGPUAPIComputeType::eMASS_MATRICES;
+        if(!PxComputeVulkanArticulationData(scene,context,mass) ||
+           *static_cast<float*>(values.mapped)!=(advanced?4.f:2.f)) return false;
+        PxVulkanArticulationRead joint;
+        setup(joint,tree->getGPUIndex());
+        joint.type=PxArticulationGPUAPIReadType::eJOINT_VELOCITY;
+        return PxGetVulkanArticulationData(scene,context,joint) &&
+               *static_cast<float*>(values.mapped)==(advanced?.03125f:0.f) &&
+               rigid->getLinearVelocity()==PxVec3(0,advanced?.0390625f:0.f,0) &&
+               rigid->getAngularVelocity()==PxVec3(0,0,advanced?.015625f:0.f);
+    }
+};
 // Additional overflow cases keep the original cloth and particles and
 // add a remote kinematic pair. Only the first touches a dynamic sphere.
 struct RetryBodies
@@ -247,7 +334,9 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
 #endif
 #if !defined(TEST_CUDA) && !defined(TEST_PARTICLE_ROUTING)
     RetryBodies bodies;
-    if(probe && (!world.scene || !bodies.init(sdk,*world.scene,context))) return false;
+    RetryLoads loads;
+    if(probe && (!world.scene || !loads.init(sdk,*world.scene,context) ||
+                 !bodies.init(sdk,*world.scene,context) || !loads.apply(*world.scene,context))) return false;
 #endif
     PxVec4 state[9];
     world.material=sdk.createPBDMaterial(mode&4?.2f:0.f,0,0,.1f,0,0,0,0,0);
@@ -380,7 +469,7 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
            status!=PxU32(PxErrorCode::eINTERNAL_ERROR) || errors.expected || errors.failed) return false;
         world.scene->fetchResultsParticleSystem();
 #ifndef TEST_PARTICLE_ROUTING
-        if(probe && !bodies.check(*world.scene,context,false)) return false;
+        if(probe && (!bodies.check(*world.scene,context,false) || !loads.check(*world.scene,context,false))) return false;
 #endif
         PxVec4 check[9];
         Particles a,b;
@@ -408,7 +497,8 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
         if(!world.scene->simulate(1.f/64.f) || !world.scene->fetchResults(true,&error) || error) return false;
         world.scene->fetchResultsParticleSystem();
 #if !defined(TEST_CUDA) && !defined(TEST_PARTICLE_ROUTING)
-        if(probe && !frame && !bodies.check(*world.scene,context,true)) return false;
+        if(probe && ((!frame && !bodies.check(*world.scene,context,true)) ||
+                     !loads.check(*world.scene,context,true))) return false;
 #endif
         if(!transfer(context,*world.actor,state,false) || !transfer(context,user,data,false) ||
            !transfer(context,*world.second,more,false) || !results.sample(file,trial,frame,state,data,more,world)) return false;

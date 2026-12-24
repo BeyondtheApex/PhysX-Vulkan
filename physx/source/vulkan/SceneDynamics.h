@@ -24,6 +24,7 @@ struct PxVulkanSDFQuery;
 struct PxsShapeCore;
 struct PxVulkanRigidWrite;
 class PxsContext;
+class PxsRigidBody;
 class PxvNphaseImplementationFallback;
 namespace Cm { class VirtualAllocatorCallback; class PinnableBitMap; }
 namespace Sc { class BodyCore; class BodySim; struct UpdateCachedParams; }
@@ -39,6 +40,9 @@ bool addParticleVolume(Sc::Scene&,PxPBDParticleSystem&);
 bool supportsVolumeRigid(const PxGeometry&);
 bool femCapacityExceeded(Dy::Context&);
 void saveFemKinematics(Dy::Context&,Sc::BodyCore* const*,PxU32 count);
+bool beginFemLoads(Dy::Context&,Sc::ArticulationSim* const*,PxU32 count);
+void saveFemRigidLoads(Dy::Context&,PxsRigidBody* const*,PxU32 count);
+void finishFemLoads(Dy::Context&);
 bool captureSurface(Dy::Context&,NpScene&,NpDeformableSurface&,float dt,bool dynamicBodies);
 void removeSurface(Dy::Context&,NpDeformableSurface&);
 bool captureVolume(Dy::Context&,NpScene&,PxDeformableVolume* const*,PxU32,float dt);
