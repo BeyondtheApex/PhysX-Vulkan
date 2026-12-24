@@ -61,7 +61,7 @@ struct Direct
     bool rollback(PxScene& scene,Context& gpu,const Packet& original,PxU32* ids)
     {
         auto* indices=static_cast<PxU32*>(nodes.mapped);
-        for(PxU32 kind=0;kind<4;kind++)
+        for(PxU32 kind=0;kind<7;kind++)
         {
             Packet edits=original;
             for(PxU32 i=0;i<count;i++)
@@ -73,7 +73,13 @@ struct Direct
             if(kind==0) indices[2]=PX_MAX_U32;
             if(kind==1) indices[2]=indices[0];
             if(kind==2) edits.fields[1][2].z=std::numeric_limits<float>::quiet_NaN();
-            if(!submit(scene,gpu,edits,kind==3?15:7,1u<<(kind==3?28:24+kind))) return false;
+            if(kind==4 || kind==5)
+            {
+                edits.fields[kind-2][1]=PxVec3(12.f);
+                edits.fields[kind-2][2].z=std::numeric_limits<float>::infinity();
+            }
+            const PxU32 masks[]={7,7,7,15,8,16,24},bits[]={24,25,26,28,26,26,28};
+            if(!submit(scene,gpu,edits,masks[kind],1u<<bits[kind])) return false;
             if(!refresh(gpu,ids) || !submit(scene,gpu,edits,0) || std::memcmp(&edits,&original,sizeof(Packet))) return false;
         }
         return true;
@@ -170,13 +176,19 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     if(!w.scene) return false;
     auto add=[&](PxU32 i)
     {
-        auto* b=w.body[i]=sdk.createRigidDynamic(PxTransform((mode&8) && i==1?.25f:float(i),0,0));
+        auto* b=w.body[i]=sdk.createRigidDynamic(PxTransform(!(mode&128) && (mode&8) && i==1?.25f:float(i),0,0));
         auto* mat=sdk.createMaterial(.25f,.125f,0);
         auto* shape=b && mat?PxRigidActorExt::createExclusiveShape(*b,PxSphereGeometry(.125f),*mat):nullptr;
         PX_RELEASE(mat);
         if(!shape) return false;
         b->setLinearDamping(0);
         b->setAngularDamping(0);
+        if(mode&128)
+        {
+            b->setMass(4);
+            b->setMassSpaceInertiaTensor(PxVec3(2,4,8));
+            if(mode&2) b->setRigidBodyFlag(PxRigidBodyFlag::eRETAIN_ACCELERATIONS,true);
+        }
         if(i!=1) b->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,true);
         return w.scene->addActor(*b);
     };
@@ -186,10 +198,64 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     PxU32 ids[count]={w.body[2]->getGPUIndex(),w.body[1]->getGPUIndex(),w.body[0]->getGPUIndex()};
     Direct api;
     if(!api.init(gpu,ids)) return false;
-    for(PxU32 frame=0;frame<10;frame++)
+    for(PxU32 frame=0;frame<(mode&128?16u:10u);frame++)
     {
         Packet p={};
-        if(frame==0 || frame==2 || frame==4)
+        if(mode&128)
+        {
+            const bool activate=frame==2 || frame==8 || frame==14;
+            const bool deactivate=frame==5 || frame==10;
+            if(activate || deactivate)
+            {
+                w.body[2]->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,deactivate);
+                if(activate) w.body[2]->wakeUp();
+            }
+            const bool edit=frame==0 || frame==3 || frame==7 || frame==11;
+            if((mode&1024) && (frame==3 || frame==7))
+            {
+                // A second edit before the next simulation must still
+                // reference the same device mass and inertia.
+                w.body[1]->setMass(32.f);
+                w.body[1]->setMassSpaceInertiaTensor(PxVec3(16.f));
+                w.body[1]->setMass(8.f);
+                w.body[1]->setMassSpaceInertiaTensor(PxVec3(4.f));
+                w.body[2]->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,frame==3);
+                w.body[2]->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,frame!=3);
+                if(frame==3) w.body[2]->wakeUp();
+            }
+            if((mode&1024) && frame==9)
+            {
+                // With a step between deletion and insertion the ID is
+                // eligible for reuse. Also test an immediate replacement.
+                if(!(mode&2048)) w.body[1]->setMass(64.f);
+                w.scene->removeActor(*w.body[1]);
+                PX_RELEASE(w.body[1]);
+#ifndef TEST_KINEMATIC_DIRTY_REMOVE
+                if(!(mode&2048) && !step()) return false;
+#endif
+                if(!add(1)) return false;
+            }
+            if(edit && (mode&512))
+            {
+                w.body[1]->setMass(frame==0?8.f:frame==3?2.f:16.f);
+                w.body[1]->setMassSpaceInertiaTensor(PxVec3(frame==0?8.f:frame==3?2.f:4.f));
+            }
+            if(edit || ((mode&256) && (activate || deactivate)))
+            {
+                for(PxU32 i=0;i<count;i++)
+                {
+                    const float s=float(i+1);
+                    p.pose[i]=PxTransform(PxVec3(float(2-i),0,.125f*s),PxQuat(.5f,.5f,.5f,.5f));
+                    p.fields[2][i]=PxVec3(1,2,-4)*s;
+                    p.fields[3][i]=PxVec3(2,1,-4)*s;
+                }
+                if((frame==0 || frame==11) && !api.submit(*w.scene,gpu,p,1)) return false;
+                if((mode&4) && !api.submit(*w.scene,gpu,p,8)) return false;
+                if((mode&8) && !api.submit(*w.scene,gpu,p,16)) return false;
+            }
+            if(!edit && !step()) return false;
+        }
+        else if(frame==0 || frame==2 || frame==4)
         {
             for(PxU32 i=0;i<count;i++)
             {
@@ -253,12 +319,48 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             if(!trace.compare(values,6,frame,"rigid")) return false;
         }
     }
+#ifndef TEST_CUDA
+    // The native Vulkan API can address newly inserted actors before
+    // their first simulation. Last-frame state never belongs to them.
+    if(mode==132 || mode==133)
+    {
+        for(PxU32 cycle=0;cycle<2;++cycle)
+        {
+            w.body[1]->setMass(32);
+            w.scene->removeActor(*w.body[1]);
+            PX_RELEASE(w.body[1]);
+            if((cycle && !step()) || !add(1)) return false;
+            auto* actor=w.body[1];
+            actor->setMass(2);
+            actor->setMass(8);
+            actor->setMassSpaceInertiaTensor(PxVec3(4.f));
+            ids[1]=actor->getGPUIndex();
+            Packet p={};
+            p.fields[2][1]=PxVec3(2,0,0);
+            p.fields[3][1]=PxVec3(1,0,0);
+            if(!api.refresh(gpu,ids) || !api.submit(*w.scene,gpu,p,8) || !api.submit(*w.scene,gpu,p,16) ||
+               !step() || actor->getLinearVelocity().x!=.00390625f || actor->getAngularVelocity().x!=.00390625f)
+                return false;
+        }
+    }
+#endif
     return true;
 }
 }
 int main(int argc,char** argv)
 {
-#ifdef TEST_KINEMATIC_CPU_TARGET
+#ifdef TEST_KINEMATIC_LOADS
+    // Separate force and torque calls with and without retention. Test
+    // steady state, writes between switch and step, mass edits, repeated
+    // switches with node reuse, and immediate actor replacement.
+    PxU32 modes[60],n=0;
+    for(PxU32 variant:{0u,256u,512u,1024u,3072u})
+        for(PxU32 mask=4;mask<16;++mask) modes[n++]=128u|variant|mask;
+#elif defined(TEST_KINEMATIC_DIRTY_REMOVE)
+    // Independent 5.9.1 diagnostic. The new CUDA actor can report NaNs
+    // if the removed actor had an outstanding mass edit.
+    const PxU32 modes[]={1156,1157,1158,1159,1160,1161,1162,1163,1164,1165,1166,1167};
+#elif defined(TEST_KINEMATIC_CPU_TARGET)
     const PxU32 modes[]={4,5,6,7};
 #elif defined(TEST_KINEMATIC_REBIND)
     const PxU32 modes[]={0,1,2,3,8,9,10,11};

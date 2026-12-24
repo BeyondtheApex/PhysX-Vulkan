@@ -64,6 +64,8 @@ bool SceneWrite::prepare(NpScene& scene,SceneBodies& bodies,SceneShapes& shapes,
 {
     const bool pose=p.offsets[0]!=PX_MAX_U32,torque=p.offsets[4]!=PX_MAX_U32;
     const bool velocity=p.offsets[1]!=PX_MAX_U32 || p.offsets[2]!=PX_MAX_U32;
+    const bool singleLoad=!pose && !velocity && ((p.offsets[3]!=PX_MAX_U32)!=torque);
+    if(singleLoad && !bodies.hasMassSnapshot()) return false;
     PxU32 kinematic=0;
     if(pose) shapes.beginWrite();
     const auto& actors=scene.getVulkanDynamics();
@@ -81,7 +83,8 @@ bool SceneWrite::prepare(NpScene& scene,SceneBodies& bodies,SceneShapes& shapes,
         dst[0]=i+1;
         dst[1]=PxU32(bodies.hasBody(node)) | (core.getFlags() & PxRigidBodyFlag::eKINEMATIC ? 2u : 0u);
         if(velocity && (dst[1]&2)) ++kinematic;
-        const PxReal invMass=core.getInverseMass();
+        const auto* prior=singleLoad?bodies.priorMass(node):nullptr;
+        const PxReal invMass=prior?prior->inverse:core.getInverseMass();
         PxMemCopy(dst+2,&invMass,4);
         if(pose)
         {
@@ -91,7 +94,7 @@ bool SceneWrite::prepare(NpScene& scene,SceneBodies& bodies,SceneShapes& shapes,
             if(!shapes.collect(sim->getLowLevelBody(),node)) return false;
         }
         else if(torque) PxMemCopy(dst+4,&core.getBody2World().q,16);
-        if(torque) PxMemCopy(dst+4*(p.stride-1),&core.getInverseInertia(),12);
+        if(torque) PxMemCopy(dst+4*(p.stride-1),prior?&prior->inertia:&core.getInverseInertia(),12);
     }
     return bodies.reserveKinematics(PxMin(kinematic,p.count));
 }

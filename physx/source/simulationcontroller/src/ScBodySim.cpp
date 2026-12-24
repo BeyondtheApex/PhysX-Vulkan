@@ -68,6 +68,10 @@ BodySim::BodySim(Scene& scene, BodyCore& core, bool compound) :
 	if(!isArticulationLink())
 	{
 		mNodeIndex = simpleIslandManager->addNode(isAwake, isKine, IG::Node::eRIGID_BODY_TYPE, &mLLBody);
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		if(scene.isUsingVulkanDynamics())
+			vk::registerBody(*scene.getDynamicsContext(),mNodeIndex.index());
+#endif
 	}
 	else
 	{

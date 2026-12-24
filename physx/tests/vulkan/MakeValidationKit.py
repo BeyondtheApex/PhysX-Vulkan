@@ -186,6 +186,8 @@ def main():
         raise SystemExit("Unexpected particle_mixed_quad reference size")
     if files["ref/sparse-capacity-v1.ref"].stat().st_size != 332664:
         raise SystemExit("Unexpected sparse_capacity reference size")
+    if files["ref/direct-kinematic-loads-v1.ref"].stat().st_size != 276480:
+        raise SystemExit("Unexpected direct_kinematic_loads reference size")
     devices = set()
     for program in REQUIRED_OUTPUT:
         if program == "compare":
@@ -302,7 +304,7 @@ def main():
                       ("volume-grid-stress-v1.ref", 7077888)):
         if files["ref/" + key].stat().st_size != size:
             raise SystemExit("Incomplete CUDA grid trace: " + key)
-    manifest = {"format": 139, "base": BASE, "candidate": candidate,
+    manifest = {"format": 140, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

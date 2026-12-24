@@ -21,6 +21,12 @@ static void invalidateDirectVelocity(Sc::BodySim* sim, PxU32 mask, bool reset = 
 	if(sim && sim->getScene().isUsingVulkanDynamics())
 		vk::invalidateDirectVelocity(*sim->getScene().getDynamicsContext(), *sim, mask, reset);
 }
+
+static void preserveDirectMass(Sc::BodySim* sim)
+{
+	if(sim && !sim->isArticulationLink() && sim->getScene().isUsingVulkanDynamics())
+		vk::preserveDirectMass(*sim->getScene().getDynamicsContext(), *sim);
+}
 #endif
 
 static void gpu_updateBodySim(Sc::BodyCore& bodyCore)
@@ -202,6 +208,9 @@ void Sc::BodyCore::setInverseMass(PxReal m)
 	BodySim* sim = getSim();
 	if (!sim || (!(getFlags() & PxRigidBodyFlag::eKINEMATIC)))
 	{
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		preserveDirectMass(sim);
+#endif
 		mCore.inverseMass = m;
 		gpu_updateBodySim(*this);
 	}
@@ -235,6 +244,9 @@ void Sc::BodyCore::setInverseInertia(const PxVec3& i)
 	BodySim* sim = getSim();
 	if (!sim || (!(getFlags() & PxRigidBodyFlag::eKINEMATIC)))
 	{
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		preserveDirectMass(sim);
+#endif
 		mCore.inverseInertia = i;
 		gpu_updateBodySim(*this);
 	}
@@ -389,6 +401,10 @@ void Sc::BodyCore::setFlags(PxRigidBodyFlags f)
 		const bool switchToKinematic = ((!wasKinematic) && isKinematic);
 		const bool switchToDynamic = (wasKinematic && (!isKinematic));
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		if(switchToKinematic || switchToDynamic)
+			preserveDirectMass(getSim());
+#endif
 		mCore.mFlags = f;
 		BodySim* sim = getSim();
 		if (sim)

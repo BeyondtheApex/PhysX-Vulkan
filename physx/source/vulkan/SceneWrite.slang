@@ -49,9 +49,12 @@ void main(uint3 tid:SV_DispatchThreadID)
     uint meta=1+p.nodes+p.stride*node;
     uint4 header=packet[meta];
     if(header.x==0) { InterlockedOr(packet[0].x,1u<<24); return; }
-    // Direct velocity edits are separate from prescribed kinematic
-    // motion. External loads still require a dynamic target.
-    if((header.y&2)!=0 && (p.force!=none || p.torque!=none))
+    // The CUDA API writes one attribute at a time. A kinematic load
+    // then has zero response. Preserve the strict multi-channel contract.
+    bool kinematic=(header.y&2)!=0;
+    bool load=p.force!=none || p.torque!=none;
+    if(kinematic && load && (p.pose!=none || p.linear!=none || p.angular!=none ||
+                            (p.force!=none && p.torque!=none)))
     {
         InterlockedOr(packet[0].x,1u<<28); return;
     }
@@ -78,11 +81,21 @@ void main(uint3 tid:SV_DispatchThreadID)
     float3 lin=0,ang=0,force=0,torque=0;
     if(p.linear!=none) lin=load3(p.linear+i*3);
     if(p.angular!=none) ang=load3(p.angular+i*3);
-    if(p.force!=none) force=load3(p.force+i*3)*asfloat(header.z);
+    if(p.force!=none)
+    {
+        float3 value=load3(p.force+i*3);
+        valid=valid && all(isfinite(value));
+        if(!kinematic) force=value*asfloat(header.z);
+    }
     if(p.torque!=none)
     {
-        Tensor t=inertia(world,asfloat(packet[meta+p.stride-1].xyz));
-        torque=transform(t.x,t.y,t.z,load3(p.torque+i*3));
+        float3 value=load3(p.torque+i*3);
+        valid=valid && all(isfinite(value));
+        if(!kinematic)
+        {
+            Tensor t=inertia(world,asfloat(packet[meta+p.stride-1].xyz));
+            torque=transform(t.x,t.y,t.z,value);
+        }
     }
     packet[dst+4]=uint4(asuint(lin),header.x-1);
     packet[dst+5]=uint4(asuint(ang),0);

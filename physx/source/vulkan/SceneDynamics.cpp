@@ -344,10 +344,17 @@ public:
         return &context==&np.ctx && !hasBroadPhaseError(bp) && reader.wait() &&
                writer.submit(scene,sceneBodies,sceneShapes,request,mIslandManager.getAccurateIslandSim().getNbNodes());
     }
+    void registerBody(PxU32 node) { sceneBodies.registerBody(node); }
     void retire(PxU32 node)
     {
+        sceneBodies.discardMass(node);
         if(sceneBodies.readKinematic(node)) sceneBodies.eraseKinematic(node,3);
         sceneBodies.retire(node);
+    }
+    void preserveDirectMass(const Sc::BodySim& body)
+    {
+        const auto& c=body.getBodyCore().getCore();
+        sceneBodies.rememberMass(body.getNodeIndex().index(),c.inverseMass,c.inverseInertia);
     }
     void invalidateDirectVelocity(Sc::BodySim& body,PxU32 mask,bool reset)
     {
@@ -416,6 +423,14 @@ public:
     }
     void update(Cm::FlushPool&,PxBaseTask*,PxBaseTask*,PxBaseTask*,PxvNphaseImplementationContext*,
                 PxU32,PxU32,PxReal dt,const PxVec3& gravity,Cm::PinnableBitMap&) override
+    {
+        updateScene(dt,gravity);
+        // A recoverable FEM overflow has no published state. The retry
+        // must still see the previous device mass and inertia.
+        if(!femOverflow && !hasBroadPhaseError(bp))
+            sceneBodies.flushMass(mIslandManager.getAccurateIslandSim().getNbNodes());
+    }
+    void updateScene(PxReal dt,const PxVec3& gravity)
     {
         getForceChangedThresholdStream().clear();
         reportsReady=false;
@@ -1940,6 +1955,16 @@ void retireBody(Dy::Context& dynamics,PxU32 node)
 void invalidateDirectVelocity(Dy::Context& dynamics,Sc::BodySim& body,PxU32 mask,bool reset)
 {
     static_cast<SceneDynamics&>(dynamics).invalidateDirectVelocity(body,mask,reset);
+}
+
+void preserveDirectMass(Dy::Context& dynamics,const Sc::BodySim& body)
+{
+    static_cast<SceneDynamics&>(dynamics).preserveDirectMass(body);
+}
+
+void registerBody(Dy::Context& dynamics,PxU32 node)
+{
+    static_cast<SceneDynamics&>(dynamics).registerBody(node);
 }
 
 bool writeDynamics(Dy::Context& dynamics,NpScene& scene,PxVulkanContext& context,const PxVulkanRigidWrite& request)
