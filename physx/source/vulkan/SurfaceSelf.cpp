@@ -34,7 +34,7 @@ bool SurfaceSelf::build(VkCommandBuffer commands,PxU32 n,const SurfaceTopology& 
     };
     const auto limit=ctx.properties.limits.maxStorageBufferRange;
     if(bytes>limit || 32ull*capacity>limit || 96ull*n>limit || !create(code,sizeof(code),sizeof(p),4) || !response.init() ||
-       !tree.create(ctx,bytes,false) || !pairs.create(ctx,32ull*capacity,false) ||
+       !tree.create(ctx,bytes,false) ||
        !delta.create(ctx,16ull*n,false) || !upload.create(ctx,indices+8ull*n,true)) return false;
     std::memcpy(upload.mapped,data.damping.begin(),size_t(indices));
     std::memcpy(static_cast<PxU8*>(upload.mapped)+indices,data.contact.begin(),8ull*n);
@@ -43,13 +43,60 @@ bool SurfaceSelf::build(VkCommandBuffer commands,PxU32 n,const SurfaceTopology& 
     vkCmdCopyBuffer(commands,upload.handle,tree.handle,1,&faces);
     vkCmdCopyBuffer(commands,upload.handle,control.handle,1,&material);
     sync(commands);
-    p={n,triangles,capacity,leaves,0,0,0,0,0,0,0,0};
+    p={n,triangles,capacity,leaves,0,0,0,0,0,0,0,0,0};
+    return true;
+}
+bool SurfaceSelf::filters(const Body* bodies,PxU32 count,bool& reset)
+{
+    if(!enabled()) return true;
+    bool changed=revisions.size()!=count;
+    for(PxU32 i=0;!changed && i<count;++i) changed=revisions[i]!=bodies[i].revision;
+    if(!changed)
+    {
+        reset|=dirty;
+        return true;
+    }
+    PxArray<Key> next;
+    PxArray<PxU64> stamps;
+    if(!stamps.resize(count) || !collectSurfacePairs(bodies,count,next)) return false;
+    for(PxU32 i=0;i<count;++i) stamps[i]=bodies[i].revision;
+    static_assert(sizeof(Key)==8,"Surface filter key");
+    // Allocate both candidate lists together with their immutable filter tail.
+    // Reserve the full contact capacity before accounting for any filters.
+    const PxU64 bytes=32ull*p.capacity+16ull*((next.size()+1ull)/2);
+    if(bytes>ctx.properties.limits.maxStorageBufferRange) return false;
+    if(bytes>pairs.size)
+    {
+        Buffer buffer;
+        if(!buffer.create(ctx,bytes,false)) return false;
+        pairs.destroy(device);
+        pairs=buffer;
+    }
+    if(next.size()!=keys.size() || (!next.empty() && std::memcmp(keys.begin(),next.begin(),8ull*next.size())))
+    {
+        keys.swap(next);
+        p.filters=keys.size();
+        dirty=true;
+    }
+    revisions.swap(stamps);
+    reset|=dirty;
     return true;
 }
 bool SurfaceSelf::prepare(VkCommandBuffer commands,Buffer& state,Buffer& control,float dt,float offset,float filter)
 {
     if(!enabled() || state.size<96ull*p.n || !(offset>=0) || !std::isfinite(2*offset) ||
        !std::isfinite(filter*filter) || !response.prepare(commands,p.n,dt,state,pairs,delta,control)) return false;
+    if(dirty && p.filters)
+    {
+        sync(commands);
+        for(PxU32 i=0;i<p.filters;)
+        {
+            const PxU32 count=PxMin(8192u,p.filters-i);
+            vkCmdUpdateBuffer(commands,pairs.handle,32ull*p.capacity+8ull*i,8ull*count,keys.begin()+i);
+            i+=count;
+        }
+        sync(commands);
+    }
     target=commands;
     p.distance=2*offset;
     p.filterSq=filter*filter;

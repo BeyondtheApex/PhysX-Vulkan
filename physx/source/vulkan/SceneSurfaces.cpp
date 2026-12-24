@@ -203,6 +203,7 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         if(!plan(scene,shape,core.surfaceFlags.isSet(PxDeformableSurfaceFlag::eENABLE_FLATTENING),self))
             return reject("failed to build topology or resolve scene material bindings.");
         if(!solver->simulation.capture(scene,actor,solver->contact,solver->materials)) return reject("surface rigid contacts unavailable.");
+        if(!grouped && !solver->simulation.filters(actor,state.filterRevision,resetHistory)) return false;
         const bool every=tgs && scene.getFlags().isSet(PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS);
         const auto gravity=scene.getScScene().getGravity();
         iterations=core.solverIterationCounts&255u;
@@ -440,6 +441,15 @@ struct SceneSurfaces::Group : PxUserAllocated
             PX_DELETE(pool);
             pool=next;
         }
+        PxInlineArray<SurfaceSelf::Body,8> bodies;
+        if(!bodies.reserve(frames.size())) return false;
+        PxU32 first=0;
+        for(auto* f:frames)
+        {
+            bodies.pushBack(SurfaceSelf::Body{&f->actor,f->base,first,f->state.filterRevision});
+            first+=f->solver->faces.size()/4;
+        }
+        if(!pool->collision.filters(bodies.begin(),frames.size(),reset)) return false;
         for(auto* f:frames)
         {
             if(tgs)
@@ -572,6 +582,7 @@ struct SceneSurfaces::Group : PxUserAllocated
         for(auto* f:frames)
             if(!f->state.transfer(pass.cmd,f->work,Field::ePOSITION_INVMASS|Field::eVELOCITY,false)) return false;
         if(!pass.finish()) return false;
+        collision.publish();
         for(auto* f:frames) f->publish();
         return true;
     }

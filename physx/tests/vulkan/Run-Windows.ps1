@@ -358,6 +358,8 @@ $surfacePairReferences = [ordered]@{
     'surface-pair-near-v1.ref' = 720896
     'surface-stitch-v1.ref' = 1441792
     'surface-patch-v1.ref' = 10092544
+    'surface-maskduo-v1.ref' = 720896
+    'surface-masktrio-v1.ref' = 540672
 }
 function New-SurfacePairReference {
     $build="$OutputRoot/cuda"
@@ -372,6 +374,8 @@ function New-SurfacePairReference {
             'surface-pair-near-v1.ref' {'1'}
             'surface-stitch-v1.ref' {'2'}
             'surface-patch-v1.ref' {'3'}
+            'surface-maskduo-v1.ref' {'4'}
+            'surface-masktrio-v1.ref' {'5'}
             default {throw "Unexpected surface reference"}
         }
         & "$bin/surface-pair.exe" $tmp $case
@@ -431,6 +435,9 @@ function New-SurfacePinReference {
 
 $surfaceSelfReferences = [ordered]@{
     'surface-self-v1.ref' = 327680
+    'surface-maskself-v1.ref' = 327680
+    'surface-maskcontrol-v1.ref' = 327680
+    'surface-maskreset-v1.ref' = 327680
     'surface-grid-v1.ref' = 917504
     'surface-grid-repeat-v1.ref' = 917504
     'surface-layers-v1.ref' = 6324224
@@ -444,7 +451,14 @@ function New-SurfaceSelfReference {
     foreach($entry in $surfaceSelfReferences.GetEnumerator()) {
         $file=Join-Path $build $entry.Key
         $tmp="$file.$([guid]::NewGuid().ToString('N')).partial"
-        $case=if($entry.Key -like 'surface-layers-*'){'layers'}elseif($entry.Key -like 'surface-grid-*'){'grid'}else{'pair'}
+        $case=switch -Wildcard ($entry.Key) {
+            'surface-maskself-v1.ref' {'maskself'}
+            'surface-maskcontrol-v1.ref' {'maskcontrol'}
+            'surface-maskreset-v1.ref' {'maskreset'}
+            'surface-layers-*' {'layers'}
+            'surface-grid-*' {'grid'}
+            default {'pair'}
+        }
         & "$bin/surface-self.exe" $tmp $case
         if($LASTEXITCODE -or (Get-Item -LiteralPath $tmp).Length -ne $entry.Value){throw "CUDA surface self capture failed: $file"}
         [IO.File]::Move($tmp,$file,$true)

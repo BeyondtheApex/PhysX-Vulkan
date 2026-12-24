@@ -7,12 +7,23 @@ static bool surfaceSelfScenes(PxPhysics& sdk,PxVulkanContext& context,const std:
 {
     using F=PxDeformableSurfaceDataFlag;
     static const char* files[]={"surface-self-v1.ref","surface-grid-v1.ref","surface-grid-repeat-v1.ref",
-                                "surface-layers-v1.ref","surface-layers-repeat-v1.ref"};
-    static const char* labels[]={"self","grid","gridrepeat","layers","layersrepeat"};
-    if(run>=5) return false;
-    const PxU32 side=run>2?8:(run?3:0);
+                                "surface-layers-v1.ref","surface-layers-repeat-v1.ref","surface-maskself-v1.ref"};
+    static const char* labels[]={"self","grid","gridrepeat","layers","layersrepeat","maskself"};
+    if(run>=6) return false;
+    const bool masked=run==5;
+    const PxU32 side=masked?0:(run>2?8:(run?3:0));
     const char* name=files[run];
     std::ifstream in(path.substr(0,path.find_last_of("/\\")+1)+name,std::ios::binary);
+    std::ifstream suppressed,toggled;
+    PxU32 toggleOver=0;
+    float togglePeak=0;
+    if(masked)
+    {
+        const auto folder=path.substr(0,path.find_last_of("/\\")+1);
+        suppressed.open(folder+"surface-maskreset-v1.ref",std::ios::binary);
+        toggled.open(folder+"surface-maskcontrol-v1.ref",std::ios::binary);
+        if(!suppressed || !toggled) return false;
+    }
     if(!in) return false;
     PxU32 checked=0,over=0;
     float peak=0;
@@ -31,7 +42,8 @@ static bool surfaceSelfScenes(PxPhysics& sdk,PxVulkanContext& context,const std:
         {
             PxScene* scene;
             PxDeformableSurface* actor;
-            ~World() { PX_RELEASE(actor); PX_RELEASE(scene); }
+            PxDeformableElementFilter *mask=nullptr,*overlap=nullptr;
+            ~World() { PX_RELEASE(overlap); PX_RELEASE(mask); PX_RELEASE(actor); PX_RELEASE(scene); }
         } w{PxCreateVulkanScene(sdk,desc,context),PxCreateVulkanDeformableSurface(sdk,context)};
         PxVec4 state[384];
         const PxU32 n=side?2*side*side:6;
@@ -43,9 +55,20 @@ static bool surfaceSelfScenes(PxPhysics& sdk,PxVulkanContext& context,const std:
            w.scene->getDeformableSurfaces(&found,1)!=1 || found!=w.actor ||
            !PxUploadVulkanSurfaceData(*w.actor,data,F::eALL) ||
            !PxGetVulkanSurfaceBuffer(*w.actor,F::ePOSITION_INVMASS,before)) return false;
+        if(masked)
+        {
+            w.mask=maskSelf(sdk,*w.actor,mode);
+            w.overlap=maskSelf(sdk,*w.actor,mode);
+            if(!w.mask || !w.overlap) return false;
+            PxActor *a=nullptr,*b=nullptr;
+            w.mask->getActors(a,b);
+            if(a!=w.actor || b!=w.actor) return false;
+        }
         const PxU32 count=n*12+8;
         for(PxU32 f=0;f<selfFrames;++f)
         {
+            if(f==2) PX_RELEASE(w.overlap);
+            if(f==5 && (mode&4)) PX_RELEASE(w.mask);
             PxU32 error=0;
             if(!w.scene->simulate(1.f/64.f) || !w.scene->fetchResults(true,&error) || error ||
                !PxDownloadVulkanSurfaceData(*w.actor,data,F::eALL)) return false;
@@ -56,6 +79,25 @@ static bool surfaceSelfScenes(PxPhysics& sdk,PxVulkanContext& context,const std:
             std::memcpy(actual,state,n*48);
             std::memcpy(actual+n*12,stats,sizeof(stats));
             if(!in.read(reinterpret_cast<char*>(reference),count*4)) return false;
+            if(masked)
+            {
+                float control[80],toggle[80];
+                if(!toggled.read(reinterpret_cast<char*>(toggle),sizeof(toggle))) return false;
+                for(PxU32 j=0;j<count;++j)
+                {
+                    if(!std::isfinite(toggle[j]) || !std::isfinite(actual[j])) return false;
+                    const float d=PxAbs(toggle[j]-actual[j]);
+                    togglePeak=PxMax(togglePeak,d);
+                    toggleOver+=PxU32(d>1e-5f);
+                }
+                if(!suppressed.read(reinterpret_cast<char*>(control),sizeof(control))) return false;
+                for(PxU32 j=0;j<count;++j)
+                    if(!std::isfinite(actual[j]) || !std::isfinite(control[j]) || actual[j]!=control[j])
+                    {
+                        std::printf("Masked self control mode %u frame %u field %u %.9g vs %.9g\n",mode,f,j,actual[j],control[j]);
+                        return false;
+                    }
+            }
             for(PxU32 j=0;j<count;++j)
             {
                 if(!std::isfinite(reference[j]) || !std::isfinite(actual[j])) return false;
@@ -73,6 +115,13 @@ static bool surfaceSelfScenes(PxPhysics& sdk,PxVulkanContext& context,const std:
             }
         }
         if(!PxGetVulkanSurfaceBuffer(*w.actor,F::ePOSITION_INVMASS,after) || before.buffer!=after.buffer) return false;
+        if(masked && w.mask && !(mode&1))
+        {
+            PxActor *a=found,*b=found;
+            PX_RELEASE(w.actor);
+            w.mask->getActors(a,b);
+            if(a || b) return false;
+        }
         if(mode&1)
         {
             w.scene->removeActor(*w.actor);
@@ -80,6 +129,12 @@ static bool surfaceSelfScenes(PxPhysics& sdk,PxVulkanContext& context,const std:
             PX_RELEASE(w.scene);
             if(w.actor->getScene() || !PxDownloadVulkanSurfaceData(*w.actor,data,F::eALL)) return false;
         }
+    }
+    if(masked)
+    {
+        if(suppressed.peek()!=std::char_traits<char>::eof() || toggled.peek()!=std::char_traits<char>::eof()) return false;
+        std::printf("Surface filter reset: %u values exact, flag-only control %u above 1e-5, max %.9g\n",
+                    checked,toggleOver,togglePeak);
     }
     std::printf("Surface %s full: %u/%u above 1e-5, max %.9g, parity %s\n",
                 labels[run],over,checked,peak,over?"FAILED":"passed");

@@ -74,3 +74,20 @@ static bool setupSelf(PxPhysics& sdk,PxDeformableSurface& actor,PxScene& scene,P
     }
     return true;
 }
+
+static PxDeformableElementFilter* maskSelf(PxPhysics& sdk,PxDeformableSurface& actor,PxU32 mode)
+{
+    PxDeformableElementFilterData d;
+    const PxU32 zero=0,one=1;
+    for(PxU32 i=0;i<2;++i)
+    {
+        d.actor[i]=&actor;
+        if((mode>>3)%3==i) d.groupElementCounts[i]={&zero,4,1};
+        else
+        {
+            d.groupElementCounts[i]={&one,4,1};
+            d.groupElementIndices[i]={i?&one:&zero,4,1};
+        }
+    }
+    return sdk.createDeformableElementFilter(d);
+}

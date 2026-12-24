@@ -587,6 +587,8 @@ int main(int argc,char** argv)
                   surfacePairScenes(*physics,*ctx,argv[1],1,trajectoryDifferences) &&
                   surfacePairScenes(*physics,*ctx,argv[1],2,trajectoryDifferences) &&
                   surfacePairScenes(*physics,*ctx,argv[1],3,trajectoryDifferences) &&
+                  surfacePairScenes(*physics,*ctx,argv[1],4,trajectoryDifferences) &&
+                  surfaceFilterScope(*physics,*ctx,argv[1]) &&
                   surfacePinScenes(*physics,*ctx,argv[1],0,trajectoryDifferences) &&
                   surfacePinScenes(*physics,*ctx,argv[1],1,trajectoryDifferences) &&
                   surfacePinScenes(*physics,*ctx,argv[1],2,trajectoryDifferences) &&
@@ -608,6 +610,7 @@ int main(int argc,char** argv)
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,2) &&
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,3) &&
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,4) &&
+                  surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,5) &&
                   surfaceShell(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   surfaceMotion(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   surfaceContact(static_cast<vk::Context&>(*ctx),argv[1]) &&

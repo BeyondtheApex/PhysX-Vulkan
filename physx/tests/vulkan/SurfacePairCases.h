@@ -139,3 +139,23 @@ static PxDeformableAttachment* stitch(PxPhysics& sdk,PxDeformableSurface& first,
     d.coords[1-i]={grid?w0:w1,sizeof(PxVec4),n};
     return sdk.createDeformableAttachment(d);
 }
+
+// Each endpoint has exactly one triangle. The three descriptions should
+// all suppress both vertex/face and edge/edge contacts for the whole pair.
+static PxDeformableElementFilter* maskDuo(PxPhysics& sdk,PxDeformableSurface** actors,PxU32 mode)
+{
+    PxDeformableElementFilterData d;
+    const PxU32 zero=0,one=1;
+    const PxU32 first=(mode>>2)&1;
+    for(PxU32 i=0;i<2;++i)
+    {
+        d.actor[i]=actors[first^i];
+        if((mode>>3)%3==i) d.groupElementCounts[i]={&zero,4,1};
+        else
+        {
+            d.groupElementCounts[i]={&one,4,1};
+            d.groupElementIndices[i]={&zero,4,1};
+        }
+    }
+    return sdk.createDeformableElementFilter(d);
+}

@@ -23,6 +23,8 @@ python -I Validate.py
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
 
+格式 58 增加 `surface-maskduo-v1.ref`（720,896 字节）、`surface-masktrio-v1.ref`（540,672 字节）、`surface-maskself-v1.ref`、`surface-maskcontrol-v1.ref` 及 `surface-maskreset-v1.ref`（各 327,680 字节）。`surface_pair_filter_stock` 记录原版同接口的双表面和自碰撞结果，二者仍计入失败。另要求整对过滤、三表面过滤范围与刷新历史后的自碰撞控制组全部通过。仅切换自碰撞标志的原版结果单独报告。
+
 格式 57 增加 `surface-maskplane-v1.ref`、`surface-maskball-v1.ref`、`surface-maskcapsule-v1.ref`（各 360,448 字节）及 `surface-masknet-v1.ref`（2,523,136 字节）。`surface_mask_stock` 汇总四组原版对照。覆盖静态刚体与表面之间的分组、重叠过滤、释放和重入。
 
 格式 56 增加 `surface-ball-v1.ref`、`surface-capsule-v1.ref`（各 360,448 字节）和 `surface-net-v1.ref`、`surface-net-repeat-v1.ref`、`surface-far-v1.ref`（各 2,523,136 字节）。`surface_round_stock` 汇总 ball、net、netrepeat、far 和 capsule。两次原版网格采集独立比较。第二份采集在模式 110 分叉，仍计入汇总失败。

@@ -42,7 +42,12 @@ public:
     {
         return pins.capture(scene,actor,contact,materials);
     }
-    void publish() { pins.publish(); }
+    bool filters(NpDeformableSurface& actor,PxU64 revision,bool& reset)
+    {
+        const SurfaceSelf::Body body={&actor,0,0,revision};
+        return collision.filters(&body,1,reset);
+    }
+    void publish() { pins.publish(); collision.publish(); }
     void pinStep(VkCommandBuffer cmd) { pins.project(cmd); }
     bool begin(NpDeformableSurface&,VkCommandBuffer,const SurfaceTime&,PxU32 iterations,PxU32 updates,float filter,Buffer&,Buffer&);
     bool energy();

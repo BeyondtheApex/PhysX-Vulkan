@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // femClothClothMidPhase.cu and FEMClothConstraintPrep.cu
 #include "SurfaceDistance.slangh"
-struct Push { uint n,tris,capacity,leaves,stage,first,count,row; float distance,filterSq; uint actors,tgs; };
+struct Push { uint n,tris,capacity,leaves,stage,first,count,row; float distance,filterSq; uint actors,tgs,filters; };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] StructuredBuffer<float4> state;
 // Cooked faces with edge ownership masks, then binary heap of refitted boxes.
@@ -53,13 +53,42 @@ void emit(uint4 ids,uint type)
 // previous broad phase bounds, refresh request and an activity bit.
 uint owner(uint vertex) { return status[17+2*p.n+vertex]; }
 uint entry(uint actor) { return 17+3*p.n+12*actor; }
+// Immutable sorted filter keys follow both candidate arrays. One key is
+// a directed vertex/face or edge-owner/face pair. The high bit identifies
+// an actor-wide wildcard, without enumerating every face in that actor.
+bool containsKey(uint x,uint y)
+{
+    uint lo=0,hi=p.filters;
+    while(lo<hi)
+    {
+        uint mid=(lo+hi)>>1;
+        uint4 pair=candidates[2*p.capacity+(mid>>1)];
+        uint2 key=(mid&1)!=0?pair.zw:pair.xy;
+        if(key.x==x && key.y==y) return true;
+        if(key.x<x || (key.x==x && key.y<y)) lo=mid+1;
+        else hi=mid;
+    }
+    return false;
+}
+bool excluded(uint x,uint y,bool edge,uint a,uint b)
+{
+    uint tag=edge?0x40000000u:0;
+    return containsKey(tag|x,y) || containsKey(tag|x,0x80000000u|b) ||
+           containsKey(tag|0x80000000u|a,y);
+}
 bool acceptPair(uint x,uint y,bool edge,out float distance,out float filterSq)
 {
     distance=p.distance;
     filterSq=p.filterSq;
-    if(p.actors==0) return !edge || x>y;
+    if(p.actors==0)
+    {
+        if(edge && x<=y) return false;
+        if(p.filters!=0 && excluded(x,y,edge,0,0)) return false;
+        return true;
+    }
     uint v=edge?tree[x].x:x;
     uint a=owner(v),b=owner(tree[y].x);
+    if(p.filters!=0 && excluded(x,y,edge,a,b)) return false;
     uint i=entry(a),j=entry(b);
     distance=asfloat(status[i])+asfloat(status[j]);
     if(a==b)
