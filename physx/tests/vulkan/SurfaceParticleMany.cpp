@@ -415,6 +415,12 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
        !setupPinnedSurface(sdk,*world.actor,*world.scene,mode,state,6) ||
        !transfer(context,*world.actor,state,true)) return false;
     auto& system=*world.system;
+#ifdef TEST_PARTICLE_GRID
+    // Force non-injective masked bucket ranges across the cloth.
+    system.setGridSizeX(12);
+    system.setGridSizeY(20);
+    system.setGridSizeZ(28);
+#endif
     if(before) system.setParticleFlag(disabled,true);
 #ifdef TEST_PARTICLE_ROUTING
     const PxU32 suppressed=!live && trial>=4?(trial<6?1u:2u):0u;
@@ -453,6 +459,11 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
     if(!world.next || !world.second) return false;
 #ifdef TEST_PARTICLE_ROUTING
     if(suppressed&2) world.next->setSimulationFilterData(PxFilterData(0,0,1,0));
+#endif
+#ifdef TEST_PARTICLE_GRID
+    world.next->setGridSizeX(20);
+    world.next->setGridSizeY(28);
+    world.next->setGridSizeZ(12);
 #endif
     if(!world.scene->addActor(*world.next)) return false;
     world.next->setSolverIterationCounts(4,1);

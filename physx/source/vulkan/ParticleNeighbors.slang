@@ -44,9 +44,11 @@ void main(uint3 id: SV_DispatchThreadID)
     float3 rest=0.0f;
     if(filterRest) rest=restPosition(i);
     float3 pos=position(i);
-    uint key=grid[18*n+i];
     uint3 dims=uint3(p.x,p.y,p.z);
-    uint3 cell=uint3(key,key/p.x,key/(p.x*p.y))&(dims-1);
+    // The SDK masks each offset cell, not the center. The sorted key
+    // cannot recover an unwrapped coordinate for non-power-of-two axes.
+    // Prediction validated this position before the stable sort.
+    uint3 cell=uint3(int3(floor(pos/p.cell)));
     uint cells=p.x*p.y*p.z;
     uint count=0;
     float radius2=p.cell*p.cell;

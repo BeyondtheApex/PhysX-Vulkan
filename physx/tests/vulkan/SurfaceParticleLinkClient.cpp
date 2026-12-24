@@ -79,7 +79,11 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 
 int main(int argc,char** argv)
 {
+#ifdef TEST_PARTICLE_GRID
+    const PxU32 modes[]={2,3,66,67,274,275,338,339};
+#else
     const PxU32 modes[]={0,1,2,3,6,7,14,15,38,39,70,71,274,275,342,343,130,131,
                          2050,2051,2054,2055,6150,6151,6422,6423,6486,6487};
+#endif
     return sceneTraceMain(argc,argv,"SurfaceParticleLink",modes,run);
 }

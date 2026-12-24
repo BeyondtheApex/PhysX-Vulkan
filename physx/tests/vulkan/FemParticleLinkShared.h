@@ -38,7 +38,13 @@ struct Cloud
         buffer=PxCreateVulkanParticleBuffer(sdk,count+1,ctx);
 #endif
         material=sdk.createPBDMaterial(0,0,0,0,0,0,0,0,0);
-        if(!system || !buffer || !material || !scene.addActor(*system)) return false;
+        if(!system || !buffer || !material) return false;
+#ifdef TEST_PARTICLE_GRID
+        system->setGridSizeX(id?40:24);
+        system->setGridSizeY(id?56:40);
+        system->setGridSizeZ(id?24:56);
+#endif
+        if(!scene.addActor(*system)) return false;
         system->setSolverIterationCounts(4,1);
         system->setRestOffset(.03125f);
         system->setContactOffset(.0625f);

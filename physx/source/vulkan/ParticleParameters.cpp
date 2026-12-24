@@ -135,7 +135,7 @@ bool ParticleCalibration::configure(ParticleStep& step,const ParticleParameters&
     for(float v:positive) if(!std::isfinite(v) || v<=0.f) return false;
     const float radius=2.f*p.contact,cell=radius*p.neighborhoodScale;
     if(!positions || positions>255 || velocities>255 || !p.maxNeighbors || (p.locks&~7u) ||
-       !p.x || !p.y || !p.z || (p.x&(p.x-1)) || (p.y&(p.y-1)) || (p.z&(p.z-1)) ||
+       !p.x || !p.y || !p.z ||
        PxU64(p.x)*p.y>PX_MAX_U32/p.z || p.contact<=PxMax(p.solid,p.rest) ||
        !std::isfinite(p.shapeContactDistance) || p.shapeContactDistance<0.f ||
        p.neighborhoodScale<1.f || !std::isfinite(cell) || !std::isfinite(p.maxVelocity) ||

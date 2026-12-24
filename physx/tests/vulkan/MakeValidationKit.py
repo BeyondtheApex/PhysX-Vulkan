@@ -232,6 +232,12 @@ def main():
         raise SystemExit("Unexpected articulation_gravity reference size")
     if files["ref/articulation-state-v1.ref"].stat().st_size != 56960:
         raise SystemExit("Unexpected articulation_state reference size")
+    if files["ref/particle-callback-grid-v1.ref"].stat().st_size != 117600:
+        raise SystemExit("Unexpected particle_callback_grid reference size")
+    if files["ref/surface-particle-link-grid-v1.ref"].stat().st_size != 55296:
+        raise SystemExit("Unexpected surface_particle_link_grid reference size")
+    if files["ref/surface-particle-routing-grid-v1.ref"].stat().st_size != 1054208:
+        raise SystemExit("Unexpected surface_particle_routing_grid reference size")
     devices = set()
     for program in REQUIRED_OUTPUT:
         if program == "compare":
@@ -348,7 +354,7 @@ def main():
                       ("volume-grid-stress-v1.ref", 7077888)):
         if files["ref/" + key].stat().st_size != size:
             raise SystemExit("Incomplete CUDA grid trace: " + key)
-    manifest = {"format": 162, "base": BASE, "candidate": candidate,
+    manifest = {"format": 165, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

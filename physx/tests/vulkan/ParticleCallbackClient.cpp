@@ -75,6 +75,10 @@ struct Probe final : Base
         const auto& s=*view.mHostPtr;
         auto* driver=ctx.getCudaContext();
         auto& out=sample[slot];
+#ifdef TEST_PARTICLE_GRID
+        if(s.mCommonData.mGridSizeX!=24 || s.mCommonData.mGridSizeY!=40 || s.mCommonData.mGridSizeZ!=56)
+        { ok=false; return; }
+#endif
         if(s.mCommonData.mNumParticles!=live || s.mCommonData.mMaxNeighborhood!=96 ||
            driver->streamSynchronize(stream)) { ok=false; return; }
         auto copy=[&](const void* src,auto& dst) {
@@ -122,6 +126,9 @@ struct Probe final : Base
     bool init() { return allocateReadback(ctx,temp,sizeof(sample)); }
     bool capture(const View& v,VkCommandBuffer cmd,PxU32 slot)
     {
+#ifdef TEST_PARTICLE_GRID
+        if(v.gridSizeX!=24 || v.gridSizeY!=40 || v.gridSizeZ!=56) return false;
+#endif
         if(!v.hasState || v.nbParticles!=live || v.maxNeighborhood!=96 || v.neighborStride!=live) return false;
         auto& out=sample[slot];
         auto copy=[&](const PxVulkanParticleRange& src,auto& dst) {
@@ -223,6 +230,13 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     }
 #endif
     auto simulate=[&]() {
+#ifdef TEST_PARTICLE_GRID
+        if(!system) return false;
+        system->setGridSizeX(24);
+        system->setGridSizeY(40);
+        system->setGridSizeZ(56);
+        if(system->getGridSizeX()!=24 || system->getGridSizeY()!=40 || system->getGridSizeZ()!=56) return false;
+#endif
         if(!scene || !system || !mat || !other || !smooth || !axes || !probe.init() || !chain.addCallback(&probe) ||
            !users[0] || !users[1] || !scene->addActor(*system)) return false;
         system->setParticleFlag(PxParticleFlag::eDISABLE_SELF_COLLISION,(mode&Off)!=0);
@@ -236,6 +250,10 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             for(PxU32 i=0;i<count;++i)
             {
                 data[j].position[i]=PxVec4(.09375f*(i%3),.015625f*((i+j)%3),.09375f*(i/3+2*j),1);
+#ifdef TEST_PARTICLE_GRID
+                // Cross a bit discarded by the mask in both directions.
+                if(mode&Reorder) data[j].position[i]+=PxVec4(1.625f,-1.625f,1.625f,0);
+#endif
                 data[j].velocity[i]=PxVec4(.03125f*i,.0625f*j,0,0);
                 data[j].phase[i]=first;
             }

@@ -313,6 +313,9 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_ARTICULATION_JOINT_LIMIT') ArticulationPropertyClient articulation_joint_limits articulation-joint-limits-v1.ref 67840
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_ARTICULATION_GRAVITY') ArticulationPropertyClient articulation_gravity articulation-gravity-v1.ref 16000
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags ArticulationStateClient articulation_state articulation-state-v1.ref 56960
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_GRID') ParticleCallbackClient particle_callback_grid particle-callback-grid-v1.ref 117600
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_GRID') SurfaceParticleLinkClient surface_particle_link_grid surface-particle-link-grid-v1.ref 55296
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_ROUTING' + '/DTEST_PARTICLE_GRID') SurfaceParticleMany surface_particle_routing_grid surface-particle-routing-grid-v1.ref 1054208
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248

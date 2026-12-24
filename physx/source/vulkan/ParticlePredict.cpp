@@ -37,7 +37,7 @@ bool ParticlePredict::project(VkCommandBuffer target,const ParticleGrid& g,const
        (!diffuse && (g.flags&G::eDIFFUSE_CONTACTS)) ||
        !std::isfinite(g.dt) || g.dt<=0 || !std::isfinite(g.cell) || g.cell<=0 ||
        !std::isfinite(g.gx) || !std::isfinite(g.gy) || !std::isfinite(g.gz) ||
-       !g.x || !g.y || !g.z || (g.x&(g.x-1)) || (g.y&(g.y-1)) || (g.z&(g.z-1)) ||
+       !g.x || !g.y || !g.z ||
        PxU64(g.x)*g.y>PX_MAX_U32/g.z ||
        (!diffuse && (!g.groups || !g.materials || g.materialStride<5 || PxU64(g.materialStride)*g.materials>limit/4)))
         return false;

@@ -104,7 +104,10 @@ void query(uint faceId,uint lane)
     if(!all(isfinite(lo)) || !all(isfinite(hi))) { fail(); return; }
     uint3 extent=uint3(min(float3(dim),hi-lo+1.f));
     uint cells=extent.x*extent.y*extent.z;
-    if(cells>=p.live || any(abs(lo)>=8388608.f) || any(abs(hi)>=8388608.f))
+    // With bit-mask hashing only the trailing contiguous bits are
+    // guaranteed unique. A wider range can visit a bucket twice.
+    uint3 uniqueSpan=dim&(0u-dim);
+    if(cells>=p.live || any(extent>uniqueSpan) || any(abs(lo)>=8388608.f) || any(abs(hi)>=8388608.f))
     {
         for(uint i=lane;i<p.live;i+=128) detect(i,face,a,b,c);
         return;
