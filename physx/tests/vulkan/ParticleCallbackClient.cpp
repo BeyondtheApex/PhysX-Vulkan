@@ -278,7 +278,14 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
                 users[0]->raiseFlags(PxParticleBufferFlag::eUPDATE_PHASE);
                 // A static actor enables the split GPU prediction submit.
                 // An invalid phase rejects that step before scene dispatch.
-                if(scene->simulate(.03125f) || scene->simulate(.03125f)) return false;
+                // Exercise a late observer as well as callbacks that
+                // ran during one or both rejected predictions.
+                const bool unbind=(mode&Temporal)!=0;
+                if(unbind && !PxSetVulkanParticleSystemCallback(*system,nullptr)) return false;
+                if(scene->simulate(.03125f)) return false;
+                if(unbind && !(mode&Write) && !PxSetVulkanParticleSystemCallback(*system,&chain)) return false;
+                if(scene->simulate(.03125f)) return false;
+                if(unbind && (mode&Write) && !PxSetVulkanParticleSystemCallback(*system,&chain)) return false;
                 probe.rejectPrediction=false;
                 if(growth)
                 {
@@ -342,6 +349,21 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
                 if(!trace.compare(row,live,f,j?"axes":"smoothing")) return false;
             }
         }
+#if defined(TEST_PARTICLE_CALLBACK_FAILURE) && !defined(TEST_CUDA)
+        // Without any rigid actor, the error reaches the submitted solve.
+        // A failed scene must reject the next step before any callback.
+        probe.frame=7;
+        if((mode&Temporal) && !PxSetVulkanParticleSystemCallback(*system,nullptr)) return false;
+        data[0].phase[0]=0x000fffffu;
+        if(!transfer(ctx,*users[0],data[0],true)) return false;
+        users[0]->raiseFlags(PxParticleBufferFlag::eUPDATE_PHASE);
+        PxU32 failure=0;
+        if(!scene->simulate(.03125f) || !scene->fetchResults(true,&failure) ||
+           failure!=PxU32(PxErrorCode::eINTERNAL_ERROR)) return false;
+        const auto before=probe.begins;
+        if(before!=(mode&Temporal?7u:8u) || !PxSetVulkanParticleSystemCallback(*system,&chain) ||
+           scene->simulate(.03125f) || probe.begins!=before) return false;
+#endif
         return true;
     };
     const bool ok=simulate();

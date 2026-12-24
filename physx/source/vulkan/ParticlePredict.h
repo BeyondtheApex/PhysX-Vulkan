@@ -42,5 +42,14 @@ public:
     bool record(VkCommandBuffer target,const ParticleGrid&,const Buffer& state,
                 const Buffer& metadata,const Buffer& work,const Buffer* ordered=nullptr,
                 const Neighborhood* neighborhood=nullptr);
+private:
+    friend class ParticleSimulation;
+    bool project(VkCommandBuffer,const ParticleGrid&,const Buffer& state,
+                 const Buffer& metadata,const Buffer& work,const Buffer* ordered,
+                 const Neighborhood* neighborhood,bool deferOrder);
+    // Consume only the buffers and descriptor validated by project().
+    void recordOrder(VkCommandBuffer,const ParticleGrid&,const Buffer& state,
+                     const Buffer& metadata,const Buffer& work,const Buffer& ordered,
+                     const Neighborhood* neighborhood);
 };
 } }

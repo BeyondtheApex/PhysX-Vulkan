@@ -21,6 +21,13 @@ bool ParticlePredict::record(VkCommandBuffer target,const ParticleGrid& g,const 
                              const Buffer& metadata,const Buffer& work,const Buffer* ordered,
                              const Neighborhood* neighborhood)
 {
+    return project(target,g,state,metadata,work,ordered,neighborhood,false);
+}
+
+bool ParticlePredict::project(VkCommandBuffer target,const ParticleGrid& g,const Buffer& state,
+                              const Buffer& metadata,const Buffer& work,const Buffer* ordered,
+                              const Neighborhood* neighborhood,bool deferOrder)
+{
     using G=ParticleGrid;
     const PxU64 n=g.capacity;
     const bool diffuse=(g.flags&G::eDIFFUSE)!=0;
@@ -75,13 +82,6 @@ bool ParticlePredict::record(VkCommandBuffer target,const ParticleGrid& g,const 
            !neighbors.create(code,sizeof(code),sizeof(NeighborPush),4)) return false;
     }
     if(!init()) return false;
-    if(neighborhood && skipNeighbors)
-    {
-        // Vorticity and public callbacks consume counts even when the
-        // solver is off. Do not reuse an earlier frame's sorted indices.
-        vkCmdFillBuffer(target,neighborhood->result.handle,12*n*neighborhood->limit,4*n,0);
-        neighborhood=nullptr;
-    }
     const PxU32 blocks=(g.capacity+127)/128,rows=(blocks+65534)/65535,width=(blocks+rows-1)/rows;
     ParticlePush p={g,width*128,0,rest};
     updateBindings(streams,3);
@@ -97,58 +97,75 @@ bool ParticlePredict::record(VkCommandBuffer target,const ParticleGrid& g,const 
         vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
         vkCmdDispatch(target,width,rows,1);
     }
-    if(ordered)
-    {
-        const Buffer* all[]={&state,&metadata,&work,ordered};
-        order.updateBindings(all,4);
-        order.bind(target);
-        const PxU32 diffuseFlag=diffuse?1u:0u;
-        OrderPush q={g.capacity,4+(diffuse?1u:25u)*g.capacity,g.x*g.y*g.z,blocks,0,0,0,diffuseFlag};
-        auto dispatch=[&](PxU32 stage,PxU32 groups)
-        {
-            const PxU32 height=(groups+65534)/65535;
-            q.width=(groups+height-1)/height;
-            q.stage=stage;
-            VkMemoryBarrier b={};
-            b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-            b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
-            b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
-            vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                 0,1,&b,0,nullptr,0,nullptr);
-            vkCmdPushConstants(target,order.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(q),&q);
-            vkCmdDispatch(target,q.width,height,1);
-        };
-        // Sorting only needs the significant digits of the cell index. An
-        // even pass count leaves the result in the final key/rank region.
-        // Empty diffuse entries have the largest digit and follow live
-        // entries on ties because every scatter preserves input order.
-        PxU32 passes=2;
-        while(passes<8 && ((q.cells-1)>>(4*passes))) passes+=2;
-        for(;q.pass<passes;++q.pass)
-        {
-            dispatch(0,blocks);
-            dispatch(1,1);
-            dispatch(2,blocks);
-        }
-        dispatch(3,PxMax(blocks,(q.cells+127)/128));
-        dispatch(4,blocks);
-        if(neighborhood)
-        {
-            const auto& job=*neighborhood;
-            const Buffer* inputs[]={ordered,&metadata,&work,&job.result};
-            neighbors.updateBindings(inputs,4);
-            neighbors.bind(target);
-            const NeighborPush args={g.capacity,width*128,g.x,g.y,g.z,job.limit,rest,g.cell,job.solidRestOffset};
-            VkMemoryBarrier b={};
-            b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-            b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
-            b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
-            vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                 0,1,&b,0,nullptr,0,nullptr);
-            vkCmdPushConstants(target,neighbors.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(args),&args);
-            vkCmdDispatch(target,width,rows,1);
-        }
-    }
+    if(ordered && !deferOrder) recordOrder(target,g,state,metadata,work,*ordered,neighborhood);
     return true;
+}
+
+void ParticlePredict::recordOrder(VkCommandBuffer target,const ParticleGrid& g,const Buffer& state,
+                                  const Buffer& metadata,const Buffer& work,const Buffer& ordered,
+                                  const Neighborhood* neighborhood)
+{
+    const PxU64 n=g.capacity;
+    const bool diffuse=(g.flags&ParticleGrid::eDIFFUSE)!=0;
+    const bool skipNeighbors=(g.flags&ParticleGrid::eDISABLE_NEIGHBORS)!=0;
+    const PxU32 blocks=(g.capacity+127)/128,rows=(blocks+65534)/65535,width=(blocks+rows-1)/rows;
+    const PxU32 rest=neighborhood && neighborhood->rest?
+        PxU32(1+n+g.groups+PxU64(g.materialStride)*g.materials):PX_MAX_U32;
+    if(neighborhood && skipNeighbors)
+    {
+        // Vorticity and public callbacks consume counts even when the
+        // solver is off. Do not reuse an earlier frame's sorted indices.
+        vkCmdFillBuffer(target,neighborhood->result.handle,12*n*neighborhood->limit,4*n,0);
+        neighborhood=nullptr;
+    }
+    const Buffer* all[]={&state,&metadata,&work,&ordered};
+    order.updateBindings(all,4);
+    order.bind(target);
+    const PxU32 diffuseFlag=diffuse?1u:0u;
+    OrderPush q={g.capacity,4+(diffuse?1u:25u)*g.capacity,g.x*g.y*g.z,blocks,0,0,0,diffuseFlag};
+    auto dispatch=[&](PxU32 stage,PxU32 groups)
+    {
+        const PxU32 height=(groups+65534)/65535;
+        q.width=(groups+height-1)/height;
+        q.stage=stage;
+        VkMemoryBarrier b={};
+        b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+        b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0,1,&b,0,nullptr,0,nullptr);
+        vkCmdPushConstants(target,order.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(q),&q);
+        vkCmdDispatch(target,q.width,height,1);
+    };
+    // Sorting only needs the significant digits of the cell index. An
+    // even pass count leaves the result in the final key/rank region.
+    // Empty diffuse entries have the largest digit and follow live
+    // entries on ties because every scatter preserves input order.
+    PxU32 passes=2;
+    while(passes<8 && ((q.cells-1)>>(4*passes))) passes+=2;
+    for(;q.pass<passes;++q.pass)
+    {
+        dispatch(0,blocks);
+        dispatch(1,1);
+        dispatch(2,blocks);
+    }
+    dispatch(3,PxMax(blocks,(q.cells+127)/128));
+    dispatch(4,blocks);
+    if(neighborhood)
+    {
+        const auto& job=*neighborhood;
+        const Buffer* inputs[]={&ordered,&metadata,&work,&job.result};
+        neighbors.updateBindings(inputs,4);
+        neighbors.bind(target);
+        const NeighborPush args={g.capacity,width*128,g.x,g.y,g.z,job.limit,rest,g.cell,job.solidRestOffset};
+        VkMemoryBarrier b={};
+        b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+        b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0,1,&b,0,nullptr,0,nullptr);
+        vkCmdPushConstants(target,neighbors.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(args),&args);
+        vkCmdDispatch(target,width,rows,1);
+    }
 }
 } }

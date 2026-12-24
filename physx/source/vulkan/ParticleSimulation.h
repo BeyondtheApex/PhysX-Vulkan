@@ -63,6 +63,7 @@ class ParticleSimulation : public PxUserAllocated
     Buffer retiredOrdered,retiredContacts;
     bool valid=false,pending=false,constrained=false,advanced=false,solved=false;
     bool beginInput=false; // compact writable copy in work, consumed by gather
+    bool deferOrder=false; // submit only flat prediction and bounds before broad phase
     friend class ParticleBindings;
     friend class ParticleBatch;
     friend class ParticleIsland;

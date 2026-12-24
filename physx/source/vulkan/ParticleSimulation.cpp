@@ -98,8 +98,8 @@ bool ParticleSimulation::prepare(VkCommandBuffer cmd,const ParticleStep& step,co
     Buffer& flat=state[next];
     Buffer& meta=metadata[next];
     if(!ensure(flat,16*n) || !ensure(meta,1+n+groups+materials+(rest?4*n:0)) ||
-       !ensure(work,4+27*n) || !ensure(ordered,20*n+2*cells,false,step.callback?&retiredOrdered:nullptr) ||
-       !ensure(contacts,3*slots+n,false,step.callback?&retiredContacts:nullptr) ||
+       !ensure(work,4+27*n) || !ensure(ordered,20*n+2*cells,false,step.views?&retiredOrdered:nullptr) ||
+       !ensure(contacts,3*slots+n,false,step.views?&retiredContacts:nullptr) ||
        !ensure(volumes[next],ParticleBounds::words(g.capacity,diffuse?diffuse->capacity:0)) ||
        !ensure(fluid,scratch) || !ensure(readback,1,true)) return false;
 
@@ -120,7 +120,7 @@ bool ParticleSimulation::prepare(VkCommandBuffer cmd,const ParticleStep& step,co
     else vkCmdFillBuffer(cmd,fluid.handle,boundary,4*n,0);
     const ParticlePredict::Neighborhood neighbors={contacts,step.maxNeighbors,step.solidRestOffset,rest};
     const ParticleBounds::Input main={flat,meta,work,g.capacity};
-    if(!predict.record(cmd,g,flat,meta,work,&ordered,&neighbors) ||
+    if(!predict.project(cmd,g,flat,meta,work,&ordered,&neighbors,deferOrder) ||
        !bounds.record(cmd,main,diffuse,(g.flags&ParticleGrid::eTGS)!=0,step.speculative,
                       step.contactDistance,volumes[next],leaf)) return false;
     sceneStatus=leaf?leaf->status:Buffer();
@@ -192,6 +192,9 @@ bool ParticleSimulation::constrain(VkCommandBuffer cmd)
 bool ParticleSimulation::beginConstraints(VkCommandBuffer cmd,const ParticleBodyIteration* shared,bool last)
 {
     if(!cmd || cmd!=recording || constrained) return false;
+    const ParticlePredict::Neighborhood neighbors={contacts,prepared.maxNeighbors,prepared.solidRestOffset,hasRest};
+    if(deferOrder)
+        predict.recordOrder(cmd,prepared.grid,state[next],metadata[next],work,ordered,&neighbors);
     if(sceneStatus.handle)
     {
         // Every participating system contributed its prediction status to
@@ -225,7 +228,6 @@ bool ParticleSimulation::beginConstraints(VkCommandBuffer cmd,const ParticleBody
             nullptr,prepared.primitives))
             return false;
     }
-    const ParticlePredict::Neighborhood neighbors={contacts,prepared.maxNeighbors,prepared.solidRestOffset,hasRest};
     if(prepared.constraints && (!prepared.primitives || (prepared.constraints->links && (!shared || shared->staged.handle)) ||
        !constraints.prepare(cmd,*prepared.primitives,*prepared.constraints,g,transfers[next].count(),
            prepared.iterations,prepared.shapeRestOffset,ordered,metadata[next],state[next],work,fluid,

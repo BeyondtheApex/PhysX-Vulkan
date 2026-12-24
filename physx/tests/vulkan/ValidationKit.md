@@ -33,7 +33,7 @@ python -I Validate.py
 
 格式 155 加入 `particle_callback_change.exe` 和 `particle-callback-change-v1.ref`。粒子回调切换自碰撞和重入的原版比较，独立修正对照见 ParticleCallbackDiagnostic.zh-CN.md。
 
-格式 154 加入 `particle_callback_chain.exe` 和 `particle-callback-chain-v1.ref`。两种求解器逐帧比较 14 组回调、写速度、相位、重排、平滑和各向异性。`particle_callback_retry.exe` 复用同一原版参考，额外检查预测被拒绝两次、扩容后重新提交。
+格式 154 加入 `particle_callback_chain.exe` 和 `particle-callback-chain-v1.ref`。两种求解器逐帧比较 14 组回调、写速度、相位、重排、平滑和各向异性。`particle_callback_retry.exe` 复用同一原版参考，额外检查回调解绑和迟注册、预测被拒绝两次、扩容后重新提交。另有 `particle_callback_failure.exe` 复用此参考，在正常七帧后注入非法相位，要求求解派发后报告状态 4，随后场景拒绝继续且不调用回调。
 
 格式 153 加入 `contact_mask.exe` 和 `contact-mask-v1.ref`。两种求解器切换离散与 CCD 检测标志，分别改变过滤数据、重插和重建管理器，检查 Direct 接触流。
 
