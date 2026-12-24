@@ -4,22 +4,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "MeshShared.slangh"
 
-// The reference groups the compact stream into ordered batches of 32.
-// A logical slot is a workgroup index, independent of hardware wave size.
-groupshared uint bits;
+#include "MeshReduction.slangh"
 groupshared uint ids[32],ends[32];
-groupshared float depths[32];
 groupshared uint chosen;
 
-uint vote(bool yes,uint lane)
-{
-    GroupMemoryBarrierWithGroupSync();
-    if(lane==0) bits=0;
-    GroupMemoryBarrierWithGroupSync();
-    if(yes) InterlockedOr(bits,1u<<lane);
-    GroupMemoryBarrierWithGroupSync();
-    return bits;
-}
 uint nth(uint mask,uint rank)
 {
     for(uint i=0;i<rank;i++) mask&=mask-1;
@@ -64,62 +52,9 @@ uint reduceSphere(uint mask,uint lane,float depth)
         uint i=firstbitlow(m);
         rank+=uint(depths[i]<adjusted || (depths[i]==adjusted && i<lane));
     }
-    return vote((mask&(1u<<lane))!=0 && rank<3,lane);
+    return reductionVote((mask&(1u<<lane))!=0 && rank<3,lane);
 }
 
-groupshared float3 projected[32];
-groupshared uint labels[32];
-groupshared float scores[32];
-
-// Ties always go to the lowest live lane. Keep the choice deterministic
-// even when a workgroup spans several hardware subgroups.
-uint extreme(uint mask,float value,uint lane)
-{
-    scores[lane]=value;
-    GroupMemoryBarrierWithGroupSync();
-    uint best=firstbitlow(mask);
-    for(uint m=mask&(mask-1);m!=0;m&=m-1) {
-        uint i=firstbitlow(m);
-        if(scores[i]>scores[best]) best=i;
-    }
-    GroupMemoryBarrierWithGroupSync();
-    return best;
-}
-uint reduceAnchors(uint mask,uint lane,float3 point,float depth,float3 n)
-{
-    float3 v=mad(-n,inner(n,point),point);
-    projected[lane]=v;
-    uint first=extreme(mask,depth,lane);
-    uint seeds=1u<<first;
-    float3 d=v-projected[first];
-    uint second=extreme(mask^seeds,sqrt(inner(d,d)),lane);
-    seeds|=1u<<second;
-    float area=inner(cross3(n,projected[second]-projected[first]),d);
-    seeds|=1u<<extreme(mask^seeds,area,lane);
-    seeds|=1u<<extreme(mask^seeds,-area,lane);
-    float best=3.402823466e+38;
-    uint label=0;
-    for(uint m=seeds;m!=0;m&=m-1) {
-        uint id=firstbitlow(m);
-        float3 delta=v-projected[id];
-        float distance=inner(delta,delta);
-        if(distance<best) { best=distance; label=id; }
-    }
-    float adjusted=depth-((seeds&(1u<<lane))!=0 ? p.clusterBias : 0);
-    labels[lane]=label;
-    depths[lane]=adjusted;
-    GroupMemoryBarrierWithGroupSync();
-    bool win=(mask&(1u<<lane))!=0;
-    for(uint m=mask;m!=0;m&=m-1) {
-        uint id=firstbitlow(m);
-        if(labels[id]==label && (depths[id]<adjusted || (depths[id]==adjusted && id<lane))) win=false;
-    }
-    uint keep=vote(win,lane);
-    // Two additional points, even if projected seeds shared a cluster.
-    keep|=1u<<extreme(mask^keep,-adjusted,lane);
-    keep|=1u<<extreme(mask^keep,-adjusted,lane);
-    return keep;
-}
 void publishState(uint dst,Query q,uint patches,uint4 counts)
 {
     uint old=q.initialState;
@@ -143,6 +78,10 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     Query q=queries[job];
     bool capsule=q.meshPos.w>0,anchored=capsule || q.hull!=0;
     float3 center=relativeCenter(q);
+    if(isPlane(q) && range.w==0) {
+        if(lane==0) publishState(dst,q,candidates[dst+51].x,candidates[dst+50]);
+        return;
+    }
     if(range.w!=0) {
         uint src=priorSlot(q);
         uint4 counts=geometry[src+50];
@@ -156,8 +95,13 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
                 candidates[localBase(job)+lane]=local;
                 anchor+=rotate(relativeRotation(q),asfloat(local.xyz));
             }
-            float depth=inner(anchor-asfloat(point.xyz),normal);
-            candidates[dst+offset]=asuint(float4(normal,depth));
+            if(isPlane(q)) {
+                float3 local=asfloat(geometry[priorLocalBase(q)+lane].xyz);
+                candidates[dst+offset]=asuint(float4(rotate(q.meshQ,local)+q.meshPos.xyz,anchor.x));
+            } else {
+                float depth=inner(anchor-asfloat(point.xyz),normal);
+                candidates[dst+offset]=asuint(float4(normal,depth));
+            }
             candidates[dst+offset+1]=point;
         }
         if(lane==0) {
@@ -175,7 +119,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
         uint id=range.z+i+lane;
         bool valid=false;
         if(i+lane<range.x) valid=(candidates[2*(p.capacity+id)+1].w&0x78000000u)!=0;
-        uint selected=vote(valid,lane);
+        uint selected=reductionVote(valid,lane);
         if(valid) scratch[base+count+countbits(selected&lower)].w=id+1;
         count+=countbits(selected);
     }
@@ -214,7 +158,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
             if(entry!=0) accept=inner(contact(entry-1).xyz,normal)>0.996194698;
             if(accept) scratch[base+i+lane].w=0;
             ids[lane]=entry;
-            uint selected=vote(accept,lane);
+            uint selected=reductionVote(accept,lane);
             remaining-=countbits(selected);
             if(anchored) {
                 uint width=0;
@@ -223,7 +167,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
                 // the same 32 logical slots even on 16/64-lane hardware.
                 uint end=countbits(selected&(lower|bit)),total=countbits(selected);
                 for(uint k=2;k<=pointStride();k++) {
-                    uint extra=vote(width>=k,lane);
+                    uint extra=reductionVote(width>=k,lane);
                     end+=countbits(extra&(lower|bit));
                     total+=countbits(extra);
                 }
@@ -244,7 +188,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
                     uint used=min(total-read,countbits(free));
                     read+=used;
                     mask|=takeFirst(free,used);
-                    if(countbits(mask)>6) mask=reduceAnchors(mask,lane,pointA,depth,normal);
+                    if(countbits(mask)>6) mask=reduceAnchors(mask,lane,pointA,depth,normal,false);
                 }
             }
             else while(selected!=0) {

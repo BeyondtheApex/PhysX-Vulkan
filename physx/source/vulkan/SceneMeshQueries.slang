@@ -40,7 +40,12 @@ void main(uint3 tid:SV_DispatchThreadID)
     uint4 local=packet[s+3],extent=packet[s+4];
     uint margin=local.w;
     float3 center=0;
-    if(a.z!=0)
+    if(a.z==0xfffffffeu)
+    {
+        float3 size=asfloat(packet[m+4].xyz);
+        margin=asuint(0.5*min(0.25*min(size.x,min(size.y,size.z)),0.05*p.lengthScale));
+    }
+    else if(a.z!=0)
     {
         float3 size=asfloat(extent.xyz);
         margin=asuint(min(0.25*min(size.x,min(size.y,size.z)),0.05*p.lengthScale));
@@ -53,7 +58,13 @@ void main(uint3 tid:SV_DispatchThreadID)
     uint slot=0,prior=0;
     if(job.w!=0)
     {
-        if(reuse((job.w-1)*13,job.z,flags.y,a,b,margin,extent.w,polyScale,polyQ,scale,scaleQ))
+        uint old=(job.w-1)*13;
+        // A mesh teleported by the application does not have an integrated
+        // pose in this frame. Regenerate its vertex-plane feature set. The
+        // plane itself can be static and have no integrated entry at all.
+        bool edit=a.z==0xfffffffeu && (mr.y==0xffffffffu ||
+            any(history[old+2].xyz!=shapeRow(s,sr.y,1).xyz) || any(history[old+3]!=shapeRow(s,sr.y,0)));
+        if(!edit && reuse(old,job.z,flags.y,a,b,margin,extent.w,polyScale,polyQ,scale,scaleQ))
         {
             slot=job.w;
             if(b.z!=b.w) prior=b.w+1;

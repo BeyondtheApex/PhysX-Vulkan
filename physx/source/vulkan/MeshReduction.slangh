@@ -1,0 +1,73 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// The reference groups the compact stream into ordered batches of 32.
+// A logical slot is a workgroup index, independent of hardware wave size.
+groupshared uint voteBits;
+groupshared float depths[32];
+
+uint reductionVote(bool yes,uint lane)
+{
+    GroupMemoryBarrierWithGroupSync();
+    if(lane==0) voteBits=0;
+    GroupMemoryBarrierWithGroupSync();
+    if(yes) InterlockedOr(voteBits,1u<<lane);
+    GroupMemoryBarrierWithGroupSync();
+    return voteBits;
+}
+groupshared float3 projected[32];
+groupshared uint labels[32];
+groupshared float scores[32];
+
+// Ties always go to the lowest live lane. Keep the choice deterministic
+// even when a workgroup spans several hardware subgroups.
+uint extreme(uint mask,float value,uint lane)
+{
+    scores[lane]=value;
+    GroupMemoryBarrierWithGroupSync();
+    uint best=firstbitlow(mask);
+    for(uint m=mask&(mask-1);m!=0;m&=m-1) {
+        uint i=firstbitlow(m);
+        if(scores[i]>scores[best]) best=i;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    return best;
+}
+uint reduceAnchors(uint mask,uint lane,float3 point,float depth,float3 n,bool plane)
+{
+    float3 v=mad(-n,inner(n,point),point);
+    projected[lane]=v;
+    uint first=extreme(mask,depth,lane);
+    uint seeds=1u<<first;
+    float3 d=v-projected[first];
+    uint second=extreme(mask^seeds,sqrt(inner(d,d)),lane);
+    seeds|=1u<<second;
+    float area=inner(cross3(n,projected[second]-projected[first]),d);
+    seeds|=1u<<extreme(mask^seeds,area,lane);
+    seeds|=1u<<extreme(mask^seeds,-area,lane);
+    // Mesh-plane keeps a fifth seed before the clustering step.
+    if(plane) seeds|=1u<<extreme(mask^seeds,-depth,lane);
+    float best=3.402823466e+38;
+    uint label=0;
+    for(uint m=seeds;m!=0;m&=m-1) {
+        uint id=firstbitlow(m);
+        float3 delta=v-projected[id];
+        float distance=inner(delta,delta);
+        if(distance<best) { best=distance; label=id; }
+    }
+    float adjusted=depth-((seeds&(1u<<lane))!=0 ? p.clusterBias : 0);
+    labels[lane]=label;
+    depths[lane]=adjusted;
+    GroupMemoryBarrierWithGroupSync();
+    bool win=(mask&(1u<<lane))!=0;
+    for(uint m=mask;m!=0;m&=m-1) {
+        uint id=firstbitlow(m);
+        if(labels[id]==label && (depths[id]<adjusted || (depths[id]==adjusted && id<lane))) win=false;
+    }
+    uint keep=reductionVote(win,lane);
+    // Fill to six seeds even if projected seeds shared a cluster.
+    keep|=1u<<extreme(mask^keep,-adjusted,lane);
+    if(!plane) keep|=1u<<extreme(mask^keep,-adjusted,lane);
+    return keep;
+}

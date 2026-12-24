@@ -30,7 +30,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     uint dst=manifoldBase()+53*p.pairs+p.level*job;
     uint forceBase=dst+p.parent;
     uint count=candidates[src+52].w;
-    uint padding=p.parent>40 ? candidates[src+51].x : 0;
+    uint padding=p.parent>40 && !isPlane(q) ? candidates[src+51].x : 0;
     uint reported=count+padding;
     if(lane<padding) {
         uint tail=count+lane,face=reported+tail;
@@ -47,6 +47,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     float3 n=rotate(q.meshQ,asfloat(candidates[src+2+12*patch].xyz));
     float n2=inner(n,n);
     n=n2>0 ? n*rsqrt(n2) : float3(0);
+    if(isPlane(q)) n=-planeNormal(q);
     if(local==0) {
         uint a=2*q.sphereMaterial,b=2*q.meshMaterial,flags;
         float4 m=combineMaterials(asfloat(geometry[a]),asfloat(geometry[b]),geometry[a+1],geometry[b+1],flags);
@@ -55,7 +56,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
         candidates[at]=uint4(0x3f800000u);
         candidates[at+1]=asuint(float4(q.flip!=0 ? -n : n,m.z));
         candidates[at+2]=uint4(asuint(m.yxw),start|(counts[patch]<<16)|(flags<<24));
-        candidates[at+3]=uint4(1u|(q.sphereMaterial<<16),q.meshMaterial,0,0);
+        candidates[at+3]=uint4(uint(!isPlane(q))|(q.sphereMaterial<<16),q.meshMaterial,0,0);
     }
     uint pt=src+2+2*lane;
     float separation=asfloat(candidates[pt].w)-q.shapePos.w;
@@ -63,7 +64,8 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     if(q.meshPos.w>0) anchor+=rotate(q.shapeQ,asfloat(candidates[localBase(job)+lane].xyz));
     float3 world=mad(-n,q.shapePos.w,anchor);
     if(q.hull!=0) {
-        world=rotate(q.meshQ,asfloat(candidates[pt+1].xyz))+q.meshPos.xyz;
+        world=isPlane(q) ? asfloat(candidates[pt].xyz) :
+                           rotate(q.meshQ,asfloat(candidates[pt+1].xyz))+q.meshPos.xyz;
         separation=asfloat(candidates[pt].w);
     }
     candidates[dst+16+index]=asuint(float4(world,separation));

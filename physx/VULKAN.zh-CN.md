@@ -14,6 +14,14 @@
 
 独立诊断用原版 Ninja 构建的其余对象和原版 PhysXGpu.dll，仅在 ScCCD.cpp 对上述分支也调用 finishStoppedSweep，重新链接私有 PhysX_64.dll。三组 18,240 项与 Vulkan 逐位一致。本机脚本 out/triple/diag.py 及产物 out/triple/diag3 只供定位，不能作为验证包输入。
 
+### 刚体三角网格组合（格式 109）
+
+[网格与平面](source/vulkan/MeshPlane.slangh) 直接读设备上的烹饪顶点，执行网格到平面的局部变换，按平面法向投影、分簇并保留至多六个接触点。32 个线程通过工作组共享内存完成每批 1024 个顶点的两级归并，未依赖子组宽度。控制数据与既有网格历史共存。平面报告没有面索引，也不为平均接触点增加占位计数。应用覆写位姿时重算，普通运动沿用局部锚点，平移或投影超过阈值时重新生成。
+
+[公开测试](tests/vulkan/MeshPlaneClient.cpp) 的 98、1154 顶点指定轨迹控制 6528 项峰值 5.96e-8，两种规模轴对齐动力学都通过。自由运动基组 220/16320、开启平均点 220/16320、分批组 263/6528 超 1e-6。旋转场景存在冲量尾差放大到接触选择的现象。继续定位首次冲量差和求解器累加顺序。
+
+刚体三角网格与高度场沿用原版无接触语义，**不能用于让动态网格站在地形上**。官方 PxgNphaseImplementationContext.cpp 的 cndCaseMeshHeightfield 对刚体转交 PxcInvalidContactPair，返回无接触。CUDA 的 trimeshHeightfieldNarrowphase 没有接入此组合。Vulkan 记录无接触并保留过滤，不调用 CPU 窄相。[MeshFieldClient](tests/vulkan/MeshFieldClient.cpp) 以球体为正控，四组 1536 项逐位一致。布料与高度场另走形变表面路径。
+
 ## 其他 Windows 显卡离线验证
 
 先在干净提交上运行下方完整 CUDA 对照和独立 Vulkan 构建，再在工作区根目录执行以下命令。打包脚本读取当前工作树版本与已有构建产物，不能仅凭 Git 提交号证明二进制来源。切换分支或修改测试后务必重建并更新参考文件。

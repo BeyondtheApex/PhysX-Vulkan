@@ -23,6 +23,16 @@ python -I Validate.py
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
 
+格式 109 加入 `mesh_field.exe` 和 `mesh-field-v1.ref`。官方刚体三角网格与高度场返回无接触，布料仍走独立路径。场景验证过滤命中、穿过地形和球体碰撞正控。
+
+格式 108 加入 `mesh_plane_average.exe` 和 `mesh-plane-average-v1.ref`。开启平均接触点，验证平面报告实际计数。
+
+格式 107 加入 `mesh_plane_contacts.exe` 和 `mesh-plane-contacts-v1.ref`。对相同棱柱外设轨迹，分离接触生成及求解反馈。
+
+格式 106 加入 `mesh_plane_batch.exe` 和 `mesh-plane-batch-v1.ref`。98/1154 顶点棱柱，跨 32 和 1024 顶点归并。
+
+格式 105 加入 `mesh_plane.exe` 和 `mesh-plane-v1.ref`。三角网格与平面双求解器 20 组，含稀疏 SDF、倾斜、缩放、穿透、分离及再接触。
+
 格式 104 加入 `fem_filter_updates.exe` 和 `fem-filter-updates-v1.ref`。16 组双布料 PGS/TGS 过滤、启用和禁用，分别验证自适应和强制刷新。
 
 格式 103 加入 `fem_filter_callback.exe` 和 `fem-filter-callback-v1.ref`。24 组 FEM 回调，核对首次过滤、抑制、状态改变、移除和接触轨迹。布料体积仍有原版数值差异。

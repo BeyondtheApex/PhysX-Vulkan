@@ -57,12 +57,26 @@ float4 compose(float4 a,float4 b)
     return float4(mad(-b.yzx,a.zxy,mad(a.yzx,b.zxy,sum)),
                   mad(-a.z,b.z,mad(-a.y,b.y,mad(a.w,b.w,-a.x*b.x))));
 }
-float4 relativeRotation(Query q) { return compose(inv(q.meshQ),q.shapeQ); }
+bool isPlane(Query q) { return q.hull==0xfffffffeu; }
+float3 planeNormal(Query q)
+{
+    float4 a=q.shapeQ;
+    precise float3 base=float3(mad(a.w,2.f*a.w,-1.f),a.z*(2.f*a.w),-a.y*(2.f*a.w));
+    return mad(a.xyz,2.f*a.x,base);
+}
+float4 relativeRotation(Query q)
+{
+    return isPlane(q) ? compose(inv(q.shapeQ),q.meshQ) : compose(inv(q.meshQ),q.shapeQ);
+}
 uint pointStride() { return p.layoutMode==3 ? 5 : 2; }
 uint manifoldBase() { return p.layoutMode>=2 ? (4+pointStride())*p.capacity+24*p.pairs : p.capacity*4; }
 uint localBase(uint job) { return (4+pointStride())*p.capacity+24*job; }
 uint priorLocalBase(Query q) { return p.parent-24*(p.entries+1-q.cacheSlot); }
-float3 relativeCenter(Query q) { return rotate(inv(q.meshQ),q.shapePos.xyz-q.meshPos.xyz); }
+float3 relativeCenter(Query q)
+{
+    return isPlane(q) ? rotate(inv(q.shapeQ),q.meshPos.xyz-q.shapePos.xyz) :
+                        rotate(inv(q.meshQ),q.shapePos.xyz-q.meshPos.xyz);
+}
 // Refresh and merge bind the read-only previous manifold buffer at binding 0.
 uint priorSlot(Query q) { return p.parent+53*(q.cacheSlot-1); }
 float3 vertexSpace(Query q,float3 v)

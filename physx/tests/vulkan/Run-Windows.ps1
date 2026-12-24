@@ -245,6 +245,11 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CCD_RESIDENT') CcdClient ccd_resident ccd-resident-v1.ref 15360
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_FEM_FILTER_UPDATES') FemFilterCallbackClient fem_filter_updates fem-filter-updates-v1.ref 19712
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags FemFilterCallbackClient fem_filter_callback fem-filter-callback-v1.ref 27520
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags MeshPlaneClient mesh_plane mesh-plane-v1.ref 65280
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_MESH_PLANE_BATCH') MeshPlaneClient mesh_plane_batch mesh-plane-batch-v1.ref 26112
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_MESH_PLANE_BATCH' + '/DTEST_MESH_PLANE_CONTACTS') MeshPlaneClient mesh_plane_contacts mesh-plane-contacts-v1.ref 26112
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_MESH_PLANE_AVERAGE') MeshPlaneClient mesh_plane_average mesh-plane-average-v1.ref 65280
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags MeshFieldClient mesh_field mesh-field-v1.ref 6144
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248

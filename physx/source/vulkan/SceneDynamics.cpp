@@ -522,8 +522,15 @@ bool SceneDynamics::collideMeshes(PxU32 materials)
             {
                 const auto& scale=static_cast<const PxTriangleMeshGeometry&>(g).scale;
                 s.scale=pack(scale.scale);
+                const auto& meshGeometry=static_cast<const PxTriangleMeshGeometry&>(g);
+                s.extentHeight=pack(meshGeometry.triangleMesh->getLocalBounds().getExtents().multiply(scale.scale));
                 s.rotation=pack(scale.rotation);
             }
+        }
+        else if(g.getType()==PxGeometryType::ePLANE)
+        {
+            extended=true;
+            s.base=s.prior=MeshQuery::plane;
         }
         else if(g.getType()==PxGeometryType::eBOX)
         {
@@ -640,7 +647,9 @@ bool SceneDynamics::bindMeshes()
         PxsContactManagerOutput& out=bucket.outputs[meshes.slots[i]];
         PxMemCopy(&out.allflagsStart,&loc.state,sizeof(loc.state));
         PxU8* report=reports+PxU64(i)*meshReportBytes(padded);
-        out.nbContacts=PxU16(loc.count+(padded ? patches : 0));
+        const auto& unit=meshes.managers[i]->getWorkUnit();
+        const bool plane=unit.getGeomType0()==PxGeometryType::ePLANE || unit.getGeomType1()==PxGeometryType::ePLANE;
+        out.nbContacts=PxU16(loc.count+(padded && !plane ? patches : 0));
         out.contactPatches=loc.count ? report : NULL;
         out.contactPoints=loc.count ? report+offsetof(SphereReport,points) : NULL;
         out.contactForces=loc.count ? reinterpret_cast<PxReal*>(report+meshForcesOffset(padded)) : NULL;
@@ -692,6 +701,18 @@ bool SceneDynamics::collide()
             continue;
         }
         const bool flip=isSurface(u.getGeomType0());
+        if((u.getGeomType0()==PxGeometryType::eTRIANGLEMESH && u.getGeomType1()==PxGeometryType::eHEIGHTFIELD) ||
+           (u.getGeomType1()==PxGeometryType::eTRIANGLEMESH && u.getGeomType0()==PxGeometryType::eHEIGHTFIELD))
+        {
+            // In 5.9.1 cndCaseMeshHeightfield routes rigid pairs to
+            // PxcInvalidContactPair. The unused triangle-heightfield CUDA
+            // kernel tests a plane. Preserve filtering and report no touch.
+            firstSolver[i]=PX_MAX_U32;
+            bucket.outputs[i]={};
+            bucket.outputs[i].statusFlag=PxU8(ContactEvents::initialState(*cm,-1,0)>>16);
+            cm->getWorkUnit().mStatusFlags=PxU8(bucket.outputs[i].statusFlag & ~PxsContactManagerStatusFlag::eSTATIC_OR_KINEMATIC);
+            continue;
+        }
         if(u.mFlags&PxcNpWorkUnitFlag::eMODIFIABLE_CONTACT) ++candidates;
         if(!flip && !isSurface(u.getGeomType1()))
         {
@@ -709,7 +730,8 @@ bool SceneDynamics::collide()
         }
         const auto primitiveType=flip ? u.getGeomType1() : u.getGeomType0();
         if(primitiveType!=PxGeometryType::eSPHERE && primitiveType!=PxGeometryType::eCAPSULE &&
-           primitiveType!=PxGeometryType::eBOX && primitiveType!=PxGeometryType::eCONVEXMESH)
+           primitiveType!=PxGeometryType::eBOX && primitiveType!=PxGeometryType::eCONVEXMESH &&
+           !(primitiveType==PxGeometryType::ePLANE && (flip?u.getGeomType0():u.getGeomType1())==PxGeometryType::eTRIANGLEMESH))
         {
             fail("unsupported mesh or heightfield pair",i);
             return false;
@@ -1296,7 +1318,11 @@ bool SceneDynamics::solve()
             else if(isMesh)
             {
                 m.count=out.nbPatches;
-                m.firstPoint=out.nbContacts-(ll.getCreateAveragePoint() ? out.nbPatches : 0);
+                const bool plane=u.getGeomType0()==PxGeometryType::ePLANE || u.getGeomType1()==PxGeometryType::ePLANE;
+                m.firstPoint=out.nbContacts-(ll.getCreateAveragePoint() && !plane ? out.nbPatches : 0);
+                // Before device gather this is a count, not a point offset.
+                // Vertex-plane reports have no triangle face-index stream.
+                if(plane) m.firstPoint|=0x80000000u;
             }
             if(h.friction)
             {

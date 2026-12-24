@@ -359,7 +359,7 @@ bool MeshMidphase::record(VkCommandBuffer target,const MeshStream& s)
         const PxU32 jobs=stage==0 || stage==3 ? n : groups(n);
         const PxU32 rows=(jobs+65534)/65535,width=(jobs+rows-1)/rows;
         const PxU32 entries=stage==0 || stage==3 ? history.pairs : n;
-        const Params params={s.records,s.pairs,s.capacity,width,stage,entries,level,parent,s.mode(),0.f};
+        const Params params={s.records,s.pairs,s.capacity,width,stage,entries,level,parent,s.mode(),1e-3f*s.toleranceLength};
         vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
         vkCmdDispatch(target,width,rows,1);
         vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);

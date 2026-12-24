@@ -804,7 +804,7 @@ static bool testNoFallback(PxPhysics& physics,Errors& errors)
     return !scene && !errors.expectedError;
 }
 
-enum RejectCase { CpuHull, CpuMesh, AverageMesh };
+enum RejectCase { CpuHull, CpuMesh };
 static bool testRejectedPair(PxPhysics& physics,DeviceContext& context,Errors& errors,RejectCase mode)
 {
     Dispatcher dispatcher;

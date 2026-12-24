@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "MeshShared.slangh"
 #include "HeightField.slangh"
+#include "MeshPlane.slangh"
 
 // The node arity is fixed by the SDK. All 32 invocations synchronize
 // through workgroup memory, including on devices with narrower waves.
@@ -162,11 +163,13 @@ void traverse(uint job,uint lane)
     }
     Query q=queries[job];
     if(!emit && p.entries==0 && lane==0) scratch[2+job]=0;
-    if(!valid(q) || (p.layoutMode!=0 && (!(q.shapePos.w>0) || !isfinite(q.shapePos.w) ||
+    if(!valid(q) || (p.layoutMode!=0 && ((!isPlane(q) && !(q.shapePos.w>0)) || !isfinite(q.shapePos.w) ||
        !isfinite(q.meshPos.w) || q.meshPos.w<0 || (q.meshPos.w!=0 && p.layoutMode<2)))) {
         fail(1,lane); return;
     }
-    if(q.hull!=0) {
+    if(isPlane(q)) {
+        if(p.layoutMode<2 || q.meshPos.w!=0 || geometry[q.base].x==fieldTag) { fail(1,lane); return; }
+    } else if(q.hull!=0) {
         if(p.layoutMode!=3 || q.meshPos.w!=0 || !all(isfinite(q.polyScale)) ||
            any(q.polyScale<=0) || !unit(q.polyQ)) { fail(1,lane); return; }
         if(q.hull!=0xffffffffu) {
@@ -188,6 +191,10 @@ void traverse(uint job,uint lane)
     if(p.layoutMode!=0 && (3*h.z+3)/4>left-h.w-h.y-3*h.z) { fail(2,lane); return; }
     if(p.entries!=0) {
         if(scratch[2+job].w!=0) return;
+    }
+    if(isPlane(q)) {
+        if(emit) planeContacts(q,job,lane,q.base+h.w,h.y);
+        return;
     }
     uint start=0;
     if(emit) start=scratch[2+job].z;

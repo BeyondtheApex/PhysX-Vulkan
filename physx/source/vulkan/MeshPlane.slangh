@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "MeshReduction.slangh"
+
+// A block produces up to six contacts per 32 vertices plus the previous
+// block's six retained contacts. Keep the CUDA batch boundaries without
+// requiring a 1024-invocation compute workgroup or a fixed subgroup size.
+groupshared float4 planeRows[32*6+6];
+
+void planeContacts(Query q,uint job,uint lane,uint vertexBase,uint vertices)
+{
+    uint retained=0;
+    uint bit=1u<<lane,lower=bit-1;
+    float3 n=planeNormal(q);
+    float4 r=relativeRotation(q);
+    float3 t=relativeCenter(q);
+    for(uint block=0;block<vertices;block+=1024)
+    {
+        uint rows=retained;
+        for(uint start=block;start<min(vertices,block+1024);start+=32)
+        {
+            uint id=start+lane;
+            float4 contact=0;
+            bool hit=false;
+            if(id<vertices)
+            {
+                float3 v=asfloat(geometry[vertexBase+id].xyz);
+                float3 local=rotate(inv(q.scaleQ),rotate(q.scaleQ,v)*q.scale.xyz);
+                float depth=rotate(r,local).x+t.x;
+                hit=depth<=q.lo.w+q.hi.w;
+                contact=float4(rotate(q.meshQ,local)+q.meshPos.xyz,depth);
+            }
+            uint mask=reductionVote(hit,lane);
+            if(countbits(mask)>6) mask=reduceAnchors(mask,lane,contact.xyz,contact.w,n,true);
+            if((mask&bit)!=0) planeRows[rows+countbits(mask&lower)]=contact;
+            rows+=countbits(mask);
+        }
+        GroupMemoryBarrierWithGroupSync();
+        uint keep=0;
+        float4 current=0;
+        for(uint i=0;i<rows;)
+        {
+            uint cursor=i+countbits((~keep)&lower);
+            if((keep&bit)==0 && cursor<rows) current=planeRows[cursor];
+            uint mask=reductionVote((keep&bit)!=0 || cursor<rows,lane);
+            i+=32-countbits(keep);
+            keep=mask;
+            if(countbits(mask)>6) keep=reduceAnchors(mask,lane,current.xyz,current.w,n,true);
+        }
+        retained=countbits(keep);
+        GroupMemoryBarrierWithGroupSync();
+        if((keep&bit)!=0) planeRows[countbits(keep&lower)]=current;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    uint dst=manifoldBase()+job*53;
+    if(lane<retained)
+    {
+        float4 contact=planeRows[lane];
+        float3 a=rotate(inv(q.meshQ),contact.xyz-q.meshPos.xyz);
+        float3 b=rotate(inv(q.shapeQ),contact.xyz-q.shapePos.xyz);
+        candidates[localBase(job)+lane]=asuint(float4(a,0));
+        // Plane contacts share a single normal. Store the exact world
+        // position for publication, avoiding a round trip through local A.
+        candidates[dst+2+2*lane]=asuint(contact);
+        candidates[dst+3+2*lane]=uint4(0,asuint(b.yz),0xffffffffu);
+    }
+    if(lane==0)
+    {
+        candidates[dst]=asuint(float4(t,0));
+        candidates[dst+1]=asuint(r);
+        candidates[dst+50]=uint4(retained,0,0,0);
+        candidates[dst+51]=uint4(uint(retained!=0),q.manager,q.base,asuint(q.shapePos.w));
+    }
+}

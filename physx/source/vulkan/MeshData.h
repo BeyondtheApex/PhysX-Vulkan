@@ -18,7 +18,8 @@ struct alignas(16) MeshQuery
     uint32_t sphereMaterial,meshMaterial,flip,initialState;
     uint32_t meshBase,manager,meshShape,cacheSlot; // previous query index + 1, zero on creation or reset
     float polyScale[3]; // box half extents or convex mesh scale
-    uint32_t hull; // 0 rounded, UINT32_MAX box, otherwise geometry base plus one
+    static constexpr uint32_t plane=UINT32_MAX-1;
+    uint32_t hull; // 0 rounded, UINT32_MAX box, plane or geometry base plus one
     TgsVector polyRotation;
 };
 struct MeshRange { uint32_t count,high,offset,reusedSlot; };

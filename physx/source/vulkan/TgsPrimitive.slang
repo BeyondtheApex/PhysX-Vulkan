@@ -39,8 +39,9 @@ void gatherReports(uint m,uint manager,uint id)
         uint slot=(manager-primitives)/4,local=(manager-primitives)%4;
         uint base=10*primitives+p.reportStride*slot;
         uint2 expected=p.linkStride!=0?source[p.origins+id].yz:uint2(source[m+1].w,source[m+2].x);
-        uint patches=expected.x,points=expected.y;
-        if(patches>4 || local>=patches || points>24) {
+        bool plane=(expected.y&0x80000000u)!=0;
+        uint patches=expected.x,points=expected.y&0x7fffffffu;
+        if(patches>(plane?1u:4u) || local>=patches || points>24) {
             InterlockedOr(status[0],65536u);
             return;
         }
@@ -48,7 +49,7 @@ void gatherReports(uint m,uint manager,uint id)
         for(uint i=0;i<patches;i++) {
             uint h=contacts[base+4*i+2].w;
             uint n=(h>>16)&255;
-            if((h&65535)!=offset || n==0 || n>6 || (contacts[base+4*i+3].x&65535)!=1) {
+            if((h&65535)!=offset || n==0 || n>6 || (contacts[base+4*i+3].x&65535)!=uint(!plane)) {
                 InterlockedOr(status[0],65536u);
                 return;
             }

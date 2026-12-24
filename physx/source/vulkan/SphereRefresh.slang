@@ -38,7 +38,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     float3 delta=abs(center-pos);
     float4 r=relativeRotation(q);
     float alignment=mad(r.w,rotation.w,inner(r.xyz,rotation.xyz));
-    if(max(delta.x,max(delta.y,delta.z))>q.shapePos.w*(q.hull!=0 ? 0.2 : 0.02) || alignment<0.9998) return;
+    if(max(delta.x,max(delta.y,delta.z))>q.shapePos.w*(isPlane(q) ? 0.1 : q.hull!=0 ? 0.2 : 0.02) || alignment<0.9998) return;
 
     GroupMemoryBarrierWithGroupSync();
     if(lane<24 && lane%6<counts[min(lane/6,3u)]) {
@@ -52,8 +52,9 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
             if(!all(isfinite(pointA))) InterlockedOr(scratch[0].x,8u);
             anchor+=rotate(r,pointA);
         }
-        float3 diff=pointB-mad(-nd.xyz,nd.w,anchor);
-        float limit=q.shapePos.w*(q.hull!=0 ? 0.8 : 0.05);
+        float3 normal=isPlane(q) ? float3(1,0,0) : nd.xyz;
+        float3 diff=pointB-mad(-normal,nd.w,anchor);
+        float limit=q.shapePos.w*(isPlane(q) ? 0.5 : q.hull!=0 ? 0.8 : 0.05);
         if(!all(isfinite(nd)) || !all(isfinite(pointB))) InterlockedOr(scratch[0].x,8u);
         if(inner(diff,diff)>limit*limit) InterlockedOr(rejected,1u);
     }
