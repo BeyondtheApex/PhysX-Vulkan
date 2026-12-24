@@ -26,6 +26,7 @@ PxFilterFlags filter(PxFilterObjectAttributes,PxFilterData,PxFilterObjectAttribu
 struct Fixture
 {
     PxScene* scene=nullptr;
+    PxRigidDynamic* bodies[2]={};
     PxArticulationReducedCoordinate* trees[2]={};
     RegressionAllocation host,ids,src,dst;
     VkDevice device=VK_NULL_HANDLE;
@@ -37,6 +38,7 @@ struct Fixture
     ~Fixture()
     {
         if(device) vkDeviceWaitIdle(device);
+        for(auto& body:bodies) PX_RELEASE(body);
         for(auto& tree:trees) PX_RELEASE(tree);
         PX_RELEASE(scene);
         if(pool) vkDestroyCommandPool(device,pool,nullptr);
@@ -191,6 +193,116 @@ struct Fixture
            value(3,1)!=(edited?.125f:0.f) || value(3,3)!=4.5f || value(4,3)!=.5f) return false;
         std::memcpy(src.mapped,seed,sizeof(seed));
 
+        if(!submitBatch(ctx,!edited,1,[&](bool delayed) {
+            bool ok=true;
+            auto reject=[&](const PxVulkanArticulationCompute& r){return !PxSubmitVulkanArticulationData(*scene,ctx,r);};
+            auto r=request(0,true);
+            r.signal=VK_NULL_HANDLE;
+            ok=reject(r);
+            r=request(0,true); r.type=Op::eUPDATE_KINEMATIC;
+            ok=ok && reject(r);
+            r.type=Op::eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION;
+            ok=ok && reject(r);
+            r=request(0,true); r.statusOffset=VK_WHOLE_SIZE;
+            ok=ok && reject(r);
+            PxU32 untouched=0;
+            r=request(0,true); r.completionStatus=&untouched;
+            ok=ok && reject(r) && !untouched;
+            r=request(0,true); r.signal=r.wait;
+            ok=ok && reject(r);
+            // No binary waits may depend on an unresolved timeline signal.
+            // Use the producer barrier for this round and join all signals
+            // once the timeline has advanced. The next round chains binaries.
+            for(PxU32 j=0;j<jobs && ok;++j)
+            {
+                r=request(j,true);
+                if(delayed) r.wait=VK_NULL_HANDLE;
+                ok=PxSubmitVulkanArticulationData(*scene,ctx,r);
+            }
+            return ok;
+        })) return false;
+        if(std::memcmp(src.mapped,expected,sizeof(expected))) return false;
+        std::printf("Articulation submit %s, %u jobs, %zu output bytes identical\n",
+                    edited?"after edit":"initial",jobs,sizeof(expected));
+        return true;
+    }
+
+    bool rigid(PxPhysics& sdk,PxVulkanContext& ctx)
+    {
+        for(PxU32 i=0;i<2;++i)
+        {
+            auto* body=bodies[i]=sdk.createRigidDynamic(PxTransform(8.f+float(i),0,0));
+            if(!body || !scene->addActor(*body)) return false;
+        }
+        // Exercise both host edits and the previous solver's resident rows.
+        if(!scene->simulate(1.f/64.f) || !scene->fetchResults(true)) return false;
+        auto* it=static_cast<PxU32*>(host.mapped);
+        it[0]=it[2]=bodies[0]->getGPUIndex();
+        it[1]=bodies[1]->getGPUIndex();
+        it[3]=PX_MAX_U32;
+        auto query=[&](PxU32 j,bool async) {
+            PxVulkanRigidRead r;
+            r.count=count;
+            r.indices=async?ids.buffer:host.buffer;
+            r.indexBytes=16;
+            r.indexOffset=j==jobs-1?4:0;
+            r.data=async?dst.buffer:src.buffer;
+            r.dataBytes=4*words*jobs;
+            r.statusOffset=4*words*j;
+            r.offsets[0]=r.statusOffset+8;
+            r.offsets[1]=r.offsets[0]+count*sizeof(PxTransform);
+            r.offsets[2]=r.offsets[1]+count*sizeof(PxVec3);
+            if(async) { r.wait=chain[j]; r.signal=chain[j+1]; }
+            return r;
+        };
+        for(PxU32 round=0;round<2;++round)
+        {
+            auto edit=[&](PxU32 j) {
+                bodies[0]->setLinearVelocity(PxVec3(float(j+1),float(round),0));
+                bodies[0]->setAngularVelocity(PxVec3(0,0,-float(j+1)));
+            };
+            PxU32 expected[jobs][words];
+            std::memset(src.mapped,0xcd,sizeof(expected));
+            for(PxU32 j=0;j<jobs;++j)
+            {
+                edit(j);
+                const auto r=query(j,false);
+                const bool valid=j!=jobs-1;
+                if(PxGetVulkanRigidDynamicData(*scene,ctx,r)!=valid) return false;
+                std::memcpy(expected[j],static_cast<PxU32*>(src.mapped)+words*j,4*words);
+                if(expected[j][0]!=(valid?0u:1u<<24)) return false;
+                if(!valid)
+                {
+                    for(PxU32 k=1;k<words;k++) if(expected[j][k]!=0xcdcdcdcdu) return false;
+                    continue;
+                }
+                PxVec3 v;
+                std::memcpy(&v,expected[j]+2+7*count,sizeof(v));
+                if(v!=PxVec3(float(j+1),float(round),0)) return false;
+            }
+            std::memset(src.mapped,0xcd,sizeof(expected));
+            if(!submitBatch(ctx,!round,2,[&](bool delayed) {
+                for(PxU32 j=0;j<jobs;++j)
+                {
+                    edit(j);
+                    auto r=query(j,true);
+                    if(delayed) r.wait=VK_NULL_HANDLE;
+                    auto invalid=r;
+                    invalid.statusOffset=r.offsets[0];
+                    if(PxGetVulkanRigidDynamicData(*scene,ctx,invalid) ||
+                       !PxGetVulkanRigidDynamicData(*scene,ctx,r)) return false;
+                }
+                return true;
+            }) || std::memcmp(src.mapped,expected,sizeof(expected))) return false;
+            std::printf("Rigid submit round %u, %u snapshots, %zu output bytes identical\n",
+                        round,jobs,sizeof(expected));
+        }
+        return scene->simulate(1.f/64.f) && scene->fetchResults(true);
+    }
+
+    template<class Batch>
+    bool submitBatch(PxVulkanContext& ctx,bool hold,uint64_t target,Batch batch)
+    {
         // Hold the application's producer on a host timeline. The watchdog
         // releases the queue if a regression blocks inside submission.
         if(vkResetFences(device,1,&end)!=VK_SUCCESS) return false;
@@ -200,8 +312,8 @@ struct Fixture
         info.pCommandBuffers=&producer;
         info.signalSemaphoreCount=1;
         info.pSignalSemaphores=chain;
-        const bool delayed=gate && !edited;
-        const uint64_t target=1,unused=0;
+        const bool delayed=gate && hold;
+        const uint64_t unused=0;
         VkPipelineStageFlags stage=VK_PIPELINE_STAGE_TRANSFER_BIT;
         VkTimelineSemaphoreSubmitInfo timeline={};
         if(delayed)
@@ -229,31 +341,7 @@ struct Fixture
             signal.value=target;
             if(vkSignalSemaphore(device,&signal)!=VK_SUCCESS) early=true;
         });
-        bool ok=true;
-        auto reject=[&](const PxVulkanArticulationCompute& r){return !PxSubmitVulkanArticulationData(*scene,ctx,r);};
-        auto r=request(0,true);
-        r.signal=VK_NULL_HANDLE;
-        ok=reject(r);
-        r=request(0,true); r.type=Op::eUPDATE_KINEMATIC;
-        ok=ok && reject(r);
-        r.type=Op::eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION;
-        ok=ok && reject(r);
-        r=request(0,true); r.statusOffset=VK_WHOLE_SIZE;
-        ok=ok && reject(r);
-        PxU32 untouched=0;
-        r=request(0,true); r.completionStatus=&untouched;
-        ok=ok && reject(r) && !untouched;
-        r=request(0,true); r.signal=r.wait;
-        ok=ok && reject(r);
-        // No binary waits may depend on an unresolved timeline signal.
-        // Use the producer barrier for this round and join all signals
-        // once the timeline has advanced. The next round chains binaries.
-        for(PxU32 j=0;j<jobs && ok;++j)
-        {
-            r=request(j,true);
-            if(delayed) r.wait=VK_NULL_HANDLE;
-            ok=PxSubmitVulkanArticulationData(*scene,ctx,r);
-        }
+        const bool ok=batch(delayed);
         {
             std::lock_guard<std::mutex> held(lock);
             done=true;
@@ -272,9 +360,6 @@ struct Fixture
         if(PxSubmitVulkan(ctx,info,end)!=VK_SUCCESS ||
            vkWaitForFences(device,1,&end,VK_TRUE,10000000000ull)!=VK_SUCCESS) return false;
         if(delayed) std::puts("All submissions returned before the producer was released");
-        if(std::memcmp(src.mapped,expected,sizeof(expected))) return false;
-        std::printf("Articulation submit %s, %u jobs, %zu output bytes identical\n",
-                    edited?"after edit":"initial",jobs,sizeof(expected));
         return true;
     }
 };
@@ -296,7 +381,7 @@ int main(int argc,char** argv)
     if(ctx && sdk && cpu)
     {
         Fixture test;
-        ok=test.setup(*sdk,*cpu,*ctx) && test.verify(*ctx,false) && test.verify(*ctx,true);
+        ok=test.setup(*sdk,*cpu,*ctx) && test.verify(*ctx,false) && test.verify(*ctx,true) && test.rigid(*sdk,*ctx);
     }
     PX_RELEASE(cpu);
     PX_RELEASE(sdk);

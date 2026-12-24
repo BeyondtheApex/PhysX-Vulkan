@@ -22,7 +22,7 @@ void order(VkCommandBuffer cmd,VkPipelineStageFlags before,VkPipelineStageFlags 
 
 }
 
-bool SceneRead::init()
+bool SceneReadSlot::init()
 {
     static_assert(sizeof(Params)==48 && sizeof(PxTransform)==28 && sizeof(PxVec3)==12,"Vulkan read layout");
     static const PxU32 code[]={
@@ -66,7 +66,7 @@ bool SceneReadPass::reserve(PxU32 required,PxU32 keep)
 // table is independent of the application's selection. One means use the
 // solver, zero means no actor. Larger values point to raw SDK edits. In
 // particular a body can be added asleep and never have had a solver slot.
-bool SceneRead::snapshot(const NpScene& scene,const SceneBodies& bodies,const Params& p,bool reportsReady)
+bool SceneReadSlot::snapshot(const NpScene& scene,const SceneBodies& bodies,const Params& p,bool reportsReady)
 {
     const PxU32 limit=ctx.properties.limits.maxStorageBufferRange/4;
     if(p.nodes>=limit || !reserve(p.nodes+1,0)) return false;
@@ -123,12 +123,60 @@ bool SceneRead::snapshot(const NpScene& scene,const SceneBodies& bodies,const Pa
     return true;
 }
 
+SceneReadSlot* SceneRead::pop()
+{
+    SceneReadSlot* slot=head;
+    head=slot->next;
+    slot->next=nullptr;
+    if(!head) tail=nullptr;
+    return slot;
+}
+
+SceneRead::~SceneRead()
+{
+    // SceneReadPass drains each fence before destroying its packet.
+    while(head) { auto* slot=pop(); PX_DELETE(slot); }
+}
+
+bool SceneRead::wait()
+{
+    while(head)
+    {
+        if(!head->wait()) return false;
+        if(head==tail) break;
+        auto* slot=pop();
+        PX_DELETE(slot);
+    }
+    return true;
+}
+
 bool SceneRead::submit(const NpScene& scene,const SceneBodies& bodies,const PxVulkanRigidRead& r,
                        bool reportsReady,PxU32 nodes)
 {
     if(!validRequest(r,ctx.properties.limits.maxStorageBufferRange,scene.getFlagsFast() & PxSceneFlag::eENABLE_BODY_ACCELERATIONS))
         return false;
-    if(!wait() || (!pipeline && !init())) return false;
+    // Only poll the front of the queue. A producer may still be waiting
+    // for the application to finish submitting the entire batch. Keep the
+    // newest completed packet and drop surplus storage after a burst.
+    SceneReadSlot* slot=nullptr;
+    while(head && !head->busy())
+    {
+        if(!head->wait()) { PX_DELETE(slot); return false; }
+        PX_DELETE(slot);
+        slot=pop();
+    }
+    if(!slot) slot=PX_NEW(SceneReadSlot)(ctx);
+    if(!slot) return false;
+    if(tail) tail->next=slot;
+    else head=slot;
+    tail=slot;
+    return slot->record(scene,bodies,r,reportsReady,nodes);
+}
+
+bool SceneReadSlot::record(const NpScene& scene,const SceneBodies& bodies,const PxVulkanRigidRead& r,
+                           bool reportsReady,PxU32 nodes)
+{
+    if(!pipeline && !init()) return false;
     Params p={};
     p.nodes=nodes;
     p.resident=bodies.nodeCapacity();

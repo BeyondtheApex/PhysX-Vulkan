@@ -164,6 +164,8 @@ REQUIRED_OUTPUT = {
     "mesh_field": ('Mesh heightfield full: 1536 components,', 'Mode 3 complete 384 components'),
     "articulation_submit": ("Articulation submit initial, 8 jobs, 10112 output bytes identical",
                             "Articulation submit after edit, 8 jobs, 10112 output bytes identical",
+                            "Rigid submit round 0, 8 snapshots, 10112 output bytes identical",
+                            "Rigid submit round 1, 8 snapshots, 10112 output bytes identical",
                             "Articulation submit passed"),
     "convex_core_plane": ('Convex core vs plane full: 16384 components,', 'Mode 31 complete 512 components'),
     "convex_core_contact": ('Convex core contacts full: 24576 components,', 'Mode 47 complete 512 components'),

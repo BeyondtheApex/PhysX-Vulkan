@@ -24,7 +24,7 @@ public:
     bool wait();
 };
 
-class SceneRead final : public SceneReadPass
+class SceneReadSlot final : public SceneReadPass, public PxUserAllocated
 {
     struct Params
     {
@@ -34,7 +34,25 @@ class SceneRead final : public SceneReadPass
     bool snapshot(const NpScene&,const SceneBodies&,const Params&,bool reportsReady);
     bool init();
 public:
-    explicit SceneRead(Context& context) : SceneReadPass(context) {}
+    explicit SceneReadSlot(Context& context) : SceneReadPass(context) {}
+    SceneReadSlot* next=nullptr;
+    bool busy() const { return inFlight(); }
+    bool record(const NpScene&,const SceneBodies&,const PxVulkanRigidRead&,bool reportsReady,PxU32 nodes);
+};
+
+// A read references the shared resident state and a private snapshot of
+// SDK edits. Wait for those readers before replacing the resident storage.
+class SceneRead final
+{
+    PX_NOCOPY(SceneRead)
+    Context& ctx;
+    SceneReadSlot* head=nullptr;
+    SceneReadSlot* tail=nullptr;
+    SceneReadSlot* pop();
+public:
+    explicit SceneRead(Context& context) : ctx(context) {}
+    ~SceneRead();
+    bool wait();
     bool submit(const NpScene&,const SceneBodies&,const PxVulkanRigidRead&,bool reportsReady,PxU32 nodes);
 };
 } }
