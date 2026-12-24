@@ -1,0 +1,428 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <PxPhysicsAPI.h>
+#ifdef TEST_CUDA
+#include <gpu/PxGpu.h>
+#include <gpu/PxPhysicsGpu.h>
+#include <PxIsosurfaceExtraction.h>
+#include <extensions/PxCudaHelpersExt.h>
+#else
+#include <PxVulkanIsosurface.h>
+#include "RegressionDevice.h"
+#include "RegressionAllocation.h"
+#endif
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+using namespace physx;
+namespace
+{
+#include "ParticleUtilityClient.h"
+constexpr PxU32 maxVerts=4096,maxTris=8192;
+constexpr float spacing=.125f;
+#ifdef TEST_SPARSE
+constexpr auto label="SparseIsosurface";
+constexpr PxU32 standalone=9;
+#else
+constexpr auto label="Isosurface";
+constexpr PxU32 standalone=8;
+const PxBounds3 bounds(PxVec3(-2.f),PxVec3(2.f));
+#endif
+
+PxU32 topologyErrors=0;
+struct Surface
+{
+#ifdef TEST_CUDA
+    PxIsosurfaceExtractor* iso=nullptr;
+    PxVec4* v=nullptr;
+    PxVec4* n=nullptr;
+    PxU32* ids=nullptr;
+#else
+    PxVulkanIsosurfaceExtractor* iso=nullptr;
+#endif
+    Context& ctx;
+    explicit Surface(Context& context):ctx(context) {}
+    ~Surface()
+    {
+        if(iso) iso->release();
+#ifdef TEST_CUDA
+        using C=Ext::PxCudaHelpersExt;
+        if(v) C::freePinnedHostBuffer(ctx,v);
+        if(n) C::freePinnedHostBuffer(ctx,n);
+        if(ids) C::freePinnedHostBuffer(ctx,ids);
+#endif
+    }
+    bool init(const PxIsosurfaceParams& params)
+    {
+#ifdef TEST_SPARSE
+        PxSparseGridParams grid;
+        grid.maxNumSubgrids=128;
+        grid.subgridSizeX=grid.subgridSizeY=grid.subgridSizeZ=8;
+        grid.gridSpacing=spacing;
+#ifdef TEST_CUDA
+        iso=PxGetPhysicsGpu()->createSparseGridIsosurfaceExtractor(&ctx,grid,params,count+1,maxVerts,maxTris);
+#else
+        iso=PxCreateVulkanSparseGridIsosurfaceExtractor(ctx,grid,params,count+1,maxVerts,maxTris);
+#endif
+#else
+#ifdef TEST_CUDA
+        iso=PxGetPhysicsGpu()->createDenseGridIsosurfaceExtractor(&ctx,bounds,spacing,params,count+1,maxVerts,maxTris);
+#else
+        iso=PxCreateVulkanDenseGridIsosurfaceExtractor(ctx,bounds,spacing,params,count+1,maxVerts,maxTris);
+#endif
+#endif
+#ifdef TEST_CUDA
+        using C=Ext::PxCudaHelpersExt;
+        v=C::allocPinnedHostBuffer<PxVec4>(ctx,maxVerts);
+        n=C::allocPinnedHostBuffer<PxVec4>(ctx,maxVerts);
+        ids=C::allocPinnedHostBuffer<PxU32>(ctx,3*maxTris);
+        if(!iso || !v || !n || !ids) return false;
+        iso->setResultBufferHost(v,ids,n);
+#else
+        if(!iso || !iso->setResultBufferHost()) return false;
+#endif
+        return iso->getMaxTriangles()==maxTris && iso->getMaxVertices()==maxVerts &&
+               iso->getMaxParticles()==count+1 && iso->isEnabled();
+    }
+    bool compare(Trace& trace,PxU32 mode)
+    {
+#ifndef TEST_CUDA
+        if(iso->getStatus()!=0) return false;
+        const auto* v=iso->getVerticesHost();
+        const auto* n=iso->getNormalsHost();
+        const auto* ids=iso->getIndicesHost();
+#endif
+        const PxU32 nv=iso->getNumVertices(),nt=iso->getNumTriangles();
+        const PxU32 header[]={mode,nv,nt};
+        if(nv>maxVerts || nt>maxTris || (mode!=6 && (!nv || !nt))) return false;
+        for(PxU32 i=0;i<3*nt;++i) if(ids[i]>=nv) return false;
+#ifdef TEST_CUDA
+        if(std::fwrite(header,sizeof(header),1,trace.file)!=1 || std::fwrite(ids,12,nt,trace.file)!=nt) return false;
+#else
+        PxU32 expected[3];
+        if(std::fread(expected,sizeof(expected),1,trace.file)!=1 || expected[0]!=header[0] ||
+           expected[1]>maxVerts || expected[2]>maxTris) return false;
+        std::vector<PxU32> triangles(3*expected[2]);
+        if(expected[2] && std::fread(triangles.data(),12,expected[2],trace.file)!=expected[2]) return false;
+        if(nv!=expected[1] || nt!=expected[2])
+        {
+            std::printf("Mesh %u count mismatch CUDA %u vertices %u triangles Vulkan %u vertices %u triangles\n",
+                        mode,expected[1],expected[2],nv,nt);
+            ++topologyErrors;
+            // Continue independent meshes after a failed comparison. The
+            // process fails even if every subsequent comparison succeeds.
+            std::vector<PxVec4> skipped(2*expected[1]);
+            return skipped.empty() || std::fread(skipped.data(),16,skipped.size(),trace.file)==skipped.size();
+        }
+        for(PxU32 i=0;i<3*nt;++i)
+            if(ids[i]!=triangles[i])
+            {
+                std::printf("Mesh %u corner %u CUDA %u Vulkan %u\n",mode,i,triangles[i],ids[i]);
+                ++topologyErrors;
+                break;
+            }
+#endif
+        for(PxU32 i=0;i<nv;i+=count)
+        {
+            const PxU32 batch=PxMin(nv-i,count);
+            if(!trace.compare(v+i,batch) || !trace.compare(n+i,batch)) return false;
+        }
+        std::printf("Mesh %u vertices %u triangles %u cumulative outliers %u peak %.9g\n",
+                    mode,nv,nt,trace.errors,trace.peak);
+        return true;
+    }
+};
+
+bool cloud(PxPhysics& physics,Context& ctx,Trace& trace)
+{
+    Surface surface(ctx);
+    PxIsosurfaceParams params;
+    if(!surface.init(params)) return false;
+    auto* iso=surface.iso;
+    PxU32 indices[count];
+    PxVec4 axes[3][count+1];
+    for(PxU32 i=0;i<count;++i) indices[i]=(i*31+13)%count;
+    for(PxU32 i=0;i<count+1;++i)
+    {
+        axes[0][i]=PxVec4(.8f,.6f,0,.75f);
+        axes[1][i]=PxVec4(-.6f,.8f,0,1.25f);
+        axes[2][i]=PxVec4(0,0,1,.9f);
+    }
+#ifdef TEST_CUDA
+    auto* buffer=physics.createParticleBuffer(count+1,&ctx);
+    PxScopedCudaLock lock(ctx);
+    using C=Ext::PxCudaHelpersExt;
+    auto* active=C::allocDeviceBuffer<PxU32>(ctx,count);
+    auto* vectors=C::allocDeviceBuffer<PxVec4>(ctx,3*(count+1));
+    if(active) C::copyHToD(ctx,active,indices,count);
+    if(vectors) C::copyHToD(ctx,vectors,axes[0],3*(count+1));
+#else
+    auto* buffer=PxCreateVulkanParticleBuffer(physics,count+1,ctx);
+    Commands commands{PxGetVulkanDevice(ctx)};
+    RegressionAllocation active,vectors[3];
+#endif
+    auto run=[&]() {
+        if(!buffer) return false;
+#ifdef TEST_CUDA
+        if(!active || !vectors) return false;
+#else
+        if(!commands.init() || !active.init(commands.gpu,sizeof(indices),true)) return false;
+        std::memcpy(active.mapped,indices,sizeof(indices));
+        for(PxU32 i=0;i<3;++i)
+        {
+            if(!vectors[i].init(commands.gpu,sizeof(axes[i]),true)) return false;
+            std::memcpy(vectors[i].mapped,axes[i],sizeof(axes[i]));
+        }
+        const auto views=buffer->getVulkanViews();
+#endif
+        Particles data;
+        for(PxU32 i=0;i<count;++i)
+        {
+            data.position[i]=PxVec4(.17f*(int(i%16)-8),.17f*(int((i/16)%8)-4),.12f*(int(i/128)-4),1);
+            data.phase[i]=i%3?PxParticlePhaseFlag::eParticlePhaseFluid:0;
+            data.velocity[i]=PxVec4(PxZero);
+        }
+        data.position[0]=PxVec4(0,0,0,1);
+        if(!transfer(ctx,*buffer,data,true)) return false;
+#if defined(TEST_SPARSE) && !defined(TEST_CUDA)
+        std::vector<PxVec4> indexedVertices,indexedNormals;
+        std::vector<PxU32> indexedTriangles;
+#endif
+        for(PxU32 test=0;test<standalone;++test)
+        {
+            const PxU32 mode=test==8?14:test;
+            const bool axesEnabled=mode==4 || mode==14;
+            if(mode==14)
+            {
+                // Same active cloud as mode 4, now packed. CUDA builds
+                // the sparse directory before applying activeIndices.
+                Particles packed=data;
+                for(PxU32 i=0;i<129;++i)
+                {
+                    packed.position[i]=data.position[indices[i]];
+                    packed.phase[i]=data.phase[indices[i]];
+                }
+                if(!transfer(ctx,*buffer,packed,true)) return false;
+            }
+            params=PxIsosurfaceParams();
+            params.numMeshSmoothingPasses=mode==5?3u:(mode==7?4u:0u);
+            params.numMeshNormalSmoothingPasses=mode==5?1u:(mode==7?4u:0u);
+            if(mode==2) params.addGridFilteringPass(PxIsosurfaceGridFilteringType::eSMOOTH);
+            if(mode==3)
+            {
+                params.addGridFilteringPass(PxIsosurfaceGridFilteringType::eGROW);
+                params.addGridFilteringPass(PxIsosurfaceGridFilteringType::eSHRINK);
+            }
+            iso->setIsosurfaceParams(params);
+            const PxU32 n=mode==0?1:(axesEnabled?129:count);
+            const bool phase=mode==1 || axesEnabled || mode==6;
+            const PxU32 mask=mode==6?0:PxU32(PxParticlePhaseFlag::eParticlePhaseFluid);
+#ifdef TEST_CUDA
+            iso->extractIsosurface(buffer->getPositionInvMasses(),n,nullptr,phase?buffer->getPhases():nullptr,
+                mask,mode==4?active:nullptr,axesEnabled?vectors:nullptr,axesEnabled?vectors+count+1:nullptr,
+                axesEnabled?vectors+2*(count+1):nullptr,1.125f);
+            if(ctx.getCudaContext()->streamSynchronize(nullptr)) return false;
+#else
+            PxVulkanIsosurfaceInput input;
+            input.positions=views.positionInvMass;
+            if(phase) input.phases=views.phase;
+            input.validPhaseMask=mask;
+            if(mode==4) input.activeIndices=active.buffer;
+            if(axesEnabled)
+                for(PxU32 j=0;j<3;++j) input.anisotropy[j]=vectors[j].buffer;
+            input.anisotropyFactor=1.125f;
+            if(!commands.begin() || !iso->extractIsosurface(input,n,commands.cmd) || !commands.finish(ctx)) return false;
+#ifdef TEST_SPARSE
+            if(axesEnabled)
+            {
+                if(iso->getStatus()) return false;
+                const PxU32 nv=iso->getNumVertices(),nt=iso->getNumTriangles();
+                if(!nv || !nt || nv>maxVerts || nt>maxTris) return false;
+                if(mode==4)
+                {
+                    indexedVertices.assign(iso->getVerticesHost(),iso->getVerticesHost()+nv);
+                    indexedNormals.assign(iso->getNormalsHost(),iso->getNormalsHost()+nv);
+                    indexedTriangles.assign(iso->getIndicesHost(),iso->getIndicesHost()+3*nt);
+                }
+                else if(indexedVertices.size()!=nv || indexedTriangles.size()!=3*nt ||
+                        std::memcmp(indexedVertices.data(),iso->getVerticesHost(),16*nv) ||
+                        std::memcmp(indexedNormals.data(),iso->getNormalsHost(),16*nv) ||
+                        std::memcmp(indexedTriangles.data(),iso->getIndicesHost(),12*nt)) return false;
+            }
+#endif
+#endif
+            if(!surface.compare(trace,mode)) return false;
+        }
+        // Dense CUDA counts at (nx-1)*(ny-1)*(nz-1)-1, despite using
+        // nx*ny strides. Probe a sphere in the omitted high-z region.
+        data.position[0].z=1.75f;
+        if(!transfer(ctx,*buffer,data,true)) return false;
+        params.numMeshSmoothingPasses=params.numMeshNormalSmoothingPasses=0;
+        iso->setIsosurfaceParams(params);
+#ifdef TEST_CUDA
+        iso->extractIsosurface(buffer->getPositionInvMasses(),1,nullptr);
+        if(ctx.getCudaContext()->streamSynchronize(nullptr)) return false;
+        std::printf("%s high-z diagnostic CUDA %u vertices %u triangles\n",label,iso->getNumVertices(),iso->getNumTriangles());
+#else
+        PxVulkanIsosurfaceInput input;
+        input.positions=views.positionInvMass;
+        auto sphere=[&]() {
+            return commands.begin() && iso->extractIsosurface(input,1,commands.cmd) && commands.finish(ctx);
+        };
+        if(!sphere() || iso->getStatus() || iso->getNumVertices()!=54 || iso->getNumTriangles()!=104) return false;
+        std::printf("%s high-z diagnostic Vulkan %u vertices %u triangles\n",label,iso->getNumVertices(),iso->getNumTriangles());
+#ifdef TEST_SPARSE
+        PxSparseGridParams original;
+        if(!iso->getSparseGridParams(original) || iso->getNumSubgridsInUse()!=8) return false;
+        PxSparseGridParams grid=original;
+        grid.maxNumSubgrids=1;
+        if(!iso->setSparseGridParams(grid) || !sphere() || iso->getStatus()!=iso->eGRID_OVERFLOW) return false;
+        grid.subgridSizeX=7;
+        if(iso->setSparseGridParams(grid) || !iso->setSparseGridParams(original) ||
+           !sphere() || iso->getStatus() || iso->getNumVertices()!=54 || iso->getNumTriangles()!=104) return false;
+#endif
+        std::vector<PxVec4> expected(iso->getVerticesHost(),iso->getVerticesHost()+54);
+        if(!iso->setMaxVerticesAndTriangles(53,103) || !sphere() ||
+           iso->getStatus()!=(iso->eVERTEX_OVERFLOW|iso->eTRIANGLE_OVERFLOW) ||
+           iso->getNumVertices()!=54 || iso->getNumTriangles()!=104) return false;
+        RegressionAllocation v,t,n;
+        if(!v.init(commands.gpu,16*54,true) || !n.init(commands.gpu,16*54,true) ||
+           !t.init(commands.gpu,12*104,true) || iso->setResultBufferDevice(v.buffer,t.buffer,v.buffer,54,104) ||
+           !iso->setResultBufferDevice(v.buffer,t.buffer,n.buffer,54,104) ||
+           !iso->setMaxVerticesAndTriangles(54,104) || iso->setMaxVerticesAndTriangles(55,104) ||
+           !sphere() || iso->getStatus() || std::memcmp(v.mapped,expected.data(),16*54)) return false;
+        auto* faces=static_cast<const PxU32*>(t.mapped);
+        for(PxU32 i=0;i<104;++i)
+        {
+            const PxU32 a=faces[3*i],b=faces[3*i+1],c=faces[3*i+2];
+            if(a>=54 || b>=54 || c>=54) return false;
+            const PxVec3 normal=(expected[b]-expected[a]).getXYZ().cross((expected[c]-expected[a]).getXYZ());
+            if(normal.dot((expected[a]-data.position[0]).getXYZ())<=0.f) return false;
+        }
+        if(!iso->setResultBufferHost() || !iso->setMaxVerticesAndTriangles(maxVerts,maxTris)) return false;
+        static_cast<PxU32*>(active.mapped)[0]=count+1;
+        input.activeIndices=active.buffer;
+        if(!sphere() || iso->getStatus()!=iso->eINVALID_INPUT) return false;
+        input.activeIndices=VK_NULL_HANDLE;
+        if(!sphere() || iso->getStatus() || iso->getNumVertices()!=54 || iso->getNumTriangles()!=104) return false;
+        if(!commands.begin() || !iso->extractIsosurface({},0,commands.cmd) || !commands.finish(ctx) ||
+           iso->getStatus() || iso->getNumVertices() || iso->getNumTriangles()) return false;
+#ifdef TEST_SPARSE
+        if(iso->getNumSubgridsInUse()) return false;
+        grid=original;
+        grid.maxNumSubgrids=57;
+        grid.subgridSizeX=2;
+        grid.subgridSizeY=6;
+        grid.haloSize=0;
+        data.position[0].x=1.5f*spacing;
+        if(!iso->setSparseGridParams(grid) || !transfer(ctx,*buffer,data,true) || !sphere() || iso->getStatus())
+            return false;
+        // Count lattice edge crossings independently. For a triangulated
+        // closed sphere, Euler's formula also gives F = 2V - 4.
+        PxU32 crossings=0;
+        const float r=params.particleCenterToIsosurfaceDistance;
+        for(int x=-4;x<=4;++x) for(int y=-4;y<=4;++y) for(int z=-4;z<=4;++z)
+        {
+            const PxVec3 start=spacing*PxVec3(float(x)-1.5f,float(y),float(z));
+            for(PxU32 j=0;j<3;++j)
+            {
+                PxVec3 end=start;
+                end[j]+=spacing;
+                if((start.magnitudeSquared()<r*r)!=(end.magnitudeSquared()<r*r)) ++crossings;
+            }
+        }
+        if(iso->getNumVertices()!=crossings || iso->getNumTriangles()!=2*crossings-4) return false;
+        std::printf("Sparse non-cubic subgrids %u sphere vertices %u triangles %u\n",
+                    iso->getNumSubgridsInUse(),crossings,2*crossings-4);
+        data.position[0].x=512.f*spacing*grid.subgridSizeX;
+        if(!transfer(ctx,*buffer,data,true) || !sphere() || iso->getStatus()!=iso->eGRID_OVERFLOW) return false;
+#endif
+#endif
+        return true;
+    };
+    const bool ok=run();
+    if(buffer) buffer->release();
+#ifdef TEST_CUDA
+    if(active) C::freeDeviceBuffer(ctx,active);
+    if(vectors) C::freeDeviceBuffer(ctx,vectors);
+#endif
+    return ok;
+}
+
+bool sceneTest(PxPhysics& physics,Context& ctx,PxCpuDispatcher& cpu,Trace& trace,bool tgs)
+{
+    PxIsosurfaceParams params;
+    params.numMeshSmoothingPasses=params.numMeshNormalSmoothingPasses=0;
+    Surface surface(ctx);
+    if(!surface.init(params)) return false;
+    PxSceneDesc desc(physics.getTolerancesScale());
+    desc.cpuDispatcher=&cpu;
+    desc.filterShader=PxDefaultSimulationFilterShader;
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+    desc.solverType=tgs?PxSolverType::eTGS:PxSolverType::ePGS;
+    desc.gravity=PxVec3(0,-8,0);
+    if(tgs) desc.flags|=PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS;
+#ifdef TEST_CUDA
+    desc.cudaContextManager=&ctx;
+    auto* scene=physics.createScene(desc);
+    auto* system=physics.createPBDParticleSystem(ctx);
+    auto* buffer=physics.createParticleBuffer(count,&ctx);
+    PxIsosurfaceCallback callback;
+#else
+    auto* scene=PxCreateVulkanScene(physics,desc,ctx);
+    auto* system=PxCreateVulkanPBDParticleSystem(physics,ctx);
+    auto* buffer=PxCreateVulkanParticleBuffer(physics,count+1,ctx);
+#endif
+    auto* material=physics.createPBDMaterial(.2f,.05f,0,.1f,.25f,.1f,.05f,0,0);
+    auto run=[&]() {
+        if(!scene || !system || !buffer || !material || !scene->addActor(*system)) return false;
+        system->setSolverIterationCounts(4,1);
+        system->setContactOffset(.125f);
+        const PxParticlePhaseFlags self=PxParticlePhaseFlag::eParticlePhaseSelfCollide;
+        const PxU32 fluid=system->createPhase(material,self|PxParticlePhaseFlag::eParticlePhaseFluid);
+        Particles data;
+        for(PxU32 i=0;i<count;++i)
+        {
+            data.position[i]=PxVec4(.11f*(int(i%16)-8),.11f*(int((i/16)%8)-4),.11f*(int(i/128)-4),1);
+            data.velocity[i]=PxVec4(.5f,0,0,0);
+            data.phase[i]=fluid;
+        }
+        if(!transfer(ctx,*buffer,data,true)) return false;
+        buffer->setNbActiveParticles(count);
+        buffer->raiseFlags(PxParticleBufferFlag::eALL);
+        system->addParticleBuffer(buffer);
+#ifdef TEST_CUDA
+        callback.initialize(surface.iso);
+        system->setParticleSystemCallback(&callback);
+#else
+        if(!PxSetVulkanParticleSystemCallback(*system,surface.iso)) return false;
+#endif
+        for(PxU32 frame=0;frame<3;++frame)
+        {
+            PxU32 error=0;
+            if(!scene->simulate(1.f/60.f) || !scene->fetchResults(true,&error) || error) return false;
+            scene->fetchResultsParticleSystem();
+            if(!surface.compare(trace,8+3*PxU32(tgs)+frame)) return false;
+        }
+#ifndef TEST_CUDA
+        if(!PxSetVulkanParticleSystemCallback(*system,nullptr)) return false;
+#endif
+        return true;
+    };
+    const bool ok=run();
+    if(system) system->release();
+    if(buffer) buffer->release();
+    if(material) material->release();
+    if(scene) scene->release();
+    return ok;
+}
+}
+
+int main(int argc,char** argv)
+{
+    const int result=utilityMain(argc,argv,label,true,cloud,sceneTest);
+    std::printf("%s topology errors %u\n",label,topologyErrors);
+    return result?result:(topologyErrors?2:0);
+}

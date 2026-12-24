@@ -86,6 +86,9 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
             $dependencies = ninja -C $build -t deps
             if ($LASTEXITCODE -or !($dependencies -match 'vulkan[/\\]BroadPhase.inl') -or
                 !($dependencies -match 'vulkan[/\\]ArrayConverter.inl') -or
+                !($dependencies -match 'vulkan[/\\]IsosurfaceParticles.inl') -or
+                !($dependencies -match 'vulkan[/\\]IsosurfaceGrid.inl') -or
+                !($dependencies -match 'vulkan[/\\]IsosurfaceMesh.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFBuilder.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFCompress.inl') -or
                 !($dependencies -match 'vulkan[/\\]DeformableSkinning.inl') -or
@@ -213,6 +216,8 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags ArrayConverterClient array_converter array-converter-v1.ref 1606776
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SmoothingClient smoothing smoothing-v1.ref 222336
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AnisotropyClient anisotropy anisotropy-v1.ref 667008
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags IsosurfaceClient isosurface isosurface-v1.ref 800696
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_SPARSE') IsosurfaceClient sparse_isosurface sparse-isosurface-v2.ref 874084
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceKinematicAttachment surface_kinematic_attachment surface-kinematic-attachment-v1.ref 475136
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceKinematicClient surface_kinematic surface-kinematic-v1.ref 466944
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SDFBuilderRegression sdf_builder sdf-builder-v1.ref 2012672

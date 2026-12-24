@@ -91,6 +91,7 @@ IF(PX_GENERATE_VULKAN_PROJECTS)
         ${PHYSX_ROOT_DIR}/include/PxVulkanArrayConverter.h
         ${PHYSX_ROOT_DIR}/include/PxVulkanSmoothing.h
         ${PHYSX_ROOT_DIR}/include/PxVulkanAnisotropy.h
+        ${PHYSX_ROOT_DIR}/include/PxVulkanIsosurface.h
         ${PHYSX_ROOT_DIR}/include/PxVulkanSDFBuilder.h
         ${PHYSX_ROOT_DIR}/include/PxVulkanDeformableSkinning.h
         ${PHYSX_ROOT_DIR}/include/PxVulkanDeformableVolume.h

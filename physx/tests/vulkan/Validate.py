@@ -13,9 +13,9 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parent
-PROGRAMS = ("surface_kinematic_attachment.exe", "surface_kinematic.exe", "sdf_builder.exe", "skinning.exe", "anisotropy.exe", "smoothing.exe", "array_converter.exe", "particle_client.exe", "bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
+PROGRAMS = ("sparse_isosurface.exe", "isosurface.exe", "surface_kinematic_attachment.exe", "surface_kinematic.exe", "sdf_builder.exe", "skinning.exe", "anisotropy.exe", "smoothing.exe", "array_converter.exe", "particle_client.exe", "bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
             "PhysXFoundation_64.dll", "PhysXCooking_64.dll")
-REFERENCES = ("surface-kinematic-attachment-v1.ref", "surface-kinematic-v1.ref", "sdf-builder-v1.ref", "deformable-skinning-v1.ref", "anisotropy-v1.ref", "smoothing-v1.ref", "array-converter-v1.ref", "particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "surface-membrane-v1.ref", "surface-shell-v1.ref", "surface-scene-v1.ref", "surface-contact-v1.ref", "surface-self-v1.ref", "surface-pair-v1.ref", "surface-pair-near-v1.ref", "surface-stitch-v1.ref", "surface-patch-v1.ref", "surface-world-v1.ref", "surface-static-v1.ref", "surface-offset-v1.ref", "surface-floor-v1.ref", "surface-corner-v1.ref", "surface-corner-repeat-v1.ref", "surface-ball-v1.ref", "surface-net-v1.ref", "surface-net-repeat-v1.ref", "surface-far-v1.ref", "surface-capsule-v1.ref",
+REFERENCES = ("sparse-isosurface-v2.ref", "isosurface-v1.ref", "surface-kinematic-attachment-v1.ref", "surface-kinematic-v1.ref", "sdf-builder-v1.ref", "deformable-skinning-v1.ref", "anisotropy-v1.ref", "smoothing-v1.ref", "array-converter-v1.ref", "particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "surface-membrane-v1.ref", "surface-shell-v1.ref", "surface-scene-v1.ref", "surface-contact-v1.ref", "surface-self-v1.ref", "surface-pair-v1.ref", "surface-pair-near-v1.ref", "surface-stitch-v1.ref", "surface-patch-v1.ref", "surface-world-v1.ref", "surface-static-v1.ref", "surface-offset-v1.ref", "surface-floor-v1.ref", "surface-corner-v1.ref", "surface-corner-repeat-v1.ref", "surface-ball-v1.ref", "surface-net-v1.ref", "surface-net-repeat-v1.ref", "surface-far-v1.ref", "surface-capsule-v1.ref",
     "surface-maskplane-v1.ref", "surface-maskball-v1.ref", "surface-maskcapsule-v1.ref", "surface-masknet-v1.ref",
     "surface-box-v1.ref", "surface-tilt-v1.ref", "surface-boxnet-v1.ref", "surface-maskbox-v1.ref", "surface-maskboxnet-v1.ref", "surface-boxnet-repeat-v1.ref", "surface-maskboxnet-repeat-v1.ref",
     "surface-hull-v1.ref", "surface-prism-v1.ref", "surface-cap-v1.ref", "surface-hullnet-v1.ref", "surface-maskprism-v1.ref", "surface-maskhullnet-v1.ref", "surface-hullnet-repeat-v1.ref", "surface-maskhullnet-repeat-v1.ref", "surface-cap-repeat-v1.ref",
@@ -114,6 +114,8 @@ REQUIRED_OUTPUT = {
     "sdf_builder": ('SDF builder 483248 samples 0 failed checks',),
     "surface_kinematic": ("Kinematic surface ", "Heightfield cloth first "),
     "surface_kinematic_attachment": ('surface-kinematic-attachment values=118784 over=0 max=',),
+    "isosurface": ('Isosurface high-z diagnostic Vulkan 54 vertices 104 triangles', 'Isosurface cloud: 74528 components', 'Isosurface full:', 'Isosurface topology errors '),
+    "sparse_isosurface": ('SparseIsosurface high-z diagnostic Vulkan 54 vertices 104 triangles', 'Sparse non-cubic subgrids 16 sphere vertices 50 triangles 96', 'SparseIsosurface full:', 'SparseIsosurface topology errors '),
     "smoothing": ("Smoothing fine grid diagnostic Vulkan", "Smoothing cloud: 28944 components", "Smoothing full: 55584 components,", " 0 outliers,"),
     "array_converter": ("Array converter: 6 packed streams, guards and bit patterns passed",),
     "particle_client": ("Renderer device: shared particle buffers and queue lifetime passed", "Diffuse full advection TGS:", "Installed PhysX Vulkan particle client passed"),
@@ -168,6 +170,27 @@ def volume_results(text):
     return results
 
 
+def isosurface_result(label, text):
+    sparse = label == "sparse_isosurface"
+    name = "SparseIsosurface" if sparse else "Isosurface"
+    mesh = re.findall(r"^Mesh (\d+) (?:vertices |count mismatch )", text, re.M)
+    if sorted(map(int, mesh)) != list(range(15 if sparse else 14)):
+        return {}
+    data = re.findall(rf"^{name} full: (\d+) components, \d+ changed, (\d+) outliers, peak ([0-9.eE+-]+), \d+ bit differences", text, re.M)
+    errors = re.findall(rf"^{name} topology errors (\d+)\r?$", text, re.M)
+    if len(data) != 1 or len(errors) != 1:
+        return {}
+    samples, outliers, peak = data[0]
+    try:
+        peak = float(peak)
+    except ValueError:
+        return {}
+    if not 0 <= peak < float("inf") or int(outliers) > int(samples):
+        return {}
+    return dict(components=int(samples), outliers=int(outliers), max_abs=peak, topology_errors=int(errors[0]),
+                passed=int(errors[0]) == 0 and int(outliers) == 0 and int(samples) == (124528 if sparse else 114176))
+
+
 def kinematic_results(text):
     rows = {}
     for label, count, peak in re.findall(
@@ -191,6 +214,8 @@ def kinematic_results(text):
 
 def missing_output(label, text):
     missing = [marker for marker in REQUIRED_OUTPUT[label] if marker not in text]
+    if label in ("isosurface", "sparse_isosurface") and not isosurface_result(label, text):
+        missing.append("all mesh frames, component and topology comparisons")
     if label == "surface_kinematic" and not kinematic_results(text):
         missing.append("complete kinematic surface comparisons including both heightfield orders")
     if label == "particles" and len(volume_results(text)) != 65:
@@ -304,7 +329,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 70 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 72 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     if data["sha256"]["ref/volume-anchor-v1.ref"] != data["sha256"]["ref/volume-anchor-retain-v1.ref"]:
         raise SystemExit("Recheck CUDA world tetrahedron release behavior")
@@ -343,6 +368,8 @@ def main():
         ("sdf_builder", [ROOT / "bin/sdf_builder.exe", "../ref/sdf-builder-v1.ref", *device]),
         ("surface_kinematic", [ROOT / "bin/surface_kinematic.exe", "../ref/surface-kinematic-v1.ref", *device]),
         ("surface_kinematic_attachment", [ROOT / "bin/surface_kinematic_attachment.exe", "../ref/surface-kinematic-attachment-v1.ref", *device]),
+        ("isosurface", [ROOT / "bin/isosurface.exe", "../ref/isosurface-v1.ref", *device]),
+        ("sparse_isosurface", [ROOT / "bin/sparse_isosurface.exe", "../ref/sparse-isosurface-v2.ref", *device]),
         ("smoothing", [ROOT / "bin/smoothing.exe", "../ref/smoothing-v1.ref", *device]),
         ("array_converter", [ROOT / "bin/array_converter.exe", "../ref/array-converter-v1.ref", *device]),
         ("particle_client", [ROOT / "bin/particle_client.exe", "particle-scene-v4.trace", *device]),
@@ -375,6 +402,10 @@ def main():
         issues = len(re.findall(r"VUID-|SYNC-HAZARD|Validation Error", text, re.I))
         gpu = re.findall(r"^Regression GPU .+$", text, re.M)
         passed = status == 0 and not issues and not missing
+        if label in ("isosurface", "sparse_isosurface"):
+            comparison = isosurface_result(label, text)
+            report[label + "_stock"] = comparison
+            passed &= comparison.get("passed", False)
         if label == "surface_kinematic":
             comparison = kinematic_results(text)
             report["surface_kinematic_stock"] = comparison

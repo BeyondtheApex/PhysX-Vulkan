@@ -24,7 +24,7 @@ namespace physx
 {
 #endif
 	
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || (defined(PX_SUPPORT_VULKAN_PHYSX) && PX_SUPPORT_VULKAN_PHYSX)
 		
 	/**
 	\brief Identifies filter type to be applied on the isosurface grid.
@@ -124,6 +124,9 @@ namespace physx
 		PxReal	gridSmoothingRadius;						//!< Gaussian blur smoothing kernel radius used for smoothing operations on the grid
 	};
 
+#endif
+
+#if PX_SUPPORT_GPU_PHYSX
 	/**
 	\brief Base class for isosurface extractors. Allows to register the data arrays for the isosurface and to obtain the number vertices/triangles in use.
 	*/

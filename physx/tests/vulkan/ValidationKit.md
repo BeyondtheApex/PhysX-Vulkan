@@ -23,6 +23,10 @@ python -I Validate.py
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
 
+格式 72 加入 `sparse_isosurface.exe` 和 `sparse-isosurface-v2.ref`。稀疏网格同时保留活动索引和等价压紧输入。原版拓扑失败和法线误差均计入退出状态。
+
+格式 71 加入 `isosurface.exe` 和 `isosurface-v1.ref`。稠密等值面覆盖 14 帧，逐项检查拓扑和顶点法线。
+
 格式 70 加入 `surface_kinematic_attachment.exe` 和 `surface-kinematic-attachment-v1.ref`。运动学附件和接触共用驱动数据，覆盖解绑、重新入场、姿态变更和质心偏置。
 
 格式 69 加入 `surface_kinematic.exe` 和 `surface-kinematic-v1.ref`。运动学接触检查八类形状。高度场使用原版可运行的刚体先入场数据，对 Vulkan 的两种入场顺序分别核对。原版另一顺序的设备故障见 SurfaceKinematic.md。
@@ -155,3 +159,5 @@ python -I Validate.py
 `resources.exe` 独立编译同一版本的上下文与计算管线，模拟 32 次创建失败，验证 31 次 GPU 计算、6 次体积设备数组往返与备用命令资源恢复。故障钩子只存在于该测试程序。
 
 参考文件由原版 CUDA 在固定测试集上产生，版本与文件哈希见 `manifest.json`。检查通过仅代表现有回归门槛通过。请单独核对日志中的 SDF、分区池和多关节体耦合差异。此包不包含性能认证、长期压力测试、源码或完整 SDK。构建时的静态 SPIR-V 检查也不在目标机重复执行。
+
+仅当所有输入目录都是未修改的同一基线 CUDA 采样时，才可用 `python -B AssembleReferences.py 新目录 原版目录1 原版目录2` 汇集离线回放输入。脚本核对名称、冲突、大小和复制前后的 SHA256，保留来源表 sources.tsv。它不能鉴定库的来源，禁止混入诊断库输出。原版失效、缺失或互相冲突时应保留各自的文件并单独调查。运行时数值不合格仍会使验证失败，即使日志齐全并可生成诊断包。

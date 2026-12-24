@@ -61,3 +61,5 @@ $env:Path = "$PWD\bin;$env:Path"
 | 构建距离场 | PxVulkanSDFBuilder.h 提供 PxCreateVulkanSDFBuilder。可直接构建或填入 PxSDFDesc 的 sdfBuilder。输入输出均为主机数组，调用同步完成，CUDA 流参数必须为空。 | [SDFBuilderRegression](../SDFBuilderRegression.cpp) |
 
 这些工具的原版测试和 Vulkan 测试共用各自的场景源码。使用 Run-Windows.ps1 编译两套程序，离线机器可指定 -OfflineReference。原始设备地址、CUDA 流或其他设备的句柄不能直接传入这些 Vulkan 接口。
+
+等值面使用 PxVulkanIsosurface.h 中的 PxCreateVulkanDenseGridIsosurfaceExtractor 或 PxCreateVulkanSparseGridIsosurfaceExtractor。可直接在粒子系统注册，或把平滑和各向异性输出填入 PxVulkanIsosurfaceInput。显式传活动索引时，每个被索引的数组均按最大粒子数分配。每个对象同时只录制一次未完成的抽取。等待完成并确认 getStatus 为零后再读取顶点、法线、索引和计数。容量错误的输出不可用。见 [稠密及稀疏示例](../IsosurfaceClient.cpp)。稀疏原版在活动索引与稠密路径之间存在拓扑差异，法线平滑在两条路径都有误差。

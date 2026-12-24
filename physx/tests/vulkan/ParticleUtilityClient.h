@@ -136,5 +136,6 @@ int utilityMain(int argc,char** argv,const char* label,bool exactW,Cloud cloud,S
     if(ctx) ctx->release();
     if(physics) physics->release();
     foundation->release();
-    return ok && !trace.errors?0:2;
+    if(!ok) return 1;
+    return trace.errors?2:0;
 }
