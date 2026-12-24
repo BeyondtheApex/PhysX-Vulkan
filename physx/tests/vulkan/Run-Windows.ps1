@@ -249,11 +249,11 @@ function New-VolumeSceneReference {
     $bin=(Get-ChildItem "$build/lib/bin/*/release/PhysXCommon_64.dll").DirectoryName
     cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG "/I$Workspace/upstream/PhysX/physx/include" "$PSScriptRoot/VolumeSceneReference.cpp" "/Fo$build/volume.obj" "/Fe$bin/volume.exe" /link "/LIBPATH:$bin" PhysXCooking_64.lib PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXExtensions_static_64.lib
     if($LASTEXITCODE) {throw 'FEM compile failed'}
-    $ref="$build/volume-v1.ref"
+    $ref="$build/volume-v2.ref"
     $tmp="$build/volume-$([guid]::NewGuid().ToString('N')).partial"
-    & "$bin/volume.exe" $tmp 2>&1 | Tee-Object -FilePath "$tmp.log"
+    & "$bin/volume.exe" $tmp --extended 2>&1 | Tee-Object -FilePath "$tmp.log"
     if($LASTEXITCODE -or (Select-String -LiteralPath "$tmp.log" -Pattern 'error|warning|failed|VUID-|SYNC-HAZARD')){throw 'FEM CUDA runtime failed'}
-    if((Get-Item $tmp).Length -ne 418368){throw 'Incomplete CUDA volume scene trace'}
+    if((Get-Item $tmp).Length -ne 3882432){throw 'Incomplete CUDA volume scene trace'}
     [IO.File]::Move($tmp,$ref,$true)
 }
 
@@ -335,8 +335,8 @@ function Invoke-ParticleRegression {
     $objects = "$build/sdk_source_bin/CMakeFiles/PhysX.dir/__/__/vulkan"
     $primitiveRef=Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($ParticleReference))) 'particle-primitives.ref'
     if(!(Test-Path -LiteralPath $primitiveRef -PathType Leaf)) { throw "Particle primitive reference required next to particles.ref: $primitiveRef" }
-    $volumeRef=Join-Path (Split-Path -Parent $primitiveRef) 'volume-v1.ref'
-    if(!(Test-Path -LiteralPath $volumeRef -PathType Leaf) -or (Get-Item $volumeRef).Length -ne 418368) {
+    $volumeRef=Join-Path (Split-Path -Parent $primitiveRef) 'volume-v2.ref'
+    if(!(Test-Path -LiteralPath $volumeRef -PathType Leaf) -or (Get-Item $volumeRef).Length -ne 3882432) {
         throw "Missing or truncated CUDA volume scene reference: $volumeRef"
     }
     $motionRef=Join-Path (Split-Path -Parent $primitiveRef) 'volume-motion-v1.ref'
@@ -454,7 +454,7 @@ function Invoke-ParticleRegression {
     }
     cl /nologo /c /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_SUPPORT_VULKAN_PHYSX=1 /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleBoxReference.cpp" "/Fo$build/particle-box.obj"
     if ($LASTEXITCODE) { throw 'Public particle scene build failed' }
-    $island = 'VolumeMotion','ParticleIsland','ScenePoses','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ArticulationInertia','SDFContacts','SDFTriangles','SDFQueue','SDFMeshes','SDFPatches' | ForEach-Object { "$objects/$_.cpp.obj" }
+    $island = 'VolumeMotion','VolumePlan','ParticleIsland','ScenePoses','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ArticulationInertia','SDFContacts','SDFTriangles','SDFQueue','SDFMeshes','SDFPatches' | ForEach-Object { "$objects/$_.cpp.obj" }
     cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$sdk/source/lowlevelaabb/include" "/I$sdk/source/common/src" "/I$sdk/source/geomutils/src" "/I$sdk/source/geomutils/include" "/I$sdk/source/geomutils/src/mesh" "/I$sdk/source/geomutils/src/common" "/I$sdk/source/common/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link @island "$build/particle-box.obj" PhysXCooking_64.lib PhysXExtensions_static_64.lib "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/ParticlePredict.cpp.obj" "$objects/ParticleDensity.cpp.obj" "$objects/ParticleFrame.cpp.obj" "$objects/ParticleTransfer.cpp.obj" "$objects/ParticleSimulation.cpp.obj" "$objects/ParticleDiffuse.cpp.obj" "$objects/ParticlePrimitives.cpp.obj" "$objects/ParticleConstraints.cpp.obj" "$objects/ParticleBindings.cpp.obj" "$objects/ParticleParameters.cpp.obj" "$objects/ParticleBounds.cpp.obj" "$objects/ParticleMaterials.cpp.obj" "$objects/BroadPhase.cpp.obj" "$build/sdk_source_bin/CMakeFiles/LowLevelAABB.dir/__/__/lowlevelaabb/src/BpFiltering.cpp.obj" PhysX_64.lib PhysXCommon_64.lib "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan particle regression compilation failed' }
     & "$bin/particles.exe" $ParticleReference 2>&1 | Tee-Object -FilePath "$build/particles.log"

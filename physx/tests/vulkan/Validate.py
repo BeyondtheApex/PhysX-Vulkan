@@ -15,11 +15,11 @@ import time
 ROOT = Path(__file__).resolve().parent
 PROGRAMS = ("particle_client.exe", "bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
             "PhysXFoundation_64.dll", "PhysXCooking_64.dll")
-REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "volume-motion-v1.ref", "volume-elastic-v1.ref", "volume-voxel-v1.ref", "volume-v1.ref")
+REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "volume-motion-v1.ref", "volume-elastic-v1.ref", "volume-voxel-v1.ref", "volume-v2.ref")
 PARTICLE_CHECKS = ("Volume motion: 480 bodies, 22 CUDA snapshots, 11 device faults and rollback passed",
                    "Volume elastic: 12 CUDA iterations, 111456 components, 15 GPU faults and retry passed",
                    "Volume voxel: 24 CUDA iterations, 900936 components, 30 GPU faults and retry passed",
-                   "Volume cooked: 256 direct and voxel frames, 96256 CUDA scene components passed",
+                   "Volume cooked: 768 direct and voxel frames, 925696 CUDA scene components passed",
                    "Volume motion: 65537 bodies, two dispatch rows, late rejection and retry passed",
                    "Particle links standalone and impact: 512 propagation diagnostic frames matched",
                    "Particle links bystander: 256 propagation diagnostic frames matched",
@@ -163,7 +163,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 21 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 22 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     for name, expected in data["sha256"].items():
         if digest(ROOT / name) != expected:

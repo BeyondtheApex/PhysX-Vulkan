@@ -6,8 +6,10 @@
 #include <extensions/PxDeformableVolumeExt.h>
 #include <vector>
 #include <cstdio>
+#include <cstring>
 
 using namespace physx;
+#include "VolumeCook.h"
 namespace {
 struct Hook : PxGpuLoadHook
 {
@@ -40,7 +42,8 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     params.buildGPUData=true;
     auto& insert=sdk.getPhysicsInsertionCallback();
     using ExtVolume=PxDeformableVolumeExt;
-    auto* asset=vox?ExtVolume::createDeformableVolumeMesh(params,surface,4,insert):
+    auto* asset=mode>=8?cookSix(params,surface,insert,vox?8:4,mode>=16):
+                    vox?ExtVolume::createDeformableVolumeMesh(params,surface,4,insert):
                     ExtVolume::createDeformableVolumeMeshNoVoxels(params,surface,insert);
     if(!asset) return false;
     auto* body=sdk.createDeformableVolume(gpu);
@@ -102,7 +105,8 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
 }
 int main(int argc,char** argv)
 {
-    if(argc!=2) return 1;
+    const bool extended=argc==3 && std::strcmp(argv[2],"--extended")==0;
+    if(argc!=2 && !extended) return 1;
     PxDefaultAllocator allocator;
     PxDefaultErrorCallback error;
     auto* foundation=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,error);
@@ -114,7 +118,7 @@ int main(int argc,char** argv)
     auto* cpu=PxDefaultCpuDispatcherCreate(2);
     FILE* out=nullptr;
     bool ok=physics && context && context->contextIsValid() && cpu && !fopen_s(&out,argv[1],"wb");
-    for(PxU32 i=0;ok && i<8;++i) ok=run(*physics,*context,*cpu,i,out);
+    for(PxU32 i=0;ok && i<(extended?24u:8u);++i) ok=run(*physics,*context,*cpu,i,out);
     if(out && std::fclose(out)) ok=false;
     if(cpu) cpu->release();
     if(context) context->release();
