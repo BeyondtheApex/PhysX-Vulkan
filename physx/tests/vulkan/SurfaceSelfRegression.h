@@ -2,8 +2,9 @@
 #pragma once
 #include "SurfaceSelfCases.h"
 #include <fstream>
+#include <vector>
 #include <cmath>
-static bool surfaceSelfScenes(PxPhysics& sdk,PxVulkanContext& context,const std::string& path,PxU32& differences,PxU32 run)
+static bool surfaceSelfScenes(PxPhysics& sdk,PxVulkanContext& context,const std::string& path,PxU32& differences,PxU32 run,std::vector<float>* repeat=nullptr)
 {
     using F=PxDeformableSurfaceDataFlag;
     static const char* files[]={"surface-self-v1.ref","surface-grid-v1.ref","surface-grid-repeat-v1.ref",
@@ -79,6 +80,16 @@ static bool surfaceSelfScenes(PxPhysics& sdk,PxVulkanContext& context,const std:
             std::memcpy(actual,state,n*48);
             std::memcpy(actual+n*12,stats,sizeof(stats));
             if(!in.read(reinterpret_cast<char*>(reference),count*4)) return false;
+            if(repeat)
+            {
+                if(run==1 || run==3)
+                    repeat->insert(repeat->end(),actual,actual+count);
+                else if(checked+count>repeat->size() || std::memcmp(repeat->data()+checked,actual,count*4))
+                {
+                    std::printf("Surface %s changed between Vulkan runs at mode %u frame %u\n",labels[run],mode,f);
+                    return false;
+                }
+            }
             if(masked)
             {
                 float control[80],toggle[80];
@@ -140,4 +151,15 @@ static bool surfaceSelfScenes(PxPhysics& sdk,PxVulkanContext& context,const std:
                 labels[run],over,checked,peak,over?"FAILED":"passed");
     differences+=over;
     return checked==(side==8?1581056u:(side?229376u:81920u)) && in.peek()==std::char_traits<char>::eof();
+}
+
+static bool surfaceSelfRepeat(PxPhysics& sdk,PxVulkanContext& ctx,const std::string& path,PxU32& differences,PxU32 run)
+{
+    // The two unmodified CUDA references remain separate comparisons.
+    // Additionally require identical Vulkan results, including signed zeros.
+    std::vector<float> actual;
+    if((run!=1 && run!=3) || !surfaceSelfScenes(sdk,ctx,path,differences,run,&actual) ||
+       !surfaceSelfScenes(sdk,ctx,path,differences,run+1,&actual)) return false;
+    std::printf("Surface %s Vulkan repeat: %u words identical\n",run==1?"grid":"layers",PxU32(actual.size()));
+    return true;
 }

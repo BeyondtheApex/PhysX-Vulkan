@@ -650,10 +650,8 @@ int main(int argc,char** argv)
                   surfaceGroundReflections(*physics,*ctx) &&
 
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,0) &&
-                  surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,1) &&
-                  surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,2) &&
-                  surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,3) &&
-                  surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,4) &&
+                  surfaceSelfRepeat(*physics,*ctx,argv[1],trajectoryDifferences,1) &&
+                  surfaceSelfRepeat(*physics,*ctx,argv[1],trajectoryDifferences,3) &&
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,5) &&
                   surfaceShell(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   surfaceMotion(static_cast<vk::Context&>(*ctx),argv[1]) &&

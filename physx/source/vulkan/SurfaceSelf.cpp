@@ -32,10 +32,15 @@ bool SurfaceSelf::build(VkCommandBuffer commands,PxU32 n,const SurfaceTopology& 
     static const PxU32 code[]={
 #include "SurfaceSelf.inl"
     };
+    // Scratch is shared by VT and EE, never live for both. A vertex
+    // visits each triangle once, a face pair tests at most nine edges.
+    // The public contact budget and both candidate arrays stay intact.
+    const PxU64 maxCandidates=PxMax(PxU64(n)*triangles,9ull*triangles*triangles);
+    scratchSlots=PxU32(PxMin<PxU64>(maxCandidates,capacity));
     const auto limit=ctx.properties.limits.maxStorageBufferRange;
     if(bytes>limit || 32ull*capacity>limit || 96ull*n>limit || !create(code,sizeof(code),sizeof(p),4) || !response.init() ||
        !tree.create(ctx,bytes,false) ||
-       !delta.create(ctx,16ull*n,false) || !upload.create(ctx,indices+8ull*n,true)) return false;
+       !delta.create(ctx,SurfaceContact::scratch(n,scratchSlots),false) || !upload.create(ctx,indices+8ull*n,true)) return false;
     std::memcpy(upload.mapped,data.damping.begin(),size_t(indices));
     std::memcpy(static_cast<PxU8*>(upload.mapped)+indices,data.contact.begin(),8ull*n);
     const VkBufferCopy faces={0,0,indices},material={indices,68,8ull*n};
@@ -129,8 +134,8 @@ bool SurfaceSelf::solve(PxU32 steps)
 {
     for(PxU32 i=0;i<steps;++i)
     {
-        if(!response.count(false,0,p.capacity) || !response.solve() || !response.apply() ||
-           !response.count(true,p.capacity,p.capacity) || !response.solve() || !response.apply()) return false;
+        if(!response.count(false,0,scratchSlots) || !response.solve() || !response.apply() ||
+           !response.count(true,p.capacity,scratchSlots) || !response.solve() || !response.apply()) return false;
     }
     return true;
 }

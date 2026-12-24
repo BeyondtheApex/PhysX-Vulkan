@@ -32,7 +32,7 @@ static bool surfaceContact(vk::Context& ctx,const std::string& path)
             }
         } t(pass.device);
         if(!t.state.create(ctx,4*bytes,true) ||
-           !t.pairs.create(ctx,16*total,true) || !t.delta.create(ctx,bytes,false) ||
+           !t.pairs.create(ctx,16*total,true) || !t.delta.create(ctx,vk::SurfaceContact::scratch(n,total),false) ||
            !t.status.create(ctx,68+8*n,true,true) || !t.captures.create(ctx,row,true)) return false;
         std::vector<float> friction(n);
         if(!in.read(static_cast<char*>(t.state.mapped),4*bytes) ||

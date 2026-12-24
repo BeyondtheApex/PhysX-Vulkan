@@ -28,6 +28,8 @@ PARTICLE_CHECKS = ("Surface plane rollback: 16 overflows, public buffers and ret
                    "Surface terrain pairs: 14 exact fits, 14 overflows and retries verified",
                    "Surface height rollback: 16 exact fits, 16 overflows and retries verified",
                    "Surface tiles rollback: 16 exact fits, 16 overflows and retries verified",
+                   "Surface grid Vulkan repeat: 229376 words identical",
+                   "Surface layers Vulkan repeat: 1581056 words identical",
                    "Surface filter reset: 81920 values exact,",
                    "Surface filter scope: 135168 three-actor values exact",
                    "Surface cap rollback: 16 exact fits, 16 overflows and retries verified",

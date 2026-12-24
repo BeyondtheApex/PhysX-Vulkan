@@ -821,6 +821,8 @@ function Invoke-ParticleRegression {
         if($LASTEXITCODE -or !($shader -match ' Fma ') -or !($shader -match 'OpAtomicOr') -or
            ($shader -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform') -or
            ($kind -eq "Motion" -and !($shader -match 'OpAtomicUMax')) -or
+           ($kind -eq "Contact" -and (!($shader -match 'OpAtomicExchange') -or !($shader -match 'OpLoopMerge') -or
+                                      !($shader -match 'NoContraction') -or ($shader -match 'OpAtomicCompareExchange'))) -or
            ($kind -eq "Damping" -and !($shader -match 'OpAtomicCompareExchange'))){
             throw "Surface $kind lost portable FP32 operations or validation"
         }

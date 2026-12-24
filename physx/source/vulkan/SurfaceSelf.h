@@ -22,6 +22,7 @@ private:
     } p={};
     Buffer tree,upload,pairs,delta;
     SurfaceContact response;
+    PxU32 scratchSlots=0;
     VkCommandBuffer target=VK_NULL_HANDLE;
     void dispatch(PxU32 stage,PxU32 count);
 public:
