@@ -44,6 +44,8 @@ def main():
         raise SystemExit("Public particle scene trace mismatch")
     if files["ref/array-converter-v1.ref"].stat().st_size != 1606776:
         raise SystemExit("Unexpected array converter reference size")
+    if files["ref/smoothing-v1.ref"].stat().st_size != 222336:
+        raise SystemExit("Unexpected smoothing reference size")
     devices = set()
     for program in REQUIRED_OUTPUT:
         if program == "compare":
@@ -154,7 +156,7 @@ def main():
                       ("volume-grid-stress-v1.ref", 7077888)):
         if files["ref/" + key].stat().st_size != size:
             raise SystemExit("Incomplete CUDA grid trace: " + key)
-    manifest = {"format": 63, "base": BASE, "candidate": candidate,
+    manifest = {"format": 64, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):
