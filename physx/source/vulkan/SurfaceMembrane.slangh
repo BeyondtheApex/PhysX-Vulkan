@@ -1,0 +1,98 @@
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// FEMClothUtil.cuh, fixed corotated XPBD in the triangle's local frame.
+static const float eps=1.e-14f;
+float dot2(float2 a,float2 b) { return fma(a.x,b.x,a.y*b.y); }
+float3 unit3(float3 v)
+{
+    float m=sq(v);
+    return m>0?v*rsqrt(m):0;
+}
+void polar(float2 a,float2 b,out float2 r0,out float2 r1)
+{
+    r0=float2(1,0);
+    r1=float2(0,1);
+    float3 gram=float3(dot2(a,a),dot2(b,b),dot2(a,b));
+    float det=fma(gram.x,gram.y,-gram.z*gram.z);
+    if(det<eps) return;
+    float s=sqrt(det);
+    float t=sqrt(fma(s,2.f,gram.x+gram.y));
+    if(t<eps) return;
+    precise float3 stretch=(gram+float3(s,s,0))*(1.f/max(t,eps));
+    float d=fma(stretch.x,stretch.y,-stretch.z*stretch.z);
+    if(d<eps) return;
+    float3 inv=stretch.yxz*(1.f/d);
+    r0=fma(a,inv.xx,-inv.z*b);
+    r1=fma(b,inv.yy,-inv.z*a);
+}
+void projectMembrane(float c,float alpha,float3 mass,float2 g1,float2 g2,
+                     inout float lambda,inout float2 d0,inout float2 d1,inout float2 d2,bool area)
+{
+    precise float2 g0=-g1-g2;
+    float a=dot2(g0,g0),b=dot2(g1,g1),d=dot2(g2,g2);
+    // The area gradients share the products in the determinant.
+    if(area)
+    {
+        a=fma(g0.y,g0.y,g0.x*g0.x);
+        b=fma(g1.y,g1.y,g1.x*g1.x);
+        d=fma(g2.y,g2.y,g2.x*g2.x);
+    }
+    float denom=fma(mass.z,d,fma(mass.y,b,mass.x*a))+alpha;
+    if(denom<eps) return;
+    precise float dl=fma(-alpha,lambda,-c)*(1.f/denom);
+    lambda+=dl;
+    d0=fma((mass.x*dl).xx,g0,d0);
+    d1=fma((mass.y*dl).xx,g1,d1);
+    d2=fma((mass.z*dl).xx,g2,d2);
+}
+void membrane(inout float3 x0,inout float3 x1,inout float3 x2,float3 mass,
+              float4 q,float3 material,float dt,inout float2 lambda)
+{
+    float young=material.x,poisson=material.y;
+    if(young<eps) return;
+    float3 a=x1-x0,b=x2-x0;
+#ifdef PX_SHELL_PAIR
+    // The hinge kernels evaluate the common edge length X first.
+    float len2=fma(a.z,a.z,fma(a.y,a.y,a.x*a.x));
+    float3 u=len2>0?a*rsqrt(len2):0;
+#else
+    float3 u=unit3(a);
+#endif
+    float3 v=unit3(wedge(wedge(a,b),u));
+    float2 pa=float2(inner(u,a),inner(v,a)),pb=float2(inner(u,b),inner(v,b));
+    float invArea=2.f*fma(q.x,q.w,-q.y*q.z);
+    precise float volume=(1.f/invArea)*material.z;
+    float dt2=dt*dt;
+    float mu=young/(2.f*(1.f+poisson));
+    float2 f0=fma(q.xx,pa,q.y*pb),f1=fma(q.zz,pa,q.w*pb);
+    float2 r0,r1;
+    polar(f0,f1,r0,r1);
+    float2 a0=f0-r0,a1=f1-r1;
+    float c=sqrt(dot2(a0,a0)+dot2(a1,a1));
+    float2 d0=0,d1=0,d2=0;
+    if(c>eps)
+    {
+        float inv=1.f/max(c,eps);
+        float2 g0=a0*inv,g1=a1*inv;
+        float alpha=1.f/(2.f*mu*volume*dt2);
+        projectMembrane(c,alpha,mass,fma(q.xx,g0,q.z*g1),fma(q.yy,g0,q.w*g1),lambda.x,d0,d1,d2,false);
+    }
+    if(poisson>eps)
+    {
+        float alpha=0;
+        if(poisson<.5f-eps)
+        {
+            precise float lame=(young*poisson)/((1.f+poisson)*(1.f-2.f*poisson));
+            alpha=1.f/(lame*volume*dt2);
+        }
+        pa+=d1-d0;
+        pb+=d2-d0;
+        precise float ratio=(.5f*fma(pa.x,pb.y,-pa.y*pb.x))*invArea;
+        precise float2 g1=(.5f*invArea)*float2(pb.y,-pb.x);
+        precise float2 g2=(.5f*invArea)*float2(-pa.y,pa.x);
+        projectMembrane(ratio-1.f,alpha,mass,g1,g2,lambda.y,d0,d1,d2,true);
+    }
+    x0+=fma(d0.xxx,u,d0.y*v);
+    x1+=fma(d1.xxx,u,d1.y*v);
+    x2+=fma(d2.xxx,u,d2.y*v);
+}

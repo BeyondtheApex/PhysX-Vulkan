@@ -97,7 +97,7 @@ def main():
     for kind in ("stock", "propagated"):
         if files[f"ref/particle-links-{kind}-v1.ref"].stat().st_size != 94208:
             raise SystemExit(f"Incomplete {kind} link trace")
-    for name, size in (("motion", 49446480), ("damping", 6087904)):
+    for name, size in (("motion", 49446480), ("damping", 6087904), ("membrane", 10703328), ("shell", 10213328)):
         if files[f"ref/surface-{name}-v1.ref"].stat().st_size != size:
             raise SystemExit(f"Unexpected CUDA surface {name} reference")
     motion = files["ref/volume-motion-v1.ref"]
@@ -152,7 +152,7 @@ def main():
                       ("volume-grid-stress-v1.ref", 7077888)):
         if files["ref/" + key].stat().st_size != size:
             raise SystemExit("Incomplete CUDA grid trace: " + key)
-    manifest = {"format": 46, "base": BASE, "candidate": candidate,
+    manifest = {"format": 47, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):
