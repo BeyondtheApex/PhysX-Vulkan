@@ -182,7 +182,7 @@ static PxU32 surfaceScenario(PxU32 index)
     const PxU32 scenarios[]={3,6,10,7,15,16,17,15,17,17,17,22,23,24,25,23,25,25,25,24,31,32,33,34,35,32,34,33,35,33,35,42,43,42,43,43,43,31};
     return scenarios[index-11];
 }
-static PxDeformableElementFilter* filterSurface(PxPhysics& sdk,PxDeformableSurface& actor,PxRigidStatic& rigid,
+static PxDeformableElementFilter* filterSurface(PxPhysics& sdk,PxDeformableSurface& actor,PxRigidActor& rigid,
                                                 PxU32 mode,bool grid,bool reverse)
 {
     PxDeformableElementFilterData d;

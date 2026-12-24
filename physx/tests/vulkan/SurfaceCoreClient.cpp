@@ -10,6 +10,9 @@
 #pragma warning(pop)
 
 namespace {
+#if defined(TEST_CORE_FILTER) && defined(TEST_CORE_GRID)
+#error Build the single-triangle filter and grid controls separately.
+#endif
 PxConvexCoreGeometry geometry(PxU32 kind)
 {
     switch(kind)
@@ -92,7 +95,13 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 test,Trace& trac
         dynamic->setActorFlag(PxActorFlag::eDISABLE_GRAVITY,true);
     }
     ok=ok && shape && scene->addActor(*rigid);
-    bool responded=false;
+#ifdef TEST_CORE_FILTER
+    // One triangle covers every surface vertex. Keep its mask alive
+    // across rigid removal and reinsertion in the loop below.
+    auto* mask=ok?filterSurface(sdk,*actor,*rigid,mode,false,(test&1)!=0):nullptr;
+    ok=ok && mask;
+#endif
+    bool responseValid=false;
     for(PxU32 f=0;ok && f<pinFrames;++f)
     {
         if(f==6) scene->removeActor(*rigid);
@@ -105,24 +114,35 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 test,Trace& trac
         const PxVec4 values[]={PxVec4(bounds.minimum,actor->getWakeCounter()),PxVec4(bounds.maximum,float(actor->isSleeping())),
             PxVec4(x.p,0),PxVec4(x.q.x,x.q.y,x.q.z,x.q.w),
             PxVec4(dynamic?dynamic->getLinearVelocity():PxVec3(0),0),PxVec4(dynamic?dynamic->getAngularVelocity():PxVec3(0),0)};
-        if(f==0) responded=state[n].z>-.25f || state[n+1].z>-.25f;
-        ok=bounds.isValid() && !bounds.isEmpty();
+#ifdef TEST_CORE_FILTER
+        if(f==0) responseValid=state[n].z<=-.25f && state[n+1].z<=-.25f;
+        if(dynamic && (!dynamic->getLinearVelocity().isZero() || !dynamic->getAngularVelocity().isZero()))
+            ok=false;
+#else
+        if(f==0) responseValid=state[n].z>-.25f || state[n+1].z>-.25f;
+#endif
+        ok=ok && bounds.isValid() && !bounds.isEmpty();
         for(PxU32 i=0;ok && i<3*n;i+=16)
             ok=trace.compare(state+i,PxMin(16u,3*n-i),f,"surface");
         if(ok) ok=trace.compare(values,6,f,"body");
     }
+#ifdef TEST_CORE_FILTER
+    PX_RELEASE(mask);
+#endif
     PX_RELEASE(actor);
     PX_RELEASE(rigid);
     PX_RELEASE(material);
     PX_RELEASE(scene);
-    return ok && responded;
+    return ok && responseValid;
 }
 }
 int main(int argc,char** argv)
 {
     PxU32 modes[48];
     for(PxU32 i=0;i<48;i++) modes[i]=i;
-#ifdef TEST_CORE_GRID
+#ifdef TEST_CORE_FILTER
+    return sceneTraceMain(argc,argv,"Surface convex core filter",modes,run);
+#elif defined(TEST_CORE_GRID)
     return sceneTraceMain(argc,argv,"Surface convex core grid",modes,run);
 #else
     return sceneTraceMain(argc,argv,"Surface convex core",modes,run);

@@ -272,6 +272,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags VolumeCoreClient volume_core volume-core-v1.ref 61440
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_VOLUME_CORE_DEEP') VolumeCoreClient volume_core_deep volume-core-deep-v1.ref 61440
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_VOLUME_CORE_FILTER') VolumeCoreClient volume_core_filter volume-core-filter-v1.ref 61440
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CORE_FILTER') SurfaceCoreClient surface_core_filter surface-core-filter-v1.ref 184320
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248
