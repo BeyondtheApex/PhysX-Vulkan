@@ -656,11 +656,31 @@ static bool volumeGuard(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
         {
             auto* mat=sdk.createMaterial(.3f,.2f,0.f);
             if(!mat) return false;
-            auto* shape=sdk.createShape(PxBoxGeometry(1,1,1),*mat,true,PxShapeFlag::eTRIGGER_SHAPE);
+            // Trigger-only shapes are legal in FEM scenes. Use a convex
+            // mesh cooked without GPU data for the three preflight errors.
+            const PxVec3 points[]={{0,1,0},{1,0,0},{0,0,1},{0,0,0}};
+            PxCookingParams params(sdk.getTolerancesScale());
+            params.buildGPUData=false;
+            PxConvexMeshDesc hull;
+            hull.points.data=points;
+            hull.points.count=4;
+            hull.points.stride=sizeof(PxVec3);
+            hull.flags=PxConvexFlag::eCOMPUTE_CONVEX;
+            auto* mesh=PxCreateConvexMesh(params,hull,sdk.getPhysicsInsertionCallback());
+            auto* shape=mesh && !mesh->isGpuCompatible()?sdk.createShape(PxConvexMeshGeometry(mesh),*mat,true):nullptr;
+            PX_RELEASE(mesh);
+            auto rejected=[&]() {
+                if(t.scene->simulate(1.f/128.f))
+                {
+                    t.scene->fetchResults(true);
+                    return false;
+                }
+                return !errors.expected && !errors.failed;
+            };
             mat->release();
             if(!shape || !t.floor->attachShape(*shape)) return false;
             errors.expected="Unsupported Vulkan static geometry";
-            if(t.scene->simulate(1.f/128.f) || errors.expected || errors.failed) return false;
+            if(!rejected()) return false;
             t.floor->detachShape(*shape);
             if(mode<4)
             {
@@ -670,10 +690,10 @@ static bool volumeGuard(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
                 driver.body->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,true);
                 if(!t.scene->addActor(*driver.body)) return false;
                 errors.expected="Unsupported Vulkan rigid geometry";
-                if(t.scene->simulate(1.f/128.f) || errors.expected || errors.failed) return false;
+                if(!rejected()) return false;
                 driver.body->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,false);
                 errors.expected="Unsupported Vulkan rigid geometry";
-                if(t.scene->simulate(1.f/128.f) || errors.expected || errors.failed) return false;
+                if(!rejected()) return false;
             }
             shape->release();
         }
@@ -725,6 +745,7 @@ static bool volumeGuard(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
             }
         }
     }
+    std::puts("Volume geometry: rejected hull without GPU data on static, kinematic and dynamic actors");
     std::puts("Volume attachment capacity: two-way overflow isolation, mode switch and endpoint destruction passed");
     std::puts("Volume dynamic capacity: two contacts, exact fit and overflow without partial publication passed");
     std::puts("Volume SDF capacity: 2 contacts, exact fit, overflow and publication passed");
