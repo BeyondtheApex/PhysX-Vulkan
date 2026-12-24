@@ -82,7 +82,11 @@ def main():
     with hulls.open("rb") as f:
         if hulls.stat().st_size != 68119 or f.read(23) != b"PhysX-4f5f4773/Hulls/1\0":
             raise SystemExit("Unexpected particle hull reference format")
-    manifest = {"format": 13, "base": BASE, "candidate": candidate,
+    cores = files["ref/particle-cores-v1.ref"]
+    with cores.open("rb") as f:
+        if cores.stat().st_size != 255383 or f.read(23) != b"PhysX-4f5f4773/Cores/1\0":
+            raise SystemExit("Unexpected particle core reference format")
+    manifest = {"format": 14, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneParticles.h"
 #include "ConvexHull.h"
+#include "geometry/PxConvexCoreGeometry.h"
 #include "SceneDynamics.h"
 #include "NpPBDParticleSystem.h"
 #include "NpScene.h"
@@ -36,6 +37,7 @@ class ParticleVolume final : public Sc::GPUActorSim
     ParticlePrimitiveBatch primary={},diffuse={};
     ParticleConstraintBatch constraints={};
 public:
+    bool hasCores=false;
     PxArray<ParticlePrimitive> candidates;
     PxArray<ParticleHull> instances;
     ConvexHulls hulls;
@@ -62,6 +64,7 @@ public:
     bool update(const PxU32* leaf)
     {
         uploadBytes=0;
+        hasCores=false;
         candidates.clear();
         instances.clear();
         hulls.clear();
@@ -121,7 +124,7 @@ public:
             uploadBytes=inputBytes;
         }
         const auto& packet=nh?deviceShapes:shapes;
-        primary={packet,count,contacts,limit,nh,records};
+        primary={packet,count,contacts,limit,nh,records,hasCores};
         constraints={table,rows,nodes,slots,0};
         step.primitives=&primary;
         step.constraints=&constraints;
@@ -130,7 +133,7 @@ public:
         {
             const PxU32 d=PxU32(PxMin(PxU64(capacity),PxU64(count)*extra));
             if(!reserve(ctx,spray,4*ParticlePrimitives::words(extra,d))) return false;
-            diffuse={packet,count,spray,d,nh,records};
+            diffuse={packet,count,spray,d,nh,records,hasCores};
             step.diffusePrimitives=&diffuse;
         }
         return true;
@@ -164,9 +167,39 @@ bool SceneParticles::collect(const PxsContactManager& cm,PxsContext& ll)
     if(!predicted || owner.getActorType()==PxActorType::eARTICULATION_LINK) return false;
     const auto& g=shape.getCore().getGeometry();
     PxVec3 size(0);
-    PxU32 tag=0;
+    PxU32 tag=0,geometry=PxU32(g.getType());
     switch(g.getType())
     {
+        case PxGeometryType::eCONVEXCORE:
+        {
+            const auto& core=static_cast<const PxConvexCoreGeometry&>(g);
+            if(!core.isValid() || !PxIsFinite(core.getMargin())) return false;
+            // The scene AABB already includes the margin. CUDA tests particle
+            // separation against the uninflated support in particleCollision.cuh.
+            volume.hasCores=true;
+            geometry=ParticlePrimitive::coreBase+PxU32(core.getCoreType());
+            switch(core.getCoreType())
+            {
+                case PxConvexCore::ePOINT: break;
+                case PxConvexCore::eSEGMENT: size.x=.5f*core.getCore<PxConvexCore::Segment>().length; break;
+                case PxConvexCore::eBOX: size=.5f*core.getCore<PxConvexCore::Box>().extents; break;
+                case PxConvexCore::eELLIPSOID: size=core.getCore<PxConvexCore::Ellipsoid>().radii; break;
+                case PxConvexCore::eCYLINDER:
+                {
+                    const auto& c=core.getCore<PxConvexCore::Cylinder>();
+                    size=PxVec3(.5f*c.height,c.radius,0);
+                    break;
+                }
+                case PxConvexCore::eCONE:
+                {
+                    const auto& c=core.getCore<PxConvexCore::Cone>();
+                    size=PxVec3(.5f*c.height,c.radius,0);
+                    break;
+                }
+                default: return false;
+            }
+            break;
+        }
         case PxGeometryType::eCONVEXMESH:
         {
             const auto& mesh=static_cast<const PxConvexMeshGeometry&>(g);
@@ -197,7 +230,7 @@ bool SceneParticles::collect(const PxsContactManager& cm,PxsContext& ll)
     if(list.size()==list.capacity() &&
        (list.size()>PX_MAX_U32/2 || !list.reserve(PxMax(8u,2*list.size())))) return false;
     list.pushBack(ParticlePrimitive{PxVec4(pose.p,shape.getContactOffset()),PxVec4(pose.q.x,pose.q.y,pose.q.z,pose.q.w),
-        PxVec4(size,shape.getRestOffset()),PxU32(g.getType()),id,owner.isStaticRigid()?PX_MAX_U32:owner.getNodeIndex().index(),tag});
+        PxVec4(size,shape.getRestOffset()),geometry,id,owner.isStaticRigid()?PX_MAX_U32:owner.getNodeIndex().index(),tag});
     contacts=true;
     return true;
 }

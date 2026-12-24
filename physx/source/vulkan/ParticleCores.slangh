@@ -1,0 +1,298 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Point specialization of GuRefGjkEpa.h with analytic interior projections.
+// ParticlePrimitive::coreBase + PxConvexCore::Type
+static const uint CORE=0x100,DEPTH_BIT=0x80000000u;
+bool validCore(uint type,float3 a)
+{
+    if(type<CORE || type>CORE+5 || any(a<0.f)) return false;
+    uint k=type-CORE;
+    return (k!=0 || a.x==0.f) && (k>1 || a.y==0.f) && (k==2 || k==3 || a.z==0.f);
+}
+
+float4 coreGap(float3 delta,float3 atZero)
+{
+    float sq=lengthSq(delta);
+    return sq>0.f?float4(delta*rsqrt(sq),sqrt(sq)):float4(atZero,0.f);
+}
+
+// Solve the nearest point constraint sum((r*x/(r^2+lambda))^2)=1.
+// Interior roots use a shift by the smallest squared radius so we can
+// resolve a root close to the pole without subtracting near-equals.
+float4 coreEllipsoid(float3 x,float3 r)
+{
+    bool3 active=r>0.f;
+    float3 u=x/select(active,r,1.f);
+    u=select(active,u,0.f);
+    float norm=lengthSq(u);
+    bool inside=norm<=1.f;
+    if(inside && !all(active))
+    {
+        float3 normal=!active.x?float3(1,0,0):(!active.y?float3(0,1,0):float3(0,0,1));
+        return coreGap(select(active,0.f,x),normal);
+    }
+    float3 rr=r*r;
+    float minimum=min(r.x,min(r.y,r.z));
+    float shift=inside?minimum*minimum:0.f;
+    float3 offset=inside?(r-minimum)*(r+minimum):rr;
+    float3 numerator=x*r;
+    float3 projected=select(offset>0.f,numerator/select(offset>0.f,offset,1.f),0.f);
+    float length2=lengthSq(projected);
+    if(inside && all(select(offset==0.f,x,0.f)==0.f) && length2<=1.f)
+    {
+        uint k=r.x==minimum?0:(r.y==minimum?1:2);
+        projected[k]=sqrt(1.f-length2);
+    }
+    else
+    {
+        float lo=0.f,hi=inside?shift:sqrt(lengthSq(numerator));
+        // Bracketed root with a termination test on representable endpoints.
+        for(uint i=0;i<128;++i)
+        {
+            float t=lo+.5f*(hi-lo);
+            if(t==lo || t==hi) break;
+            float3 f=numerator/(offset+t);
+            if(lengthSq(f)>1.f) lo=t;
+            else hi=t;
+        }
+        projected=numerator/(offset+hi);
+    }
+    float3 delta=x-r*projected;
+    float dist=sqrt(lengthSq(delta));
+    if(!all(active)) return coreGap(delta,float3(1,0,0));
+    float3 grad=projected/r;
+    return float4(grad*rsqrt(lengthSq(grad)),inside?-dist:dist);
+}
+
+// Cylinder and cone reduce to a meridian. The axis of a solid of
+// revolution is not itself a boundary feature.
+float4 coreRevolution(float3 x,float h,float r,bool cone)
+{
+    float rho=sqrt(lengthSq(float3(0,x.yz)));
+    float2 radial=rho>0.f?x.yz/rho:float2(1,0);
+    float2 side=cone?float2(r,2.f*h):float2(0,1);
+    side*=rsqrt(dot(side,side));
+    float2 v=float2(x.x,rho);
+    float2 apex=float2(h,cone?0.f:r);
+    float sep=dot(v-apex,side);
+    float cap=cone?-x.x-h:abs(x.x)-h;
+    float2 capN=float2(cone || x.x<0.f?-1.f:1.f,0);
+    if(max(sep,cap)<=0.f)
+    {
+        float2 n=sep>cap?side:capN;
+        return float4(n.x,n.y*radial,max(sep,cap));
+    }
+    float2 capDelta=float2(x.x-capN.x*h,max(0.f,rho-r));
+    float2 edge=float2(-2.f*h,cone?r:0.f);
+    float t=saturate(dot(v-apex,edge)/dot(edge,edge));
+    float2 sideDelta=fma(-edge,t.xx,v-apex);
+    float2 gap=dot(sideDelta,sideDelta)<dot(capDelta,capDelta)?sideDelta:capDelta;
+    return coreGap(float3(gap.x,gap.y*radial),float3(side.x,side.y*radial));
+}
+
+// A particle is a point. Keep only the shape's support history for
+// RefGjkEpa vertex welding and reduce the active simplex in registers.
+struct CoreSimplex
+{
+    float3 a,b,c;
+    uint n;
+};
+float3 coreCross(float3 a,float3 b)
+{
+    precise float3 z=a.zxy*b.yzx;
+    return fma(a.yzx,b.zxy,-z);
+}
+float3 coreLine(inout CoreSimplex s,float3 a,float3 b,float w)
+{
+    float3 line=a-b;
+    precise float x2=line.x*line.x;
+    float sq=s.n==1?fma(line.z,line.z,fma(line.y,line.y,x2)):lengthSq(line);
+    s.a=a; s.b=b; s.n=2;
+    float t=w/sq;
+    precise float3 u=a*t;
+    return fma(b,(1.f-t).xxx,u);
+}
+struct CoreFace
+{
+    float3 n;
+    float a,b,inv;
+};
+CoreFace coreFace(float3 a,float3 b,float3 c,float3 n,float3 refPoint)
+{
+    CoreFace f;
+    f.n=n;
+    float sq=lengthSq(n);
+    f.inv=sq>0.f?1.f/sq:0.f;
+    precise float3 v=n*inner(n,refPoint)*f.inv;
+    f.a=inner(n,coreCross(b-v,c-v));
+    f.b=inner(n,coreCross(c-v,a-v));
+    return f;
+}
+float3 coreTriangle(inout CoreSimplex s,float3 a,float3 b,float3 c,CoreFace f,bool flip,bool last)
+{
+    float u=f.a*f.inv,v=f.b*f.inv,w=1.f-u-v;
+    s.n=3;
+    s.a=flip?b:a; s.b=flip?a:b; s.c=c;
+    float3 weights=flip?float3(v,u,w):float3(u,v,w);
+    if(last)
+    {
+        s.a=b; s.b=c; s.c=a;
+        weights=float3(v,1.f-v-u,u);
+    }
+    precise float3 t=s.a*weights.x;
+    return fma(s.c,weights.zzz,fma(s.b,weights.yyy,t));
+}
+float3 coreReduce(inout CoreSimplex s,float3 d)
+{
+    float3 a=s.a,b=s.b,c=s.c;
+    float da=inner(a-d,-d),db=inner(b-d,-d),dc=inner(c-d,-d);
+    if(da<=0.f && (s.n<2 || db<=0.f) && (s.n<3 || dc<=0.f))
+    { s.a=d; s.n=1; return d; }
+    if(s.n==1) return coreLine(s,a,d,da);
+    if(s.n==2)
+    {
+        float3 n=coreCross(b-a,d-a);
+        CoreFace f=coreFace(a,b,d,n,a);
+        if(da>0.f && f.b<=0.f) return coreLine(s,a,d,da);
+        if(db>0.f && f.a<=0.f) return coreLine(s,b,d,db);
+        return coreTriangle(s,a,b,d,f,inner(n,a)>0.f,false);
+    }
+    CoreFace ab=coreFace(a,b,d,coreCross(a-d,b-d),d);
+    CoreFace bc=coreFace(b,c,d,coreCross(b-d,c-d),d);
+    CoreFace ca=coreFace(c,a,d,coreCross(c-d,a-d),d);
+    if(da>0.f && ab.b<=0.f && ca.a<=0.f) return coreLine(s,a,d,da);
+    if(db>0.f && bc.b<=0.f && ab.a<=0.f) return coreLine(s,b,d,db);
+    if(dc>0.f && ca.b<=0.f && bc.a<=0.f) return coreLine(s,c,d,dc);
+    float3 n=coreCross(b-a,c-a);
+    if(ab.b>0.f && ab.a>0.f && inner(ab.n,d)<0.f && inner(n,ab.n)>0.f)
+        return coreTriangle(s,a,b,d,ab,false,false);
+    if(bc.b>0.f && bc.a>0.f && inner(bc.n,d)<0.f && inner(n,bc.n)>0.f)
+        return coreTriangle(s,b,c,d,bc,false,false);
+    if(ca.b>0.f && ca.a>0.f && inner(ca.n,d)<0.f && inner(n,ca.n)>0.f)
+        return coreTriangle(s,c,a,d,ca,false,true);
+    return float3(0);
+}
+
+float3 coreSupport(uint kind,float3 d,float4 rotation,float3 a,float3 center)
+{
+    float3 axis=rotatePoint(rotation,d,true);
+    if(kind>=4)
+    {
+        float3 u=axis*rsqrt(lengthSq(axis));
+        float3 v;
+        if(kind==5 && u.x>a.y/sqrt(4.f*a.x*a.x+a.y*a.y))
+            v=float3(a.x,0,0);
+        else
+        {
+            v.x=kind==5 || u.x<0.f?-a.x:a.x;
+            float3 radial=float3(0,u.yz);
+            v.yz=all(abs(u.yz)<1.e-5f)?float2(a.y,0):radial.yz*rsqrt(lengthSq(radial))*a.y;
+        }
+        return rotatePoint(rotation,v,false)+center;
+    }
+    float3 q=axis*a;
+    float s=lengthSq(q);
+    float3 v=s>0.f?q*rsqrt(s):float3(0.f);
+    return rotatePoint(rotation,a*v,false)+center;
+}
+
+float3 coreAxis(uint kind,float3 point,float3 center,float4 rotation,float3 a)
+{
+    // Start at the center of the world support bounds. Computing the
+    // mean after translating both extrema preserves the reference rounding.
+    precise float3 extent=float3(coreSupport(kind,float3(1,0,0),rotation,a,0.f).x,
+                                 coreSupport(kind,float3(0,1,0),rotation,a,0.f).y,
+                                 coreSupport(kind,float3(0,0,1),rotation,a,0.f).z);
+    float3 low=-extent;
+    if(kind==5)
+        low=float3(coreSupport(kind,float3(-1,0,0),rotation,a,0.f).x,
+                   coreSupport(kind,float3(0,-1,0),rotation,a,0.f).y,
+                   coreSupport(kind,float3(0,0,-1),rotation,a,0.f).z);
+    precise float3 mid=.5f*((center+low)+(center+extent));
+    float3 d=point-mid;
+    const float eps=1.192092896e-7f;
+    float len=sqrt(lengthSq(d));
+    float3 dir=len>=eps?d*(1.f/max(len,eps)):float3(-1,0,0);
+    return dir;
+}
+
+// The reference uses a 1% extent weld even for smooth shapes. An exact
+// quadratic projection in separated cases changes the solved impulses.
+float4 coreDistance(uint kind,float3 point,float3 center,float4 rotation,float3 a,float3 local)
+{
+    float3 history[32];
+    const float eps=1.192092896e-7f;
+    float weld=max(eps,.02f*max(a.x,max(a.y,a.z)));
+    float3 dir=coreAxis(kind,point,center,rotation,a);
+    history[0]=coreSupport(kind,dir,rotation,a,center);
+    uint used=1;
+    CoreSimplex s;
+    s.n=1; s.a=point-history[0]; s.b=s.c=float3(0.f);
+    float3 closest=s.a;
+    // The initial support distance rounds the X product before the
+    // fused additions. Subsequent simplex reductions use lengthSq.
+    precise float x2=closest.x*closest.x;
+    float dist=sqrt(fma(closest.z,closest.z,fma(closest.y,closest.y,x2)));
+    for(uint iter=1;iter<100 && dist>=eps;++iter)
+    {
+        dir=closest*(1.f/max(dist,eps));
+        float3 v=coreSupport(kind,dir,rotation,a,center);
+        float best=3.402823466e+38f;
+        uint found=32;
+        for(uint j=used;j>0;--j)
+        {
+            float sq=lengthSq(history[j-1]-v);
+            if(sq<weld*weld) { found=j-1; break; }
+            if(used==32 && sq<best){ best=sq; found=j-1; }
+        }
+        if(found<32) v=history[found];
+        else if(used<32) history[used++]=v;
+        else break;
+        float3 support=point-v;
+        if(all(support==s.a) || (s.n>=2 && all(support==s.b)) ||
+           (s.n==3 && all(support==s.c)) || inner(support,dir)>=dist-.01f*eps) break;
+        float3 next=coreReduce(s,support);
+        float distance=sqrt(lengthSq(next));
+        if(!(distance<dist-eps)) break;
+        closest=next; dist=distance;
+    }
+    // Resolve boundary and lower-dimensional degeneracies analytically.
+    if(dist<eps)
+    {
+        float4 inside=kind==3?coreEllipsoid(local,a):coreRevolution(local,a.x,a.y,kind==5);
+        return float4(rotatePoint(rotation,inside.xyz,false),inside.w);
+    }
+    return float4(closest*(1.f/max(dist,eps)),dist);
+}
+
+float4 coreContact(uint kind,float3 point,float3 center,float4 rotation,float3 a)
+{
+    float3 d=point-center;
+    if(kind==0) return coreGap(d,float3(1,0,0));
+    float3 x=rotatePoint(rotation,d,true);
+    float4 hit;
+    if(kind==1 || (kind>=4 && a.y==0.f))
+    {
+        float3 gap=x;
+        gap.x-=clamp(x.x,-a.x,a.x);
+        hit=coreGap(gap,float3(0,1,0));
+    }
+    else if(kind==2)
+    {
+        float3 left=a-abs(x);
+        uint k=left.x<=left.y && left.x<=left.z?0:(left.y<=left.z?1:2);
+        float3 n=0.f;
+        n[k]=x[k]>=0.f?1.f:-1.f;
+        hit=left[k]>=0.f?float4(n,-left[k]):coreGap(x-clamp(x,-a,a),n);
+    }
+    else if(kind>=4 && a.x==0.f)
+    {
+        float rho=length(x.yz);
+        float2 gap=rho>a.y?x.yz*(1.f-a.y/rho):float2(0,0);
+        hit=coreGap(float3(x.x,gap),float3(1,0,0));
+    }
+    else return coreDistance(kind,point,center,rotation,a,x);
+    return float4(rotatePoint(rotation,hit.xyz,false),hit.w);
+}

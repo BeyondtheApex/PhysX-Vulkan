@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "ParticleCoreCases.h"
 struct PrimitiveChecks
 {
     struct Sample
@@ -31,6 +32,58 @@ struct PrimitiveChecks
         std::memcpy(mesh+44,faces,sizeof(faces));
         std::memcpy(mesh+60,edges,sizeof(edges));
         std::memcpy(mesh+84,indices,sizeof(indices));
+    }
+    bool cores()
+    {
+        using namespace particleCoreFixture;
+        static_assert(base==U(vk::ParticlePrimitive::coreBase),"Core tag encoding");
+        auto* list=static_cast<vk::ParticlePrimitive*>(shapes.mapped);
+        auto* pos=static_cast<PxVec4*>(state.mapped);
+        auto* dst=static_cast<U*>(output.mapped);
+        auto& error=*static_cast<U*>(status.mapped);
+        vk::ParticlePrimitiveBatch batch={shapes,n,output,n};
+        batch.hasCores=true;
+        auto submit=[&](bool diffuse,U fault=0){
+            error=0;
+            for(U i=0;i<n;++i)
+                pos[i]=pos[2*cap+i]=PxVec4(list[i].centerContact.getXYZ()+cases[i].x,1.f);
+            if(!owner.begin() || !pass.record(owner.cmd,batch,state,status,cap,n,.125f,.03125f,false,false,diffuse) ||
+               !owner.finish() || error!=fault) return false;
+            if(fault) return std::memcmp(pos,pos+2*cap,n*16)==0;
+            if(dst[1]!=n) { std::printf("Core count %u expected %u\n",dst[1],n); return false; }
+            for(U i=0;i<n;++i)
+            {
+                const U* pair=dst+Prim::first(n)+8*i;
+                PxVec4 hit,target=cases[i].hit;
+                std::memcpy(&hit,pair,16);
+                target.w-=.03125f;
+                PxVec4 expected=pos[2*cap+i];
+                if(diffuse) expected-=PxVec4(target.getXYZ()*target.w,0);
+                if(dst[4+i]!=i || dst[5+i]!=i+1 || pair[4]!=i || pair[5]!=100+i || pair[6]!=200+i || pair[7]!=300+i ||
+                   !hit.isFinite() || !pos[i].isFinite() || (hit-target).magnitude()>2.e-6f ||
+                   (pos[i]-expected).magnitude()>2.e-6f)
+                {
+                    std::printf("Core %u got %.9g %.9g %.9g %.9g\n",i,hit.x,hit.y,hit.z,hit.w);
+                    return false;
+                }
+            }
+            return true;
+        };
+        for(U i=0;i<n;++i)
+            list[i]={PxVec4(3.f*i,0,0,0),PxVec4(0,0,0,1),PxVec4(cases[i].size,0),cases[i].kind,100+i,200+i,300+i};
+        if(!submit(false) || !submit(true)) return false;
+        batch.hasCores=false;
+        if(!submit(true,Prim::invalid)) return false;
+        batch.hasCores=true;
+        list[0].geometry=base+6;
+        if(!submit(true,Prim::invalid)) return false;
+        list[0].geometry=base;
+        list[4].dimensionsRest.y=-.25f;
+        if(!submit(true,Prim::invalid)) return false;
+        list[4].dimensionsRest.y=.25f;
+        if(!submit(true)) return false;
+        std::puts("Particle cores: penetration, lower dimensions, mixed tags, diffuse and recovery passed");
+        return true;
     }
     bool hulls()
     {
@@ -108,6 +161,11 @@ struct PrimitiveChecks
         if(!submit(true,true,Prim::overflow)) return false;
         batch.limit=n;
         if(!submit(true,true)) return false;
+        // Keep both hulls while switching the sphere to a box core.
+        list[1].geometry=vk::ParticlePrimitive::coreBase+2;
+        list[1].dimensionsRest=PxVec4(.25f,.25f,.25f,0);
+        batch.hasCores=true;
+        if(!submit(false,true) || !submit(true,true)) return false;
         std::puts("Particle hulls: shared topology, mixed shapes, CCD, diffuse, rejection and retry passed");
         return true;
     }
@@ -391,6 +449,6 @@ struct PrimitiveChecks
         if(total!=65568 || hits!=21378 || bad || changed ||
            different[0] || different[1] || different[2] || different[3]) return false;
         std::printf("Particle primitives: %u CUDA queries, %u contacts, 131 tiles, overflow, invalid shapes and recovery passed\n",total,hits);
-        return hulls() && bound(false) && bound(true);
+        return cores() && hulls() && bound(false) && bound(true);
     }
 };

@@ -9,6 +9,9 @@ namespace physx { namespace vk {
 // dimensions are (halfHeight,radius,0), as in PxgShape.
 struct ParticlePrimitive
 {
+    // Core tags use coreBase + PxConvexCore::Type. Lengths on X and
+    // box dimensions are half-extents. Keep the link identity independent.
+    enum : PxU32 { coreBase=0x100u };
     PxVec4 centerContact,rotation,dimensionsRest;
     // For convex meshes linkData indexes ParticleHull, which holds the link tag.
     // Preserve both halves of PxNodeIndex without requiring shaderInt64.
@@ -28,6 +31,7 @@ struct ParticlePrimitiveBatch
     // Extra uint4 records follow the shapes: instances, shared topology,
     // then GPU scratch for up to 64 vertices and 64 planes per instance.
     PxU32 hullCount=0,topology=0;
+    bool hasCores=false;
     static PxU64 shapeBytes(PxU32 n,PxU32 hulls,PxU32 records)
     { return 64ull*n+16ull*(130ull*hulls+records); }
 };
@@ -39,15 +43,21 @@ struct ParticlePrimitiveBoundary
     float restOffset,invRadius,spiky1,ceiling;
 };
 
-class ParticlePrimitives : private ComputePass
+class ParticlePrimitives
 {
     friend class ParticleSimulation;
-    VkDescriptorSet densitySet=VK_NULL_HANDLE;
+    struct Pass : ComputePass
+    {
+        VkDescriptorSet densitySet=VK_NULL_HANDLE;
+        explicit Pass(Context& context):ComputePass(context) {}
+    };
+    Pass primitivePass,corePass;
+    ComputePass depthPass;
     bool recordBatch(VkCommandBuffer,const ParticlePrimitiveBatch&,const Buffer&,const Buffer&,
                      PxU32,PxU32,float,float,bool,bool,bool,
                      const ParticlePrimitiveBoundary*,const ParticlePrimitiveBatch*);
 public:
-    explicit ParticlePrimitives(Context& context):ComputePass(context) {}
+    explicit ParticlePrimitives(Context& context):primitivePass(context),corePass(context),depthPass(context) {}
     enum : PxU32 { invalid=0x01000000,overflow=0x02000000 };
     // CSR: error, total, two reserved, live+1 offsets, tile scratch,
     // then float4 normal/separation and uint4 particle/shape/node/linkData.

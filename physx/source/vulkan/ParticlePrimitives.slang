@@ -157,6 +157,11 @@ bool convexPoint(uint h,float3 x,float radius,bool test,out float4 hit)
     if(best>0.f) hit=float4(gap*rsqrt(best),sqrt(best));
     return true;
 }
+#ifdef PX_PARTICLE_CORES
+#include "ParticleCores.slangh"
+#else
+bool validCore(uint type,float3 a) { return false; }
+#endif
 bool query(Shape s,float3 point,float radius,bool test,out float4 plane)
 {
     plane=0.0f;
@@ -164,6 +169,19 @@ bool query(Shape s,float3 point,float radius,bool test,out float4 plane)
     if(s.id.x==5) return convexPoint(s.id.w,d,radius,test,plane);
     float3 a=s.dimensions.xyz;
     float4 q=s.rotation;
+#ifdef PX_PARTICLE_CORES
+    if(s.id.x>=CORE)
+    {
+        // Conservative world-space rejection before any support search.
+        // Allow for the SDK quaternion norm tolerance and the rounding of
+        // world support points. Never cull the original-position CCD query.
+        float reach=(a.x+a.y+a.z)*1.01f+radius;
+        if(test && any(abs(d)>reach+abs(s.center.xyz)*4.7683716e-7f)) return false;
+        plane=coreContact(s.id.x-CORE,point,s.center.xyz,q,a);
+        if(!all(isfinite(plane))) { fail(INVALID); return false; }
+        return !test || plane.w<=radius;
+    }
+#endif
     if(s.id.x==1)
     {
         float3 normal=axisX(q);
@@ -266,8 +284,18 @@ uint generate(uint i,uint first,uint end,bool write)
         float radius=sweep+(p.contact+s.center.w);
         float4 hit;
         if(!isfinite(radius)) { fail(INVALID); continue; }
-        if(!query(s,center,radius,true,hit)) continue;
-        if(p.scale!=0.0f) query(s,origin,0.0f,false,hit);
+        bool found=false;
+        [loop] for(uint step=0;step<2;++step)
+        {
+            found=query(s,step==0?center:origin,radius,step==0,hit);
+            if(!found || !write || p.scale==0.f) break;
+        }
+        if(!found) continue;
+#ifdef PX_PARTICLE_CORES
+        // Live state fits a Vulkan storage range (48 bytes per particle).
+        // Use the high bit only between scatter and depth refinement.
+        bool pending=hit.w<0.f && s.id.x>=CORE+3;
+#endif
         hit.w-=p.rest+s.dimensions.w;
         if(!all(isfinite(hit))) { fail(INVALID); continue; }
         if(write)
@@ -278,11 +306,15 @@ uint generate(uint i,uint first,uint end,bool write)
             uint tag=s.id.w;
             if(s.id.x==5) tag=packet[instanceBase(s.id.w)+1].z;
             dst[j+4]=i; dst[j+5]=s.id.y; dst[j+6]=s.id.z; dst[j+7]=tag;
+#ifdef PX_PARTICLE_CORES
+            if(pending) { dst[j+4]=i|DEPTH_BIT; dst[j+5]=k; }
+#endif
         }
         ++count;
     }
     return count;
 }
+#ifndef PX_CORE_DEPTH
 [numthreads(128,1,1)]
 void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
@@ -305,7 +337,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
             if(packet[instanceBase(s.id.w)+1].x!=i) fail(INVALID);
         }
         float4 a=s.dimensions,q=s.rotation;
-        if((s.id.x>3 && s.id.x!=5) || !all(isfinite(s.center)) || !all(isfinite(q)) || !all(isfinite(a)) ||
+        if((s.id.x>3 && s.id.x!=5 && !validCore(s.id.x,a.xyz)) || !all(isfinite(s.center)) || !all(isfinite(q)) || !all(isfinite(a)) ||
            abs(dot(q,q)-1.0f)>0.00201f || s.center.w<0.0f || !isfinite(p.rest+a.w) ||
            (s.id.x==0 && a.x<=0.0f) || (s.id.x==2 && (a.x<0.0f || a.y<=0.0f)) ||
            (s.id.x==3 && any(a.xyz<=0.0f))) fail(INVALID);
@@ -378,3 +410,4 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     }
     else fail(INVALID);
 }
+#endif

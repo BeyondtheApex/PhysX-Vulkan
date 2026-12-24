@@ -9,6 +9,7 @@
 #include <string>
 #endif
 #include <PxPhysicsAPI.h>
+#include <geometry/PxConvexCoreGeometry.h>
 #include <cstdio>
 
 using namespace physx;
@@ -102,6 +103,22 @@ struct Trace
 #endif
     }
 };
+
+static PxShape* createCore(PxPhysics& sdk,PxMaterial& material,PxU32 variant,unsigned mode)
+{
+    auto build=[&](const auto& core, float margin){
+        return sdk.createShape(PxConvexCoreGeometry(core,mode==2?1.5f*margin:margin),material,true);
+    };
+    switch(variant){
+        case 0:return build(PxConvexCore::Point(),.5f);
+        case 1:return build(PxConvexCore::Segment(.5f),.25f);
+        case 2:return build(PxConvexCore::Box(.875f,1.f,1.f),.0625f);
+        case 3:return build(PxConvexCore::Ellipsoid(.4375f,.5f,.625f),.0625f);
+        case 4:return build(PxConvexCore::Cylinder(.875f,.5f),.0625f);
+        case 5:return build(PxConvexCore::Cone(.875f,.5f),.0625f);
+        default:return nullptr;
+    }
+}
 
 static PxShape* createHull(PxPhysics& sdk,PxMaterial& material,PxU32 variant)
 {
@@ -231,6 +248,7 @@ static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool d
             case PxGeometryType::eCAPSULE: return sdk.createShape(PxCapsuleGeometry(.25f,.25f),*rigidMaterial,true);
             case PxGeometryType::ePLANE: return sdk.createShape(PxPlaneGeometry(),*rigidMaterial,true);
             case PxGeometryType::eBOX: return sdk.createShape(PxBoxGeometry(.5f,2.f,2.f),*rigidMaterial,true);
+            case PxGeometryType::eCONVEXCORE: return createCore(sdk,*rigidMaterial,variant%6,variant/6);
             case PxGeometryType::eCONVEXMESH: return createHull(sdk,*rigidMaterial,variant);
             default: return nullptr;
         }
@@ -284,9 +302,30 @@ static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool d
             data.position[0]=PxVec4(.53125f,.25f,-.125f,1);
             data.velocity[0]=PxVec4(-.5f,.25f,-.375f,0);
         }
-        if(variant==1 || variant==2) data.position[0].y=.53125f;
-        if(variant==2) data.position[0].z=.53125f;
-        if(variant==3) data.position[0].x=.46875f;
+        if(type==PxGeometryType::eCONVEXCORE)
+        {
+            const PxU32 core=variant%6,group=variant/6;
+            if(group>=3)
+            {
+                constexpr float side[]={0,0,.5f,.5f,.5f,.25f};
+                const float y=group==3?side[core]+.03125f:(core<2?.015625f:side[core]-.03125f);
+                data.position[0]=PxVec4(0,y,0,1);
+                data.velocity[0]=PxVec4(0,-.25f,0,0);
+                if(spin)
+                {
+                    data.position[0].x=.03125f;
+                    data.position[0].z=.015625f;
+                    data.velocity[0]=PxVec4(.0625f,-.5f,.125f,0);
+                }
+            }
+            else if(group && core<2) data.position[0].x-=core==0?.5f:.25f;
+        }
+        else if(type==PxGeometryType::eCONVEXMESH)
+        {
+            if(variant==1 || variant==2) data.position[0].y=.53125f;
+            if(variant==2) data.position[0].z=.53125f;
+            if(variant==3) data.position[0].x=.46875f;
+        }
         if(!transfer(ctx,*user,data,true)) return false;
         user->setNbActiveParticles(1);
         user->raiseFlags(PxParticleBufferFlag::eALL);
@@ -308,7 +347,7 @@ static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool d
             if(!scene->simulate(.0625f) || !scene->fetchResults(true,&err) || err) return false;
             scene->fetchResultsParticleSystem();
             if(!transfer(ctx,*user,data,false)) return false;
-            if(spin || type==PxGeometryType::eCONVEXMESH)
+            if(spin || type==PxGeometryType::eCONVEXMESH || type==PxGeometryType::eCONVEXCORE)
             {
                 const auto& p=data.position[0];
                 const auto& v=data.velocity[0];
@@ -354,21 +393,33 @@ static bool primitive(PxPhysics& physics,Context& context,PxCpuDispatcher& cpu,T
     return true;
 }
 
-enum class Series { box,filters,hulls };
+enum class Series { box,filters,hulls,cores };
 static bool suite(PxPhysics& physics,Context& context,PxCpuDispatcher& cpu,Trace& trace,Series series)
 {
     const bool filters=series==Series::filters,hulls=series==Series::hulls;
+    const bool cores=series==Series::cores;
+    constexpr char core[]="PhysX-4f5f4773/Cores/1";
     constexpr char convex[]="PhysX-4f5f4773/Hulls/1";
     constexpr char box[]="PhysX-4f5f4773/Box/2",pairs[]="PhysX-4f5f4773/PairFlags/4";
-    const char* tag=hulls?convex:filters?pairs:box;
-    const size_t bytes=hulls?sizeof(convex):filters?sizeof(pairs):sizeof(box);
+    const char* tag=cores?core:hulls?convex:filters?pairs:box;
+    const size_t bytes=cores?sizeof(core):hulls?sizeof(convex):filters?sizeof(pairs):sizeof(box);
 #ifdef TEST_CUDA
     if(std::fwrite(tag,bytes,1,trace.file)!=1) return false;
 #else
     char header[sizeof(pairs)];
     if(std::fread(header,bytes,1,trace.file)!=1 || std::memcmp(header,tag,bytes)) return false;
 #endif
-    if(hulls)
+    if(cores)
+    {
+        // Outer shell, near the point/segment core, 1.5x margin lateral contacts and penetration.
+        for(PxU32 variant=0;variant<30;++variant)
+            if(!primitive(physics,context,cpu,trace,PxGeometryType::eCONVEXCORE,variant))
+            {
+                std::printf("Particle core %u group %u failed\n",variant%6,variant/6);
+                return false;
+            }
+    }
+    else if(hulls)
     {
         // Face, edge, vertex, penetration, oriented anisotropic scale and shear.
         for(PxU32 variant=0;variant<8;++variant)
@@ -431,14 +482,15 @@ static bool suite(PxPhysics& physics,Context& context,PxCpuDispatcher& cpu,Trace
     else if(!primitive(physics,context,cpu,trace,PxGeometryType::eBOX)) return false;
 #ifndef TEST_CUDA
     if(std::fgetc(trace.file)!=EOF || std::ferror(trace.file)) return false;
-    if(hulls) std::printf("Particle public hulls: 896 CUDA frames, max %.9g\n",trace.peak);
+    if(cores) std::printf("Particle public cores: 3360 CUDA frames, max %.9g\n",trace.peak);
+    else if(hulls) std::printf("Particle public hulls: 896 CUDA frames, max %.9g\n",trace.peak);
     else if(filters) std::printf("Particle public primitives: 256 CUDA frames, max %.9g\n",trace.peak);
     else std::printf("Particle public scene: 112 CUDA frames, max %.9g\n",trace.peak);
 #endif
     return true;
 }
 
-bool compareScenes(PxPhysics& physics,Context& context,const char* box,const char* pairs,const char* hulls)
+bool compareScenes(PxPhysics& physics,Context& context,const char* box,const char* pairs,const char* hulls,const char* cores)
 {
     auto* cpu=PxDefaultCpuDispatcherCreate(2);
     if(!cpu) return false;
@@ -448,8 +500,8 @@ bool compareScenes(PxPhysics& physics,Context& context,const char* box,const cha
     constexpr auto mode="rb";
 #endif
     bool ok=true;
-    const char* paths[]={box,pairs,hulls};
-    for(int i=0;i<3 && ok;++i)
+    const char* paths[]={box,pairs,hulls,cores};
+    for(int i=0;i<4 && ok;++i)
     {
         Trace trace={};
         if(fopen_s(&trace.file,paths[i],mode)!=0) {ok=false; break;}
@@ -464,7 +516,7 @@ bool compareScenes(PxPhysics& physics,Context& context,const char* box,const cha
 #ifdef TEST_CUDA
 int main(int argc,char** argv)
 {
-    if(argc!=4) return 1;
+    if(argc!=5) return 1;
     PxDefaultAllocator allocator;
     PxDefaultErrorCallback errors;
     auto* foundation=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,errors);
@@ -476,8 +528,8 @@ int main(int argc,char** argv)
     } module;
     PxSetPhysXGpuLoadHook(&module);
     auto* context=PxCreateCudaContextManager(*foundation,PxCudaContextManagerDesc());
-    const bool ok=physics && context && compareScenes(*physics,*context,argv[1],argv[2],argv[3]);
-    if(ok) std::puts("Particle box CUDA: 112 public scene frames and 704 filter/lifecycle/primitive frames and 896 convex frames");
+    const bool ok=physics && context && compareScenes(*physics,*context,argv[1],argv[2],argv[3],argv[4]);
+    if(ok) std::puts("Particle box CUDA: 112 public scene frames and 704 filter/lifecycle/primitive frames and 896 hull frames and 3360 core frames");
     if(context) context->release();
     if(physics) physics->release();
     foundation->release();
@@ -489,6 +541,7 @@ bool particlePublicScenes(PxPhysics& physics,PxVulkanContext& context,const char
 {
     const std::string file(path),folder=file.substr(0,file.find_last_of("/\\")+1);
     return compareScenes(physics,context,(folder+"particle-box-v2.ref").c_str(),
-                         (folder+"particle-pair-modes-v4.ref").c_str(),(folder+"particle-hulls-v1.ref").c_str());
+                         (folder+"particle-pair-modes-v4.ref").c_str(),(folder+"particle-hulls-v1.ref").c_str(),
+                         (folder+"particle-cores-v1.ref").c_str());
 }
 #endif

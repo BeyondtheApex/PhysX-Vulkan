@@ -15,8 +15,10 @@ import time
 ROOT = Path(__file__).resolve().parent
 PROGRAMS = ("particle_client.exe", "bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
             "PhysXFoundation_64.dll", "PhysXCooking_64.dll")
-REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref")
-PARTICLE_CHECKS = ("Hull integration: shared primary and diffuse packet, both overflows and retry passed",
+REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref")
+PARTICLE_CHECKS = ("Particle cores: penetration, lower dimensions, mixed tags, diffuse and recovery passed",
+                   "Particle public cores: 3360 CUDA frames",
+                   "Hull integration: shared primary and diffuse packet, both overflows and retry passed",
                    "Particle hulls: shared topology, mixed shapes, CCD, diffuse, rejection and retry passed",
                    "Particle public hulls: 896 CUDA frames",
                    "Particle public primitives: 256 CUDA frames",
@@ -150,7 +152,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 13 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 14 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     for name, expected in data["sha256"].items():
         if digest(ROOT / name) != expected:

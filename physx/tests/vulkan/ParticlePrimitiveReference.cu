@@ -2,6 +2,30 @@
 #include "cudaParticleSystem.cu"
 #include <cstdio>
 #include <vector>
+#include "ParticleCoreCases.h"
+
+// Verify the signed values used by the Vulkan contact and diffuse tests
+// independently of the public scene trajectories. The six full-dimensional
+// curved samples exercise the original particle GJK/EPA decision directly.
+__global__ void measureDepth(particleCoreFixture::Query* input)
+{
+    using namespace particleCoreFixture;
+    const unsigned i=threadIdx.x;
+    if(i>=n) return;
+    Query& sample=input[i];
+    if(sample.kind<base+3 || !sample.size.x || !sample.size.y || (sample.kind==base+3 && !sample.size.z)) return;
+    Gu::ConvexShape shape;
+    shape.coreType=Gu::ConvexCore::Type::Enum(sample.kind-base);
+    shape.pose=PxTransform(PxVec3(3.f*i,0.f,0.f));
+    shape.margin=.0625f;
+    PxVec3 data=sample.size;
+    if(sample.kind!=base+3) data.x*=2;
+    memcpy(shape.coreData,&data,sizeof(data));
+    PxVec3 normal;
+    float distance;
+    bool ok=particleConvexCore(normal,distance,shape.pose.p+sample.x,shape,.125f);
+    sample.hit=ok?PxVec4(normal,distance):PxVec4(PX_MAX_F32);
+}
 extern "C" __global__ void ps_diffuseParticleOneWayCollision(PxgParticleSystem*,const PxU32*,PxU32);
 extern "C" __global__ void ps_accumulateRigidDensity(PxgParticleSystem*,PxgParticlePrimitiveContact*,PxU32*,PxU32*,PxU32*);
 struct Record { float4 point, prediction, pose, rotation, scale, volume, contact; uint4 flags; };
@@ -29,6 +53,25 @@ __global__ void measure(Record* r, unsigned n)
 int main(int argc,char** argv)
 {
     if(argc!=2) return 1;
+    {
+        using namespace particleCoreFixture;
+        Query* device=nullptr;
+        Query measured[n];
+        GPU(cudaMalloc(&device,sizeof(cases)));
+        GPU(cudaMemcpy(device,cases,sizeof(cases),cudaMemcpyHostToDevice));
+        measureDepth<<<1,32>>>(device);
+        GPU(cudaGetLastError());
+        GPU(cudaMemcpy(measured,device,sizeof(measured),cudaMemcpyDeviceToHost));
+        GPU(cudaFree(device));
+        for(unsigned i=0;i<n;++i)
+            if(!measured[i].hit.isFinite() || (cases[i].hit-measured[i].hit).magnitude()>2.e-6f)
+            {
+                const auto& v=measured[i].hit;
+                std::printf("CUDA core sample %u changed %.9g %.9g %.9g %.9g\n",i,v.x,v.y,v.z,v.w);
+                return 6;
+            }
+        std::puts("Particle core CUDA: 6 interior normals and depths verified");
+    }
     std::vector<Record> data;
     unsigned seed=17;
     auto rnd=[&](){seed=1664525u*seed+1013904223u;return float(int(seed>>16)-32768)/16384.f;};
