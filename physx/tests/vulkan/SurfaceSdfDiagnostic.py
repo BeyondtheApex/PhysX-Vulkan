@@ -84,6 +84,10 @@ def build_gpu_probe(build, folder, unit, text, arch):
     args.extend(['-I'+str(source.parent), '-x', 'cu', '-c', str(local), '-o', str(obj)])
     subprocess.run(args, cwd=folder, check=True)
 
+    link_gpu_probe(build, folder, source, obj)
+
+
+def link_gpu_probe(build, folder, source, obj):
     graph = (build / 'build.ninja').read_text(encoding='utf8')
     target = ': CXX_SHARED_LIBRARY_LINKER__PhysXGpu_release '
     block, = (s for s in graph.split('\n\n') if target in s)
