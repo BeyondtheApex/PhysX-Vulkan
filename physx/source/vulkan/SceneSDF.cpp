@@ -32,9 +32,25 @@ bool fits(VkDeviceSize bytes,VkDeviceSize offset,VkDeviceSize length)
 SceneSDF::~SceneSDF()
 {
     wait();
+    upload.destroy(ctx.device);
+    atlas.destroy(ctx.device);
+}
+
+SceneSDFRead::~SceneSDFRead()
+{
+    wait();
     staged.destroy(device);
-    upload.destroy(device);
-    atlas.destroy(device);
+    oldAtlas.destroy(device);
+    oldUpload.destroy(device);
+}
+
+void SceneSDFRead::retire(Buffer& atlas,Buffer& upload)
+{
+    PX_ASSERT(!oldAtlas.handle && !oldUpload.handle);
+    oldAtlas=atlas;
+    oldUpload=upload;
+    atlas={};
+    upload={};
 }
 
 PxU32 SceneSDF::indexOf(const PxsShapeCore& shape) const
@@ -87,10 +103,10 @@ bool SceneSDF::grow(Buffer& dst,VkDeviceSize bytes,bool host)
     const VkDeviceSize limit=ctx.properties.limits.maxStorageBufferRange;
     if(bytes>limit || !tmp.create(ctx,PxMin(limit,PxMax<VkDeviceSize>(bytes,256)),host))
     {
-        tmp.destroy(device);
+        tmp.destroy(ctx.device);
         return false;
     }
-    dst.destroy(device);
+    dst.destroy(ctx.device);
     dst=tmp;
     return true;
 }
@@ -122,8 +138,13 @@ bool SceneSDF::pack(VkDeviceSize& bytes)
 
 bool SceneSDF::recordAtlas(VkCommandBuffer target)
 {
+    return wait() && prepareAtlas(target);
+}
+
+bool SceneSDF::prepareAtlas(VkCommandBuffer target)
+{
     VkDeviceSize bytes=0;
-    if(!target || !wait() || (dirty && !pack(bytes)) || !atlas.handle) return false;
+    if(!target || (dirty && !pack(bytes)) || !atlas.handle) return false;
     const auto transfer=VK_PIPELINE_STAGE_TRANSFER_BIT;
     barrier(target,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_HOST_BIT,transfer);
     if(bytes)
@@ -147,7 +168,19 @@ bool SceneSDF::submit(const PxVulkanSDFQuery& r)
        !fits(r.outputBytes,r.results,total*16) || (r.signal && (r.signal==r.wait || r.statusOffset==VK_WHOLE_SIZE)) ||
        (r.statusOffset!=VK_WHOLE_SIZE && (!fits(r.outputBytes,r.statusOffset,4) ||
         (r.statusOffset>=r.results && r.statusOffset<r.results+total*16)))) return false;
-    if(!wait()) return false;
+    SceneSDFRead* previous=nullptr;
+    auto* slot=acquire(&previous);
+    if(!slot) return false;
+    // A new shape may reuse the index of a mesh still in flight. Keep
+    // both its field and the source of its upload on the last reader.
+    if(dirty && previous) previous->retire(atlas,upload);
+    return slot->record(*this,r,total);
+}
+
+bool SceneSDFRead::record(SceneSDF& owner,const PxVulkanSDFQuery& r,VkDeviceSize total)
+{
+    oldAtlas.destroy(device);
+    oldUpload.destroy(device);
     if(!pipeline)
     {
         static const PxU32 code[]={
@@ -155,12 +188,15 @@ bool SceneSDF::submit(const PxVulkanSDFQuery& r)
         };
         if(!create(code,sizeof(code),sizeof(Params),4)) return false;
     }
-    if(!reserve(1,0) || !grow(staged,total*16,false) || !begin() || !recordAtlas(cmd)) return false;
+    if(!reserve(1,0) || !owner.grow(staged,total*16,false) || !begin() || !owner.prepareAtlas(cmd)) return false;
     Buffer input,output;
     input.handle=r.input;
     input.size=r.inputBytes;
     output.handle=r.output;
     output.size=r.outputBytes;
+    // The atlas status word is ordered by prepareAtlas (all -> transfer
+    // -> compute), the two dispatches and the final status copy.
+    const auto& atlas=owner.atlas;
     const Buffer* bindings[]={&atlas,&input,&output,&staged};
     updateBindings(bindings,4);
     const auto transfer=VK_PIPELINE_STAGE_TRANSFER_BIT,compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
@@ -168,7 +204,7 @@ bool SceneSDF::submit(const PxVulkanSDFQuery& r)
     barrier(cmd,all,compute);
     bind();
     const PxU32 groups=PxU32((total+127)/128),height=(groups+65534)/65535,width=(groups+height-1)/height;
-    Params p={r.count,r.maxPointCount,tableSize,width*128,PxU32(r.indices/4),PxU32(r.counts/4),
+    Params p={r.count,r.maxPointCount,owner.tableSize,width*128,PxU32(r.indices/4),PxU32(r.counts/4),
               PxU32(r.points/4),PxU32(r.results/4),r.statusOffset==VK_WHOLE_SIZE ? PX_MAX_U32 : PxU32(r.statusOffset/4),0};
     for(;p.stage<2;p.stage++)
     {
@@ -180,7 +216,7 @@ bool SceneSDF::submit(const PxVulkanSDFQuery& r)
     vkCmdCopyBuffer(cmd,atlas.handle,packet.handle,1,&status);
     barrier(cmd,transfer,all);
     if(!finishRead(r.wait,r.signal)) return false;
-    publishAtlas();
+    owner.publishAtlas();
     return true;
 }
 } }

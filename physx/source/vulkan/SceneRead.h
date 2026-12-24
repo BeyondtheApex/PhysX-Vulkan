@@ -69,7 +69,7 @@ public:
         }
         return true;
     }
-    Pass* acquire()
+    Pass* acquire(Pass** predecessor=nullptr)
     {
         // Poll the front only. Drop surplus storage after a burst.
         Entry* slot=nullptr;
@@ -81,6 +81,9 @@ public:
         }
         if(!slot) slot=PX_NEW(Entry)(ctx);
         if(!slot) return nullptr;
+        // Resources retired on the previous slot live until all earlier
+        // submissions have completed, even if the slot itself was unused.
+        if(predecessor) *predecessor=tail?&tail->pass:nullptr;
         if(tail) tail->next=slot;
         else head=slot;
         tail=slot;

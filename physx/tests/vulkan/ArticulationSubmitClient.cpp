@@ -2,6 +2,7 @@
 #include <PxPhysicsAPI.h>
 #include "RegressionAllocation.h"
 #include "RegressionDevice.h"
+#include "SDFCook.h"
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -78,7 +79,7 @@ struct Fixture
             if(!scene->addArticulation(*tree)) return false;
         }
         const VkDeviceSize bytes=4*words*jobs;
-        if(!host.init(d,16,true) || !ids.init(d,16,false) || !src.init(d,bytes,true) || !dst.init(d,bytes,false))
+        if(!host.init(d,32,true) || !ids.init(d,32,false) || !src.init(d,bytes,true) || !dst.init(d,bytes,false))
             return false;
         auto* it=static_cast<PxU32*>(host.mapped);
         it[0]=it[2]=trees[0]->getGPUIndex();
@@ -113,7 +114,7 @@ struct Fixture
         if(vkAllocateCommandBuffers(device,&ci,&producer)!=VK_SUCCESS ||
            vkAllocateCommandBuffers(device,&ci,&consumer)!=VK_SUCCESS ||
            vkBeginCommandBuffer(producer,&begin)!=VK_SUCCESS) return false;
-        VkBufferCopy copy={0,0,16};
+        VkBufferCopy copy={0,0,32};
         vkCmdCopyBuffer(producer,host.buffer,ids.buffer,1,&copy);
         copy.size=bytes;
         vkCmdCopyBuffer(producer,src.buffer,dst.buffer,1,&copy);
@@ -426,6 +427,80 @@ struct Fixture
         return true;
     }
 
+    bool sdfReads(PxPhysics& sdk,PxVulkanContext& ctx)
+    {
+        struct Fields
+        {
+            PxRigidStatic* actors[2]={};
+            PxShape* shapes[2]={};
+            ~Fields() { for(auto* actor:actors) PX_RELEASE(actor); }
+        } fields;
+        for(PxU32 i=0;i<2;++i)
+        {
+            auto* actor=fields.actors[i]=sdk.createRigidStatic(PxTransform(30.f,0,0));
+            auto* mesh=scenesdf::cook(i,i!=0,sdk.getPhysicsInsertionCallback());
+            auto* mat=sdk.createMaterial(.1f,.1f,0.f);
+            auto* shape=fields.shapes[i]=mesh && mat && mesh->getSDF()?
+                sdk.createShape(PxTriangleMeshGeometry(mesh),*mat,true):nullptr;
+            PX_RELEASE(mesh);
+            PX_RELEASE(mat);
+            const bool ok=actor && shape && actor->attachShape(*shape);
+            PX_RELEASE(shape);
+            if(!ok) return false;
+        }
+        if(!scene->addActor(*fields.actors[0])) return false;
+        auto* it=static_cast<PxU32*>(host.mapped);
+        it[0]=fields.shapes[0]->getGPUIndex();
+        if(it[0]==PX_MAX_U32) return false;
+        it[1]=1;
+        it[2]=PX_MAX_U32;
+        it[3]=2;
+        const PxVec4 point(.875f,0,0,0);
+        std::memcpy(it+4,&point,sizeof(point));
+        auto change=[&](PxU32 i) {
+            scene->removeActor(*fields.actors[1-i]);
+            return scene->addActor(*fields.actors[i]) && fields.shapes[i]->getGPUIndex()==it[0];
+        };
+        auto read=[&](PxU32 j,bool async,bool delayed) {
+            if(j==4 && !change(1)) return false;
+            PxVulkanSDFQuery r;
+            r.input=async?ids.buffer:host.buffer;
+            r.inputBytes=32;
+            r.output=async?dst.buffer:src.buffer;
+            r.outputBytes=4*words*jobs;
+            r.count=r.maxPointCount=1;
+            r.indices=j==2?8:0;
+            r.counts=j==6?12:4;
+            r.points=16;
+            r.statusOffset=4*words*j;
+            r.results=r.statusOffset+16;
+            if(async) { r.wait=delayed?VK_NULL_HANDLE:chain[j]; r.signal=chain[j+1]; }
+            return PxEvaluateVulkanSDFDistances(*scene,ctx,r)==(async || (j!=2 && j!=6));
+        };
+        for(PxU32 round=0;round<2;++round)
+        {
+            PxU32 expected[jobs][words];
+            std::memset(src.mapped,0xcd,sizeof(expected));
+            for(PxU32 j=0;j<jobs;++j)
+            {
+                if(!read(j,false,false)) return false;
+                std::memcpy(expected[j],static_cast<PxU32*>(src.mapped)+words*j,4*words);
+                const PxU32 status=j==2?1u<<24:j==6?1u<<25:0;
+                if(expected[j][0]!=status) return false;
+                if(status) for(PxU32 k=1;k<words;++k) if(expected[j][k]!=0xcdcdcdcdu) return false;
+            }
+            if(!std::memcmp(expected[0]+4,expected[4]+4,16) || !change(0)) return false;
+            std::memset(src.mapped,0xcd,sizeof(expected));
+            if(!submitBatch(ctx,!round,5,[&](bool delayed) {
+                for(PxU32 j=0;j<jobs;++j) if(!read(j,true,delayed)) return false;
+                return true;
+            }) || std::memcmp(src.mapped,expected,sizeof(expected)) || !change(0)) return false;
+            std::printf("SDF read round %u, %u snapshots, %zu output bytes identical\n",
+                        round,jobs,sizeof(expected));
+        }
+        return true;
+    }
+
     template<class Batch>
     bool submitBatch(PxVulkanContext& ctx,bool hold,uint64_t target,Batch batch)
     {
@@ -508,7 +583,7 @@ int main(int argc,char** argv)
     {
         Fixture test;
         ok=test.setup(*sdk,*cpu,*ctx) && test.verify(*ctx,false) && test.verify(*ctx,true) && test.rigid(*sdk,*ctx) && test.reports(*sdk,*ctx) &&
-           test.linkReads(*ctx);
+           test.linkReads(*ctx) && test.sdfReads(*sdk,*ctx);
     }
     PX_RELEASE(cpu);
     PX_RELEASE(sdk);
