@@ -8,7 +8,7 @@ static PxFilterFlags floorFilter(PxFilterObjectAttributes,PxFilterData a,PxFilte
     return a.word2 || b.word2 ? PxFilterFlag::eSUPPRESS : PxFilterFlag::eDEFAULT;
 }
 // Cases 5 and 8 are independent repeats of the preceding CUDA captures.
-static bool usesSurfaceGrid(PxU32 kind) { return kind>=7 && kind<=9; }
+static bool usesSurfaceGrid(PxU32 kind) { return (kind>=7 && kind<=9) || kind==17; }
 static void setupPinnedSurfaceScene(PxSceneDesc& desc,PxU32 mode,PxU32 kind)
 {
     desc.gravity=kind>=3?PxVec3(-1.f,kind==4?-1.f:0,0):PxVec3(0,-1.f,0);
@@ -114,10 +114,33 @@ static PxRigidStatic* addSurfacePlanes(PxPhysics& sdk,PxScene& scene,PxU32 mode,
     if(!shape || (corner && !wall) || !scene.addActor(*rigid)) PX_RELEASE(rigid);
     return rigid;
 }
+static PxRigidStatic* addSurfaceObstacle(PxPhysics& sdk,PxScene& scene,PxU32 mode,PxU32 kind)
+{
+    if(kind<6) return addSurfacePlanes(sdk,scene,mode,kind==4);
+    const bool grid=usesSurfaceGrid(kind);
+    const float z=grid?(kind==9?-10.f:-.27734375f):((mode&32)?-.28515625f:-.27734375f);
+    const PxVec3 centers[]={PxVec3(.25f,.25f,z),PxVec3(.5f,-.015625f,z),PxVec3(-.015625f,-.015625f,z),PxVec3(.5f,.515625f,z)};
+    const PxVec3 interior[]={PxVec3(1.25f,1.25f,z),PxVec3(1.5f,1.5f,z),PxVec3(2.f,2.f,z),PxVec3(1.5f,1.515625f,z)};
+    const PxQuat q=kind==10?PxQuat(mode&16?.125f:0.f,PxVec3(0,0,1)):PxQuat(PxIdentity);
+    const bool box=kind>=15;
+    const PxQuat tilt=kind==16?PxQuat(mode&16?.125f:-.0625f,PxVec3(1,0,0)):q;
+    auto* rigid=sdk.createRigidStatic(PxTransform((grid?interior:centers)[(mode>>1)&3],tilt));
+    auto* mat=sdk.createMaterial(.375f,(mode&8)?.25f:0,0);
+    PxShape* shape=nullptr;
+    if(rigid && mat)
+    {
+        if(box) shape=PxRigidActorExt::createExclusiveShape(*rigid,PxBoxGeometry(.1875f,.125f,.25f),*mat);
+        else if(kind==10) shape=PxRigidActorExt::createExclusiveShape(*rigid,PxCapsuleGeometry(.25f,.1875f),*mat);
+        else shape=PxRigidActorExt::createExclusiveShape(*rigid,PxSphereGeometry(.25f),*mat);
+    }
+    PX_RELEASE(mat);
+    if(!shape || !scene.addActor(*rigid)) PX_RELEASE(rigid);
+    return rigid;
+}
 static PxU32 surfaceScenario(PxU32 index)
 {
     if(index<11) return index;
-    const PxU32 scenarios[]={3,6,10,7};
+    const PxU32 scenarios[]={3,6,10,7,15,16,17,15,17};
     return scenarios[index-11];
 }
 static PxDeformableElementFilter* filterSurface(PxPhysics& sdk,PxDeformableSurface& actor,PxRigidStatic& rigid,
@@ -134,24 +157,4 @@ static PxDeformableElementFilter* filterSurface(PxPhysics& sdk,PxDeformableSurfa
     d.groupElementCounts[side]={filterSizes,8,grid?2u:1u};
     d.groupElementIndices[side]={ids,8,n};
     return sdk.createDeformableElementFilter(d);
-}
-static PxRigidStatic* addSurfaceObstacle(PxPhysics& sdk,PxScene& scene,PxU32 mode,PxU32 kind)
-{
-    if(kind<6) return addSurfacePlanes(sdk,scene,mode,kind==4);
-    const bool grid=usesSurfaceGrid(kind);
-    const float z=grid?(kind==9?-10.f:-.27734375f):((mode&32)?-.28515625f:-.27734375f);
-    const PxVec3 centers[]={PxVec3(.25f,.25f,z),PxVec3(.5f,-.015625f,z),PxVec3(-.015625f,-.015625f,z),PxVec3(.5f,.515625f,z)};
-    const PxVec3 interior[]={PxVec3(1.25f,1.25f,z),PxVec3(1.5f,1.5f,z),PxVec3(2.f,2.f,z),PxVec3(1.5f,1.515625f,z)};
-    const PxQuat q=kind==10?PxQuat(mode&16?.125f:0.f,PxVec3(0,0,1)):PxQuat(PxIdentity);
-    auto* rigid=sdk.createRigidStatic(PxTransform((grid?interior:centers)[(mode>>1)&3],q));
-    auto* mat=sdk.createMaterial(.375f,(mode&8)?.25f:0,0);
-    PxShape* shape=nullptr;
-    if(rigid && mat)
-    {
-        if(kind==10) shape=PxRigidActorExt::createExclusiveShape(*rigid,PxCapsuleGeometry(.25f,.1875f),*mat);
-        else shape=PxRigidActorExt::createExclusiveShape(*rigid,PxSphereGeometry(.25f),*mat);
-    }
-    PX_RELEASE(mat);
-    if(!shape || !scene.addActor(*rigid)) PX_RELEASE(rigid);
-    return rigid;
 }

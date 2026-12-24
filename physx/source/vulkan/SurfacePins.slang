@@ -1,22 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 // FEMClothExternalSolve.cu, cloth_rigidAttachmentPrepareLaunch and attachments.cuh
-#include "VolumeGeometry.slangh"
-struct Push
-{
-    uint n,count,row,stage;
-    float dt,bias;
-    uint tgs,refs;
-    uint first,planes,slots;
-    float pen;
-    uint tris,roundShapes;
-};
-[[vk::push_constant]] ConstantBuffer<Push> p;
-[[vk::binding(0,0)]] RWStructuredBuffer<float4> state;
-[[vk::binding(1,0)]] RWStructuredBuffer<uint4> pins;
-[[vk::binding(2,0)]] RWStructuredBuffer<uint4> delta;
-[[vk::binding(3,0)]] RWStructuredBuffer<uint> status;
-void fail(uint bit) { InterlockedOr(status[0],bit); }
+#include "SurfaceRows.slangh"
 void accumulate(uint i,uint j,float v)
 {
     uint old;
@@ -32,15 +17,6 @@ void accumulate(uint i,uint j,float v)
     }
 }
 
-float3 point(float3 x,float3 y,float3 z,float3 weights)
-{
-    return fma(z,weights.z.xxx,fma(x,weights.x.xxx,y*weights.y));
-}
-// The contact preparation dot product rounds x first, unlike the contact solve.
-float mass(float3 a,float3 b)
-{
-    return fma(a.z,b.z,fma(a.y,b.y,a.x*b.x));
-}
 void pin(uint i)
 {
     uint base=p.first+4*i;
@@ -82,13 +58,6 @@ void pin(uint i)
             for(uint k=0;k<3;++k) accumulate(ids[j],k,shift[k]*factor);
     }
 }
-float friction(float a,float b,uint mode)
-{
-    if(mode==1) return min(a,b);
-    if(mode==2) return a*b;
-    if(mode==3) return max(a,b);
-    return .5f*(a+b);
-}
 float3 tangentAxis(float3 n)
 {
     float3 right=float3(1,0,0);
@@ -98,26 +67,6 @@ float3 tangentAxis(float3 n)
         right*=inverseLength(sqrt(sq(right)));
     }
     return right;
-}
-uint shapeBase() { return p.first+4*p.count; }
-uint triBase() { return 1+(p.n+3)/4; }
-bool filtered(uint i)
-{
-    const uint word=pins[triBase()+p.tris+i/128][(i/32)%4];
-    return (word&(1u<<(i%32)))!=0;
-}
-uint slotBase() { return shapeBase()+4*(p.planes+p.roundShapes); }
-uint rowIndex(uint i) { return slotBase()+i*(p.roundShapes!=0?3:2); }
-void writeRow(uint j,float3 normal,float pen,float mu,float3 weights)
-{
-    if(!isfinite(pen) || !isfinite(mu) || !all(isfinite(normal)) || !all(isfinite(weights))) { fail(8192); return; }
-    uint ticket;
-    InterlockedAdd(pins[0].x,1,ticket);
-    if(ticket>=p.slots) { fail(0x4000u); return; }
-    uint outAt=rowIndex(ticket);
-    pins[outAt]=uint4(j,0,asuint(mu),0);
-    pins[outAt+1]=asuint(float4(normal,pen));
-    if(p.roundShapes!=0) pins[outAt+2]=asuint(float4(weights,0));
 }
 float3 closest(float3 x,float3 a,float3 b,float3 c,out float2 st)
 {
@@ -150,10 +99,6 @@ float3 closest(float3 x,float3 a,float3 b,float3 c,out float2 st)
     }
     st=float2(vb,vc)*(1.f/(va+vb+vc));
     return fma(ac,st.yyy,fma(ab,st.xxx,a));
-}
-float3 movement(uint3 ids,float3 w)
-{
-    return point(state[2*p.n+ids.x].xyz,state[2*p.n+ids.y].xyz,state[2*p.n+ids.z].xyz,w);
 }
 // Segment-triangle candidates follow capsuleTriangle.cuh. Equal distances
 // choose the second end or the last edge to preserve the contact location.
@@ -217,7 +162,7 @@ float3 axis(float4 q)
 }
 void roundContact(uint i)
 {
-    if(p.roundShapes==0 || i>=p.tris*p.roundShapes) return;
+    if(i>=p.tris*(p.faceShapes-p.boxes)) return;
     uint j=i%p.tris,k=i/p.tris;
     uint at=shapeBase()+4*(p.planes+k);
     float4 center=asfloat(pins[at]),mat=asfloat(pins[at+2]);
@@ -265,12 +210,54 @@ void roundContact(uint i)
     precise float pen=((d-mat.w)-mat.z)+mass(movement(face.xyz,w),n);
     writeRow(0x80000000u|j,n,pen,mu,w);
 }
+// The stock vertex path uses spherebox with radius zero, including
+// nearest-face selection for a vertex already inside the solid.
+void boxVertex(uint i)
+{
+    if(i>=p.boxes*p.n) return;
+    uint j=i%p.n;
+    if(filtered(j)) return;
+    uint at=boxBase(i/p.n);
+    float4 origin=asfloat(pins[at]),q=asfloat(pins[at+1]),mat=asfloat(pins[at+2]);
+    float3 h=asfloat(pins[at+3].xyz);
+    float3 x=boxRotate(conjugateBox(q),state[j].xyz-origin.xyz);
+    float3 r=x-clamp(x,-h,h);
+    float d2=sq(r);
+    if(!isfinite(d2)) { fail(8192); return; }
+    if(d2>=origin.w*origin.w) return;
+    float3 n;
+    float dist;
+    if(all(abs(x)<=h))
+    {
+        float3 gap=h-abs(x);
+        uint k=gap.x<=min(gap.y,gap.z)?0:(gap.y<=gap.z?1:2);
+        n=0;
+        n[k]=x[k]>=0?1.f:-1.f;
+        dist=-gap[k];
+    }
+    else
+    {
+        float inv=rsqrt(d2);
+        n=r*inv;
+        dist=1.f/inv;
+    }
+    n=-boxRotate(q,n);
+    float mu=friction(mat.x,asfloat(pins[1+j/4][j%4]),asuint(mat.y));
+    float pen=(dist-mat.z)+mass(state[2*p.n+j].xyz,n);
+    writeRow(j,n,pen,mu,float3(1,0,0));
+}
 // Each plane tests the current predicted position of every vertex.
 // Compact contacts before the indirect count and solve dispatches.
 void generate(uint i)
 {
     uint vertices=p.n*p.planes;
-    if(i>=vertices) { roundContact(i-vertices); return; }
+    if(i>=vertices)
+    {
+        uint local=i-vertices;
+        if(local<p.n*p.boxes) boxVertex(local);
+        else roundContact(local-p.n*p.boxes);
+        return;
+    }
     uint j=i%p.n,k=i/p.n;
     if(k>=p.planes || filtered(j)) return;
     uint at=shapeBase()+4*k;

@@ -2,6 +2,7 @@
 #include "SurfacePins.h"
 #include "SurfaceTopology.h"
 #include "geometry/PxSphereGeometry.h"
+#include "geometry/PxBoxGeometry.h"
 #include "geometry/PxCapsuleGeometry.h"
 #include "DyCpuGpuBiasCoefficient.h"
 #include "VolumeAnchors.h"
@@ -170,8 +171,9 @@ bool SurfacePins::capture(NpScene& scene,NpDeformableSurface& actor,const PxArra
     const PxU32 n=scene.getNbActors(type);
     planes.clear();
     roundShapes.clear();
-    p.roundShapes=0;
-    // Keep immutable face storage reserved while round shapes are absent.
+    boxes.clear();
+    p.boxes=p.faceShapes=0;
+    // Keep immutable face storage reserved while only planes are present.
     p.tris=faces.size();
     p.planes=p.slots=0;
     if(!n) return true;
@@ -193,7 +195,8 @@ bool SurfacePins::capture(NpScene& scene,NpDeformableSurface& actor,const PxArra
             const auto& geometry=shape->getGeometry();
             const bool ball=geometry.getType()==PxGeometryType::eSPHERE;
             const bool capsule=geometry.getType()==PxGeometryType::eCAPSULE;
-            if((!ball && !capsule && geometry.getType()!=PxGeometryType::ePLANE) || !shader) return false;
+            const bool box=geometry.getType()==PxGeometryType::eBOX;
+            if((!box && !ball && !capsule && geometry.getType()!=PxGeometryType::ePLANE) || !shader) return false;
             PxPairFlags flags;
             const auto result=shader(PxFilterObjectType::eRIGID_STATIC,shape->getSimulationFilterData(),
                                      PxFilterObjectType::eDEFORMABLE_SURFACE,surface.getSimulationFilterData(),flags,
@@ -214,15 +217,16 @@ bool SurfacePins::capture(NpScene& scene,NpDeformableSurface& actor,const PxArra
                 entry.radius=g.radius;
                 entry.dimensions.x=g.halfHeight;
             }
-            if(!((ball || capsule)?roundShapes:planes).pushBack(entry)) return false;
+            if(box) entry.dimensions=PxVec4(static_cast<const PxBoxGeometry&>(geometry).halfExtents,0.f);
+            if(!(box?boxes:((ball || capsule)?roundShapes:planes)).pushBack(entry)) return false;
         }
     }
-    if(planes.empty() && roundShapes.empty()) return true;
+    if(planes.empty() && roundShapes.empty() && boxes.empty()) return true;
     const PxU64 previous=filterRevision;
     if(!collectSurfaceFilters(actor,mask,filterRevision)) return false;
     if(previous!=filterRevision) maskDirty=true;
     const PxU32 vertices=actor.vulkan().vertices;
-    if(!roundShapes.empty())
+    if(!roundShapes.empty() || !boxes.empty())
     {
         if(faces.empty())
         {
@@ -244,10 +248,14 @@ bool SurfacePins::capture(NpScene& scene,NpDeformableSurface& actor,const PxArra
             // The mask follows the optional face table in the device buffer.
             dirty=maskDirty=true;
         }
-        p.roundShapes=roundShapes.size();
+        p.boxes=boxes.size();
+        if(p.boxes>PX_MAX_U32-roundShapes.size()) return false;
+        p.faceShapes=roundShapes.size()+p.boxes;
     }
     p.tris=faces.size();
-    const PxU64 potential=PxU64(vertices)*planes.size()+PxU64(p.tris)*p.roundShapes;
+    // A box can select two polygons, each with up to five reduced contacts.
+    const PxU64 potential=PxU64(vertices)*(PxU64(planes.size())+p.boxes)+
+                          PxU64(p.tris)*(roundShapes.size()+10ull*p.boxes);
     if(potential>PX_MAX_U32 || contact.size()!=2ull*vertices) return false;
     p.planes=planes.size();
     p.slots=PxMin(PxU32(potential),scene.getGpuDynamicsConfig().maxDeformableSurfaceContacts);
@@ -266,12 +274,12 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     p.count=0;
     PxU64 total=0;
     for(auto* pin:pins) if(pin->bound) total+=pin->entries.size();
-    if(!total && !p.planes && !p.roundShapes) return true;
+    if(!total && !p.planes && !p.faceShapes) return true;
     if(total>ctx.properties.limits.maxStorageBufferRange/sizeof(Pin)) return false;
     // Indirect arguments, vertex coefficients, triangle data, attachments, shapes, then contact rows.
     static_assert(sizeof(Primitive)==64,"Primitive layout");
     p.first=1+(time.n+3)/4+p.tris+(time.n+127)/128;
-    const PxU64 bytes=16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*(PxU64(p.planes)+p.roundShapes)+(p.roundShapes?48ull:32ull)*p.slots;
+    const PxU64 bytes=16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*(PxU64(p.planes)+p.faceShapes)+(p.faceShapes?48ull:32ull)*p.slots;
     if(bytes>ctx.properties.limits.maxStorageBufferRange) return false;
     if(data.size<bytes)
     {
@@ -315,9 +323,17 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     const bool tgs=(time.flags&SurfaceTime::Tgs)!=0;
     const PxU32 steps=tgs?time.steps:1;
     bias.set(true,tgs,steps);
-    p={time.n,p.count,0,0,time.dt/float(steps),bias.deformableRigidAttachment,PxU32(tgs),p.count,p.first,p.planes,p.slots,p.pen,p.tris,p.roundShapes};
+    p={time.n,p.count,0,0,time.dt/float(steps),bias.deformableRigidAttachment,PxU32(tgs),p.count,p.first,p.planes,p.slots,p.pen,p.tris,p.faceShapes,p.boxes};
     const Buffer* bindings[]={&state,&data,&delta,&status};
     updateBindings(bindings,4);
+    if(p.boxes)
+    {
+        static const PxU32 boxCode[]={
+#include "SurfaceBox.inl"
+        };
+        if(!boxPass.pipeline && !boxPass.create(boxCode,sizeof(boxCode),sizeof(Push),4)) return false;
+        boxPass.updateBindings(bindings,4);
+    }
     barrier(target);
     auto upload=[&](PxU64 offset,const void* ptr,PxU64 remaining){
         const auto* src=static_cast<const PxU8*>(ptr);
@@ -330,25 +346,36 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
             src+=bytesToCopy;
         }
     };
-    if(dirty && (p.planes || p.roundShapes))
+    if(dirty && (p.planes || p.faceShapes))
     {
         upload(16,coefficients.begin(),4ull*p.n);
         upload(16ull*(1+(p.n+3)/4),faces.begin(),16ull*p.tris);
     }
-    if(maskDirty && (p.planes || p.roundShapes))
+    if(maskDirty && (p.planes || p.faceShapes))
         upload(16ull*(1+(p.n+3)/4+p.tris),mask.begin(),4ull*mask.size());
     upload(16ull*p.first,input.begin(),total*sizeof(Pin));
-    if(p.planes || p.roundShapes)
+    if(p.planes || p.faceShapes)
     {
         upload(16ull*p.first+total*sizeof(Pin),planes.begin(),sizeof(Primitive)*p.planes);
-        upload(16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*p.planes,roundShapes.begin(),sizeof(Primitive)*p.roundShapes);
+        upload(16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*p.planes,roundShapes.begin(),sizeof(Primitive)*roundShapes.size());
+        upload(16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*(p.planes+roundShapes.size()),boxes.begin(),sizeof(Primitive)*p.boxes);
         vkCmdFillBuffer(target,data.handle,0,16,0);
     }
     vkCmdFillBuffer(target,delta.handle,0,16ull*p.n,0);
     if(p.count) dispatch(target,0,p.count);
-    if(p.planes || p.roundShapes)
+    if(p.planes || p.faceShapes)
     {
-        dispatch(target,4,p.planes*p.n+p.tris*p.roundShapes);
+        if(p.boxes)
+        {
+            // Four independent triangle-box pairs per workgroup.
+            const PxU32 groups=(p.tris*p.boxes+3)/4,rows=(groups+65534)/65535;
+            p.row=(groups+rows-1)/rows;
+            barrier(target);
+            boxPass.bind(target);
+            vkCmdPushConstants(target,boxPass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+            vkCmdDispatch(target,p.row,rows,1);
+        }
+        dispatch(target,4,(p.planes+p.boxes)*p.n+p.tris*roundShapes.size());
         dispatch(target,5,1);
     }
     return true;
@@ -367,12 +394,12 @@ void SurfacePins::dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count)
 }
 void SurfacePins::project(VkCommandBuffer target)
 {
-    if(!p.count && !p.planes && !p.roundShapes) return;
+    if(!p.count && !p.planes && !p.faceShapes) return;
     // Accumulate attachment corrections before rigid contacts, as in PxgFEMClothCore.
     if(p.count) dispatch(target,1,p.count);
-    if(p.planes || p.roundShapes) dispatch(target,6,1);
+    if(p.planes || p.faceShapes) dispatch(target,6,1);
     if(p.count) dispatch(target,2,p.count);
-    if(p.planes || p.roundShapes) dispatch(target,7,1);
+    if(p.planes || p.faceShapes) dispatch(target,7,1);
     dispatch(target,3,p.n);
 }
 } }

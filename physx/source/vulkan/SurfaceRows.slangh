@@ -1,0 +1,72 @@
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// FEMClothExternalSolve.cu, cloth_rigidAttachmentPrepareLaunch and attachments.cuh
+#include "VolumeGeometry.slangh"
+struct Push
+{
+    uint n,count,row,stage;
+    float dt,bias;
+    uint tgs,refs;
+    uint first,planes,slots;
+    float pen;
+    uint tris,faceShapes,boxes;
+};
+[[vk::push_constant]] ConstantBuffer<Push> p;
+[[vk::binding(0,0)]] RWStructuredBuffer<float4> state;
+[[vk::binding(1,0)]] RWStructuredBuffer<uint4> pins;
+[[vk::binding(2,0)]] RWStructuredBuffer<uint4> delta;
+[[vk::binding(3,0)]] RWStructuredBuffer<uint> status;
+void fail(uint bit) { InterlockedOr(status[0],bit); }
+float3 point(float3 x,float3 y,float3 z,float3 weights)
+{
+    return fma(z,weights.z.xxx,fma(x,weights.x.xxx,y*weights.y));
+}
+// The contact preparation dot product rounds x first, unlike the contact solve.
+float mass(float3 a,float3 b)
+{
+    return fma(a.z,b.z,fma(a.y,b.y,a.x*b.x));
+}
+float friction(float a,float b,uint mode)
+{
+    if(mode==1) return min(a,b);
+    if(mode==2) return a*b;
+    if(mode==3) return max(a,b);
+    return .5f*(a+b);
+}
+uint shapeBase() { return p.first+4*p.count; }
+uint triBase() { return 1+(p.n+3)/4; }
+bool filtered(uint i)
+{
+    const uint word=pins[triBase()+p.tris+i/128][(i/32)%4];
+    return (word&(1u<<(i%32)))!=0;
+}
+uint slotBase() { return shapeBase()+4*(p.planes+p.faceShapes); }
+uint rowIndex(uint i) { return slotBase()+i*(p.faceShapes!=0?3:2); }
+void storeRow(uint ticket,uint j,float3 normal,float pen,float mu,float3 weights)
+{
+    if(!isfinite(pen) || !isfinite(mu) || !all(isfinite(normal)) || !all(isfinite(weights))) { fail(8192); return; }
+    if(ticket>=p.slots) { fail(0x4000u); return; }
+    uint outAt=rowIndex(ticket);
+    pins[outAt]=uint4(j,0,asuint(mu),0);
+    pins[outAt+1]=asuint(float4(normal,pen));
+    if(p.faceShapes!=0) pins[outAt+2]=asuint(float4(weights,0));
+}
+void writeRow(uint j,float3 normal,float pen,float mu,float3 weights)
+{
+    uint ticket;
+    InterlockedAdd(pins[0].x,1,ticket);
+    storeRow(ticket,j,normal,pen,mu,weights);
+}
+float3 movement(uint3 ids,float3 w)
+{
+    return point(state[2*p.n+ids.x].xyz,state[2*p.n+ids.y].xyz,state[2*p.n+ids.z].xyz,w);
+}
+float3 boxRotate(float4 q,float3 x)
+{
+    float3 v=x*2.f;
+    float m=fma(q.w,q.w,-.5f);
+    float3 first=fma(v,m.xxx,wedge(q.xyz,v)*q.w);
+    return fma(q.xyz,inner(q.xyz,v).xxx,first);
+}
+float4 conjugateBox(float4 q) { return float4(-q.xyz,q.w); }
+uint boxBase(uint i) { return shapeBase()+4*(p.planes+p.faceShapes-p.boxes+i); }

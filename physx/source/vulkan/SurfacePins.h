@@ -19,11 +19,12 @@ class SurfacePins final : public ComputePass
         float dt,bias;
         PxU32 tgs,refs,first,planes,slots;
         float pen;
-        PxU32 tris,roundShapes;
+        PxU32 tris,faceShapes,boxes;
     } p={};
     struct Primitive { PxVec4 origin,rotation; float friction; PxU32 mode; float rest,radius; PxVec4 dimensions; };
     struct Face { PxU32 x,y,z; float mu; };
-    PxArray<Primitive> planes,roundShapes;
+    PxArray<Primitive> planes,roundShapes,boxes;
+    ComputePass boxPass;
     PxArray<Face> faces;
     PxArray<float> coefficients;
     PxArray<PxU32> mask;
@@ -32,11 +33,11 @@ class SurfacePins final : public ComputePass
     Buffer data,delta;
     void dispatch(VkCommandBuffer,PxU32 stage,PxU32 count);
 public:
-    explicit SurfacePins(Context& context):ComputePass(context) {}
+    explicit SurfacePins(Context& context):ComputePass(context),boxPass(context) {}
     ~SurfacePins() { data.destroy(device); delta.destroy(device); }
     bool capture(NpScene&,NpDeformableSurface&,const PxArray<float>&,const PxArray<SurfaceMaterial>&);
     bool prepare(VkCommandBuffer,NpDeformableSurface&,const SurfaceTime&,Buffer&,Buffer&);
-    void publish() { if(p.planes || p.roundShapes) dirty=maskDirty=false; }
+    void publish() { if(p.planes || p.faceShapes) dirty=maskDirty=false; }
     void project(VkCommandBuffer);
 };
 } }

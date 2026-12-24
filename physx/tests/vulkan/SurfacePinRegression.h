@@ -10,11 +10,16 @@ static bool surfacePinScenes(PxPhysics& sdk,PxVulkanContext& context,const std::
                          "surface-floor-v1.ref","surface-corner-v1.ref","surface-corner-repeat-v1.ref",
                          "surface-ball-v1.ref","surface-net-v1.ref","surface-net-repeat-v1.ref",
                          "surface-far-v1.ref","surface-capsule-v1.ref",
-                         "surface-maskplane-v1.ref","surface-maskball-v1.ref","surface-maskcapsule-v1.ref","surface-masknet-v1.ref"};
+                         "surface-maskplane-v1.ref","surface-maskball-v1.ref","surface-maskcapsule-v1.ref","surface-masknet-v1.ref",
+                         "surface-box-v1.ref","surface-tilt-v1.ref","surface-boxnet-v1.ref","surface-maskbox-v1.ref","surface-maskboxnet-v1.ref",
+                         "surface-boxnet-repeat-v1.ref","surface-maskboxnet-repeat-v1.ref"};
     const char* labels[]={"worldpin","staticpin","offsetpin","floor","corner","cornerrepeat",
-                          "ball","net","netrepeat","far","capsule","maskplane","maskball","maskcapsule","masknet"};
+                          "ball","net","netrepeat","far","capsule","maskplane","maskball","maskcapsule","masknet",
+                          "box","tilt","boxnet","maskbox","maskboxnet","boxnetrepeat","maskboxnetrepeat"};
     const PxU32 capture=kind;
-    const bool filtering=kind>=11;
+    if(capture==20) kind=17;
+    if(capture==21) kind=19;
+    const bool filtering=(kind>=11 && kind<=14) || kind>=18;
     kind=surfaceScenario(kind);
     if(kind==5 || kind==8) --kind;
     const auto folder=path.substr(0,path.find_last_of("/\\")+1);
@@ -189,7 +194,7 @@ static bool surfacePinScenes(PxPhysics& sdk,PxVulkanContext& context,const std::
            (kind || identity.peek()==std::char_traits<char>::eof());
 }
 
-static bool surfacePlaneRollback(PxPhysics& sdk,PxVulkanContext& context,Errors& errors)
+static bool surfaceRigidRollback(PxPhysics& sdk,PxVulkanContext& context,Errors& errors,bool box)
 {
     using F=PxDeformableSurfaceDataFlag;
     struct Host : PxCpuDispatcher
@@ -200,13 +205,14 @@ static bool surfacePlaneRollback(PxPhysics& sdk,PxVulkanContext& context,Errors&
     for(PxU32 mode=0;mode<16;++mode)
     {
         PxVec4 control[18];
-        for(PxU32 trial=0;trial<2;++trial)
+        for(PxU32 trial=0;trial<(box?3u:2u);++trial)
         {
             PxSceneDesc desc(sdk.getTolerancesScale());
             desc.cpuDispatcher=&dispatcher;
             desc.filterShader=PxDefaultSimulationFilterShader;
-            setupPinnedSurfaceScene(desc,mode,3);
-            desc.gpuDynamicsConfig.maxDeformableSurfaceContacts=1;
+            const PxU32 kind=box?15u:3u;
+            setupPinnedSurfaceScene(desc,mode,kind);
+            desc.gpuDynamicsConfig.maxDeformableSurfaceContacts=box?(trial==2?4:3):1;
             struct World
             {
                 PxScene* scene;
@@ -219,16 +225,17 @@ static bool surfacePlaneRollback(PxPhysics& sdk,PxVulkanContext& context,Errors&
             for(PxVec4& x:state) x=PxVec4(0.f);
             PxVulkanSurfaceHostData other={state+9,state+12,state+15,3};
             PxVulkanSurfaceHostData data={state,state+3,state+6,3};
-            if(!w.scene || !w.actor || !setupPinnedSurface(sdk,*w.actor,*w.scene,mode,state,3) ||
+            if(!w.scene || !w.actor || !setupPinnedSurface(sdk,*w.actor,*w.scene,mode,state,kind) ||
                !PxUploadVulkanSurfaceData(*w.actor,data,F::eALL)) return false;
             if(mode&8)
             {
                 w.sibling=PxCreateVulkanDeformableSurface(sdk,context);
-                if(!w.sibling || !setupPinnedSurface(sdk,*w.sibling,*w.scene,mode,state+9,3)) return false;
+                if(!w.sibling || !setupPinnedSurface(sdk,*w.sibling,*w.scene,mode,state+9,kind)) return false;
                 for(PxU32 i=9;i<12;++i) state[i].x+=4.f;
                 if(!PxUploadVulkanSurfaceData(*w.sibling,other,F::eALL)) return false;
             }
-            w.rigid=addSurfacePlanes(sdk,*w.scene,mode,false);
+            // Four corners project inside the triangle. No vertex is in range.
+            w.rigid=addSurfaceObstacle(sdk,*w.scene,box?mode&~6u:mode,kind);
             if(!w.rigid) return false;
             const PxTransform away(PxVec3(-2.f,0,0)),nearby=w.rigid->getGlobalPose();
             auto step=[&](PxU32 expected){
@@ -253,6 +260,12 @@ static bool surfacePlaneRollback(PxPhysics& sdk,PxVulkanContext& context,Errors&
             };
             w.rigid->setGlobalPose(away);
             if(!step(0)) return false;
+            if(trial==2)
+            {
+                w.rigid->setGlobalPose(nearby);
+                if(!step(0) || std::memcmp(control,state,sizeof(state))==0) return false;
+                continue;
+            }
             if(trial)
             {
                 PxVec4 before[18];
@@ -274,6 +287,7 @@ static bool surfacePlaneRollback(PxPhysics& sdk,PxVulkanContext& context,Errors&
             }
         }
     }
-    std::puts("Surface plane rollback: 16 overflows, public buffers and retry verified");
+    std::puts(box?"Surface box rollback: 16 exact fits, 16 overflows and retries verified":
+                  "Surface plane rollback: 16 overflows, public buffers and retry verified");
     return true;
 }
