@@ -359,6 +359,9 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_MULTITET') VolumeParticleClient volume_particle_multitet volume-particle-multitet-v1.ref 172032
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags DirectShapeClient direct_shape direct-shape-v1.ref 1792
     if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_RIGID_SUBMIT_WRITE' + '/DTEST_ARTICULATION_SUBMIT_WRITE') DirectShapeClient direct_shape_queued direct-shape-v1.ref 1792 }
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_RING') VolumeParticleClient volume_particle_ring volume-particle-ring-v1.ref 229376
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_FEM_TRANSITION_SLEEP') FemSleep fem_transition_sleep fem-transition-sleep-v1.ref 146624
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_FEM_TRANSITION_SELF') FemSleep fem_transition_self fem-transition-self-v1.ref 101120
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248
@@ -383,6 +386,12 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
             !(Select-String -Path $log -SimpleMatch 'Mode 75 overflow status=20 unchanged=1') -or !(Select-String -Path $log -SimpleMatch 'VolumeParticle retry 3584') -or
             !(Select-String -Path $log -SimpleMatch 'VolumeParticle capacity passed, 3584') -or
             (Select-String -Path $log -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) { throw 'Volume multi-tet particle capacity test failed' }
+        $log="$build/volume_particle_ring_capacity.log"
+        & "$bin/volume_particle_ring.exe" --capacity 2>&1 | Tee-Object -FilePath $log
+        if ($LASTEXITCODE -or !(Select-String -Path $log -SimpleMatch 'Mode 586 overflow status=20 unchanged=1') -or
+            !(Select-String -Path $log -SimpleMatch 'Mode 587 overflow status=20 unchanged=1') -or !(Select-String -Path $log -SimpleMatch 'VolumeParticle retry 4096') -or
+            !(Select-String -Path $log -SimpleMatch 'VolumeParticle capacity passed, 4096') -or
+            (Select-String -Path $log -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) { throw 'Volume ring particle capacity test failed' }
     }
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceFlagClient surface_flags surface-flags-v1.ref 356352
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CONTACTS') SurfaceVolumeClient surface_volume_contacts surface-volume-contacts-v1.ref 103936
