@@ -82,6 +82,8 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]ArrayConverter.inl') -or
                 !($dependencies -match 'vulkan[/\\]ParticleNeighborhood.inl') -or
                 !($dependencies -match 'vulkan[/\\]ParticleSmoothing.inl') -or
+                !($dependencies -match 'vulkan[/\\]ParticleCovariance.inl') -or
+                !($dependencies -match 'vulkan[/\\]ParticleAnisotropy.inl') -or
                 !($dependencies -match 'vulkan[/\\]ParticlePredict.inl') -or
                 !($dependencies -match 'vulkan[/\\]ParticleOrder.inl') -or
                 !($dependencies -match 'vulkan[/\\]ParticleNeighbors.inl') -or
@@ -201,6 +203,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     if ($LASTEXITCODE) { throw 'Particle client build failed' }
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags ArrayConverterClient array_converter array-converter-v1.ref 1606776
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SmoothingClient smoothing smoothing-v1.ref 222336
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags AnisotropyClient anisotropy anisotropy-v1.ref 667008
     # Avoid truncating or exclusively locking a trace used by offline replays.
     $runId = [Guid]::NewGuid().ToString('N')
     $bp = Join-Path $build "bp-$runId.partial"

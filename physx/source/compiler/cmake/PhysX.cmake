@@ -90,6 +90,7 @@ IF(PX_GENERATE_VULKAN_PROJECTS)
         ${PHYSX_ROOT_DIR}/include/PxVulkanParticleBuffer.h
         ${PHYSX_ROOT_DIR}/include/PxVulkanArrayConverter.h
         ${PHYSX_ROOT_DIR}/include/PxVulkanSmoothing.h
+        ${PHYSX_ROOT_DIR}/include/PxVulkanAnisotropy.h
         ${PHYSX_ROOT_DIR}/include/PxVulkanDeformableVolume.h
         ${PHYSX_ROOT_DIR}/include/PxVulkanDeformableSurface.h
         ${PHYSX_ROOT_DIR}/include/PxVulkanContacts.slangh
