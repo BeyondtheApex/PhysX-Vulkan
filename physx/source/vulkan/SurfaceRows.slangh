@@ -9,7 +9,7 @@ struct Push
     uint tgs,refs;
     uint first,planes,slots;
     float pen;
-    uint tris,faceShapes,boxes,hulls,hullWords,terrain,records,fields,words,drivers,nodes,bodies;
+    uint tris,faceShapes,boxes,hulls,hullWords,terrain,records,fields,words,drivers,nodes,bodies,filterCount;
 };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<float4> state;
@@ -47,10 +47,32 @@ float friction(float a,float b,uint mode)
 }
 uint shapeBase() { return p.first+4*p.count; }
 uint triBase() { return 1+(p.n+3)/4; }
-bool filtered(uint i)
+bool filtered(uint i,uint mode)
 {
-    const uint word=pins[triBase()+p.tris+i/128][(i/32)%4];
-    return (word&(1u<<(i%32)))!=0;
+    uint driver=mode>>2;
+    uint base=triBase()+p.tris;
+    if(driver==0)
+    {
+        uint word=pins[base+i/128][(i/32)%4];
+        return (word&(1u<<(i%32)))!=0;
+    }
+    // Sparse (driver,vertex) keys follow the static vertex bitset.
+    base+=(p.n+127)/128;
+    uint lo=0,hi=p.filterCount;
+    while(lo<hi)
+    {
+        uint mid=lo+(hi-lo)/2;
+        uint4 packed=pins[base+mid/2];
+        uint2 key=(mid&1)!=0?packed.zw:packed.xy;
+        if(key.x==driver && key.y==i) return true;
+        if(key.x<driver || (key.x==driver && key.y<i)) lo=mid+1;
+        else hi=mid;
+    }
+    return false;
+}
+bool filteredTriangle(uint3 ids,uint mode)
+{
+    return filtered(ids.x,mode) && filtered(ids.y,mode) && filtered(ids.z,mode);
 }
 uint hullBase() { return shapeBase()+4*(p.planes+p.faceShapes-p.terrain-p.hulls); }
 uint topologyBase() { return hullBase()+5*p.hulls; }

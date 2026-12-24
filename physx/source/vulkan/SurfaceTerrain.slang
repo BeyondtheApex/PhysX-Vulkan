@@ -310,11 +310,11 @@ void main(uint3 tid:SV_DispatchThreadID)
     QueryData t;
     t.id=index%p.tris;
     t.face=pins[triBase()+t.id];
-    if(filtered(t.face.x) && filtered(t.face.y) && filtered(t.face.z)) return;
     t.cloth.a=state[t.face.x].xyz;
     t.cloth.b=state[t.face.y].xyz;
     t.cloth.c=state[t.face.z].xyz;
     uint at=terrainBase()+5*(index/p.tris);
+    if(filteredTriangle(t.face.xyz,pins[at+2].y)) return;
     t.origin=asfloat(pins[at]);
     t.q=asfloat(pins[at+1]);
     t.material=asfloat(pins[at+2]);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "SurfaceMotion.h"
+#include "VolumeFilter.h"
 #include "ConvexHull.h"
 #include "SceneMeshes.h"
 #include "foundation/PxArray.h"
@@ -24,7 +25,7 @@ class SurfacePins final : public ComputePass
         float dt,bias;
         PxU32 tgs,refs,first,planes,slots;
         float pen;
-        PxU32 tris,faceShapes,boxes,hulls,hullWords,terrain,records,fields,words,drivers,nodes,bodies;
+        PxU32 tris,faceShapes,boxes,hulls,hullWords,terrain,records,fields,words,drivers,nodes,bodies,filterCount;
     } p={};
     struct Primitive { PxVec4 origin,rotation; float friction; PxU32 mode; float rest,radius; PxVec4 dimensions; };
     struct Face { PxU32 x,y,z; float mu; };
@@ -45,6 +46,7 @@ class SurfacePins final : public ComputePass
     PxArray<Face> faces;
     PxArray<float> coefficients;
     PxArray<PxU32> mask;
+    PxArray<SurfaceFilterKey> movingMask;
     PxU64 filterRevision=0;
     bool dirty=true,maskDirty=true,exchangePins=false;
     Buffer data,delta;

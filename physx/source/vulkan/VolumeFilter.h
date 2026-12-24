@@ -7,7 +7,11 @@ namespace physx {
 class NpDeformableVolume;
 class NpDeformableSurface;
 class PxRigidActor;
+class NpRigidDynamic;
 namespace vk {
+struct SurfaceFilterKey { PxU32 driver,vertex; };
+bool collectSurfaceFilters(NpDeformableSurface&,PxArray<PxU32>&,PxU64&,
+                           const PxArray<const NpRigidDynamic*>&,PxArray<SurfaceFilterKey>&);
 struct RigidFilterPair
 {
     size_t actor;

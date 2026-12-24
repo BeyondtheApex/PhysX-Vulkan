@@ -4,6 +4,7 @@
 #include "foundation/PxHashMap.h"
 #include "NpDeformableVolume.h"
 #include "NpActor.h"
+#include "NpRigidDynamic.h"
 #include "NpDeformableSurface.h"
 #include "GuTriangleMesh.h"
 #include "geometry/PxTriangleMeshGeometry.h"
@@ -141,10 +142,11 @@ static PxDeformableElementFilter* createSurfaceFilter(const PxDeformableElementF
     const bool pair=other && other->getConcreteType()==PxConcreteType::eDEFORMABLE_SURFACE;
     auto* volume=other && other->getConcreteType()==PxConcreteType::eDEFORMABLE_VOLUME?
         static_cast<NpDeformableVolume*>(other):nullptr;
-    if(!other || (!pair && !volume && (other->getConcreteType()!=PxConcreteType::eRIGID_STATIC ||
+    if(!other || (!pair && !volume && ((other->getConcreteType()!=PxConcreteType::eRIGID_STATIC &&
+       other->getConcreteType()!=PxConcreteType::eRIGID_DYNAMIC) ||
        data.groupElementCounts[1-side].count || data.groupElementIndices[1-side].count)))
     {
-        invalid("Expected a surface, volume or static rigid endpoint without rigid element indices.");
+        invalid("Expected a surface, volume or rigid endpoint without rigid element indices.");
         return nullptr;
     }
     auto& surface=*static_cast<NpDeformableSurface*>(data.actor[side]);
@@ -300,7 +302,8 @@ bool collectSurfacePairs(const SurfaceSelf::Body* bodies,PxU32 count,PxArray<Sur
     return keys.resize(PxU32(end-keys.begin()));
 }
 
-bool collectSurfaceFilters(NpDeformableSurface& surface,PxArray<PxU32>& bits,PxU64& revision)
+bool collectSurfaceFilters(NpDeformableSurface& surface,PxArray<PxU32>& bits,PxU64& revision,
+                           const PxArray<const NpRigidDynamic*>& drivers,PxArray<SurfaceFilterKey>& keys)
 {
     auto& state=surface.vulkan();
     for(auto* f:state.filters)
@@ -310,17 +313,28 @@ bool collectSurfaceFilters(NpDeformableSurface& surface,PxArray<PxU32>& bits,PxU
         f->bound=joined;
         ++state.filterRevision;
     }
-    if(revision==state.filterRevision && !bits.empty()) return true;
+    const bool rebuild=revision!=state.filterRevision || bits.empty();
+    if(!rebuild && (state.filters.empty() || drivers.empty())) return true;
     const auto& geo=static_cast<const PxTriangleMeshGeometry&>(surface.getShape()->getGeometry());
     const auto& mesh=*static_cast<const Gu::TriangleMesh*>(geo.triangleMesh);
     const auto* map=static_cast<const PxU32*>(mesh.mGRB_faceRemapInverse);
     const PxU32 n=mesh.getNbTriangles();
     PxArray<PxU32> next;
-    if(!next.resize((state.vertices+31)/32,0u)) return false;
+    if(rebuild && !next.resize((state.vertices+31)/32,0u)) return false;
     // The original controller expands each filtered triangle to its three
     // vertices. All static targets share the invalid rigid node index.
-    for(const auto* f:state.filters) if(f->bound)
+    for(const auto* f:state.filters) if(f->rigid && f->bound)
     {
+        PxU32 driver=0;
+        if(f->rigid->getConcreteType()==PxConcreteType::eRIGID_DYNAMIC)
+        {
+            // Slots are local to this frame. Filtered shapes, removal or
+            // reinsertion can renumber them without changing the filters.
+            const auto* at=drivers.find(static_cast<const NpRigidDynamic*>(f->rigid));
+            if(at==drivers.end()) continue;
+            driver=1+PxU32(at-drivers.begin());
+        }
+        else if(!rebuild) continue;
         for(const auto& pair:f->pairs)
         {
             const PxU32 id=f->rigidSide?pair.first:pair.second;
@@ -330,11 +344,22 @@ bool collectSurfaceFilters(NpDeformableSurface& surface,PxArray<PxU32>& bits,PxU
             for(PxU32 vertex:v)
             {
                 if(vertex>=state.vertices) return false;
-                next[vertex/32]|=1u<<(vertex%32);
+                if(!driver) next[vertex/32]|=1u<<(vertex%32);
+                else if(!keys.pushBack(SurfaceFilterKey{driver,vertex})) return false;
             }
         }
     }
-    bits.swap(next);
+    if(keys.size()>1)
+    {
+        std::sort(keys.begin(),keys.end(),[](SurfaceFilterKey a,SurfaceFilterKey b){
+            return a.driver==b.driver?a.vertex<b.vertex:a.driver<b.driver;
+        });
+        auto* end=std::unique(keys.begin(),keys.end(),[](SurfaceFilterKey a,SurfaceFilterKey b){
+            return a.driver==b.driver && a.vertex==b.vertex;
+        });
+        keys.forceSize_Unsafe(PxU32(end-keys.begin()));
+    }
+    if(rebuild) bits.swap(next);
     revision=state.filterRevision;
     return true;
 }

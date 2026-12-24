@@ -225,6 +225,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DYNAMIC') SurfaceVolumeClient surface_volume_dynamic surface-volume-dynamic-v1.ref 84480
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceParticleClient surface_particle surface-particle-v1.ref 122880
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DYNAMIC') SurfaceParticleClient surface_particle_dynamic surface-particle-dynamic-v1.ref 155648
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceRigidFilterClient surface_rigid_filter surface-rigid-filter-v1.ref 196992
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceParticleMany surface_particle_many surface-particle-many-v1.ref 3162624
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags VolumeParticleClient volume_particle volume-particle-v1.ref 61440
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_DISABLE') VolumeParticleClient volume_particle_disable volume-particle-disable-v1.ref 36864

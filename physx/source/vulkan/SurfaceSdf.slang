@@ -27,8 +27,8 @@ void main(uint3 tid:SV_DispatchThreadID)
     if(index<tid.x || index>=p.tris*p.fields) return;
     uint triangle=index%p.tris;
     uint4 face=pins[triBase()+triangle];
-    if(filtered(face.x) && filtered(face.y) && filtered(face.z)) return;
     uint at=terrainBase()+5*(p.terrain-p.fields+index/p.tris);
+    if(filteredTriangle(face.xyz,pins[at+2].y)) return;
     float4 origin=asfloat(pins[at]),q=asfloat(pins[at+1]);
     float4 material=asfloat(pins[at+2]),rotation=asfloat(pins[at+4]);
     float3 scale=asfloat(pins[at+3].xyz);

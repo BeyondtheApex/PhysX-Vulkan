@@ -129,7 +129,7 @@ void main(uint3 group:SV_GroupID,uint tid:SV_GroupIndex)
     {
         facets[tile]=none;
         direction[tile]=float3(0,0,1);
-        if(live && mag>0 && !(filtered(face.x) && filtered(face.y) && filtered(face.z)))
+        if(live && mag>0 && !filteredTriangle(face.xyz,pins[at+2].y))
         {
             Selection choice=selectFaces(a,b,c,n,h,center.w);
             facets[tile]=choice.faces;

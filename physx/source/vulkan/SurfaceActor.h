@@ -15,7 +15,6 @@ class SurfaceAttachment;
 class SurfaceVolumeAttachment;
 class SurfacePin;
 class VolumeFilter;
-bool collectSurfaceFilters(NpDeformableSurface&,PxArray<PxU32>&,PxU64&);
 void orphanSurfaceFilters(NpDeformableSurface&);
 void bindSurfacePins(NpDeformableSurface&,bool joined);
 void orphanSurfacePins(NpDeformableSurface&);

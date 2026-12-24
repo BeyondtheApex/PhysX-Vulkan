@@ -74,8 +74,8 @@ void vertexContact(uint id)
 {
     if(id>=p.n*p.hulls) return;
     uint j=id%p.n;
-    if(filtered(j)) return;
     Hull h=loadHull(id/p.n);
+    if(filtered(j,asuint(h.mat.y))) return;
     precise float3 x=unscaled(h,boxRotate(conjugateBox(h.q),state[j].xyz-h.center.xyz));
     float best=largest,depth=-largest;
     float3 closest=0,normal=0;
@@ -242,8 +242,8 @@ void main(uint3 group:SV_GroupID,uint tid:SV_GroupIndex)
     }
     uint j=pairId%p.tris;
     uint4 face=pins[triBase()+j];
-    if(filtered(face.x) && filtered(face.y) && filtered(face.z)) return;
     Hull h=loadHull(pairId/p.tris);
+    if(filteredTriangle(face.xyz,asuint(h.mat.y))) return;
     float4 inv=conjugateBox(h.q);
     // Preserve the rounding of local vertices before projecting corners.
     // One ULP can change the deepest point on a wide polygon.

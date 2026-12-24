@@ -281,7 +281,7 @@ void roundContact(uint i)
     float4 center=asfloat(pins[at]),mat=asfloat(pins[at+2]);
     uint4 face=pins[triBase()+j];
     if(any(face.xyz>=p.n)) { fail(8192); return; }
-    if(filtered(face.x) && filtered(face.y) && filtered(face.z)) return;
+    if(filteredTriangle(face.xyz,pins[at+2].y)) return;
     float3 a=state[face.x].xyz,b=state[face.y].xyz,c=state[face.z].xyz;
     float height=asfloat(pins[at+3].x);
     if(height>0)
@@ -330,8 +330,8 @@ void boxVertex(uint i)
 {
     if(i>=p.boxes*p.n) return;
     uint j=i%p.n;
-    if(filtered(j)) return;
     uint at=boxBase(i/p.n);
+    if(filtered(j,pins[at+2].y)) return;
     float4 origin=asfloat(pins[at]),q=asfloat(pins[at+1]),mat=asfloat(pins[at+2]);
     float3 h=asfloat(pins[at+3].xyz);
     float3 x=boxRotate(conjugateBox(q),state[j].xyz-origin.xyz);
@@ -374,8 +374,9 @@ void generate(uint i)
         return;
     }
     uint j=i%p.n,k=i/p.n;
-    if(k>=p.planes || filtered(j)) return;
+    if(k>=p.planes) return;
     uint at=shapeBase()+4*k;
+    if(filtered(j,pins[at+2].y)) return;
     float4 origin=asfloat(pins[at]),q=asfloat(pins[at+1]);
     float4 mat=asfloat(pins[at+2]);
     precise float3 v=(state[j].xyz-origin.xyz)*2.f;

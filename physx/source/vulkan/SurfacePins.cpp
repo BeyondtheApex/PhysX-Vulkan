@@ -206,6 +206,7 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
                           const PxArray<SurfaceMaterial>& materials)
 {
     drivers.clear();
+    movingMask.clear();
     const auto type=PxActorTypeFlag::eRIGID_STATIC|PxActorTypeFlag::eRIGID_DYNAMIC;
     const PxU32 n=scene.getNbActors(type);
     planes.clear();
@@ -361,7 +362,7 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
     p.terrain+=p.fields;
     if(planes.empty() && roundShapes.empty() && boxes.empty() && hullShapes.empty() && !p.terrain) return true;
     const PxU64 previous=filterRevision;
-    if(!collectSurfaceFilters(actor,mask,filterRevision)) return false;
+    if(!collectSurfaceFilters(actor,mask,filterRevision,drivers,movingMask)) return false;
     if(previous!=filterRevision) maskDirty=true;
     const PxU32 vertices=actor.vulkan().vertices;
     if(!roundShapes.empty() || !boxes.empty() || !hullShapes.empty() || p.terrain)
@@ -441,7 +442,11 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     // Indirect arguments, vertex coefficients, triangle data, attachments, shapes, then contact rows.
     static_assert(sizeof(Primitive)==64,"Primitive layout");
     static_assert(sizeof(HullInstance)==80,"Convex instance layout");
-    p.first=1+(time.n+3)/4+p.tris+(time.n+127)/128;
+    static_assert(sizeof(SurfaceFilterKey)==8,"Surface filter key layout");
+    const PxU64 masksEnd=1ull+(time.n+3)/4+p.tris+(time.n+127)/128;
+    const PxU64 first=masksEnd+(movingMask.size()+1ull)/2;
+    if(first>ctx.properties.limits.maxStorageBufferRange/16) return false;
+    p.first=PxU32(first);
     struct Motion { PxVec3 center; PxU32 locks; PxVec4 linear; PxVec3 angular; PxU32 refs; PxVec4 dx,da; };
     static_assert(sizeof(Motion)==80,"Rigid motion layout");
     bool dynamic=false,updateCenters=false;
@@ -550,7 +555,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     bias.set(true,tgs,steps);
     p={time.n,p.count,0,0,time.dt/float(steps),bias.deformableRigidAttachment,PxU32(tgs),fixedRefs,p.first,p.planes,p.slots,
        p.pen,p.tris,p.faceShapes,p.boxes,p.hulls,p.hullWords,p.terrain,p.records,p.fields,0,motions.size(),
-       dynamic?island->nodes():0,dynamic?island->slots():0};
+       dynamic?island->nodes():0,dynamic?island->slots():0,movingMask.size()};
     const Buffer* bindings[]={&state,&data,&delta,&status};
     updateBindings(bindings,4);
     if(dynamic)
@@ -619,6 +624,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     }
     if(maskDirty && (p.planes || p.faceShapes))
         upload(16ull*(1+(p.n+3)/4+p.tris),mask.begin(),4ull*mask.size());
+    upload(16*masksEnd,movingMask.begin(),sizeof(SurfaceFilterKey)*movingMask.size());
     if(!motions.empty()) upload(motionBegin,motions.begin(),sizeof(Motion)*motions.size());
     upload(16ull*p.first,input.begin(),total*sizeof(Pin));
     if(p.planes || p.faceShapes)
