@@ -80,7 +80,10 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
         const auto& entry=reader.objects[core.gpuRemapIndex];
         if(entry.owner!=&owner) return false;
         using Dirty=Dy::ArticulationDirtyFlag;
-        const bool resume=entry.resumeLinks && core.wakeCounter==0 &&
+        // Once seeded, all motion and drive commands come from the
+        // committed GPU bank. The SDK continues to own topology and limits.
+        const bool seeded=reader.state && entry.published;
+        const bool resume=!seeded && entry.resumeLinks && core.wakeCounter==0 &&
             !(owner.mGPUDirtyFlags&(Dirty::eDIRTY_ROOT_VELOCITIES|Dirty::eDIRTY_VELOCITIES|
                                     Dirty::eDIRTY_POSITIONS|Dirty::eDIRTY_ROOT_TRANSFORM));
         const auto* last=static_cast<const PxU8*>(buffers[Download].mapped);
@@ -108,14 +111,16 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
             {
                 auto& tendon=*data.getSpatialTendon(k);
                 const PxU32 n=tendon.getNumAttachments();
-                const PxU32 from=reader.state && entry.published?1+entry.deviceSpatial+k+2*(point-begin):0;
-                springs[spring++]={point,n,a::SpatialTendon,from,{tendon.mStiffness,tendon.mDamping,tendon.mLimitStiffness,tendon.mOffset}};
+                const PxU32 from=seeded?1+entry.deviceSpatial+k+2*(point-begin):0;
+                springs[spring++]={point,n,a::SpatialTendon,from,
+                    seeded?a::Vec{}:a::Vec{tendon.mStiffness,tendon.mDamping,tendon.mLimitStiffness,tendon.mOffset}};
                 for(PxU32 j=0;j<n;++j)
                 {
                     const auto& v=tendon.getAttachment(j);
                     if(v.linkInd>=tree.count || v.myInd!=j) { error=a::BadTendon; return false; }
                     points[point++]={tree.first+v.linkInd,v.parent,PxU32(v.children),PxU32(v.children>>32),
-                                     vec(v.relativeOffset,v.coefficient),{v.restLength,v.lowLimit,v.highLimit,0}};
+                                     seeded?a::Vec{}:vec(v.relativeOffset,v.coefficient),
+                                     seeded?a::Vec{}:a::Vec{v.restLength,v.lowLimit,v.highLimit,0}};
                 }
             }
             const PxU32 fixedBegin=point;
@@ -123,15 +128,16 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
             {
                 auto& tendon=*data.getFixedTendon(k);
                 const PxU32 n=tendon.getNumJoints();
-                const PxU32 from=reader.state && entry.published?1+entry.deviceFixed+k+2*(point-fixedBegin):0;
-                springs[spring++]={point,n,a::FixedTendon,from,{tendon.mStiffness,tendon.mDamping,tendon.mLimitStiffness,tendon.mOffset}};
+                const PxU32 from=seeded?1+entry.deviceFixed+k+2*(point-fixedBegin):0;
+                springs[spring++]={point,n,a::FixedTendon,from,
+                    seeded?a::Vec{}:a::Vec{tendon.mStiffness,tendon.mDamping,tendon.mLimitStiffness,tendon.mOffset}};
                 for(PxU32 j=0;j<n;++j)
                 {
                     const auto& v=tendon.getTendonJoint(j);
                     if(v.linkInd>=tree.count) { error=a::BadTendon; return false; }
                     points[point++]={tree.first+v.linkInd,v.parent,PxU32(v.children),PxU32(v.children>>32),
-                                     {v.recipCoefficient,float(v.axis),0,v.coefficient},
-                                     j?a::Vec{}:a::Vec{tendon.mRestLength,tendon.mLowLimit,tendon.mHighLimit,0}};
+                                     seeded?a::Vec{}:a::Vec{v.recipCoefficient,float(v.axis),0,v.coefficient},
+                                     seeded || j?a::Vec{}:a::Vec{tendon.mRestLength,tendon.mLowLimit,tendon.mHighLimit,0}};
                 }
             }
             slices[t].attachments=point-begin;
@@ -144,7 +150,6 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
             const auto& rigid=body.getLowLevelBody();
             if(!shapes.collect(rigid,SceneShapes::linkTag|index)) return false;
             const auto& c=*link.bodyCore;
-            const auto& ext=data.getExternalAcceleration(i);
             a::Link& l=bodies[index];
             l={};
             l.tree=t;
@@ -155,17 +160,21 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
             if(c.disableGravity) l.flags|=a::DisableGravity;
             if(c.mFlags&PxRigidBodyFlag::eRETAIN_ACCELERATIONS) l.flags|=a::RetainAcceleration;
             l.cfmScale=l.fixedBase?0.f:c.cfmScale*invScale;
-            l.position=vec(c.body2World.p);
+            if(!seeded)
+            {
+                const auto& ext=data.getExternalAcceleration(i);
+                l.position=vec(c.body2World.p);
+                l.rotation=quat(c.body2World.q);
+                l.angular=vec(saved?xyz(saved[i].angularClamp):c.angularVelocity);
+                l.linear=vec(saved?xyz(saved[i].linearInvMass):c.linearVelocity);
+                l.externalLinear=vec(ext.linear);
+                l.externalAngular=vec(ext.angular);
+            }
             // The fourth lane carries the island node, never a world coordinate.
             const PxU32 node=body.getNodeIndex().index();
             PxMemCopy(&l.position.w,&node,sizeof(node));
-            l.rotation=quat(c.body2World.q);
             l.inverseInertiaMass=vec(c.inverseInertia,c.inverseMass);
-            l.angular=vec(saved?xyz(saved[i].angularClamp):c.angularVelocity);
-            l.linear=vec(saved?xyz(saved[i].linearInvMass):c.linearVelocity);
             l.dampingLimits={c.linearDamping,c.angularDamping,c.maxLinearVelocitySq,c.maxAngularVelocitySq};
-            l.externalLinear=vec(ext.linear);
-            l.externalAngular=vec(ext.angular);
             auto& prev=previous[index];
             prev={};
             // The solver only consumes sleep and mass fields of the first
@@ -204,17 +213,26 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
                 const auto& env=drive.envelope;
                 const auto& fr=j.frictionParams[axis];
                 const auto& lim=j.limits[axis];
-                const float force=data.getJointForces()[id];
-                if(reader.state && !entry.published)
+                float force=0,velocity=0;
+                a::Vec command={0,0,0,j.frictionCoefficient};
+                if(!seeded)
                 {
-                    const a::Vec driveState={force,data.getJointTargetPositions()[id],data.getJointTargetVelocities()[id],0};
-                    PxMemCopy(reinterpret_cast<PxU8*>(&prev)+80+16*k,&driveState,16);
+                    force=data.getJointForces()[id];
+                    velocity=previousJoint?previousJoint[id].y:data.getJointVelocities()[id];
+                    command.x=data.getJointPositions()[id];
+                    command.y=data.getJointTargetPositions()[id];
+                    command.z=data.getJointTargetVelocities()[id];
+                    if(reader.state)
+                    {
+                        const a::Vec driveState={force,command.y,command.z,0};
+                        PxMemCopy(reinterpret_cast<PxU8*>(&prev)+80+16*k,&driveState,16);
+                    }
                 }
-                motion[cursor]={{0,0,0,previousJoint?previousJoint[id].y:data.getJointVelocities()[id]},{0,0,0,j.maxJointVelocity[axis]},
+                motion[cursor]={{0,0,0,velocity},{0,0,0,j.maxJointVelocity[axis]},
                                 {j.armature[axis],force,force,0}};
                 controls[cursor]={axis,PxU32(j.motion[axis]),PxU32(drive.driveType),
                     (flags&PxArticulationFlag::eDRIVE_LIMITS_ARE_FORCES)?1u:0u,
-                    {data.getJointPositions()[id],data.getJointTargetPositions()[id],data.getJointTargetVelocities()[id],j.frictionCoefficient},
+                    command,
                     {drive.stiffness,drive.damping,drive.maxForce,env.maxEffort},
                     {lim.low,lim.high,env.speedEffortGradient,env.velocityDependentResistance},
                     {fr.staticFrictionEffort,fr.dynamicFrictionEffort,fr.viscousFrictionCoefficient,env.maxActuatorVelocity}};
