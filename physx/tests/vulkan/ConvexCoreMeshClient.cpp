@@ -3,7 +3,34 @@
 #include "SDFCook.h"
 #include <geometry/PxConvexCoreGeometry.h>
 
+#if defined(TEST_CORE_MESH_SDF_DIAGNOSTIC) && !defined(TEST_CORE_MESH_MIXED)
+#error SDF diagnostics require TEST_CORE_MESH_MIXED
+#endif
 namespace {
+#ifdef TEST_CORE_MESH_SDF_DIAGNOSTIC
+std::FILE* details=nullptr;
+bool dumpSdf(const PxContactPair& pair)
+{
+    PxContactPairPoint contacts[768];
+    const PxU32 count=pair.extractContacts(contacts,768);
+    if(count!=pair.contactCount || std::fwrite(&count,sizeof(count),1,details)!=1) return false;
+    PxU32 first=count,zero=0,same=0;
+    for(PxU32 i=0;i<count;++i)
+    {
+        const PxContactPairPoint& pt=contacts[i];
+        const PxVec4 row[]={PxVec4(pt.position,pt.separation),PxVec4(pt.normal,0),PxVec4(pt.impulse,0)};
+        if(std::fwrite(row,sizeof(PxVec4),3,details)!=3) return false;
+        if(pt.normal.isZero())
+        {
+            if(first==count) first=i;
+            ++zero;
+            if(contacts[first].position==pt.position && contacts[first].separation==pt.separation) ++same;
+        }
+    }
+    std::printf("SDF contacts=%u zero=%u identical_zeros=%u first=%u\n",count,zero,same,first);
+    return true;
+}
+#endif
 PxFilterFlags filter(PxFilterObjectAttributes,PxFilterData,PxFilterObjectAttributes,PxFilterData,
                      PxPairFlags& flags,const void*,PxU32)
 {
@@ -61,6 +88,9 @@ struct World final : PxSimulationEventCallback
         {
             if(n!=1) { valid=false; return; }
             const PxU32 index=PxU32(h.actors[0]==field || h.actors[1]==field);
+#ifdef TEST_CORE_MESH_SDF_DIAGNOSTIC
+            if(index==1 && !dumpSdf(pairs[0])) { valid=false; return; }
+#endif
             PxContactPairPoint pt;
             const bool point=pairs[0].extractContacts(&pt,1)!=0;
             other[index]=PxVec4(float(pairs[0].contactCount),float(PxU32(pairs[0].events)),
@@ -95,6 +125,10 @@ PxHeightField* cook(PxPhysics& sdk,PxU32 kind)
     for(PxU32 i=0;i<rows;++i) for(PxU32 j=0;j<cols;++j)
     {
         auto& sample=samples[i*cols+j];
+#ifdef TEST_CORE_FIELD_RELIEF
+        // Negative sloping samples above the core, then alternating ridges and valleys below it.
+        sample.height=PxI16(kind<6 ? int(2*i+j)-4 : int((i+j)%3)-1);
+#endif
         if((i+j)&1) sample.setTessFlag();
         if(i==6 && j==3) sample.materialIndex1=PxHeightFieldMaterial::eHOLE;
     }
@@ -161,7 +195,13 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     desc.filterShader=filter;
     desc.simulationEventCallback=&w;
 #ifdef TEST_CORE_HEIGHTFIELD
-    desc.gravity=PxVec3(0,-9.8125f,0);
+#ifdef TEST_CORE_FIELD_RELIEF
+    const float side=kind<6 ? -1.f : 1.f;
+    const float lift=.03125f;
+#else
+    const float side=1.f,lift=0.f;
+#endif
+    desc.gravity=PxVec3(0,-9.8125f*side,0);
 #else
     desc.gravity=PxVec3(-9.8125f,0,0);
 #endif
@@ -176,12 +216,12 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     if(!w.scene) return false;
     w.material=sdk.createMaterial(.375f,.25f,0);
 #ifdef TEST_CORE_HEIGHTFIELD
-    w.terrain=sdk.createRigidStatic(PxTransform(kind<6 ? PxVec3(-4,0,-4) : PxVec3(-1.5f,0,-1.5f)));
+    w.terrain=sdk.createRigidStatic(PxTransform(kind<6 ? PxVec3(-4,lift,-4) : PxVec3(-1.5f,0,-1.5f)));
     w.mesh=cook(sdk,kind);
     if(!w.mesh) return false;
     const PxHeightFieldGeometry terrain(w.mesh,PxMeshGeometryFlags(),.015625f,kind<6 ? 8.f : .25f,kind<6 ? 8.f : .375f);
     const float height=kind%6==0 ? .3125f : kind%6==1 ? .0625f : .25f;
-    const PxTransform pose(PxVec3(kind<6 ? .75f : .09375f,height-.00390625f,.03125f));
+    const PxTransform pose(PxVec3(kind<6 ? .75f : .09375f,side*(height-.00390625f),.03125f));
 #else
     w.terrain=sdk.createRigidStatic(PxTransform(PxIdentity));
     w.mesh=cook(sdk,kind);
@@ -196,7 +236,7 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     w.actor->setMass(1.5f);
     w.actor->setMassSpaceInertiaTensor(PxVec3(.25f,.3125f,.375f));
 #ifdef TEST_CORE_HEIGHTFIELD
-    w.actor->setLinearVelocity(PxVec3(.125f,-.25f,.0625f));
+    w.actor->setLinearVelocity(PxVec3(.125f,-.25f*side,.0625f));
 #else
     w.actor->setLinearVelocity(PxVec3(-.25f,.125f,.0625f));
 #endif
@@ -257,7 +297,13 @@ int main(int argc,char** argv)
 #else
     const PxU32 modes[]={0,1,2,3,4,5,6,7,8,9,10,11,16,17,18,19,20,21,22,23,24,25,26,27};
 #endif
-#ifdef TEST_CORE_HEIGHTFIELD
+#if defined(TEST_CORE_MESH_SDF_DIAGNOSTIC)
+    // Keep all SDF points in a separate file. The public scene trace remains unchanged.
+    if(argc<3 || fopen_s(&details,argv[2],"wbx")!=0) return 1;
+    for(int i=2;i<argc;++i) argv[i]=argv[i+1];
+    const int rc=sceneTraceMain(argc-1,argv,"Convex core with SDF diagnostics",modes,run);
+    return std::fclose(details)==0 ? rc : 1;
+#elif defined(TEST_CORE_HEIGHTFIELD)
     return sceneTraceMain(argc,argv,"Convex core vs heightfield",modes,run);
 #else
     return sceneTraceMain(argc,argv,"Convex core vs mesh",modes,run);
