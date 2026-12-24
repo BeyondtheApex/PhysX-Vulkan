@@ -379,7 +379,7 @@ public:
             if(!surfaceOnly && (!ready || !solve())) { fail("surface rigid island"); return; }
             surfaceOnly=false;
             if(surfaceCompleted) return;
-            if(volumes.hasFrame() && !volumes.collect(mIslandManager,ll,sdf)) { fail("volume contact collection"); return; }
+            if(!surfaceOverflow && volumes.hasFrame() && !volumes.collect(mIslandManager,ll,sdf)) { fail("volume contact collection"); return; }
             if(surfaceOverflow || !surfaces.run(error,volumes.hasFrame()?&volumes:nullptr))
             {
                 // Only a completed dispatch with no published state can be retried.
@@ -1407,7 +1407,9 @@ bool SceneDynamics::solve()
                               pack(mGravity,step),mInvDt,cs,raw,&frame,mixed?articulations.iterations()->pass:nullptr,mixed)) return false;
         if(surfaces.hasDynamics())
         {
-            if(!surfaces.couple(solver,pos,vel,substeps)) return false;
+            SceneVolumes* mixedVolumes=volumes.hasFrame()?&volumes:nullptr;
+            if(mixedVolumes && !mixedVolumes->collect(mIslandManager,ll,sdf)) return false;
+            if(!surfaces.couple(solver,pos,vel,substeps,mixedVolumes)) return false;
         }
         else if(volumes.hasDynamics())
         {

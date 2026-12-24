@@ -15,6 +15,7 @@ class SceneSurfaces final : public IslandIterations
     VolumeIsland* bridge=nullptr;
     VkCommandBuffer target=VK_NULL_HANDLE;
     bool dynamic=false;
+    SceneVolumes* coupledVolumes=nullptr;
     void beforeInternal() override {}
     bool iterate(PxU32) override;
     bool finishIterations() override;
@@ -36,7 +37,7 @@ public:
     bool hasDynamics() const { return active() && dynamic; }
     bool pending() const { return target!=VK_NULL_HANDLE; }
     PxU32 positionIterations() const;
-    bool couple(TgsBodies&,PxU32 positions,PxU32 velocities,bool forces);
+    bool couple(TgsBodies&,PxU32 positions,PxU32 velocities,bool forces,SceneVolumes* volumes);
     bool active() const { return frame || group; }
     bool run(PxU32& error,SceneVolumes* volumes=nullptr);
 };

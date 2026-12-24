@@ -656,6 +656,7 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll,Scene
 bool SceneVolumes::beginIterations(VkCommandBuffer cmd,VolumeIsland* island)
 {
     target=cmd;
+    activeBridge=island;
     // World and static targets share one rigid ID in the attachment pool.
     VolumeAnchors::Counts counts;
     anchored=false;
@@ -690,7 +691,7 @@ bool SceneVolumes::iterate(PxU32 i)
             frame->anchors.dispatch(target,3);
         frame->anchors.dispatch(target,1);
     }
-    if(exchange) bridge->snapshot();
+    if(exchange) activeBridge->snapshot();
     if(!shapes.empty())
     {
         pairs->countRigid(target,bodies.begin(),bodies.size(),i>0 && i<=frames[0]->time.positionIterations,anchored);
@@ -698,13 +699,13 @@ bool SceneVolumes::iterate(PxU32 i)
     if(anchored) for(auto* frame:frames) frame->anchors.dispatch(target,2,i);
     if(anchorExchange)
     {
-        bridge->applyAnchors();
-        if(!shapes.empty()) bridge->refresh();
+        activeBridge->applyAnchors();
+        if(!shapes.empty()) activeBridge->refresh();
     }
     if(!shapes.empty())
     {
         pairs->solveRigid(target,bodies.begin(),bodies.size(),anchored);
-        if(exchange) bridge->apply();
+        if(exchange) activeBridge->apply();
     }
     for(auto* frame:frames)
     {
@@ -725,12 +726,13 @@ bool SceneVolumes::iterate(PxU32 i)
 
 bool SceneVolumes::finishIterations()
 {
+    activeBridge=nullptr;
     for(auto* frame:frames) if(!frame->finalize()) return false;
     if((!shapes.empty() || !edges.empty()) && frames.size()>1) pairs->report(target,frames[0]->report);
     return true;
 }
 
-bool SceneVolumes::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,bool forces)
+bool SceneVolumes::configureRigidIterations(PxU32 positions,PxU32 velocities)
 {
     if(!broad || !prepared || inFlight || pos>positions || vel>velocities || positions>255 || velocities>255) return false;
     // Prediction and contact mapping use the whole frame. Only now do
@@ -740,6 +742,18 @@ bool SceneVolumes::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,boo
     Dy::BiasCoefficientCollection bias;
     const bool tgs=frames[0]->time.positionIterations!=0;
     bias.set(true,tgs,pos);
+    for(auto* frame:frames)
+    {
+        auto& time=frame->time;
+        time.positionIterations=tgs?pos:0;
+        time.velocityScale=tgs?bias.particlesAndDeformables:1.f;
+    }
+    return true;
+}
+
+bool SceneVolumes::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,bool forces)
+{
+    if(!configureRigidIterations(positions,velocities)) return false;
     if(exchange)
     {
         if(!bridge) bridge=PX_NEW(VolumeIsland)(solver.ctx);
@@ -748,8 +762,6 @@ bool SceneVolumes::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,boo
     for(auto* frame:frames)
     {
         auto& time=frame->time;
-        time.positionIterations=tgs?pos:0;
-        time.velocityScale=tgs?bias.particlesAndDeformables:1.f;
         if(!frame->pass.resume(solver.cmd,time)) return false;
         frame->stress.resume(solver.cmd);
         frame->contacts.resume(solver.cmd,time);
@@ -759,10 +771,10 @@ bool SceneVolumes::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,boo
     return solver.solveContactIsland(pos,vel,forces,nullptr,this);
 }
 
-bool SceneVolumes::beginSurface(VkCommandBuffer cmd,const SurfaceLinks::Body* ss,PxU32 count,PxU32 vertices,
+bool SceneVolumes::beginSurface(VkCommandBuffer cmd,VolumeIsland* island,const SurfaceLinks::Body* ss,PxU32 count,PxU32 vertices,
                                 float dt,Buffer& state,Buffer& control)
 {
-    if(!prepared || !broad || dynamic || inFlight || exchange) return false;
+    if(!prepared || !broad || inFlight || (exchange && !island)) return false;
     prepared=false;
     for(auto* frame:frames)
     {
@@ -770,7 +782,7 @@ bool SceneVolumes::beginSurface(VkCommandBuffer cmd,const SurfaceLinks::Body* ss
         frame->stress.resume(cmd);
         frame->contacts.resume(cmd,frame->time);
     }
-    if(!beginIterations(cmd,nullptr)) return false;
+    if(!beginIterations(cmd,exchange?island:nullptr)) return false;
     if(!surfaceLinks) surfaceLinks=PX_NEW(SurfaceVolumeLinks)(frames[0]->pass.ctx);
     return surfaceLinks && surfaceLinks->prepare(cmd,ss,count,vertices,dt,state,control,bodies.begin(),bodies.size());
 }

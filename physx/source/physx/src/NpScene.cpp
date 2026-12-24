@@ -3051,8 +3051,6 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 						return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported Vulkan rigid geometry for surface simulation.");
 				}
 				auto& actor = static_cast<NpDeformableSurface&>(*mDeformableSurfaces.getEntries()[0]);
-				if(dynamicBodies && mDeformableVolumes.size())
-					return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Three-way dynamic rigid, volume and surface coupling is not connected.");
 				if(!vk::captureSurface(*mScene.getDynamicsContext(),*this,actor,elapsedTime,dynamicBodies)) return false;
 			}
 			if(mDeformableVolumes.size())

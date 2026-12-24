@@ -30,6 +30,7 @@ class SceneVolumes : private IslandIterations
     PxU32 pos=0,vel=0,capacity=0;
     bool prepared=false,broad=false,dynamic=false,inFlight=false,exchange=false,anchored=false,anchorExchange=false;
     VolumeIsland* bridge=nullptr;
+    VolumeIsland* activeBridge=nullptr; // Borrowed for the duration of beginIterations through finishIterations.
     VkCommandBuffer target=VK_NULL_HANDLE;
     bool beginIterations(VkCommandBuffer,VolumeIsland*);
     void beforeInternal() override {}
@@ -57,7 +58,8 @@ public:
     // The surface pool owns the command stream in a mixed island.
     PxU32 positionIterations() const { return pos; }
     PxU32 totalIterations() const { return pos+vel; }
-    bool beginSurface(VkCommandBuffer,const SurfaceLinks::Body*,PxU32 count,PxU32 vertices,float dt,Buffer&,Buffer&);
+    bool configureRigidIterations(PxU32 positions,PxU32 velocities);
+    bool beginSurface(VkCommandBuffer,VolumeIsland*,const SurfaceLinks::Body*,PxU32 count,PxU32 vertices,float dt,Buffer&,Buffer&);
     bool linked() const;
     bool solveSurface(PxU32 i);
     bool finishSurface() { return finishIterations(); }

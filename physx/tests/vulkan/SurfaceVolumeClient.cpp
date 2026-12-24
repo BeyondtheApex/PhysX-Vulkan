@@ -25,16 +25,20 @@ struct Hook final : PxGpuLoadHook
 #else
 using Context=PxVulkanContext;
 #endif
-PxFilterFlags filter(PxFilterObjectAttributes,PxFilterData,PxFilterObjectAttributes,PxFilterData,
+PxFilterFlags filter(PxFilterObjectAttributes a,PxFilterData,PxFilterObjectAttributes b,PxFilterData,
                      PxPairFlags& flags,const void*,PxU32)
 {
     flags=PxPairFlag::eCONTACT_DEFAULT;
+    // Keep direct cloth-volume contacts disabled in this attachment test.
+    if(PxGetFilterObjectType(a)==PxFilterObjectType::eRIGID_DYNAMIC ||
+       PxGetFilterObjectType(b)==PxFilterObjectType::eRIGID_DYNAMIC) return PxFilterFlag::eDEFAULT;
     return PxFilterFlag::eSUPPRESS;
 }
 
 struct World
 {
     PxScene* scene=nullptr;
+    PxRigidDynamic* rigid=nullptr;
     PxDeformableVolume* volume=nullptr;
     PxDeformableSurface* surface=nullptr;
     PxDeformableAttachment* link=nullptr;
@@ -44,6 +48,7 @@ struct World
     ~World()
     {
         PX_RELEASE(link);
+        PX_RELEASE(rigid);
         PX_RELEASE(surface);
         PX_RELEASE(volume);
         PX_RELEASE(shape);
@@ -225,6 +230,20 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     Snapshot s;
     if(!w.scene || !w.surface || !w.volume || !setup(sdk,w,s,mode) || !s.transfer(ctx,w,true)) return false;
     if(mode&2 && !attach(sdk,w,mode)) return false;
+#ifdef TEST_DYNAMIC
+    // One dynamic sphere touches both FEM actors. It must see impulses
+    // from the surface before the volume reads its velocities.
+    w.rigid=sdk.createRigidDynamic(PxTransform(PxVec3(.25f,.25f,-.24609375f)));
+    auto* mat=sdk.createMaterial(.25f,.125f,0);
+    auto* sphere=mat && w.rigid?PxRigidActorExt::createExclusiveShape(*w.rigid,PxSphereGeometry(.25f),*mat):nullptr;
+    PX_RELEASE(mat);
+    if(!sphere) return false;
+    w.rigid->setMass(1.5f);
+    w.rigid->setMassSpaceInertiaTensor(PxVec3(.25f,.375f,.5f));
+    w.rigid->setLinearVelocity(PxVec3(.125f,0,.25f));
+    w.rigid->setSolverIterationCounts(mode&8?7:4,mode&4?2:1);
+    if(!w.scene->addActor(*w.rigid)) return false;
+#endif
     for(PxU32 frame=0;frame<16;++frame)
     {
         if(frame==8 && (mode&4)) PX_RELEASE(w.link);
@@ -235,6 +254,12 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             std::printf("Mode %u first vz surface %.9g volume %.9g\n",mode,s.surface[3].z,s.volume[4].z);
         if(!trace.compare(s.surface,9,frame,"surface") || !trace.compare(s.volume,16,frame,"volume") ||
            !trace.compare(s.reports,4,frame,"reports")) return false;
+#ifdef TEST_DYNAMIC
+        const auto pose=w.rigid->getGlobalPose();
+        const PxVec4 rigid[]={PxVec4(pose.p,float(w.rigid->isSleeping())),PxVec4(pose.q.x,pose.q.y,pose.q.z,pose.q.w),
+                             PxVec4(w.rigid->getLinearVelocity(),0),PxVec4(w.rigid->getAngularVelocity(),0)};
+        if(!trace.compare(rigid,4,frame,"rigid")) return false;
+#endif
     }
     return true;
 }

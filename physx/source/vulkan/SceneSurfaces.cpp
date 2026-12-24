@@ -558,7 +558,7 @@ struct SceneSurfaces::Group : PxUserAllocated
         for(auto* f:frames) bodies.pushBack(SurfaceLinks::Body{&f->actor,f->base});
         auto& links=pool->links;
         if(!links.prepare(cmd,bodies.begin(),frames.size(),vertices,dt,pool->work,control)) return false;
-        if(volumes && !volumes->beginSurface(cmd,bodies.begin(),frames.size(),vertices,dt,pool->work,control))
+        if(volumes && !volumes->beginSurface(cmd,island,bodies.begin(),frames.size(),vertices,dt,pool->work,control))
             return false;
         return true;
     }
@@ -751,9 +751,11 @@ PxU32 SceneSurfaces::positionIterations() const
 {
     return group?group->iterations:(frame?frame->iterations:0);
 }
-bool SceneSurfaces::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,bool forces)
+bool SceneSurfaces::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,bool forces,SceneVolumes* volumes)
 {
     if(!hasDynamics() || pending() || positions<positionIterations() || positions>255) return false;
+    if(volumes && (!group || !volumes->configureRigidIterations(positions,velocities))) return false;
+    coupledVolumes=volumes;
     if(!bridge) bridge=PX_NEW(VolumeIsland)(solver.ctx);
     if(!bridge || !bridge->prepare(solver)) return false;
     // Cloth shares the largest position count, and never adds velocity iterations.
@@ -769,21 +771,30 @@ bool SceneSurfaces::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,bo
     else configure(*frame);
     recorded=false;
     target=solver.cmd;
-    if(!(group?group->begin(target,bridge):frame->begin(target,bridge))) return false;
+    if(!(group?group->begin(target,bridge,volumes):frame->begin(target,bridge))) return false;
     return solver.solveContactIsland(positions,velocities,forces,nullptr,this);
 }
 bool SceneSurfaces::iterate(PxU32 index)
 {
-    if(index>=positionIterations()) return true;
-    return group?group->step(target,index,bridge):frame->step(target,index,bridge);
+    // Match PxgCudaSolverCore and PxgTGSCudaSolverCore ordering. The volume
+    // snapshots the velocities after the surface has applied its impulses.
+    if(index<positionIterations() &&
+       !(group?group->step(target,index,bridge):frame->step(target,index,bridge))) return false;
+    return !coupledVolumes || group->solveVolumes(target,index,*coupledVolumes);
 }
 bool SceneSurfaces::finishIterations()
 {
+    if(coupledVolumes && !coupledVolumes->finishSurface()) return false;
     return group?group->finish(target):frame->finish(target);
 }
 bool SceneSurfaces::run(PxU32& error,SceneVolumes* volumes)
 {
-    if(volumes && (!group || pending())) return false;
+    if(pending())
+    {
+        volumes=coupledVolumes;
+        coupledVolumes=nullptr;
+    }
+    if(volumes && !group) return false;
     // Coupled frames were recorded into the rigid command buffer. Its fence
     // must signal before reading a report or exposing any new surface state.
     if(!pending())
