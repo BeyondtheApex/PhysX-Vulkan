@@ -26,7 +26,7 @@ struct PxVulkanRigidWrite;
 class PxsContext;
 class PxvNphaseImplementationFallback;
 namespace Cm { class VirtualAllocatorCallback; class PinnableBitMap; }
-namespace Sc { class BodySim; struct UpdateCachedParams; }
+namespace Sc { class BodyCore; class BodySim; struct UpdateCachedParams; }
 namespace Sc { class Scene; class ArticulationSim; }
 namespace IG { class SimpleIslandManager; }
 namespace Bp { class BroadPhase; class BoundsArray; }
@@ -38,6 +38,7 @@ bool readDynamics(Dy::Context&,const NpScene&,PxVulkanContext&,const PxVulkanRig
 bool addParticleVolume(Sc::Scene&,PxPBDParticleSystem&);
 bool supportsVolumeRigid(const PxGeometry&);
 bool femCapacityExceeded(Dy::Context&);
+void saveFemKinematics(Dy::Context&,Sc::BodyCore* const*,PxU32 count);
 bool captureSurface(Dy::Context&,NpScene&,NpDeformableSurface&,float dt,bool dynamicBodies);
 void removeSurface(Dy::Context&,NpDeformableSurface&);
 bool captureVolume(Dy::Context&,NpScene&,PxDeformableVolume* const*,PxU32,float dt);
@@ -64,6 +65,7 @@ const RigidShapeResult* integratedShape(const Dy::Context& dynamics,PxU32 id);
 // Called before returning an island node to the allocation pool.
 void retireBody(Dy::Context&,PxU32 node);
 void invalidateDirectVelocity(Dy::Context&,Sc::BodySim&,PxU32 mask,bool reset);
+void queueDirectTarget(Dy::Context&,PxU32 node);
 void preserveDirectMass(Dy::Context&,const Sc::BodySim&);
 void preserveDirectMassFrame(Dy::Context&,const Sc::BodySim&,PxQuat&);
 void setDirectActorRotation(Dy::Context&,PxU32,const PxQuat&);

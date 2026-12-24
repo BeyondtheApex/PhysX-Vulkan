@@ -603,9 +603,6 @@ void Sc::BodyCore::setKinematicTarget(const PxTransform& p, PxReal wakeCounter)
 	PX_ASSERT(mCore.mFlags & PxRigidBodyFlag::eKINEMATIC);
 	Sc::BodySim* sim = getSim();
 	PX_ASSERT(sim);
-#if defined(PX_SUPPORT_VULKAN_PHYSX)
-	invalidateDirectVelocity(sim, 3);
-#endif
 	sim->setKinematicTarget(p);
 	wakeUp(wakeCounter);
 }

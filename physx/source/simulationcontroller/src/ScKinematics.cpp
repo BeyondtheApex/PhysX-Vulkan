@@ -9,6 +9,9 @@
 #include "ScShapeSim.h"
 #include "PxsSimulationController.h"
 #include "BpAABBManagerBase.h"
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "vulkan/SceneDynamics.h"
+#endif
 
 using namespace physx;
 using namespace Sc;
@@ -136,6 +139,12 @@ void Sc::Scene::kinematicsSetup(PxBaseTask* continuation)
 	}
 	PxMemCopy(mActiveKinematicsCopy, kinematics, nbKinematics*sizeof(BodyCore*));
 	kinematics = mActiveKinematicsCopy;
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	// Solver inputs overwrite public velocities before the FEM capacity
+	// check. Keep the last published values for a recoverable failure.
+	if(isUsingVulkanDynamics())
+		vk::saveFemKinematics(*mDynamicsContext,kinematics,nbKinematics);
+#endif
 
 	Cm::FlushPool& flushPool = mLLContext->getTaskPool();
 
@@ -243,6 +252,10 @@ public:
 
 void Sc::Scene::integrateKinematicPose()
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(isUsingVulkanDynamics() && vk::femCapacityExceeded(*mDynamicsContext))
+		return;
+#endif
 	PX_PROFILE_ZONE("Sim.integrateKinematicPose", mContextId);
 
 	const PxU32 nbKinematics = getActiveKinematicBodiesCount();
@@ -394,6 +407,11 @@ bool BodySim::deactivateKinematic()
 // PT: called during fetchResults()
 void Sc::Scene::postCallbacksPreSyncKinematics()
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	// Preserve the target and activation state for a retry.
+	if(isUsingVulkanDynamics() && vk::femCapacityExceeded(*mDynamicsContext))
+		return;
+#endif
 	PX_PROFILE_ZONE("Sim.postCallbacksPreSyncKinematics", mContextId);
 
 	// Put/prepare kinematics to/for sleep and invalidate target pose

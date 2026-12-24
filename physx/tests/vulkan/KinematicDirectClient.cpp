@@ -349,6 +349,50 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
         }
     }
 #ifndef TEST_CUDA
+    // Native scenes also publish SDK kinematic targets. A queued target
+    // must leave the last completed Direct velocities visible until the
+    // step. Newer writes to either field still take precedence.
+    if(mode<=1)
+    {
+        w.body[1]->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,true);
+        auto& scene=*w.scene;
+        for(PxU32 replace:{0u,2u,4u})
+        {
+            Packet p={};
+            for(PxU32 i=0;i<count;++i)
+            {
+                p.pose[i]=PxTransform(float(2-i),0,0);
+                p.fields[0][i]=PxVec3(5,0,0);
+                p.fields[1][i]=PxVec3(0,0,3);
+            }
+            if(!api.submit(scene,gpu,p,7)) return false;
+            auto& body=*w.body[2];
+            body.setKinematicTarget(PxTransform(2.015625f,0,0));
+            body.setKinematicTarget(PxTransform(2.03125f,0,0));
+            auto check=[&](float x,float linear,float angular)
+            {
+                return api.submit(scene,gpu,p,0) && p.pose[0].p==PxVec3(x,0,0) &&
+                       p.fields[0][0]==PxVec3(linear,0,0) && p.fields[1][0]==PxVec3(0,0,angular);
+            };
+            if(!check(2,5,3) || !api.rollback(scene,gpu,p,ids)) return false;
+            if(replace)
+            {
+                p.fields[0][0]=PxVec3(7,0,0);
+                p.fields[1][0]=PxVec3(0,0,9);
+                if(!api.submit(scene,gpu,p,replace)) return false;
+                body.setCMassLocalPose(PxTransform(.125f,0,0));
+            }
+            if(!check(2,replace==2?7.f:5.f,replace==4?9.f:3.f) || !step() ||
+               !check(2.03125f,replace==2?7.f:2.f,replace==4?9.f:0.f) ||
+               !step() || !check(2.03125f,replace==2?7.f:0.f,replace==4?9.f:0.f)) return false;
+            // No queued edit may leak through removal and node reuse.
+            body.setKinematicTarget(PxTransform(3.f,0,0));
+            scene.removeActor(body);
+            if(!scene.addActor(body)) return false;
+            ids[0]=body.getGPUIndex();
+            if(!api.refresh(gpu,ids) || !check(2.03125f,0,0) || !step() || !check(2.03125f,0,0)) return false;
+        }
+    }
     // A Vulkan atomic pose + torque batch uses the current mass frame.
     // A following single torque still uses the last uploaded local frame
     // until the simulation succeeds. Test both with diagonal inertia and

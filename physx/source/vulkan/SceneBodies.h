@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "ComputePass.h"
+#include "PxNodeIndex.h"
 #include "foundation/PxBitMap.h"
 #include "foundation/PxQuat.h"
 #include "DirectMass.h"
@@ -51,7 +52,7 @@ public:
     struct KinematicVelocity
     {
         PxVec3 linear=PxVec3(0),angular=PxVec3(0);
-        PxU32 mask=0;
+        PxU32 mask=0,targetMask=0;
     };
     bool reserveKinematics(PxU32 n)
     {
@@ -61,8 +62,8 @@ public:
     void writeKinematic(PxU32 node,const PxVec3* linear,const PxVec3* angular)
     {
         auto& v=kinematic[node];
-        if(linear) { v.linear=*linear; v.mask|=1; }
-        if(angular) { v.angular=*angular; v.mask|=2; }
+        if(linear) { v.linear=*linear; v.mask|=1; v.targetMask&=~1u; }
+        if(angular) { v.angular=*angular; v.mask|=2; v.targetMask&=~2u; }
     }
     const KinematicVelocity* readKinematic(PxU32 node) const
     {
@@ -72,7 +73,29 @@ public:
     }
     void eraseKinematic(PxU32 node,PxU32 mask)
     {
-        if(!(kinematic[node].mask&=~mask)) kinematic.erase(node);
+        auto& v=kinematic[node];
+        v.targetMask&=~mask;
+        if(!(v.mask&=~mask)) kinematic.erase(node);
+    }
+    // A queued SDK target is not a completed device update. Supersede
+    // only the edits that predate it, and only once the step succeeds.
+    void queueTarget(PxU32 node)
+    {
+        if(!readKinematic(node)) return;
+        auto& v=kinematic[node];
+        v.targetMask=v.mask;
+        hasTargets=true;
+    }
+    void flushTargets(const PxNodeIndex* activeNodes,PxU32 count)
+    {
+        if(!hasTargets) return;
+        for(PxU32 i=0;i<count;i++)
+        {
+            const PxU32 node=activeNodes[i].index();
+            const auto* v=readKinematic(node);
+            if(v && v->targetMask) eraseKinematic(node,v->targetMask);
+        }
+        hasTargets=false;
     }
     void rememberMass(PxU32 node,PxReal inverse,const PxVec3& inertia)
     {
@@ -158,6 +181,6 @@ private:
     PxHashMap<PxU32,MassFrame> frame{0};
     PxBitMap reused;
     PxU32 uploadedNodes=0;
-    bool hasReused=false;
+    bool hasReused=false,hasTargets=false;
 };
 } }

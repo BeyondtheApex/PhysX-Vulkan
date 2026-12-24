@@ -249,8 +249,9 @@ PX_C_EXPORT PX_PHYSX_CORE_API bool PxEvaluateVulkanSDFDistances(
 // pose, velocities, force and torque in that order. Force and torque replace
 // their own external acceleration components. Kinematic actors accept
 // pose and velocity edits. Kinematic velocity edits change Direct API
-// reads only. They neither move the actor nor drive contacts. Setting
-// a kinematic target or removing the actor clears these edits. After a
+// reads only. They neither move the actor nor drive contacts. A kinematic
+// target clears earlier edits on the next successful step. Later velocity
+// writes survive per component. Removal clears all edits immediately. After a
 // switch to dynamic they apply on the first active step, unless replaced
 // by another velocity write or cleared by explicitly putting it to sleep.
 // A single force or torque channel accepts kinematic actors with zero

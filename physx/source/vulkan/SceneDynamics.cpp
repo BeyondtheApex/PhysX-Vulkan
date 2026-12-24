@@ -282,6 +282,18 @@ public:
     SceneVolumes volumes;
     SceneSurfaces surfaces;
     bool femOverflow=false,surfaceCompleted=false;
+    struct KinematicInput { Sc::BodyCore* body; PxVec3 linear,angular; };
+    PxArray<KinematicInput> kinematicInputs;
+    void saveFemKinematics(Sc::BodyCore* const* bodies,PxU32 count)
+    {
+        if(!surfaces.active() && !volumes.hasFrame()) return;
+        if(!kinematicInputs.resizeUninitialized(count)) { fail("FEM kinematic snapshot"); return; }
+        for(PxU32 i=0;i<count;i++)
+        {
+            auto* body=bodies[i];
+            kinematicInputs[i]={body,body->getLinearVelocity(),body->getAngularVelocity()};
+        }
+    }
     bool predictParticles(float dt,const PxVec3& gravity)
     {
         if(!particles.needsPrediction) return true;
@@ -345,6 +357,7 @@ public:
                writer.submit(scene,sceneBodies,sceneShapes,request,mIslandManager.getAccurateIslandSim().getNbNodes());
     }
     void registerBody(PxU32 node) { sceneBodies.registerBody(node); }
+    void queueDirectTarget(PxU32 node) { sceneBodies.queueTarget(node); }
     void retire(PxU32 node)
     {
         sceneBodies.discardMass(node);
@@ -439,11 +452,22 @@ public:
                 PxU32,PxU32,PxReal dt,const PxVec3& gravity,Cm::PinnableBitMap&) override
     {
         updateScene(dt,gravity);
+        if(femOverflow)
+        {
+            for(const auto& saved:kinematicInputs)
+            {
+                saved.body->setLinearVelocity(saved.linear,true);
+                saved.body->setAngularVelocity(saved.angular,true);
+            }
+        }
+        kinematicInputs.clear();
         // A recoverable FEM overflow has no published state. The retry
         // must still see the previous device mass and inertia.
         if(!femOverflow && !hasBroadPhaseError(bp))
         {
-            sceneBodies.flushMass(mIslandManager.getAccurateIslandSim().getNbNodes());
+            const auto& sim=mIslandManager.getAccurateIslandSim();
+            sceneBodies.flushTargets(sim.getActiveKinematics(),sim.getNbActiveKinematics());
+            sceneBodies.flushMass(sim.getNbNodes());
             articulations.reader.flushMass();
         }
     }
@@ -1885,6 +1909,10 @@ bool femCapacityExceeded(Dy::Context& dynamics)
 {
     return static_cast<SceneDynamics&>(dynamics).femOverflow;
 }
+void saveFemKinematics(Dy::Context& dynamics,Sc::BodyCore* const* bodies,PxU32 count)
+{
+    static_cast<SceneDynamics&>(dynamics).saveFemKinematics(bodies,count);
+}
 bool captureSurface(Dy::Context& dynamics,NpScene& scene,NpDeformableSurface& actor,float dt,bool dynamicBodies)
 {
     auto& d=static_cast<SceneDynamics&>(dynamics);
@@ -1972,6 +2000,11 @@ void retireBody(Dy::Context& dynamics,PxU32 node)
 void invalidateDirectVelocity(Dy::Context& dynamics,Sc::BodySim& body,PxU32 mask,bool reset)
 {
     static_cast<SceneDynamics&>(dynamics).invalidateDirectVelocity(body,mask,reset);
+}
+
+void queueDirectTarget(Dy::Context& dynamics,PxU32 node)
+{
+    static_cast<SceneDynamics&>(dynamics).queueDirectTarget(node);
 }
 
 void preserveDirectMass(Dy::Context& dynamics,const Sc::BodySim& body)

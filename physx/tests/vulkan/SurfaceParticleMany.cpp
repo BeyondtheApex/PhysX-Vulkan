@@ -8,6 +8,9 @@
 #include <PxVulkanParticleBuffer.h>
 #include "RegressionDevice.h"
 #include "PxVulkanDevice.h"
+#ifndef TEST_PARTICLE_ROUTING
+#include "RegressionAllocation.h"
+#endif
 #endif
 #include <cstdio>
 #include <algorithm>
@@ -129,6 +132,89 @@ bool transfer(Context& context,PxDeformableSurface& actor,PxVec4* state,bool upl
 #endif
 }
 
+#if !defined(TEST_CUDA) && !defined(TEST_PARTICLE_ROUTING)
+// Additional overflow cases keep the original cloth and particles and
+// add a remote kinematic pair. Only the first touches a dynamic sphere.
+struct RetryBodies
+{
+    PxRigidDynamic* body[3]={};
+    RegressionAllocation nodes,values;
+    struct Sample { PxVec3 linear[3],angular[3],acceleration[3]; } prior;
+    float wake[3]={};
+    ~RetryBodies() { for(auto*& actor:body) PX_RELEASE(actor); }
+    template<class Request> void setup(Request& r)
+    {
+        r.count=3;
+        r.indices=nodes.buffer;
+        r.indexBytes=12;
+        r.data=values.buffer;
+        r.dataBytes=sizeof(Sample);
+        r.offsets[1]=0;
+    }
+    bool read(PxScene& scene,Context& context,Sample& sample)
+    {
+        PxVulkanRigidRead r;
+        setup(r);
+        r.offsets[2]=sizeof(sample.linear);
+        r.offsets[3]=sizeof(sample.linear)+sizeof(sample.angular);
+        if(!PxGetVulkanRigidDynamicData(scene,context,r)) return false;
+        std::memcpy(&sample,values.mapped,sizeof(sample));
+        return true;
+    }
+    bool init(PxPhysics& sdk,PxScene& scene,Context& context)
+    {
+        const auto device=PxGetVulkanDevice(context);
+        if(!nodes.init(device,12,true) || !values.init(device,sizeof(Sample),true)) return false;
+        const float x[]={-8,-10,-7.75f};
+        for(PxU32 i=0;i<3;i++)
+        {
+            auto* actor=body[i]=sdk.createRigidDynamic(PxTransform(x[i],0,0));
+            auto* mat=sdk.createMaterial(0,0,0);
+            auto* shape=actor && mat?PxRigidActorExt::createExclusiveShape(*actor,PxSphereGeometry(.125f),*mat):nullptr;
+            PX_RELEASE(mat);
+            if(!shape) return false;
+            actor->setActorFlag(PxActorFlag::eDISABLE_GRAVITY,true);
+            actor->setLinearDamping(0.f);
+            if(i<2) actor->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,true);
+            if(!scene.addActor(*actor)) return false;
+            static_cast<PxU32*>(nodes.mapped)[i]=actor->getGPUIndex();
+        }
+        body[1]->setKinematicTarget(PxTransform(-9.984375f,0,0));
+        if(!scene.simulate(1.f/64.f) || !scene.fetchResults(true)) return false;
+        const PxVec3 velocity[]={PxVec3(5,0,0),PxVec3(7,0,0),PxVec3(0)};
+        std::memcpy(values.mapped,velocity,sizeof(velocity));
+        PxVulkanRigidWrite r;
+        setup(r);
+        if(!PxSetVulkanRigidDynamicData(scene,context,r)) return false;
+        body[0]->setKinematicTarget(PxTransform(-7.96875f,0,0));
+        body[1]->setKinematicTarget(PxTransform(PxVec3(-10,0,0),PxQuat(0,0,1,0)));
+        for(PxU32 i=0;i<3;i++) wake[i]=body[i]->getWakeCounter();
+        return read(scene,context,prior) && !std::memcmp(prior.linear,velocity,sizeof(velocity));
+    }
+    bool check(PxScene& scene,Context& context,bool retry)
+    {
+        Sample sample;
+        if(!read(scene,context,sample) || (!retry && std::memcmp(&prior,&sample,sizeof(prior)))) return false;
+        const float x[]={-8,-9.984375f,-7.75f},v[]={0,1,0};
+        const float target[]={-7.96875f,-10,-7.71875f},speed[]={2,-1,2};
+        for(PxU32 i=0;i<3;i++)
+        {
+            const auto& actor=*body[i];
+            PxTransform point;
+            if(actor.isSleeping() || (!retry && actor.getWakeCounter()!=wake[i]) ||
+               !(actor.getGlobalPose().p==PxVec3(retry?target[i]:x[i],0,0)) ||
+               !(actor.getLinearVelocity()==PxVec3(retry?speed[i]:v[i],0,0))) return false;
+            if(i<2 && (actor.getKinematicTarget(point)==retry || (!retry && point.p.x!=target[i]))) return false;
+            const PxQuat q=retry && i==1?PxQuat(0,0,1,0):PxQuat(PxIdentity);
+            if(!(actor.getGlobalPose().q==q) || (!retry && !actor.getAngularVelocity().isZero())) return false;
+            if(retry && (!(sample.linear[i]==actor.getLinearVelocity()) ||
+                         !(sample.angular[i]==actor.getAngularVelocity()) ||
+                         !(sample.acceleration[i]==PxVec3((speed[i]-v[i])*64.f,0,0)))) return false;
+        }
+        return true;
+    }
+};
+#endif
 bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 trial,Results& results,Errors& errors,PxU32 live=0)
 {
     // In the standard test the first 16 modes vary side, friction and contact count. The last
@@ -144,6 +230,10 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
 #ifndef TEST_CUDA
     if(!live && (trial==8 || trial==9)) desc.gpuDynamicsConfig.maxDeformableSurfaceContacts=4;
     if(!live && trial>=modes) desc.gpuDynamicsConfig.maxDeformableSurfaceContacts=3;
+#ifndef TEST_PARTICLE_ROUTING
+    const bool probe=!live && trial>=modes+2;
+    if(probe) desc.flags|=PxSceneFlag::eENABLE_BODY_ACCELERATIONS;
+#endif
 #else
     PX_UNUSED(errors);
 #endif
@@ -154,6 +244,10 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
 #else
     World world{PxCreateVulkanScene(sdk,desc,context),PxCreateVulkanDeformableSurface(sdk,context),
                 PxCreateVulkanPBDParticleSystem(sdk,context),PxCreateVulkanParticleBuffer(sdk,count+1,context),nullptr};
+#endif
+#if !defined(TEST_CUDA) && !defined(TEST_PARTICLE_ROUTING)
+    RetryBodies bodies;
+    if(probe && (!world.scene || !bodies.init(sdk,*world.scene,context))) return false;
 #endif
     PxVec4 state[9];
     world.material=sdk.createPBDMaterial(mode&4?.2f:0.f,0,0,.1f,0,0,0,0,0);
@@ -285,6 +379,9 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
         if(!world.scene->simulate(1.f/64.f) || !world.scene->fetchResults(true,&status) ||
            status!=PxU32(PxErrorCode::eINTERNAL_ERROR) || errors.expected || errors.failed) return false;
         world.scene->fetchResultsParticleSystem();
+#ifndef TEST_PARTICLE_ROUTING
+        if(probe && !bodies.check(*world.scene,context,false)) return false;
+#endif
         PxVec4 check[9];
         Particles a,b;
         if(!transfer(context,*world.actor,check,false) || !transfer(context,user,a,false) ||
@@ -310,6 +407,9 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
         PxU32 error=0;
         if(!world.scene->simulate(1.f/64.f) || !world.scene->fetchResults(true,&error) || error) return false;
         world.scene->fetchResultsParticleSystem();
+#if !defined(TEST_CUDA) && !defined(TEST_PARTICLE_ROUTING)
+        if(probe && !frame && !bodies.check(*world.scene,context,true)) return false;
+#endif
         if(!transfer(context,*world.actor,state,false) || !transfer(context,user,data,false) ||
            !transfer(context,*world.second,more,false) || !results.sample(file,trial,frame,state,data,more,world)) return false;
 #ifdef TEST_PARTICLE_ROUTING
@@ -451,6 +551,13 @@ int main(int argc,char** argv)
     }
     if(ok && retries.checked==2*frames*words && !retries.over)
         std::printf("surface-particles rollback values=%u max=%.9g\n",retries.checked,retries.maximum);
+    else ok=false;
+    Results mixed;
+    for(PxU32 i=0;ok && i<2;++i)
+        ok=!std::fseek(file,long(18+i)*caseBytes,SEEK_SET) &&
+           run(*sdk,*context,*cpu,file,modes+2+i,mixed,error);
+    if(ok && mixed.checked==2*frames*words && !mixed.over)
+        std::printf("surface-particles kinematic rollback values=%u max=%.9g\n",mixed.checked,mixed.maximum);
     else ok=false;
 #endif
 #endif

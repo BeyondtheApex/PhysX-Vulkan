@@ -4124,6 +4124,11 @@ namespace
 
 void NpScene::computeBodyAccelerations(PxBaseTask* continuation)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	// An uncommitted step has no new sample or velocity baseline.
+	if(mScene.isUsingVulkanDynamics() && vk::femCapacityExceeded(*mScene.getDynamicsContext()))
+		return;
+#endif
 	PX_PROFILE_ZONE("Sim.computeBodyAccelerations", getContextId());
 
 	const PxU32 nbDynamics = mRigidDynamics.size();

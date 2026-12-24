@@ -141,6 +141,12 @@ void NpRigidDynamic::setKinematicTarget(const PxTransform& destination)
 	PX_CHECK_SCENE_API_WRITE_FORBIDDEN_EXCEPT_SPLIT_SIM(npScene, "PxRigidDynamic::setKinematicTarget() not allowed while simulation is running. Call will be ignored.")
 
 	setKinematicTargetInternal(destination.getNormalized());
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	// Re-expressing the same target after a COM edit must not change
+	// its ordering relative to a later Direct velocity write.
+	if(npScene && npScene->getScScene().isUsingVulkanDynamics() && mCore.getSim())
+		vk::queueDirectTarget(*npScene->getScScene().getDynamicsContext(),mCore.getInternalIslandNodeIndex().index());
+#endif
 }
 
 bool NpRigidDynamic::getKinematicTarget(PxTransform& target) const
