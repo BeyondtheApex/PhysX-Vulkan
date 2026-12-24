@@ -416,10 +416,16 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
         if ($LASTEXITCODE -or (Select-String -Path "$build/bp.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
             throw "See $build/bp.log"
         }
+        if (!$cuda) {
+            # Never reuse a device-owned trace left by an earlier run.
+            if (!(Test-Path -LiteralPath "$scene.direct" -PathType Leaf) -or
+                !(Get-Item -LiteralPath "$scene.direct").Length) { throw 'Missing Direct scene trace' }
+            [System.IO.File]::Move("$scene.direct", "$build/scene.trace.direct", $true)
+        }
         [System.IO.File]::Move($bp, "$build/bp.trace", $true)
         [System.IO.File]::Move($scene, "$build/scene.trace", $true)
     } finally {
-        foreach ($path in $bp,$scene,$clientTrace) {
+        foreach ($path in $bp,$scene,"$scene.direct",$clientTrace) {
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
         }
     }
