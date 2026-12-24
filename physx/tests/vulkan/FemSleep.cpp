@@ -21,6 +21,7 @@ using namespace physx;
 #endif
 #include "VolumePartners.h"
 #include "SurfacePinCases.h"
+#include "SurfaceSelfCases.h"
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
@@ -133,7 +134,7 @@ struct Actor
     }
 };
 
-bool transfer(Context& context,PxDeformableSurface& actor,PxVec4* state,bool upload)
+bool transfer(Context& context,PxDeformableSurface& actor,PxVec4* state,bool upload,PxU32 n)
 {
     const auto all=PxDeformableSurfaceDataFlag::eALL;
 #ifdef TEST_CUDA
@@ -144,21 +145,21 @@ bool transfer(Context& context,PxDeformableSurface& actor,PxVec4* state,bool upl
     for(PxU32 i=0;i<3;++i)
     {
         const auto device=reinterpret_cast<CUdeviceptr>(fields[i]);
-        auto* host=state+3*i;
-        ok&=(upload?cuda->memcpyHtoD(device,host,48):cuda->memcpyDtoH(host,device,48))==0;
+        auto* host=state+n*i;
+        ok&=(upload?cuda->memcpyHtoD(device,host,16*n):cuda->memcpyDtoH(host,device,16*n))==0;
     }
     context.releaseContext();
     if(upload && ok) actor.markDirty(all);
     return ok;
 #else
     PX_UNUSED(context);
-    PxVulkanSurfaceHostData data={state,state+3,state+6,3};
+    PxVulkanSurfaceHostData data={state,state+n,state+2*n,n};
     return upload?PxUploadVulkanSurfaceData(actor,data,all):PxDownloadVulkanSurfaceData(actor,data,all);
 #endif
 }
 
 enum class Case { Alone, Static, Dynamic, Impact, DisableSleep, WithSurface, WithVolume, Scan, Initial,
-                  MovePin, ReleasePin, RemoveRigid, ReleaseTetra };
+                  MovePin, ReleasePin, RemoveRigid, ReleaseTetra, SelfPair };
 
 bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU32 mode,Case kind,PxU32 updates=0,
           bool detached=false)
@@ -172,9 +173,12 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
     const bool late=kind==Case::Impact && (mode&4);
     const bool sweep=kind==Case::Scan || kind==Case::Initial;
     const bool moving=kind==Case::Dynamic || kind==Case::Impact || kind==Case::DisableSleep;
-    const bool pin=kind>=Case::MovePin;
+    const bool self=kind==Case::SelfPair;
+    const PxU32 n=self?6u:3u;
+    if(self) setupSelfScene(desc,mode&7);
+    const bool pin=kind>=Case::MovePin && !self;
     const bool tetra=kind==Case::ReleaseTetra;
-    const bool paired=kind==Case::WithSurface || kind==Case::WithVolume || tetra;
+    const bool paired=kind==Case::WithSurface || kind==Case::WithVolume || tetra || self;
     Events events;
     desc.filterShader=PxDefaultSimulationFilterShader;
     if((moving && !(mode&8)) || kind==Case::Static || sweep)
@@ -198,14 +202,14 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
     Owner world{PxCreateVulkanScene(sdk,desc,context)};
 #endif
     if(!world.scene) return false;
-    const bool volume=(mode&2)!=0;
+    const bool volume=!self && (mode&2)!=0;
     auto& scene=*world.scene;
     const float drift=sweep || pin?0.f:.015625f;
     const PxU32 setup=(mode&1)?11:0;
     struct Fixture
     {
         Actor a;
-        PxVec4 state[9];
+        PxVec4 state[18];
         PxDeformableSurface* cloth=nullptr;
         ~Fixture(){ PX_RELEASE(cloth); }
         PxDeformableBody& body() const { return a.body?static_cast<PxDeformableBody&>(*a.body):*cloth; }
@@ -242,20 +246,36 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
 #else
             sample.cloth=PxCreateVulkanDeformableSurface(sdk,context);
 #endif
-            if(!sample.cloth || !setupPinnedSurface(sdk,*sample.cloth,scene,setup,state,1,offset)) return false;
-            for(PxU32 i=0;i<3;++i) state[i+3].x=speed;
-            if(!transfer(context,*sample.cloth,state,true)) return false;
+            if(!sample.cloth) return false;
+            if(self)
+            {
+                if(!setupSelf(sdk,*sample.cloth,scene,mode&7,state,0)) return false;
+                for(PxU32 i=0;i<n;++i)
+                {
+                    state[i].x+=offset;
+                    state[2*n+i].x+=offset;
+                }
+            }
+            else
+            {
+                if(!setupPinnedSurface(sdk,*sample.cloth,scene,setup,state,1,offset)) return false;
+                for(PxU32 i=0;i<n;++i) state[i+n].x=speed;
+            }
+            if(!transfer(context,*sample.cloth,state,true,n)) return false;
         }
         return true;
     };
     if(!initialize(primary,volume,drift,0)) return false;
-    if(paired && !initialize(sibling,tetra || kind==Case::WithVolume,tetra?0.f:.625f,tetra?0.f:8.f)) return false;
+    auto addSibling=[&](){ return initialize(sibling,tetra || kind==Case::WithVolume,tetra?0.f:.625f,tetra?0.f:8.f); };
+    const PxU32 change=self?(mode>>3):(paired && !tetra?mode>>2:0);
+    bool present=paired && change!=1;
+    if(present && !addSibling()) return false;
     auto sampleState=[&](Fixture& sample){
         if(sample.a.body) return sample.a.sample(out);
         auto& state=sample.state;
         auto& item=*sample.cloth;
-        if(!transfer(context,item,state,false)) return false;
-        for(PxU32 i=0;i<9;i+=3) if(!out.add(state+i,48)) return false;
+        if(!transfer(context,item,state,false,n)) return false;
+        for(PxU32 i=0;i<3*n;i+=3) if(!out.add(state+i,48)) return false;
         const auto b=item.getWorldBounds(1.f);
         const float extra[]={b.minimum.x,b.minimum.y,b.minimum.z,b.maximum.x,b.maximum.y,b.maximum.z,
                               item.getWakeCounter(),float(item.isSleeping())};
@@ -263,9 +283,12 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
     };
     const PxTransform pose(PxVec3(64,64,64));
     auto& body=primary.body();
-    body.setSleepThreshold(.25f);
-    body.setSettlingThreshold(.25f);
-    body.setSettlingDamping(0.f);
+    if(!self)
+    {
+        body.setSleepThreshold(.25f);
+        body.setSettlingThreshold(.25f);
+        body.setSettlingDamping(0.f);
+    }
     if(pin)
     {
         // Keep an initially satisfied point fixed until both nodes can sleep.
@@ -300,7 +323,7 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
         target.attachment=sdk.createDeformableAttachment(data);
         if(!target.attachment) return false;
     }
-    body.setWakeCounter(sweep?.4f:1.f/64.f);
+    if(!self) body.setWakeCounter(sweep?.4f:1.f/64.f);
     if(sweep) primary.cloth->setNbCollisionPairUpdatesPerTimestep(updates);
     if(moving || kind==Case::Static || sweep)
     {
@@ -318,6 +341,27 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
     {
         out.frame=f;
         out.field=0;
+        if(change && f==1)
+        {
+            if(present) scene.removeActor(sibling.body());
+            else if(!addSibling()) return false;
+            present=!present;
+        }
+        if(change==3 && f==2)
+        {
+            // Restore the peer from its last published frame.
+            if(!scene.addActor(sibling.body())) return false;
+            if(sibling.cloth)
+            {
+                if(!transfer(context,*sibling.cloth,sibling.state,true,n)) return false;
+            }
+            else
+            {
+                auto& a=sibling.a;
+                PxDeformableVolumeExt::copyToDevice(*a.body,PxDeformableVolumeDataFlag::eALL,a.p,a.v,a.c,a.r);
+            }
+            present=true;
+        }
         if(sweep)
         {
             const float gap=.09375f+.03125f*(kind==Case::Initial?float(f):PxAbs(float(f)-8.f));
@@ -329,8 +373,8 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
             target.rigid->setGlobalPose(PxTransform(at));
             if(late && !scene.addActor(*target.rigid)) return false;
         }
-        if(!sweep && f==8) scene.setGravity(PxVec3(0,-9.8125f,0));
-        if(!pin && !sweep && f==(kind==Case::Impact?15u:12u)) body.setWakeCounter(.4f);
+        if(!self && !sweep && f==8) scene.setGravity(PxVec3(0,-9.8125f,0));
+        if(!self && !pin && !sweep && f==(kind==Case::Impact?15u:12u)) body.setWakeCounter(.4f);
         if(pin)
         {
             if(detached)
@@ -355,8 +399,8 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
             if(!out.add(before,sizeof(before))) return false;
         }
         PxU32 status=0;
-        if(!scene.simulate(1.f/128.f) || !scene.fetchResults(true,&status) || status) return false;
-        if(!sampleState(primary) || (paired && !sampleState(sibling))) return false;
+        if(!scene.simulate(self?1.f/64.f:1.f/128.f) || !scene.fetchResults(true,&status) || status) return false;
+        if(!sampleState(primary) || (present && !sampleState(sibling))) return false;
         if(target.rigid && !pin)
         {
             const auto x=target.rigid->getGlobalPose();
@@ -374,7 +418,17 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
 int run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file)
 {
     Recorder out{file};
-#ifdef TEST_FEM_LATE_SLEEP
+#ifdef TEST_FEM_TRANSITION_SELF
+    for(PxU32 mode:{1u,3u,5u,7u})
+        for(PxU32 change=1;change<=3;++change)
+            if(!test(sdk,context,cpu,out,mode|(change<<3),Case::SelfPair)) return 1;
+    if(out.index!=25280 || std::ftell(file)!=101120) return 1;
+#elif defined(TEST_FEM_TRANSITION_SLEEP)
+    for(PxU32 mode=4;mode<16;++mode)
+        for(Case kind:{Case::WithSurface,Case::WithVolume})
+            if(!test(sdk,context,cpu,out,mode,kind)) return 1;
+    if(out.index!=36656 || std::ftell(file)!=146624) return 1;
+#elif defined(TEST_FEM_LATE_SLEEP)
     for(PxU32 mode:{4u,5u,6u,7u,12u,13u,14u,15u})
         if(!test(sdk,context,cpu,out,mode,Case::Impact)) return 1;
     if(out.index!=9472 || std::ftell(file)!=37888) return 1;

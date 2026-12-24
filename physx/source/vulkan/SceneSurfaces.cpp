@@ -219,7 +219,10 @@ struct SceneSurfaces::Frame : public PxUserAllocated
                 values[i].bendingDamping=state.restMaterials[i].bendingDamping;
             }
         }
-        if(solver && solver->capacity==capacity && solver->materials.size()==count && solver->materials[0].rest==values[0].rest)
+        // On entry to a pool the existing motion buffers still contain the
+        // adaptive query positions and bounds. Only the contact layout changes.
+        const bool joining=grouped && solver && solver->faces.empty();
+        if(solver && !joining && solver->capacity==capacity && solver->materials.size()==count && solver->materials[0].rest==values[0].rest)
         {
             if(!std::memcmp(solver->materials.begin(),values.begin(),count*sizeof(SurfaceMaterial))) return true;
             if(!pass.begin() || !solver->simulation.refreshMaterials(pass.cmd,solver->slots,values) || !pass.finish()) return false;
@@ -262,7 +265,7 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         next->materials.swap(values);
         next->slots.swap(topology.slots);
         next->capacity=capacity;
-        resetHistory=true;
+        if(!joining || solver->materials[0].rest!=next->materials[0].rest) resetHistory=true;
         PX_DELETE(solver);
         solver=next;
         return true;
@@ -474,16 +477,30 @@ struct SceneSurfaces::Group : PxUserAllocated
         PX_DELETE(pool);
         for(Frame* f:members) PX_DELETE(f);
     }
-    bool init(const PxArray<PxDeformableSurface*>& actors)
+    bool init(const PxArray<PxDeformableSurface*>& actors,Frame*& single,Group* prior)
     {
-        if(!pass.createCommands() || !members.reserve(actors.size()) || !frames.reserve(actors.size())) return false;
-        for(auto* actor:actors)
+        // Replacing the frame of a surviving cloth reloads the public wake
+        // counter and discards its last adaptive query. Transfer ownership
+        // only once all new allocations have succeeded.
+        PxInlineArray<Frame**,8> keep;
+        if(!pass.createCommands() || !members.resize(actors.size(),nullptr) ||
+           !frames.reserve(actors.size()) || !keep.resize(actors.size(),nullptr)) return false;
+        for(PxU32 i=0;i<actors.size();++i)
         {
-            Frame* f=PX_NEW(Frame)(*static_cast<NpDeformableSurface*>(actor));
-            if(!f) return false;
-            members.pushBack(f);
-            f->grouped=true;
-            if(!f->init() || &f->state.ctx!=&pass.ctx) return false;
+            auto* actor=static_cast<NpDeformableSurface*>(actors[i]);
+            if(&actor->vulkan().ctx!=&pass.ctx) return false;
+            if(single && &single->actor==actor) keep[i]=&single;
+            else if(prior && i<prior->members.size() && &prior->members[i]->actor==actor) keep[i]=&prior->members[i];
+            else if(prior)
+                for(auto& f:prior->members) if(&f->actor==actor) { keep[i]=&f; break; }
+            if(keep[i]) continue;
+            members[i]=PX_NEW(Frame)(*actor);
+            if(!members[i] || !members[i]->init()) return false;
+        }
+        for(PxU32 i=0;i<actors.size();++i)
+        {
+            if(keep[i]) PxSwap(members[i],*keep[i]);
+            members[i]->grouped=true;
         }
         return true;
     }
@@ -524,7 +541,7 @@ struct SceneSurfaces::Group : PxUserAllocated
     bool prepare(NpScene& scene,SceneSurfaces& owner,bool temporal,float dt)
     {
         vertices=0;
-        bool changed=false;
+        bool changed=!pool;
         frames.clear();
         for(auto* f:members)
         {
@@ -825,8 +842,20 @@ struct SceneSurfaces::Group : PxUserAllocated
 SceneSurfaces::~SceneSurfaces() { PX_DELETE(bridge); PX_DELETE(group); PX_DELETE(frame); }
 void SceneSurfaces::remove(NpDeformableSurface& actor)
 {
-    PX_DELETE(group);
-    group=nullptr;
+    if(group)
+    {
+        for(PxU32 i=0;i<group->members.size();++i)
+        {
+            if(&group->members[i]->actor!=&actor) continue;
+            PX_DELETE(group->pool);
+            group->pool=nullptr;
+            group->frames.clear();
+            PX_DELETE(group->members[i]);
+            group->members.replaceWithLast(i);
+            if(group->members.empty()) { PX_DELETE(group); group=nullptr; }
+            break;
+        }
+    }
     if(frame && &frame->actor==&actor) { PX_DELETE(frame); frame=nullptr; }
 }
 bool SceneSurfaces::capture(NpScene& scene,NpDeformableSurface& actor,bool tgs,float dt,bool dynamicBodies)
@@ -850,7 +879,7 @@ bool SceneSurfaces::capture(NpScene& scene,NpDeformableSurface& actor,bool tgs,f
         if(!group || group->members.size()!=count)
         {
             Group* next=PX_NEW(Group)(state.ctx);
-            if(!next || !next->init(actors)) { PX_DELETE(next); return false; }
+            if(!next || !next->init(actors,frame,group)) { PX_DELETE(next); return false; }
             PX_DELETE(frame);
             frame=nullptr;
             PX_DELETE(group);

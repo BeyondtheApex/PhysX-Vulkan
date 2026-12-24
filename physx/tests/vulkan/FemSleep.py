@@ -129,13 +129,41 @@ def check_late(path):
     print("FEM late insertion controls passed")
 
 
+def check_transition(path):
+    with path.open("rb") as src:
+        for mode in range(4, 16):
+            for sibling in (44, 72):
+                width = 72 if mode & 2 else 44
+                a = []
+                peer = []
+                for frame in range(16):
+                    present = frame >= 1 if mode < 8 else (frame == 0 or (mode >= 12 and frame >= 2))
+                    record = Struct("<%df" % (width + (sibling if present else 0)))
+                    row = record.unpack(src.read(record.size))
+                    require(all(isfinite(x) for x in row), (mode, frame, "nonfinite state"))
+                    a.append(row[:width])
+                    if present:
+                        peer.append(row[width:])
+                key = mode, sibling
+                require(a[2][-1] == 0 and a[3][-1] == 1, (key, "sleep delayed by peer"))
+                require(all(a[i] == a[3] for i in range(4, 12)), (key, "sleeping state changed"))
+                require(a[12][-1] == 0 and a[12][1] < a[11][1], (key, "manual wake"))
+                require(all(row[-1] == 0 for row in peer), (key, "peer asleep"))
+                if len(peer) > 1:
+                    require(peer[-1][0] > peer[0][0], (key, "peer stopped"))
+        require(src.tell() == 146624 and not src.read(1), "wrong file size")
+    print("FEM registration transitions passed")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path)
-    parser.add_argument("--suite", choices=("base", "anchor", "detached", "particles", "late"), default="base")
+    parser.add_argument("--suite", choices=("base", "anchor", "detached", "particles", "late", "transition"), default="base")
     args = parser.parse_args()
     if args.suite == "base":
         check(args.capture)
+    elif args.suite == "transition":
+        check_transition(args.capture)
     elif args.suite == "late":
         check_late(args.capture)
     elif args.suite == "particles":
