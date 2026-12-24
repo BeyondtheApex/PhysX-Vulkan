@@ -24,7 +24,7 @@ static void invalidateDirectVelocity(Sc::BodySim* sim, PxU32 mask, bool reset = 
 
 static void preserveDirectMass(Sc::BodySim* sim)
 {
-	if(sim && !sim->isArticulationLink() && sim->getScene().isUsingVulkanDynamics())
+	if(sim && sim->getScene().isUsingVulkanDynamics())
 		vk::preserveDirectMass(*sim->getScene().getDynamicsContext(), *sim);
 }
 #endif

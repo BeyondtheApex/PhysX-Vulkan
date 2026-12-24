@@ -50,6 +50,7 @@ bool SceneArticulationUpdate::init()
 // transaction slot, claimed only if its tree is selected on device.
 bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneShapes& shapes,const Params& p)
 {
+    if(p.operation && !registry.mass.valid()) return false;
     auto* words=static_cast<PxU32*>(packet.mapped);
     PxMemZero(words,16*size_t(p.output));
     PxU32 first=0;
@@ -77,8 +78,9 @@ bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneSh
             PxMemCopy(out+12,&local.p,12);
             PxMemCopy(out+16,&c.angularVelocity,12);
             PxMemCopy(out+20,&c.linearVelocity,12);
-            if(p.operation) PxMemCopy(out+24,&c.inverseMass,4);
-            if(p.operation==2 || p.operation==3) PxMemCopy(out+28,&c.inverseInertia,12);
+            const auto* prior=p.operation?registry.mass.find(&c):nullptr;
+            if(p.operation) PxMemCopy(out+24,prior?&prior->inverse:&c.inverseMass,4);
+            if(p.operation==2 || p.operation==3) PxMemCopy(out+28,prior?&prior->inertia:&c.inverseInertia,12);
             if(!j)
             {
                 out[25]=(e.owner->getCore().getCore().flags & PxArticulationFlag::eFIX_BASE)?0:6;

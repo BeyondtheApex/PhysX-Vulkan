@@ -72,6 +72,10 @@ PX_C_EXPORT PX_PHYSX_CORE_API bool PxGetVulkanArticulationData(
 // Each selected ID must occur once. Unused tail records and structure
 // padding are ignored. A validation failure rejects the whole transaction.
 // See PxVulkanRigidWrite for completion and binary semaphore ownership.
+// Link force, link torque and articulation computations use the device
+// mass and inertia from the last successful step. SDK property edits
+// become visible at the next step. Newly inserted trees use current SDK
+// properties until then.
 struct PxVulkanArticulationWrite
 {
     VkBuffer indices = VK_NULL_HANDLE;

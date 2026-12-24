@@ -354,6 +354,11 @@ public:
     void preserveDirectMass(const Sc::BodySim& body)
     {
         const auto& c=body.getBodyCore().getCore();
+        if(body.isArticulationLink())
+        {
+            if(auto* tree=body.getArticulation()) articulations.reader.rememberMass(*tree,c);
+            return;
+        }
         sceneBodies.rememberMass(body.getNodeIndex().index(),c.inverseMass,c.inverseInertia);
     }
     void invalidateDirectVelocity(Sc::BodySim& body,PxU32 mask,bool reset)
@@ -428,7 +433,10 @@ public:
         // A recoverable FEM overflow has no published state. The retry
         // must still see the previous device mass and inertia.
         if(!femOverflow && !hasBroadPhaseError(bp))
+        {
             sceneBodies.flushMass(mIslandManager.getAccurateIslandSim().getNbNodes());
+            articulations.reader.flushMass();
+        }
     }
     void updateScene(PxReal dt,const PxVec3& gravity)
     {

@@ -33,6 +33,7 @@ bool SceneArticulationWrite::prepare(const SceneArticulationRead& registry,const
     auto* words=static_cast<PxU32*>(packet.mapped);
     PxMemZero(words,size_t(used)*4);
     const PxU32 t=p.type;
+    if((t==8 || t==9) && !registry.mass.valid()) return false;
     for(PxU32 id=0;id<p.capacity;++id)
     {
         auto* owner=registry.objects[id].owner;
@@ -70,11 +71,12 @@ bool SceneArticulationWrite::prepare(const SceneArticulationRead& registry,const
             for(PxU32 j=0;j<n;++j)
             {
                 const auto& c=*d.getLink(j).bodyCore;
-                if(t==8) PxMemCopy(aux+j,&c.inverseMass,4);
+                const auto* prior=registry.mass.find(&c);
+                if(t==8) PxMemCopy(aux+j,prior?&prior->inverse:&c.inverseMass,4);
                 else
                 {
                     PxMemCopy(aux+7*j,&c.body2World.q,16);
-                    PxMemCopy(aux+7*j+4,&c.inverseInertia,12);
+                    PxMemCopy(aux+7*j+4,prior?&prior->inertia:&c.inverseInertia,12);
                 }
             }
         }

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "SceneRead.h"
+#include "DirectMass.h"
 
 namespace physx {
+struct PxsBodyCore;
 namespace Sc { class ArticulationSim; }
 namespace vk {
 class SceneArticulations;
@@ -20,8 +22,11 @@ class SceneArticulationRead final : public SceneReadPass
         // Offsets into the last validated download. Only a sleeping
         // transition whose island stayed active can resume these values.
         PxU64 resumeLinks=0,resumeJoints=0;
+        PxU64 inserted=0;
     };
     PxArray<Entry> objects;
+    DirectMass<const PxsBodyCore*> mass;
+    PxU64 generation=0;
     bool needsUpdate=false;
     PxU32 freeHead=PX_MAX_U32;
     PxArticulationGPUAPIMaxCounts limits;
@@ -37,6 +42,8 @@ class SceneArticulationRead final : public SceneReadPass
 public:
     explicit SceneArticulationRead(Context& ctx) : SceneReadPass(ctx) {}
     bool track(Sc::ArticulationSim&,bool added);
+    void rememberMass(Sc::ArticulationSim&,const PxsBodyCore&);
+    void flushMass() { mass.flush(); ++generation; }
     void publish(Sc::ArticulationSim&,PxU32 slot);
     const PxArticulationGPUAPIMaxCounts& counts() const { return limits; }
     bool nextFrame();

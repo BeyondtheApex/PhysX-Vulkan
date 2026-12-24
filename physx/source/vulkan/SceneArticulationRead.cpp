@@ -34,6 +34,11 @@ bool SceneArticulationRead::track(Sc::ArticulationSim& owner,bool added)
     if(!added)
     {
         if(id>=objects.size() || objects[id].owner!=&owner) return false;
+        if(!mass.empty())
+        {
+            auto& d=owner.getArticulationData();
+            for(PxU32 j=0;j<d.getLinkCount();++j) mass.discard(d.getLink(j).bodyCore);
+        }
         objects[id]={nullptr,freeHead,false};
         freeHead=id;
         id=PX_MAX_U32;
@@ -51,6 +56,7 @@ bool SceneArticulationRead::track(Sc::ArticulationSim& owner,bool added)
         id=n;
     }
     objects[id]={&owner,PX_MAX_U32,false};
+    objects[id].inserted=generation;
     auto& d=owner.getArticulationData();
     limits.maxDofs=PxMax(limits.maxDofs,d.getDofs());
     limits.maxLinks=PxMax(limits.maxLinks,d.getLinkCount());
@@ -61,6 +67,14 @@ bool SceneArticulationRead::track(Sc::ArticulationSim& owner,bool added)
     for(PxU32 i=0;i<d.getSpatialTendonCount();++i)
         limits.maxSpatialTendonAttachments=PxMax(limits.maxSpatialTendonAttachments,d.getSpatialTendon(i)->getNumAttachments());
     return true;
+}
+
+void SceneArticulationRead::rememberMass(Sc::ArticulationSim& owner,const PxsBodyCore& core)
+{
+    const PxU32 id=owner.getCore().getCore().gpuRemapIndex;
+    // A newly registered tree has no uploaded link properties yet.
+    if(id<objects.size() && objects[id].owner==&owner && objects[id].inserted!=generation)
+        mass.remember(&core,core.inverseMass,core.inverseInertia);
 }
 
 void SceneArticulationRead::publish(Sc::ArticulationSim& owner,PxU32 slot)

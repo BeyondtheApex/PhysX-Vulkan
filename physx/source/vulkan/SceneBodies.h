@@ -2,7 +2,7 @@
 #pragma once
 #include "ComputePass.h"
 #include "foundation/PxBitMap.h"
-#include "foundation/PxHashMap.h"
+#include "DirectMass.h"
 #include "TgsFrame.h"
 
 namespace physx { namespace vk {
@@ -73,38 +73,27 @@ public:
     {
         if(!(kinematic[node].mask&=~mask)) kinematic.erase(node);
     }
-    // CUDA single-attribute force and torque requests read the previous
-    // device inverse mass and inertia until the next simulation upload.
-    // Keep only the first pre-edit value per changed actor in that interval.
-    struct DeviceMass { PxReal inverse; PxVec3 inertia; };
     void rememberMass(PxU32 node,PxReal inverse,const PxVec3& inertia)
     {
-        if(!massValid || node>=uploadedNodes || reused.boundedTest(node) || mass.find(node)) return;
-        massValid=mass.reserve(2*(mass.size()+1));
-        if(massValid) mass.insert(node,{inverse,inertia});
+        if(node<uploadedNodes && !reused.boundedTest(node)) mass.remember(node,inverse,inertia);
     }
-    bool hasMassSnapshot() const { return massValid; }
-    const DeviceMass* priorMass(PxU32 node) const
-    {
-        const auto* entry=mass.size()?mass.find(node):nullptr;
-        return entry?&entry->second:nullptr;
-    }
-    void discardMass(PxU32 node) { if(mass.size()) mass.erase(node); }
+    bool hasMassSnapshot() const { return mass.valid(); }
+    const DeviceMass* priorMass(PxU32 node) const { return mass.find(node); }
+    void discardMass(PxU32 node) { mass.discard(node); }
     void registerBody(PxU32 node)
     {
         // A fresh actor has no device state. Only reused node IDs need
         // a marker; initial population and appended IDs need no storage.
         if(node>=uploadedNodes) return;
-        if(!reused.growAndSet(node)) massValid=false;
+        if(!reused.growAndSet(node)) mass.invalidate();
         else hasReused=true;
     }
     void flushMass(PxU32 nodes)
     {
-        if(mass.size()) mass.clear();
+        mass.flush();
         if(hasReused) reused.clear();
         hasReused=false;
         uploadedNodes=nodes;
-        massValid=true;
     }
     explicit SceneBodies(Context& ctx) : exchange(ctx) {}
     ~SceneBodies();
@@ -135,9 +124,9 @@ public:
     PxU32 uploadedRows() const { return rows; }
 private:
     PxHashMap<PxU32,KinematicVelocity> kinematic{0};
-    PxHashMap<PxU32,DeviceMass> mass{0};
+    DirectMass<PxU32> mass;
     PxBitMap reused;
     PxU32 uploadedNodes=0;
-    bool massValid=true,hasReused=false;
+    bool hasReused=false;
 };
 } }
