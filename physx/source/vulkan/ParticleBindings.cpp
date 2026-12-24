@@ -109,6 +109,23 @@ bool ParticleBindings::recordMain(VkCommandBuffer cmd,const ParticleStep& step)
 bool ParticleBindings::prepare(VkCommandBuffer cmd,const ParticleStep& step,
     const ParticleBounds::Leaf* leaf,const ParticleBounds::Input* diffuseInput)
 {
+    if(predicted)
+    {
+        // The same command buffer was submitted and fenced before scene
+        // broad phase. Keep its gathered data and refresh only solve inputs.
+        auto& sim=simulation;
+        if(!pending || !leaf || cmd!=sim.recording || sim.prepared.views!=step.views ||
+           !sim.transfers[sim.next].resume(cmd,leaf->status,slices.begin(),size())) return false;
+        auto& p=sim.prepared;
+        p.motion=step.motion;
+        p.iterations=step.iterations;
+        p.primitives=step.primitives;
+        p.diffusePrimitives=step.diffusePrimitives;
+        p.constraints=step.constraints;
+        sim.sceneStatus=leaf->status;
+        predicted=false;
+        return true;
+    }
     if(pending || !slices.resize(size()) || !spray.slices.reserve(diffuse.size())) return false;
     spray.slices.clear();
     PxU32 first=0;
@@ -170,7 +187,7 @@ bool ParticleBindings::prepare(VkCommandBuffer cmd,const ParticleStep& step,
 bool ParticleBindings::complete(bool submitted,PxU32& status)
 {
     if(!pending) return false;
-    pending=false;
+    pending=predicted=false;
     const bool success=simulation.complete(submitted,status);
     if(success) changed=false;
     for(PxU32 i=0;i<size();++i)

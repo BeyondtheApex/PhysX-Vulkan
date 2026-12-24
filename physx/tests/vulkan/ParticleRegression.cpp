@@ -514,6 +514,8 @@ bool test(vk::Context& ctx,std::ifstream& input,const char* reference)
 }
 }
 
+bool particlePublicScenes(PxPhysics&,PxVulkanContext&,const char*);
+
 int main(int argc,char** argv)
 {
     if(!regressionDevice::parse(argc,argv,2)) return 2;
@@ -530,7 +532,7 @@ int main(int argc,char** argv)
     if(!ctx) return 5;
     regressionDevice::report(*ctx);
     auto* physics=PxCreatePhysics(PX_PHYSICS_VERSION,*foundation,PxTolerancesScale());
-    const bool ok=physics && test(static_cast<vk::Context&>(*ctx),input,argv[1]);
+    const bool ok=physics && particlePublicScenes(*physics,*ctx,argv[1]) && test(static_cast<vk::Context&>(*ctx),input,argv[1]);
     if(physics) physics->release();
     ctx->release();
     foundation->release();

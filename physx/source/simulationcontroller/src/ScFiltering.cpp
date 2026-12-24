@@ -63,7 +63,7 @@ static PxFilterObjectAttributes getFilterObjectAttributes(const ShapeSimBase& sh
 	}
 	else
 	{
-	#if PX_SUPPORT_GPU_PHYSX
+	#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 		// For deformables and particle system, the bodySim is set to null
 		if(actorSim.isDeformableSurface())
 		{
@@ -188,7 +188,7 @@ static void filterRbCollisionPairSecondStage(FilterInfo& filterInfo, const Filte
 					{
 						a = sim.getActor().getPxActor();
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 						if(PxGetFilterObjectType(fa)==PxFilterObjectType::ePARTICLESYSTEM)
 							return NULL;	// Particle system does not have a valid shape so set it to null
 #endif
@@ -393,7 +393,7 @@ static bool filterRbCollisionPairShared(	FilterInfo& filterInfo, bool& isNonRigi
 
 	if(runAllTests)
 	{
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 		if(filterType0==PxFilterObjectType::ePARTICLESYSTEM && filterType1==PxFilterObjectType::ePARTICLESYSTEM)
 			return createFilterInfo(filterInfo, PxFilterFlag::eKILL);
 #endif

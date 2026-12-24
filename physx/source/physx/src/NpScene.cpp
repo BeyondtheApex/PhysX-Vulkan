@@ -1708,6 +1708,11 @@ bool NpScene::addParticleSystem(PxPBDParticleSystem& particleSystem)
 	if(!mScene.isUsingVulkanDynamics() || &vk::dynamicsDevice(*mScene.getDynamicsContext()) != &state.bindings.context())
 		return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Particle system requires the same Vulkan dynamics device.");
 	if(!mPBDParticleSystems.insert(&particleSystem)) return false;
+	if(!vk::addParticleVolume(mScene,particleSystem))
+	{
+		mPBDParticleSystems.erase(&particleSystem);
+		return false;
+	}
 	actor.setNpScene(this);
 	state.gpuIndex = mVulkanParticleIds.getNewID();
 	state.bindings.sceneGuard = &mIsAPIWriteForbidden;
@@ -1745,6 +1750,7 @@ void NpScene::removeParticleSystem(PxPBDParticleSystem& particleSystem, bool /*w
 {
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 	auto& actor = static_cast<NpPBDParticleSystem&>(particleSystem);
+	vk::removeParticleVolume(*mScene.getDynamicsContext(),particleSystem);
 	mVulkanParticleIds.deferredFreeID(actor.vulkan().gpuIndex);
 	actor.vulkan().gpuIndex = PX_MAX_U32;
 	actor.vulkan().bindings.sceneGuard = nullptr;
@@ -2950,10 +2956,13 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 			syncMaterialEvents();
 			if(!vk::captureParticles(*mScene.getDynamicsContext(),*this,
 				mPBDParticleSystems.getEntries(),mPBDParticleSystems.size(),
-				mRigidStatics.size() || mRigidDynamics.size() || mArticulations.size()))
+				mRigidStatics.size() || mRigidDynamics.size() || mArticulations.size(),elapsedTime))
 				return false;
 			if(!vk::updateArticulations(*mScene.getDynamicsContext(),*this,NULL,NULL))
+			{
+				vk::cancelParticles(*mScene.getDynamicsContext());
 				return outputError<PxErrorCode::eINTERNAL_ERROR>(__LINE__, "Vulkan articulation pre-simulation update failed.");
+			}
 		}
 #endif
 	

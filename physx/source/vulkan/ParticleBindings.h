@@ -45,6 +45,8 @@ class ParticleBindings
     PX_NOCOPY(ParticleBindings)
     Context& ctx;
     friend class ParticleBatch;
+    friend struct SceneParticles;
+    bool predicted=false;
     friend class ParticleIsland;
     ParticleSimulation simulation;
     ParticleDiffuse spray;

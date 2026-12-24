@@ -1,9 +1,168 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneParticles.h"
+#include "SceneDynamics.h"
 #include "NpPBDParticleSystem.h"
 #include "NpScene.h"
+#include "ScGpuActorSim.h"
+#include "ScShapeInteraction.h"
+#include "PxsSimpleIslandManager.h"
+#include "PxsContactManager.h"
+#include "PxsRigidBody.h"
+#include "PxsContext.h"
+#include "BpAABBManagerBase.h"
 
 namespace physx { namespace vk {
+namespace {
+bool reserve(Context& ctx,Buffer& b,PxU64 bytes,bool host=false)
+{
+    if(bytes>ctx.properties.limits.maxStorageBufferRange) return false;
+    if(b.handle && b.size>=bytes) return true;
+    Buffer next;
+    if(!next.create(ctx,bytes,host)) return false;
+    b.destroy(ctx.device);
+    b=next;
+    return true;
+}
+}
+
+// A real scene element owns the filter-pair ID, overlap lifetime and
+// particle edge in the same island graph as the rigid actors.
+class ParticleVolume final : public Sc::GPUActorSim
+{
+    NpPBDParticleSystem& actor;
+    Buffer shapes,contacts,spray,rows;
+    ParticlePrimitiveBatch primary={},diffuse={};
+    ParticleConstraintBatch constraints={};
+public:
+    PxArray<ParticlePrimitive> candidates;
+    explicit ParticleVolume(Sc::Scene& scene,NpPBDParticleSystem& owner)
+        :GPUActorSim(scene,owner.getCore(),&owner.getCore().getShapeCore()),actor(owner)
+    {
+        auto& islands=*scene.getSimpleIslandManager();
+        mNodeIndex=islands.addNode(false,false,IG::Node::ePARTICLESYSTEM_TYPE,this);
+        islands.activateNode(mNodeIndex);
+    }
+    ~ParticleVolume() override
+    {
+        destroyLowLevelVolume();
+        getScene().getSimpleIslandManager()->removeNode(mNodeIndex);
+        mCore.setSim(nullptr);
+        const auto device=actor.vulkan().bindings.context().device;
+        shapes.destroy(device);
+        contacts.destroy(device);
+        spray.destroy(device);
+        rows.destroy(device);
+    }
+    PxActor* getPxActor() const override { return &actor; }
+    bool update(const PxU32* leaf)
+    {
+        candidates.clear();
+        if(!leaf || !leaf[15] || actor.getCore().getFlags()&PxParticleFlag::eDISABLE_RIGID_COLLISION)
+        {
+            destroyLowLevelVolume();
+            return true;
+        }
+        PxBounds3 bounds;
+        PxMemCopy(&bounds,leaf+8,sizeof(bounds));
+        if(!bounds.isValid() || bounds.isEmpty()) return false;
+        const PxU32 id=mShapeSim.getElementID();
+        auto& scene=getScene();
+        scene.getBoundsArray().setBounds(bounds,id);
+        if(!mShapeSim.isInBroadPhase())
+        {
+            if(!scene.getLowLevelContext()->getTransformCache().initEntry(id)) return false;
+            addToAABBMgr(Bp::FilterType::PARTICLESYSTEM);
+            if(!mShapeSim.isInBroadPhase()) return false;
+            scene.getLowLevelContext()->getTransformCache().setTransformCache(PxTransform(PxIdentity),0,id);
+        }
+        else
+        {
+            scene.updateContactDistance(id,mShapeSim.getContactOffset());
+            scene.getAABBManager()->getChangedAABBMgActorHandleMap().growAndSet(id);
+        }
+        return true;
+    }
+    bool bind(const Buffer& table,PxU32 nodes,PxU32 slots,PxU32 capacity)
+    {
+        const PxU32 count=candidates.size();
+        if(!count) return true;
+        auto& state=actor.vulkan();
+        auto& ctx=state.bindings.context();
+        auto& step=state.step;
+        const PxU32 live=state.current.nbParticles;
+        const PxU32 limit=PxU32(PxMin(PxU64(capacity),PxU64(count)*live));
+        const PxU64 bytes=PxU64(count)*sizeof(ParticlePrimitive);
+        if(!reserve(ctx,shapes,bytes,true) ||
+           !reserve(ctx,contacts,4*ParticlePrimitives::words(live,limit)) ||
+           !reserve(ctx,rows,4*ParticleConstraintBatch::words(limit,slots))) return false;
+        PxMemCopy(shapes.mapped,candidates.begin(),size_t(bytes));
+        primary={shapes,count,contacts,limit};
+        constraints={table,rows,nodes,slots,0};
+        step.primitives=&primary;
+        step.constraints=&constraints;
+        const PxU32 extra=state.current.maxDiffuseParticles;
+        if(extra)
+        {
+            const PxU32 d=PxU32(PxMin(PxU64(capacity),PxU64(count)*extra));
+            if(!reserve(ctx,spray,4*ParticlePrimitives::words(extra,d))) return false;
+            diffuse={shapes,count,spray,d};
+            step.diffusePrimitives=&diffuse;
+        }
+        return true;
+    }
+};
+
+bool addParticleVolume(Sc::Scene& scene,PxPBDParticleSystem& user)
+{
+    auto& actor=static_cast<NpPBDParticleSystem&>(user);
+    actor.vulkan().volume=PX_NEW(ParticleVolume)(scene,actor);
+    return actor.vulkan().volume!=nullptr;
+}
+
+void detachVolume(PxPBDParticleSystem& user)
+{
+    auto& actor=static_cast<NpPBDParticleSystem&>(user);
+    PX_DELETE(actor.vulkan().volume);
+    actor.vulkan().volume=nullptr;
+}
+
+bool SceneParticles::collect(const PxsContactManager& cm,PxsContext& ll)
+{
+    const auto& unit=cm.getWorkUnit();
+    if(!(unit.mFlags&PxcNpWorkUnitFlag::eDETECT_DISCRETE_CONTACT)) return true;
+    auto* pair=cm.getShapeInteraction();
+    if(!pair) return false;
+    const bool first=pair->getActor0().isParticleSystem()!=0;
+    auto& volume=static_cast<ParticleVolume&>(first?pair->getActor0():pair->getActor1());
+    auto& shape=first?pair->getShape1():pair->getShape0();
+    auto& owner=shape.getActor();
+    if(!predicted || owner.getActorType()==PxActorType::eARTICULATION_LINK) return false;
+    const auto& g=shape.getCore().getGeometry();
+    PxVec3 size(0);
+    switch(g.getType())
+    {
+        case PxGeometryType::ePLANE: break;
+        case PxGeometryType::eSPHERE: size.x=static_cast<const PxSphereGeometry&>(g).radius; break;
+        case PxGeometryType::eBOX: size=static_cast<const PxBoxGeometry&>(g).halfExtents; break;
+        case PxGeometryType::eCAPSULE:
+        {
+            auto& c=static_cast<const PxCapsuleGeometry&>(g);
+            size=PxVec3(c.halfHeight,c.radius,0);
+            break;
+        }
+        default: return false;
+    }
+    const PxU32 id=shape.getElementID();
+    const PxTransform& pose=ll.getTransformCache().getTransformCache(id).transform;
+    auto& list=volume.candidates;
+    if(list.size()==list.capacity() &&
+       (list.size()>PX_MAX_U32/2 || !list.reserve(PxMax(8u,2*list.size())))) return false;
+    list.pushBack(ParticlePrimitive{PxVec4(pose.p,shape.getContactOffset()),PxVec4(pose.q.x,pose.q.y,pose.q.z,pose.q.w),
+        PxVec4(size,shape.getRestOffset()),PxU32(g.getType()),id,owner.isStaticRigid()?PX_MAX_U32:owner.getNodeIndex().index(),0});
+    contacts=true;
+    return true;
+}
+
 namespace {
 bool reject(const char* reason)
 {
@@ -14,7 +173,9 @@ bool reject(const char* reason)
 
 bool SceneParticles::capture(NpScene& scene,PxPBDParticleSystem* const* list,PxU32 count,bool rigid)
 {
+    cancel();
     systems.clear();
+    contacts=needsPrediction=false;
     positions=velocities=0;
     if(!systems.reserve(count)) return reject("cannot allocate the system list");
     for(PxU32 i=0;i<count;++i)
@@ -24,8 +185,10 @@ bool SceneParticles::capture(NpScene& scene,PxPBDParticleSystem* const* list,PxU
         const auto& core=actor.getCore();
         const auto& data=core.getShapeCore().getLLCore();
         if(data.mCallback) return reject("CUDA particle callbacks require Vulkan interop");
-        if(rigid && !(data.mFlags&PxParticleFlag::eDISABLE_RIGID_COLLISION))
-            return reject("particle-rigid contact response is not yet connected");
+        if(!state.volume) return reject("missing scene volume");
+        if(rigid && state.bindings.size() && !(data.mFlags&PxParticleFlag::eDISABLE_RIGID_COLLISION))
+            needsPrediction=true;
+        else if(!state.volume->update(nullptr)) return false;
         positions=PxMax(positions,PxU32(data.solverIterationCounts)&255u);
         velocities=PxMax(velocities,PxU32(data.solverIterationCounts)>>8);
         if(!state.bindings.size() && !state.callback && !state.previous.hasState) continue;
@@ -64,10 +227,10 @@ bool SceneParticles::capture(NpScene& scene,PxPBDParticleSystem* const* list,PxU
     return true;
 }
 
-bool SceneParticles::run(ComputePass& owner,const Buffer& leaves,const Buffer& status,const PxVec3& gravity,
-                         float dt,bool tgs,bool substeps,PxU32& error)
+bool SceneParticles::configure(const Buffer& status,const PxVec3& gravity,
+                         float dt,bool tgs,bool substeps)
 {
-    PxArray<ParticleBatch::Entry> entries;
+    entries.clear();
     if(!entries.reserve(systems.size())) return false;
     bool callbacks=false;
     for(auto* s:systems) if(s->callback) callbacks=true;
@@ -102,6 +265,11 @@ bool SceneParticles::run(ComputePass& owner,const Buffer& leaves,const Buffer& s
         if(!v.nbParticleBuffers) continue;
         entries.pushBack(ParticleBatch::Entry{s->bindings,step,entries.size()});
     }
+    return true;
+}
+
+bool SceneParticles::begin(ComputePass& owner,const Buffer& status)
+{
     if(!owner.begin()) return false;
     vkCmdFillBuffer(owner.cmd,status.handle,0,4,0);
     for(auto* s:systems)
@@ -111,25 +279,99 @@ bool SceneParticles::run(ComputePass& owner,const Buffer& leaves,const Buffer& s
         before.status=status.handle;
         if(!recordParticleEvent(owner.cmd,*s->callback,&PxVulkanParticleSystemCallback::onBegin,before)) return false;
     }
-    const bool populated=entries.size()!=0;
-    if(populated && !batch.recordIndependent(owner.cmd,owner.ctx,leaves,status,entries.begin(),entries.size())) return false;
+    return true;
+}
+
+bool SceneParticles::predict(ComputePass& owner,const Buffer& leaves,const Buffer& status,const PxVec3& gravity,
+                             float dt,bool tgs,bool substeps)
+{
+    if(!configure(status,gravity,dt,tgs,substeps) || !begin(owner,status)) return false;
+    predicted=true;
+    for(const auto& entry:entries)
+    {
+        ParticleBounds::Leaf leaf={leaves,status,entry.leaf};
+        if(!entry.system.prepare(owner.cmd,entry.step,&leaf)) return false;
+        entry.system.predicted=true;
+    }
+    particleEventBarrier(owner.cmd);
+    if(!owner.finish() || *static_cast<const PxU32*>(status.mapped)) return false;
+    const auto* words=static_cast<const PxU32*>(leaves.mapped);
+    for(auto* s:systems)
+    {
+        if(!s->current.nbParticleBuffers) continue;
+        if(!s->volume->update(words)) return false;
+        words+=16;
+    }
+    return true;
+}
+
+bool SceneParticles::bind(PxU32 nodes,PxU32 slots,const IG::IslandSim* sim)
+{
+    if(!contacts) return true;
+    const PxU64 bytes=4*ParticleConstraintBatch::bodyWords(nodes,slots,0);
+    Buffer& input=sim?prescribed:table;
+    if(!reserve(ctx,input,bytes,sim!=nullptr)) return false;
+    if(sim)
+    {
+        // With no dynamic bodies there is no rigid iteration pass. Supply
+        // the same prescribed inputs as TgsFrame, including slot zero.
+        auto* data=static_cast<PxU32*>(input.mapped);
+        PxMemZero(data,size_t(bytes));
+        for(PxU32 i=1;i<slots;++i)
+        {
+            const auto id=sim->getActiveKinematics()[i-1];
+            if(id.index()>=nodes || !sim->getNode(id).isKinematic()) return false;
+            const auto& core=static_cast<PxsRigidBody*>(sim->getObject(id,IG::Node::eRIGID_BODY_TYPE))->getCore();
+            const PxU32 entry[]={i,1,PX_MAX_U32,0};
+            PxMemCopy(data+4*id.index(),entry,sizeof(entry));
+            auto* body=data+4*nodes+32*i;
+            PxMemCopy(body,&core.body2World.p,sizeof(PxVec3));
+            body[7]=core.lockFlags;
+            PxMemCopy(body+16,&core.linearVelocity,sizeof(PxVec3));
+            PxMemCopy(body+20,&core.angularVelocity,sizeof(PxVec3));
+        }
+    }
+    for(auto* s:systems)
+        if(!s->volume->bind(input,nodes,slots,limit)) return false;
+    return true;
+}
+
+bool SceneParticles::post(VkCommandBuffer cmd)
+{
     for(auto* s:systems)
     {
         s->current.hasState=true;
-        if(s->callback && !recordParticleEvent(owner.cmd,*s->callback,&PxVulkanParticleSystemCallback::onPostSolve,s->current))
-        {
-            if(populated) batch.complete(false,error);
+        if(s->callback && !recordParticleEvent(cmd,*s->callback,&PxVulkanParticleSystemCallback::onPostSolve,s->current))
             return false;
-        }
     }
-    VkMemoryBarrier barrier={};
-    barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    barrier.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
-    barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
-    vkCmdPipelineBarrier(owner.cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_HOST_BIT,
-                         0,1,&barrier,0,nullptr,0,nullptr);
-    const bool submitted=owner.finish();
-    if(populated ? !batch.complete(submitted,error) : !submitted) return false;
+    particleEventBarrier(cmd);
+    return true;
+}
+
+void SceneParticles::cancel()
+{
+    PxU32 ignored;
+    if(inFlight) island.complete(false,ignored);
+    if(predicted)
+        for(auto* s:systems) if(s->bindings.pending) s->bindings.complete(false,ignored);
+    predicted=inFlight=false;
+}
+
+bool SceneParticles::couple(TgsBodies& owner,const Buffer& leaves,const Buffer& status,const PxVec3& gravity,
+                            float dt,bool tgs,bool substeps,PxU32 nodes,PxU32 slots,const ArticulationIterations* trees)
+{
+    if(!predicted || !bind(nodes,slots) || !configure(status,gravity,dt,tgs,substeps)) return false;
+    if(!island.record(owner,leaves,entries.begin(),entries.size(),positions,velocities,substeps,trees)) return false;
+    inFlight=true;
+    return post(owner.cmd);
+}
+
+bool SceneParticles::complete(bool submitted,const Buffer& leaves,PxU32& error)
+{
+    const bool accepted=inFlight ? island.complete(submitted,error) :
+        entries.size()?batch.complete(submitted,error):submitted;
+    predicted=inFlight=false;
+    if(!accepted) return false;
     // Only the published shape bounds cross the host boundary for PxActor.
     const auto* words=static_cast<const PxU32*>(leaves.mapped);
     for(auto* s:systems)
@@ -146,5 +388,21 @@ bool SceneParticles::run(ComputePass& owner,const Buffer& leaves,const Buffer& s
         words+=16;
     }
     return true;
+}
+
+bool SceneParticles::run(ComputePass& owner,const IG::IslandSim& sim,const Buffer& leaves,const Buffer& status,const PxVec3& gravity,
+                         float dt,bool tgs,bool substeps,PxU32& error)
+{
+    const PxU32 count=sim.getNbActiveKinematics();
+    if(!bind(count?sim.getNbNodes():0,1+count,&sim) || !configure(status,gravity,dt,tgs,substeps)) return false;
+    if(predicted ? !owner.begin() : !begin(owner,status)) return false;
+    if(entries.size() && !batch.recordIndependent(owner.cmd,owner.ctx,leaves,status,entries.begin(),entries.size()))
+        return false;
+    if(!post(owner.cmd))
+    {
+        if(entries.size()) batch.complete(false,error);
+        return false;
+    }
+    return complete(owner.finish(),leaves,error);
 }
 } }

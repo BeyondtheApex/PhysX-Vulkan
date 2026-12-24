@@ -17,7 +17,9 @@ python -I Validate.py
 
 `particle_client.exe` 用公开的粒子系统、场景和缓冲区接口，在 PGS 和 TGS 下分别运行自由运动、成对自碰撞、稀疏及高密度流体。每场 1,024 个粒子，固体运行 8 帧，流体运行 32 帧。每帧读回位置、逆质量、速度和相位。另有 PGS 和 TGS 的五帧回调测试，活跃数依次为 1,024、1,024、0、64、64。回调检查上一帧、求解后和回写后的粒子状态、双向映射与实际邻居。弥散测试各用 14 帧验证喷雾、局部和完整平流，包含生成和存活压缩。弥散记录整体排序以排除 CUDA 并行追加顺序的影响，位置、寿命、速度和重复数全部保留。主粒子保持原序。`particle-scene-v4.trace` 必须与原版 CUDA 参考文件逐字节一致。若出现差异，`result.json` 中的 `first_particle_difference` 会标出求解器、场景、帧号、粒子索引、字段和两边的原始字。帧号从 1 开始，粒子索引从 0 开始。
 
-格式 11 的离线包包含 `particle-primitives.ref`，记录了 65,568 次平面、球、胶囊及盒体接触检测。`particles.exe` 逐位核对命中记录、8,196 个弥散粒子单向修正位置及 8,196 项边界密度，另测接触区间溢出、回滚和重试。形状列表由内部测试提供，尚未覆盖公开混合场景的双向冲量。
+格式 12 的离线包包含 `particle-primitives.ref`，记录了 65,568 次平面、球、胶囊及盒体接触检测。`particles.exe` 逐位核对命中记录、8,196 个弥散粒子单向修正位置及 8,196 项边界密度，另测接触区间溢出、回滚和重试。这组内部测试自行提供形状列表。下一组公开场景测试由粗筛和过滤回调产生列表。
+
+公开场景还要求 `particle-pair-modes-v4.ref`。核对 `Particle public primitives` 的 256 帧球、胶囊和平面接触、`Particle public scene` 的 112 帧盒体接触、`Particle filters` 的 352 帧同配置对照和 32 帧入场前禁用检查，以及 `Particle lifecycle` 的 64 帧休眠、静态和运动学对照及 64 帧重新入场连续性检查。固定版 CUDA 在入场前禁用刚体碰撞仍有响应，Vulkan 的两种顺序均应禁用。重入检查使用 CUDA 不间断轨迹作参考。
 
 同目录还需 `particle-constraints.ref` 和 `particle-box-v2.ref`，内部标记为 `PhysX-4f5f4773/Constraints/2` 和 `PhysX-4f5f4773/Box/2`。`particles.exe` 对照 90,720 次 PGS/TGS 粒子与刚体或连杆接触求解，检查独立累计力、速度增量、空间冲量和稳定分组。另测共享动态刚体、整帧回写、失败回滚和重试。`Particle box: 64 frames` 检查内部绑定的静态及动态盒接触，对照原版 CUDA 公开场景的轴向位置与速度。联合求解需同时出现 `Particle island: 64 frames`、`Particle island rotation: 48 frames` 和 `Particle island rollback: 24 GPU faults`。这三项覆盖刚体与粒子共同迭代、偏心碰撞的旋转和重力、失败后双方保留原状态并重试。报告包含各 8 行 `Constraint link=` 与 `CUDA grouped link=`，以及 `Constraint stable grouping`、`Constraint tile boundaries`、`Constraint wall`、`Shared particle body`。若队列支持时间戳，`Dense particle contacts` 报告 11,340 条密集接触的求解耗时，单位为微秒。
 

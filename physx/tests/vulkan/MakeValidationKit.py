@@ -74,7 +74,11 @@ def main():
     with box.open("rb") as f:
         if box.stat().st_size != 4693 or f.read(21) != b"PhysX-4f5f4773/Box/2\0":
             raise SystemExit("Unexpected particle box reference format")
-    manifest = {"format": 11, "base": BASE, "candidate": candidate,
+    pairs = files["ref/particle-pair-modes-v4.ref"]
+    with pairs.open("rb") as f:
+        if pairs.stat().st_size != 17051 or f.read(27) != b"PhysX-4f5f4773/PairFlags/4\0":
+            raise SystemExit("Unexpected particle filter reference format")
+    manifest = {"format": 12, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

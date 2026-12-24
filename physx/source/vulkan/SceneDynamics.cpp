@@ -3,6 +3,7 @@
 #include "PxsVulkanContactCount.h"
 #include "SceneBodies.h"
 #include "SceneParticles.h"
+#include "NpScene.h"
 #include "SceneArticulations.h"
 #include "SceneRead.h"
 #include "SceneD6Read.h"
@@ -231,7 +232,8 @@ public:
           substeps(desc.flags & PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS),
           pgs(desc.solverType==PxSolverType::ePGS),
           frictionEveryIteration(desc.flags & PxSceneFlag::eENABLE_FRICTION_EVERY_ITERATION),
-          reportAccelerations(desc.flags & PxSceneFlag::eENABLE_BODY_ACCELERATIONS)
+          reportAccelerations(desc.flags & PxSceneFlag::eENABLE_BODY_ACCELERATIONS),
+          particles(np.ctx,desc.gpuDynamicsConfig.maxParticleContacts)
     {
         mMaxSolverConstraintSize=0;
         mSimulationController=NULL;
@@ -252,6 +254,19 @@ public:
                reader.submit(scene,sceneBodies,request,reportsReady,mIslandManager.getAccurateIslandSim().getNbNodes());
     }
     SceneParticles particles;
+    bool predictParticles(float dt,const PxVec3& gravity)
+    {
+        if(!particles.needsPrediction) return true;
+        if(!ready) ready=np.init() && solver.init() && sceneBodies.init();
+        if(!ready || !reserve(ParticleLeaves,64ull*particles.systems.size(),true) || !reserve(ParticleStatus,4,true) ||
+           !particles.predict(solver,buffers[ParticleLeaves],buffers[ParticleStatus],gravity,dt,!pgs,substeps))
+        {
+            particles.cancel();
+            PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"Vulkan particle prediction failed before broad phase.");
+            return false;
+        }
+        return true;
+    }
     vk::Context& deviceContext() { return np.ctx; }
     void trackShape(const PxsShapeCore& shape,bool added) override
     {
@@ -341,17 +356,17 @@ public:
     {
         getForceChangedThresholdStream().clear();
         reportsReady=false;
-        if(hasBroadPhaseError(bp)) return;
+        if(hasBroadPhaseError(bp)) { particles.cancel(); return; }
         mDt=dt;
         mInvDt=1.f/dt;
         mGravity=gravity;
-        if(!ready || !solve()) { fail("rigid island"); return; }
-        if(particles.systems.size())
+        if(!ready || !solve()) { particles.cancel(); fail("rigid island"); return; }
+        if(particles.systems.size() && (!particles.contacts || particles.predicted))
         {
             PxU32 error=0;
-            if(!reserve(ParticleLeaves,64ull*particles.systems.size(),true) || !reserve(ParticleStatus,4) ||
-               !particles.run(solver,buffers[ParticleLeaves],buffers[ParticleStatus],gravity,dt,!pgs,substeps,error))
-                fail("particle solve",error);
+            if(!reserve(ParticleLeaves,64ull*particles.systems.size(),true) || !reserve(ParticleStatus,4,true) ||
+               !particles.run(solver,mIslandManager.getAccurateIslandSim(),buffers[ParticleLeaves],buffers[ParticleStatus],gravity,dt,!pgs,substeps,error))
+            { particles.cancel(); fail("particle solve",error); }
         }
     }
 };
@@ -583,6 +598,13 @@ bool SceneDynamics::collide()
     {
         PxsContactManager* cm=bucket.managers[i];
         const PxcNpWorkUnit& u=cm->getWorkUnit();
+        if(u.getGeomType0()==PxGeometryType::ePARTICLESYSTEM || u.getGeomType1()==PxGeometryType::ePARTICLESYSTEM)
+        {
+            if(!particles.collect(*cm,ll)) { fail("particle shape pair",i); return false; }
+            firstSolver[i]=PX_MAX_U32;
+            bucket.outputs[i]={};
+            continue;
+        }
         if(!(u.mFlags&PxcNpWorkUnitFlag::eDETECT_DISCRETE_CONTACT))
         {
             fail("unsupported contact flags",u.mFlags);
@@ -794,6 +816,7 @@ bool SceneDynamics::collide()
     {
         PxsContactManagerOutput& out=bucket.outputs[i];
         const PxU32 slot=firstSolver[i];
+        if(slot==PX_MAX_U32) continue;
         const PxU32 patchCount=getVulkanPatchCount(out);
         thread->mMaxPatches=PxMax(PxU32(thread->mMaxPatches),patchCount);
         const PxcNpWorkUnit& u=bucket.managers[i]->getWorkUnit();
@@ -899,9 +922,9 @@ bool SceneDynamics::solve()
     sceneShapes.begin();
     const IG::IslandSim& sim=mIslandManager.getAccurateIslandSim();
     for(PxU32 t=IG::Node::eARTICULATION_TYPE+1;t<IG::Node::eTYPE_COUNT;++t)
-        if(sim.getNbActiveNodes(IG::Node::NodeType(t))) { fail("unsupported node",t); return false; }
+        if(t!=IG::Node::ePARTICLESYSTEM_TYPE && sim.getNbActiveNodes(IG::Node::NodeType(t))) { fail("unsupported node",t); return false; }
     for(PxU32 t=IG::Edge::eCONSTRAINT+1;t<IG::Edge::eEDGE_TYPE_COUNT;++t)
-        if(sim.getNbActiveEdges(IG::Edge::EdgeType(t))) { fail("unsupported constraint",t); return false; }
+        if(t!=IG::Edge::ePARTICLE_SYSTEM_CONTACT && sim.getNbActiveEdges(IG::Edge::EdgeType(t))) { fail("unsupported constraint",t); return false; }
     if(!partition.update(events,&bucket,1,refresh.begin(),refresh.size()) || !partition.plan(plan,maxPartitions,&linked))
     {
         fail("contact partition");
@@ -1310,8 +1333,13 @@ bool SceneDynamics::solve()
     if(n)
     {
         if(!solver.initialize(p,buffers[Velocities],buffers[Refs],buffers[Active],buffers[Bodies],buffers[Status],
-                              pack(mGravity,step),mInvDt,cs,raw,&frame,mixed?articulations.iterations()->pass:nullptr,mixed) ||
-           !solver.solveContactIsland(pos,vel,substeps,articulations.iterations())) return false;
+                              pack(mGravity,step),mInvDt,cs,raw,&frame,mixed?articulations.iterations()->pass:nullptr,mixed)) return false;
+        if(particles.contacts)
+        {
+            if(!particles.couple(solver,buffers[ParticleLeaves],buffers[Status],mGravity,mDt,!pgs,substeps,
+                                 capacity,total,articulations.iterations())) return false;
+        }
+        else if(!solver.solveContactIsland(pos,vel,substeps,articulations.iterations())) return false;
     }
     else if(!articulations.recordStandalone(solver.cmd,pos,vel,frictionEveryIteration)) return false;
     if(!articulations.recordEnd(solver.cmd)) return false;
@@ -1365,7 +1393,13 @@ bool SceneDynamics::solve()
         if(!sceneShapes.record(solver.cmd,frame.scene,capacity,start,total)) return false;
     }
     else if(!sceneShapes.record(solver.cmd,articulations.state(),0,0,0)) return false;
-    if(!solver.finish()) return false;
+    const bool submitted=solver.finish();
+    if(particles.inFlight)
+    {
+        PxU32 error=0;
+        if(!particles.complete(submitted,buffers[ParticleLeaves],error)) { fail("coupled particle solve",error); return false; }
+    }
+    if(!submitted) return false;
     const PxU32* status=static_cast<PxU32*>(buffers[Status].mapped);
     if(n && *status) { fail("rigid device validation",*status); return false; }
     if(!articulations.validate()) { fail("articulation",articulations.status()); return false; }
@@ -1500,9 +1534,21 @@ bool readContacts(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanC
     return static_cast<SceneDynamics&>(dynamics).getContacts(context,request);
 }
 
-bool captureParticles(Dy::Context& dynamics,NpScene& scene,PxPBDParticleSystem* const* systems,PxU32 count,bool rigid)
+bool captureParticles(Dy::Context& dynamics,NpScene& scene,PxPBDParticleSystem* const* systems,PxU32 count,bool rigid,float dt)
 {
-    return static_cast<SceneDynamics&>(dynamics).particles.capture(scene,systems,count,rigid);
+    auto& d=static_cast<SceneDynamics&>(dynamics);
+    return d.particles.capture(scene,systems,count,rigid) && d.predictParticles(dt,scene.getScScene().getGravity());
+}
+
+void cancelParticles(Dy::Context& dynamics)
+{
+    static_cast<SceneDynamics&>(dynamics).particles.cancel();
+}
+
+void removeParticleVolume(Dy::Context& dynamics,PxPBDParticleSystem& user)
+{
+    cancelParticles(dynamics);
+    detachVolume(user);
 }
 
 void trackArticulation(Dy::Context& dynamics,Sc::ArticulationSim& tree,bool added)

@@ -230,7 +230,7 @@ void ShapeSimBase::initSubsystemsDependingOnElementID(PxU32 indexFrom)
 PxNodeIndex ShapeSimBase::getActorNodeIndex() const
 {
 	ActorSim& owner = mActor;
-	return owner.getActorType() == PxActorType::eRIGID_STATIC ? PxNodeIndex(PX_INVALID_NODE) : static_cast<BodySim&>(owner).getNodeIndex();
+	return owner.getActorType() == PxActorType::eRIGID_STATIC ? PxNodeIndex(PX_INVALID_NODE) : owner.getNodeIndex();
 }
 
 void ShapeSimBase::getAbsPoseAligned(PxTransform* PX_RESTRICT globalPose) const

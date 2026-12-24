@@ -225,7 +225,7 @@ static bool shouldSwapBodies(const ShapeSimBase& s0, const ShapeSimBase& s1)
 			return true;
 	}
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	// PT: using rs0.isParticleSystem() instead of isParticleSystem(actorType0) is faster.
 	if(actorType1 != PxActorType::eRIGID_STATIC && rs0.isParticleSystem())
 		return true;

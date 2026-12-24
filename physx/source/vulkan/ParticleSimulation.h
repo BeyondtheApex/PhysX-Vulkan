@@ -62,6 +62,7 @@ class ParticleSimulation : public PxUserAllocated
     PxU32 next=0;
     Buffer retiredOrdered,retiredContacts;
     bool valid=false,pending=false,constrained=false,advanced=false,solved=false;
+    friend class ParticleBindings;
     friend class ParticleBatch;
     friend class ParticleIsland;
     bool stageBodies(VkCommandBuffer);

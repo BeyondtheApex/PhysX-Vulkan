@@ -6,8 +6,10 @@
 #include "foundation/PxBounds3.h"
 
 namespace physx { namespace vk {
+class ParticleVolume;
 struct ParticleActor
 {
+    ParticleVolume* volume=nullptr;
     ParticleBindings bindings;
     ParticleCalibration calibration;
     ParticleParameters params;

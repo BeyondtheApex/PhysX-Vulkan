@@ -28,7 +28,7 @@ namespace Sc
 	PX_FORCE_INLINE IG::Edge::EdgeType getInteractionEdgeType(PxActorType::Enum actorTypeLargest)
 	{
 		IG::Edge::EdgeType type = IG::Edge::eCONTACT_MANAGER;
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 		if(actorTypeLargest == PxActorType::eDEFORMABLE_VOLUME)
 			type = IG::Edge::eSOFT_BODY_CONTACT;
 		else if(actorTypeLargest == PxActorType::eDEFORMABLE_SURFACE)

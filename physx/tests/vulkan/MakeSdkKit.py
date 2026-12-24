@@ -48,7 +48,7 @@ def pack(build, output, scratch, candidate):
     subprocess.run(["cmake", "--install", build, "--config", "release",
                     "--prefix", dest], check=True)
     files = {p.relative_to(dest).as_posix(): p for p in dest.rglob("*") if p.is_file()}
-    for name in ("CMakeLists.txt", "main.cpp", "ParticleCallbacks.h", "ParticleDiffuse.h"):
+    for name in ("CMakeLists.txt", "main.cpp", "ParticleIO.h", "ParticleCallbacks.h", "ParticleDiffuse.h"):
         files["example/" + name] = TESTS / "InstalledClient" / name
     files["README.zh-CN.md"] = TESTS / "InstalledClient" / "README.zh-CN.md"
     files["LICENSE.md"] = ENGINE / "physx" / "LICENSE.md"

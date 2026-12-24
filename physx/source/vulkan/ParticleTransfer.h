@@ -35,6 +35,8 @@ public:
     bool gather(VkCommandBuffer commands,const ParticleGrid&,const Buffer& state,
                 const Buffer& metadata,const Buffer& status,const ParticleSlice* inputs,
                 PxU32 num,const ParticleTransfer* previous=nullptr);
+    // After the prediction fence the solver can share its own status.
+    bool resume(VkCommandBuffer,const Buffer& status,const ParticleSlice*,PxU32);
     void publish();
     PxU32 offset(PxU32 index) const { return offsets[index]; }
     PxU32 count() const { return offsets.back(); }

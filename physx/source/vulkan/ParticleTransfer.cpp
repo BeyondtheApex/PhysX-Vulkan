@@ -25,6 +25,18 @@ bool unique(PxArray<T>& list,PxU32 n)
 }
 }
 
+bool ParticleTransfer::resume(VkCommandBuffer commands,const Buffer& status,const ParticleSlice* inputs,PxU32 num)
+{
+    if(!commands || commands!=target || num!=byId.size() || !status.handle || status.size<4) return false;
+    for(PxU32 i=0;i<num;++i)
+    {
+        if(!inputs[i].count) continue;
+        const Buffer* streams[]={&flat,&status,&inputs[i].positions,&inputs[i].velocities};
+        updateBindings(streams,4,sets[i]);
+    }
+    return true;
+}
+
 const ParticleTransfer::Entry* ParticleTransfer::find(PxU32 id) const
 {
     PxU32 lo=0,hi=byId.size();

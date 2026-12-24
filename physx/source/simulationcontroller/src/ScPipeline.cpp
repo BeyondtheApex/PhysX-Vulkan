@@ -1485,6 +1485,8 @@ void Sc::Scene::secondPassNarrowPhase(PxBaseTask* /*continuation*/)
 #if PX_SUPPORT_GPU_PHYSX
 				activateEdgesInternal(IG::Edge::eSOFT_BODY_CONTACT);
 				activateEdgesInternal(IG::Edge::eFEM_CLOTH_CONTACT);
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 				activateEdgesInternal(IG::Edge::ePARTICLE_SYSTEM_CONTACT);
 #endif
 			}

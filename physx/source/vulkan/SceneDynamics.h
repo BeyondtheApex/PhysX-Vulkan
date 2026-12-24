@@ -30,7 +30,10 @@ namespace vk {
 struct RigidShapeResult;
 PxVulkanContext& dynamicsDevice(Dy::Context&);
 bool readDynamics(Dy::Context&,const NpScene&,PxVulkanContext&,const PxVulkanRigidRead&);
-bool captureParticles(Dy::Context&,NpScene&,PxPBDParticleSystem* const*,PxU32,bool rigid);
+bool addParticleVolume(Sc::Scene&,PxPBDParticleSystem&);
+void cancelParticles(Dy::Context&);
+void removeParticleVolume(Dy::Context&,PxPBDParticleSystem&);
+bool captureParticles(Dy::Context&,NpScene&,PxPBDParticleSystem* const*,PxU32,bool rigid,float dt);
 void trackArticulation(Dy::Context&,Sc::ArticulationSim&,bool added);
 const PxArticulationGPUAPIMaxCounts& articulationMaxCounts(Dy::Context&);
 bool updateArticulations(Dy::Context&,NpScene&,PxVulkanContext*,const PxVulkanArticulationCompute*);

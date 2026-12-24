@@ -8,6 +8,8 @@
 #include "PxsVulkanContactCount.h"
 #if PX_SUPPORT_GPU_PHYSX
 #include "ScParticleSystemSim.h"
+#elif defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "ScParticleSystemCore.h"
 #endif
 
 using namespace physx;
@@ -785,6 +787,9 @@ PX_INLINE PxReal ScGetRestOffset(const Sc::ShapeSimBase& shapeSim)
 #if PX_SUPPORT_GPU_PHYSX
 	if (shapeSim.getActor().isParticleSystem())
 		return static_cast<Sc::ParticleSystemSim&>(shapeSim.getActor()).getCore().getRestOffset();
+#elif defined(PX_SUPPORT_VULKAN_PHYSX)
+	if (shapeSim.getActor().isParticleSystem())
+		return static_cast<Sc::ParticleSystemCore&>(shapeSim.getActor().getActorCore()).getRestOffset();
 #endif
 	return shapeSim.getRestOffset();
 }
