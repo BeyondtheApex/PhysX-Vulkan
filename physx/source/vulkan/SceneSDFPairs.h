@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "SceneSDF.h"
+#include "CoreMesh.h"
 #include "SDFContacts.h"
 #include "ContactChanges.h"
 #include "ContactEvents.h"
@@ -20,10 +21,12 @@ class SceneSDFPairs
 public:
     SDFMeshes meshes;
     SDFContacts stream;
+    CoreMesh cores;
+    PxU32 managers() const { return meshes.managerCount()+cores.size(); }
     explicit SceneSDFPairs(Context& context):queue(context),reduced(context),events(context),
-        meshes(context),stream(context) {}
+        meshes(context),stream(context),cores(context) {}
     ~SceneSDFPairs();
-    bool begin(PxU32 count);
+    bool begin(PxU32 count,PxU32 coreCount=0);
     bool run(SceneSDF&,SceneMeshes&,const SceneShapeCache&,const Buffer& materials,PxU32 slots,float length);
     PxU32 patches() const { return patchCount; }
     PxU32 points() const { return pointCount; }
@@ -34,7 +37,7 @@ public:
     ContactBucket packet(PxsContactManager* const* managers) const
     {
         return {static_cast<const ContactChangeHeader*>(changes.mapped),changes.size,managers,
-                meshes.managerCount(),nullptr,768};
+                this->managers(),nullptr,768};
     }
     VkDeviceSize reportBytes() const { return 64ull*patchCount+16ull*pointCount; }
     void copyReports(VkCommandBuffer,const Buffer& reports,VkDeviceSize offset) const;

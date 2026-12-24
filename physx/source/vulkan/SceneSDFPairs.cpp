@@ -24,9 +24,9 @@ bool SceneSDFPairs::allocate(Buffer& buffer,VkDeviceSize bytes)
     return true;
 }
 
-bool SceneSDFPairs::begin(PxU32 count)
+bool SceneSDFPairs::begin(PxU32 count,PxU32 coreCount)
 {
-    if(!meshes.begin(count)) return false;
+    if(coreCount>count || !meshes.begin(count-coreCount) || !cores.reset(coreCount)) return false;
     if(!count) { patchCount=pointCount=0; return true; }
     return allocate(metadata,sizeof(Header)+VkDeviceSize(count)*sizeof(SdfLocation)) &&
            allocate(changes,ContactChanges::bytes(count)) &&
@@ -36,7 +36,8 @@ bool SceneSDFPairs::begin(PxU32 count)
 bool SceneSDFPairs::run(SceneSDF& atlas,SceneMeshes& geometry,const SceneShapeCache& poses,
                         const Buffer& materials,PxU32 slots,float length)
 {
-    const PxU32 count=meshes.managerCount();
+    const PxU32 count=managers();
+    const bool fields=meshes.managerCount()!=0;
     if(!count) return true;
     // Only edited batches need the original per-point normals. Treat the
     // previous frame's counts as hints and retry with exact sizes on demand.
@@ -45,23 +46,28 @@ bool SceneSDFPairs::run(SceneSDF& atlas,SceneMeshes& geometry,const SceneShapeCa
        !stream.reserve(count,0,0,edits)) return false;
     patchCount=pointCount=0;
     const PxU32 initial=PxMin(65536u,meshes.rootCount());
-    if(!queue.pipeline && !queue.reserve(initial,initial)) return false;
+    if(fields && !queue.pipeline && !queue.reserve(initial,initial)) return false;
+    ComputePass& pass=fields ? static_cast<ComputePass&>(queue) : static_cast<ComputePass&>(cores);
     const auto& header=*static_cast<const Header*>(metadata.mapped);
     bool assemble=true,rootRetry=false,emitOnly=false;
     for(;;)
     {
-        if(!queue.begin()) return false;
-        auto cmd=queue.cmd;
-        if(assemble && (!atlas.recordAtlas(cmd) || !geometry.record(cmd) ||
-           !meshes.record(cmd,geometry,poses,atlas.fields(),atlas.fieldSlots()))) return false;
+        if(!pass.begin()) return false;
+        auto cmd=pass.cmd;
+        if(assemble)
+        {
+            if((fields && !atlas.recordAtlas(cmd)) || !geometry.record(cmd)) return false;
+            if(fields && !meshes.record(cmd,geometry,poses,atlas.fields(),atlas.fieldSlots())) return false;
+            if(cores.size() && !cores.record(cmd,geometry,poses)) return false;
+        }
         if(rootRetry && !meshes.retryRoots(cmd,geometry,atlas.fields(),header.queue)) return false;
-        if(!emitOnly && (!meshes.traverse(cmd,queue,atlas.fields(),atlas.fieldSlots()) ||
+        if(fields && !emitOnly && (!meshes.traverse(cmd,queue,atlas.fields(),atlas.fieldSlots()) ||
            !reduced.record(cmd,meshes,queue,length))) return false;
-        if(!stream.record(cmd,meshes,queue,reduced,materials,slots)) return false;
+        if(!stream.record(cmd,meshes,queue,reduced,materials,slots,&cores)) return false;
         events.recordSdf(cmd,stream.result(),changes,count);
         const VkBufferCopy a={0,0,sizeof(SdfQueueStatus)};
         const VkBufferCopy b={0,sizeof(SdfQueueStatus),sizeof(SdfContactStatus)+VkDeviceSize(count)*sizeof(SdfLocation)};
-        vkCmdCopyBuffer(cmd,queue.statusBuffer().handle,metadata.handle,1,&a);
+        if(fields) vkCmdCopyBuffer(cmd,queue.statusBuffer().handle,metadata.handle,1,&a);
         vkCmdCopyBuffer(cmd,stream.result().handle,metadata.handle,1,&b);
         VkMemoryBarrier barrier={};
         barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -69,12 +75,12 @@ bool SceneSDFPairs::run(SceneSDF& atlas,SceneMeshes& geometry,const SceneShapeCa
         barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
                              VK_PIPELINE_STAGE_HOST_BIT,0,1,&barrier,0,nullptr,0,nullptr);
-        if(!queue.finish()) return false;
-        if(assemble) atlas.publishAtlas();
+        if(!pass.finish()) return false;
+        if(fields && assemble) atlas.publishAtlas();
         assemble=false;
-        rootRetry=header.queue.error==SdfQueueStatus::eROOT_OVERFLOW;
+        rootRetry=fields && header.queue.error==SdfQueueStatus::eROOT_OVERFLOW;
         if(rootRetry) continue;
-        if(header.queue.error)
+        if(fields && header.queue.error)
         {
             if(!queue.grow(header.queue)) return false;
             continue;
@@ -101,7 +107,7 @@ void SceneSDFPairs::copyReports(VkCommandBuffer cmd,const Buffer& reports,VkDevi
 bool SceneSDFPairs::bind(PxsContactManagerOutput* outputs,const PxU32* slots,PxU8* reports) const
 {
     PxU32 p=0,n=0;
-    for(PxU32 i=0;i<meshes.managerCount();++i)
+    for(PxU32 i=0;i<managers();++i)
     {
         const auto& r=location(i);
         if(r.manager!=slots[i] || r.patch!=p || r.firstPoint!=n || r.patches>128 || r.patches>patchCount-p ||

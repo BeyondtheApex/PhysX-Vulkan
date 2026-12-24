@@ -17,10 +17,12 @@ struct SdfLocation
 };
 static_assert(sizeof(SdfContactStatus)==16 && sizeof(SdfLocation)==32,"SDF contact report ABI");
 
+class CoreMesh;
 struct SdfContactInput
 {
     const Buffer &patches,&descriptors,&hits,&materials;
     PxU32 directions,materialCount;
+    const CoreMesh* cores=nullptr;
 };
 class SDFContacts final : public ComputePass
 {
@@ -28,10 +30,10 @@ class SDFContacts final : public ComputePass
     {
         PxU32 stage,width,managers,directions;
         PxU32 materials,maxPatches,maxHits,groups;
-        PxU32 patches,points,patchBase,pointBase,normalBase;
+        PxU32 patches,points,patchBase,pointBase,normalBase,fields;
     };
     Buffer output;
-    VkDescriptorSet hitSet=VK_NULL_HANDLE;
+    VkDescriptorSet extra[2]={}; // SDF hits and convex-core manifolds
     bool normals=false;
     PxU32 count=0,patchCapacity=0,pointCapacity=0;
 public:
@@ -41,7 +43,7 @@ public:
     bool grow(const SdfContactStatus& status);
     bool record(VkCommandBuffer cmd,const SdfContactInput& input);
     bool record(VkCommandBuffer cmd,const SDFMeshes&,const SDFQueue&,const SDFPatches&,
-                const Buffer& materials,PxU32 materialCount);
+                const Buffer& materials,PxU32 materialCount,const CoreMesh* cores=nullptr);
     const Buffer& result() const { return output; }
     PxU32 managers() const { return count; }
     VkDeviceSize locationOffset() const { return sizeof(SdfContactStatus); }

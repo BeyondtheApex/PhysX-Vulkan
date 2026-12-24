@@ -264,6 +264,9 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CORE_HULL') ConvexCoreContactClient convex_core_hull convex-core-hull-v1.ref 49152
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CORE_DRIVEN') ConvexCoreContactClient convex_core_driven convex-core-driven-v1.ref 98304
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CORE_BATCH') ConvexCoreContactClient convex_core_batch convex-core-batch-v1.ref 532480
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags ConvexCoreMeshClient convex_core_mesh convex-core-mesh-v1.ref 301056
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CORE_MESH_CONTACTS') ConvexCoreMeshClient convex_core_mesh_contacts convex-core-mesh-contacts-v1.ref 301056
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CORE_MESH_MIXED') ConvexCoreMeshClient convex_core_mesh_mixed convex-core-mesh-mixed-v1.ref 51712
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248

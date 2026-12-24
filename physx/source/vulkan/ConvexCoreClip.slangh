@@ -57,7 +57,7 @@ void coreSlice(inout CorePolygon poly,float3 n,float offset)
     [loop] for(uint i=0;i<poly.count;i++)
     {
         float3 a=poly.v[i].xyz,b=poly.v[i+1==poly.count?0:i+1].xyz;
-        float d0=offset-inner(n,a),d1=offset-inner(n,b);
+        precise float d0=offset-inner(n,a),d1=offset-inner(n,b);
         bool inside=d0> -coreClipEps;
         if(inside)
         {
@@ -89,7 +89,7 @@ void coreCutFace(inout CorePolygon poly,CoreFace face,float3 direction,inout uin
             float3 n=cross(face.pts[j]-start,direction);
             float l2=sq(n);
             if(l2<coreClipEps*coreClipEps) continue;
-            n*=1.f/sqrt(l2);
+            n*=rsqrt(l2);
             bool pos=false,neg=false;
             [loop] for(uint k=0;k<face.count;k++)
             {
@@ -111,14 +111,14 @@ void coreQuad(CoreFace a,CoreFace b,float3 dir,float3 refPoint,inout CorePolygon
     if(abs(dir.y)<=.9999f)
     {
         x=float3(dir.z,0,-dir.x);
-        x*=1.f/sqrt(sq(x));
-        y=cross(dir,x);
+        x*=1.f/max(sqrt(sq(x)),1.17549435e-38);
+        y=float3(dir.y*x.z,mad(-dir.x,x.z,dir.z*x.x),-dir.y*x.x);
     }
     else
     {
         x=float3(1,0,0);
         y=float3(0,dir.z,-dir.y);
-        y*=1.f/sqrt(sq(y));
+        y*=1.f/max(sqrt(sq(y)),1.17549435e-38);
     }
     float2 lo=3.402823466e38f,hi=-lo;
     [loop] for(uint i=0;i<a.count+b.count;i++)
@@ -225,8 +225,10 @@ uint coreClipFaces(CoreFace a,CoreFace b,float3 pointA,float3 pointB,float3 dire
     [loop] for(uint j=0;j<poly.count;j++)
     {
         float3 v=poly.v[j].xyz;
-        float3 x=mad(direction*(offsetA-inner(a.n,v)),1.f/denA,v);
-        float3 y=mad(direction*(offsetB-inner(b.n,v)),1.f/denB,v);
+        precise float3 deltaA=direction*(offsetA-inner(a.n,v));
+        float3 x=mad(deltaA,1.f/denA,v);
+        precise float3 deltaB=direction*(offsetB-inner(b.n,v));
+        float3 y=mad(deltaB,1.f/denB,v);
         poly.v[j]=corePairPoint(x,y,direction);
         if(poly.v[j].w<poly.v[deepest].w) deepest=j;
     }

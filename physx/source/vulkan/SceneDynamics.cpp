@@ -135,7 +135,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
             managers.pushBack(cm);
         }
     } primitives,meshes,sdfPairs;
-    PxArray<PxU32> sdfIndices;
+    PxArray<PxU32> sdfIndices,coreMeshSlots;
     // Stable work-unit indices and transient solver patch slots are separate.
     static constexpr PxU32 meshTag=0x80000000u;
     // Zero means no event. The other states also detect duplicate GPU outputs.
@@ -444,7 +444,7 @@ public:
 
 bool SceneDynamics::collideSdf(PxU32 materials)
 {
-    if(!sdfContacts.begin(sdfPairs.size())) return false;
+    if(!sdfContacts.begin(sdfPairs.size(),coreMeshSlots.size())) return false;
     if(!sdfPairs.size()) return true;
     if(!reserve(MeshMaterials,PxU64(materials)*sizeof(PrimitiveMaterial),true)) return false;
     auto* table=static_cast<PrimitiveMaterial*>(buffers[MeshMaterials].mapped);
@@ -462,14 +462,28 @@ bool SceneDynamics::collideSdf(PxU32 materials)
             table[shape->mMaterialIndex]={m.dynamicFriction,m.staticFriction,m.restitution,m.damping,
                 PxU32(m.flags),m.fricCombineMode,m.restCombineMode,m.dampingCombineMode};
         }
+        const PxU32 slot=sdfPairs.slots[i];
+        if(u.mTransformCache0>=bounds.size() || u.mTransformCache1>=bounds.size()) return false;
+        if(i>=sdfPairs.size()-coreMeshSlots.size())
+        {
+            const bool flip=u.getGeomType0()==PxGeometryType::eTRIANGLEMESH;
+            auto endpoint=[&](const PxsShapeCore& shape,PxU32 id) -> CoreMesh::Instance {
+                return {ll.getTransformCache().getTransformCache(id).transform,ll.getContactDistances()[id],
+                        id,shape.mMaterialIndex};
+            };
+            auto x=endpoint(a,u.mTransformCache0),y=endpoint(b,u.mTransformCache1);
+            const auto& c=static_cast<const PxConvexCoreGeometry&>((flip ? b : a).mGeometry.getGeometry());
+            const auto& g=static_cast<const PxTriangleMeshGeometry&>((flip ? a : b).mGeometry.getGeometry());
+            if(!sdfContacts.cores.add(geometryCache,sceneShapes.output(),c,g,flip ? y : x,flip ? x : y,
+                                      slot,seed(cm,bucket.outputs[slot]),flip)) return false;
+            continue;
+        }
         auto instance=[&](const PxsShapeCore& shape,PxU32 id) -> SdfInstance {
             return {static_cast<const PxTriangleMeshGeometry&>(shape.mGeometry.getGeometry()),
                     ll.getTransformCache().getTransformCache(id).transform,ll.getContactDistances()[id],
                     id,sdf.indexOf(shape),shape.mMaterialIndex};
         };
-        const PxU32 slot=sdfPairs.slots[i];
-        if(u.mTransformCache0>=bounds.size() || u.mTransformCache1>=bounds.size() ||
-           !sdfContacts.meshes.add(geometryCache,sceneShapes.output(),instance(a,u.mTransformCache0),
+        if(!sdfContacts.meshes.add(geometryCache,sceneShapes.output(),instance(a,u.mTransformCache0),
                 instance(b,u.mTransformCache1),slot,seed(cm,bucket.outputs[slot]),
                 (u.mFlags&PxcNpWorkUnitFlag::eMODIFIABLE_CONTACT)!=0)) return false;
     }
@@ -673,6 +687,7 @@ bool SceneDynamics::bindMeshes()
 bool SceneDynamics::collide()
 {
     if(!contactReader.nextFrame(bucket.count)) return false;
+    coreMeshSlots.clear();
     if(!primitives.reset(bucket.count) || !meshes.reset(bucket.count) || !sdfPairs.reset(bucket.count) ||
        !firstSolver.resize(bucket.count) || !sdfIndices.resize(bucket.count)) return false;
     geometryCache.begin();
@@ -742,6 +757,16 @@ bool SceneDynamics::collide()
             continue;
         }
         const auto primitiveType=flip ? u.getGeomType1() : u.getGeomType0();
+        if(primitiveType==PxGeometryType::eCONVEXCORE &&
+           (flip ? u.getGeomType0() : u.getGeomType1())==PxGeometryType::eTRIANGLEMESH)
+        {
+            const auto* meshCore=flip ? u.getShapeCore0() : u.getShapeCore1();
+            if(!geometryCache.collect(surfaceData(meshCore->mGeometry.getGeometry()))) return false;
+            if(coreMeshSlots.size()==coreMeshSlots.capacity() &&
+               !coreMeshSlots.reserve(PxMax(8u,2*coreMeshSlots.size()))) return false;
+            coreMeshSlots.pushBack(i);
+            continue;
+        }
         if(primitiveType!=PxGeometryType::eSPHERE && primitiveType!=PxGeometryType::eCAPSULE &&
            primitiveType!=PxGeometryType::eBOX && primitiveType!=PxGeometryType::eCONVEXMESH &&
            !(primitiveType==PxGeometryType::ePLANE && (flip?u.getGeomType0():u.getGeomType1())==PxGeometryType::eTRIANGLEMESH))
@@ -758,6 +783,12 @@ bool SceneDynamics::collide()
             if(!geometryCache.collect(g.convexMesh)) return false;
         }
         meshes.add(i,cm);
+    }
+    // Both streams publish compact patches without internal face indices.
+    for(PxU32 slot:coreMeshSlots)
+    {
+        sdfIndices[slot]=sdfPairs.size();
+        sdfPairs.add(slot,bucket.managers[slot]);
     }
     if(PxU64(primitives.size())+4*PxU64(meshes.size())>PX_MAX_U32/24) return false;
     const PxU32 n=primitives.size();
@@ -879,7 +910,7 @@ bool SceneDynamics::collide()
     const bool particleMeshes=!meshes.size() && !sdfPairs.size() && geometryCache.size();
     if(ok && particleMeshes) ok=geometryCache.record(np.cmd);
     // A rigid SDF pair already prepared the shared atlas in collideSdf.
-    const bool particleFields=particles.needsAtlas && !sdfPairs.size();
+    const bool particleFields=particles.needsAtlas && !sdfContacts.meshes.managerCount();
     if(ok && particleFields) ok=sdf.recordAtlas(np.cmd);
     ok=ok && scenePoses.record(np.cmd,sceneShapes.output(),buffers[PoseUpload],buffers[Poses]) && np.record(np.cmd,stream);
     if(ok && meshes.size())

@@ -6,7 +6,7 @@ struct Params
 {
     uint stage,width,managers,directions;
     uint materials,maxPatches,maxHits,groups;
-    uint patches,points,patchBase,pointBase,normalBase;
+    uint patches,points,patchBase,pointBase,normalBase,fields;
 };
 [[vk::push_constant]] ConstantBuffer<Params> pc;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> reduced;
@@ -70,13 +70,29 @@ bool validMaterial(uint index)
 
 uint2 prepareManager(uint i)
 {
-    uint4 m=reduced[1+2*i],info=reduced[2+2*i];
-    uint frame=7*pc.directions+4*i;
-    if(m.w!=0 || m.y>128 || m.z<m.y || m.z>6*m.y || m.x>pc.maxPatches || m.y>pc.maxPatches-m.x ||
-       any(frames[frame+2]!=info) || frames[frame+1].w>1)
+    uint4 m,info;
+    if(i>=pc.fields)
     {
-        InterlockedOr(report[0],2048u);
-        return 0;
+        uint addr=82*(i-pc.fields);
+        m=reduced[addr];
+        info=reduced[addr+1];
+        if(m.x!=0 || m.y>16 || m.z<m.y || m.z>4*m.y)
+        {
+            InterlockedOr(report[0],32768u);
+            return 0;
+        }
+    }
+    else
+    {
+        m=reduced[1+2*i];
+        info=reduced[2+2*i];
+        uint frame=7*pc.directions+4*i;
+        if(m.w!=0 || m.y>128 || m.z<m.y || m.z>6*m.y || m.x>pc.maxPatches || m.y>pc.maxPatches-m.x ||
+           any(frames[frame+2]!=info) || frames[frame+1].w>1)
+        {
+            InterlockedOr(report[0],2048u);
+            return 0;
+        }
     }
     if(!validMaterial(info.y) || !validMaterial(info.z))
     {
@@ -102,8 +118,10 @@ void allocateGroup(uint group,uint lane)
     if(group>=pc.groups) return;
     uint i=group*128+lane;
     uint2 counts=0,total;
-    if(i<pc.managers && reduced[0].x==0 && reduced[0].w==pc.managers)
+    if(i<pc.fields && reduced[0].x==0 && reduced[0].w==pc.fields)
         counts=prepareManager(i);
+    if(i>=pc.fields && i<pc.managers)
+        counts=load4(location(i)).zw;
     uint2 offset=rank(lane,counts,total);
     if(i<pc.managers) store4(location(i),uint4(offset,counts));
     if(lane==0) store4(groupBase(group),uint4(total,0,0));
@@ -123,9 +141,12 @@ void scanGroups(uint lane)
     }
     if(lane==0)
     {
-        uint4 header=reduced[0];
+        uint4 header=pc.fields!=0 ? reduced[0] : 0;
         uint error=report[0]|header.x;
-        if(error==0 && (header.w!=pc.managers || any(header.yz!=carry))) error=2048;
+        uint2 fields=carry;
+        if(pc.managers!=pc.fields)
+            fields=load4(location(pc.fields)).xy+load4(groupBase(pc.fields/128)).xy;
+        if(error==0 && (header.w!=pc.fields || any(header.yz!=fields))) error=2048;
         if(error==0)
         {
             if(carry.x>pc.patches) error|=8192;
@@ -139,13 +160,15 @@ groupshared uint2 globalBase;
 void writeManager(uint i,uint lane)
 {
     if(i>=pc.managers || report[1]==0) return;
-    uint4 m=reduced[1+2*i];
+    bool core=i>=pc.fields;
+    uint address=core ? 82*(i-pc.fields) : 1+2*i;
+    uint4 m=reduced[address];
     if(lane==0) globalBase=load4(location(i)).xy+load4(groupBase(i/128)).xy;
     // Broadcast the offsets via the shared scan barrier. Only lane zero
     // accesses the location fields being updated.
-    uint src=1+2*pc.managers+3*(m.x+lane);
+    uint src=core ? address+2+5*lane : 1+2*pc.fields+3*(m.x+lane);
     uint n=0;
-    if(lane<m.y) n=reduced[src+2].z;
+    if(lane<m.y) n=core ? reduced[src].w : reduced[src+2].z;
     uint2 sum;
     uint start=rank(lane,uint2(n,0),sum).x;
     uint2 base=globalBase;
@@ -155,19 +178,26 @@ void writeManager(uint i,uint lane)
         report[location(i)+1]=base.y;
     }
     if(lane>=m.y) return;
-    if(n==0 || n>6 || sum.x!=m.z || start>m.z || n>m.z-start)
+    if(n==0 || n>(core ? 4 : 6) || sum.x!=m.z || start>m.z || n>m.z-start)
     {
         InterlockedOr(report[0],32768u);
         return;
     }
     uint f=7*pc.directions+4*i;
-    float4 q=asfloat(frames[f]);
-    float3 p=asfloat(frames[f+1].xyz);
-    uint2 dirs=frames[f+3].xy;
-    bool edited=pc.normalBase!=0 && (frames[5*dirs.x+4].x&4)!=0;
+    float4 q=0;
+    float3 p=0;
+    uint2 dirs=0;
+    bool edited=false;
     float3 normal=asfloat(reduced[src].xyz);
-    if(!edited) normal=rotate(q,normal);
-    if(frames[f+1].w==0) normal=-normal;
+    if(!core)
+    {
+        q=asfloat(frames[f]);
+        p=asfloat(frames[f+1].xyz);
+        dirs=frames[f+3].xy;
+        edited=pc.normalBase!=0 && (frames[5*dirs.x+4].x&4)!=0;
+        if(!edited) normal=rotate(q,normal);
+        if(frames[f+1].w==0) normal=-normal;
+    }
     if(!all(isfinite(normal))) InterlockedOr(report[0],32768u);
     uint4 coeff=load4(material(i)),mat=load4(material(i)+4);
     uint patch=pc.patchBase+16*(base.x+lane);
@@ -178,6 +208,13 @@ void writeManager(uint i,uint lane)
     store4(patch+12,uint4(mat.y<<16,mat.z,0,0));
     for(uint j=0;j<n;++j)
     {
+        if(core)
+        {
+            uint4 point=reduced[src+1+j];
+            if(!all(isfinite(asfloat(point)))) InterlockedOr(report[0],32768u);
+            store4(pc.pointBase+4*(base.y+start+j),point);
+            continue;
+        }
         uint index=reduced[src+1+j/4][j%4];
         if(index>=pc.maxHits) { InterlockedOr(report[0],32768u); continue; }
         uint hit=3*index;
@@ -208,5 +245,15 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     if(pc.stage==0) allocateGroup(i,lane);
     else if(pc.stage==1) scanGroups(lane);
     else if(pc.stage==2) writeManager(i,lane);
+    else if(pc.stage==4)
+    {
+        uint k=pc.fields+128*i+lane;
+        if(k<pc.managers)
+        {
+            uint2 count=prepareManager(k);
+            store4(location(k),uint4(0,0,count));
+        }
+    }
+    else if(pc.stage==5) writeManager(i+pc.fields,lane);
     else if(lane==0 && report[0]!=0) report[1]=0;
 }

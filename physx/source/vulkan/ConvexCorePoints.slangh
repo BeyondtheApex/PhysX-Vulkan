@@ -1,0 +1,82 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// ePOINTS kernels share GuConvexSupport's face selection and clipping.
+// Both vertex arrays are already in the frame of the GJK query. Use a
+// compile-time count to avoid an unused fourth support in mesh queries.
+struct Shape {
+    float3 size;
+    uint2 mesh;
+    float4 q;
+    float3 pos;
+    float3 corners[CORE_POINT_COUNT];
+};
+float4 conjugate(float4 q) { return float4(-q.xyz,q.w); }
+#ifndef CORE_SURFACE_QUERY
+groupshared uint status[1];
+#endif
+#define CORE_TRIANGLE
+#include "ConvexCorePlane.slangh"
+float3 triangleSupport(Shape s,float3 d)
+{
+    if(sqrt(sq(d))<coreEps) return 0;
+    float3 a=s.corners[0];
+    [unroll] for(uint i=1;i<CORE_POINT_COUNT;i++)
+        if(inner(d,s.corners[i])>inner(d,a)) a=s.corners[i];
+    return a;
+}
+CoreFace triangleFace(Shape s,float3 dir,float3 witness);
+#include "ConvexCoreDistance.slangh"
+#include "ConvexCoreClip.slangh"
+
+// GuConvexSupport's ePOINTS face selection. Equal projections keep the
+// insertion order of the cooked vertices.
+CoreFace triangleFace(Shape s,float3 dir,float3 witness)
+{
+    CoreFace f=(CoreFace)0;
+    uint ids[CORE_POINT_COUNT];
+    [unroll] for(uint i=0;i<CORE_POINT_COUNT;i++) ids[i]=i;
+    [loop] for(uint i=1;i<CORE_POINT_COUNT;i++)
+        [loop] for(uint j=i;j>0;j--)
+        {
+            uint a=ids[j],b=ids[j-1];
+            if(inner(dir,s.corners[a])>inner(dir,s.corners[b])) { ids[j-1]=a; ids[j]=b; }
+        }
+    float3 p0=s.corners[ids[0]],e1=s.corners[ids[1]]-p0,e2=s.corners[ids[2]]-p0;
+    float3 n=coreUnit(gjkCross(e1,e2));
+    float dotN=inner(n,dir);
+    if(abs(dotN)>.99) f.n=dotN>0 ? n : -n;
+    else
+    {
+        f.n=coreUnit(gjkCross(gjkCross(e1,dir),e1));
+        if(inner(f.n,dir)<=.99)
+        {
+            f.n=coreUnit(gjkCross(gjkCross(e2,dir),e2));
+            if(inner(f.n,dir)<=.99) return f;
+        }
+    }
+    float maxP=inner(f.n,p0);
+    float4 points[4];
+    [loop] for(uint i=0;i<CORE_POINT_COUNT;i++)
+    {
+        float3 v=s.corners[i];
+        if(abs(inner(f.n,v)-maxP)>=1e-4) continue;
+        CorePolygon poly=(CorePolygon)0;
+        poly.count=f.count+1;
+        poly.v[0]=float4(v,0);
+        [loop] for(uint j=0;j<f.count;j++)
+        {
+            poly.v[j+1]=points[j];
+            if(inner(poly.v[0].xyz,dir)<inner(points[j].xyz,dir))
+            {
+                poly.v[j+1]=poly.v[0];
+                poly.v[0]=points[j];
+            }
+        }
+        f.count=coreReduceClip(poly,dir,points);
+    }
+    if(f.count<2) f.count=0;
+    [loop] for(uint i=0;i<f.count;i++) f.pts[i]=mad(f.n,asfloat(s.mesh.y),points[i].xyz);
+    return f;
+}

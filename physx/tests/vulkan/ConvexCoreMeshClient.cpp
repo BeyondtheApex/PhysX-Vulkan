@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "SceneTrace.h"
+#include "SDFCook.h"
+#include <geometry/PxConvexCoreGeometry.h>
+
+namespace {
+PxFilterFlags filter(PxFilterObjectAttributes,PxFilterData,PxFilterObjectAttributes,PxFilterData,
+                     PxPairFlags& flags,const void*,PxU32)
+{
+    flags=PxPairFlag::eCONTACT_DEFAULT|PxPairFlag::eNOTIFY_TOUCH_FOUND|PxPairFlag::eNOTIFY_TOUCH_LOST|
+          PxPairFlag::eNOTIFY_TOUCH_PERSISTS|PxPairFlag::eNOTIFY_CONTACT_POINTS;
+#ifdef TEST_CORE_MESH_CONTACTS
+    flags.clear(PxPairFlag::eSOLVE_CONTACT);
+#endif
+    return PxFilterFlag::eDEFAULT;
+}
+struct World final : PxSimulationEventCallback
+{
+    PxScene* scene=nullptr;
+    PxRigidDynamic* actor=nullptr;
+    PxRigidStatic* terrain=nullptr;
+    PxMaterial* material=nullptr;
+    PxTriangleMesh* mesh=nullptr;
+    PxVec4 points[64][3];
+#ifdef TEST_CORE_MESH_MIXED
+    PxRigidDynamic* sphere=nullptr;
+    PxRigidDynamic* field=nullptr;
+    PxRigidStatic* base=nullptr;
+    PxTriangleMesh* box=nullptr;
+    PxVec4 other[2];
+#endif
+    PxU32 events=0,count=0;
+    bool valid=true,found=false;
+    ~World()
+    {
+        PX_RELEASE(scene);
+#ifdef TEST_CORE_MESH_MIXED
+        PX_RELEASE(sphere);
+        PX_RELEASE(field);
+        PX_RELEASE(base);
+        PX_RELEASE(box);
+#endif
+        PX_RELEASE(actor);
+        PX_RELEASE(terrain);
+        PX_RELEASE(mesh);
+        PX_RELEASE(material);
+    }
+    void onConstraintBreak(PxConstraintInfo*,PxU32) override {}
+    void onWake(PxActor**,PxU32) override {}
+    void onSleep(PxActor**,PxU32) override {}
+    void onTrigger(PxTriggerPair*,PxU32) override {}
+    void onAdvance(const PxRigidBody*const*,const PxTransform*,const PxU32) override {}
+    void onContact(const PxContactPairHeader& h,const PxContactPair* pairs,PxU32 n) override
+    {
+#ifdef TEST_CORE_MESH_MIXED
+        if(h.actors[0]!=actor && h.actors[1]!=actor)
+        {
+            if(n!=1) { valid=false; return; }
+            const PxU32 index=PxU32(h.actors[0]==field || h.actors[1]==field);
+            PxContactPairPoint pt;
+            const bool point=pairs[0].extractContacts(&pt,1)!=0;
+            other[index]=PxVec4(float(pairs[0].contactCount),float(PxU32(pairs[0].events)),
+                float(point && (pt.internalFaceIndex0!=PX_MAX_U32 || pt.internalFaceIndex1!=PX_MAX_U32)),
+                point ? pt.separation : 0.f);
+            return;
+        }
+#else
+        PX_UNUSED(h);
+#endif
+        if(n!=1 || events || pairs[0].contactCount>64) { valid=false; return; }
+        events=PxU32(pairs[0].events);
+        PxContactPairPoint data[64];
+        count=pairs[0].extractContacts(data,64);
+        if(count!=pairs[0].contactCount) valid=false;
+        if(count && (events&PxPairFlag::eNOTIFY_TOUCH_FOUND)) found=true;
+        for(PxU32 i=0;i<count;++i)
+        {
+            points[i][0]=PxVec4(data[i].position,data[i].separation);
+            points[i][1]=PxVec4(data[i].normal,float(data[i].internalFaceIndex0!=PX_MAX_U32));
+            points[i][2]=PxVec4(data[i].impulse,float(data[i].internalFaceIndex1!=PX_MAX_U32));
+        }
+    }
+};
+
+PxTriangleMesh* cook(PxPhysics& sdk,PxU32 kind)
+{
+    PxArray<PxVec3> vertices;
+    PxArray<PxU32> indices;
+    const PxU32 n=kind<6 ? 1 : 12;
+    if(!vertices.reserve((n+1)*(n+1)) || !indices.reserve(6*n*n)) return nullptr;
+    const float step=kind<6 ? 8.f : .25f;
+    for(PxU32 y=0;y<=n;y++) for(PxU32 z=0;z<=n;z++)
+    {
+        float u=(float(y)-.5f*n)*step,v=(float(z)-.5f*n)*step;
+        vertices.pushBack(PxVec3(0,u,v));
+        if(y<n && z<n)
+        {
+            const PxU32 a=y*(n+1)+z,b=a+n+1;
+            for(auto index:{a,b,a+1,b,b+1,a+1}) indices.pushBack(index);
+        }
+    }
+    PxTriangleMeshDesc desc;
+    desc.points.data=vertices.begin();
+    desc.points.stride=sizeof(PxVec3);
+    desc.points.count=vertices.size();
+    desc.triangles.data=indices.begin();
+    desc.triangles.stride=3*sizeof(PxU32);
+    desc.triangles.count=indices.size()/3;
+    PxCookingParams params(sdk.getTolerancesScale());
+    params.buildGPUData=true;
+    return PxCreateTriangleMesh(params,desc,sdk.getPhysicsInsertionCallback());
+}
+
+PxConvexCoreGeometry geometry(PxU32 kind)
+{
+    constexpr float m=.0625f;
+    switch(kind%6)
+    {
+        case 0: return {PxConvexCore::Point(),.3125f};
+        case 1: return {PxConvexCore::Segment(.5f),m};
+        case 2: return {PxConvexCore::Box(.5f,.375f,.25f),m};
+        case 3: return {PxConvexCore::Ellipsoid(.25f,.1875f,.125f),m};
+        case 4: return {PxConvexCore::Cylinder(.5f,.1875f),m};
+        default: return {PxConvexCore::Cone(.5f,.1875f),m};
+    }
+}
+
+bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trace)
+{
+    World w;
+    PxU32 kind=mode%16;
+    PxSceneDesc desc(sdk.getTolerancesScale());
+    desc.cpuDispatcher=&cpu;
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.filterShader=filter;
+    desc.simulationEventCallback=&w;
+    desc.gravity=PxVec3(-9.8125f,0,0);
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+    desc.solverType=mode<16?PxSolverType::ePGS:PxSolverType::eTGS;
+#ifdef TEST_CUDA
+    desc.cudaContextManager=&ctx;
+    w.scene=sdk.createScene(desc);
+#else
+    w.scene=PxCreateVulkanScene(sdk,desc,ctx);
+#endif
+    if(!w.scene) return false;
+    w.material=sdk.createMaterial(.375f,.25f,0);
+    w.terrain=sdk.createRigidStatic(PxTransform(PxIdentity));
+    w.mesh=cook(sdk,kind);
+    if(!w.mesh || !w.mesh->getNbTriangles()) return false;
+    const PxTransform pose(PxVec3(.30859375f,kind<6 ? .75f : .09375f,.03125f));
+    w.actor=sdk.createRigidDynamic(pose);
+    if(!w.actor || !w.terrain || !w.material ||
+       !PxRigidActorExt::createExclusiveShape(*w.actor,geometry(kind),*w.material) ||
+       !PxRigidActorExt::createExclusiveShape(*w.terrain,PxTriangleMeshGeometry(w.mesh),*w.material)) return false;
+    w.actor->setMass(1.5f);
+    w.actor->setMassSpaceInertiaTensor(PxVec3(.25f,.3125f,.375f));
+    w.actor->setLinearVelocity(PxVec3(-.25f,.125f,.0625f));
+    w.scene->addActor(*w.terrain);
+    w.scene->addActor(*w.actor);
+#ifdef TEST_CORE_MESH_MIXED
+    // In one submission, exercise ordinary mesh contacts with a face index,
+    // SDF mesh-mesh contacts and convex-core contacts without a face stream.
+    w.sphere=sdk.createRigidDynamic(PxTransform(PxVec3(.24609375f,-.75f,.125f)));
+    w.base=sdk.createRigidStatic(PxTransform(PxVec3(0,8,0)));
+    w.field=sdk.createRigidDynamic(PxTransform(PxVec3(1.99609375f,8,0)));
+    w.box=scenesdf::cook(0,false,sdk.getPhysicsInsertionCallback());
+    if(!w.sphere || !w.base || !w.field || !w.box ||
+       !PxRigidActorExt::createExclusiveShape(*w.sphere,PxSphereGeometry(.25f),*w.material) ||
+       !PxRigidActorExt::createExclusiveShape(*w.base,PxTriangleMeshGeometry(w.box),*w.material) ||
+       !PxRigidActorExt::createExclusiveShape(*w.field,PxTriangleMeshGeometry(w.box),*w.material)) return false;
+    w.scene->addActor(*w.base);
+    w.scene->addActor(*w.field);
+    w.scene->addActor(*w.sphere);
+#endif
+    for(PxU32 frame=0;frame<4;++frame)
+    {
+#ifdef TEST_CORE_MESH_MIXED
+        for(auto& item:w.other) item=PxVec4(0.f);
+#endif
+        w.events=w.count=0;
+        for(auto& row:w.points) for(auto& point:row) point=PxVec4(0.f);
+        w.scene->simulate(1.f/64.f);
+        PxU32 error=0;
+        if(!w.scene->fetchResults(true,&error) || error || !w.valid) return false;
+        const PxTransform t=w.actor->getGlobalPose();
+        const PxVec4 body[]={PxVec4(t.p,float(w.count)),PxVec4(t.q.x,t.q.y,t.q.z,t.q.w),
+            PxVec4(w.actor->getLinearVelocity(),float(w.events)),PxVec4(w.actor->getAngularVelocity(),0)};
+        for(auto& row:w.points) if(!trace.compare(row,3,frame,"contacts")) return false;
+        if(!trace.compare(body,4,frame,"body")) return false;
+#ifdef TEST_CORE_MESH_MIXED
+        if(frame==0 && (w.other[0].x==0 || w.other[1].x==0)) return false;
+        const PxVec4 state[]={PxVec4(w.sphere->getGlobalPose().p,0),PxVec4(w.sphere->getLinearVelocity(),0),
+            PxVec4(w.field->getGlobalPose().p,0),PxVec4(w.field->getLinearVelocity(),0)};
+        if(!trace.compare(w.other,2,frame,"mixed contacts") || !trace.compare(state,4,frame,"mixed state")) return false;
+#endif
+    }
+    return w.found;
+}
+}
+
+int main(int argc,char** argv)
+{
+#ifdef TEST_CORE_MESH_MIXED
+    const PxU32 modes[]={0,8,16,24};
+#else
+    const PxU32 modes[]={0,1,2,3,4,5,6,7,8,9,10,11,16,17,18,19,20,21,22,23,24,25,26,27};
+#endif
+    return sceneTraceMain(argc,argv,"Convex core vs mesh",modes,run);
+}

@@ -186,10 +186,22 @@ float gjkDistance(Shape a,Shape b,float3 initial,float eps,float limit,
     {
         GjkSimplex next=s;
         gjkReduce(next);
+#ifdef CORE_MESH_QUERY
+        // The triangle query rounds the second term before combining
+        // the first two weighted vertices. Both pair slots are initialized.
+        precise float3 second=gjkDelta(next.pairs.y)*next.weights.y;
+        float3 best=mad(gjkDelta(next.pairs.x),next.weights.x,second);
+        for(uint j=2;j<next.count;j++)
+#else
         float3 best=0;
         for(uint j=0;j<next.count;j++)
+#endif
             best=mad(gjkDelta(next.pairs[j]),next.weights[j],best);
+#ifdef CORE_MESH_QUERY
+        precise float len=sqrt(sq(best));
+#else
         precise float len=sqrt(gjkDot(best,best));
+#endif
         if(len<dist-coreEps)
         {
             s=next;
