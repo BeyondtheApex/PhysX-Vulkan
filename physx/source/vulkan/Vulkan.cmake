@@ -197,6 +197,8 @@ endfunction()
 
 px_compile_compute(BroadPhase)
 px_compile_compute(ArrayConverter)
+px_compile_compute(DeformableSkinning)
+target_sources(PhysX PRIVATE "${_vk_src}/DeformableSkinning.cpp")
 target_sources(PhysX PRIVATE "${_vk_src}/ArrayConverter.cpp")
 px_compile_compute(SceneBodies)
 px_compile_compute(ScenePoses)
