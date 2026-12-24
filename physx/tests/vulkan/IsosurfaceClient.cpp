@@ -53,12 +53,15 @@ struct Surface
         if(ids) C::freePinnedHostBuffer(ctx,ids);
 #endif
     }
-    bool init(const PxIsosurfaceParams& params)
+    bool init(const PxIsosurfaceParams& params,[[maybe_unused]] bool fullGrid=false)
     {
 #ifdef TEST_SPARSE
         PxSparseGridParams grid;
-        grid.maxNumSubgrids=128;
-        grid.subgridSizeX=grid.subgridSizeY=grid.subgridSizeZ=8;
+        if(!fullGrid)
+        {
+            grid.maxNumSubgrids=128;
+            grid.subgridSizeX=grid.subgridSizeY=grid.subgridSizeZ=8;
+        }
         grid.gridSpacing=spacing;
 #ifdef TEST_CUDA
         iso=PxGetPhysicsGpu()->createSparseGridIsosurfaceExtractor(&ctx,grid,params,count+1,maxVerts,maxTris);
@@ -134,6 +137,61 @@ struct Surface
     }
 };
 
+#ifdef TEST_SPARSE_CAPACITY
+// Exercise all 512 default 32^3 blocks. Each center is a block corner,
+// requiring eight distinct neighbors. The middle frames shrink and grow
+// the indirect dispatch through the 65535-workgroup boundary.
+bool capacity(PxPhysics& physics,Context& ctx,Trace& trace)
+{
+    Surface surface(ctx);
+    PxIsosurfaceParams params;
+    params.particleCenterToIsosurfaceDistance=.5f*spacing;
+    params.numMeshSmoothingPasses=params.numMeshNormalSmoothingPasses=0;
+    if(!surface.init(params,true)) return false;
+    auto* iso=surface.iso;
+#ifdef TEST_CUDA
+    auto* buffer=physics.createParticleBuffer(count+1,&ctx);
+    PxScopedCudaLock lock(ctx);
+#else
+    auto* buffer=PxCreateVulkanParticleBuffer(physics,count+1,ctx);
+    Commands commands{PxGetVulkanDevice(ctx)};
+#endif
+    auto run=[&]() {
+        if(!buffer) return false;
+#ifndef TEST_CUDA
+        if(!commands.init()) return false;
+        PxVulkanIsosurfaceInput input;
+        input.positions=buffer->getVulkanViews().positionInvMass;
+#endif
+        const PxU32 sizes[]={64,1,63,64};
+        Particles data={};
+        for(PxU32 frame=0;frame<4;++frame)
+        {
+            const PxU32 n=sizes[frame];
+            for(PxU32 i=0;i<n;++i)
+            {
+                const int j=int(frame==3?n-i-1:i);
+                data.position[i]=PxVec4(8.f*(j%4-2),8.f*((j/4)%4-2),8.f*(j/16-2),1);
+            }
+            if(!transfer(ctx,*buffer,data,true)) return false;
+#ifdef TEST_CUDA
+            iso->extractIsosurface(buffer->getPositionInvMasses(),n,nullptr);
+            if(ctx.getCudaContext()->streamSynchronize(nullptr)) return false;
+#else
+            if(!commands.begin() || !iso->extractIsosurface(input,n,commands.cmd) || !commands.finish(ctx) ||
+               iso->getStatus() || iso->getNumSubgridsInUse()!=8*n) return false;
+#endif
+            if(!surface.compare(trace,frame) || iso->getNumVertices()!=6*n || iso->getNumTriangles()!=8*n)
+                return false;
+        }
+        return true;
+    };
+    const bool ok=run();
+    if(buffer) buffer->release();
+    return ok;
+}
+#endif
+
 #if !defined(TEST_SPARSE) && (!defined(TEST_CUDA) || defined(TEST_CLIPPED_SPHERES))
 // A sphere one cell from any combination of faces intersects the box.
 // Enumerate crossings on the finite lattice, including tangent edges on
@@ -184,7 +242,7 @@ bool clippedSphere(const PxVec3& center,float radius,const PxVec4* v,const PxU32
 }
 #endif
 
-bool cloud(PxPhysics& physics,Context& ctx,Trace& trace)
+[[maybe_unused]] bool cloud(PxPhysics& physics,Context& ctx,Trace& trace)
 {
     Surface surface(ctx);
     PxIsosurfaceParams params;
@@ -580,7 +638,11 @@ bool sceneTest(PxPhysics& physics,Context& ctx,PxCpuDispatcher& cpu,Trace& trace
 
 int main(int argc,char** argv)
 {
+#ifdef TEST_SPARSE_CAPACITY
+    const int result=utilityMain(argc,argv,"Sparse capacity",true,capacity,sceneTest);
+#else
     const int result=utilityMain(argc,argv,label,true,cloud,sceneTest);
+#endif
     std::printf("%s topology errors %u\n",label,topologyErrors);
     return result?result:(topologyErrors?2:0);
 }

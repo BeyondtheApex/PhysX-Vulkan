@@ -287,6 +287,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_MIXED_FIELD') ParticleTerrainClient particle_mixed_field particle-mixed-field-v1.ref 99072
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_MIXED_QUAD') ParticleTerrainClient particle_mixed_quad particle-mixed-quad-v1.ref 99072
     if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_TERRAIN_REINSERT') ParticleTerrainClient particle_terrain_rebind particle-terrain-v1.ref 297216 }
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_SPARSE' + '/DTEST_SPARSE_CAPACITY') IsosurfaceClient sparse_capacity sparse-capacity-v1.ref 332664
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248
