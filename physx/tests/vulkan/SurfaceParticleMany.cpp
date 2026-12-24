@@ -24,7 +24,12 @@ using namespace physx;
 #endif
 
 namespace {
-constexpr PxU32 count=512,modes=24,frames=4,words=44+16*count;
+#ifdef TEST_PARTICLE_ROUTING
+constexpr bool routing=true;
+#else
+constexpr bool routing=false;
+#endif
+constexpr PxU32 count=512,modes=routing?8:24,frames=4,words=44+16*count;
 constexpr long caseBytes=long(sizeof(float)*words*frames);
 struct Errors final : PxDefaultErrorCallback
 {
@@ -126,9 +131,9 @@ bool transfer(Context& context,PxDeformableSurface& actor,PxVec4* state,bool upl
 
 bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 trial,Results& results,Errors& errors,PxU32 live=0)
 {
-    // The first 16 modes vary side, friction and contact count. The last
+    // In the standard test the first 16 modes vary side, friction and contact count. The last
     // eight hold the geometry fixed and switch broad-phase membership.
-    const PxU32 mode=trial<16?trial:8+(trial&1);
+    const PxU32 mode=!routing && trial<16?trial:8+(trial&1);
     const bool before=trial==16 || trial==17;
     const bool after=trial>=18 && trial<22;
     const auto disabled=PxParticleFlag::eDISABLE_RIGID_COLLISION;
@@ -138,7 +143,7 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
     setupPinnedSurfaceScene(desc,mode,6);
 #ifndef TEST_CUDA
     if(!live && (trial==8 || trial==9)) desc.gpuDynamicsConfig.maxDeformableSurfaceContacts=4;
-    if(trial>=modes) desc.gpuDynamicsConfig.maxDeformableSurfaceContacts=3;
+    if(!live && trial>=modes) desc.gpuDynamicsConfig.maxDeformableSurfaceContacts=3;
 #else
     PX_UNUSED(errors);
 #endif
@@ -157,6 +162,10 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
        !transfer(context,*world.actor,state,true)) return false;
     auto& system=*world.system;
     if(before) system.setParticleFlag(disabled,true);
+#ifdef TEST_PARTICLE_ROUTING
+    const PxU32 suppressed=!live && trial>=4?(trial<6?1u:2u):0u;
+    if(suppressed&1) system.setSimulationFilterData(PxFilterData(0,0,1,0));
+#endif
     if(!world.scene->addActor(system)) return false;
     if(after) system.setParticleFlag(disabled,true);
     system.setSolverIterationCounts(4,1);
@@ -187,7 +196,11 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
     world.next=PxCreateVulkanPBDParticleSystem(sdk,context);
     world.second=PxCreateVulkanParticleBuffer(sdk,count+1,context);
 #endif
-    if(!world.next || !world.second || !world.scene->addActor(*world.next)) return false;
+    if(!world.next || !world.second) return false;
+#ifdef TEST_PARTICLE_ROUTING
+    if(suppressed&2) world.next->setSimulationFilterData(PxFilterData(0,0,1,0));
+#endif
+    if(!world.scene->addActor(*world.next)) return false;
     world.next->setSolverIterationCounts(4,1);
     world.next->setContactOffset(.125f);
     world.next->setRestOffset(.0625f);
@@ -197,6 +210,16 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
     for(auto& v:more.phase) v=phase;
     more.position[0]=PxVec4(.25f,.625f,.09375f,.75f);
     more.position[1]=PxVec4(.5f,-.015625f,mode&8?-.0859375f:1.f,.75f);
+#ifdef TEST_PARTICLE_ROUTING
+    // Same particle IDs in both systems. Give the remote controls different
+    // inverse masses and horizontal velocities so cross-writes are observable.
+    PxU32 awaitingContact=3u^suppressed;
+    for(PxU32 i=2;i<count;++i)
+    {
+        more.position[i].w=.5f;
+        more.velocity[i].x=.125f;
+    }
+#endif
     if(!transfer(context,*world.second,more,true)) return false;
     world.second->setNbActiveParticles(live?live:count);
     world.second->raiseFlags(PxParticleBufferFlag::eALL);
@@ -273,14 +296,51 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
 #endif
     for(PxU32 frame=0;frame<frames;++frame)
     {
+#ifdef TEST_PARTICLE_ROUTING
+        // Try all four enable masks in both orders. Then suppress A or B
+        // in the filter shader and toggle the other system independently.
+        const PxU32 flags=trial<4?(frame^((trial&2)?3u:0u)):((frame&1)?0u:3u^suppressed);
+        system.setParticleFlag(disabled,(flags&1)!=0);
+        world.next->setParticleFlag(disabled,(flags&2)!=0);
+        const PxVec4 old[]={data.velocity[0],data.velocity[1],more.velocity[0],more.velocity[1]};
+#else
         if(frame==1 && trial>=20 && trial<modes) system.setParticleFlag(disabled,trial>=22);
         if(frame==3 && (trial==22 || trial==23)) system.setParticleFlag(disabled,false);
+#endif
         PxU32 error=0;
         if(!world.scene->simulate(1.f/64.f) || !world.scene->fetchResults(true,&error) || error) return false;
         world.scene->fetchResultsParticleSystem();
         if(!transfer(context,*world.actor,state,false) || !transfer(context,user,data,false) ||
            !transfer(context,*world.second,more,false) || !results.sample(file,trial,frame,state,data,more,world)) return false;
+#ifdef TEST_PARTICLE_ROUTING
+        for(PxU32 bank=0;bank<2;++bank)
+        {
+            const auto& cloud=bank?more:data;
+            for(PxU32 i=2;i<count;++i)
+                if(cloud.position[i].w!=(bank?.5f:1.f) || cloud.velocity[i].x!=(bank?.125f:0.f))
+                    return false;
+            // Gravity alone changes velocity by -1/64 along z. A blocked
+            // bank must never receive its peer's contact impulse. Both
+            // nearby particles should respond on the first enabled step.
+            const PxU32 bit=1u<<bank;
+            const bool blocked=((suppressed|flags)&bit)!=0;
+            for(PxU32 i=0;i<2;++i)
+            {
+                const PxVec3 change=cloud.velocity[i].getXYZ()-old[2*bank+i].getXYZ()+PxVec3(0,0,1.f/64.f);
+                const bool impulse=change.magnitude()>1.e-5f;
+                if((blocked && impulse) || (!blocked && (awaitingContact&bit) && !impulse))
+                {
+                    std::printf("route mismatch trial=%u frame=%u bank=%u particle=%u\n",trial,frame,bank,i);
+                    return false;
+                }
+            }
+            if(!blocked) awaitingContact&=~bit;
+        }
+#endif
     }
+#ifdef TEST_PARTICLE_ROUTING
+    if(awaitingContact) return false;
+#endif
     return true;
 }
 }
@@ -346,7 +406,7 @@ int main(int argc,char** argv)
     ok=ok && sdk && cpu && !fopen_s(&file,argv[1],flags);
     for(PxU32 mode=0;ok && mode<modes;++mode)
     {
-#ifndef TEST_CUDA
+#if !defined(TEST_CUDA) && !defined(TEST_PARTICLE_ROUTING)
         // As in ParticleBoxReference, 5.9.1 ignores the flag set before
         // insertion. Prove that discrepancy from the raw reference first,
         // then require the Vulkan result for either order to be disabled.
@@ -372,6 +432,7 @@ int main(int argc,char** argv)
     }
 #ifndef TEST_CUDA
     ok=ok && std::fgetc(file)==EOF && !std::ferror(file);
+#ifndef TEST_PARTICLE_ROUTING
     // Separate semantic control. Pre-insertion and post-insertion disabling
     // should remove the same contacts. Do not substitute this comparison
     // for the two failed stock cases above.
@@ -392,13 +453,15 @@ int main(int argc,char** argv)
         std::printf("surface-particles rollback values=%u max=%.9g\n",retries.checked,retries.maximum);
     else ok=false;
 #endif
+#endif
     if(file && std::fclose(file)) ok=false;
     if(cpu) cpu->release();
     if(context) context->release();
     if(sdk) sdk->release();
     foundation->release();
 
-    std::printf("surface-particles-many values=%u over=%u max=%.9g\n",results.checked,results.over,results.maximum);
+    std::printf("%s values=%u over=%u max=%.9g\n",routing?"surface-particle-routing":"surface-particles-many",
+                results.checked,results.over,results.maximum);
     if(!ok || error.failed || results.checked!=modes*frames*words) return 1;
     return results.over?2:0;
 }
