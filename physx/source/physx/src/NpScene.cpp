@@ -2984,11 +2984,11 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 			syncMaterialEvents();
 			if(mDeformableVolumes.size())
 			{
-				if(mDeformableVolumes.size()!=1 || mRigidStatics.size() || mRigidDynamics.size() ||
+				if(mRigidStatics.size() || mRigidDynamics.size() ||
 				   mArticulations.size() || mPBDParticleSystems.size())
-					return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan volume contacts and coupling are not connected.");
-				auto& actor = static_cast<NpDeformableVolume&>(*mDeformableVolumes.getEntries()[0]);
-				if(!vk::captureVolume(*mScene.getDynamicsContext(),*this,actor,elapsedTime)) return false;
+					return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan mixed volume coupling is not connected.");
+				if(!vk::captureVolume(*mScene.getDynamicsContext(),*this,mDeformableVolumes.getEntries(),
+                                      mDeformableVolumes.size(),elapsedTime)) return false;
 			}
 			if(!vk::captureParticles(*mScene.getDynamicsContext(),*this,
 				mPBDParticleSystems.getEntries(),mPBDParticleSystems.size(),

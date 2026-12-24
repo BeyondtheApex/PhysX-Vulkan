@@ -5,6 +5,7 @@ struct Push
     uint n,tets,m,collisionTets,entries;
     uint stage,row,tgs,first;
     float rest,dt,bias;
+    uint slots;
 };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint> data;
@@ -40,6 +41,11 @@ bool mapPoint(uint id,float3 x,out uint index,out float4 bary)
     bary=0;
     if(id>=p.collisionTets || !all(isfinite(x))) return false;
     uint ends=5*p.tets;
+    if(p.slots!=0)
+    {
+        index=data[ends+p.collisionTets+p.entries+id];
+        if(index>=p.tets) return false;
+    }
     uint begin=id==0?0:data[ends+id-1];
     uint end=data[ends+id];
     if(end>p.entries || begin>end) return false;
@@ -160,7 +166,7 @@ void solve(uint raw,uint dst)
     float3 rel=interpolate(b,wb)-interpolate(a,wa);
     float4 pen=asfloat(contacts[raw+2]);
     float3 normal=-pen.xyz;
-    float sep=pen.w-2.f*p.rest;
+    float sep=pen.w-(p.slots==0?2.f*p.rest:asfloat(contacts[raw+1].w));
     float speed=inner(rel,normal);
     float3 tanDir=fma(-speed.xxx,normal,rel);
     float linear=sqrt(sq(tanDir));
@@ -197,11 +203,15 @@ void solve(uint raw,uint dst)
 void main(uint3 index:SV_DispatchThreadID)
 {
     uint v=index.x+index.y*p.row;
-    if(v>=p.m) return;
+    uint slots=p.slots==0?p.m:p.slots;
+    if(v>=slots) return;
     uint raw=1+3*v;
     if(contacts[0].x!=0) { fail(0x200000); return; }
+    if(p.slots!=0 && v>=contacts[0].y) return;
     if(contacts[raw].x==0xffffffffu) return;
-    uint dst=1+3*p.m+4*v;
-    if(p.stage==0) prepare(v,raw,dst);
+    uint dst=1+3*slots+4*v;
+    uint vertex=p.slots==0?v:contacts[raw].z;
+    if(vertex>=p.m) { fail(0x200000); return; }
+    if(p.stage==0) prepare(vertex,raw,dst);
     else solve(raw,dst);
 }

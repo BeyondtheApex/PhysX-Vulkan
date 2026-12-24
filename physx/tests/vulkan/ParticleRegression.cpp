@@ -72,6 +72,7 @@ struct Errors : PxErrorCallback
 #include "VolumeTreeRegression.h"
 #include "VolumeResponseRegression.h"
 #include "VolumeCook.h"
+#include "VolumePartners.h"
 #include "ParticleTransferRegression.h"
 #include "ParticleBoundsRegression.h"
 #include "ParticlePrimitiveRegression.h"
@@ -82,6 +83,7 @@ struct Errors : PxErrorCallback
 #include "ParticleSceneMaterialRegression.h"
 #include "VolumeSceneMaterials.h"
 #include "VolumeCookedRegression.h"
+#include "VolumePartnerRegression.h"
 #include "ParticleDiffuseRegression.h"
 #include "ParticleActorRegression.h"
 
@@ -560,6 +562,7 @@ int main(int argc,char** argv)
                   volumeTree(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumeStress(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumeVoxel(static_cast<vk::Context&>(*ctx),argv[1]) &&
+                  volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumeCooked(*physics,static_cast<vk::Context&>(*ctx),argv[1]) &&
                   particlePublicScenes(*physics,*ctx,argv[1]) && test(static_cast<vk::Context&>(*ctx),input,argv[1]);
     if(physics) physics->release();

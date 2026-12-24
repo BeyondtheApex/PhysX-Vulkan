@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "VolumeStreams.h"
+#include "foundation/PxArray.h"
 
 namespace physx {
 class NpDeformableVolume;
@@ -16,7 +17,8 @@ struct VolumeActor
     float contactDistance=0;
     PxBounds3 bounds=PxBounds3::empty();
     VolumeElement* element=nullptr;
-    VolumeFilter* filters=nullptr;
+    PxArray<VolumeFilter*> filters;
+    PxU32 batchIndex=PX_MAX_U32,collisionBase=0,faceBase=0;
     PxU64 filterRevision=0;
     VkDescriptorBufferInfo targets={},stress={};
     bool wakeDirty=true,singularStress=false;

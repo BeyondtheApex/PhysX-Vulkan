@@ -12,5 +12,6 @@ struct VolumeFilterPair
 };
 PxDeformableElementFilter* createVolumeFilter(const PxDeformableElementFilterData&);
 void orphanVolumeFilters(NpDeformableVolume&);
-bool collectVolumeFilters(NpDeformableVolume&,PxArray<VolumeFilterPair>& pairs);
+bool collectVolumeFilters(NpDeformableVolume&,PxArray<VolumeFilterPair>& pairs,PxU32 worldFaces=0);
+bool sortVolumeFilters(PxArray<VolumeFilterPair>&);
 } }

@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+static PxDeformableVolumeMesh* cookPartner(PxPhysics& sdk,bool tip)
+{
+    PxArray<PxVec3> vertices;
+    PxArray<PxU32> indices;
+    if(!tip)
+    {
+        vertices.pushBack(PxVec3(0));
+        vertices.pushBack(PxVec3(1,0,0));
+        vertices.pushBack(PxVec3(0,1,0));
+        vertices.pushBack(PxVec3(0,0,1));
+    }
+    else
+    {
+        vertices.pushBack(PxVec3(.25f,.25f,0));
+        vertices.pushBack(PxVec3(.50f,.25f,-.5f));
+        vertices.pushBack(PxVec3(.25f,0,-.5f));
+        vertices.pushBack(PxVec3(.25f,.25f,-.5f));
+    }
+    for(PxU32 i=0;i<4;++i) indices.pushBack(i);
+    PxCookingParams params(sdk.getTolerancesScale());
+    params.buildGPUData=true;
+    PxTetrahedronMeshDesc mesh(vertices,indices);
+    return PxCreateDeformableVolumeMesh(params,mesh,mesh,PxDeformableVolumeSimulationDataDesc(),sdk.getPhysicsInsertionCallback());
+}
+
+static bool attachPartner(PxPhysics& sdk,PxScene& scene,PxDeformableVolume& body,PxU32 index,PxU32 mode,PxDeformableVolumeMesh*& asset)
+{
+    asset=cookPartner(sdk,index==1);
+    auto* mat=sdk.createDeformableVolumeMaterial(200000.f,.3f,index?.125f:.075f);
+    if(!asset || !mat) return false;
+    auto* shape=sdk.createShape(PxTetrahedronMeshGeometry(asset->getCollisionMesh()),&mat,1,true,
+                                PxShapeFlag::eSIMULATION_SHAPE|PxShapeFlag::eSCENE_QUERY_SHAPE);
+    if(!shape) return false;
+    shape->setRestOffset(index?.009765625f:.005859375f);
+    const bool ok=body.attachShape(*shape) &&
+        body.attachSimulationMesh(*asset->getSimulationMesh(),*asset->getDeformableVolumeAuxData()) && scene.addActor(body);
+    shape->release();
+    mat->release();
+    if(!ok) return false;
+    body.setDeformableBodyFlag(PxDeformableBodyFlag::eDISABLE_SELF_COLLISION,(mode&4)==0);
+    body.setSolverIterationCounts((mode&8) && index==0?4:8,1);
+    return true;
+}
+
+static void initializePartner(PxDeformableVolume& body,PxU32 index,PxU32 mode,PxVec4* x,PxVec4* v,PxVec4* c,PxVec4* r)
+{
+    using Ext=PxDeformableVolumeExt;
+    const float offset=mode<16 && (mode&2)?-.125f:-.00390625f;
+    Ext::transform(body,PxTransform(PxVec3(0,2,index?offset:0)),1.f,x,v,c,r);
+    Ext::updateMass(body,100.f,50.f,x);
+    if(index) for(PxU32 i=0;i<4;++i) v[i].x=.0625f;
+    Ext::copyToDevice(body,PxDeformableVolumeDataFlag::eALL,x,v,c,r);
+}
+
+static PxDeformableElementFilter* filterPartners(PxPhysics& sdk,PxDeformableVolume& target,PxDeformableVolume& tip,PxU32 mode)
+{
+    PxU32 id=0,one=1,zero=0;
+    PxDeformableElementFilterData filter;
+    filter.actor[0]=&tip;
+    filter.actor[1]=&target;
+    filter.groupElementCounts[0]={&one,4,1};
+    filter.groupElementCounts[1]={(mode&2)?&zero:&one,4,1};
+    filter.groupElementIndices[0]={&id,4,1};
+    if(!(mode&2)) filter.groupElementIndices[1]={&id,4,1};
+    return sdk.createDeformableElementFilter(filter);
+}

@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+bool filtered(uint v,uint tet,uint offset)
+{
+    uint lo=0,hi=p.pairs;
+    while(lo<hi)
+    {
+        uint mid=(lo+hi)/2;
+        uint at=offset+2*mid;
+        uint a=data[at],b=data[at+1];
+        if(a==v && b==tet) return true;
+        if(a<v || (a==v && b<tet)) lo=mid+1;
+        else hi=mid;
+    }
+    return false;
+}

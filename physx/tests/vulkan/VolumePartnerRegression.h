@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& path)
+{
+    std::ifstream trace(path.substr(0,path.find_last_of("/\\")+1)+"volume-pair-v2.ref",std::ios::binary);
+    for(PxU32 mode=0;mode<24;++mode)
+    {
+        ParticleSceneMaterials::Dispatcher dispatcher;
+        PxSceneDesc desc(sdk.getTolerancesScale());
+        desc.gravity=PxVec3(0,-9.8125f,0);
+        desc.cpuDispatcher=&dispatcher;
+        const bool third=mode<2;
+        desc.filterShader=PxDefaultSimulationFilterShader;
+        if(third)
+            desc.filterShader=[](PxFilterObjectAttributes,PxFilterData a,PxFilterObjectAttributes,PxFilterData b,
+                                 PxPairFlags& flags,const void*,PxU32)->PxFilterFlags {
+                flags=PxPairFlag::eCONTACT_DEFAULT;
+                return a.word2 && b.word2?PxFilterFlag::eSUPPRESS:PxFilterFlag::eDEFAULT;
+            };
+        desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+        desc.solverType=(mode&1)?PxSolverType::eTGS:PxSolverType::ePGS;
+        desc.broadPhaseType=PxBroadPhaseType::eGPU;
+        struct SceneOwner { PxScene* scene; ~SceneOwner(){ PX_RELEASE(scene); } } scene{PxCreateVulkanScene(sdk,desc,ctx)};
+        if(!scene.scene) return false;
+        struct Actor
+        {
+            PxDeformableVolume* body=nullptr;
+            PxDeformableVolumeMesh* asset=nullptr;
+            PxVec4 *p=nullptr,*v=nullptr,*c=nullptr,*r=nullptr;
+            ~Actor(){ PxFreeVulkanVolumeHostMirror(p,v,c,r); PX_RELEASE(body); PX_RELEASE(asset); }
+        } actors[3];
+        for(PxU32 i=0;i<(third?3u:2u);++i)
+        {
+            auto& a=actors[i];
+            a.body=PxCreateVulkanDeformableVolume(sdk,ctx);
+            if(!a.body || !attachPartner(sdk,*scene.scene,*a.body,i%2,mode,a.asset)) return false;
+            PxDeformableVolumeExt::allocateAndInitializeHostMirror(*a.body,nullptr,a.p,a.v,a.c,a.r);
+            if(!a.p || !a.v || !a.c || !a.r) return false;
+            initializePartner(*a.body,i%2,mode,a.p,a.v,a.c,a.r);
+            if(third && i!=1) a.body->getShape()->setSimulationFilterData(PxFilterData(0,0,1,0));
+        }
+        struct Filter { PxDeformableElementFilter* object=nullptr; ~Filter(){ PX_RELEASE(object); } } filter;
+        if(mode>=16)
+        {
+            filter.object=filterPartners(sdk,*actors[0].body,*actors[1].body,mode);
+            if(!filter.object) return false;
+            PxActor *a=nullptr,*b=nullptr;
+            filter.object->getActors(a,b);
+            if(a!=actors[1].body || b!=actors[0].body) return false;
+        }
+        if(third)
+        {
+            // The tip's wildcard excludes the extra target only. The two
+            // targets are suppressed by the scene filter shader.
+            filter.object=filterPartners(sdk,*actors[2].body,*actors[1].body,2);
+            if(!filter.object) return false;
+        }
+        float peak=0;
+        for(PxU32 f=0;f<32;++f)
+        {
+            if(!third && f==4) PX_RELEASE(filter.object);
+            if(third && f==3) scene.scene->removeActor(*actors[2].body);
+            if(third && f==7 && !scene.scene->addActor(*actors[2].body)) return false;
+            if(third && f==11)
+            {
+                PX_RELEASE(actors[2].body);
+                PxActor *a=nullptr,*b=actors[0].body;
+                filter.object->getActors(a,b);
+                if(a!=actors[1].body || b) return false;
+                PX_RELEASE(filter.object);
+            }
+            PxU32 status=0;
+            if(!scene.scene->simulate(1.f/128.f) || !scene.scene->fetchResults(true,&status) || status) return false;
+            if(third && f==0)
+            {
+                auto& a=actors[2];
+                const PxVulkanVolumeHostData view={a.p,a.v,a.c,a.r,4,4};
+                if(!PxDownloadVulkanVolumeData(*a.body,view,PxDeformableVolumeDataFlag::eALL)) return false;
+                for(PxU32 j=0;j<4;++j)
+                    if(!a.v[j].isFinite() || PxAbs(a.v[j].z)>1.e-5f) return false;
+            }
+            for(PxU32 i=0;i<2;++i)
+            {
+                auto& a=actors[i];
+                const PxVulkanVolumeHostData view={a.p,a.v,a.c,a.r,4,4};
+                if(!PxDownloadVulkanVolumeData(*a.body,view,PxDeformableVolumeDataFlag::eALL)) return false;
+                auto b=a.body->getWorldBounds(1.f);
+                float data[72]={},ref[72];
+                if(!trace.read(reinterpret_cast<char*>(ref),sizeof(ref))) return false;
+                std::memcpy(data,a.p,64);
+                std::memcpy(data+16,a.v,64);
+                std::memcpy(data+32,a.c,64);
+                std::memcpy(data+48,a.r,64);
+                std::memcpy(data+64,&b,24);
+                data[70]=a.body->getWakeCounter();
+                data[71]=a.body->isSleeping()?1.f:0.f;
+                for(PxU32 j=0;j<72;++j)
+                {
+                    const float err=PxAbs(data[j]-ref[j]);
+                    if(!PxIsFinite(err) || err>1.e-5f)
+                    {
+                        std::printf("volume pair mismatch mode %u frame %u actor %u word %u got %.9g expected %.9g\n",mode,f,i,j,data[j],ref[j]);
+                        return false;
+                    }
+                    peak=PxMax(peak,err);
+                }
+            }
+        }
+        std::printf("Volume pair mode %u max %.9g\n",mode,peak);
+    }
+    if(trace.tellg()!=442368 || trace.peek()!=std::char_traits<char>::eof() || trace.bad()) return false;
+    std::puts("Volume isolation: scene filtering, third volume removal, reinsertion and filter lifetime passed");
+    std::puts("Volume partners: 768 CUDA frames, 110592 components, PGS and TGS with unequal iterations passed");
+    return true;
+}

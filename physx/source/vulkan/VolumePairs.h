@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include "VolumeTree.h"
+#include "VolumePlan.h"
+#include "VolumeResponse.h"
+#include "VolumeFilter.h"
+
+namespace physx {
+class NpDeformableVolume;
+namespace vk {
+
+class VolumePairs final : public ComputePass, public PxUserAllocated
+{
+public:
+    struct Body
+    {
+        NpDeformableVolume* actor;
+        const VolumeTree* tree;
+        const Buffer *next,*work;
+        const VolumePlan::Material* materials;
+        PxU32 count;
+        float distance;
+        PxU32 vertices,tets,collision,faces,entries;
+        PxU32 vertexBase,tetBase,collisionBase,faceBase;
+        bool changed;
+    };
+    struct Edge { PxU32 a,b; };
+    explicit VolumePairs(Context& context):ComputePass(context),response(context) {}
+    ~VolumePairs();
+    bool prepare(VkCommandBuffer,Body* bodies,PxU32 count,const PxArray<Edge>& edges,PxU32 capacity,const VolumeTime&);
+    bool solve(VkCommandBuffer,Body* bodies,PxU32 count,bool first);
+    void report(VkCommandBuffer cmd,Buffer& dest) const;
+    void complete();
+    void invalidate() { dirty=true; }
+private:
+    struct Push
+    {
+        PxU32 vertices,tets,nodes,edges;
+        PxU32 row,capacity,src,count;
+        PxU32 dst,first,m,c;
+        float distance,rest;
+        PxU32 pairs,target;
+    };
+    VolumeResponse response;
+    PxArray<VkDescriptorSet> sets;
+    PxArray<VolumeFilterPair> filters;
+    Buffer model,data,state,work,contacts,upload;
+    VolumeResponse::Push p={};
+    bool dirty=true;
+    bool stage(Body*,PxU32);
+    void gather(VkCommandBuffer,Body*,PxU32,bool);
+};
+} }

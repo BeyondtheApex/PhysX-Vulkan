@@ -29,34 +29,36 @@ class VolumeFilter final : public PxDeformableElementFilter, public PxUserAlloca
 public:
     struct Pair { PxU32 first,second; };
     PxArray<Pair> pairs;
-    NpDeformableVolume* owner=nullptr;
-    VolumeFilter* next=nullptr;
+    NpDeformableVolume* owner[2]={};
     VolumeFilter():PxDeformableElementFilter(PxConcreteType::eDEFORMABLE_ELEMENT_FILTER,
         PxBaseFlag::eOWNS_MEMORY|PxBaseFlag::eIS_RELEASABLE) {}
     void getActors(PxActor*& first,PxActor*& second) const override
     {
-        first=second=owner;
+        first=owner[0];
+        second=owner[1];
     }
     void release() override
     {
-        if(owner)
+        for(auto* actor:owner)
         {
-            NP_WRITE_CHECK(owner->getNpScene());
-            if(owner->isAPIWriteForbidden())
+            if(actor && actor->isAPIWriteForbidden())
             {
                 invalid("Cannot release a filter while simulation is running.");
                 return;
             }
-            auto& state=owner->vulkan();
-            auto** link=&state.filters;
-            while(*link!=this) link=&(*link)->next;
-            *link=next;
+        }
+        for(PxU32 side=0;side<2;++side)
+        {
+            if(!owner[side] || (side && owner[0]==owner[1])) continue;
+            NP_WRITE_CHECK(owner[side]->getNpScene());
+            auto& state=owner[side]->vulkan();
+            state.filters.findAndReplaceWithLast(this);
             ++state.filterRevision;
         }
         NpFactory::getInstance().untrackVulkanFilter(this);
         PX_DELETE_THIS;
     }
-    bool load(const PxDeformableElementFilterData& data,PxU32 limit)
+    bool load(const PxDeformableElementFilterData& data,const PxU32 limit[2])
     {
         const auto* sizes=data.groupElementCounts;
         const auto* ids=data.groupElementIndices;
@@ -66,7 +68,7 @@ public:
             if(!valid(sizes[side]) || !valid(ids[side]) || (sizes[side].count && sizes[side].count!=groups))
                 return invalid("Invalid group counts or strides.");
             for(PxU32 j=0;j<ids[side].count;++j)
-                if(ids[side].at(j)>=limit) return invalid("Collision tetrahedron index out of range.");
+                if(ids[side].at(j)>=limit[side]) return invalid("Collision tetrahedron index out of range.");
         }
         PxU32 offset[2]={};
         for(PxU32 i=0;i<groups;++i)
@@ -95,70 +97,112 @@ public:
 
 PxDeformableElementFilter* createVolumeFilter(const PxDeformableElementFilterData& data)
 {
-    if(!data.actor[0] || data.actor[0]!=data.actor[1] ||
-       data.actor[0]->getConcreteType()!=PxConcreteType::eDEFORMABLE_VOLUME)
+    NpDeformableVolume* actors[2]={};
+    PxU32 limit[2];
+    for(PxU32 i=0;i<2;++i)
     {
-        invalid("Only self filtering on a Vulkan volume is connected.");
+        if(!data.actor[i] || data.actor[i]->getConcreteType()!=PxConcreteType::eDEFORMABLE_VOLUME)
+        {
+            invalid("Both endpoints must be Vulkan volumes.");
+            return nullptr;
+        }
+        auto& actor=*static_cast<NpDeformableVolume*>(data.actor[i]);
+        actors[i]=&actor;
+        NP_WRITE_CHECK(actor.getNpScene());
+        if(actor.isAPIWriteForbidden())
+        {
+            invalid("Cannot create a filter while simulation is running.");
+            return nullptr;
+        }
+        const auto* mesh=actor.getCollisionMesh();
+        limit[i]=mesh?mesh->getNbTetrahedrons():wildcard;
+    }
+    if(&actors[0]->vulkan().ctx!=&actors[1]->vulkan().ctx ||
+       (actors[0]->getNpScene() && actors[1]->getNpScene() && actors[0]->getNpScene()!=actors[1]->getNpScene()))
+    {
+        invalid("Volume filters require a shared device and scene.");
         return nullptr;
     }
-    auto& actor=*static_cast<NpDeformableVolume*>(data.actor[0]);
-    NP_WRITE_CHECK(actor.getNpScene());
-    if(actor.isAPIWriteForbidden())
-    {
-        invalid("Cannot create a filter while simulation is running.");
-        return nullptr;
-    }
-    const auto* mesh=actor.getShape()?actor.getCollisionMesh():nullptr;
     auto* filter=PX_NEW(VolumeFilter)();
-    if(!filter || !filter->load(data,mesh?mesh->getNbTetrahedrons():wildcard))
+    if(!filter || !filter->load(data,limit))
     {
         PX_DELETE(filter);
         return nullptr;
     }
-    auto& state=actor.vulkan();
-    filter->owner=&actor;
-    filter->next=state.filters;
-    state.filters=filter;
-    ++state.filterRevision;
+    for(PxU32 i=0;i<2;++i)
+    {
+        filter->owner[i]=actors[i];
+        if(i && actors[i]==actors[0]) continue;
+        auto& state=actors[i]->vulkan();
+        if(!state.filters.pushBack(filter))
+        {
+            if(i) actors[0]->vulkan().filters.findAndReplaceWithLast(filter);
+            PX_DELETE(filter);
+            return nullptr;
+        }
+        ++state.filterRevision;
+    }
     NpFactory::getInstance().trackVulkanFilter(filter);
     return filter;
 }
 
 void orphanVolumeFilters(NpDeformableVolume& actor)
 {
-    auto& head=actor.vulkan().filters;
-    while(head)
-    {
-        auto* item=head;
-        head=item->next;
-        item->owner=nullptr;
-        item->next=nullptr;
-    }
+    auto& filters=actor.vulkan().filters;
+    for(auto* item:filters)
+        for(auto*& endpoint:item->owner)
+        {
+            if(endpoint==&actor) endpoint=nullptr;
+            else if(endpoint) ++endpoint->vulkan().filterRevision;
+        }
+    filters.clear();
 }
 
-bool collectVolumeFilters(NpDeformableVolume& actor,PxArray<VolumeFilterPair>& pairs)
+bool collectVolumeFilters(NpDeformableVolume& actor,PxArray<VolumeFilterPair>& pairs,PxU32 worldFaces)
 {
-    pairs.clear();
-    if(!actor.vulkan().filters) return true;
+    const auto& state=actor.vulkan();
+    if(!worldFaces) pairs.clear();
+    if(state.filters.empty()) return true;
     const auto& mesh=*static_cast<const Gu::BVTetrahedronMesh*>(actor.getCollisionMesh());
     const auto* indices=mesh.getGpuTetrahedrons();
     const auto* remap=mesh.mGRB_faceRemapInverse;
     if(!indices || !remap) return false;
     const PxU32 t=mesh.getNbTetrahedrons();
-    const auto expand=[&](PxU32 source,PxU32 target) {
-        if(source==wildcard) return true;
-        if(source>=t || remap[source]>=t || (target!=wildcard && (target>=t || remap[target]>=t))) return false;
-        for(PxU32 i=0;i<4;++i)
-        {
-            const PxU32 j=4*remap[source]+i;
-            const PxU32 v=mesh.has16BitIndices()?static_cast<const PxU16*>(indices)[j]:static_cast<const PxU32*>(indices)[j];
-            if(v>=mesh.getNbVertices() || !pairs.pushBack(VolumeFilterPair{v,target==wildcard?wildcard:remap[target]})) return false;
-        }
-        return true;
-    };
-    for(const auto* f=actor.vulkan().filters;f;f=f->next)
+    for(const auto* f:state.filters)
+    {
+        const bool self=f->owner[0]==f->owner[1];
+        if(self!=(worldFaces==0)) continue;
+        const bool reverse=f->owner[0]!=&actor;
+        auto* other=f->owner[reverse?0:1];
+        if(!other || other->getNpScene()!=actor.getNpScene()) continue;
+        const auto& dst=*static_cast<const Gu::BVTetrahedronMesh*>(other->getCollisionMesh());
+        const auto* targets=dst.mGRB_faceRemapInverse;
+        if(!targets) return false;
+        const auto expand=[&](PxU32 source,PxU32 target) {
+            if(source==wildcard) return true;
+            const PxU32 nt=dst.getNbTetrahedrons();
+            if(source>=t || remap[source]>=t || (target!=wildcard && (target>=nt || targets[target]>=nt))) return false;
+            const PxU32 key=target==wildcard?(self?wildcard:worldFaces+other->vulkan().batchIndex):
+                                           (self?0:other->vulkan().faceBase)+targets[target];
+            for(PxU32 i=0;i<4;++i)
+            {
+                const PxU32 j=4*remap[source]+i;
+                const PxU32 v=mesh.has16BitIndices()?static_cast<const PxU16*>(indices)[j]:static_cast<const PxU32*>(indices)[j];
+                if(v>=mesh.getNbVertices() || !pairs.pushBack(VolumeFilterPair{v+(self?0:state.collisionBase),key})) return false;
+            }
+            return true;
+        };
         for(const auto& pair:f->pairs)
-            if(!expand(pair.first,pair.second) || !expand(pair.second,pair.first)) return false;
+        {
+            if(!reverse && !expand(pair.first,pair.second)) return false;
+            if((self || reverse) && !expand(pair.second,pair.first)) return false;
+        }
+    }
+    return worldFaces || sortVolumeFilters(pairs);
+}
+
+bool sortVolumeFilters(PxArray<VolumeFilterPair>& pairs)
+{
     if(pairs.empty()) return true;
     std::sort(pairs.begin(),pairs.end(),[](VolumeFilterPair a,VolumeFilterPair b){
         return a.vertex==b.vertex?a.tet<b.tet:a.vertex<b.vertex;

@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <PxPhysicsAPI.h>
+#include <gpu/PxGpu.h>
+#include <cudamanager/PxCudaContext.h>
+#include <extensions/PxCudaHelpersExt.h>
+#include <extensions/PxDeformableVolumeExt.h>
+#include <cstdio>
+using namespace physx;
+#include "VolumePartners.h"
+namespace {
+struct Hook : PxGpuLoadHook
+{
+    const char* getPhysXGpuDllName() const override { return "PhysXGpu.dll"; }
+};
+struct Partner
+{
+    PxDeformableVolumeMesh* asset;
+    PxDeformableVolume* body;
+    PxVec4 *p,*v,*c,*r;
+    bool write(PxCudaContextManager& gpu,FILE* out)
+    {
+        gpu.acquireContext();
+        auto* context=gpu.getCudaContext();
+        auto read=[&](PxVec4* dst,PxVec4* src){
+            if(context->memcpyDtoH(dst,reinterpret_cast<CUdeviceptr>(src),64)!=0) return false;
+            for(PxU32 i=0;i<4;++i) if(!dst[i].isFinite()) return false;
+            return std::fwrite(dst,64,1,out)==1;
+        };
+        bool ok=read(p,body->getSimPositionInvMassBufferD()) && read(v,body->getSimVelocityBufferD()) &&
+                read(c,body->getPositionInvMassBufferD()) && read(r,body->getRestPositionBufferD());
+        gpu.releaseContext();
+        auto b=body->getWorldBounds(1.f);
+        float metadata[]={b.minimum.x,b.minimum.y,b.minimum.z,b.maximum.x,b.maximum.y,b.maximum.z,
+                          body->getWakeCounter(),body->isSleeping()?1.f:0.f};
+        return ok && !b.isEmpty() && b.isValid() && std::fwrite(metadata,sizeof(metadata),1,out)==1;
+    }
+};
+bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU32 mode,FILE* out)
+{
+    PxSceneDesc desc(sdk.getTolerancesScale());
+    desc.gravity=PxVec3(0,-9.8125f,0);
+    desc.cpuDispatcher=&dispatch;
+    desc.cudaContextManager=&gpu;
+    desc.filterShader=PxDefaultSimulationFilterShader;
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.solverType=(mode&1)?PxSolverType::eTGS:PxSolverType::ePGS;
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+    auto* scene=sdk.createScene(desc);
+    if(!scene) return false;
+    Partner actors[2]={};
+    for(PxU32 i=0;i<2;++i)
+    {
+        auto& a=actors[i];
+        a.body=sdk.createDeformableVolume(gpu);
+        if(!a.body || !attachPartner(sdk,*scene,*a.body,i,mode,a.asset)) return false;
+        PxDeformableVolumeExt::allocateAndInitializeHostMirror(*a.body,&gpu,a.p,a.v,a.c,a.r);
+        if(!a.p || !a.v || !a.c || !a.r) return false;
+        initializePartner(*a.body,i,mode,a.p,a.v,a.c,a.r);
+    }
+    PxDeformableElementFilter* filter=nullptr;
+    if(mode>=16 && !(filter=filterPartners(sdk,*actors[0].body,*actors[1].body,mode))) return false;
+    for(PxU32 f=0;f<32;++f)
+    {
+        if(f==4) PX_RELEASE(filter);
+        PxU32 status=0;
+        if(!scene->simulate(1.f/128.f) || !scene->fetchResults(true,&status) || status) return false;
+        for(auto& a:actors) if(!a.write(gpu,out)) return false;
+        if(!f || (mode>=16 && f==4)) std::printf("mode %u target %.8g tip %.8g\n",mode,actors[0].v[0].z,actors[1].v[0].z);
+    }
+    for(auto& a:actors)
+    {
+        PX_EXT_PINNED_MEMORY_FREE(gpu,a.p);
+        PX_EXT_PINNED_MEMORY_FREE(gpu,a.v);
+        PX_EXT_PINNED_MEMORY_FREE(gpu,a.c);
+        PX_EXT_PINNED_MEMORY_FREE(gpu,a.r);
+        a.body->release();
+        a.asset->release();
+    }
+    scene->release();
+    return true;
+}
+}
+int main(int argc,char** argv)
+{
+    PxDefaultAllocator allocator;
+    PxDefaultErrorCallback error;
+    auto* foundation=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,error);
+    if(!foundation) return 1;
+    Hook hook;
+    PxSetPhysXGpuLoadHook(&hook);
+    auto* physics=PxCreatePhysics(PX_PHYSICS_VERSION,*foundation,PxTolerancesScale());
+    auto* context=PxCreateCudaContextManager(*foundation,PxCudaContextManagerDesc());
+    auto* cpu=PxDefaultCpuDispatcherCreate(2);
+    FILE* out=nullptr;
+    bool ok=physics && context && context->contextIsValid() && cpu && argc==2 && !fopen_s(&out,argv[1],"wb");
+    for(PxU32 i=0;ok && i<24;++i) ok=run(*physics,*context,*cpu,i,out);
+    if(out && std::fclose(out)) ok=false;
+    if(cpu) cpu->release();
+    if(context) context->release();
+    if(physics) physics->release();
+    foundation->release();
+    return ok?0:2;
+}

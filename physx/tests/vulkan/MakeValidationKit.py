@@ -127,13 +127,14 @@ def main():
         raise SystemExit("Invalid CUDA self contact reference")
     if files["ref/volume-tree-v1.ref"].stat().st_size != 8582304:
         raise SystemExit("Incomplete CUDA volume BV32 trace")
-    for key, size in (("volume-filter-v1.ref", 67680), ("volume-filter-reports-v1.ref", 4096),
+    for key, size in (("volume-pair-v2.ref", 442368),
+                      ("volume-filter-v1.ref", 67680), ("volume-filter-reports-v1.ref", 4096),
                       ("volume-self-v1.ref", 67680), ("volume-self-reports-v1.ref", 4096),
                       ("volume-grid-v1.ref", 3079344), ("volume-grid-reports-v1.ref", 2048),
                       ("volume-grid-stress-v1.ref", 7077888)):
         if files["ref/" + key].stat().st_size != size:
             raise SystemExit("Incomplete CUDA grid trace: " + key)
-    manifest = {"format": 29, "base": BASE, "candidate": candidate,
+    manifest = {"format": 30, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

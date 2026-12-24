@@ -7,6 +7,9 @@
 #include "NpScene.h"
 #include "NpShape.h"
 #include "ScGpuActorSim.h"
+#include "ScShapeInteraction.h"
+#include "PxsContext.h"
+#include "BpAABBManagerBase.h"
 #include "PxsSimpleIslandManager.h"
 #include "lowleveldynamics/shared/DyCpuGpuBiasCoefficient.h"
 #include "foundation/PxInlineArray.h"
@@ -49,6 +52,24 @@ public:
         if(active) islands.activateNode(mNodeIndex);
         else islands.deactivateNode(mNodeIndex);
     }
+    PxU32 index() const { return actor.vulkan().batchIndex; }
+    bool update(const PxBounds3& bounds,float distance)
+    {
+        auto& scene=getScene();
+        const PxU32 id=mShapeSim.getElementID();
+        scene.getBoundsArray().setBounds(bounds,id);
+        if(!mShapeSim.isInBroadPhase())
+        {
+            if(!scene.getLowLevelContext()->getTransformCache().initEntry(id)) return false;
+            addToAABBMgr(Bp::FilterType::DEFORMABLE_VOLUME);
+            if(!mShapeSim.isInBroadPhase()) return false;
+            scene.getLowLevelContext()->getTransformCache().setTransformCache(PxTransform(PxIdentity),0,id);
+        }
+        else scene.getAABBManager()->getChangedAABBMgActorHandleMap().growAndSet(id);
+        scene.updateContactDistance(id,distance);
+        return true;
+    }
+    void isolate() { destroyLowLevelVolume(); }
     bool asleep()
     {
         auto& sim=getScene().getSimpleIslandManager()->getAccurateIslandSim();
@@ -99,10 +120,11 @@ struct SceneVolumes::Frame : public PxUserAllocated
     Buffer input,upload,state,next,work,report;
     PxInlineArray<VolumePlan::Material,4> cached;
     bool needsUpload=true;
+    PxU64 filterRevision=0;
     VolumeTime time={};
     PxU32 pos=0,vel=0,mask=0;
     float wake=0;
-    bool initialized=false,prepared=false,disableSleep=false;
+    bool initialized=false,disableSleep=false;
 
     explicit Frame(NpDeformableVolume& a):actor(a),pass(a.vulkan().ctx),stress(a.vulkan().ctx),tree(a.vulkan().ctx),
         contacts(a.vulkan().ctx) {}
@@ -132,7 +154,7 @@ struct SceneVolumes::Frame : public PxUserAllocated
         std::memcpy(cached.begin(),materials,count*sizeof(*materials));
         return pass.init() && input.create(ctx,schedule.inputBytes(l),false) &&
                state.create(ctx,schedule.stateBytes(l),false) && next.create(ctx,state.size,false) &&
-               work.create(ctx,schedule.workBytes(l)+32,false) && report.create(ctx,64,true,false,true);
+               work.create(ctx,schedule.workBytes(l)+32,false) && report.create(ctx,80,true,false,true);
     }
 
     bool refresh(const VolumePlan::Material* materials,PxU32 count)
@@ -149,12 +171,11 @@ struct SceneVolumes::Frame : public PxUserAllocated
         return true;
     }
 
-    bool record(NpScene& scene,bool tgs,bool forces,float dt)
+    bool record(VkCommandBuffer cmd,NpScene& scene,bool tgs,bool forces,float dt,PxU32 positions,PxU32 velocities)
     {
-        prepared=false;
         const auto& core=actor.getCore().getCore();
-        pos=core.solverIterationCounts&255;
-        vel=core.solverIterationCounts>>8;
+        pos=positions;
+        vel=velocities;
         if(!pos) return false;
         const auto gravity=scene.getScScene().getGravity();
         Dy::BiasCoefficientCollection bias;
@@ -185,8 +206,6 @@ struct SceneVolumes::Frame : public PxUserAllocated
             if(!upload.handle && !upload.create(pass.ctx,input.size,true)) return false;
             if(!plan.write(upload.mapped,upload.size,body)) return false;
         }
-        if(!pass.begin()) return false;
-        const auto cmd=pass.cmd;
         // Keep cooked topology, weights and elastic data resident across frames.
         // The three destination regions are disjoint, including on first use.
         if(needsUpload)
@@ -222,19 +241,41 @@ struct SceneVolumes::Frame : public PxUserAllocated
            !pass.prepare(cmd,l,time,input,state,next,work,&schedule) ||
            !tree.refit(cmd,next,2*l.vertices,work,(flags&VolumeLayout::Speculative)!=0,actor.getShape()->getContactOffset()) ||
            !stress.predict(cmd,l,next,work) ||
-           !contacts.record(pass,tree,stress,next,work,actor.vulkan().streams.get(Field::eREST_POSITION_INVMASS),time)) return false;
-        for(PxU32 i=0;i<pos;++i)
-            if((tgs && !pass.step()) || !pass.solveElastic() || !contacts.solve(pass,i==0)) return false;
-        for(PxU32 i=0;i<vel;++i) if(!pass.solveElastic(true) || !contacts.solve(pass,false)) return false;
-        prepared=pass.finalize() && stress.evaluate(l) && pass.report(work,next,report);
-        return prepared;
+           !contacts.record(cmd,tree,stress,next,work,actor.vulkan().streams.get(Field::eREST_POSITION_INVMASS),time)) return false;
+        return true;
     }
 
-    bool advance(PxU32& error)
+    void readPrediction(VkCommandBuffer cmd)
     {
-        if(!prepared) return true;
-        prepared=false;
-        if(!pass.finish()) return false;
+        const VkBufferCopy copies[]={{0,0,16},{work.size-32,16,32}};
+        vkCmdCopyBuffer(cmd,work.handle,report.handle,2,copies);
+        contacts.report(cmd,report);
+    }
+
+    bool predicted(VolumePairs::Body& body,PxU32& capacity)
+    {
+        const auto* raw=static_cast<const PxU32*>(report.mapped);
+        if(raw[0] || raw[12] || raw[13]>capacity) return false;
+        capacity-=raw[13];
+        PxVec4 summary[2];
+        std::memcpy(summary,raw+4,32);
+        const PxBounds3 bounds(summary[0].getXYZ(),summary[1].getXYZ());
+        if(!bounds.isValid() || bounds.isEmpty() || !PxIsFinite(summary[0].w) ||
+           summary[0].w<0 || summary[0].w!=summary[1].w) return false;
+        const auto& aux=*static_cast<const Gu::DeformableVolumeAuxData*>(actor.getDeformableVolumeAuxData());
+        const auto l=plan.layout();
+        body={&actor,&tree,&next,&work,cached.begin(),cached.size(),summary[0].w,l.vertices,l.tets,
+              l.collision,tree.tetCount(),aux.mTetsRemapSize,0,0,0,0,needsUpload};
+        return actor.vulkan().element->update(bounds,summary[0].w);
+    }
+
+    bool finalize()
+    {
+        return pass.finalize() && stress.evaluate(plan.layout()) && pass.report(work,next,report);
+    }
+
+    bool validate(PxU32& error)
+    {
         tree.complete();
         contacts.complete();
         if(upload.handle) upload.destroy(pass.device);
@@ -247,11 +288,22 @@ struct SceneVolumes::Frame : public PxUserAllocated
         const float counter=summary[2].x;
         if(!PxIsFinite(summary[0].w) || summary[0].w<0 || summary[1].w!=summary[0].w) return false;
         if(!bounds.isValid() || bounds.isEmpty() || !PxIsFinite(counter) || counter<0) return false;
-        // The private candidate becomes the persistent state only after
-        // every validation has succeeded. No extra commit kernel is needed.
-        if(!pass.begin() || !actor.vulkan().streams.publish(pass.cmd,next,plan.layout())) return false;
-        stress.publish(pass.cmd);
-        if(!pass.finish()) return false;
+        return true;
+    }
+
+    bool publish(VkCommandBuffer cmd)
+    {
+        if(!actor.vulkan().streams.publish(cmd,next,plan.layout())) return false;
+        stress.publish(cmd);
+        return true;
+    }
+    void commit()
+    {
+        const auto* raw=static_cast<const PxU32*>(report.mapped);
+        PxVec4 summary[3];
+        std::memcpy(summary,raw+4,sizeof(summary));
+        const PxBounds3 bounds(summary[0].getXYZ(),summary[1].getXYZ());
+        const float counter=summary[2].x;
         stress.complete(actor.vulkan());
         PxSwap(next,state);
         auto& core=actor.getCore().getCore();
@@ -263,28 +315,38 @@ struct SceneVolumes::Frame : public PxUserAllocated
         actor.vulkan().contactDistance=summary[0].w;
         needsUpload=false;
         initialized=true;
-        return true;
     }
 };
 
-SceneVolumes::~SceneVolumes() { PX_DELETE(frame); }
+SceneVolumes::~SceneVolumes()
+{
+    PX_DELETE(pairs);
+    for(auto* frame:frames) PX_DELETE(frame);
+}
 void SceneVolumes::remove(NpDeformableVolume& actor)
 {
-    if(frame && &frame->actor==&actor)
+    for(PxU32 i=0;i<frames.size();++i)
     {
+        auto* frame=frames[i];
+        if(&frame->actor!=&actor) continue;
         if(frame->initialized) actor.getCore().getCore().dirtyFlags=Field::eALL;
+        frames.replaceWithLast(i);
         PX_DELETE(frame);
+        if(pairs) pairs->invalidate();
+        break;
     }
+    prepared=false;
 }
 
-bool SceneVolumes::capture(NpScene& scene,NpDeformableVolume& actor,bool tgs,bool substeps,float dt)
+bool SceneVolumes::attach(NpScene& scene,NpDeformableVolume& actor)
 {
+    Frame* frame=nullptr;
+    for(auto* f:frames)
+        if(&f->actor==&actor) { frame=f; break; }
     auto& state=actor.vulkan();
     const auto& core=actor.getCore().getCore();
     if(!frame && PxU32(core.dirtyFlags)!=PxU32(Field::eALL))
         return reject("initialize and mark all four device arrays before the first step.");
-    if(frame && &frame->actor!=&actor) return reject("stale volume registration.");
-    if(frame && !frame->disableSleep && state.sleeping() && !state.wakeDirty) return true;
 
     PxShape& shape=*actor.getShape();
     PxInlineArray<PxDeformableVolumeMaterial*,4> sources;
@@ -301,23 +363,127 @@ bool SceneVolumes::capture(NpScene& scene,NpDeformableVolume& actor,bool tgs,boo
     if(!frame)
     {
         frame=PX_NEW(Frame)(actor);
-        if(!frame || !frame->init(scene,materials.begin(),count))
+        if(!frame || !frame->init(scene,materials.begin(),count) || !frames.pushBack(frame))
         {
             PX_DELETE(frame);
             return reject("cannot prepare cooked volume geometry or allocate device state.");
         }
     }
     else if(!frame->refresh(materials.begin(),count)) return reject("invalid material update.");
+    if(pairs && (frame->needsUpload || frame->filterRevision!=state.filterRevision)) pairs->invalidate();
+    frame->filterRevision=state.filterRevision;
     if(!frame->stress.prepare(actor,materials.begin(),count,frame->needsUpload))
         return reject("cannot prepare stress output. Check GPU collision topology, material indices, memory and material parameters.");
     if(!frame->contacts.prepare(actor,frame->tree,materials.begin(),count,frame->needsUpload,
                                 scene.getGpuDynamicsConfig().maxDeformableVolumeContacts))
         return reject("cannot prepare self collision geometry, material bindings or contact buffers.");
-    return frame->record(scene,tgs,substeps,dt) || reject("cannot record motion and elasticity dispatches.");
+    return true;
+}
+
+bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU32 count,bool tgs,bool substeps,float dt)
+{
+    prepared=false;
+    edges.clear();
+    pos=vel=0;
+    if(!count || !actors) return false;
+    for(PxU32 i=0;i<count;++i)
+    {
+        auto& actor=static_cast<NpDeformableVolume&>(*actors[i]);
+        if(!attach(scene,actor)) return false;
+        const PxU32 iterations=actor.getCore().getCore().solverIterationCounts;
+        pos=PxMax(pos,iterations&255);
+        vel=PxMax(vel,iterations>>8);
+    }
+    if(frames.size()!=count || !pos || !bodies.resize(count)) return reject("volume registration mismatch.");
+    auto& stream=frames[0]->pass;
+    if(count==1)
+    {
+        auto& a=frames[0]->actor.vulkan();
+        a.element->isolate();
+        if(!frames[0]->disableSleep && a.sleeping() && !a.wakeDirty) return true;
+    }
+    if(!stream.begin()) return false;
+    for(PxU32 i=0;i<count;++i)
+    {
+        auto& f=*frames[i];
+        f.actor.vulkan().batchIndex=i;
+        if(!f.record(stream.cmd,scene,tgs,substeps,dt,pos,vel)) return reject("volume prediction failed.");
+        if(count>1) f.readPrediction(stream.cmd);
+    }
+    if(count>1)
+    {
+        if(!stream.finish()) return false;
+        capacity=scene.getGpuDynamicsConfig().maxDeformableVolumeContacts;
+        for(PxU32 i=0;i<count;++i)
+            if(!frames[i]->predicted(bodies[i],capacity)) return reject("invalid volume prediction or contact capacity.");
+    }
+    prepared=true;
+    return true;
+}
+
+bool SceneVolumes::collect(IG::SimpleIslandManager& manager)
+{
+    const auto& islandSim=manager.getAccurateIslandSim();
+    for(PxU32 i=0;i<islandSim.getNbActiveIslands();++i)
+    {
+        const auto& island=islandSim.getIsland(islandSim.getActiveIslands()[i]);
+        START_ENUMERATING_ISLAND_EDGES(IG::Edge::eSOFT_BODY_CONTACT)
+        {
+            GET_CURRENT_ISLAND_EDGE
+            auto* pair=static_cast<Sc::ShapeInteraction*>(manager.getInteractionFromEdgeIndex(edgeId));
+            if(!prepared || !pair || pair->getActor0().getActorType()!=PxActorType::eDEFORMABLE_VOLUME ||
+               pair->getActor1().getActorType()!=PxActorType::eDEFORMABLE_VOLUME) return false;
+            const PxU32 flags=pair->getPairFlags();
+            if((flags&PxPairFlag::eDETECT_DISCRETE_CONTACT) && (flags&PxPairFlag::eSOLVE_CONTACT))
+            {
+                const PxU32 a=static_cast<VolumeElement&>(pair->getActor0()).index();
+                const PxU32 b=static_cast<VolumeElement&>(pair->getActor1()).index();
+                if(a==b || a>=frames.size() || b>=frames.size() || !edges.pushBack(VolumePairs::Edge{a,b})) return false;
+            }
+            GET_NEXT_ISLAND_EDGE
+        }
+    }
+    return true;
 }
 
 bool SceneVolumes::run(PxU32& error)
 {
-    return !frame || frame->advance(error);
+    if(!prepared) return true;
+    prepared=false;
+    auto& stream=frames[0]->pass;
+    const bool coupled=!edges.empty();
+    if(frames.size()>1 && !stream.begin()) return false;
+    if(coupled)
+    {
+        if(!pairs) pairs=PX_NEW(VolumePairs)(stream.ctx);
+        if(!pairs || !pairs->prepare(stream.cmd,bodies.begin(),bodies.size(),edges,capacity,frames[0]->time)) return false;
+    }
+    for(PxU32 i=0;i<pos+vel;++i)
+    {
+        for(auto* frame:frames)
+        {
+            if(i<pos && frame->time.positionIterations && !frame->pass.step()) return false;
+            if(!frame->pass.solveElastic(i>=pos) || !frame->contacts.solve(i==0)) return false;
+        }
+        if(coupled && !pairs->solve(stream.cmd,bodies.begin(),bodies.size(),i==0)) return false;
+        for(auto* frame:frames)
+            if((coupled || frame->contacts.enabled()) && !frame->pass.applyExternal()) return false;
+    }
+    for(auto* frame:frames) if(!frame->finalize()) return false;
+    if(coupled) pairs->report(stream.cmd,frames[0]->report);
+    if(!stream.finish()) return false;
+    if(coupled)
+    {
+        error=static_cast<const PxU32*>(frames[0]->report.mapped)[16];
+        if(error) return false;
+        pairs->complete();
+    }
+    for(auto* frame:frames) if(!frame->validate(error)) return false;
+    // Publish all actors together only after checking every report.
+    if(!stream.begin()) return false;
+    for(auto* frame:frames) if(!frame->publish(stream.cmd)) return false;
+    if(!stream.finish()) return false;
+    for(auto* frame:frames) frame->commit();
+    return true;
 }
 } }

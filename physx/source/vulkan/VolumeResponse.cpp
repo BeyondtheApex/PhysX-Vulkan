@@ -40,7 +40,8 @@ bool VolumeResponse::solve(bool first)
 }
 void VolumeResponse::dispatch()
 {
-    const PxU32 groups=(params.m+127)/128,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
+    const PxU32 count=params.slots?params.slots:params.m;
+    const PxU32 groups=(count+127)/128,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
     params.row=width*128;
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;

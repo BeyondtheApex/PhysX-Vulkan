@@ -289,6 +289,12 @@ function New-VolumeSceneReference {
     [IO.File]::Move("$tmp.reports","$build/volume-grid-reports-v1.ref",$true)
     python -I "$PSScriptRoot/VolumeStressDiagnostic.py" "$build" "$bin" --grid
     if($LASTEXITCODE){throw 'FEM CUDA grid stress diagnostic failed'}
+    cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG "/I$Workspace/upstream/PhysX/physx/include" "$PSScriptRoot/VolumePairReference.cpp" "/Fo$build/volumepair.obj" "/Fe$bin/volumepair.exe" /link "/LIBPATH:$bin" PhysXCooking_64.lib PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXExtensions_static_64.lib
+    if($LASTEXITCODE) {throw 'FEM compile failed'}
+    & "$bin/volumepair.exe" $tmp 2>&1 | Tee-Object -FilePath "$tmp.pair.log"
+    if($LASTEXITCODE -or (Select-String -LiteralPath "$tmp.pair.log" -Pattern 'error|warning|failed') -or
+       (Get-Item $tmp).Length -ne 442368) {throw 'Incomplete CUDA volume pair trace'}
+    [IO.File]::Move($tmp,"$build/volume-pair-v2.ref",$true)
 }
 
 function New-VolumeReference([ValidateSet("Motion","Elastic","Voxel","Stress","Tree","Response")] [string]$kind) {
@@ -436,7 +442,7 @@ function Invoke-ParticleRegression {
     if(!(Test-Path -LiteralPath $treeRef -PathType Leaf) -or (Get-Item $treeRef).Length -ne 8582304) {
         throw "Missing or truncated CUDA volume tree reference: $treeRef"
     }
-    $gridFiles=@{"volume-filter-v1.ref"=67680;"volume-filter-reports-v1.ref"=4096;
+    $gridFiles=@{"volume-pair-v2.ref"=442368;"volume-filter-v1.ref"=67680;"volume-filter-reports-v1.ref"=4096;
                  "volume-response-v1.ref"=3669726;"volume-self-v1.ref"=67680;"volume-self-reports-v1.ref"=4096;
                  "volume-grid-v1.ref"=3079344;"volume-grid-reports-v1.ref"=2048;"volume-grid-stress-v1.ref"=7077888}
     foreach($grid in $gridFiles.Keys) {
@@ -445,7 +451,7 @@ function Invoke-ParticleRegression {
             throw "Missing or truncated CUDA grid reference: $gridRef"
         }
     }
-    foreach($name in 'VolumeResponse','VolumeSelf') {
+    foreach($name in 'VolumeResponse','VolumeSelf','VolumePair') {
         $contact=spirv-dis "$build/vulkan/$name.spv"
         if ($LASTEXITCODE -or !($contact -match ' Fma ') -or !($contact -match 'OpAtomicOr') -or
             ($contact -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform') -or

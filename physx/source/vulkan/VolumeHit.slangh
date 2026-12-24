@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: Apache-2.0
+struct Hit { float3 point,normal; float dist; uint id; };
+void face(float3 x,float3 a,float3 b,float3 c,float3 opposite,inout Hit hit)
+{
+    float3 q=nearest(x,a,b,c);
+    float r=sq(q-x);
+    if(r<hit.dist)
+    {
+        float3 n=wedge(b-a,c-a);
+        float m=sq(n);
+        n=m>0?n*rsqrt(m):0;
+        hit.normal=inner(n,opposite-a)>0?-n:n;
+        hit.point=q;
+        hit.dist=r;
+    }
+}
+bool query(float3 x,uint4 ids,uint base,uint mask,out Hit hit)
+{
+    float3 a=vertex(ids.x,base),b=vertex(ids.y,base),c=vertex(ids.z,base),d=vertex(ids.w,base);
+    float3 ab=b-a,ac=c-a,ad=d-a;
+    float3 n0=wedge(ab,ac),n1=wedge(ac,ad),n2=wedge(ad,ab),n3=wedge(d-b,c-b);
+    hit.point=hit.normal=0;
+    hit.id=0;
+    hit.dist=3.402823466e38f;
+    if(base==0 && inner(ab,n1)<=1.e-9f) return false;
+    if(!all(isfinite(a)) || !all(isfinite(b)) || !all(isfinite(c)) || !all(isfinite(d)))
+    { fail(2); return false; }
+    bool inside=inner(n0,x-a)*inner(n0,ad)>=0 && inner(n1,x-a)*inner(n1,ab)>=0 &&
+                inner(n2,x-a)*inner(n2,ac)>=0 && inner(n3,x-b)*inner(n3,a-b)>=0;
+    if((mask&1)!=0) face(x,a,b,c,d,hit);
+    if((mask&2)!=0) face(x,a,b,d,c,hit);
+    if((mask&4)!=0) face(x,a,c,d,b,hit);
+    if((mask&8)!=0) face(x,b,c,d,a,hit);
+    if(base!=0) return !inside && hit.dist>filterSquared();
+    float3 v=x-hit.point;
+    float projection=inner(v,hit.normal);
+    if(inside) hit.dist=projection;
+    else
+    {
+        if(projection<=0) return false;
+        hit.dist=sqrt(hit.dist);
+        if(hit.dist>0) v*=inverseLength(hit.dist);
+        if(inner(hit.normal,v)>.707f) hit.normal=v;
+    }
+    return hit.dist<distanceLimit();
+}

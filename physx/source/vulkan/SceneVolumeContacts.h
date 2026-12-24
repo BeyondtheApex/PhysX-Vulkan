@@ -111,11 +111,10 @@ public:
         return !dirty || stage(actor,materials,count);
     }
 
-    bool record(VolumeMotion& motion,const VolumeTree& tree,const SceneVolumeStress& stress,
+    bool record(VkCommandBuffer cmd,const VolumeTree& tree,const SceneVolumeStress& stress,
                 const Buffer& next,const Buffer& work,const Buffer* rest,const VolumeTime& time)
     {
         if(!active) return true;
-        const auto cmd=motion.cmd;
         const PxU64 m=params.m,c=params.collisionTets;
         if(!rest || rest->size!=16*m || work.size<32) return false;
         const auto copy=[&](const Buffer& src,PxU64 from,const Buffer& dst,PxU64 to,PxU64 size){
@@ -138,9 +137,13 @@ public:
         params.bias=time.velocityScale/params.dt;
         return detect.detect(cmd,tree,data,contacts,query) && response.prepare(cmd,model,next,work,contacts,params);
     }
-    bool solve(VolumeMotion& motion,bool first)
+    bool enabled() const { return active; }
+    bool solve(bool first) { return !active || response.solve(first); }
+    void report(VkCommandBuffer cmd,Buffer& dst) const
     {
-        return !active || (response.solve(first) && motion.applyExternal());
+        const VkBufferCopy copy={0,48,16};
+        if(active) vkCmdCopyBuffer(cmd,contacts.handle,dst.handle,1,&copy);
+        else vkCmdFillBuffer(cmd,dst.handle,48,16,0);
     }
     void complete()
     {

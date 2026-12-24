@@ -346,8 +346,15 @@ public:
         if(hasBroadPhaseError(bp)) return;
         // NpScene excludes mixed volume scenes before dispatch. Reused
         // rigid scenes still have to drain their normal contact state.
-        volumeOnly=!ready && volumes.hasFrame() && !managers.mContactManagerMapping.size() && !particles.systems.size();
-        if(volumeOnly) return;
+        volumeOnly=!ready && volumes.hasFrame() && !particles.systems.size();
+        if(volumeOnly)
+        {
+            for(PxU32 i=0;i<managers.mContactManagerMapping.size();++i)
+            {
+                managers.mOutputContactManagers[i]={};
+            }
+            return;
+        }
         if(!ready)
         {
             ready=np.init() && solver.init() && sceneBodies.init();
@@ -376,11 +383,11 @@ public:
                 if(t!=IG::Node::eDEFORMABLE_VOLUME_TYPE && sim.getNbActiveNodes(IG::Node::NodeType(t)))
                 { fail("unexpected mixed volume node",t); return; }
             for(PxU32 t=0;t<IG::Edge::eEDGE_TYPE_COUNT;++t)
-                if(sim.getNbActiveEdges(IG::Edge::EdgeType(t))) { fail("unexpected volume constraint",t); return; }
+                if(t!=IG::Edge::eSOFT_BODY_CONTACT && sim.getNbActiveEdges(IG::Edge::EdgeType(t))) { fail("unexpected volume constraint",t); return; }
         }
         else if(!ready || !solve()) { particles.cancel(); fail("rigid island"); return; }
         PxU32 volumeError=0;
-        if(!volumes.run(volumeError)) { particles.cancel(); fail("deformable volume solve",volumeError); return; }
+        if((volumes.hasFrame() && !volumes.collect(mIslandManager)) || !volumes.run(volumeError)) { particles.cancel(); fail("deformable volume solve",volumeError); return; }
         if(particles.systems.size() && (!particles.contacts || particles.predicted))
         {
             PxU32 error=0;
@@ -621,6 +628,12 @@ bool SceneDynamics::collide()
     {
         PxsContactManager* cm=bucket.managers[i];
         const PxcNpWorkUnit& u=cm->getWorkUnit();
+        if(u.getGeomType0()==PxGeometryType::eTETRAHEDRONMESH || u.getGeomType1()==PxGeometryType::eTETRAHEDRONMESH)
+        {
+            firstSolver[i]=PX_MAX_U32;
+            bucket.outputs[i]={};
+            continue;
+        }
         if(u.getGeomType0()==PxGeometryType::ePARTICLESYSTEM || u.getGeomType1()==PxGeometryType::ePARTICLESYSTEM)
         {
             if(!particles.collect(*cm,ll)) { fail("particle shape pair",i); return false; }
@@ -954,7 +967,7 @@ bool SceneDynamics::solve()
     for(PxU32 t=IG::Node::eARTICULATION_TYPE+1;t<IG::Node::eTYPE_COUNT;++t)
         if(t!=IG::Node::ePARTICLESYSTEM_TYPE && t!=IG::Node::eDEFORMABLE_VOLUME_TYPE && sim.getNbActiveNodes(IG::Node::NodeType(t))) { fail("unsupported node",t); return false; }
     for(PxU32 t=IG::Edge::eCONSTRAINT+1;t<IG::Edge::eEDGE_TYPE_COUNT;++t)
-        if(t!=IG::Edge::ePARTICLE_SYSTEM_CONTACT && sim.getNbActiveEdges(IG::Edge::EdgeType(t))) { fail("unsupported constraint",t); return false; }
+        if(t!=IG::Edge::ePARTICLE_SYSTEM_CONTACT && !(volumes.hasFrame() && t==IG::Edge::eSOFT_BODY_CONTACT) && sim.getNbActiveEdges(IG::Edge::EdgeType(t))) { fail("unsupported constraint",t); return false; }
     if(!partition.update(events,&bucket,1,refresh.begin(),refresh.size()) || !partition.plan(plan,maxPartitions,&linked))
     {
         fail("contact partition");
@@ -1578,10 +1591,10 @@ bool captureParticles(Dy::Context& dynamics,NpScene& scene,PxPBDParticleSystem* 
     return d.particles.capture(scene,systems,count,rigid) && d.predictParticles(dt,scene.getScScene().getGravity());
 }
 
-bool captureVolume(Dy::Context& dynamics,NpScene& scene,NpDeformableVolume& actor,float dt)
+bool captureVolume(Dy::Context& dynamics,NpScene& scene,PxDeformableVolume* const* actors,PxU32 count,float dt)
 {
     auto& d=static_cast<SceneDynamics&>(dynamics);
-    return d.volumes.capture(scene,actor,d.getSolverType()==PxSolverType::eTGS,
+    return d.volumes.capture(scene,actors,count,d.getSolverType()==PxSolverType::eTGS,
         scene.getFlags().isSet(PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS),dt);
 }
 

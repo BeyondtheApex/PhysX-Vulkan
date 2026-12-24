@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0
+Hit walk(uint v,float3 x,float3 rest)
+{
+    uint heads=4*p.tets+p.nodes,slots=heads+2*p.nodes;
+    uint edge=tree[heads];
+    Hit best;
+    best.normal=best.point=0;
+    best.id=0xffffffffu;
+    best.dist=distanceLimit();
+    if(!isfinite(best.dist) || best.dist<0) { fail(2); return best; }
+    uint steps=0;
+    while(edge!=0xffffffffu)
+    {
+        if(edge>=p.edges || ++steps>p.edges) { fail(1); return best; }
+        uint b=2*(p.nodes+edge);
+        float3 lo=asfloat(boxes[b].xyz),hi=asfloat(boxes[b+1].xyz);
+        uint desc=tree[slots+edge];
+        edge=tree[slots+p.edges+edge];
+        if(sq(clamp(x,lo,hi)-x)>=distanceLimit()*distanceLimit()) continue;
+        if((desc&1)!=0)
+        {
+            uint start=desc>>7,count=(desc>>1)&63;
+            if(start>=p.tets || count>p.tets-start) { fail(1); return best; }
+            for(uint j=0;j<count;++j) consider(v,x,rest,start+j,best);
+        }
+        else
+        {
+            uint child=desc>>11;
+            if(child>=p.nodes) { fail(1); return best; }
+            edge=tree[heads+2*child];
+        }
+    }
+    return best;
+}
