@@ -2,6 +2,7 @@
 #pragma once
 #include "SceneRead.h"
 #include "DirectMass.h"
+#include "foundation/PxTransform.h"
 
 namespace physx {
 struct PxsBodyCore;
@@ -26,6 +27,11 @@ class SceneArticulationRead final : public SceneReadPass
     };
     PxArray<Entry> objects;
     DirectMass<const PxsBodyCore*> mass;
+    struct Frame { PxTransform local,world; };
+    struct Joint { PxTransform parent,child; };
+    DirectSnapshot<const PxsBodyCore*,Frame> frames;
+    DirectSnapshot<const PxsBodyCore*,Joint> joints;
+    PxTransform publishWorld(const PxsBodyCore&,const PxTransform&);
     PxU64 generation=0;
     bool needsUpdate=false;
     PxU32 freeHead=PX_MAX_U32;
@@ -43,7 +49,8 @@ public:
     explicit SceneArticulationRead(Context& ctx) : SceneReadPass(ctx) {}
     bool track(Sc::ArticulationSim&,bool added);
     void rememberMass(Sc::ArticulationSim&,const PxsBodyCore&);
-    void flushMass() { mass.flush(); ++generation; }
+    void rememberFrame(Sc::ArticulationSim&,const PxsBodyCore&);
+    void flushMass() { mass.flush(); frames.flush(); joints.flush(); ++generation; }
     void publish(Sc::ArticulationSim&,PxU32 slot);
     const PxArticulationGPUAPIMaxCounts& counts() const { return limits; }
     bool nextFrame();

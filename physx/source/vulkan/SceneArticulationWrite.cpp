@@ -34,6 +34,7 @@ bool SceneArticulationWrite::prepare(const SceneArticulationRead& registry,const
     PxMemZero(words,size_t(used)*4);
     const PxU32 t=p.type;
     if((t==8 || t==9) && !registry.mass.valid()) return false;
+    if((t==5 || t==9) && !registry.frames.valid()) return false;
     for(PxU32 id=0;id<p.capacity;++id)
     {
         auto* owner=registry.objects[id].owner;
@@ -75,12 +76,18 @@ bool SceneArticulationWrite::prepare(const SceneArticulationRead& registry,const
                 if(t==8) PxMemCopy(aux+j,prior?&prior->inverse:&c.inverseMass,4);
                 else
                 {
-                    PxMemCopy(aux+7*j,&c.body2World.q,16);
+                    const auto* frame=registry.frames.find(&c);
+                    PxMemCopy(aux+7*j,frame?&frame->world.q:&c.body2World.q,16);
                     PxMemCopy(aux+7*j+4,prior?&prior->inertia:&c.inverseInertia,12);
                 }
             }
         }
-        else if(t==5) PxMemCopy(aux,&d.getLink(0).bodyCore->getBody2Actor(),28);
+        else if(t==5)
+        {
+            const auto& c=*d.getLink(0).bodyCore;
+            const auto* frame=registry.frames.find(&c);
+            PxMemCopy(aux,frame?&frame->local:&c.getBody2Actor(),28);
+        }
         if(payload>limit-used || !reserve(used+PxU32(payload),used)) return false;
         used+=PxU32(payload);
         words=static_cast<PxU32*>(packet.mapped);
@@ -112,7 +119,12 @@ void SceneArticulationWrite::publish(SceneArticulationRead& registry,const Param
         else if(t<8)
         {
             auto& root=*d.getLink(0).bodyCore;
-            if(t==5) PxMemCopy(&root.body2World,raw,sizeof(PxTransform));
+            if(t==5)
+            {
+                PxTransform world;
+                PxMemCopy(&world,raw,sizeof(world));
+                root.body2World=registry.publishWorld(root,world);
+            }
             else
             {
                 PxMemCopy(t==6?&root.linearVelocity:&root.angularVelocity,raw,12);

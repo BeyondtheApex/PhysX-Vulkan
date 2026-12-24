@@ -51,6 +51,7 @@ bool SceneArticulationUpdate::init()
 bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneShapes& shapes,const Params& p)
 {
     if(p.operation && !registry.mass.valid()) return false;
+    if(!p.automatic && (!registry.frames.valid() || !registry.joints.valid())) return false;
     auto* words=static_cast<PxU32*>(packet.mapped);
     PxMemZero(words,16*size_t(p.output));
     PxU32 first=0;
@@ -68,12 +69,14 @@ bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneSh
         {
             const auto& link=d.getLink(j);
             const auto& c=*link.bodyCore;
-            const auto& local=c.getBody2Actor();
+            const auto* frame=p.automatic?nullptr:registry.frames.find(&c);
+            const auto& local=frame?frame->local:c.getBody2Actor();
+            const auto& world=frame?frame->world:c.body2World;
             const PxU32 i=first+j;
             if(e.kinematic && !shapes.collect(e.owner->getBodies()[j]->getLowLevelBody(),i)) return false;
             auto* out=words+4*(p.output+8*i);
-            PxMemCopy(out,&c.body2World.q,16);
-            PxMemCopy(out+4,&c.body2World.p,12);
+            PxMemCopy(out,&world.q,16);
+            PxMemCopy(out+4,&world.p,12);
             PxMemCopy(out+8,&local.q,16);
             PxMemCopy(out+12,&local.p,12);
             PxMemCopy(out+16,&c.angularVelocity,12);
@@ -97,10 +100,13 @@ bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneSh
             src[1]=joint.nbDof;
             src[2]=core.jointType;
             src[3]=joint.jointOffset;
-            PxMemCopy(src+4,&core.parentPose.p,12);
-            PxMemCopy(src+8,&core.parentPose.q,16);
-            PxMemCopy(src+12,&core.childPose.p,12);
-            PxMemCopy(src+16,&core.childPose.q,16);
+            const auto* old=p.automatic?nullptr:registry.joints.find(&c);
+            const auto& parent=old?old->parent:core.parentPose;
+            const auto& child=old?old->child:core.childPose;
+            PxMemCopy(src+4,&parent.p,12);
+            PxMemCopy(src+8,&parent.q,16);
+            PxMemCopy(src+12,&child.p,12);
+            PxMemCopy(src+16,&child.q,16);
             for(PxU32 k=0;k<joint.nbDof;++k)
             {
                 if(core.dofIds[k]>=6) return false;
@@ -142,7 +148,7 @@ void SceneArticulationUpdate::publish(NpScene& scene,SceneArticulationRead& regi
                 PxTransform world;
                 PxMemCopy(&world.q,out,16);
                 PxMemCopy(&world.p,out+4,12);
-                sim.getBodyCore().setBody2World(world);
+                sim.getBodyCore().setBody2World(p.automatic?world:registry.publishWorld(c,world));
                 auto& actor=*static_cast<NpArticulationLink*>(sim.getPxActor());
                 actor.getShapeManager().markActorForSQUpdate(scene.getSQAPI(),actor);
                 publishWrittenShapes(scene.getScScene(),sim);

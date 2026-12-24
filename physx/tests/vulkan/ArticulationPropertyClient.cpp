@@ -121,7 +121,8 @@ struct Direct
             if(!PxGetVulkanArticulationData(scene,ctx,r)) return false;
         }
         else if(!PxComputeVulkanArticulationData(scene,ctx,r) ||
-                (type!=Op::eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION && !asynchronous(r))) return false;
+                (type!=Op::eUPDATE_KINEMATIC && type!=Op::eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION &&
+                 !asynchronous(r))) return false;
         std::memcpy(&p,buf.mapped,sizeof(p));
         return true;
 #endif
@@ -174,6 +175,20 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     if(!api.init(w.tree->getGPUIndex())) return false;
     for(PxU32 frame=0;frame<5;++frame)
     {
+#ifdef TEST_ARTICULATION_MASS_FRAME
+        // Bits 2 and 3 select the edited link and the joint type. The
+        // final group changes both ends of a joint and edits one twice.
+        if(frame==1)
+        {
+            auto* body=mode&4?root:tip;
+            if((mode&48)==48)
+            {
+                body->setCMassLocalPose(PxTransform(0,.25f,0));
+                (body==root?tip:root)->setCMassLocalPose(PxTransform(0,0,-.125f));
+            }
+            body->setCMassLocalPose(PxTransform(PxVec3(.125f,0,0),PxQuat(.5f,.5f,.5f,.5f)));
+        }
+#else
         if(frame==1 && (mode&8))
         {
             tip->setMass(4);
@@ -186,8 +201,23 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             tip->setMass(8);
             tip->setMassSpaceInertiaTensor(PxVec3(2,4,8));
         }
+#endif
         if(frame==2)
         {
+#ifdef TEST_ARTICULATION_MASS_FRAME
+            if(mode&16)
+            {
+                Payload pose={{.5f,.5f,.5f,.5f,1,0,0}};
+                if(!api.invoke(pose,Write::eROOT_GLOBAL_POSE)) return false;
+            }
+            if(mode&32)
+            {
+                Payload dof={{.125f}};
+                if(!api.invoke(dof,Write::eJOINT_POSITION)) return false;
+            }
+            Payload update={};
+            if((mode&48) && !api.invoke(update,Op::eUPDATE_KINEMATIC)) return false;
+#endif
             Payload f={{0,0,0,0,4,0}},t={{0,0,0,0,0,2}};
             if(!api.invoke(f,Write::eLINK_FORCE) || !api.invoke(t,Write::eLINK_TORQUE)) return false;
         }
@@ -200,6 +230,10 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             std::memcpy(v,p.data,sizeof(v));
             return trace.compare(v,(floats+3)/4,frame,label);
         };
+#ifdef TEST_ARTICULATION_MASS_FRAME
+        if(!read(Read::eROOT_GLOBAL_POSE,7,"root") || !read(Read::eLINK_GLOBAL_POSE,14,"links") ||
+           !read(Read::eJOINT_ACCELERATION,1,"ja") || !read(Read::eLINK_LINEAR_ACCELERATION,6,"la")) return false;
+#endif
         if(!read(Op::eMASS_MATRICES,fixed?1:49,"M") ||
            !read(Op::eGRAVITY_COMPENSATION,fixed?1:7,"g") ||
            !read(Op::eARTICULATION_COMS_WORLD_FRAME,3,"com") ||
@@ -214,11 +248,20 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     if(mode==4 || mode==5)
     {
         tip->setMass(16);
+#ifdef TEST_ARTICULATION_MASS_FRAME
+        tip->setCMassLocalPose(PxTransform(0,.25f,0));
+#endif
         w.scene->removeArticulation(*w.tree);
         if(!w.scene->addArticulation(*w.tree)) return false;
         api.refresh(w.tree->getGPUIndex());
         tip->setMass(2);
         Payload p={};
+#ifdef TEST_ARTICULATION_MASS_FRAME
+        Payload before={};
+        if(!api.invoke(before,Op::eARTICULATION_COMS_WORLD_FRAME)) return false;
+        tip->setCMassLocalPose(PxTransform(0,1,0));
+        if(!api.invoke(p,Op::eARTICULATION_COMS_WORLD_FRAME) || p.data[1]-before.data[1]<.35f) return false;
+#endif
         if(!api.invoke(p,Op::eMASS_MATRICES) || p.data[0]!=4.f || !step()) return false;
         tip->setMass(8);
         if(!api.invoke(p,Op::eMASS_MATRICES) || p.data[0]!=4.f || !step() ||
@@ -230,6 +273,15 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 }
 int main(int argc,char** argv)
 {
+#ifdef TEST_ARTICULATION_MASS_FRAME
+    const PxU32 modes[]={
+        0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,
+        16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,
+        32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,
+        48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63};
+    return sceneTraceMain(argc,argv,"Articulation mass frames",modes,run);
+#else
     const PxU32 modes[]={0,1,2,3,4,5,6,7,12,13,14,15};
     return sceneTraceMain(argc,argv,"Articulation properties",modes,run);
+#endif
 }

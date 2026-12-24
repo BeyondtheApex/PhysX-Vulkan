@@ -7,6 +7,7 @@
 #include "ScArticulationCore.h"
 #include "ScBodySim.h"
 #include "DyArticulationTendon.h"
+#include "DyArticulationJointCore.h"
 #include "PxArticulationTendonData.h"
 #include <cstring>
 
@@ -34,10 +35,16 @@ bool SceneArticulationRead::track(Sc::ArticulationSim& owner,bool added)
     if(!added)
     {
         if(id>=objects.size() || objects[id].owner!=&owner) return false;
-        if(!mass.empty())
+        if(!mass.empty() || !frames.empty() || !joints.empty())
         {
             auto& d=owner.getArticulationData();
-            for(PxU32 j=0;j<d.getLinkCount();++j) mass.discard(d.getLink(j).bodyCore);
+            for(PxU32 j=0;j<d.getLinkCount();++j)
+            {
+                const auto* c=d.getLink(j).bodyCore;
+                mass.discard(c);
+                frames.discard(c);
+                joints.discard(c);
+            }
         }
         objects[id]={nullptr,freeHead,false};
         freeHead=id;
@@ -75,6 +82,33 @@ void SceneArticulationRead::rememberMass(Sc::ArticulationSim& owner,const PxsBod
     // A newly registered tree has no uploaded link properties yet.
     if(id<objects.size() && objects[id].owner==&owner && objects[id].inserted!=generation)
         mass.remember(&core,core.inverseMass,core.inverseInertia);
+}
+
+// setCMassLocalPose changes the link and both adjacent joint frames.
+// The device still sees their previous values until a successful upload.
+void SceneArticulationRead::rememberFrame(Sc::ArticulationSim& owner,const PxsBodyCore& core)
+{
+    const PxU32 id=owner.getCore().getCore().gpuRemapIndex;
+    if(id>=objects.size() || objects[id].owner!=&owner || objects[id].inserted==generation || frames.find(&core)) return;
+    frames.remember(&core,{core.getBody2Actor(),core.body2World});
+    auto& d=owner.getArticulationData();
+    for(PxU32 j=1;j<d.getLinkCount();++j)
+    {
+        const auto& link=d.getLink(j);
+        if(link.bodyCore!=&core && d.getLink(link.parent).bodyCore!=&core) continue;
+        const auto& joint=*link.inboundJoint;
+        joints.remember(link.bodyCore,{joint.parentPose,joint.childPose});
+    }
+}
+
+// A validated Direct pose changes the uploaded world frame immediately.
+// Keep the SDK mirror in its edited local frame for the next scene step.
+PxTransform SceneArticulationRead::publishWorld(const PxsBodyCore& core,const PxTransform& world)
+{
+    auto* frame=frames.editable(&core);
+    if(!frame) return world;
+    frame->world=world;
+    return world*frame->local.getInverse()*core.getBody2Actor();
 }
 
 void SceneArticulationRead::publish(Sc::ArticulationSim& owner,PxU32 slot)
@@ -183,8 +217,10 @@ bool SceneArticulationRead::snapshot(const SceneArticulations& sc,Params& p,cons
                 const PxU32 dest=table+1+j;
                 if(t==6 || t==9)
                 {
-                    const auto& w=c.body2World;
-                    const auto& l=c.getBody2Actor();
+                    if(!frames.valid()) return false;
+                    const auto* frame=frames.find(&c);
+                    const auto& w=frame?frame->world:c.body2World;
+                    const auto& l=frame?frame->local:c.getBody2Actor();
                     if(active && !std::memcmp(&w.p,output+row*4,12) && !std::memcmp(&w.q,output+row*4+16,16) &&
                        !std::memcmp(&l.p,input+row*4,12) && !std::memcmp(&l.q,input+row*4+16,16))
                         words[dest]=out;

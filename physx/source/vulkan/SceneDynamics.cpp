@@ -404,6 +404,11 @@ public:
     }
     void preserveDirectMassFrame(const Sc::BodySim& body,PxQuat& actor)
     {
+        if(body.isArticulationLink())
+        {
+            if(auto* tree=body.getArticulation()) articulations.reader.rememberFrame(*tree,body.getBodyCore().getCore());
+            return;
+        }
         sceneBodies.rememberFrame(body.getNodeIndex().index(),body.getBody2Actor().q,body.getBody2World().q,actor);
     }
     void setDirectActorRotation(PxU32 node,const PxQuat& actor)
