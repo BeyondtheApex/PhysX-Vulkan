@@ -19,6 +19,7 @@ static_assert(sizeof(PrimitiveRemap)==8,"manager remap layout");
 struct alignas(16) PrimitiveShape
 {
     // Sphere r. Plane unused. Capsule half-height,r. Box half extents.
+    // Convex core dimensions, with type and float margin bits in reserved[0..1].
     // Convex mesh scale, with hull and scale-rotation offsets in reserved[0..1].
     float x,y,z;
     uint32_t type; // PxGeometryType

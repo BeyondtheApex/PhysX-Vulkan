@@ -6,7 +6,7 @@
 #include "SceneArticulations.h"
 #include "geometry/PxTriangleMeshGeometry.h"
 #include "geometry/PxHeightFieldGeometry.h"
-#include "geometry/PxConvexCoreGeometry.h"
+#include "ConvexCoreShape.h"
 #include "SceneDynamics.h"
 #include "NpPBDParticleSystem.h"
 #include "NpScene.h"
@@ -203,31 +203,11 @@ bool SceneParticles::collect(const PxsContactManager& cm,PxsContext& ll)
         case PxGeometryType::eCONVEXCORE:
         {
             const auto& core=static_cast<const PxConvexCoreGeometry&>(g);
-            if(!core.isValid() || !PxIsFinite(core.getMargin())) return false;
+            if(!coreDimensions(core,size)) return false;
             // The scene AABB already includes the margin. CUDA tests particle
             // separation against the uninflated support in particleCollision.cuh.
             volume.hasCores=true;
             geometry=ParticlePrimitive::coreBase+PxU32(core.getCoreType());
-            switch(core.getCoreType())
-            {
-                case PxConvexCore::ePOINT: break;
-                case PxConvexCore::eSEGMENT: size.x=.5f*core.getCore<PxConvexCore::Segment>().length; break;
-                case PxConvexCore::eBOX: size=.5f*core.getCore<PxConvexCore::Box>().extents; break;
-                case PxConvexCore::eELLIPSOID: size=core.getCore<PxConvexCore::Ellipsoid>().radii; break;
-                case PxConvexCore::eCYLINDER:
-                {
-                    const auto& c=core.getCore<PxConvexCore::Cylinder>();
-                    size=PxVec3(.5f*c.height,c.radius,0);
-                    break;
-                }
-                case PxConvexCore::eCONE:
-                {
-                    const auto& c=core.getCore<PxConvexCore::Cone>();
-                    size=PxVec3(.5f*c.height,c.radius,0);
-                    break;
-                }
-                default: return false;
-            }
             break;
         }
         case PxGeometryType::eHEIGHTFIELD:

@@ -259,6 +259,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_MESH_PLANE_BATCH' + '/DTEST_MESH_PLANE_CONTACTS') MeshPlaneClient mesh_plane_contacts mesh-plane-contacts-v1.ref 26112
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_MESH_PLANE_AVERAGE') MeshPlaneClient mesh_plane_average mesh-plane-average-v1.ref 65280
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags MeshFieldClient mesh_field mesh-field-v1.ref 6144
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags ConvexCorePlaneClient convex_core_plane convex-core-plane-v1.ref 65536
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248

@@ -23,6 +23,8 @@ python -I Validate.py
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
 
+格式 111 加入 `convex_core_plane.exe` 和 `convex-core-plane-v1.ref`。六种凸核与平面，32 组 PGS/TGS，检查接触点、报告和双向刚体状态。
+
 格式 110 加入 `articulation_submit.exe`。只在 Vulkan 端运行。两个回合各提交 8 个多关节只读任务，验证 GPU 状态和算术输出。时间线信号量可用时首轮阻塞生产者，第二轮始终检查二进制串联。
 
 格式 109 加入 `mesh_field.exe` 和 `mesh-field-v1.ref`。官方刚体三角网格与高度场返回无接触，布料仍走独立路径。场景验证过滤命中、穿过地形和球体碰撞正控。

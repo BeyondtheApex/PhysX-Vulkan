@@ -88,6 +88,8 @@ bool validHull(Shape s)
 uint validate(Shape s)
 {
     if(s.material>=p.materials || s.material>65535) return 1;
+    if(s.type==4 && (s.mesh.x>5 || !all(isfinite(s.size)) || any(s.size<0) ||
+                     !isfinite(asfloat(s.mesh.y)) || asfloat(s.mesh.y)<0)) return 4;
     if(s.type==5 && !validHull(s)) return 64;
     if(!all(isfinite(s.q)) || abs(dot(s.q,s.q)-1)>0.02 || !all(isfinite(s.pos)) ||
        !isfinite(s.distance) || s.distance<0 ||
@@ -130,6 +132,7 @@ void addPoint(inout Patch h,float3 n,float3 pos,float separation)
     h.normal=n;
     ++h.count;
 }
+#include "ConvexCorePlane.slangh"
 void sphere(inout Patch h,Shape a,Shape b,float margin)
 {
     float r=a.size.x;
@@ -365,7 +368,8 @@ void main(uint3 tid:SV_DispatchThreadID)
                     }
                 }
             }
-        } else if(!((lo==0 && hi<=3) || (lo>=1 && hi==2) || (lo==3 && hi==3 && p.pointLimit==6))) error|=2;
+        } else if(!((lo==0 && hi<=3) || (lo>=1 && hi==2) ||
+                    (((lo==3 && hi==3) || (lo==1 && hi==4)) && p.pointLimit==6))) error|=2;
         if(error!=0) InterlockedOr(status[0],error);
         return;
     }
@@ -398,6 +402,7 @@ void main(uint3 tid:SV_DispatchThreadID)
     Shape x=flip ? b : a,y=flip ? a : b;
     float margin=x.distance+y.distance;
     if(x.type==0) sphere(h,x,y,margin);
+    else if(x.type==1 && y.type==4) corePlaneContacts(h,x,y,id,margin);
     else if(x.type==1) planeCapsule(h,x,y,margin);
     else capsules(h,x,y,margin);
 #endif
@@ -415,7 +420,7 @@ void main(uint3 tid:SV_DispatchThreadID)
     float4 mat=0;
     uint combined=0;
     // The convex-plane patch always stores plane material first.
-    if(planePair && flip) {
+    if((planePair || (a.type==4 && b.type==1)) && flip) {
         uint tmp=a.material; a.material=b.material; b.material=tmp;
     }
     if(hit) mat=material(a.material,b.material,combined);

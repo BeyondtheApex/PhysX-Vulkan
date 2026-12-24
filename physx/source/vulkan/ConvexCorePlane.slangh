@@ -1,0 +1,155 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// GuConvexSupport.h uses the uninflated local support, then displaces
+// a single point along the query direction or a face along its normal.
+float3 coreRotate(float4 q,float3 v)
+{
+    float3 d=v*2;
+    float3 c=mad(q.yzx,d.zxy,-q.zxy*d.yzx);
+    return mad(q.xyz,inner(q.xyz,d),mad(d,mad(q.w,q.w,-.5),c*q.w));
+}
+float3 coreUnit(float3 v)
+{
+    float l2=sq(v);
+    return l2>0 ? v*rsqrt(l2) : 0;
+}
+float coreSign(float v) { return v<0 ? -1 : 1; }
+float coreSlope(float height,float radius)
+{
+    return radius/sqrt(mad(height,height,radius*radius));
+}
+float3 coreSupport(uint type,float3 size,float3 dir)
+{
+    if(type<=2) return float3(coreSign(dir.x),coreSign(dir.y),coreSign(dir.z))*size;
+    if(type==3) return size*coreUnit(size*dir);
+    float3 d=coreUnit(dir);
+    if(type==5 && d.x>coreSlope(2*size.x,size.y)) return float3(size.x,0,0);
+    float3 radial=all(abs(d.yz)<1e-5) ? float3(0,1,0) : coreUnit(float3(0,d.yz));
+    return float3(type==5 ? -size.x : coreSign(d.x)*size.x,radial.yz*size.y);
+}
+struct CoreFace
+{
+    float3 n;
+    uint count;
+    float3 pts[4];
+};
+static const float coreEps=1.1920928955078125e-7;
+void coreCap(inout CoreFace f,float x,float r,float3 refPoint)
+{
+    float3 center=float3(x,0,0);
+    f.count=4;
+    f.pts[0]=float3(x,r,0);
+    f.pts[1]=float3(x,0,r);
+    f.pts[2]=float3(x,-r,0);
+    f.pts[3]=float3(x,0,-r);
+    // Preserve rotatePoints' signed axis and addition of the normal
+    // component. The reference also includes the core's margin.
+    float3 d=refPoint-center;
+    float3 refDir=mad(f.n,inner(f.n,d),d);
+    float l=sqrt(sq(refDir));
+    if(l<coreEps || r<coreEps) return;
+    refDir*=1/l;
+    float3 base=float3(0,r*(1/r),0);
+    float3 spin=cross(base,refDir);
+    if(sqrt(sq(spin))<coreEps) return;
+    float angle=.5*acos(clamp(inner(base,refDir),-1.0,1.0));
+    float4 rot=float4((inner(f.n,spin)>0 ? f.n : -f.n)*sin(angle),cos(angle));
+    for(uint i=0;i<4;i++) f.pts[i]=coreRotate(rot,f.pts[i]-center)+center;
+}
+CoreFace coreFace(uint type,float3 size,float3 dir,float3 refPoint)
+{
+    CoreFace f=(CoreFace)0;
+    float3 d=coreUnit(dir);
+    float3 dr=coreUnit(float3(0,d.yz));
+    if(type==1 && abs(d.x)<.14) {
+        f.n=dr;
+        f.count=2;
+        f.pts[0]=float3(size.x,0,0);
+        f.pts[1]=-f.pts[0];
+    } else if(type==2 || type==3) {
+        bool box=type==2;
+        float3 extent=box ? size*2 : size;
+        for(uint a=0;a<3;a++) {
+            uint b=(a+1)%3,c=(a+2)%3;
+            if(abs(d[a])>.99 && (box ? extent[b]>coreEps || extent[c]>coreEps :
+                    extent[a]<coreEps && extent[b]>coreEps && extent[c]>coreEps)) {
+                f.n[a]=coreSign(d[a]);
+                f.count=4;
+                float3 u=0,v=0;
+                u[b]=size[b];
+                v[c]=size[c];
+                float3 center=f.n*size;
+                f.pts[0]=box ? center+u+v : u;
+                f.pts[1]=box ? center-u+v : -u;
+                f.pts[2]=box ? center-u-v : v;
+                f.pts[3]=box ? center+u-v : -v;
+                break;
+            }
+            if(abs(d[a])<.14 && extent[a]>coreEps && (box ?
+                (abs(d[b])<.99 || extent[c]<coreEps) && (abs(d[c])<.99 || extent[b]<coreEps) :
+                extent[b]<coreEps && extent[c]<coreEps)) {
+                f.count=2;
+                f.n[b]=d[b]; f.n[c]=d[c];
+                // normalize() computes a rounded length and then divides.
+                // Keep these separate from the rsqrt used by getNormalized().
+                f.n*=1.0/max(sqrt(sq(f.n)),1.17549435e-38);
+                if(box) {
+                    f.pts[0][b]=coreSign(d[b])*size[b];
+                    f.pts[0][c]=coreSign(d[c])*size[c];
+                }
+                f.pts[0][a]=size[a];
+                f.pts[1]=f.pts[0];
+                f.pts[1][a]=-size[a];
+                break;
+            }
+        }
+    } else if(type>=4) {
+        float h=size.x*2,r=size.y;
+        if((d.x<-.99 || (d.x>.99 && (type==4 || h<1e-5))) && r>0) {
+            f.n.x=coreSign(d.x);
+            coreCap(f,f.n.x*size.x,r,refPoint);
+        } else if(h>0) {
+            float s=coreSlope(h,r);
+            float tilt=type==4 ? d.x : d.x*sqrt(1-s*s)-sqrt(1-d.x*d.x)*s;
+            if(abs(tilt)<.14) {
+                f.count=2;
+                f.n=type==4 ? dr : coreUnit(float3(r/h,dr.yz));
+                f.pts[0]=float3(size.x,0,0)+(type==4 ? dr*r : 0);
+                f.pts[1]=float3(-size.x,0,0)+dr*r;
+            }
+        }
+    }
+    return f;
+}
+void corePlaneContacts(inout Patch h,Shape plane,Shape core,uint id,float contactDist)
+{
+    float3 n=axis(plane.q);
+    float offset=inner(n,plane.pos);
+    uint type=core.mesh.x;
+    float margin=asfloat(core.mesh.y);
+    float3 dir=coreRotate(conjugate(core.q),-n);
+    float3 pt=coreRotate(core.q,coreSupport(type,core.size,dir))+core.pos;
+    pt=mad(-n,margin,pt);
+    float dist=inner(n,pt)-offset;
+    if(dist>=contactDist) return;
+    CoreFace f=coreFace(type,core.size,dir,coreRotate(conjugate(core.q),pt-core.pos));
+    if(f.count==0) {
+        addPoint(h,-n,mad(-n*dist,.5,pt),dist);
+        return;
+    }
+    // Gu::generateContacts tests only the support point against contactDist.
+    // The entire selected face contributes, including its more distant side.
+    float3 normal=coreRotate(core.q,f.n);
+    h.normal=-n;
+    h.count=f.count;
+    for(uint i=0;i<f.count;i++) {
+        float3 v=coreRotate(core.q,f.pts[i])+core.pos+normal*margin;
+        float separation=inner(n,v)-offset;
+        float4 cp=float4(mad(-n*separation,.5,v),separation);
+        if(i==0) h.first=cp;
+        else if(i==1) h.second=cp;
+        else output[6*p.pairs+4*id+i-2]=asuint(cp);
+    }
+}

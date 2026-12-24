@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneDynamics.h"
+#include "ConvexCoreShape.h"
 #include "PxsVulkanContactCount.h"
 #include "SceneBodies.h"
 #include "SceneParticles.h"
@@ -69,6 +70,17 @@ bool packShape(PrimitiveShape& s,const PxsShapeCore& core)
     switch(g.getType())
     {
     case PxGeometryType::ePLANE: break;
+    case PxGeometryType::eCONVEXCORE:
+    {
+        const auto& c=static_cast<const PxConvexCoreGeometry&>(g);
+        PxVec3 size;
+        if(!coreDimensions(c,size)) return false;
+        s.x=size.x; s.y=size.y; s.z=size.z;
+        s.reserved[0]=PxU32(c.getCoreType());
+        const float margin=c.getMargin();
+        PxMemCopy(&s.reserved[1],&margin,sizeof(margin));
+        break;
+    }
     case PxGeometryType::eCONVEXMESH: break; // instance scale and offsets assigned by ConvexHulls
     case PxGeometryType::eSPHERE: s.x=static_cast<const PxSphereGeometry&>(g).radius; break;
     case PxGeometryType::eCAPSULE:
@@ -813,6 +825,7 @@ bool SceneDynamics::collide()
         const PxcNpWorkUnit& u=cm.getWorkUnit();
         if(u.getGeomType0()==PxGeometryType::eBOX && u.getGeomType1()==PxGeometryType::eBOX) pointLimit=6;
         const PxU32 lo=PxMin(u.getGeomType0(),u.getGeomType1()),hi=PxMax(u.getGeomType0(),u.getGeomType1());
+        if(lo==PxGeometryType::ePLANE && hi==PxGeometryType::eCONVEXCORE) pointLimit=6;
         if(hi==PxGeometryType::eBOX && (lo==PxGeometryType::ePLANE || lo==PxGeometryType::eCAPSULE))
         {
             ++stream.pcmPairs;
