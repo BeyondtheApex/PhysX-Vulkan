@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "SurfaceTopology.h"
+#include "SurfaceSelf.h"
 #include "SurfaceShell.h"
 #include "SurfaceMembrane.h"
 #include "SurfaceMotion.h"
@@ -20,6 +21,7 @@ class SurfaceSimulation
         bool active() const { return !ends.empty(); }
     };
     Context& ctx;
+    SurfaceSelf collision;
     SurfaceMotion motion;
     SurfaceDamping damping;
     SurfaceMembrane membrane;
@@ -28,11 +30,12 @@ class SurfaceSimulation
     Buffer model,upload,delta;
     PxU32 vertices=0,triangles=0,pairs=0;
 public:
-    explicit SurfaceSimulation(Context& c):ctx(c),motion(c),damping(c),membrane(c),shared(c),bending(c),
+    explicit SurfaceSimulation(Context& c):ctx(c),collision(c),motion(c),damping(c),membrane(c),shared(c),bending(c),
                                             single(c),combined(c),extra(c) {}
     ~SurfaceSimulation();
-    bool build(VkCommandBuffer,PxU32,const SurfaceTopology&);
+    bool build(VkCommandBuffer,PxU32,const SurfaceTopology&,PxU32 capacity,Buffer& status);
     void complete();
-    bool record(VkCommandBuffer,const SurfaceTime&,PxU32 iterations,PxU32 updates,Buffer& state,Buffer& status);
+    bool record(VkCommandBuffer,const SurfaceTime&,PxU32 iterations,PxU32 updates,
+                PxU32 substeps,float filter,Buffer& state,Buffer& status);
 };
 } }

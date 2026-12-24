@@ -21,16 +21,17 @@ bool SurfaceSimulation::Constraints::build(Context& ctx,VkCommandBuffer cmd,PxU3
     return bytes<=ctx.properties.limits.maxStorageBufferRange && work.create(ctx,bytes,false) &&
            plan.build(cmd,n,count,batch.copies,batch.words.begin(),4ull*batch.words.size(),ends.begin(),ends.size());
 }
-bool SurfaceSimulation::build(VkCommandBuffer cmd,PxU32 n,const SurfaceTopology& data)
+bool SurfaceSimulation::build(VkCommandBuffer cmd,PxU32 n,const SurfaceTopology& data,PxU32 capacity,Buffer& status)
 {
     if(!cmd || !n || vertices || !data.triangles || data.damping.size()!=8ull*(PxU64(data.triangles)+data.pairs) ||
        data.membrane.count()+2ull*data.shared.count()!=data.triangles ||
        data.shared.count()+PxU64(data.bending.count())!=data.pairs) return false;
+    if(capacity && !collision.build(cmd,n,data,capacity,status)) return false;
     vertices=n;
     triangles=data.triangles;
     pairs=data.pairs;
     const PxU64 bytes=4ull*data.damping.size();
-    if(bytes>ctx.properties.limits.maxStorageBufferRange || 80ull*n>ctx.properties.limits.maxStorageBufferRange ||
+    if(bytes>ctx.properties.limits.maxStorageBufferRange || 96ull*n>ctx.properties.limits.maxStorageBufferRange ||
        !motion.init() || !damping.init() || !delta.create(ctx,16ull*n,false) ||
        !model.create(ctx,bytes,false) || !upload.create(ctx,bytes,true) ||
        !single.build(ctx,cmd,n,data.membrane) || !combined.build(ctx,cmd,n,data.shared) ||
@@ -43,6 +44,7 @@ bool SurfaceSimulation::build(VkCommandBuffer cmd,PxU32 n,const SurfaceTopology&
 }
 void SurfaceSimulation::complete()
 {
+    collision.complete();
     single.plan.complete();
     combined.plan.complete();
     extra.plan.complete();
@@ -50,6 +52,7 @@ void SurfaceSimulation::complete()
 }
 
 bool SurfaceSimulation::record(VkCommandBuffer cmd,const SurfaceTime& time,PxU32 iterations,PxU32 updates,
+                               PxU32 substeps,float filter,
                                Buffer& state,Buffer& status)
 {
     const bool tgs=(time.flags&SurfaceTime::Tgs)!=0;
@@ -60,10 +63,16 @@ bool SurfaceSimulation::record(VkCommandBuffer cmd,const SurfaceTime& time,PxU32
     if(single.active() && !membrane.prepare(cmd,single.plan,tgs,dt,state,single.work,status)) return false;
     if(combined.active() && !shared.prepare(cmd,combined.plan,2+PxU32(tgs),dt,state,combined.work,status)) return false;
     if(extra.active() && !bending.prepare(cmd,extra.plan,PxU32(tgs),dt,state,extra.work,status)) return false;
+    if(collision.enabled() && !collision.prepare(cmd,state,status,dt,time.offset,filter)) return false;
     if(!damping.prepare(cmd,vertices,triangles,pairs,dt,state,model,delta,status)) return false;
     for(PxU32 i=0;i<iterations;++i)
     {
         if(tgs && (!motion.advance(period && i%period==0) || !motion.updateHistory() || !motion.bounds(updates,status))) return false;
+        if(collision.enabled())
+        {
+            if(tgs || i==0) collision.update();
+            if(!collision.solve(substeps)) return false;
+        }
         for(auto end:single.ends) if(!membrane.partition(end)) return false;
         for(auto end:combined.ends) if(!shared.partition(end)) return false;
         if(combined.active() && !shared.average()) return false;

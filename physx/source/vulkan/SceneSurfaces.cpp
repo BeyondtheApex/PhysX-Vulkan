@@ -32,6 +32,7 @@ struct Solver : public PxUserAllocated
     SurfaceSimulation simulation;
     PxArray<SurfaceMaterial> materials;
     bool flatten=false;
+    PxU32 capacity=0;
     explicit Solver(Context& ctx):simulation(ctx) {}
 };
 }
@@ -110,7 +111,9 @@ struct SceneSurfaces::Frame : public PxUserAllocated
     Buffer work,report,control;
     SurfaceTime time={};
     PxU32 iterations=0,updates=0,mask=0;
-    bool initialized=false,disableSleep=false;
+    bool initialized=false,disableSleep=false,resetHistory=true;
+    PxU32 substeps=0;
+    float filter=0;
     float wake=0;
 
     explicit Frame(NpDeformableSurface& surface):actor(surface),state(actor.vulkan()),pass(state.ctx) {}
@@ -123,12 +126,15 @@ struct SceneSurfaces::Frame : public PxUserAllocated
     }
     bool init()
     {
-        return pass.createCommands() && work.create(state.ctx,80ull*state.vertices,false) &&
-               report.create(state.ctx,56,true,false,true) && control.create(state.ctx,56,false);
+        return 96ull*state.vertices<=state.ctx.properties.limits.maxStorageBufferRange &&
+               pass.createCommands() && work.create(state.ctx,96ull*state.vertices,false) &&
+               report.create(state.ctx,56,true,false,true) && control.create(state.ctx,68ull+8ull*state.vertices,false,true);
     }
-    bool plan(NpScene& scene,PxShape& shape,bool flatten)
+    bool plan(NpScene& scene,PxShape& shape,bool flatten,bool self)
     {
         const PxU32 count=shape.getNbMaterials();
+        const PxU32 capacity=self?scene.getGpuDynamicsConfig().maxDeformableSurfaceContacts:0;
+        if(self && !capacity) return false;
         PxInlineArray<PxDeformableSurfaceMaterial*,4> sources;
         PxArray<SurfaceMaterial> values;
         if(!count || !sources.resize(count,nullptr) || !values.resize(count) ||
@@ -137,16 +143,17 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         {
             DeformableMaterials::Surface mat;
             if(!sources[i] || !DeformableMaterials::snapshot(scene,state.ctx,*sources[i],mat)) return false;
-            values[i]={PxVec4(mat.young,mat.poisson,mat.thickness,mat.damping),mat.bendingStiffness,mat.bendingDamping};
+            values[i]={PxVec4(mat.young,mat.poisson,mat.thickness,mat.damping),
+                       mat.bendingStiffness,mat.bendingDamping,mat.friction,shape.getRestOffset()};
         }
-        if(solver && solver->flatten==flatten && solver->materials.size()==count &&
+        if(solver && solver->capacity==capacity && solver->flatten==flatten && solver->materials.size()==count &&
            !std::memcmp(solver->materials.begin(),values.begin(),count*sizeof(SurfaceMaterial))) return true;
         const auto* mesh=static_cast<const PxTriangleMeshGeometry&>(shape.getGeometry()).triangleMesh;
         SurfaceTopology topology;
         if(!mesh || mesh->getNbVertices()!=state.vertices ||
            !topology.cook(static_cast<const Gu::TriangleMesh&>(*mesh),values.begin(),count,flatten)) return false;
         Solver* next=PX_NEW(Solver)(state.ctx);
-        if(!next || !pass.begin() || !next->simulation.build(pass.cmd,state.vertices,topology) || !pass.finish())
+        if(!next || !pass.begin() || !next->simulation.build(pass.cmd,state.vertices,topology,capacity,control) || !pass.finish())
         {
             PX_DELETE(next);
             return false;
@@ -154,6 +161,8 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         next->simulation.complete();
         next->materials.swap(values);
         next->flatten=flatten;
+        next->capacity=capacity;
+        resetHistory=true;
         PX_DELETE(solver);
         solver=next;
         return true;
@@ -162,7 +171,8 @@ struct SceneSurfaces::Frame : public PxUserAllocated
     {
         const auto& core=actor.getCore().getCore();
         PxShape& shape=*actor.getShape();
-        if(!plan(scene,shape,core.surfaceFlags.isSet(PxDeformableSurfaceFlag::eENABLE_FLATTENING)))
+        const bool self=!(core.bodyFlags&PxDeformableBodyFlag::eDISABLE_SELF_COLLISION);
+        if(!plan(scene,shape,core.surfaceFlags.isSet(PxDeformableSurfaceFlag::eENABLE_FLATTENING),self))
             return reject("failed to build topology or resolve scene material bindings.");
         const bool every=tgs && scene.getFlags().isSet(PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS);
         const auto gravity=scene.getScScene().getGravity();
@@ -172,6 +182,10 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         if(tgs && !updates) flags|=SurfaceTime::Adaptive;
         if(tgs) flags|=every?SurfaceTime::EveryStep:SurfaceTime::Average;
         if(core.actorFlags&PxActorFlag::eDISABLE_GRAVITY) flags|=SurfaceTime::DisableGravity;
+        substeps=core.nbCollisionSubsteps;
+        if(self && (filter!=core.selfCollisionFilterDistance || time.offset!=shape.getContactOffset() ||
+                    core.dirtyFlags.isSet(Field::eREST_POSITION))) resetHistory=true;
+        filter=core.selfCollisionFilterDistance;
         time={state.vertices,flags,tgs?iterations:0,0,gravity.x,gravity.y,gravity.z,dt,
               core.linearDamping,core.maxLinearVelocity,shape.getRestOffset(),shape.getContactOffset(),
               core.settlingThreshold,core.sleepThreshold,core.settlingDamping,.4f};
@@ -182,17 +196,27 @@ struct SceneSurfaces::Frame : public PxUserAllocated
     }
     bool run(PxU32& error)
     {
-        if(state.sleeping() && !disableSleep && !state.wakeDirty && !mask) return true;
+        if(state.sleeping() && !resetHistory && !disableSleep && !state.wakeDirty && !mask) return true;
         if(!pass.begin()) return false;
         const VkCommandBuffer cmd=pass.cmd;
         if(!initialized)
         {
             vkCmdFillBuffer(cmd,work.handle,0,work.size,0);
-            vkCmdFillBuffer(cmd,control.handle,0,control.size,0);
+            vkCmdFillBuffer(cmd,control.handle,0,68,0);
         }
-        if(!state.transfer(cmd,work,mask,true)) return false;
+        else if(resetHistory)
+        {
+            vkCmdFillBuffer(cmd,work.handle,48ull*state.vertices,32ull*state.vertices,0);
+            vkCmdFillBuffer(cmd,control.handle,0,68,0);
+        }
+        if(!state.transfer(cmd,work,mask&3u,true)) return false;
+        if(mask&Field::eREST_POSITION)
+        {
+            const VkBufferCopy rest={0,80ull*state.vertices,16ull*state.vertices};
+            vkCmdCopyBuffer(cmd,state.fields[2].handle,work.handle,1,&rest);
+        }
         vkCmdUpdateBuffer(cmd,control.handle,24,4,&wake);
-        if(!solver->simulation.record(cmd,time,iterations,updates,work,control)) return false;
+        if(!solver->simulation.record(cmd,time,iterations,updates,substeps,filter,work,control)) return false;
         const VkBufferCopy copy={0,0,56};
         vkCmdCopyBuffer(cmd,control.handle,report.handle,1,&copy);
         if(!pass.finish()) return false;
@@ -217,6 +241,7 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         core.dirtyFlags=Field::eNONE;
         core.dirty=false;
         initialized=true;
+        resetHistory=false;
         return true;
     }
 };
@@ -232,8 +257,6 @@ bool SceneSurfaces::capture(NpScene& scene,NpDeformableSurface& actor,bool tgs,f
     if(!state.vertices || state.initialized!=PxU32(Field::eALL))
         return reject("initialize and mark all three arrays before the first simulation.");
     const auto& core=actor.getCore().getCore();
-    if(!(core.bodyFlags&PxDeformableBodyFlag::eDISABLE_SELF_COLLISION))
-        return reject("self collision is not connected.");
     if(core.bodyFlags&PxDeformableBodyFlag::eKINEMATIC || core.surfaceFlags&PxDeformableSurfaceFlag::eUSE_ANISOTROPIC_MODEL)
         return reject("kinematic or anisotropic surface simulation is not connected.");
     if(!frame)

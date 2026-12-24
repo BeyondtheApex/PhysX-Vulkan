@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 // FEMClothExternalSolve.cu, deformableCollision.cuh
-#include "VolumeGeometry.slangh"
+#include "SurfaceDistance.slangh"
 struct Push { uint n,base,capacity,edge,stage,row; float dt; };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<float4> state;
@@ -27,46 +27,6 @@ void accumulate(uint i,uint j,float v)
         if(old==seen) break;
         old=seen;
     }
-}
-float2 pointTriangle(float3 x,float3 a,float3 b,float3 c)
-{
-    float3 ab=b-a,ac=c-a;
-    float d1=inner(ab,x-a),d2=inner(ac,x-a);
-    if(d1<=0 && d2<=0) return float2(0,0);
-    float d3=inner(ab,x-b),d4=inner(ac,x-b);
-    if(d3>=0 && d4<=d3) return float2(1,0);
-    float vc=fma(d1,d4,-d3*d2);
-    if(vc<=0 && d1>=0 && d3<=0) return float2(d1/(d1-d3),0);
-    float d5=inner(ab,x-c),d6=inner(ac,x-c);
-    if(d6>=0 && d5<=d6) return float2(0,1);
-    float vb=fma(d5,d2,-d1*d6);
-    if(vb<=0 && d2>=0 && d6<=0) return float2(0,d2/(d2-d6));
-    float va=fma(d3,d6,-d5*d4);
-    if(va<=0 && d4>=d3 && d5>=d6)
-    {
-        float w=(d4-d3)/((d4-d3)+(d5-d6));
-        return float2(1.f-w,w);
-    }
-    return float2(vb,vc)*(1.f/(va+vb+vc));
-}
-bool lineLine(float3 a,float3 b,float3 c,float3 d,out float2 st,out float distSq)
-{
-    float3 r=b-a,s=d-c,x=c-a;
-    float rr=sq(r),ss=sq(s);
-    st=0;
-    distSq=sq(x);
-    if(rr<1.e-18f || ss<1.e-18f) return false;
-    float lr=sqrt(rr),ls=sqrt(ss);
-    float3 u=r*rsqrt(rr),v=s*rsqrt(ss);
-    float cosAngle=inner(u,v);
-    float det=fma(-cosAngle,cosAngle,1.f);
-    if(abs(cosAngle)>.9999f || det<1.e-9f) return false;
-    float g=inner(u,x)*inverseLength(lr),h=-inner(v,x)*inverseLength(ls);
-    st=float2(fma(h,cosAngle,g),fma(g,cosAngle,h))*(1.f/det);
-    float3 l=fma(st.x.xxx,r,a),m=fma(st.y.xxx,s,c);
-    float3 path=m-l;
-    distSq=fma(path.z,path.z,fma(path.y,path.y,path.x*path.x));
-    return true;
 }
 float3 weighted(float4 w,float3 a,float3 b,float3 c,float3 d)
 {

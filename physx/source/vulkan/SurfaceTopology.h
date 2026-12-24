@@ -9,7 +9,7 @@ namespace vk {
 struct SurfaceMaterial
 {
     PxVec4 membrane; // Young's modulus, Poisson's ratio, thickness, elasticity damping
-    float stiffness,bendingDamping;
+    float stiffness,bendingDamping,friction=0,rest=0;
 };
 struct SurfaceBatch
 {
@@ -23,6 +23,7 @@ struct SurfaceTopology
 {
     SurfaceBatch membrane,shared,bending;
     PxArray<PxU32> damping;
+    PxArray<float> contact;
     PxU32 triangles=0,pairs=0;
     bool cook(const Gu::TriangleMesh&,const SurfaceMaterial*,PxU32 count,bool flatten);
 };

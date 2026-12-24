@@ -353,6 +353,28 @@ function New-SurfaceSceneReference {
     [IO.File]::Move($tmp,$file,$true)
 }
 
+$surfaceSelfReferences = [ordered]@{
+    'surface-self-v1.ref' = 327680
+    'surface-grid-v1.ref' = 917504
+    'surface-grid-repeat-v1.ref' = 917504
+    'surface-layers-v1.ref' = 6324224
+    'surface-layers-repeat-v1.ref' = 6324224
+}
+function New-SurfaceSelfReference {
+    $build="$OutputRoot/cuda"
+    $bin=(Get-ChildItem "$build/lib/bin/*/release/PhysXCommon_64.dll").DirectoryName
+    cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG "/I$Workspace/upstream/PhysX/physx/include" "$PSScriptRoot/SurfaceSelfReference.cpp" "/Fo$build/surface-self.obj" "/Fe$bin/surface-self.exe" /link "/LIBPATH:$bin" PhysXCooking_64.lib PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXExtensions_static_64.lib
+    if($LASTEXITCODE){throw 'CUDA surface self collision build failed'}
+    foreach($entry in $surfaceSelfReferences.GetEnumerator()) {
+        $file=Join-Path $build $entry.Key
+        $tmp="$file.$([guid]::NewGuid().ToString('N')).partial"
+        $case=if($entry.Key -like 'surface-layers-*'){'layers'}elseif($entry.Key -like 'surface-grid-*'){'grid'}else{'pair'}
+        & "$bin/surface-self.exe" $tmp $case
+        if($LASTEXITCODE -or (Get-Item -LiteralPath $tmp).Length -ne $entry.Value){throw "CUDA surface self capture failed: $file"}
+        [IO.File]::Move($tmp,$file,$true)
+    }
+}
+
 function New-SurfaceReference([ValidateSet('Motion','Damping','Membrane','Shell','Contact')] [string]$kind) {
     $build="$OutputRoot/cuda"
     $kernel="FEMCloth.cu"
@@ -478,6 +500,12 @@ function Invoke-ParticleRegression {
     $reportsRef=Join-Path (Split-Path -Parent $primitiveRef) 'volume-reports-v1.ref'
     if(!(Test-Path -LiteralPath $reportsRef -PathType Leaf) -or (Get-Item $reportsRef).Length -ne 24576) {
         throw "Missing or truncated CUDA volume reports: $reportsRef"
+    }
+    foreach($entry in $surfaceSelfReferences.GetEnumerator()) {
+        $file=Join-Path (Split-Path -Parent $primitiveRef) $entry.Key
+        if(!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item $file).Length -ne $entry.Value){
+            throw "Missing or truncated CUDA surface self collision: $file"
+        }
     }
     $surfaceScene=Join-Path (Split-Path -Parent $primitiveRef) 'surface-scene-v1.ref'
     if(!(Test-Path -LiteralPath $surfaceScene -PathType Leaf) -or (Get-Item $surfaceScene).Length -ne 4036608){
@@ -682,7 +710,7 @@ function Invoke-ParticleRegression {
         throw "See $build/particles.log"
     }
     # Finish the independent TGS checks before reporting trajectory errors.
-    $script:volumeMismatch=$particleStatus -eq 7
+    $script:femMismatch=$particleStatus -eq 7
 }
 function New-TgsReference {
     $build = "$OutputRoot/cuda"
@@ -1140,6 +1168,7 @@ if (!$VulkanOnly -or $OfflineReference) {
 if (!$VulkanOnly) {
     New-ParticleReference
     New-SurfaceSceneReference
+    New-SurfaceSelfReference
     foreach($kind in $surfaceBytes.Keys) { New-SurfaceReference $kind }
     New-VolumeReference Motion
     New-VolumeReference Elastic
@@ -1155,7 +1184,7 @@ if (!$VulkanOnly) {
     New-TgsReference
     $TgsReference = "$OutputRoot/cuda/tgs.ref"
 }
-$script:volumeMismatch=$false
+$script:femMismatch=$false
 if ($ParticleReference) { Invoke-ParticleRegression }
 if ($TgsReference) { Invoke-TgsRegression $TgsReference }
-if ($script:volumeMismatch) { throw "FEM mesh/heightfield/SDF/element-filter/anchor/tetpair CUDA trajectory mismatch. See $OutputRoot/vk/particles.log" }
+if ($script:femMismatch) { throw "FEM surface/mesh/heightfield/SDF/element-filter/anchor/tetpair CUDA trajectory mismatch. See $OutputRoot/vk/particles.log" }

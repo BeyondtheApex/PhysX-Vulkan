@@ -1,0 +1,164 @@
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// femClothClothMidPhase.cu and FEMClothConstraintPrep.cu
+#include "SurfaceDistance.slangh"
+struct Push { uint n,tris,capacity,leaves,stage,first,count,row; float distance,filterSq; };
+[[vk::push_constant]] ConstantBuffer<Push> p;
+[[vk::binding(0,0)]] StructuredBuffer<float4> state;
+// Cooked faces with edge ownership masks, then binary heap of refitted boxes.
+[[vk::binding(1,0)]] RWStructuredBuffer<uint4> tree;
+[[vk::binding(2,0)]] RWStructuredBuffer<uint4> candidates;
+[[vk::binding(3,0)]] RWStructuredBuffer<uint> status;
+float3 position(uint i) { return state[i].xyz; }
+float3 rest(uint i) { return state[5*p.n+i].xyz; }
+float3 lower(uint node) { return asfloat(tree[p.tris+2*node].xyz); }
+float3 upper(uint node) { return asfloat(tree[p.tris+2*node+1].xyz); }
+void refit(uint i)
+{
+    uint node=p.first+i;
+    float3 a=3.402823466e38f,b=-a;
+    if(p.first==p.leaves)
+    {
+        if(i<p.tris)
+        {
+            uint3 ids=tree[i].xyz;
+            float3 x=position(ids.x),y=position(ids.y),z=position(ids.z);
+            a=min(x,min(y,z));
+            b=max(x,max(y,z));
+            if(!all(isfinite(a)) || !all(isfinite(b))) InterlockedOr(status[0],1024);
+        }
+    }
+    else
+    {
+        a=min(lower(2*node),lower(2*node+1));
+        b=max(upper(2*node),upper(2*node+1));
+    }
+    tree[p.tris+2*node]=uint4(asuint(a),0);
+    tree[p.tris+2*node+1]=uint4(asuint(b),0);
+}
+void emit(uint4 ids,uint type)
+{
+    uint slot;
+    InterlockedAdd(status[4+type],1,slot);
+    if(slot>=p.capacity)
+    {
+        InterlockedMin(status[4+type],p.capacity);
+        InterlockedOr(status[0],128u);
+        return;
+    }
+    candidates[type*p.capacity+slot]=ids;
+}
+void vertexTriangle(uint vertex,uint3 tri)
+{
+    if(any(tri==vertex)) return;
+    float3 v=position(vertex),a=position(tri.x),b=position(tri.y),c=position(tri.z);
+    float d=sq(v-nearest(v,a,b,c));
+    if(!(d<p.distance*p.distance && d>1.e-14f)) return;
+    v=rest(vertex);
+    a=rest(tri.x);
+    b=rest(tri.y);
+    c=rest(tri.z);
+    if(min(sq(v-a),min(sq(v-b),sq(v-c)))<=p.filterSq) return;
+    uint4 ids=uint4(vertex,tri);
+    if(!(sq(v-nearest(v,a,b,c))>p.filterSq)) ids.x|=0x80000000u;
+    emit(ids,0);
+}
+float endpoint(float3 x,float3 a,float3 b)
+{
+    float3 edge=b-a;
+    float m=sq(edge);
+    float t=m>0?saturate(inner(edge,x-a)/m):.5f;
+    return sq(x-fma(b,t.xxx,a*(1.f-t)));
+}
+bool validRestEdges(uint4 ids)
+{
+    float3 a=rest(ids.x),b=rest(ids.y),c=rest(ids.z),d=rest(ids.w);
+    float2 st;
+    float m;
+    if(lineLine(a,b,c,d,st,m) && (any(st<0) || any(st>1)))
+        m=min(min(endpoint(a,c,d),endpoint(b,c,d)),min(endpoint(c,a,b),endpoint(d,a,b)));
+    return m>p.filterSq;
+}
+void edgeEdge(uint4 first,uint4 second)
+{
+    for(uint i=0;i<3;++i)
+    {
+        if((second.w&(1u<<i))==0) continue;
+        uint2 yz=uint2(second[i],second[(i+1)%3]);
+        for(uint j=0;j<3;++j)
+        {
+            if((first.w&(1u<<j))==0) continue;
+            uint4 ids=uint4(first[j],first[(j+1)%3],yz);
+            if(any(ids.xy==ids.z) || any(ids.xy==ids.w)) continue;
+            float2 st;
+            float m;
+            if(!lineLine(position(ids.x),position(ids.y),position(ids.z),position(ids.w),st,m) ||
+               any(st<1.e-6f) || any(st>1.f-1.e-6f) || !(m<p.distance*p.distance && m>1.e-14f)) continue;
+            float3 a=rest(ids.x),b=rest(ids.y),c=rest(ids.z),d=rest(ids.w);
+            if(min(min(sq(a-c),sq(b-c)),min(sq(a-d),sq(b-d)))<=p.filterSq) continue;
+            if(!validRestEdges(ids)) ids.x|=0x80000000u;
+            emit(ids,1);
+        }
+    }
+}
+// Heap child order is the cooked GPU triangle order. Move to the next
+// sibling of the first ancestor that is a left child. No per-thread stack.
+uint skip(uint node)
+{
+    while((node&1u)!=0) node>>=1;
+    return node==0?0:node+1;
+}
+void query(uint i,bool edge)
+{
+    // Compare a vertex against a whole row of cooked leaves on small meshes.
+    if(!edge && p.count>p.n)
+    {
+        // Keep adjacent leaves together. Descending vertex and leaf order
+        // reduces summation differences against the CUDA contact path.
+        uint lane=p.count-1-i;
+        uint t=lane%p.leaves;
+        if(t>=p.tris) return;
+        uint vertex=lane/p.leaves;
+        float3 x=position(vertex);
+        if(all(upper(p.leaves+t)>=x-p.distance) && all(lower(p.leaves+t)<=x+p.distance))
+            vertexTriangle(vertex,tree[t].xyz);
+        return;
+    }
+    uint4 tri=0;
+    float3 a,b;
+    if(edge)
+    {
+        tri=tree[i];
+        if(tri.w==0 || i==0) return;
+        a=lower(p.leaves+i)-p.distance;
+        b=upper(p.leaves+i)+p.distance;
+    }
+    else
+    {
+        a=position(i)-p.distance;
+        b=position(i)+p.distance;
+    }
+    uint node=1;
+    while(node!=0)
+    {
+        if(all(upper(node)>=a) && all(lower(node)<=b))
+        {
+            if(node<p.leaves) { node*=2; continue; }
+            uint t=node-p.leaves;
+            if(t<p.tris)
+            {
+                if(!edge) vertexTriangle(i,tree[t].xyz);
+                else if(i>t) edgeEdge(tri,tree[t]);
+            }
+        }
+        node=skip(node);
+    }
+}
+[numthreads(128,1,1)]
+void main(uint3 id:SV_DispatchThreadID)
+{
+    uint i=id.x+p.row*id.y;
+    if(i>=p.count || status[3]==0) return;
+    if(p.stage==0) refit(i);
+    else query(i,p.stage==2);
+}

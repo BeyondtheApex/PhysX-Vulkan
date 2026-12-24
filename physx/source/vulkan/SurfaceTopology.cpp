@@ -155,7 +155,7 @@ bool SurfaceTopology::cook(const Gu::TriangleMesh& mesh,const SurfaceMaterial* m
     const auto* indices=mesh.getMaterials();
     const auto* points=mesh.getVertices();
     if(triangles || !t || !n || !count || !materials || !points || !mesh.mGRB_triIndices ||
-       (indices && !mesh.mGRB_faceRemap) || t>PX_MAX_U32/12 || n==PX_MAX_U32) return false;
+       (indices && !mesh.mGRB_faceRemap) || t>PX_MAX_U32/12 || n>PX_MAX_U32/2) return false;
     triangles=t;
     PxArray<Edge> edges;
     PxArray<Unit> faces,single,combined,extra;
@@ -178,10 +178,27 @@ bool SurfaceTopology::cook(const Gu::TriangleMesh& mesh,const SurfaceMaterial* m
         }
     }
     PxSort(edges.begin(),edges.size(),EdgeOrder{n});
+    // The order in which an edge is assigned determines both its direction
+    // and which triangle may emit a candidate for it.
+    Words boundary,interior,edgeId,claimed,degree;
+    if(!boundary.reserve(3*t) || !interior.reserve(3*t) || !edgeId.resize(3*t) ||
+       !claimed.resize(3*t,0) || !degree.resize(n,0) || !contact.resize(2*n,0.f)) return false;
     for(PxU32 i=0;i<edges.size();)
     {
         PxU32 end=i+1;
         while(end<edges.size() && edges[end].a==edges[i].a && edges[end].b==edges[i].b) ++end;
+        if(i+1==end) boundary.pushBack(edges[i].face);
+        else
+        {
+            interior.pushBack(edges[end-1].face);
+            for(PxU32 j=i;j+1<end;++j) interior.pushBack(edges[j].face);
+        }
+        for(PxU32 j=i;j<end;++j)
+        {
+            const PxU32 face=edges[j].face;
+            for(PxU32 k=0;k<3;++k)
+                if(faces[face].v[(k+2)%3]==edges[j].opposite) edgeId[3*face+k]=i;
+        }
         for(PxU32 j=i;j<end;++j) for(PxU32 k=j+1;k<end;++k)
         {
             const Edge& a=edges[j];
@@ -195,6 +212,29 @@ bool SurfaceTopology::cook(const Gu::TriangleMesh& mesh,const SurfaceMaterial* m
         }
         i=end;
     }
+    auto assign=[&](const Words& list,PxU32 gain){
+        for(PxU32 face:list)
+        {
+            auto& bits=faces[face].v[3];
+            if(bits) continue;
+            PxU32 mask=0,found=0;
+            for(PxU32 j=0;j<3;++j)
+                if(!claimed[edgeId[3*face+j]]) { mask|=1u<<j; ++found; }
+            if(found<gain) continue;
+            bits=mask;
+            for(PxU32 j=0;j<3;++j) claimed[edgeId[3*face+j]]=1;
+        }
+    };
+    assign(boundary,1);
+    for(PxU32 gain=3;gain;--gain) assign(interior,gain);
+    for(const Unit& face:faces) for(PxU32 j=0;j<3;++j)
+    {
+        const PxU32 v=face.v[j];
+        contact[2*v]+=materials[face.a].friction;
+        contact[2*v+1]=materials[face.a].rest;
+        ++degree[v];
+    }
+    for(PxU32 i=0;i<n;++i) if(degree[i]) contact[2*i]/=float(degree[i]);
     const PxU32 all=t+pairs;
     if(!damping.resize(8*all)) return false;
     for(PxU32 i=0;i<t;++i)
