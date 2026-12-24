@@ -73,6 +73,13 @@ def prepare(build, folder, vertex, normal, reflection, arch, cap=False):
 
 def build_gpu_probe(build, folder, unit, text, arch):
     source = Path(unit['file'])
+    obj = folder / 'probe.obj'
+    compile_gpu_probe(folder, unit, text, arch, obj)
+    link_gpu_probe(build, folder, source, obj)
+
+
+def compile_gpu_probe(folder, unit, text, arch, obj):
+    source = Path(unit['file'])
     local = folder / source.name
     local.write_text(text, encoding='utf8')
     args = split(unit['command'])
@@ -80,20 +87,23 @@ def build_gpu_probe(build, folder, unit, text, arch):
     if arch:
         args = [s for s in args if not s.startswith('--generate-code=')]
         args.append(f'--generate-code=arch=compute_{arch},code=[compute_{arch},sm_{arch}]')
-    obj = folder / 'probe.obj'
     args.extend(['-I'+str(source.parent), '-x', 'cu', '-c', str(local), '-o', str(obj)])
     subprocess.run(args, cwd=folder, check=True)
 
-    link_gpu_probe(build, folder, source, obj)
-
 
 def link_gpu_probe(build, folder, source, obj):
+    link_gpu_probes(build, folder, {source.name + '.obj': obj})
+
+
+def link_gpu_probes(build, folder, replacements):
     graph = (build / 'build.ninja').read_text(encoding='utf8')
     target = ': CXX_SHARED_LIBRARY_LINKER__PhysXGpu_release '
     block, = (s for s in graph.split('\n\n') if target in s)
     inputs = block.split(target, 1)[1].splitlines()[0].split(' |')[0].split()
-    original, = (s for s in inputs if Path(s).name == source.name+'.obj')
-    objects = [obj if s == original else build / s for s in inputs]
+    for name in replacements:
+        if sum(Path(s).name == name for s in inputs) != 1:
+            raise ValueError(f'Expected one input for {name}')
+    objects = [replacements.get(Path(s).name, build / s) for s in inputs]
     if any(not p.is_file() or p.suffix not in ('.obj', '.res') for p in objects):
         raise ValueError('GPU build inputs unavailable')
     libs = re.search(r'(?m)^  LINK_LIBRARIES = (.+)', block).group(1)
