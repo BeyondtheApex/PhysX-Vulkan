@@ -169,7 +169,7 @@ void applyLinear(inout State a, inout State b, float3 axis, float delta, float4 
 }
 
 // A Vulkan implementation may lower sqrt(x) to x*rsqrt(x). Recover the
-// rounding residual before projecting onto the friction cone.
+// rounding residual for the joint break threshold.
 float frictionLength(float squared)
 {
     precise float estimate = sqrt(squared);
@@ -244,9 +244,11 @@ void solvePatch(uint h,inout State a,inout State b,float2 refs,bool marking)
             float ix = frictionImpulse(x,a,b,t0.xyz,refs,bias,false);
             float iy = frictionImpulse(y,a,b,t1.xyz,refs,bias,false);
             precise float squared = mad(ix,ix,iy*iy);
-            float magnitude = frictionLength(squared);
+            // Match the link solver. Keep the rounded length separate from
+            // the reciprocal before projecting the friction impulse.
+            precise float magnitude = sqrt(squared);
             if (magnitude > staticLimit) {
-                precise float ratio = min(dynamicLimit,magnitude)*(1.0/magnitude);
+                precise float ratio = min(dynamicLimit,magnitude)*(1.0/max(magnitude,1.17549435e-38));
                 ix *= ratio;
                 iy *= ratio;
                 broken = 1;
