@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneTrace.h"
 #include <geometry/PxConvexCoreGeometry.h>
+#ifdef TEST_CORE_BATCH
+#define TEST_CORE_HULL
+#define TEST_CORE_DRIVEN
+#endif
 #ifdef TEST_CORE_HULL
 #include <cooking/PxCooking.h>
 #endif
@@ -16,7 +20,7 @@ PxFilterFlags filter(PxFilterObjectAttributes,PxFilterData,PxFilterObjectAttribu
 #endif
     return PxFilterFlag::eDEFAULT;
 }
-struct World final : PxSimulationEventCallback
+struct World : PxSimulationEventCallback
 {
     PxScene* scene=nullptr;
     PxRigidDynamic* actor=nullptr;
@@ -109,6 +113,91 @@ bool shape(PxRigidActor& actor,PxMaterial& mat,Kind k)
     return false;
 }
 
+#ifdef TEST_CORE_BATCH
+// Cross two dispatch groups and interleave both hull queues, PCM and
+// uncached pairs. A different subset of managers leaves on each step.
+struct Batch final : World
+{
+    static constexpr PxU32 size=160;
+    World rows[size];
+    void onContact(const PxContactPairHeader& h,const PxContactPair* pairs,PxU32 n) override
+    {
+        auto* row=static_cast<World*>(h.actors[0]->userData);
+        if(!row || row!=h.actors[1]->userData) { valid=false; return; }
+        row->onContact(h,pairs,n);
+    }
+    ~Batch() { PX_RELEASE(scene); }
+};
+
+bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trace)
+{
+    Batch batch;
+    PxSceneDesc desc(sdk.getTolerancesScale());
+    desc.cpuDispatcher=&cpu;
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.filterShader=filter;
+    desc.simulationEventCallback=&batch;
+    desc.gravity=PxVec3(0);
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+    desc.solverType=mode?PxSolverType::eTGS:PxSolverType::ePGS;
+#ifdef TEST_CUDA
+    desc.cudaContextManager=&ctx;
+    batch.scene=sdk.createScene(desc);
+#else
+    batch.scene=PxCreateVulkanScene(sdk,desc,ctx);
+#endif
+    batch.material=sdk.createMaterial(.375f,.25f,0);
+    if(!batch.scene || !batch.material) return false;
+    PxVec3 centers[Batch::size];
+    for(PxU32 i=0;i<Batch::size;++i)
+    {
+        auto& w=batch.rows[i];
+        Kind a=Sphere,b=Point;
+        float dx=.625f;
+        switch(i%32)
+        {
+            case 0: a=Block; b=Block; dx=.5f; break;
+            case 1: a=Block; b=Capsule; dx=.625f; break;
+            case 2: a=Hull; b=Sphere; dx=.5625f; break;
+            case 3: a=Hull; b=Block; dx=.5f; break;
+            case 4: a=Sphere; b=Sphere; break;
+            case 5: a=Hull; b=Point; dx=.5625f; break;
+            case 6: a=Box; b=Box; break;
+            case 7: a=Cylinder; b=Sphere; break;
+            case 8: a=Segment; b=Sphere; break;
+        }
+        const PxVec3 origin(0,float(i%16)*3,float(i/16)*3);
+        centers[i]=origin+PxVec3(dx-.00390625f,0,0);
+        w.support=sdk.createRigidStatic(PxTransform(origin));
+        w.actor=sdk.createRigidDynamic(PxTransform(centers[i]));
+        if(!w.support || !w.actor || !shape(*w.support,*batch.material,a) ||
+           !shape(*w.actor,*batch.material,b)) return false;
+        w.actor->userData=w.support->userData=&w;
+        if(!batch.scene->addActor(*w.support) || !batch.scene->addActor(*w.actor)) return false;
+    }
+    for(PxU32 frame=0;frame<8;frame++)
+    {
+        for(PxU32 i=0;i<Batch::size;++i)
+        {
+            auto& w=batch.rows[i];
+            w.events=w.count=0;
+            for(auto& point:w.points) point=PxVec4(0.f);
+            const bool leave=frame==4 || (frame%4!=0 && (i+frame)%5==0);
+            w.actor->setGlobalPose(PxTransform(centers[i]+PxVec3(leave?1.f:0.f,0,0)));
+        }
+        batch.scene->simulate(1.f/64.f);
+        PxU32 error=0;
+        if(!batch.scene->fetchResults(true,&error) || error || !batch.valid) return false;
+        for(auto& w:batch.rows)
+        {
+            const PxVec4 status(float(w.events),float(w.count),float(w.found),0);
+            if(!w.valid || !w.found || (frame==4 && w.count) ||
+               !trace.compare(&status,1,frame,"events") || !trace.compare(w.points,12,frame,"contacts")) return false;
+        }
+    }
+    return true;
+}
+#else
 struct Case
 {
     Kind base,body;
@@ -200,10 +289,15 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     }
     return w.found;
 }
+#endif
 }
 
 int main(int argc,char** argv)
 {
+#ifdef TEST_CORE_BATCH
+    const PxU32 modes[]={0,1};
+    return sceneTraceMain(argc,argv,"Convex core batch",modes,run);
+#else
     PxU32 modes[perSolver*2];
     for(PxU32 i=0;i<perSolver*2;++i) modes[i]=i;
 #ifdef TEST_CORE_HULL
@@ -213,6 +307,7 @@ int main(int argc,char** argv)
     return sceneTraceMain(argc,argv,"Convex core driven",modes,run);
 #else
     return sceneTraceMain(argc,argv,"Convex core contacts",modes,run);
+#endif
 #endif
 #endif
 }

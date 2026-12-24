@@ -263,6 +263,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags ConvexCoreContactClient convex_core_contact convex-core-contact-v1.ref 98304
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CORE_HULL') ConvexCoreContactClient convex_core_hull convex-core-hull-v1.ref 49152
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CORE_DRIVEN') ConvexCoreContactClient convex_core_driven convex-core-driven-v1.ref 98304
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CORE_BATCH') ConvexCoreContactClient convex_core_batch convex-core-batch-v1.ref 532480
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248
