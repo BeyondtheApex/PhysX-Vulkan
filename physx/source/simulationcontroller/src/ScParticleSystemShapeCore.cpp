@@ -18,7 +18,11 @@ using namespace physx;
 using namespace Sc;
 
 ParticleSystemShapeCore::ParticleSystemShapeCore()
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	: ShapeCore()
+#else
 	: ShapeCore(PxEmpty)
+#endif
 	, mGpuMemStat(0)
 {
 	mSimulationFilterData = PxFilterData();

@@ -21,6 +21,12 @@ namespace Sc
 
 	class ShapeCore : public PxsShapeCore
 	{
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	protected:
+		// Fresh particle shapes require initialized flags. PxEmpty is for
+		// deserialization, where the backing storage already holds them.
+		ShapeCore() : mExclusiveSim(NULL) {}
+#endif
 	public:
 // PX_SERIALIZATION
 													ShapeCore(const PxEMPTY);
