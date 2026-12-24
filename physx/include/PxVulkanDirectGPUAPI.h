@@ -36,8 +36,8 @@ struct PxVulkanRigidRead
 // already submitted. With signal, true means submitted. Consume status and
 // data after waiting for signal, keeping all resources alive until completion.
 // Without signal the call waits and returns true only for device success.
-// Multiple signaled rigid reads can be submitted before the application
-// releases a delayed producer. Each read snapshots SDK edits at submission.
+// Multiple signaled rigid, D6 and contact reads can be submitted before
+// releasing a delayed producer. Each rigid read snapshots SDK edits at submission.
 // Simulation and Direct writes wait for readers of the resident body state.
 // Host argument rejection never submits or consumes a semaphore.
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxGetVulkanRigidDynamicData(

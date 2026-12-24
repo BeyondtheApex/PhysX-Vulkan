@@ -7,7 +7,7 @@ struct JointStream;
 
 // Bind the previous solve's packed D6 inputs and report arena only on
 // demand. The scene joins the last read before reusing either buffer.
-class SceneD6Read final : public SceneReadPass
+class SceneD6Read final
 {
     struct Params
     {
@@ -19,12 +19,20 @@ class SceneD6Read final : public SceneReadPass
     };
     PxArray<PxU64> tags;
     PxU64 serial=0;
-    bool edited=true,rebuild=true;
-    VkDescriptorSet extra[3]={};
+    PxU64 ownerVersion=1,frameVersion=1;
     Params frames[2]={};
-    bool init();
+    struct Pass final : SceneReadPass
+    {
+        PxU64 owners=0,frame=0;
+        VkDescriptorSet extra[3]={};
+        explicit Pass(Context& context) : SceneReadPass(context) {}
+        bool init();
+        bool record(const SceneD6Read&,const PxVulkanD6Read&,const Buffer* const*,const Buffer* const*,PxU32,PxU32);
+    };
+    SceneReadQueue<Pass> queue;
 public:
-    explicit SceneD6Read(Context& context) : SceneReadPass(context) {}
+    explicit SceneD6Read(Context& context) : queue(context) {}
+    bool wait() { return queue.wait(); }
     bool setOwner(PxU32 id,bool live);
     const PxArray<PxU64>& owners() const { return tags; }
     bool nextFrame();

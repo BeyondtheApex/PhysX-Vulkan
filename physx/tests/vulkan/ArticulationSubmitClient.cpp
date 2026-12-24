@@ -27,6 +27,7 @@ struct Fixture
 {
     PxScene* scene=nullptr;
     PxRigidDynamic* bodies[2]={};
+    PxD6Joint* joint=nullptr;
     PxArticulationReducedCoordinate* trees[2]={};
     RegressionAllocation host,ids,src,dst;
     VkDevice device=VK_NULL_HANDLE;
@@ -38,6 +39,7 @@ struct Fixture
     ~Fixture()
     {
         if(device) vkDeviceWaitIdle(device);
+        PX_RELEASE(joint);
         for(auto& body:bodies) PX_RELEASE(body);
         for(auto& tree:trees) PX_RELEASE(tree);
         PX_RELEASE(scene);
@@ -69,10 +71,10 @@ struct Fixture
             if(!link) return false;
             root->setMass(2);
             link->setMass(2);
-            auto* joint=link->getInboundJoint();
-            joint->setJointType(PxArticulationJointType::ePRISMATIC);
-            joint->setMotion(PxArticulationAxis::eY,PxArticulationMotion::eFREE);
-            joint->setParentPose(PxTransform(PxVec3(1,0,0)));
+            auto* inbound=link->getInboundJoint();
+            inbound->setJointType(PxArticulationJointType::ePRISMATIC);
+            inbound->setMotion(PxArticulationAxis::eY,PxArticulationMotion::eFREE);
+            inbound->setParentPose(PxTransform(PxVec3(1,0,0)));
             if(!scene->addArticulation(*tree)) return false;
         }
         const VkDeviceSize bytes=4*words*jobs;
@@ -300,6 +302,77 @@ struct Fixture
         return scene->simulate(1.f/64.f) && scene->fetchResults(true);
     }
 
+    bool reports(PxPhysics& sdk,PxVulkanContext& ctx)
+    {
+        auto* material=sdk.createMaterial(.2f,.2f,0.f);
+        if(!material) return false;
+        bool shapes=true;
+        for(PxU32 i=0;i<2;++i)
+        {
+            bodies[i]->setGlobalPose(PxTransform(8.f+.25f*i,0,0));
+            bodies[i]->setLinearVelocity(PxVec3(0.f));
+            bodies[i]->setAngularVelocity(PxVec3(0.f));
+            shapes &= PxRigidActorExt::createExclusiveShape(*bodies[i],PxSphereGeometry(.125f),*material)!=nullptr;
+        }
+        material->release();
+        if(!shapes) return false;
+        const PxTransform arm(.25f,0,0);
+        joint=PxD6JointCreate(sdk,nullptr,bodies[0]->getGlobalPose()*arm,bodies[0],arm);
+        if(!joint || !scene->simulate(1.f/64.f) || !scene->fetchResults(true)) return false;
+        auto* it=static_cast<PxU32*>(host.mapped);
+        it[0]=it[1]=it[2]=joint->getGPUIndex();
+        it[3]=PX_MAX_U32;
+        auto read=[&](PxU32 j,bool async,bool delayed) {
+            const auto signal=async?chain[j+1]:VK_NULL_HANDLE;
+            const auto wait=async && !delayed?chain[j]:VK_NULL_HANDLE;
+            const auto data=async?dst.buffer:src.buffer;
+            const VkDeviceSize base=4*words*j;
+            if(j%2)
+            {
+                PxVulkanD6Read r;
+                r.count=count;
+                r.indices=async?ids.buffer:host.buffer;
+                r.indexBytes=16;
+                r.indexOffset=j==jobs-1?4:0;
+                r.data=data; r.dataBytes=base+4*words;
+                r.statusOffset=base;
+                r.offsets[0]=base+16;
+                r.offsets[1]=base+64;
+                r.wait=wait; r.signal=signal;
+                return PxGetVulkanD6JointData(*scene,ctx,r)==(async || j!=jobs-1);
+            }
+            PxVulkanContactRead r;
+            r.data=data; r.dataBytes=base+4*words;
+            r.byteOffset=base;
+            r.maxPairs=j==2?0:1;
+            r.includeModified=(j&4)!=0;
+            r.wait=wait; r.signal=signal;
+            return PxCopyVulkanContactData(*scene,ctx,r)==(async || j!=2);
+        };
+        for(PxU32 round=0;round<2;++round)
+        {
+            PxU32 expected[jobs][words];
+            std::memset(src.mapped,0xcd,sizeof(expected));
+            for(PxU32 j=0;j<jobs;++j) if(!read(j,false,false)) return false;
+            std::memcpy(expected,src.mapped,sizeof(expected));
+            if(expected[0][0] || expected[0][1]!=1 || expected[2][0]!=1 ||
+               expected[1][0] || expected[jobs-1][0]!=(1u<<24)) return false;
+            PxVec3 force,torque;
+            joint->getConstraint()->getForce(force,torque);
+            if(force.isZero() || std::memcmp(&force,expected[1]+4,12) ||
+               std::memcmp(&torque,expected[1]+16,12)) return false;
+            std::memset(src.mapped,0xcd,sizeof(expected));
+            if(!submitBatch(ctx,!round,3,[&](bool delayed) {
+                for(PxU32 j=0;j<jobs;++j) if(!read(j,true,delayed)) return false;
+                return true;
+            }) || std::memcmp(src.mapped,expected,sizeof(expected))) return false;
+            std::printf("Contact and D6 submit round %u, %u snapshots, %zu output bytes identical\n",
+                        round,jobs,sizeof(expected));
+            if(!scene->simulate(1.f/64.f) || !scene->fetchResults(true)) return false;
+        }
+        return true;
+    }
+
     template<class Batch>
     bool submitBatch(PxVulkanContext& ctx,bool hold,uint64_t target,Batch batch)
     {
@@ -381,7 +454,7 @@ int main(int argc,char** argv)
     if(ctx && sdk && cpu)
     {
         Fixture test;
-        ok=test.setup(*sdk,*cpu,*ctx) && test.verify(*ctx,false) && test.verify(*ctx,true) && test.rigid(*sdk,*ctx);
+        ok=test.setup(*sdk,*cpu,*ctx) && test.verify(*ctx,false) && test.verify(*ctx,true) && test.rigid(*sdk,*ctx) && test.reports(*sdk,*ctx);
     }
     PX_RELEASE(cpu);
     PX_RELEASE(sdk);

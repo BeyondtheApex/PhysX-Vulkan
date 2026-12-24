@@ -23,7 +23,7 @@ void order(VkCommandBuffer target,VkPipelineStageFlags before,VkPipelineStageFla
 }
 }
 
-bool SceneD6Read::init()
+bool SceneD6Read::Pass::init()
 {
     static_assert(sizeof(Params)==60 && sizeof(PxD6JointGPUIndex)==4 &&
                   PxD6JointGPUAPIReadType::eJOINT_FORCE==0 && PxD6JointGPUAPIReadType::eJOINT_TORQUE==1,
@@ -45,7 +45,7 @@ bool SceneD6Read::setOwner(PxU32 id,bool live)
     }
     if(live && ++serial==0) return false;
     tags[id]=live ? serial : 0;
-    edited=true;
+    ++ownerVersion;
     return true;
 }
 
@@ -53,7 +53,7 @@ bool SceneD6Read::nextFrame()
 {
     if(!wait()) return false;
     frames[0]=frames[1]={};
-    rebuild=true;
+    ++frameVersion;
     return true;
 }
 
@@ -73,7 +73,7 @@ void SceneD6Read::publish(const JointStream& stream,PxU64 reportBase,float invDt
 bool SceneD6Read::submit(const PxVulkanD6Read& r,const Buffer& jobs,const Buffer& reports,
                          const Buffer& linkJobs,const Buffer& linkReports)
 {
-    const VkDeviceSize limit=ctx.properties.limits.maxStorageBufferRange;
+    const VkDeviceSize limit=queue.ctx.properties.limits.maxStorageBufferRange;
     const VkDeviceSize words=2+VkDeviceSize(tags.size())*3;
     if(!validRequest(r,limit,true) || words>limit/4) return false;
     const Buffer* sources[]={&jobs,&linkJobs};
@@ -86,11 +86,19 @@ bool SceneD6Read::submit(const PxVulkanD6Read& r,const Buffer& jobs,const Buffer
             4*VkDeviceSize(f.input)+VkDeviceSize(f.d6)*sizeof(TgsD6Input)>sources[i]->size ||
             4*VkDeviceSize(f.reports)+VkDeviceSize(f.lanes)*(i?sizeof(TgsFrictionCache):32)>results[i]->size)) return false;
     }
-    if(!wait() || (!pipeline && !init()) || !reserve(PxU32(words),0) || !begin()) return false;
+    auto* pass=queue.acquire();
+    return pass && pass->record(*this,r,sources,results,streams,PxU32(words));
+}
+
+bool SceneD6Read::Pass::record(const SceneD6Read& state,const PxVulkanD6Read& r,
+                               const Buffer* const* sources,const Buffer* const* results,PxU32 streams,PxU32 words)
+{
+    if((!pipeline && !init()) || !reserve(words,0) || !begin()) return false;
+    const bool edited=owners!=state.ownerVersion;
 
     Params p={};
     const auto request=[&](Params& query) {
-        query.capacity=tags.size();
+        query.capacity=state.tags.size();
         query.count=r.count;
         query.indices=PxU32(r.indexOffset/4);
         auto offset=[](VkDeviceSize bytes) { return bytes==VK_WHOLE_SIZE ? PX_MAX_U32 : PxU32(bytes/4); };
@@ -103,13 +111,13 @@ bool SceneD6Read::submit(const PxVulkanD6Read& r,const Buffer& jobs,const Buffer
     indices.size=r.indexBytes;
     data.handle=r.data;
     data.size=r.dataBytes;
-    if(edited && tags.size())
-        PxMemCopy(static_cast<PxU32*>(packet.mapped)+2,tags.begin(),size_t(tags.size())*8);
-    const bool build=edited || rebuild;
+    if(edited && state.tags.size())
+        PxMemCopy(static_cast<PxU32*>(packet.mapped)+2,state.tags.begin(),size_t(state.tags.size())*8);
+    const bool build=edited || frame!=state.frameVersion;
     order(cmd,all,transfer|compute);
     vkCmdFillBuffer(cmd,packet.handle,0,build ? 8 : 4,0);
-    if(build && tags.size())
-        vkCmdFillBuffer(cmd,packet.handle,8+VkDeviceSize(tags.size())*8,VkDeviceSize(tags.size())*4,0);
+    if(build && state.tags.size())
+        vkCmdFillBuffer(cmd,packet.handle,8+VkDeviceSize(state.tags.size())*8,VkDeviceSize(state.tags.size())*4,0);
     order(cmd,transfer,compute);
     auto dispatch=[&](PxU32 stage,PxU32 count) {
         const PxU32 groups=(count+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
@@ -124,8 +132,8 @@ bool SceneD6Read::submit(const PxVulkanD6Read& r,const Buffer& jobs,const Buffer
     const VkDescriptorSet readSets[]={set,extra[2]};
     for(PxU32 i=0;i<streams;++i)
     {
-        p=frames[i];
-        p.capacity=tags.size();
+        p=state.frames[i];
+        p.capacity=state.tags.size();
         if(build && p.d6)
         {
             const Buffer* map[]={sources[i],&indices,&data,&packet};
@@ -139,13 +147,14 @@ bool SceneD6Read::submit(const PxVulkanD6Read& r,const Buffer& jobs,const Buffer
     for(PxU32 stage=1;stage<=2;++stage)
         for(PxU32 i=0;i<streams;++i)
         {
-            p=frames[i];
+            p=state.frames[i];
             request(p);
             bind(cmd,readSets[i]);
             dispatch(stage,p.count);
         }
     if(!finishRead(r.wait,r.signal)) return false;
-    edited=rebuild=false;
+    owners=state.ownerVersion;
+    frame=state.frameVersion;
     return true;
 }
 } }

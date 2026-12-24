@@ -123,54 +123,13 @@ bool SceneReadSlot::snapshot(const NpScene& scene,const SceneBodies& bodies,cons
     return true;
 }
 
-SceneReadSlot* SceneRead::pop()
-{
-    SceneReadSlot* slot=head;
-    head=slot->next;
-    slot->next=nullptr;
-    if(!head) tail=nullptr;
-    return slot;
-}
-
-SceneRead::~SceneRead()
-{
-    // SceneReadPass drains each fence before destroying its packet.
-    while(head) { auto* slot=pop(); PX_DELETE(slot); }
-}
-
-bool SceneRead::wait()
-{
-    while(head)
-    {
-        if(!head->wait()) return false;
-        if(head==tail) break;
-        auto* slot=pop();
-        PX_DELETE(slot);
-    }
-    return true;
-}
-
 bool SceneRead::submit(const NpScene& scene,const SceneBodies& bodies,const PxVulkanRigidRead& r,
                        bool reportsReady,PxU32 nodes)
 {
     if(!validRequest(r,ctx.properties.limits.maxStorageBufferRange,scene.getFlagsFast() & PxSceneFlag::eENABLE_BODY_ACCELERATIONS))
         return false;
-    // Only poll the front of the queue. A producer may still be waiting
-    // for the application to finish submitting the entire batch. Keep the
-    // newest completed packet and drop surplus storage after a burst.
-    SceneReadSlot* slot=nullptr;
-    while(head && !head->busy())
-    {
-        if(!head->wait()) { PX_DELETE(slot); return false; }
-        PX_DELETE(slot);
-        slot=pop();
-    }
-    if(!slot) slot=PX_NEW(SceneReadSlot)(ctx);
-    if(!slot) return false;
-    if(tail) tail->next=slot;
-    else head=slot;
-    tail=slot;
-    return slot->record(scene,bodies,r,reportsReady,nodes);
+    auto* slot=acquire();
+    return slot && slot->record(scene,bodies,r,reportsReady,nodes);
 }
 
 bool SceneReadSlot::record(const NpScene& scene,const SceneBodies& bodies,const PxVulkanRigidRead& r,

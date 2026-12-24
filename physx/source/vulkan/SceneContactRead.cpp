@@ -32,7 +32,7 @@ void barrier(VkCommandBuffer cmd,VkPipelineStageFlags before,VkPipelineStageFlag
 bool SceneContactRead::nextFrame(PxU32 count)
 {
     if(!wait()) return false;
-    edited=true;
+    ++revision;
     hasModified=false;
     return jobs.resize(count);
 }
@@ -107,12 +107,21 @@ bool SceneContactRead::submit(const PxVulkanContactRead& r,const Buffer& reports
                   sizeof(PxFrictionPatch)==52 && sizeof(PxVulkanContactHeader)==16 &&
                   sizeof(PxVulkanContactPair)==64 && offsetof(PxVulkanContactPair,nodeIndex0)==32 &&
                   offsetof(PxVulkanContactPair,actor0)==48,"Vulkan contact snapshot ABI");
-    const VkDeviceSize limit=ctx.properties.limits.maxStorageBufferRange;
+    const VkDeviceSize limit=queue.ctx.properties.limits.maxStorageBufferRange;
     if(!r.data || r.dataBytes>limit || r.byteOffset>r.dataBytes || (r.byteOffset&15) ||
        r.dataBytes-r.byteOffset<16 || (r.signal && r.signal==r.wait)) return false;
     const PxU32 count=jobs.size(),groups=PxMax(1u,(count+127)/128);
-    const PxU64 blocks=4+16*PxU64(count),words=blocks+2*groups;
-    if(words>limit/4 || !wait()) return false;
+    if(4+16*PxU64(count)+2*groups>limit/4) return false;
+    auto* pass=queue.acquire();
+    return pass && pass->record(*this,r,reports,impulses,modified);
+}
+
+bool SceneContactRead::Pass::record(const SceneContactRead& state,const PxVulkanContactRead& r,
+                                    const Buffer& reports,const Buffer& impulses,const Buffer& modified)
+{
+    const bool edited=cached!=state.revision;
+    const PxU32 count=state.jobs.size(),groups=PxMax(1u,(count+127)/128);
+    const PxU32 blocks=4+16*count,words=blocks+2*groups;
     if(!pipeline)
     {
         static const PxU32 code[]={
@@ -121,13 +130,13 @@ bool SceneContactRead::submit(const PxVulkanContactRead& r,const Buffer& reports
         if(!create(code,sizeof(code),sizeof(Params),4,&alternate)) return false;
     }
     if(!reserve(PxU32(words),0) || !begin()) return false;
-    if(edited && count) PxMemCopy(static_cast<PxU32*>(packet.mapped)+4,jobs.begin(),size_t(count)*sizeof(Job));
+    if(edited && count) PxMemCopy(static_cast<PxU32*>(packet.mapped)+4,state.jobs.begin(),size_t(count)*sizeof(Job));
     Buffer output;
     output.handle=r.data;
     output.size=r.dataBytes;
     const Buffer* streams[]={&packet,reports.handle ? &reports : &packet,impulses.handle ? &impulses : &packet,&output};
     updateBindings(streams,4);
-    const bool emitModified=hasModified && r.includeModified;
+    const bool emitModified=state.hasModified && r.includeModified;
     if(emitModified)
     {
         streams[1]=&modified;
@@ -143,7 +152,7 @@ bool SceneContactRead::submit(const PxVulkanContactRead& r,const Buffer& reports
     // Cache the group prefixes until the next collision pass. Stage 1
     // refreshes the header on retries with a different capacity.
     const PxU32 last=emitModified ? 3u : 2u;
-    const bool rebuild=edited || (hasModified && lastIncludeModified!=r.includeModified);
+    const bool rebuild=edited || (state.hasModified && lastIncludeModified!=r.includeModified);
     for(PxU32 pass=rebuild ? 0u : 1u;pass<=last;pass++)
     {
         if(pass==3) bind(cmd,alternate);
@@ -155,10 +164,10 @@ bool SceneContactRead::submit(const PxVulkanContactRead& r,const Buffer& reports
     }
     // The submit can complete with a capacity error. Never reuse the
     // previous selection's prefixes if this request changed the mask.
-    edited=rebuild;
+    if(rebuild) cached=0;
     if(!finishRead(r.wait,r.signal)) return false;
     lastIncludeModified=r.includeModified;
-    edited=false;
+    cached=state.revision;
     return true;
 }
 } }

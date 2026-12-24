@@ -5,7 +5,7 @@
 namespace physx { namespace vk {
 struct PartitionBucket;
 
-class SceneContactRead final : public SceneReadPass
+class SceneContactRead final
 {
     struct Job
     {
@@ -14,10 +14,20 @@ class SceneContactRead final : public SceneReadPass
         PxU64 nodes[2],actors[2];
     };
     PxArray<Job> jobs;
-    VkDescriptorSet alternate=VK_NULL_HANDLE;
-    bool edited=true,hasModified=false,lastIncludeModified=true;
+    bool hasModified=false;
+    PxU64 revision=1;
+    struct Pass final : SceneReadPass
+    {
+        VkDescriptorSet alternate=VK_NULL_HANDLE;
+        PxU64 cached=0;
+        bool lastIncludeModified=true;
+        explicit Pass(Context& context) : SceneReadPass(context) {}
+        bool record(const SceneContactRead&,const PxVulkanContactRead&,const Buffer&,const Buffer&,const Buffer&);
+    };
+    SceneReadQueue<Pass> queue;
 public:
-    explicit SceneContactRead(Context& context) : SceneReadPass(context) {}
+    explicit SceneContactRead(Context& context) : queue(context) {}
+    bool wait() { return queue.wait(); }
     bool nextFrame(PxU32 count);
     void skip(PxU32 index) { jobs[index]={}; }
     void discardImpulses(const Buffer& reports,const Buffer& impulses,const Buffer& modified);

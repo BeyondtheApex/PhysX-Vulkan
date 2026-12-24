@@ -22,9 +22,73 @@ protected:
     bool finishRead(VkSemaphore before,VkSemaphore after);
 public:
     bool wait();
+    bool busy() const { return inFlight(); }
 };
 
-class SceneReadSlot final : public SceneReadPass, public PxUserAllocated
+// Each outstanding request uses private descriptors, packet memory and
+// command storage. All slots read the same scene resources on one queue.
+// A producer may be waiting for the client to submit the entire batch.
+template<class Pass>
+class SceneReadQueue
+{
+    PX_NOCOPY(SceneReadQueue)
+    struct Entry : public PxUserAllocated
+    {
+        Pass pass;
+        Entry* next=nullptr;
+        explicit Entry(Context& context) : pass(context) {}
+    };
+    Entry* head=nullptr;
+    Entry* tail=nullptr;
+
+    Entry* pop()
+    {
+        Entry* slot=head;
+        head=slot->next;
+        slot->next=nullptr;
+        if(!head) tail=nullptr;
+        return slot;
+    }
+
+public:
+    Context& ctx;
+    explicit SceneReadQueue(Context& context) : ctx(context) {}
+    ~SceneReadQueue()
+    {
+        // SceneReadPass drains each fence before destroying its packet.
+        while(head) { auto* slot=pop(); PX_DELETE(slot); }
+    }
+    bool wait()
+    {
+        while(head)
+        {
+            if(!head->pass.wait()) return false;
+            if(head==tail) break;
+            auto* slot=pop();
+            PX_DELETE(slot);
+        }
+        return true;
+    }
+    Pass* acquire()
+    {
+        // Poll the front only. Drop surplus storage after a burst.
+        Entry* slot=nullptr;
+        while(head && !head->pass.busy())
+        {
+            if(!head->pass.wait()) { PX_DELETE(slot); return nullptr; }
+            PX_DELETE(slot);
+            slot=pop();
+        }
+        if(!slot) slot=PX_NEW(Entry)(ctx);
+        if(!slot) return nullptr;
+        if(tail) tail->next=slot;
+        else head=slot;
+        tail=slot;
+        return &slot->pass;
+    }
+};
+
+class SceneReadSlot final : public SceneReadPass
 {
     struct Params
     {
@@ -35,24 +99,15 @@ class SceneReadSlot final : public SceneReadPass, public PxUserAllocated
     bool init();
 public:
     explicit SceneReadSlot(Context& context) : SceneReadPass(context) {}
-    SceneReadSlot* next=nullptr;
-    bool busy() const { return inFlight(); }
     bool record(const NpScene&,const SceneBodies&,const PxVulkanRigidRead&,bool reportsReady,PxU32 nodes);
 };
 
 // A read references the shared resident state and a private snapshot of
 // SDK edits. Wait for those readers before replacing the resident storage.
-class SceneRead final
+class SceneRead final : public SceneReadQueue<SceneReadSlot>
 {
-    PX_NOCOPY(SceneRead)
-    Context& ctx;
-    SceneReadSlot* head=nullptr;
-    SceneReadSlot* tail=nullptr;
-    SceneReadSlot* pop();
 public:
-    explicit SceneRead(Context& context) : ctx(context) {}
-    ~SceneRead();
-    bool wait();
+    explicit SceneRead(Context& context) : SceneReadQueue(context) {}
     bool submit(const NpScene&,const SceneBodies&,const PxVulkanRigidRead&,bool reportsReady,PxU32 nodes);
 };
 } }
