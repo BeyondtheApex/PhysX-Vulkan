@@ -158,7 +158,6 @@ def build_cuda(build, folder, arch):
 def build_vulkan(build, folder):
     u = unit(build, 'VolumeRigid.cpp')
     source = Path(u['file']).parent
-    sdk = source.parents[1]
     binary, = build.glob('lib/bin/*/release/PhysX_64.dll')
     copy_runtime(binary.parent, folder)
     shader = 'VolumeSolve.slang'
@@ -187,6 +186,16 @@ def build_vulkan(build, folder):
                     '/OUT:'+str(folder / binary.name), '/IMPLIB:'+str(folder / 'probe.lib'),
                     '@'+str(rsp)], cwd=build, check=True)
 
+    build_client(build, folder, ('Mesh', 'Field'))
+
+
+def build_client(build, folder, partners):
+    binary, = build.glob('lib/bin/*/release/PhysX_64.dll')
+    sdk = Path(unit(build, 'VolumeRigid.cpp')['file']).parents[2]
+
+    def run(cmd):
+        subprocess.run(cmd, cwd=folder, check=True)
+
     # Reuse the complete public trajectory checker, including the raw CUDA
     # comparison. Capture the Vulkan words before computing any errors.
     header = 'VolumePartnerRegression.h'
@@ -202,10 +211,10 @@ def build_vulkan(build, folder):
     start = main.index('#include "VolumePartnerRegression.h"')
     client = main[:start] + '#include "VolumePartnerRegression.h"\n}\n'
     client += main[main.index('int main('):main.index('    const bool ok=physics && surfaceSharedRigidCapacity')]
-    client += """    auto& gpu=static_cast<vk::Context&>(*ctx);
-    const bool ok=physics &&
-        volumePartners(*physics,gpu,argv[1],VolumePartner::Mesh,&trajectoryDifferences) &&
-        volumePartners(*physics,gpu,argv[1],VolumePartner::Field,&trajectoryDifferences);
+    client += "    auto& gpu=static_cast<vk::Context&>(*ctx);\n    const bool ok=physics"
+    for partner in partners:
+        client += f" &&\n        volumePartners(*physics,gpu,argv[1],VolumePartner::{partner},&trajectoryDifferences)"
+    client += """;
     if(physics) physics->release();
     ctx->release();
     foundation->release();
