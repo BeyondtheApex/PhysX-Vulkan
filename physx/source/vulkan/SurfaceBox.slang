@@ -159,15 +159,24 @@ void main(uint3 group:SV_GroupID,uint tid:SV_GroupIndex)
             }
         }
         GroupMemoryBarrierWithGroupSync();
-        if(lane==0)
+        if(lane==0) selected[tile]=reduceFace(base,axisN);
+        GroupMemoryBarrierWithGroupSync();
+        // Reserve the four tiles together. Visit higher triangle indices
+        // first within each group and keep the original order within a face.
+        if(tid==0)
         {
-            uint bits=reduceFace(base,axisN);
-            selected[tile]=bits;
-            if(bits!=0)
+            uint n3=countbits(selected[3]);
+            uint n2=n3+countbits(selected[2]);
+            uint n1=n2+countbits(selected[1]);
+            uint total=n1+countbits(selected[0]);
+            if(total!=0)
             {
                 uint ticket;
-                InterlockedAdd(pins[0].x,countbits(bits),ticket);
-                offsets[tile]=ticket;
+                InterlockedAdd(pins[0].x,total,ticket);
+                offsets[3]=ticket;
+                offsets[2]=ticket+n3;
+                offsets[1]=ticket+n2;
+                offsets[0]=ticket+n1;
             }
         }
         GroupMemoryBarrierWithGroupSync();
