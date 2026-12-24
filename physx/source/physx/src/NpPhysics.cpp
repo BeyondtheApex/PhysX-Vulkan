@@ -516,7 +516,7 @@ PxShape* NpPhysics::createShape(const PxGeometry& geometry, PxMaterial*const * m
 	return NpFactory::getInstance().createShape(geometry, shapeFlags, materials, materialCount, isExclusive);
 }
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 PxShape* NpPhysics::createShape(const PxGeometry& geometry, PxDeformableSurfaceMaterial* const* materials, PxU16 materialCount, bool isExclusive, PxShapeFlags shapeFlags)
 {
 	PX_CHECK_AND_RETURN_NULL(materials, "createShape: material pointer is NULL");

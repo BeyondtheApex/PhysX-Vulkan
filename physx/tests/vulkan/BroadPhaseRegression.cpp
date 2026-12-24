@@ -4,6 +4,7 @@
 #include "RegressionDevice.h"
 #endif
 #include "PxPhysicsAPI.h"
+#include "extensions/PxDeformableVolumeExt.h"
 #include "extensions/PxDefaultAllocator.h"
 #include "extensions/PxDefaultCpuDispatcher.h"
 #include "task/PxCpuDispatcher.h"
@@ -685,6 +686,7 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,ChurnCase
 }
 
 #include "DeformableMaterialRegression.h"
+#include "DeformableShapeRegression.h"
 #include "ParticleMaterialRegression.h"
 #include "ParticleBufferRegression.h"
 
@@ -936,6 +938,7 @@ int main(int argc,char** argv)
     manager->release();
     ParticleReleaseCheck particleReleases;
     ok &= particleReleases.start(*physics,*context);
+    ok &= testDeformableShapes(*physics);
     ok &= testDeformableMaterials(*physics,*context);
     ok &= testPBDMaterials(*physics,*context);
 #ifndef TEST_CUDA

@@ -8,6 +8,7 @@
 
 namespace physx {
 class PxDeformableVolumeMesh;
+class PxShape;
 namespace vk {
 
 // Snapshot cooked geometry at attachment, with material indices in shape
@@ -23,6 +24,7 @@ public:
     // Update the host attachment snapshot after a scene sync. Validate all
     // referenced slots before changing any packed coefficient.
     bool refresh(const Material* materials,PxU32 count);
+    bool refresh(PxScene& scene,Context& context,const PxShape& shape);
     bool build(const PxDeformableVolumeMesh& asset,const Material* materials,PxU32 count,
                const PxQuat& rotation,PxU64 maxBufferBytes);
     // Build a single-body input. Geometry counts and Jacobi scale are

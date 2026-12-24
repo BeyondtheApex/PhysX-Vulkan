@@ -66,7 +66,7 @@ NpShape::~NpShape()
 
 	if (flags & PxShapeCoreFlag::eDEFORMABLE_SURFACE_SHAPE)
 	{
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 		for (PxU32 i = 0; i < nbMaterials; i++)
 		{
 			NpDeformableSurfaceMaterial* material = scGetMaterial<NpDeformableSurfaceMaterial>(i);
@@ -77,7 +77,7 @@ NpShape::~NpShape()
 	}
 	else if(flags & PxShapeCoreFlag::eDEFORMABLE_VOLUME_SHAPE)
 	{ 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 		for (PxU32 i = 0; i < nbMaterials; i++)
 		{
 			NpDeformableVolumeMaterial* material = scGetMaterial<NpDeformableVolumeMaterial>(i);
@@ -482,7 +482,7 @@ void NpShape::setMaterials(PxMaterial*const* materials, PxU16 materialCount)
 
 void NpShape::setDeformableSurfaceMaterials(PxDeformableSurfaceMaterial*const* materials, PxU16 materialCount)
 {
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	PX_CHECK_AND_RETURN((mCore.mShapeCoreFlags & PxShapeCoreFlag::eDEFORMABLE_SURFACE_SHAPE),
 		"NpShape::setMaterials: can only apply deformable surface materials to a deformable surface shape!");
 
@@ -490,8 +490,10 @@ void NpShape::setDeformableSurfaceMaterials(PxDeformableSurfaceMaterial*const* m
 
 	NP_CHECK_SCENE_CORRUPTION_AND_RETURN(getNpScene())
 
+#if PX_SUPPORT_GPU_PHYSX
 	if (mExclusiveShapeActor)
 		static_cast<NpDeformableSurface*>(mExclusiveShapeActor)->updateMaterials();
+#endif
 #else
 	PX_UNUSED(materials);
 	PX_UNUSED(materialCount);
@@ -500,7 +502,7 @@ void NpShape::setDeformableSurfaceMaterials(PxDeformableSurfaceMaterial*const* m
 
 void NpShape::setDeformableVolumeMaterials(PxDeformableVolumeMaterial* const* materials, PxU16 materialCount)
 {
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	PX_CHECK_AND_RETURN((mCore.mShapeCoreFlags & PxShapeCoreFlag::eDEFORMABLE_VOLUME_SHAPE),
 		"NpShape::setMaterials: can only apply deformable volume materials to a deformable volume shape!");
 
@@ -508,8 +510,10 @@ void NpShape::setDeformableVolumeMaterials(PxDeformableVolumeMaterial* const* ma
 
 	NP_CHECK_SCENE_CORRUPTION_AND_RETURN(getNpScene())
 
+#if PX_SUPPORT_GPU_PHYSX
 	if (mExclusiveShapeActor)
 		static_cast<NpDeformableVolume*>(mExclusiveShapeActor)->updateMaterials();
+#endif
 #else
 	PX_UNUSED(materials);
 	PX_UNUSED(materialCount);
@@ -528,7 +532,7 @@ PxU32 NpShape::getMaterials(PxMaterial** userBuffer, PxU32 bufferSize, PxU32 sta
 	return scGetMaterials<PxMaterial, NpMaterial>(mCore, userBuffer, bufferSize, startIndex);
 }
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 PxU32 NpShape::getDeformableSurfaceMaterials(PxDeformableSurfaceMaterial** userBuffer, PxU32 bufferSize, PxU32 startIndex) const
 {
 	NP_READ_CHECK(getNpScene());
@@ -541,7 +545,7 @@ PxU32 NpShape::getDeformableSurfaceMaterials(PxDeformableSurfaceMaterial**, PxU3
 }
 #endif
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 PxU32 NpShape::getDeformableVolumeMaterials(PxDeformableVolumeMaterial** userBuffer, PxU32 bufferSize, PxU32 startIndex) const
 {
 	NP_READ_CHECK(getNpScene());
@@ -563,13 +567,27 @@ PxBaseMaterial* NpShape::getMaterialFromInternalFaceIndex(PxU32 faceIndex) const
 	bool isHf = (geomType == PxGeometryType::eHEIGHTFIELD);
 	bool isMesh = (geomType == PxGeometryType::eTRIANGLEMESH);
 	
+	// Deformable and rigid indices are local to different material tables.
+	auto materialAt = [this](PxU32 index) -> PxBaseMaterial*
+	{
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		if (index >= scGetNbMaterials())
+			return NULL;
+		if (mCore.mShapeCoreFlags & PxShapeCoreFlag::eDEFORMABLE_VOLUME_SHAPE)
+			return getMaterial<PxDeformableVolumeMaterial, NpDeformableVolumeMaterial>(index);
+		if (mCore.mShapeCoreFlags & PxShapeCoreFlag::eDEFORMABLE_SURFACE_SHAPE)
+			return getMaterial<PxDeformableSurfaceMaterial, NpDeformableSurfaceMaterial>(index);
+#endif
+		return getMaterial<PxMaterial, NpMaterial>(index);
+	};
+
 	// if SDF tri-mesh, where no multi-material setup is allowed, return zero-index material
 	if (isMesh)
 	{
 		const PxTriangleMeshGeometry& triGeo = static_cast<const PxTriangleMeshGeometry&>(geom);
 		if (triGeo.triangleMesh->getSDF())
 		{
-			return getMaterial<PxMaterial, NpMaterial>(0);
+			return materialAt(0);
 		}
 	}
 
@@ -596,8 +614,7 @@ PxBaseMaterial* NpShape::getMaterialFromInternalFaceIndex(PxU32 faceIndex) const
 			hitMatTableId = triGeo.triangleMesh->getTriangleMaterialIndex(faceIndex);
 	}
 
-	// PT: TODO: what's going on here?
-	return getMaterial<PxMaterial, NpMaterial>(hitMatTableId);
+	return materialAt(hitMatTableId);
 }
 
 void NpShape::setContactOffset(PxReal contactOffset)

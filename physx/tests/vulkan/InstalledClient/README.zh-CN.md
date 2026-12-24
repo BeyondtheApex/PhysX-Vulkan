@@ -11,7 +11,10 @@ cmake -S example -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PA
 cmake --build build
 $env:Path = "$PWD\bin;$env:Path"
 & .\build\ParticleClient.exe
+& .\build\DeformableClient.exe
 ```
+
+`DeformableClient` 使用公开接口烘焙网格、创建独立的表面和体积形状、替换和读取材料，并验证两个 GPU 场景中的材料生命周期。尚未在场景中加入可变形体进行仿真。
 
 项目通过导入目标获取编译宏。使用默认错误回调需要链接 PhysXExtensions。四个运行时 DLL 在 bin 下，应用可以将它们放在可执行文件旁。
 

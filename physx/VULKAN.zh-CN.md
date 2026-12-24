@@ -264,6 +264,14 @@ Vulkan 构建启用 SDK 原有的 `PxPhysics::createDeformableVolumeMaterial` �
 
 [场景快照](source/vulkan/DeformableMaterials.cpp)检查 Vulkan 设备、材料索引和对象归属，仅复制已同步的数值字段。调用方在取值时保持材料引用有效。[双场景回归](tests/vulkan/VolumeSceneMaterials.h)验证先推进的场景看到新模型和系数，另一场景保持旧值，直到自己同步。随后烘焙网格用旧材料建立计划，在释放源网格后从新快照更新，再尝试无效更新并核对 24 组轨迹。弹性约束只消费杨氏模量、泊松比、阻尼和材料模型。表面材料、塑性阈值与摩擦系数可从快照读取，相应 GPU 物理仍待接入。
 
+### 形状与材料绑定
+
+[形状回归](tests/vulkan/DeformableShapeRegression.h)通过 `PxPhysics::createShape` 建立独占的体积四面体形状和表面三角形形状。释放原网格引用，交替更换材料 17 次，比较专用和通用读取结果。最后释放应用侧材料和形状，检查对象数量回到初始值。两类形状均保留 SDK 的几何与材料引用计数。体积计划在源网格释放后通过形状解析场景材料，刷新成功后测试会释放形状，再记录 GPU 命令。
+
+这里保留一处有意的行为差异。原版 `NpShape::getMaterialFromInternalFaceIndex` 对这两种形状都查刚体材料表。用全新 SDK 实例让三张表从同一索引开始，原版两次通用查询均取到了同索引的刚体材料。Vulkan 构建按形状标记选择材料表，返回的指针必须与专用接口一致。CUDA 对照保留原始查询结果。该差异不修改上游源码，未对无效三角形编号作行为保证。
+
+解压开发包后，示例工程同时生成 [DeformableClient](tests/vulkan/InstalledClient/Deformable.cpp) 与 `ParticleClient`。前者仅使用公开头文件和导入库，测试形状、材料及两个 GPU 场景。公开场景中创建、插入和模拟可变形体仍待实现。
+
 ### 分区四面体弹性
 
 [VolumeElastic](source/vulkan/VolumeElastic.slang) 使用独立计算管线，与运动阶段共享四个缓冲区。传入 `VolumeSchedule` 时，输入追加初始旋转、分区指令、逆静止矩阵、材料和副本前缀。每个四面体有一个持久旋转，随候选状态整体提交。按分区顺序调度，每个线程独立处理一个四面体，接收先前分区写出的顶点或读取当前状态。每轮末尾按原顺序对同一顶点的副本位移求平均，在 GPU 上同时更新速度、位置和帧位移。相邻分区用 Vulkan 内存屏障同步。没有子组宽度假设，也不需要浮点原子加法。

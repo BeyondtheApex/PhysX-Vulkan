@@ -41,10 +41,15 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
     Material invalid=material;
     invalid.poisson=.75f;
     if(baked.build(*asset,&invalid,1,rotation,limit)) return false;
-    // Release the cooked mesh before staging the input.
+    auto* shape=sdk.createShape(PxTetrahedronMeshGeometry(asset->getCollisionMesh()),&table.volume,1,true,
+                                PxShapeFlag::eSIMULATION_SHAPE|PxShapeFlag::eSCENE_QUERY_SHAPE);
+    if(!shape) return false;
+    // Release the cooked mesh before refreshing from the detached shape.
     owner.mesh->release();
     owner.mesh=nullptr;
-    if(!baked.refresh(&table.latest,1) || baked.refresh(&invalid,1) || baked.refresh(nullptr,0)) return false;
+    const bool refreshed=baked.refresh(*table.scenes[0],ctx,*shape);
+    shape->release();
+    if(!refreshed || baked.refresh(&invalid,1) || baked.refresh(nullptr,0)) return false;
     VolumeChecks check(ctx);
     check.time={0,-9.8125f,0,1.f/128.f,tgs?2.f*std::sqrt(.125f):1.f,.4f,tgs?8u:0u,false};
     auto& pass=check.pass;

@@ -801,7 +801,7 @@ NpShape* NpFactory::createShape(const PxGeometry& geometry,
 	return createShapeInternal<PxMaterial, NpMaterial>(geometry, shapeFlags, materials, materialCount, isExclusive, PxShapeCoreFlag::Enum(0));
 }
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 NpShape* NpFactory::createShape(const PxGeometry& geometry,
     PxShapeFlags shapeFlags,
     PxDeformableSurfaceMaterial* const* materials,

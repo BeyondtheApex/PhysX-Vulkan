@@ -44,7 +44,8 @@ PARTICLE_CHECKS = ("Volume motion: 480 bodies, 22 CUDA snapshots, 11 device faul
     for link in range(2) for tgs in range(2) for iteration in range(2))
 REQUIRED_OUTPUT = {
     "particle_client": ("Diffuse full advection TGS:", "Installed PhysX Vulkan particle client passed"),
-    "bp": ("Contact scan:", "Public PBD materials: 257 entries", "Public FEM materials: 257 volumes, 257 surfaces", "Vulkan particle buffers:",
+    "bp": ("Contact scan:", "Public PBD materials: 257 entries", "Public FEM materials: 257 volumes, 257 surfaces",
+           "Public FEM shapes: cooked volume and surface, 17 replacements", "Vulkan particle buffers:",
            "Particle memory release events: 2"),
     "particles": PARTICLE_CHECKS,
     "resources": ("Vulkan resource recovery:",),

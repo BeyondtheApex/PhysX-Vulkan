@@ -40,7 +40,8 @@ def smoke(root, build):
            if not k.upper().startswith("CUDA") and k.upper() not in ("PATH", "VULKAN_SDK")}
     win = Path(os.environ["SystemRoot"])
     env["PATH"] = os.pathsep.join(map(str, [root / "bin", win / "System32", win]))
-    subprocess.run([build / "ParticleClient.exe"], cwd=build, env=env, check=True, timeout=120)
+    for target in ("ParticleClient.exe", "DeformableClient.exe"):
+        subprocess.run([build / target], cwd=build, env=env, check=True, timeout=120)
 
 
 def pack(build, output, scratch, candidate):
@@ -48,8 +49,10 @@ def pack(build, output, scratch, candidate):
     subprocess.run(["cmake", "--install", build, "--config", "release",
                     "--prefix", dest], check=True)
     files = {p.relative_to(dest).as_posix(): p for p in dest.rglob("*") if p.is_file()}
-    for name in ("CMakeLists.txt", "main.cpp", "ParticleIO.h", "ParticleCallbacks.h", "ParticleDiffuse.h"):
+    for name in ("CMakeLists.txt", "main.cpp", "Deformable.cpp", "ParticleIO.h", "ParticleCallbacks.h", "ParticleDiffuse.h"):
         files["example/" + name] = TESTS / "InstalledClient" / name
+    for name in ("DeformableMaterialRegression.h", "DeformableShapeRegression.h"):
+        files["example/" + name] = TESTS / name
     files["README.zh-CN.md"] = TESTS / "InstalledClient" / "README.zh-CN.md"
     files["LICENSE.md"] = ENGINE / "physx" / "LICENSE.md"
     files["LICENSE-Repository.md"] = ENGINE / "LICENSE.md"

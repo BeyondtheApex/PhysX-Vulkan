@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "VolumePlan.h"
 #include "GuTetrahedronMesh.h"
+#include "NpShape.h"
+#include "foundation/PxInlineArray.h"
 #include <cstring>
 
 namespace physx { namespace vk {
@@ -31,6 +33,20 @@ bool VolumePlan::refresh(const Material* materials,PxU32 count)
         item+=arity==1?24:16+12*arity;
     }
     return true;
+}
+
+bool VolumePlan::refresh(PxScene& scene,Context& context,const PxShape& shape)
+{
+    const auto& core=static_cast<const NpShape&>(shape).getCore();
+    if(!(core.mShapeCoreFlags & PxShapeCoreFlag::eDEFORMABLE_VOLUME_SHAPE)) return false;
+    const PxU32 count=shape.getNbMaterials();
+    PxInlineArray<PxDeformableVolumeMaterial*,4> sources;
+    PxInlineArray<Material,4> resolved;
+    if(!count || !sources.resize(count,nullptr) || !resolved.resize(count,Material{}) ||
+       shape.getDeformableVolumeMaterials(sources.begin(),count)!=count) return false;
+    for(PxU32 i=0;i<count;++i)
+        if(!sources[i] || !DeformableMaterials::snapshot(scene,context,*sources[i],resolved[i])) return false;
+    return refresh(resolved.begin(),count);
 }
 
 bool VolumePlan::build(const PxDeformableVolumeMesh& asset,const Material* materials,PxU32 count,

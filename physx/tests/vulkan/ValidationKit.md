@@ -13,7 +13,7 @@ python -I Validate.py
 
 每次运行创建独立的 `results-*` 目录。查看 `result.json` 中五个 GPU 进程的 GPU 名称、UUID、厂商、设备和驱动版本，及各步骤的退出码、校验标记和耗时。UUID 是硬件标识，分享日志时请考虑隐私。程序不上传数据。每项测试在退出后写出日志并核对内容，检查末尾换行和必要的完成记录。`missing_output` 非空即失败，即使程序返回零。保留 `bp.log`、`compare.log`、`resources.log`、`particles.log`、`particle_client.log` 和 `tgs.log` 以定位差异。单个进程超过 30 分钟计为失败。
 
-`bp.exe` 要求 `Public FEM materials` 检查 257 个体积材料、257 个表面材料、两个 GPU 场景的更新和释放。另由 `particles.exe` 的 `FEM scene materials` 检查两场景的独立取值，使用更新后的体积材料驱动后续烘焙网格对照。没有创建公开 Vulkan FEM 体。
+`bp.exe` 要求 `Public FEM shapes` 检查网格持有、17 次材料替换、面材质读取及引用释放。Vulkan 通用查询必须与专用接口返回同一对象。`Public FEM materials` 检查 257 个体积材料、257 个表面材料、两个 GPU 场景的更新和释放。另由 `particles.exe` 的 `FEM scene materials` 检查两场景的独立取值，使用更新后的体积材料驱动后续烘焙网格对照。没有创建公开 Vulkan FEM 体。
 
 `bp.exe` 通过标准 SDK 接口测试 257 个 PBD 材料的创建、枚举、属性修改、引用计数、释放和重建，并让两个 GPU 场景在不同时间处理变更。另测 Vulkan 普通及弥散粒子缓冲区的设备传输、上下文寿命、主动释放和 SDK 关闭时的内存释放通知。该测试未创建公开粒子系统。
 
