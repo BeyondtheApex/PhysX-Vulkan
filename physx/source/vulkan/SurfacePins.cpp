@@ -3,6 +3,7 @@
 #include "SceneSurfaces.h"
 #include "SceneSDF.h"
 #include "NpShape.h"
+#include "CmTransformUtils.h"
 #include "SurfaceTopology.h"
 #include "geometry/PxSphereGeometry.h"
 #include "geometry/PxBoxGeometry.h"
@@ -51,14 +52,21 @@ public:
     PxArray<Entry> entries;
     PxTransform pose=PxTransform(PxIdentity);
     NpDeformableSurface* actor=nullptr;
-    PxU32 side=0;
+    PxU32 side=0,driverId=0;
     bool triangle=false,world=false,bound=false;
     PxTransform endpoint=PxTransform(PxIdentity);
+    const NpRigidDynamic* driver() const
+    {
+        return rigid && rigid->getConcreteType()==PxConcreteType::eRIGID_DYNAMIC?
+            static_cast<const NpRigidDynamic*>(rigid):nullptr;
+    }
     void refresh() override
     {
         const auto* scene=actor?actor->getNpScene():nullptr;
         bound=scene && (world || (rigid && NpActor::getFromPxActor(*rigid).getNpScene()==scene));
-        if(bound && rigid) endpoint=rigid->getGlobalPose();
+        // The stock SDK binds static points in world space and moving
+        // points in the mass frame. Rebind on insertion or updatePose.
+        if(bound && rigid) endpoint=driver()?driver()->getCore().getBody2Actor():rigid->getGlobalPose();
     }
     void disconnect() override { bound=false; }
     void getActors(PxActor*& a,PxActor*& b) const override
@@ -126,11 +134,13 @@ PxDeformableAttachment* createSurfacePin(const PxDeformableAttachmentData& d)
     const PxU32 side=d.actor[0] && d.actor[0]->getConcreteType()==PxConcreteType::eDEFORMABLE_SURFACE?0:1;
     auto* target=d.actor[1-side];
     const bool world=!target && d.type[1-side]==Type::eWORLD;
-    const bool fixed=target && target->getConcreteType()==PxConcreteType::eRIGID_STATIC && d.type[1-side]==Type::eRIGID;
-    if(!d.actor[side] || d.actor[side]->getConcreteType()!=PxConcreteType::eDEFORMABLE_SURFACE || (!world && !fixed) ||
+    const bool moving=target && target->getConcreteType()==PxConcreteType::eRIGID_DYNAMIC &&
+                      (static_cast<NpRigidDynamic*>(target)->getCore().getFlags()&PxRigidBodyFlag::eKINEMATIC);
+    const bool rigid=target && d.type[1-side]==Type::eRIGID && (target->getConcreteType()==PxConcreteType::eRIGID_STATIC || moving);
+    if(!d.actor[side] || d.actor[side]->getConcreteType()!=PxConcreteType::eDEFORMABLE_SURFACE || (!world && !rigid) ||
        (d.type[side]!=Type::eTRIANGLE && d.type[side]!=Type::eVERTEX))
     {
-        invalid("Expected a surface vertex or triangle and a world or static endpoint.");
+        invalid("Expected a surface vertex or triangle and a world, static or kinematic endpoint.");
         return nullptr;
     }
     auto* pin=PX_NEW(SurfacePin)();
@@ -229,7 +239,15 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
             if(result & (PxFilterFlag::eCALLBACK | PxFilterFlag::eNOTIFY)) return invalid("Unsupported surface contact filter callback.");
             if((result & (PxFilterFlag::eKILL | PxFilterFlag::eSUPPRESS)) || !flags) continue;
             if(flags!=PxPairFlag::eCONTACT_DEFAULT) return invalid("Unsupported surface contact pair flags.");
-            const auto t=rigid.getGlobalPose()*shape->getLocalPose();
+            // Match Sc::ShapeSimBase::getAbsPoseAligned. Converting to actor
+            // space first changes the contact point for offset mass frames.
+            PX_ALIGN(16, PxTransform) t;
+            if(body && !body->getCore().getCore().hasIdtBody2Actor())
+            {
+                const auto& local=static_cast<const NpShape*>(shape)->getCore().getShape2Actor();
+                Cm::getDynamicGlobalPoseAligned(body->getCore().getBody2World(),local,body->getCore().getBody2Actor(),t);
+            }
+            else t=rigid.getGlobalPose()*shape->getLocalPose();
             PxMaterial* m=nullptr;
             if(shape->getMaterials(&m,1)!=1 || !m || !t.isValid()) return false;
             // The low two mode bits are PxCombineMode. Index zero denotes static geometry.
@@ -372,14 +390,29 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     const auto& pins=actor.vulkan().pins;
     p.count=0;
     PxU64 total=0;
-    for(auto* pin:pins) if(pin->bound) total+=pin->entries.size();
+    for(auto* pin:pins) if(pin->bound)
+    {
+        total+=pin->entries.size();
+        // A body without contact shapes still drives its pins.
+        if(const auto* body=pin->driver())
+        {
+            if(!body->getCore().getSim()) return invalid("Kinematic pin target is outside simulation.");
+            const auto* it=drivers.find(body);
+            if(it==drivers.end())
+            {
+                if(drivers.size()>=0x3fffffffu || !drivers.pushBack(body)) return false;
+                pin->driverId=drivers.size();
+            }
+            else pin->driverId=1+PxU32(it-drivers.begin());
+        }
+    }
     if(!total && !p.planes && !p.faceShapes) return true;
     if(total>ctx.properties.limits.maxStorageBufferRange/sizeof(Pin)) return false;
     // Indirect arguments, vertex coefficients, triangle data, attachments, shapes, then contact rows.
     static_assert(sizeof(Primitive)==64,"Primitive layout");
     static_assert(sizeof(HullInstance)==80,"Convex instance layout");
     p.first=1+(time.n+3)/4+p.tris+(time.n+127)/128;
-    struct Motion { PxVec3 center; PxU32 locks; PxVec4 linear,angular,dx,da; };
+    struct Motion { PxVec3 center; PxU32 locks; PxVec4 linear; PxVec3 angular; PxU32 refs; PxVec4 dx,da; };
     static_assert(sizeof(Motion)==80,"Kinematic motion layout");
     PxInlineArray<Motion,8> motions;
     for(const auto* body:drivers)
@@ -387,7 +420,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
         const auto& c=body->getCore().getCore();
         if(!(c.mFlags&PxRigidBodyFlag::eKINEMATIC) ||
            !motions.pushBack(Motion{c.body2World.p,PxU32(c.lockFlags),PxVec4(c.linearVelocity,c.maxPenBias),
-                                    PxVec4(c.angularVelocity,0),PxVec4(0.f),PxVec4(0.f)})) return false;
+                                    c.angularVelocity,0,PxVec4(0.f),PxVec4(0.f)})) return false;
     }
     const PxU64 motionBegin=16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*(PxU64(p.planes)+p.faceShapes)+
                       16ull*(PxU64(p.hulls)+p.hullWords+p.terrain);
@@ -409,6 +442,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     const auto& mesh=*static_cast<const Gu::TriangleMesh*>(geo.triangleMesh);
     const auto* map=static_cast<const PxU32*>(mesh.mGRB_faceRemapInverse);
     PxArray<Pin> input;
+    PxU32 fixedRefs=0;
     if(total && !input.resize(PxU32(total))) return false;
     for(auto* pin:pins) if(pin->bound) for(auto& e:pin->entries)
     {
@@ -423,10 +457,21 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
             if(e.index>=time.n) return false;
             row.ids[0]=row.ids[1]=row.ids[2]=e.index;
         }
-        row.ids[3]=0;
+        row.ids[3]=pin->driverId;
         row.weights=e.w;
-        row.point=PxVec4(pin->pose.transform(pin->endpoint.transform(e.point)),0);
-        row.prepared=PxVec4(0.f);
+        if(pin->driverId)
+        {
+            ++motions[pin->driverId-1].refs;
+            const auto& q=pin->driver()->getCore().getCore().body2World.q;
+            row.point=PxVec4(pin->endpoint.transformInv(pin->pose.transform(e.point)),0);
+            row.prepared=PxVec4(q.x,q.y,q.z,q.w);
+        }
+        else
+        {
+            ++fixedRefs;
+            row.point=PxVec4(pin->pose.transform(pin->endpoint.transform(e.point)),0);
+            row.prepared=PxVec4(0.f);
+        }
     }
     static const PxU32 code[]={
 #include "SurfacePins.inl"
@@ -436,7 +481,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     const bool tgs=(time.flags&SurfaceTime::Tgs)!=0;
     const PxU32 steps=tgs?time.steps:1;
     bias.set(true,tgs,steps);
-    p={time.n,p.count,0,0,time.dt/float(steps),bias.deformableRigidAttachment,PxU32(tgs),p.count,p.first,p.planes,p.slots,p.pen,p.tris,p.faceShapes,p.boxes,p.hulls,p.hullWords,p.terrain,p.records,p.fields,0,motions.size()};
+    p={time.n,p.count,0,0,time.dt/float(steps),bias.deformableRigidAttachment,PxU32(tgs),fixedRefs,p.first,p.planes,p.slots,p.pen,p.tris,p.faceShapes,p.boxes,p.hulls,p.hullWords,p.terrain,p.records,p.fields,0,motions.size()};
     const Buffer* bindings[]={&state,&data,&delta,&status};
     updateBindings(bindings,4);
     if(p.boxes)

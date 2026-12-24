@@ -72,7 +72,7 @@ static bool setupPinnedSurface(PxPhysics& sdk,PxDeformableSurface& actor,PxScene
     return true;
 }
 
-static PxDeformableAttachment* anchorSurface(PxPhysics& sdk,PxDeformableSurface& actor,PxU32 mode,PxRigidStatic* rigid)
+static PxDeformableAttachment* anchorSurface(PxPhysics& sdk,PxDeformableSurface& actor,PxU32 mode,PxRigidActor* rigid)
 {
     using Type=PxDeformableAttachmentTargetType;
     PxDeformableAttachmentData d;

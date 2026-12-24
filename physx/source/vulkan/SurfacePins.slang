@@ -35,9 +35,24 @@ void pin(uint i)
     precise float3 x=point(a.xyz,b.xyz,c.xyz,w);
     precise float3 q=w*w;
     float m=mass(q,inv);
+    uint key=pins[base].w;
+    if(key>p.drivers) { fail(4096); return; }
+    uint driver=key!=0?motionBase()+5*(key-1):0;
     if(p.stage==0)
     {
         float3 target=asfloat(pins[base+2].xyz);
+        if(driver!=0)
+        {
+            // Rotate the mass-frame point once. Reuse the world-space
+            // lever arm for all PGS/TGS iterations of this frame.
+            float4 r=asfloat(pins[base+3]);
+            float3 v=2.f*target;
+            precise float3 term=wedge(r.xyz,v)*r.w;
+            precise float3 sum=fma(v,fma(r.w,r.w,-.5f).xxx,term);
+            float3 arm=fma(r.xyz,inner(r.xyz,v).xxx,sum);
+            pins[base+2].xyz=asuint(arm);
+            target=arm+asfloat(pins[driver].xyz);
+        }
         pins[base+3]=asuint(float4(target-x,m>0?1.f/m:0));
         return;
     }
@@ -45,10 +60,27 @@ void pin(uint i)
     float3 split=inv*asfloat(uint3(delta[ids.x].w,delta[ids.y].w,delta[ids.z].w));
     float weighted=mass(q,split);
     if(data.w==0 || weighted==0) return;
-    float refs=float(p.refs);
+    float refs=float(driver!=0?pins[driver+2].w:p.refs);
     precise float den=refs/data.w-fma(refs,m,-weighted);
     float rate=1.f/p.dt;
-    precise float3 error=p.tgs!=0?fma(-data.xyz,p.bias.xxx,x)*rate:fma(-data.xyz*p.bias,rate.xxx,x);
+    float3 speed=0;
+    if(driver!=0)
+    {
+        float3 arm=asfloat(pins[base+2].xyz);
+        float3 rx=float3(0,arm.z,-arm.y);
+        float3 ry=float3(-arm.z,0,arm.x);
+        float3 rz=float3(arm.y,-arm.x,0);
+        float3 omega=asfloat(pins[driver+2].xyz);
+        speed=asfloat(pins[driver+1].xyz)+float3(inner(omega,rx),inner(omega,ry),inner(omega,rz));
+        if(p.tgs!=0)
+        {
+            float3 da=asfloat(pins[driver+4].xyz);
+            x-=asfloat(pins[driver+3].xyz);
+            x-=float3(inner(da,rx),inner(da,ry),inner(da,rz));
+        }
+    }
+    precise float3 error=p.tgs!=0?fma(fma(-data.xyz,p.bias.xxx,x),rate.xxx,-speed):
+                                    fma(-data.xyz*p.bias,rate.xxx,x)-speed;
     precise float3 shift=-p.dt*(error*(1.f/den));
     if(!all(isfinite(shift))) { fail(4096); return; }
     [unroll] for(uint j=0;j<3;++j)
