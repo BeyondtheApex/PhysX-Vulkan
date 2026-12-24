@@ -63,6 +63,7 @@ bool VolumePlan::build(const PxDeformableVolumeAuxData* auxiliary,const PxTetrah
     const auto* aux=static_cast<const Gu::DeformableVolumeAuxData*>(auxiliary);
     const auto* sim=static_cast<const Gu::TetrahedronMesh*>(simulation);
     if(!aux || !sim || !collision || !count || !materials || !rotation.isUnit() ||
+       !aux->matchesSimulation(*sim) || !aux->matchesCollision(*collision) ||
        !aux->mGMAccumulatedPartitionsCP || !aux->mGridModelOrderedTetrahedrons ||
        !aux->mGridModelTetraRestPoses || !aux->mGMPullIndices || !aux->mVertsRemapInGridModel ||
        !aux->mVertsBarycentricInGridModel || !sim->getTetrahedrons()) return false;

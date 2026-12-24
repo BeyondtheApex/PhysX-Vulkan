@@ -54,6 +54,10 @@ static bool testVolumeActor(PxPhysics& physics,PxVulkanContext& context,const ch
            sim->getReferenceCount()!=2 || aux->getReferenceCount()!=2 || col->getReferenceCount()!=2) return false;
         if(expected)
         {
+            *expected="mesh dimensions do not match";
+            if(other->attachSimulationMesh(*col,*aux) || *expected || other->getSimulationMesh() ||
+               other->getDeformableVolumeAuxData() || aux->getReferenceCount()!=2 || col->getReferenceCount()!=2 ||
+               PxGetVulkanVolumeBuffer(*other,F::eSIM_POSITION_INVMASS,range)) return false;
             *expected="unattached exclusive volume";
             if(other->attachShape(*shape) || *expected || other->getShape()) return false;
             *expected="no CUDA pointer";

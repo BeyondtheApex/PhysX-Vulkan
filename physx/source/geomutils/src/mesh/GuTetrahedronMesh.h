@@ -92,6 +92,20 @@ namespace physx
 			PxMat33*				mTetraRestPoses;
 
 			PxU32					mNumTetsPerElement;
+
+			// Runtime bounds for the arrays above. Meshes and this auxiliary
+			// object can outlive their parent independently.
+			PxU32 mSimulationVertices=0, mSimulationTets=0;
+			PxU32 mCollisionVertices=0, mCollisionTets=0;
+
+			bool matchesSimulation(const PxTetrahedronMesh& mesh) const
+			{
+				return mesh.getNbVertices()==mSimulationVertices && mesh.getNbTetrahedrons()==mSimulationTets;
+			}
+			bool matchesCollision(const PxTetrahedronMesh& mesh) const
+			{
+				return mesh.getNbVertices()==mCollisionVertices && mesh.getNbTetrahedrons()==mCollisionTets;
+			}
 		};
 		
 		class TetrahedronMesh : public PxTetrahedronMesh, public PxUserAllocated

@@ -78,6 +78,8 @@ bool NpDeformableVolume::attachShape(PxShape& shape)
        !(np.getCore().mShapeCoreFlags&PxShapeCoreFlag::eDEFORMABLE_VOLUME_SHAPE))
         return invalid("Volume requires an unattached exclusive volume tetrahedron shape outside a scene.");
     const auto* mesh=static_cast<const PxTetrahedronMeshGeometry&>(shape.getGeometry()).tetrahedronMesh;
+    if(mesh && mAuxData && !mAuxData->matchesCollision(*mesh))
+        return invalid("Volume collision mesh dimensions do not match the cooked auxiliary data.");
     if(!mesh || mesh->getNbTetrahedrons()>PX_MAX_NB_DEFORMABLE_VOLUME_TET ||
        !mVulkan.streams.attachCollision(mesh->getNbVertices()))
         return invalid("Invalid collision mesh or Vulkan volume allocation failure.");
@@ -104,6 +106,10 @@ void NpDeformableVolume::detachShape()
 bool NpDeformableVolume::attachSimulationMesh(PxTetrahedronMesh& mesh,PxDeformableVolumeAuxData& aux)
 {
     NP_WRITE_CHECK(getNpScene());
+    const auto& data=static_cast<const Gu::DeformableVolumeAuxData&>(aux);
+    const auto* collision=getCollisionMesh();
+    if(!data.matchesSimulation(mesh) || (collision && !data.matchesCollision(*collision)))
+        return invalid("Volume mesh dimensions do not match the cooked auxiliary data.");
     if(getNpScene() || mSimulationMesh || mesh.getNbTetrahedrons()>PX_MAX_NB_DEFORMABLE_VOLUME_TET ||
        !mVulkan.streams.attachSimulation(mesh.getNbVertices()))
         return invalid("Cannot attach volume simulation mesh. Check scene, existing mesh, size and memory.");

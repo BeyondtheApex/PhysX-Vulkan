@@ -214,6 +214,10 @@ DeformableVolumeMesh::DeformableVolumeMesh(MeshFactory* factory, DeformableVolum
 	, mMeshFactory(factory)
 {
 	mDeformableVolumeAuxData = PX_NEW(DeformableVolumeAuxData)(d.mSimulationData, d.mCollisionData, d.mMappingData);
+	mDeformableVolumeAuxData->mSimulationVertices = d.mSimulationMesh.mNbVertices;
+	mDeformableVolumeAuxData->mSimulationTets = d.mSimulationMesh.mNbTetrahedrons;
+	mDeformableVolumeAuxData->mCollisionVertices = d.mCollisionMesh.mNbVertices;
+	mDeformableVolumeAuxData->mCollisionTets = d.mCollisionMesh.mNbTetrahedrons;
 	// Only the parent is registered with the mesh factory. A shape or
 	// volume may still hold child references when the parent is released.
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
