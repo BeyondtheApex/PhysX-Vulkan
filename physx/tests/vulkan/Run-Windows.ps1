@@ -339,7 +339,7 @@ function New-VolumeSceneReference {
     if($LASTEXITCODE){throw 'FEM CUDA SDF material diagnostic failed'}
 }
 
-$surfaceBytes=[ordered]@{Motion=49446480; Damping=6087904; Membrane=10703328; Shell=10213328}
+$surfaceBytes=[ordered]@{Motion=49446480; Damping=6087904; Membrane=10703328; Shell=10213328; Contact=12193192}
 
 function New-SurfaceSceneReference {
     $build="$OutputRoot/cuda"
@@ -353,7 +353,7 @@ function New-SurfaceSceneReference {
     [IO.File]::Move($tmp,$file,$true)
 }
 
-function New-SurfaceReference([ValidateSet('Motion','Damping','Membrane','Shell')] [string]$kind) {
+function New-SurfaceReference([ValidateSet('Motion','Damping','Membrane','Shell','Contact')] [string]$kind) {
     $build="$OutputRoot/cuda"
     $kernel="FEMCloth.cu"
     $unit=Get-Content "$build/compile_commands.json" -Raw | ConvertFrom-Json |
@@ -667,7 +667,7 @@ function Invoke-ParticleRegression {
     }
     cl /nologo /c /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_SUPPORT_VULKAN_PHYSX=1 /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleBoxReference.cpp" "/Fo$build/particle-box.obj"
     if ($LASTEXITCODE) { throw 'Public particle scene build failed' }
-    $island = 'VolumeSelf','VolumeResponse','VolumeTree','VolumeStress','SurfacePlan','SurfaceTopology','SurfaceMembrane','SurfaceShell','SurfaceMotion','SurfaceDamping','VolumeMotion','VolumePlan','VolumeStreams','DeformableMaterials','ParticleIsland','ScenePoses','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ArticulationInertia','SDFContacts','SDFTriangles','SDFQueue','SDFMeshes','SDFPatches' | ForEach-Object { "$objects/$_.cpp.obj" }
+    $island = 'VolumeSelf','VolumeResponse','VolumeTree','VolumeStress','SurfacePlan','SurfaceTopology','SurfaceMembrane','SurfaceShell','SurfaceMotion','SurfaceDamping','SurfaceContact','VolumeMotion','VolumePlan','VolumeStreams','DeformableMaterials','ParticleIsland','ScenePoses','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ArticulationInertia','SDFContacts','SDFTriangles','SDFQueue','SDFMeshes','SDFPatches' | ForEach-Object { "$objects/$_.cpp.obj" }
     slangc "$PSScriptRoot/SDFTexture.slang" -I "$sdk/source/vulkan" -entry main -stage compute -target spirv -profile spirv_1_5 -fp-mode precise -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5 -o "$build/SDFTexture.spv"
     if($LASTEXITCODE){throw "SDF texture shader compilation failed"}
     spirv-val --target-env vulkan1.2 "$build/SDFTexture.spv"

@@ -4,6 +4,7 @@
 #include "SurfaceMotion.h"
 #include "SurfaceTopology.h"
 #include "SurfaceDamping.h"
+#include "SurfaceContact.h"
 #include "VolumeMotion.h"
 #include "VolumeStress.h"
 #include "VolumeTree.h"
@@ -79,6 +80,7 @@ struct Errors : PxErrorCallback
 #include "SurfaceSceneRegression.h"
 #include "SurfaceMotionRegression.h"
 #include "SurfaceDampingRegression.h"
+#include "SurfaceContactRegression.h"
 #include "VolumeMotionRegression.h"
 #include "VolumeImpulseRegression.h"
 #include "VolumeElasticRegression.h"
@@ -580,6 +582,7 @@ int main(int argc,char** argv)
                   surfaceScenes(*physics,*ctx,argv[1]) &&
                   surfaceShell(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   surfaceMotion(static_cast<vk::Context&>(*ctx),argv[1]) &&
+                  surfaceContact(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   surfaceDamping(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumeMotion(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumeElastic(static_cast<vk::Context&>(*ctx),argv[1]) &&
