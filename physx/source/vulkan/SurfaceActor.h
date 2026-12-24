@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "Context.h"
+#include "foundation/PxArray.h"
+#include "PxNodeIndex.h"
 #include "foundation/PxBounds3.h"
 
 namespace physx {
@@ -8,6 +10,9 @@ class NpDeformableSurface;
 namespace Sc { class Scene; }
 namespace vk {
 class SurfaceElement;
+class SurfaceAttachment;
+void bindSurfaceAttachments(NpDeformableSurface&,bool joined);
+void orphanSurfaceAttachments(NpDeformableSurface&);
 class SurfaceActor
 {
     PX_NOCOPY(SurfaceActor)
@@ -25,6 +30,12 @@ public:
     void setWake(float counter);
     void endSimulation();
     bool sleeping() const;
+    PxArray<SurfaceAttachment*> links;
+    PxU64 linkRevision=0;
+    PxU32 linkIndex=0;
+    PxNodeIndex node() const;
+    PxU32 connect(PxNodeIndex);
+    void disconnect(PxU32);
     explicit SurfaceActor(Context& context):ctx(context){ ctx.acquireReference(); }
     ~SurfaceActor(){ detach(); ctx.release(); }
     bool attach(PxU32 n);

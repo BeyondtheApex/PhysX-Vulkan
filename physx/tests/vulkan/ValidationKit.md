@@ -23,6 +23,8 @@ python -I Validate.py
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
 
+格式 53 新增 `surface-stitch-v1.ref`（1,441,792 字节）和 `surface-patch-v1.ref`（10,092,544 字节）。`Surface stitch full` 与 `Surface patch full` 分别要求 360,448 和 2,523,136 个值。包含表面三角形附件与接触共同求解、固定顶点和运行时释放。精确字段与格式 52 相同，轨迹超差保留到汇总判定。
+
 格式 52 新增 `surface-pair-v1.ref` 和 `surface-pair-near-v1.ref`，各 720,896 字节。要求 `Surface duo 0` 与 `Surface duo 1` 各完成 180,224 个值的检查。覆盖两表面形状过滤、反向添加、两种初始宽相边界和公开对象生命周期。第四分量、静止数据和休眠标志精确比较，其他值绝对差不超过 `1e-5`。
 
 格式 51 新增 `surface-self-v1.ref` 以及 `surface-grid` 和 `surface-layers` 两组各自的 `-v1.ref` 和 `-repeat-v1.ref`。每份 1,024 帧，分别要求 81,920、229,376 和 1,581,056 个值全部有限。第四分量、静止数据和休眠标志精确比较，其他分量绝对差不得超过 `1e-5`。报告的 `surface_self_stock` 依次列出双三角形、小网格两次和大网格两次结果。每项都参与验收，任一超差时继续执行独立回归并在最后报告失败。

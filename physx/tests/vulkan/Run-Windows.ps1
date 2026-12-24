@@ -356,6 +356,8 @@ function New-SurfaceSceneReference {
 $surfacePairReferences = [ordered]@{
     'surface-pair-v1.ref' = 720896
     'surface-pair-near-v1.ref' = 720896
+    'surface-stitch-v1.ref' = 1441792
+    'surface-patch-v1.ref' = 10092544
 }
 function New-SurfacePairReference {
     $build="$OutputRoot/cuda"
@@ -365,7 +367,13 @@ function New-SurfacePairReference {
     foreach($entry in $surfacePairReferences.GetEnumerator()) {
         $file=Join-Path $build $entry.Key
         $tmp="$file.$([guid]::NewGuid().ToString('N')).partial"
-        $case=if($entry.Key -like '*-near-*'){'1'}else{'0'}
+        $case=switch ($entry.Key) {
+            'surface-pair-v1.ref' {'0'}
+            'surface-pair-near-v1.ref' {'1'}
+            'surface-stitch-v1.ref' {'2'}
+            'surface-patch-v1.ref' {'3'}
+            default {throw "Unexpected surface reference"}
+        }
         & "$bin/surface-pair.exe" $tmp $case
         if($LASTEXITCODE -or (Get-Item -LiteralPath $tmp).Length -ne $entry.Value){throw "CUDA surface pair capture failed: $file"}
         [IO.File]::Move($tmp,$file,$true)

@@ -2,6 +2,7 @@
 #include "VolumeAnchors.h"
 #include "VolumeIsland.h"
 #include "VolumeTetPairs.h"
+#include "SurfaceLinks.h"
 #include "NpActor.h"
 #include "NpRigidDynamic.h"
 #include "foundation/PxUnionCast.h"
@@ -136,6 +137,8 @@ public:
 
 PxDeformableAttachment* createVolumeAnchor(const PxDeformableAttachmentData& data)
 {
+    if(data.actor[0] && data.actor[1] && data.actor[0]->getConcreteType()==PxConcreteType::eDEFORMABLE_SURFACE &&
+       data.actor[1]->getConcreteType()==PxConcreteType::eDEFORMABLE_SURFACE) return createSurfaceAttachment(data);
     if(data.actor[0] && data.actor[1] && data.actor[0]->getConcreteType()==PxConcreteType::eDEFORMABLE_VOLUME &&
        data.actor[1]->getConcreteType()==PxConcreteType::eDEFORMABLE_VOLUME) return createTetAttachment(data);
     const PxU32 a=data.actor[0] && data.actor[0]->getConcreteType()==PxConcreteType::eDEFORMABLE_VOLUME?0:1,b=1-a;

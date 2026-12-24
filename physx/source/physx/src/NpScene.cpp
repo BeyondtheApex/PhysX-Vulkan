@@ -1571,6 +1571,7 @@ bool NpScene::addDeformableSurface(PxDeformableSurface& deformableSurface)
 	}
 	npSurface.setNpScene(this);
 	npShape->setSceneIfExclusive(this);
+	vk::bindSurfaceAttachments(npSurface,true);
 #else
 	scAddDeformableSurface(this, npSurface);
 
@@ -1599,6 +1600,7 @@ void NpScene::removeDeformableSurface(PxDeformableSurface& deformableSurface, bo
 {
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 	auto& actor = static_cast<NpDeformableSurface&>(deformableSurface);
+	vk::bindSurfaceAttachments(actor,false);
 	vk::removeSurface(*mScene.getDynamicsContext(),actor);
 	actor.vulkan().leave();
 	static_cast<NpShape*>(actor.getShape())->setSceneIfExclusive(NULL);

@@ -13,8 +13,9 @@ struct Hook : PxGpuLoadHook
 {
     const char* getPhysXGpuDllName() const override { return "PhysXGpu.dll"; }
 };
-bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& cpu,PxU32 mode,FILE* out,bool adjacent)
+bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& cpu,PxU32 mode,FILE* out,PxU32 kind)
 {
+    const bool grid=kind==3,linked=kind>=2,adjacent=kind!=0;
     PxSceneDesc desc(sdk.getTolerancesScale());
     desc.cpuDispatcher=&cpu;
     desc.cudaContextManager=&gpu;
@@ -22,9 +23,9 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& cpu,PxU32 mod
     setupDuoScene(desc,mode);
     auto* scene=sdk.createScene(desc);
     PxDeformableSurface* actors[]={sdk.createDeformableSurface(gpu),sdk.createDeformableSurface(gpu)};
-    PxVec4 fieldsHost[2][9];
+    PxVec4 fieldsHost[2][75];
     bool ok=scene!=nullptr;
-    const PxU32 n=3;
+    const PxU32 n=grid?25:3;
     auto transfer=[&](PxDeformableSurface* actor,PxVec4* state,bool upload){
         gpu.acquireContext();
         auto* ctx=gpu.getCudaContext();
@@ -42,12 +43,15 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& cpu,PxU32 mod
     };
     for(PxU32 step=0;ok && step<2;++step)
     {
-        const PxU32 id=step^((mode>>6)&1u);
-        ok=actors[id] && setupDuo(sdk,*actors[id],*scene,mode,fieldsHost[id],id,adjacent) &&
+        const PxU32 id=linked?step:step^((mode>>6)&1u);
+        ok=actors[id] && (grid?setupPatch:setupDuo)(sdk,*actors[id],*scene,mode,fieldsHost[id],id,adjacent) &&
            transfer(actors[id],fieldsHost[id],true);
     }
+    auto* link=ok && linked?stitch(sdk,*actors[0],*actors[1],mode,grid):nullptr;
+    ok=ok && (!linked || link);
     for(PxU32 f=0;ok && f<duoFrames;++f)
     {
+        if(f==8 && (mode&128)) PX_RELEASE(link);
         ok=scene->simulate(1.f/64.f) && scene->fetchResults(true);
         for(PxU32 id=0;ok && id<2;++id)
         {
@@ -61,6 +65,7 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& cpu,PxU32 mod
             ok=ok && !b.isEmpty() && b.isValid() && std::fwrite(state,48*n,1,out)==1 && std::fwrite(stats,sizeof(stats),1,out)==1;
         }
     }
+    PX_RELEASE(link);
     for(auto*& item:actors) PX_RELEASE(item);
     PX_RELEASE(scene);
     if(!ok) std::printf("failed mode %u\n",mode);
@@ -79,8 +84,9 @@ int main(int argc,char** argv)
     auto* context=PxCreateCudaContextManager(*foundation,PxCudaContextManagerDesc());
     auto* cpu=PxDefaultCpuDispatcherCreate(2);
     FILE* out=nullptr;
-    bool ok=physics && context && context->contextIsValid() && cpu && argc==3 && !fopen_s(&out,argv[1],"wb");
-    for(PxU32 i=0;ok && i<duoModes;++i) ok=run(*physics,*context,*cpu,i,out,argv[2][0]=='1');
+    const PxU32 kind=argc==3?PxU32(argv[2][0]-'0'):4;
+    bool ok=kind<4 && physics && context && context->contextIsValid() && cpu && argc==3 && !fopen_s(&out,argv[1],"wb");
+    for(PxU32 i=0;ok && i<(kind>=2?256u:duoModes);++i) ok=run(*physics,*context,*cpu,i,out,kind);
     if(out && std::fclose(out)) ok=false;
     if(cpu) cpu->release();
     if(context) context->release();

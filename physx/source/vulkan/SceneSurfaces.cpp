@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneSurfaces.h"
 #include "SurfaceSimulation.h"
+#include "SurfaceLinks.h"
 #include "DeformableMaterials.h"
 #include "NpDeformableSurface.h"
 #include "NpScene.h"
@@ -79,6 +80,18 @@ bool SurfaceActor::join(Sc::Scene& scene,NpDeformableSurface& actor)
     pending=completed=None;
     wakeDirty=true;
     return element!=nullptr;
+}
+PxNodeIndex SurfaceActor::node() const { return element->getNodeIndex(); }
+PxU32 SurfaceActor::connect(PxNodeIndex other)
+{
+    auto& islands=*element->getScene().getSimpleIslandManager();
+    auto edge=islands.addContactManager(nullptr,element->getNodeIndex(),other,nullptr,IG::Edge::eFEM_CLOTH_CONTACT);
+    islands.setEdgeConnected(edge,IG::Edge::eFEM_CLOTH_CONTACT);
+    return edge;
+}
+void SurfaceActor::disconnect(PxU32 edge)
+{
+    element->getScene().getSimpleIslandManager()->removeConnection(edge);
 }
 void SurfaceActor::leave()
 {
@@ -284,8 +297,9 @@ void surfaceSync(VkCommandBuffer cmd)
 struct SurfacePool final : PxUserAllocated
 {
     SurfaceSelf collision;
+    SurfaceLinks links;
     Buffer work,control,report;
-    explicit SurfacePool(Context& ctx):collision(ctx) {}
+    explicit SurfacePool(Context& ctx):collision(ctx),links(ctx) {}
     ~SurfacePool()
     {
         work.destroy(collision.device);
@@ -478,6 +492,11 @@ struct SceneSurfaces::Group : PxUserAllocated
             vkCmdUpdateBuffer(cmd,control.handle,info(i),sizeof(e),&e);
         }
         if(!collision.prepare(cmd,pool->work,control,dt,offset,0)) return false;
+        PxInlineArray<SurfaceLinks::Body,8> bodies;
+        if(!bodies.reserve(frames.size())) return false;
+        for(auto* f:frames) bodies.pushBack(SurfaceLinks::Body{&f->actor,f->base});
+        auto& links=pool->links;
+        if(!links.prepare(cmd,bodies.begin(),frames.size(),vertices,dt,pool->work,control)) return false;
         for(PxU32 i=0;i<iterations;++i)
         {
             // All cloths share the refresh request. A single vertex can
@@ -514,7 +533,16 @@ struct SceneSurfaces::Group : PxUserAllocated
             if(!collision.solve(substeps)) return false;
             surfaceSync(cmd);
             for(auto* f:frames) copy(*f,false);
-            for(auto* f:frames) if(!f->solver->simulation.energy(tgs || i+1==iterations)) return false;
+            for(auto* f:frames) if(!f->solver->simulation.energy(false)) return false;
+            if(links.active())
+            {
+                surfaceSync(cmd);
+                for(auto* f:frames) copy(*f,true);
+                links.project(cmd);
+                for(auto* f:frames) copy(*f,false);
+            }
+            if(tgs || i+1==iterations)
+                for(auto* f:frames) if(!f->solver->simulation.dampStep()) return false;
         }
         for(auto* f:frames)
         {
@@ -525,6 +553,7 @@ struct SceneSurfaces::Group : PxUserAllocated
         const VkBufferCopy errorCopy={0,0,4};
         vkCmdCopyBuffer(cmd,control.handle,pool->report.handle,1,&errorCopy);
         if(!pass.finish()) return false;
+        links.complete();
         std::memcpy(&error,pool->report.mapped,4);
         if(error) return false;
         // Do not publish any actor if a sibling reported a device error.
@@ -553,7 +582,7 @@ bool SceneSurfaces::capture(NpScene& scene,NpDeformableSurface& actor,bool tgs,f
     if(core.bodyFlags&PxDeformableBodyFlag::eKINEMATIC || core.surfaceFlags&PxDeformableSurfaceFlag::eUSE_ANISOTROPIC_MODEL)
         return reject("kinematic or anisotropic surface simulation is not connected.");
     const PxU32 count=scene.getNbDeformableSurfaces();
-    if(count>1)
+    if(count>1 || group || !state.links.empty())
     {
         PxArray<PxDeformableSurface*> actors;
         if(!actors.resize(count) || scene.getDeformableSurfaces(actors.begin(),count)!=count) return false;

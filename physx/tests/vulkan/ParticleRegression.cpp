@@ -582,8 +582,10 @@ int main(int argc,char** argv)
                   surfaceMembrane(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   surfaceTopology(*physics,static_cast<vk::Context&>(*ctx)) &&
                   surfaceScenes(*physics,*ctx,argv[1]) &&
-                  surfacePairScenes(*physics,*ctx,argv[1],false) &&
-                  surfacePairScenes(*physics,*ctx,argv[1],true) &&
+                  surfacePairScenes(*physics,*ctx,argv[1],0,trajectoryDifferences) &&
+                  surfacePairScenes(*physics,*ctx,argv[1],1,trajectoryDifferences) &&
+                  surfacePairScenes(*physics,*ctx,argv[1],2,trajectoryDifferences) &&
+                  surfacePairScenes(*physics,*ctx,argv[1],3,trajectoryDifferences) &&
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,0) &&
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,1) &&
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,2) &&
