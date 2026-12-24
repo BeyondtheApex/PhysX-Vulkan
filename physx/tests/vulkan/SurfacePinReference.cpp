@@ -4,6 +4,7 @@
 #include <cudamanager/PxCudaContext.h>
 #include <extensions/PxCudaHelpersExt.h>
 
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 using namespace physx;
@@ -105,14 +106,24 @@ int main(int argc,char** argv)
     auto* cpu=PxDefaultCpuDispatcherCreate(2);
     FILE* out=nullptr;
     PxU32 kind=PX_MAX_U32;
-    if(argc==3)
+    PxU32 first=0,end=pinModes;
+    if(argc==4)
+    {
+        // A diagnostic capture may request one mode. The stock trace
+        // command still writes the full set in its original order.
+        const char* last=argv[3]+std::strlen(argv[3]);
+        const auto result=std::from_chars(argv[3],last,first);
+        if(result.ec==std::errc() && result.ptr==last && first<pinModes) end=first+1;
+        else end=0;
+    }
+    if(argc==3 || (argc==4 && end!=0))
     {
         if((argv[2][0]>='1' && argv[2][0]<='4') && argv[2][1]>='0' && argv[2][1]<='9' && !argv[2][2]) kind=10u*PxU32(argv[2][0]-'0')+PxU32(argv[2][1]-'0');
         else if(argv[2][0]>='0' && argv[2][0]<='9' && !argv[2][1]) kind=PxU32(argv[2][0]-'0');
     }
     bool ok=physics && context && context->contextIsValid() && cpu && (kind<=27 || (kind>=31 && kind<=39) || (kind>=42 && kind<=45) || kind==48) && kind!=20 && kind!=21 && kind!=5 && kind!=8 &&
             !fopen_s(&out,argv[1],"wb");
-    for(PxU32 i=0;ok && i<pinModes;++i) ok=run(*physics,*context,*cpu,i,kind,out);
+    for(PxU32 i=first;ok && i<end;++i) ok=run(*physics,*context,*cpu,i,kind,out);
     if(out && std::fclose(out)) ok=false;
     if(cpu) cpu->release();
     if(context) context->release();
