@@ -25,7 +25,7 @@ struct Warning : PxErrorCallback
 };
 #endif
 
-bool addMesh(PxPhysics& sdk,PxRigidStatic& floor,PxMaterial& solid,bool triangle)
+bool addMesh(PxPhysics& sdk,PxRigidActor& floor,PxMaterial& solid,bool triangle)
 {
     PxCookingParams cooking(sdk.getTolerancesScale());
     cooking.buildGPUData=true;
@@ -57,6 +57,22 @@ bool addMesh(PxPhysics& sdk,PxRigidStatic& floor,PxMaterial& solid,bool triangle
     }
 }
 
+bool addField(PxPhysics& sdk,PxRigidActor& floor,PxMaterial& solid)
+{
+    PxHeightFieldSample samples[16]={};
+    PxHeightFieldDesc desc;
+    desc.nbRows=desc.nbColumns=4;
+    desc.samples.data=samples;
+    desc.samples.stride=sizeof(PxHeightFieldSample);
+    auto* field=PxCreateHeightField(desc,sdk.getPhysicsInsertionCallback());
+    if(!field) return false;
+    const PxHeightFieldGeometry geometry(field,PxMeshGeometryFlags(),1,1,1);
+    auto* shape=PxRigidActorExt::createExclusiveShape(floor,geometry,solid);
+    field->release();
+    if(shape) shape->setLocalPose(PxTransform(PxVec3(-1.25f,.265625f,-1.25f)));
+    return shape!=nullptr;
+}
+
 bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trace)
 {
     const bool tgs=mode>=100;
@@ -66,10 +82,14 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     // 30/31 use eleven boxes and a triangle at the exact contact limit.
     // In 40/41, twelve existing boxes precede a new hull for one frame.
     // On the following frame all pairs are old, so the hull comes first.
-    const bool prior=variant>=40;
-    const PxU32 contacts=prior?variant-40:variant>=30?12:variant>=20?13:variant;
-    const bool mixed=variant>=20;
-    const bool triangle=variant>=30 && !prior;
+    // 50/51 compare static and kinematic heightfields. A static
+    // triangle and static/kinematic boxes are the controls.
+    const bool prior=variant==40 || variant==41;
+    const bool single=variant>=50;
+    const bool field=variant==50 || variant==51;
+    const bool triangle=variant==30 || variant==31 || variant==52;
+    const bool hull=variant==20 || variant==21 || variant==41;
+    const PxU32 contacts=single?1:prior?variant-40:triangle?12:hull?13:variant;
     PxSceneDesc desc(sdk.getTolerancesScale());
     desc.cpuDispatcher=&cpu;
     desc.filterShader=PxDefaultSimulationFilterShader;
@@ -90,7 +110,10 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 #endif
     auto* fluid=sdk.createPBDMaterial(.2f,0,0,.1f,0,0,0,0,0);
     auto* solid=sdk.createMaterial(0,0,0);
-    auto* floor=sdk.createRigidStatic(PxTransform(PxIdentity));
+    const bool dynamic=single && (variant&1);
+    PxRigidActor* floor=dynamic?static_cast<PxRigidActor*>(sdk.createRigidDynamic(PxTransform(PxIdentity))):
+                                  sdk.createRigidStatic(PxTransform(PxIdentity));
+    if(floor && dynamic) floor->is<PxRigidDynamic>()->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,true);
     auto* old=prior?sdk.createRigidStatic(PxTransform(PxVec3(0,-.3125f,0))):nullptr;
     auto simulate=[&]() {
         if(!scene || !system || !user || !fluid || !solid || !floor || !scene->addActor(*system)) return false;
@@ -136,7 +159,11 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
                 floor->setGlobalPose(PxTransform(pos.getXYZ()-PxVec3(0,.28125f,0)));
                 for(PxU32 j=0;j<contacts;++j)
                 {
-                    if(mixed && j==((variant&1)?contacts-1:0u))
+                    if(field)
+                    {
+                        if(!addField(sdk,*floor,*solid)) return false;
+                    }
+                    else if((triangle || hull) && j==((variant&1)?contacts-1:0u))
                     {
                         if(!addMesh(sdk,*floor,*solid,triangle)) return false;
                     }
@@ -162,7 +189,8 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             if(prior && frame==1 && vel.y>=0.f) return false;
             if(frame==1 && !prior)
             {
-                const float expected=mixed?3.125f:.25f*float(PxMin(contacts,12u));
+                const float expected=field?(dynamic?0.f:.375f):variant==52?.375f:
+                                     (hull || triangle)?3.125f:.25f*float(PxMin(contacts,12u));
                 if(std::abs(vel.y-expected)>1e-6f) return false;
             }
             const PxVec4 record[]={data.position[0],data.velocity[0],pos,vel};
@@ -193,7 +221,9 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 }
 int main(int argc,char** argv)
 {
-#ifdef TEST_DIFFUSE_PRIOR
+#if defined(TEST_DIFFUSE_TERRAIN)
+    const PxU32 modes[]={50,51,52,54,55,150,151,152,154,155};
+#elif defined(TEST_DIFFUSE_PRIOR)
     const PxU32 modes[]={0,1,12,13,16,20,21,30,31,40,41,100,101,112,113,116,120,121,130,131,140,141};
 #else
     const PxU32 modes[]={0,1,12,13,16,20,21,30,31,100,101,112,113,116,120,121,130,131};

@@ -324,6 +324,8 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags ParticleDiffuseContactClient particle_diffuse_contacts particle-diffuse-contacts-v1.ref 3456
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags ArticulationResidentClient articulation_residence articulation-residence-v1.ref 18944
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DIFFUSE_PRIOR') ParticleDiffuseContactClient particle_diffuse_prior particle-diffuse-prior-v1.ref 4224
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DIFFUSE_TERRAIN') ParticleDiffuseContactClient particle_diffuse_terrain particle-diffuse-terrain-v1.ref 1920
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_ARTICULATION_RESIDENT_CONTACT') ArticulationResidentClient articulation_residence_contact articulation-residence-contact-v1.ref 18432
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248

@@ -6,8 +6,9 @@ namespace {
 struct Extra
 {
     PxArticulationReducedCoordinate* tree=nullptr;
+    PxRigidStatic* obstacle=nullptr;
     PxMaterial* material=nullptr;
-    ~Extra() { PX_RELEASE(tree); PX_RELEASE(material); }
+    ~Extra() { PX_RELEASE(obstacle); PX_RELEASE(tree); PX_RELEASE(material); }
 };
 
 bool insert(PxPhysics& sdk,PxScene& scene,PxArticulationReducedCoordinate*& tree,
@@ -91,8 +92,19 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 #else
     w.scene=PxCreateVulkanScene(sdk,desc,gpu);
 #endif
-    const bool fixed=bool(mode&2),cable=bool(mode&4);
+    const bool fixed=bool(mode&2);
     e.material=sdk.createMaterial(.5f,.5f,0);
+#ifdef TEST_ARTICULATION_RESIDENT_CONTACT
+    // The tip starts clear of the obstacle. A Direct pose write moves it
+    // into contact before the next broad phase, even without an explicit
+    // update. A second write moves the tip past the obstacle.
+    const bool cable=false,update=(mode&4)==0;
+    e.obstacle=sdk.createRigidStatic(PxTransform(5,1.84375f,0));
+    if(!e.obstacle || !e.material || !PxRigidActorExt::createExclusiveShape(*e.obstacle,PxSphereGeometry(.125f),*e.material) ||
+       !w.scene || !w.scene->addActor(*e.obstacle)) return false;
+#else
+    const bool cable=bool(mode&4),update=true;
+#endif
     auto step=[&](){return w.scene->simulate(1.f/64.f) && w.scene->fetchResults(true);};
     if(!w.scene || !e.material ||
        !insert(sdk,*w.scene,e.tree,*e.material,-5,2,!fixed,cable) ||
@@ -111,7 +123,8 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             if(!api.invoke(pos,Write::eJOINT_POSITION) || !api.invoke(vel,Write::eJOINT_VELOCITY) ||
                !api.invoke(force,Write::eJOINT_FORCE) || !api.invoke(pos,Write::eJOINT_TARGET_POSITION) ||
                !api.invoke(vel,Write::eJOINT_TARGET_VELOCITY) || !api.invoke(pose,Write::eROOT_GLOBAL_POSE) ||
-               (!fixed && !api.invoke(v,Write::eROOT_LINEAR_VELOCITY)) || !api.invoke(u,Op::eUPDATE_KINEMATIC)) return false;
+               (!fixed && !api.invoke(v,Write::eROOT_LINEAR_VELOCITY)) ||
+               (update && !api.invoke(u,Op::eUPDATE_KINEMATIC))) return false;
             if(cable)
             {
                 PxGpuSpatialTendonData s={0,0,0,frame==1?.125f:.0625f};

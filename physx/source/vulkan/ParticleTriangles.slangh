@@ -183,6 +183,10 @@ uint meshContacts(Shape s,uint base,uint4 h,float4 q,float3 x,float3 y,float rad
 uint surfaceContacts(Shape s,uint particle,float3 origin,float3 center,float radius,
                      uint first,uint end,bool write,inout uint oneWay)
 {
+    // The mesh and heightfield kernels put only static terrain into
+    // the diffuse one-way stream. Kinematic shapes still affect primary
+    // particles. The primitive path has a separate collision contract.
+    if(p.diffuse==SCENE_DIFFUSE && s.id.z!=0xffffffffu) return 0;
     uint descriptor=instanceBase(p.hulls+s.id.w);
     float4 q=asfloat(packet[descriptor]);
     uint4 info=packet[descriptor+1];
