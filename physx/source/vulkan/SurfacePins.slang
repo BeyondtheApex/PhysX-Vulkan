@@ -175,16 +175,6 @@ void pin(uint i)
             for(uint k=0;k<3;++k) accumulate(ids[j],k,shift[k]*factor);
     }
 }
-float3 tangentAxis(float3 n)
-{
-    float3 right=float3(1,0,0);
-    if(abs(n.y)<=.9999f)
-    {
-        right=float3(n.z,0,-n.x);
-        right*=inverseLength(sqrt(sq(right)));
-    }
-    return right;
-}
 float3 closest(float3 x,float3 a,float3 b,float3 c,out float2 st)
 {
     float3 ab=b-a,ac=c-a;
@@ -521,8 +511,9 @@ void solve(uint i)
     float mult=unit>0?1.f/unit:0;
     float old=asfloat(item.w);
     float dn=max(-cn*mult,-old);
-    float3 right=tangentAxis(n.xyz),up=wedge(n.xyz,right);
-    float3 rt=wedge(arm,right),ru=wedge(arm,up);
+    float3 right,up,preparedUp;
+    femContactBasis(n.xyz,right,up,preparedUp);
+    float3 rt=wedge(arm,right),ru=wedge(arm,preparedUp);
 #ifdef PX_SURFACE_DYNAMIC
     if(body!=0 && link==0xffffffffu)
     {
@@ -546,7 +537,7 @@ void solve(uint i)
             float2 response=float2(sq(rt),sq(ru))+mass;
             if(link!=0xffffffffu)
                 response=float2(linkResponse(p.nodes,p.bodies,link,right,rt),
-                                linkResponse(p.nodes,p.bodies,link,up,ru));
+                                linkResponse(p.nodes,p.bodies,link,preparedUp,ru));
             response=fma(refs.xx,response,deformable.xx);
             inverse=select(response>0,1.f/response,float2(0));
         }
@@ -564,7 +555,7 @@ void solve(uint i)
         precise float3 torque=fma(rt,inner(tangent,right).xxx,ru*inner(tangent,up));
         result.row=sums;
         result.linear=fma(n.xyz,dn.xxx,tangent*df)*mass*refs;
-        result.angular=fma(rn,dn.xxx,torque*df)*refs;
+        result.angular=fma(rn,dn.xxx,torque*df)*contactAngularScale(link,refs);
     }
 #endif
     [unroll] for(uint k=0;k<3;++k)

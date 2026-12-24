@@ -54,6 +54,9 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     }
     const auto start=w.rigid?w.rigid->getGlobalPose():PxTransform(PxIdentity);
     auto* target=(mode&4)?w.child:w.root;
+#ifdef TEST_FEM_LINK_MULTI_HIT
+    if(!addSecondHit(sdk,*target,*w.contact)) return false;
+#endif
     if(mode&2048)
     {
         w.mask=makeMask(sdk,*w.surface,*target,mode&1);
@@ -132,7 +135,10 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 
 int main(int argc,char** argv)
 {
-#ifdef TEST_SURFACE_LINK_MULTI
+#ifdef TEST_FEM_LINK_MULTI_HIT
+    const PxU32 modes[]={2,3,6,7,2050,2051,2054,2055};
+    return linkMain(argc,argv,"SurfaceLinkMultiHit",modes,run);
+#elif defined(TEST_SURFACE_LINK_MULTI)
     const PxU32 modes[]={SharedVertex|130,SharedVertex|131,SharedVertex|2178,SharedVertex|2179,
                          SharedVertex|2182,SharedVertex|2183,SecondSurface|2,SecondSurface|3,
                          SecondSurface|10,SecondSurface|11,SecondSurface|2050,SecondSurface|2051,

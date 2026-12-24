@@ -10,6 +10,21 @@ float3 wedge(float3 a,float3 b)
     precise float3 sub=a.zxy*b.yzx;
     return fma(a.yzx,b.zxy,-sub);
 }
+// prepareFEMContacts uses PxComputeBasisVectors, which normalizes the
+// second axis near Y. FEMCollision::initialize reconstructs it with a
+// plain cross product for the linear velocity and impulse.
+void femContactBasis(float3 n,out float3 right,out float3 up,out float3 preparedUp)
+{
+    right=float3(1,0,0);
+    if(abs(n.y)<=.9999f)
+    {
+        right=float3(n.z,0,-n.x);
+        right*=inverseLength(sqrt(sq(right)));
+    }
+    up=wedge(n,right);
+    preparedUp=up;
+    if(abs(n.y)>.9999f) preparedUp*=inverseLength(sqrt(sq(preparedUp)));
+}
 float3 nearest(float3 x,float3 a,float3 b,float3 c)
 {
     float3 ab=b-a,ac=c-a;

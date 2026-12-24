@@ -60,6 +60,20 @@ struct Trace
     }
 };
 
+#ifdef TEST_FEM_LINK_MULTI_HIT
+// Two different moment arms on the same link exercise per-link mass
+// splitting. The element filter must suppress both shapes together.
+inline bool addSecondHit(PxPhysics& sdk,PxArticulationLink& link,PxMaterial& material)
+{
+    auto* sphere=sdk.createShape(PxSphereGeometry(.125f),material,true);
+    if(!sphere) return false;
+    sphere->setLocalPose(PxTransform(PxVec3(.1875f,0,0)));
+    const bool attached=link.attachShape(*sphere);
+    sphere->release();
+    return attached;
+}
+#endif
+
 template<class World>
 bool compareLinkBodies(World& w,Trace& trace,PxU32 frame)
 {

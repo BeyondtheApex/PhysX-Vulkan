@@ -108,13 +108,8 @@ void solve(uint at)
     float mult=unit>0?1.f/unit:0;
     float old=asfloat(contacts[at+3].x);
     float dn=max(-cn*mult,-old);
-    float3 right=tangentAxis(n.xyz);
-    float3 up=wedge(n.xyz,right);
-    // prepareFEMContacts uses PxComputeBasisVectors, which normalizes
-    // the second axis near Y. FEMCollision::initialize reconstructs it
-    // with a plain cross product for the linear velocity and impulse.
-    float3 preparedUp=up;
-    if(abs(n.y)>.9999f) preparedUp*=inverseLength(sqrt(sq(preparedUp)));
+    float3 right,up,preparedUp;
+    femContactBasis(n.xyz,right,up,preparedUp);
     float3 rt=wedge(arm,right),ru=wedge(arm,preparedUp);
 #ifdef PX_VOLUME_DYNAMIC
     if(dynamic && !articulated)
@@ -159,7 +154,7 @@ void solve(uint at)
     {
         precise float3 torque=fma(rt,inner(tangent,right).xxx,ru*inner(tangent,up));
         precise float3 dv=fma(n.xyz,dn.xxx,tangent*df)*mass*refs;
-        precise float3 dw=fma(rn,dn.xxx,torque*df)*refs;
+        precise float3 dw=fma(rn,dn.xxx,torque*df)*contactAngularScale(link,refs);
         result.row=sums;
         result.linear=dv;
         result.angular=dw;

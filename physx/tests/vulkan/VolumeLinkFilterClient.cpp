@@ -50,6 +50,9 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 #endif
     Snapshot s;
     if(!w.scene || !w.volume || !setupContacts(sdk,w,s,mode) || !s.transfer(ctx,w,true)) return false;
+#ifdef TEST_FEM_LINK_MULTI_HIT
+    if(!addSecondHit(sdk,*(mode&4?w.child:w.root),*w.contact)) return false;
+#endif
     PxRigidActor* bodies[]={w.root,w.child,w.rigid};
     Mask mask[3],duplicate[3];
     for(PxU32 i=0;i<3;++i)
@@ -106,6 +109,10 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 
 int main(int argc,char** argv)
 {
+#ifdef TEST_FEM_LINK_MULTI_HIT
+    const PxU32 modes[]={2,3,6,7,2|Root,3|Root,6|Child,7|Child};
+    return linkMain(argc,argv,"VolumeLinkMultiHit",modes,run);
+#else
     const PxU32 modes[]={
         2|Root,3|Root,6|Child,7|Child,6|Root,7|Root,
         130|Root,131|Root,130|Child,131|Child,130|Child|Root,131|Child|Root,
@@ -113,4 +120,5 @@ int main(int argc,char** argv)
         6|Child|Duplicate,7|Child|Duplicate,278|Child|Dynamic|Duplicate,279|Child|Dynamic|Duplicate
     };
     return linkMain(argc,argv,"VolumeLinkFilter",modes,run);
+#endif
 }

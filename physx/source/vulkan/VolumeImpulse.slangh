@@ -19,6 +19,14 @@ bool volumeSlot(uint nodes,uint slots,uint node,uint tag,out uint slot,out uint 
     return true;
 }
 
+// FEMCollision::computeRigidChange scales both linear impulses but
+// applies the reference multiplier to angular changes only for
+// ordinary rigid bodies. Attachments use a different scaling rule.
+float contactAngularScale(uint link,float refs)
+{
+    return link==0xffffffffu?refs:1.f;
+}
+
 // Six column response in PhysX force/motion order. The FEM contact
 // response is evaluated separately for the normal and both tangents.
 float linkResponse(uint nodes,uint slots,uint link,float3 axis,float3 moment)

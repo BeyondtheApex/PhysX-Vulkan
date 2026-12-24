@@ -146,7 +146,7 @@ void project(uint index)
     float4 w=asfloat(data[row+1]),normal=asfloat(data[row+2]),force=asfloat(data[row+3]);
     float4 particle=loadGrid(3*p.capacity+ids.w);
     if(particle.w==0) return;
-    float3 delta=interpolate(ids.xyz,w.xyz).xyz-particle.xyz;
+    precise float3 delta=interpolate(ids.xyz,w.xyz).xyz-particle.xyz;
     float distance=dot3(delta,normal.xyz);
     float3 tangent=fma(-normal.xyz,distance.xxx,delta);
     float len=sqrt(dot3(tangent,tangent));
@@ -158,16 +158,17 @@ void project(uint index)
     // The particle projection rounds the normal term before adding
     // tangential friction, while the cloth rounds the friction term.
     precise float3 normalForce=normal.xyz*df;
-    float3 change=fma(normal.xyz,df.xxx,-tangent*friction);
+    precise float3 change=fma(normal.xyz,df.xxx,-tangent*friction);
     float3 reaction=fma(tangent,friction.xxx,-normalForce);
     if(!all(isfinite(change)) || !all(isfinite(force))) { fail(); return; }
     data[row+3]=asuint(force);
     // Both CUDA projections have identical force histories. The surface
     // counts all nonzero weights, the particle counts only active impulses.
+    precise float3 surfaceDelta=change*.7f;
     [unroll] for(uint j=0;j<3;++j)
     {
         float mass=state[ids[j]].w;
-        if(mass>0 && abs(w[j])>1.e-6f) accumulate(p.clothDelta+ids[j],change*.7f*mass*w[j]);
+        if(mass>0 && abs(w[j])>1.e-6f) accumulate(p.clothDelta+ids[j],surfaceDelta*mass*w[j]);
     }
     if(df!=0 || friction!=0) accumulate(p.particleDelta+ids.w,reaction*particle.w*.7f);
 }
@@ -191,7 +192,7 @@ void applySurface(uint i)
     }
     float4 value=asfloat(data[p.clothDelta+i]);
     if(value.w==0) return;
-    float3 dx=value.xyz*(1.f/value.w);
+    precise float3 dx=value.xyz*(1.f/value.w);
     float3 pos=state[i].xyz+dx;
     float3 vel=fma(dx,(1.f/p.dt).xxx,state[p.n+i].xyz);
     float3 accumulated=state[2*p.n+i].xyz+dx;

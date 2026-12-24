@@ -59,16 +59,6 @@ float friction(float a,float b,uint mode)
     if(mode==3) return max(a,b);
     return .5f*(a+b);
 }
-float3 tangentAxis(float3 n)
-{
-    float3 right=float3(1,0,0);
-    if(abs(n.y)<=.9999f)
-    {
-        right=float3(n.z,0,-n.x);
-        right*=inverseLength(sqrt(sq(right)));
-    }
-    return right;
-}
 void mapRigid(uint at,uint face,float3 x,float3 normal,float dist,float rest,float mu0,float bias,uint mode)
 {
     contacts[at]=0;
