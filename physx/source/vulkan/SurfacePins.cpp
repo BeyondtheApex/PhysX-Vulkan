@@ -557,7 +557,15 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     }
     // Dynamic kernels bind the island table instead of status. Reserve a
     // separate error word for the regular vertex pass to forward.
-    const PxU64 deltaBytes=16ull*(PxU64(time.n)+PxU32(dynamic));
+    // One packed list head per vertex, a displacement and three next
+    // links per potential face contact. Since the simulation already
+    // needs >=48 B/vertex and face rows >=48 B/slot in separate buffers,
+    // this 20 B/vertex + 24 B/slot stream fits the same device range.
+    const bool ordered=p.faceShapes && !dynamic;
+    const PxU64 heads=ordered?(PxU64(time.n)+3)/4:0;
+    const PxU64 rowBlocks=ordered?6*((PxU64(p.slots)+3)/4):0;
+    const PxU64 clearBytes=16ull*(PxU64(time.n)+PxU32(dynamic)+heads);
+    const PxU64 deltaBytes=clearBytes+16ull*rowBlocks;
     if(deltaBytes>ctx.properties.limits.maxStorageBufferRange) return false;
     if(delta.size<deltaBytes)
     {
@@ -715,7 +723,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
         }
         vkCmdFillBuffer(target,data.handle,0,16,0);
     }
-    vkCmdFillBuffer(target,delta.handle,0,deltaBytes,0);
+    vkCmdFillBuffer(target,delta.handle,0,clearBytes,0);
     if(p.count) dispatch(target,0,p.count);
     if(updateCenters && !roundShapes.empty()) dispatch(target,9,roundShapes.size());
     if(p.planes || p.faceShapes)
@@ -756,6 +764,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
         dispatchMesh(terrainPass,p.terrain-p.fields);
         dispatchMesh(fieldPass,p.fields);
         dispatch(target,5,1);
+        if(ordered) dispatch(target,10,1);
     }
     return true;
 }
@@ -763,7 +772,7 @@ void SurfacePins::dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count)
 {
     const PxU32 groups=1+(count-1)/128,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
     p.stage=stage;
-    const bool indirect=stage==6 || stage==7;
+    const bool indirect=stage==6 || stage==7 || stage==10;
     p.row=indirect?65535u*128:width*128;
     barrier(target);
     const bool dynamic=(indirect && p.nodes) || (exchangePins && (stage==1 || stage==2));

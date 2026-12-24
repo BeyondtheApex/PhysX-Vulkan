@@ -415,6 +415,123 @@ void advanceMotion(uint i)
     pins[base+3].xyz=asuint(fma(v,p.dt.xxx,asfloat(pins[base+3].xyz)));
     pins[base+4].xyz=asuint(fma(omega,p.dt.xxx,asfloat(pins[base+4].xyz)));
 }
+#ifndef PX_SURFACE_DYNAMIC
+// Face contacts can share a vertex even if no two face IDs coincide.
+// Link all corners once, then let each vertex own its reduction. Count
+// and solve still run one invocation per contact. Row histories and
+// attachment contributions stay in their original slots.
+bool orderedContacts() { return p.faceShapes!=0 && p.nodes==0; }
+uint shiftBase() { return p.n+(p.n+3)/4; }
+// Keep the sorted links apart from the read-only shifts. Some SPIR-V
+// front ends load all four components for an xyz read. Neighbor vertices
+// may still be sorting other corners of the same triangle at that point.
+uint rowStride() { return (p.slots+3)/4; }
+uint linkAddress(uint link) { return 4*(shiftBase()+3*rowStride())+link-1; }
+void saveShift(uint i,float3 shift)
+{
+    [unroll] for(uint k=0;k<3;++k)
+        delta[shiftBase()+k*rowStride()+i/4][i&3]=asuint(shift[k]);
+}
+float3 loadShift(uint i)
+{
+    float3 shift;
+    [unroll] for(uint k=0;k<3;++k)
+        shift[k]=asfloat(delta[shiftBase()+k*rowStride()+i/4][i&3]);
+    return shift;
+}
+uint nextLink(uint link)
+{
+    uint at=linkAddress(link);
+    return delta[at/4][at&3];
+}
+void setNextLink(uint link,uint value)
+{
+    uint at=linkAddress(link);
+    delta[at/4][at&3]=value;
+}
+void linkContacts(uint i)
+{
+    if(i>=min(pins[0].x,p.slots)) return;
+    uint at=rowIndex(i),key=pins[at].x;
+    bool face=(key>>31)!=0;
+    uint local=key&0x7fffffffu;
+    if(local>=(face?p.tris:p.n)) { fail(8192); return; }
+    uint3 ids=face?pins[triBase()+local].xyz:local.xxx;
+    float3 w=face?asfloat(pins[at+2].xyz):float3(1,0,0);
+    [unroll] for(uint k=0;k<3;++k)
+    {
+        if(w[k]==0) continue;
+        uint v=ids[k],link=3*i+k+1,old;
+        if(v>=p.n) { fail(8192); return; }
+        InterlockedExchange(delta[p.n+v/4][v&3],link,old);
+        setNextLink(link,old);
+    }
+}
+bool before(uint x,uint y)
+{
+    uint a=rowIndex((x-1)/3),b=rowIndex((y-1)/3);
+    // A SIMD solve visits the three corners in sequence. For a given
+    // corner keep a stable triangle, clipping pass and candidate order.
+    uint kx=(x-1)%3,ky=(y-1)%3;
+    if(kx!=ky) return kx<ky;
+    uint id=pins[a].x,other=pins[b].x;
+    if((id>>31)!=(other>>31)) return (id>>31)==0;
+    if((id>>31)!=0)
+    {
+        uint xOrder=pins[a+2].w,yOrder=pins[b+2].w;
+        // SurfaceBox reserves four triangles per tile batch, pass by
+        // pass in descending triangle order. Extend that order to whole
+        // batches instead of depending on workgroup completion time.
+        bool box=(xOrder>>31)!=0;
+        if((xOrder>>31)!=(yOrder>>31)) return !box;
+        if(box)
+        {
+            if((id>>2)!=(other>>2)) return id>other;
+            if((xOrder>>8)!=(yOrder>>8)) return xOrder<yOrder;
+        }
+        if(id!=other) return box?id>other:id<other;
+        if(xOrder!=yOrder) return xOrder<yOrder;
+        uint3 u=pins[a+2].xyz,v=pins[b+2].xyz;
+        [unroll] for(uint k=0;k<3;++k) if(u[k]!=v[k]) return u[k]<v[k];
+    }
+    uint4 n=pins[a+1],m=pins[b+1];
+    uint4 l=n&0x7fffffffu,r=m&0x7fffffffu;
+    [unroll] for(uint k=0;k<4;++k) if(l[k]!=r[k]) return l[k]<r[k];
+    [unroll] for(uint k=0;k<4;++k) if(n[k]!=m[k]) return n[k]<m[k];
+    if(pins[a].z!=pins[b].z) return pins[a].z<pins[b].z;
+    if(p.drivers!=0)
+    {
+        uint4 u=pins[a+3],v=pins[b+3];
+        [unroll] for(uint k=0;k<4;++k) if(u[k]!=v[k]) return u[k]<v[k];
+    }
+    return false;
+}
+#include "SurfaceIncidence.slangh"
+float3 gatherContacts(uint v,float count,float3 sum)
+{
+    uint head=p.n+v/4,k=v&3;
+    uint link=delta[head][k];
+    if(link==0) return sum;
+    if((link>>31)==0)
+    {
+        link=orderIncidence(link);
+        delta[head][k]=link|0x80000000u;
+    }
+    else link&=0x7fffffffu;
+    precise float massScale=state[2*p.n+v].w*count;
+    precise float3 value=sum;
+    while(link!=0)
+    {
+        uint i=(link-1)/3,at=rowIndex(i);
+        float weight=(pins[at].x>>31)!=0?asfloat(pins[at+2][(link-1)%3]):1.f;
+        precise float factor=weight*massScale;
+        precise float3 term=loadShift(i)*factor;
+        value=value+term;
+        link=nextLink(link);
+    }
+    return value;
+}
+#endif
 #ifdef PX_SURFACE_DYNAMIC
 void solve(uint i,out Delta result)
 {
@@ -424,6 +541,9 @@ void solve(uint i)
 {
 #endif
     if(i>=p.slots || i>=pins[0].x) return;
+#ifndef PX_SURFACE_DYNAMIC
+    if(p.stage==7 && orderedContacts()) saveShift(i,0);
+#endif
     uint at=rowIndex(i);
     uint4 item=pins[at];
     bool isFace=(item.x&0x80000000u)!=0;
@@ -561,6 +681,12 @@ void solve(uint i)
         result.linear=dv;
         result.angular=dw;
     }
+#else
+    if(orderedContacts())
+    {
+        saveShift(i,shift);
+        return;
+    }
 #endif
     [unroll] for(uint k=0;k<3;++k)
     {
@@ -607,6 +733,7 @@ void main(uint3 id:SV_DispatchThreadID)
     }
     if(p.stage==8) { advanceMotion(i); return; }
     if(p.stage==9) { updateRoundCenter(i); return; }
+    if(p.stage==10) { if(orderedContacts()) linkContacts(i); return; }
     if(p.stage>=6) { solve(i); return; }
     if(p.stage<3)
     {
@@ -622,6 +749,7 @@ void main(uint3 id:SV_DispatchThreadID)
     float4 value=asfloat(delta[i]);
     if(value.w!=0)
     {
+        if(orderedContacts()) value.xyz=gatherContacts(i,value.w,value.xyz);
         float3 dx=value.xyz*(1.f/value.w);
         float3 pos=state[i].xyz+dx;
         float3 vel=fma(dx,(1.f/p.dt).xxx,state[p.n+i].xyz);

@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+// Bottom-up merge sort. Only the vertex owner mutates its list. Equal
+// keys contribute identical values, independent of the append order.
+uint orderIncidence(uint root)
+{
+    if(root==0) return 0;
+    for(uint span=1;;span*=2)
+    {
+        uint cursor=root,tail=0,runs=0;
+        while(cursor!=0)
+        {
+            ++runs;
+            uint left=cursor,remain=0;
+            while(cursor!=0 && remain<span) { cursor=nextLink(cursor); ++remain; }
+            uint right=cursor,other=span;
+            while(remain!=0 || (right!=0 && other!=0))
+            {
+                bool take=remain!=0;
+                if(take && right!=0 && other!=0) take=before(left,right);
+                uint chosen=take?left:right;
+                if(take) { left=nextLink(left); --remain; }
+                else { right=nextLink(right); --other; }
+                if(tail!=0) setNextLink(tail,chosen);
+                else root=chosen;
+                tail=chosen;
+            }
+            cursor=right;
+        }
+        setNextLink(tail,0);
+        if(runs==1) break;
+    }
+    return root;
+}

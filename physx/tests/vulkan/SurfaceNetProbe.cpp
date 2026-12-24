@@ -32,7 +32,7 @@ using Context=PxVulkanContext;
 bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 index,PxU32 mode,bool filtered,FILE* out)
 {
     const PxU32 n=25,kind=surfaceScenario(index);
-    const bool masked=index==38 || index==39;
+    const bool masked=index==14 || index==19 || index==27 || index==38 || index==39 || index==45;
     PxSceneDesc desc(sdk.getTolerancesScale());
     desc.cpuDispatcher=&cpu;
     desc.filterShader=PxDefaultSimulationFilterShader;
@@ -139,8 +139,10 @@ int main(int argc,char** argv)
     const PxU32 index=!std::strcmp(argv[3],"net")?7u:!std::strcmp(argv[3],"boxnet")?17u:
                       !std::strcmp(argv[3],"hullnet")?25u:!std::strcmp(argv[3],"tilesnet")?33u:
                       !std::strcmp(argv[3],"heightnet")?35u:!std::strcmp(argv[3],"masktilesnet")?38u:
-                      !std::strcmp(argv[3],"maskheightnet")?39u:0u;
-    if(!index || (filtered && index>17)) return 1;
+                      !std::strcmp(argv[3],"maskheightnet")?39u:!std::strcmp(argv[3],"masknet")?14u:
+                      !std::strcmp(argv[3],"maskboxnet")?19u:!std::strcmp(argv[3],"maskhullnet")?27u:
+                      !std::strcmp(argv[3],"fieldnet")?43u:!std::strcmp(argv[3],"maskfieldnet")?45u:0u;
+    if(!index || (filtered && index!=7 && index!=17)) return 1;
     PxDefaultAllocator allocator;
     PxDefaultErrorCallback error;
     auto* foundation=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,error);

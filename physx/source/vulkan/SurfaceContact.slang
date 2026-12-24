@@ -40,37 +40,11 @@ bool before(uint a,uint b)
     if(x.z!=y.z) return x.z<y.z;
     return x.w<y.w;
 }
-// Bottom-up merge sort. Only the vertex owner mutates its list. Equal
-// keys contribute identical values, independent of the append order.
+void setNextLink(uint link,uint value) { delta[address(link)]=value; }
+#include "SurfaceIncidence.slangh"
 uint ordered(uint v)
 {
-    uint root=delta[head(v)];
-    if(root==0) return 0;
-    for(uint span=1;;span*=2)
-    {
-        uint cursor=root,tail=0,runs=0;
-        while(cursor!=0)
-        {
-            ++runs;
-            uint left=cursor,remain=0;
-            while(cursor!=0 && remain<span) { cursor=nextLink(cursor); ++remain; }
-            uint right=cursor,other=span;
-            while(remain!=0 || (right!=0 && other!=0))
-            {
-                bool take=remain!=0;
-                if(take && right!=0 && other!=0) take=before(left,right);
-                uint chosen=take?left:right;
-                if(take) { left=nextLink(left); --remain; }
-                else { right=nextLink(right); --other; }
-                if(tail!=0) delta[address(tail)]=chosen;
-                else root=chosen;
-                tail=chosen;
-            }
-            cursor=right;
-        }
-        delta[address(tail)]=0;
-        if(runs==1) break;
-    }
+    uint root=orderIncidence(delta[head(v)]);
     delta[head(v)]=root;
     return root;
 }

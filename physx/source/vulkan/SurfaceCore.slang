@@ -74,6 +74,6 @@ void main(uint3 tid:SV_DispatchThreadID)
         float3 anchor=mad(separation,.5f,pts[j].xyz);
         float3 w=terrainWeights(t,anchor);
         precise float pen=(pts[j].w-mat.z)+mass(movement(face.xyz,w),normal);
-        storeRow(ticket+j,0x80000000u|triangle,normal,pen,mu,w,mode,anchor);
+        storeRow(ticket+j,0x80000000u|triangle,normal,pen,mu,w,mode,anchor,j);
     }
 }

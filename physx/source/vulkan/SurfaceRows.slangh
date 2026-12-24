@@ -80,14 +80,14 @@ uint terrainBase() { return topologyBase()+p.hullWords; }
 uint motionBase() { return terrainBase()+5*p.terrain; }
 uint slotBase() { return motionBase()+5*p.drivers; }
 uint rowIndex(uint i) { return slotBase()+i*((p.faceShapes!=0?3:2)+(p.drivers!=0?1:0)); }
-void storeRow(uint ticket,uint j,float3 normal,float pen,float mu,float3 weights,uint mode,float3 anchor)
+void storeRow(uint ticket,uint j,float3 normal,float pen,float mu,float3 weights,uint mode,float3 anchor,uint ordinal=0)
 {
     if(!isfinite(pen) || !isfinite(mu) || !all(isfinite(normal)) || !all(isfinite(weights))) { fail(8192); return; }
     if(ticket>=p.slots) { fail(0x4000u); return; }
     uint outAt=rowIndex(ticket);
     pins[outAt]=uint4(j,0,asuint(mu),0);
     pins[outAt+1]=asuint(float4(normal,pen));
-    if(p.faceShapes!=0) pins[outAt+2]=asuint(float4(weights,0));
+    if(p.faceShapes!=0) pins[outAt+2]=uint4(asuint(weights),ordinal);
     if(p.drivers!=0)
     {
         uint index=mode>>2;

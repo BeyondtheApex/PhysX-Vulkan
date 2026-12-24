@@ -33,6 +33,10 @@ GEOMETRY = ('cuda-geometry', 'cuda-geometry-order', 'cuda-geometry-both')
 
 
 def ordered_shader(text):
+    # The diagnostic runs the old serial accumulation independently of
+    # the production incidence lists, even on devices with parallel atomics.
+    text = once(text, 'bool orderedContacts() { return p.faceShapes!=0 && p.nodes==0; }',
+                'bool orderedContacts() { return false; }')
     key = '    if(p.stage>=6) { solve(i); return; }'
     return once(text, key, r"""    if(p.stage==7)
     {
@@ -168,9 +172,9 @@ def report(modes, left, right):
                 different={str(m): r for m, r in zip(modes, result, strict=True) if not r['bitwise']})
 
 
-def capture(folder, base, case, modes, variant, device):
+def capture(folder, base, case, modes, variant, device, label=None):
     binary = base / variant / 'probe.exe'
-    target = folder / (variant + '.bin')
+    target = folder / ((label or variant) + '.bin')
     log = target.with_suffix('.log')
     command = [binary, target, ','.join(map(str, modes)), case]
     if variant.startswith('vk') and device is not None:
@@ -208,28 +212,56 @@ def run(args):
             raise ValueError('Executable or library modified since build')
     out.mkdir(parents=True, exist_ok=False)
     shutil.copy2(base / 'runtime.json', out)
+    compare_runs(args, base, refs, out, modes, [(name, name) for name in variants])
+
+
+def compare_runs(args, base, refs, out, modes, recordings):
+    mismatch = unstable = False
     for case in args.cases:
         folder = out / case
         folder.mkdir()
         values, files, tests = {}, {}, {}
-        for name, suffix in (('first', ''), ('repeat', '-repeat')):
-            if suffix and case.startswith('mask'):
+        for tag, suffix in (('first', ''), ('repeat', '-repeat')):
+            if suffix and case in ('masknet', 'masktilesnet', 'maskheightnet'):
                 continue
             path = refs / f'surface-{case}{suffix}-v1.ref'
             full = read(path, 128)
-            values[name] = [full[i] for i in modes]
-            files[name] = {'sha256': sha256(path.read_bytes()).hexdigest(), 'name': path.name}
-        for variant in variants:
-            values[variant], files[variant] = capture(folder, base, case, modes, variant, args.device)
-            print(case, variant, files[variant]['seconds'], 's', flush=True)
+            values[tag] = [full[i] for i in modes]
+            files[tag] = {'sha256': sha256(path.read_bytes()).hexdigest(), 'name': path.name}
+        for tag, variant in recordings:
+            values[tag], files[tag] = capture(folder, base, case, modes, variant, args.device, tag)
+            print(case, tag, files[tag]['seconds'], 's', flush=True)
         for i, name in enumerate(values):
             for peer in list(values)[:i]:
                 r = report(modes, values[name], values[peer])
                 tests[name + '-vs-' + peer] = r
+                if name.startswith('vk') and not peer.startswith('vk'):
+                    mismatch |= r['over'] != 0
+                elif name == 'vk-repeat' and peer == 'vk':
+                    unstable |= bool(r['different'])
                 print(case, name, peer, r['over'], '/', r['values'], 'max', r['peak'],
                       'not bitwise', len(r['different']), flush=True)
         (folder / 'summary.json').write_text(json.dumps(dict(case=case, modes=modes, files=files,
                                                   comparisons=tests), indent=2), encoding='utf8')
+    return 1 if unstable else 2 if mismatch else 0
+
+
+GRIDS = CASES + TERRAIN + ('net', 'masknet', 'maskboxnet', 'maskhullnet', 'fieldnet', 'maskfieldnet')
+
+
+def replay(args):
+    """Build the public probe without CUDA and compare two independent processes."""
+    out = args.output.resolve()
+    refs = args.refs.resolve(strict=True)
+    if len(set(args.cases)) != len(args.cases):
+        raise ValueError('Duplicate selection')
+    out.mkdir(parents=True, exist_ok=False)
+    build_client(args.vulkan.resolve(strict=True), out / 'vk', False)
+    manifest = {p.name: sha256(p.read_bytes()).hexdigest()
+                for p in (out / 'vk').iterdir() if p.suffix in ('.dll', '.exe')}
+    (out / 'runtime.json').write_text(json.dumps(manifest, indent=2), encoding='utf8')
+    modes = list(range(128))
+    return compare_runs(args, out, refs, out, modes, [('vk', 'vk'), ('vk-repeat', 'vk')])
 
 
 if __name__ == '__main__':
@@ -241,6 +273,12 @@ if __name__ == '__main__':
     p.add_argument('output', type=Path)
     p.add_argument('--arch', type=int)
     p.add_argument('--terrain', action='store_true', help='Also build the separate terrain controls')
+    p = sub.add_parser('replay', help='Repeat all grid modes in two fresh Vulkan processes')
+    p.add_argument('vulkan', type=Path)
+    p.add_argument('refs', type=Path)
+    p.add_argument('output', type=Path)
+    p.add_argument('--cases', nargs='+', choices=GRIDS, default=GRIDS)
+    p.add_argument('--device', type=int)
     p = sub.add_parser('run')
     p.add_argument('binaries', type=Path)
     p.add_argument('refs', type=Path)
@@ -252,5 +290,7 @@ if __name__ == '__main__':
     args = cli.parse_args()
     if args.command == 'build':
         build(args)
+    elif args.command == 'replay':
+        raise SystemExit(replay(args))
     else:
         run(args)
