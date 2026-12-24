@@ -124,6 +124,41 @@ bool SceneArticulationWrite::prepare(const SceneArticulationRead& registry,const
     return true;
 }
 
+static PxU32 motionMask(PxU32 type)
+{
+    using Write=PxArticulationGPUAPIWriteType;
+    if(type==Write::eJOINT_POSITION || type==Write::eROOT_GLOBAL_POSE) return 1;
+    if(type==Write::eJOINT_VELOCITY || type==Write::eROOT_LINEAR_VELOCITY || type==Write::eROOT_ANGULAR_VELOCITY) return 2;
+    return 0;
+}
+
+// SceneReadQueue calls wait before slot reuse and before a frame can
+// replace the live bank. Only the status and owner claims cross to the
+// host. Pose and velocity writes have already committed on the GPU.
+bool SceneArticulationWrite::wait()
+{
+    if(!SceneReadPass::wait()) return false;
+    if(!deferred) return true;
+    const auto* words=static_cast<const PxU32*>(packet.mapped);
+    if(!words[0])
+    {
+        for(PxU32 id=0;id<capacity;++id)
+        {
+            const PxU32 h=words[1+id];
+            if(!h || !words[h] || !words[h+1]) continue;
+            auto& entry=deferred->objects[id];
+            // Recycled owners are unpublished until the next simulation,
+            // which always drains this queue before replacing the bank.
+            if(!entry.published) continue;
+            entry.kinematic|=dirty;
+            deferred->needsUpdate=true;
+        }
+    }
+    --deferred->pendingMotion;
+    deferred=nullptr;
+    return true;
+}
+
 // The GPU has validated, transformed and scattered the entire batch.
 // Publish the resulting SDK mirrors for subsequent scene packing and reads.
 void SceneArticulationWrite::publish(SceneArticulationRead& registry,const Params& p,PxReal wake)
@@ -222,9 +257,9 @@ void SceneArticulationWrite::publish(SceneArticulationRead& registry,const Param
                 }
             }
         }
-        if(t==0 || t==1 || (t>=5 && t<=7)) registry.objects[id].resumeLinks=0;
-        if(t==0 || t==5) registry.objects[id].kinematic|=1;
-        if(t==1 || t==6 || t==7) registry.objects[id].kinematic|=2;
+        const PxU32 mask=motionMask(t);
+        if(mask) registry.objects[id].resumeLinks=0;
+        registry.objects[id].kinematic|=mask;
         if(registry.objects[id].kinematic) registry.needsUpdate=true;
         if(deviceOnly) continue;
         d.setDataDirty(true);
@@ -237,10 +272,7 @@ bool SceneArticulationWrite::submit(SceneArticulationRead& registry,const PxVulk
 {
     constexpr PxU32 strides[]={1,1,1,1,1,7,3,3,3,3,8,4,4,8};
     const PxU32 t=PxU32(r.type),limit=ctx.properties.limits.maxStorageBufferRange;
-    // Pose and velocity edits also dirty the scene's host-side kinematic
-    // selection. Other resident channels commit entirely on the device.
-    if(asynchronous && (!registry.state || !r.signal || r.completionStatus || t<2 || (t>=5 && t<=7)))
-        return false;
+    if(asynchronous && (!registry.state || !r.signal || r.completionStatus)) return false;
     if(t>=PX_ARRAY_SIZE(strides) || !r.indices || !r.data || r.indices==r.data || !r.count ||
        !r.dataBytes || r.indexBytes>limit || r.dataBytes>limit || (r.indexOffset&3) || (r.dataOffset&3) ||
        r.indexOffset>r.indexBytes || r.count>(r.indexBytes-r.indexOffset)/4 || r.dataOffset>r.dataBytes ||
@@ -290,7 +322,18 @@ bool SceneArticulationWrite::submit(SceneArticulationRead& registry,const PxVulk
         vkCmdDispatch(cmd,width,height,1);
         vkCmdPipelineBarrier(cmd,compute,p.stage?all:compute,0,1,&barrier,0,nullptr,0,nullptr);
     }
-    if(asynchronous) return submitRead(r.wait,r.signal);
+    if(asynchronous)
+    {
+        if(!submitRead(r.wait,r.signal)) return false;
+        dirty=motionMask(t);
+        if(dirty)
+        {
+            capacity=p.capacity;
+            deferred=&registry;
+            ++registry.pendingMotion;
+        }
+        return true;
+    }
     if(!submitAndWait(r.wait,r.signal)) return false;
     const PxU32 status=*static_cast<const PxU32*>(packet.mapped);
     if(r.completionStatus) *r.completionStatus=status;

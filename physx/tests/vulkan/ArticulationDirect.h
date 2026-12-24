@@ -122,17 +122,15 @@ template<PxU32 Width> struct DirectAPI
         if constexpr(std::is_same_v<T,Write::Enum>)
         {
 #ifdef TEST_ARTICULATION_SUBMIT_WRITE
-            if((type>=Write::eJOINT_FORCE && type<=Write::eJOINT_TARGET_POSITION) || type>=Write::eLINK_FORCE)
-            {
-                r.statusOffset=sizeof(Block)-4;
-                r.signal=signal;
-                static_cast<PxU32*>(buf.mapped)[Width-1]=PX_MAX_U32;
-                Block expected=p;
-                expected.data[Width-1]=0;
-                return PxSubmitVulkanArticulationWrite(scene,ctx,r) && consume(expected);
-            }
-#endif
+            r.statusOffset=sizeof(Block)-4;
+            r.signal=signal;
+            static_cast<PxU32*>(buf.mapped)[Width-1]=PX_MAX_U32;
+            Block expected=p;
+            expected.data[Width-1]=0;
+            if(!PxSubmitVulkanArticulationWrite(scene,ctx,r) || !consume(expected)) return false;
+#else
             if(!PxSetVulkanArticulationData(scene,ctx,r)) return false;
+#endif
         }
         else if constexpr(std::is_same_v<T,Read::Enum>)
         {

@@ -61,11 +61,13 @@ class SceneArticulationRead final : public SceneReadQueue<SceneArticulationReadS
     PxTransform publishWorld(const PxsBodyCore&,const PxTransform&);
     PxVec3 uploadedGravity{PxZero};
     PxU64 generation=0;
+    PxU32 pendingMotion=0;
     bool needsUpdate=false;
     PxU32 freeHead=PX_MAX_U32;
     PxArticulationGPUAPIMaxCounts limits;
 public:
     explicit SceneArticulationRead(Context& context) : SceneReadQueue(context) {}
+    bool hasPendingMotion() const { return pendingMotion!=0; }
     bool track(Sc::ArticulationSim&,bool added);
     void rememberMass(Sc::ArticulationSim&,const PxsBodyCore&);
     void rememberFrame(Sc::ArticulationSim&,const PxsBodyCore&);

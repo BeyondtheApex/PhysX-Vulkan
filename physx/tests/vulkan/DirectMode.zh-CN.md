@@ -23,7 +23,7 @@
 
 ## 异步命令
 
-Direct 预热后，使用 PxSubmitVulkanArticulationWrite 提交关节力、驱动速度与位置、连杆力与力矩及四类肌腱数据。新树需要先完成一次仿真。必须提供独立状态字、二进制完成信号，completionStatus 置空。返回 false 表示未提交。返回 true 时等信号后读取状态，非零整批拒绝。提交之间同队列有序，模拟及销毁回收在途资源。姿态和速度暂用同步入口。
+Direct 预热后，使用 PxSubmitVulkanArticulationWrite 提交关节位置和速度、根位姿和线角速度、关节力、驱动速度与位置、连杆力与力矩及四类肌腱数据。新树需要先完成一次仿真。必须提供独立状态字、二进制完成信号，completionStatus 置空。返回 false 表示未提交。返回 true 时等信号后读取状态，非零整批拒绝。提交之间同队列有序，模拟及销毁回收在途资源。姿态和速度需要显式 eUPDATE_KINEMATIC 或下一步模拟传播到子连杆。异步计算遇到未处理完的运动编辑会返回 false。
 
 ## 回归
 

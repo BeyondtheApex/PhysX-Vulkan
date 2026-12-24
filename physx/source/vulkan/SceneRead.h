@@ -58,10 +58,11 @@ public:
         // SceneReadPass drains each fence before destroying its packet.
         while(head) { auto* slot=pop(); PX_DELETE(slot); }
     }
-    bool wait()
+    bool wait(bool block=true)
     {
         while(head)
         {
+            if(!block && head->pass.busy()) return false;
             if(!head->pass.wait()) return false;
             if(head==tail) break;
             auto* slot=pop();

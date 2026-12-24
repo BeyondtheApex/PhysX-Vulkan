@@ -14,10 +14,13 @@ class SceneArticulationWrite final : public SceneReadPass
         PxU32 width,items,stage;
     };
     bool init();
+    SceneArticulationRead* deferred=nullptr;
+    PxU32 capacity=0,dirty=0;
     bool prepare(const SceneArticulationRead&,const Params&,bool asynchronous);
     void publish(SceneArticulationRead&,const Params&,PxReal wake);
 public:
     explicit SceneArticulationWrite(Context& ctx) : SceneReadPass(ctx) {}
+    bool wait();
     bool submit(SceneArticulationRead&,const PxVulkanArticulationWrite&,PxReal wake,bool asynchronous);
 };
 } }

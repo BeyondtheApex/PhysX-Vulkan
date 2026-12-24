@@ -356,6 +356,9 @@ public:
     bool updateTrees(NpScene& scene,PxVulkanContext* context,const PxVulkanArticulationCompute* request,bool asynchronous)
     {
         if((request && context!=&np.ctx) || hasBroadPhaseError(bp)) return false;
+        // Simulation and synchronous computations consume the exact dirty
+        // selection. An asynchronous read may never wait for its producer.
+        if(articulations.reader.hasPendingMotion() && !articulations.writer.wait(!asynchronous)) return false;
         if(asynchronous) return request && articulations.update.enqueue(scene,articulations.reader,sceneShapes,*request);
         return articulations.update.submit(scene,articulations.reader,sceneShapes,request);
     }

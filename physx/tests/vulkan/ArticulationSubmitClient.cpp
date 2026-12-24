@@ -532,12 +532,91 @@ struct Fixture
             std::memcpy(&v,data+words*j+2+k,4);
             return v;
         };
+        // The first two commands modify the same joint. An invalid final
+        // command must preserve both trees. Until propagation, only the
+        // root and joint channels see these changes.
+        const Write::Enum edits[]={Write::eJOINT_POSITION,Write::eJOINT_POSITION,Write::eJOINT_VELOCITY,
+            Write::eROOT_GLOBAL_POSE,Write::eROOT_LINEAR_VELOCITY,Write::eROOT_ANGULAR_VELOCITY,
+            Write::eJOINT_VELOCITY,Write::eJOINT_POSITION};
+        static_assert(PX_ARRAY_SIZE(edits)==jobs,"one command per range");
+        std::memset(data,0,4*words*jobs);
+        put(0,0,1.f); put(0,1,2.f);
+        put(1,0,.375f); put(1,1,-.25f);
+        put(2,0,1.f); put(2,1,2.f);
+        const PxTransform poses[]={PxTransform(PxIdentity),PxTransform(4.5f,.5f,0)};
+        std::memcpy(data+3*words+2,poses,sizeof(poses));
+        put(4,3,.5f);
+        put(5,5,1.f);
+        put(6,0,8.f);
+        put(7,0,8.f);
+        data[7*words+3]=0x7fc00000u;
+        if(!submitBatch(ctx,true,1,[&](bool delayed) {
+            for(PxU32 j=0;j<jobs;++j)
+            {
+                auto w=write(j,delayed);
+                w.type=edits[j];
+                if(j==6) w.count=3;
+                if(!submit(w)) return false;
+            }
+            // A dependent read-only compute must decline without waiting.
+            return !PxSubmitVulkanArticulationData(*scene,ctx,request(0,true));
+        })) return false;
+        for(PxU32 j=0;j<jobs;++j)
+            if(data[j*words]!=(j==6?1u<<25:j==7?1u<<26:0)) return false;
+        using Read=PxArticulationGPUAPIReadType;
+        auto read=[&](Read::Enum type) {
+            PxVulkanArticulationRead r;
+            r.type=type;
+            r.indices=host.buffer;
+            r.indexBytes=8;
+            r.count=2;
+            r.data=src.buffer;
+            r.dataBytes=4*words;
+            r.dataOffset=8;
+            return PxGetVulkanArticulationData(*scene,ctx,r);
+        };
+        if(!read(Read::eJOINT_POSITION) || get(0,0)!=.375f || get(0,1)!=-.25f ||
+           !read(Read::eJOINT_VELOCITY) || get(0,0)!=1.f || get(0,1)!=2.f ||
+           !read(Read::eLINK_GLOBAL_POSE) || get(0,12)==.375f || get(0,19)!=.5f || get(0,26)==.25f) return false;
+        auto update=request(0,false);
+        update.type=Op::eUPDATE_KINEMATIC;
+        update.count=1;
+        if(!PxComputeVulkanArticulationData(*scene,ctx,update) ||
+           !read(Read::eLINK_GLOBAL_POSE) || get(0,12)!=.375f || get(0,26)==.25f ||
+           PxSubmitVulkanArticulationData(*scene,ctx,request(0,true))) return false;
+        update.indexOffset=4;
+        if(!PxComputeVulkanArticulationData(*scene,ctx,update) ||
+           !read(Read::eLINK_GLOBAL_POSE) || get(0,25)!=5.5f || get(0,26)!=.25f ||
+           !read(Read::eLINK_LINEAR_VELOCITY) || get(0,4)!=1.f || get(0,9)!=.75f || get(0,10)!=3.f) return false;
+        std::puts("Articulation edit commands and independent propagation passed");
         for(PxU32 round=0;round<3;++round)
         {
             // Reuse an ID before simulation initializes its new device row.
             const bool hole=round==1;
             if(hole)
             {
+                // Consume the GPU signal via a read, but retire the SDK
+                // command slot only after the owner has been replaced.
+                auto prior=write(0,true);
+                prior.type=Write::eJOINT_POSITION;
+                prior.indices=host.buffer;
+                prior.indexOffset=4;
+                prior.count=1;
+                prior.data=src.buffer;
+                prior.signal=chain[0];
+                put(0,0,8.f);
+                if(!submit(prior)) return false;
+                PxVulkanArticulationRead verify;
+                verify.type=Read::eJOINT_POSITION;
+                verify.indices=host.buffer;
+                verify.indexOffset=4;
+                verify.indexBytes=8;
+                verify.count=1;
+                verify.data=src.buffer;
+                verify.dataBytes=4*words;
+                verify.dataOffset=16;
+                verify.wait=chain[0];
+                if(!PxGetVulkanArticulationData(*scene,ctx,verify) || get(0,2)!=8.f) return false;
                 const auto id=trees[1]->getGPUIndex();
                 scene->removeArticulation(*trees[1]);
                 if(!scene->addArticulation(*trees[1]) || trees[1]->getGPUIndex()!=id) return false;
@@ -551,14 +630,8 @@ struct Fixture
                 put(j,2,52.f);
             }
             data[4*words+3]=0x7fc00000u;
-            if(!submitBatch(ctx,round!=1,round+1,[&](bool delayed) {
+            if(!submitBatch(ctx,round!=1,round+2,[&](bool delayed) {
                 auto w=write(0,delayed);
-                for(auto type:{Write::eJOINT_POSITION,Write::eJOINT_VELOCITY,Write::eROOT_GLOBAL_POSE,
-                               Write::eROOT_LINEAR_VELOCITY,Write::eROOT_ANGULAR_VELOCITY})
-                {
-                    w.type=type;
-                    if(submit(w)) return false;
-                }
                 PxU32 untouched=123;
                 w=write(0,delayed); w.completionStatus=&untouched;
                 if(submit(w) || untouched!=123) return false;
@@ -601,7 +674,7 @@ struct Fixture
                         if(j==0 && hole) w.count=1;
                         if(j==2) w.count=3;
                         if(j==3) { w.count=2; w.indexOffset=8; }
-                        if(j==7) w.type=Write::eJOINT_TARGET_VELOCITY;
+                        if(j==7) w.type=round==2?Write::eJOINT_POSITION:Write::eJOINT_TARGET_VELOCITY;
                         if(!submit(w)) return false;
                     }
                 }
@@ -636,7 +709,8 @@ struct Fixture
         // A synchronous edit queued after an asynchronous one must win
         // without a caller-side wait between the two. Keep their inputs
         // disjoint and consume the binary signal after reading the result.
-        auto w=PxVulkanArticulationWrite();
+        PxVulkanArticulationWrite w;
+        w.type=PxArticulationGPUAPIWriteType::eJOINT_POSITION;
         w.indices=host.buffer;
         w.indexBytes=4;
         w.count=1;
@@ -654,7 +728,7 @@ struct Fixture
         w.dataOffset=12;
         if(!PxSetVulkanArticulationData(*scene,ctx,w)) return false;
         PxVulkanArticulationRead r;
-        r.type=PxArticulationGPUAPIReadType::eJOINT_FORCE;
+        r.type=PxArticulationGPUAPIReadType::eJOINT_POSITION;
         r.indices=w.indices;
         r.indexBytes=w.indexBytes;
         r.count=1;

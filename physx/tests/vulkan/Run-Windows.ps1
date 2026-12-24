@@ -348,6 +348,9 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_FEM_DETACHED_SLEEP') FemSleep fem_detached_sleep fem-detached-sleep-v1.ref 63488
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags ParticleBoundaryClient particle_boundary particle-boundary-v1.ref 40960
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_FEM_LATE_SLEEP') FemSleep fem_late_sleep fem-late-sleep-v1.ref 37888
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DEVICE_MOTION' + '/DTEST_ARTICULATION_SUBMIT_WRITE') ArticulationResidentClient articulation_residence_queued articulation-residence-v1.ref 18944 }
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DEVICE_MOTION' + '/DTEST_ARTICULATION_RESIDENT_CONTACT' + '/DTEST_ARTICULATION_SUBMIT_WRITE') ArticulationResidentClient articulation_residence_contact_queued articulation-residence-contact-v1.ref 18432 }
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DEVICE_MOTION' + '/DTEST_ARTICULATION_MASS_FRAME' + '/DTEST_ARTICULATION_SUBMIT_WRITE') ArticulationPropertyClient articulation_mass_frames_queued articulation-mass-frames-v1.ref 128000 }
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248
