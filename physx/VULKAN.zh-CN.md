@@ -1856,7 +1856,7 @@ RTX 3070 Laptop 上的验证覆盖以下范围。
 
 Windows 客户端应链接与场景相同的 PhysX 库，使用同一 PxVulkanContext。原 CUDA 工厂和 CUstream 不会自动切换。新建各工具的方式、资源归属和使用时序见 [外部客户端说明](tests/vulkan/InstalledClient/README.zh-CN.md)。纯 Vulkan 构建无需 nvcc，随 SDK 安装的 PxVulkan 开头的公开头提供工厂声明。
 
-布料可与平面、球、胶囊、盒、GPU 凸包、三角网格、高度场和 SDF 的静态或运动学形状一起模拟。运动学刚体使用 PxRigidDynamic 的 eKINEMATIC 标志和 setKinematicTarget。当前没有双向刚体反馈。网格及距离场轨迹存在原版差异，特别是 [高度场入场顺序和负样本](tests/vulkan/SurfaceKinematic.md)、[SDF 面内几何](tests/vulkan/SurfaceSdfDiagnostic.zh-CN.md)。场景中多个布料共用 maxDeformableSurfaceContacts 上限。溢出时保留上一份发布状态，减少重叠或调整场景配置后再模拟。CUDA 原始轨迹与独立修正诊断分开保存。
+布料可与平面、球、胶囊、盒、GPU 凸包、三角网格、高度场和 SDF 的静态或运动学形状一起模拟。运动学刚体使用 PxRigidDynamic 的 eKINEMATIC 标志和 setKinematicTarget。球、胶囊、盒、凸包和 SDF 可与动态刚体交换冲量，见 [回归与边界](tests/vulkan/SurfaceKinematic.md)。网格及距离场轨迹存在原版差异，特别是 [高度场入场顺序和负样本](tests/vulkan/SurfaceKinematic.md)、[SDF 面内几何](tests/vulkan/SurfaceSdfDiagnostic.zh-CN.md)。场景中多个布料共用 maxDeformableSurfaceContacts 上限。溢出时保留上一份发布状态，减少重叠或调整场景配置后再模拟。CUDA 原始轨迹与独立修正诊断分开保存。
 
 ## 仍需持续解决
 

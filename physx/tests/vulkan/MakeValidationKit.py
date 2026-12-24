@@ -60,6 +60,8 @@ def main():
         raise SystemExit("Unexpected isosurface reference size")
     if files["ref/sparse-isosurface-v2.ref"].stat().st_size != 874084:
         raise SystemExit("Unexpected sparse_isosurface reference size")
+    if files["ref/surface-dynamic-v1.ref"].stat().st_size != 453632:
+        raise SystemExit("Unexpected surface_dynamic reference size")
     devices = set()
     for program in REQUIRED_OUTPUT:
         if program == "compare":
@@ -175,7 +177,7 @@ def main():
                       ("volume-grid-stress-v1.ref", 7077888)):
         if files["ref/" + key].stat().st_size != size:
             raise SystemExit("Incomplete CUDA grid trace: " + key)
-    manifest = {"format": 72, "base": BASE, "candidate": candidate,
+    manifest = {"format": 73, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

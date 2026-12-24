@@ -32,6 +32,7 @@ public:
     bool init();
     // Record into unpublished working buffers. The caller must check error
     // and discard all work for the scene if any device stage failed.
+    bool sweep(VkCommandBuffer,const SurfaceTime&,Buffer& state,Buffer& control);
     bool prepare(VkCommandBuffer,const SurfaceTime&,Buffer& state,Buffer& control);
     bool bounds(PxU32 updates,Buffer& control);
     bool advance(bool forcePairs);

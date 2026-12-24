@@ -37,6 +37,23 @@ void SurfaceMotion::dispatch(PxU32 stage)
     surfaceBarrier(target);
 }
 
+// Pre-island bounds are read by the scene broad phase. Do not advance
+// vertices here. The final TGS iteration count is not known until wakeup.
+bool SurfaceMotion::sweep(VkCommandBuffer commands,const SurfaceTime& t,Buffer& state,Buffer& control)
+{
+    if(!commands || !pipeline || !t.n || state.size<32ull*t.n || control.size<92ull+8ull*t.n) return false;
+    const Buffer* bindings[]={&state,&control};
+    updateBindings(bindings,2);
+    p={t,0,0,0,t.dt};
+    target=commands;
+    surfaceBarrier(commands);
+    vkCmdFillBuffer(commands,control.handle,0,4,0);
+    vkCmdFillBuffer(commands,control.handle,68ull+8ull*t.n,12,PX_MAX_U32);
+    vkCmdFillBuffer(commands,control.handle,80ull+8ull*t.n,12,0);
+    dispatch(7);
+    return true;
+}
+
 bool SurfaceMotion::prepare(VkCommandBuffer commands,const SurfaceTime& t,Buffer& state,Buffer& control)
 {
     const bool tgs=(t.flags&SurfaceTime::Tgs)!=0;

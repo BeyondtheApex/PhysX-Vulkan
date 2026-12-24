@@ -127,6 +127,15 @@ void bounds(uint i,uint lane)
     if(valid) x=state[i].xyz;
     low[lane]=valid?x:float3(3.402823466e38f);
     high[lane]=valid?x:float3(-3.402823466e38f);
+    if(p.stage==7 && valid)
+    {
+        float3 v=state[p.n+i].xyz;
+        float3 y=fma(v,p.dt.xxx,x);
+        float3 z=(p.flags&8)!=0?y:fma(gravity(),(p.dt*p.dt).xxx,y);
+        if(!all(isfinite(x)) || !all(isfinite(y)) || !all(isfinite(z))) fail(64);
+        low[lane]=min(x,min(y,z));
+        high[lane]=max(x,max(y,z));
+    }
     GroupMemoryBarrierWithGroupSync();
     for(uint width=64;width!=0; width>>=1)
     {
@@ -139,13 +148,16 @@ void bounds(uint i,uint lane)
     }
     if(lane==0 && valid)
     {
-        precise float margin=float(max(1u,p.forced))*(p.offset+asfloat(status[2]));
+        precise float margin=p.stage==7?0.f:float(max(1u,p.forced))*(p.offset+asfloat(status[2]));
         float3 a=low[0]-margin,b=high[0]+margin;
         if(!all(isfinite(a)) || !all(isfinite(b))) fail(64);
+        // TGS reuses the previous contact bounds between adaptive refreshes.
+        // The island sweep must never replace those six persistent words.
+        uint dst=p.stage==7?17+2*p.n:8;
         [unroll] for(uint j=0;j<3;++j)
         {
-            InterlockedMin(status[8+j],ordered(a[j]));
-            InterlockedMax(status[11+j],ordered(b[j]));
+            InterlockedMin(status[dst+j],ordered(a[j]));
+            InterlockedMax(status[dst+3+j],ordered(b[j]));
         }
     }
 }
@@ -153,6 +165,7 @@ void bounds(uint i,uint lane)
 void main(uint3 tid:SV_DispatchThreadID,uint lane:SV_GroupIndex)
 {
     uint i=tid.x+p.row*tid.y;
+    if(p.stage==7) { bounds(i,lane); return; }
     if(p.stage==6)
     {
         if(i==0 && status[3]!=0)

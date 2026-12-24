@@ -12,6 +12,7 @@
 #include "geometry/PxCapsuleGeometry.h"
 #include "DyCpuGpuBiasCoefficient.h"
 #include "VolumeAnchors.h"
+#include "VolumeIsland.h"
 #include "NpDeformableSurface.h"
 #include "NpFactory.h"
 #include "NpActor.h"
@@ -214,8 +215,8 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
         const auto& rigid=static_cast<const PxRigidActor&>(*base);
         if(rigid.getActorFlags()&PxActorFlag::eDISABLE_SIMULATION) continue;
         const auto* body=rigid.getType()==PxActorType::eRIGID_DYNAMIC?static_cast<const NpRigidDynamic*>(&rigid):nullptr;
-        const PxFilterObjectAttributes attributes=body?
-            PxU32(PxFilterObjectType::eRIGID_DYNAMIC)|PxU32(PxFilterObjectFlag::eKINEMATIC):PxU32(PxFilterObjectType::eRIGID_STATIC);
+        PxFilterObjectAttributes attributes=body?PxU32(PxFilterObjectType::eRIGID_DYNAMIC):PxU32(PxFilterObjectType::eRIGID_STATIC);
+        if(body && (body->getCore().getFlags()&PxRigidBodyFlag::eKINEMATIC)) attributes|=PxFilterObjectFlag::eKINEMATIC;
         PxU32 driver=0;
         const PxU32 count=rigid.getNbShapes();
         PxInlineArray<PxShape*,8> shapes;
@@ -385,7 +386,8 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
     }
     return true;
 }
-bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,const SurfaceTime& time,Buffer& state,Buffer& status)
+bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,const SurfaceTime& time,
+                          Buffer& state,Buffer& status,VolumeIsland* island)
 {
     const auto& pins=actor.vulkan().pins;
     p.count=0;
@@ -397,6 +399,8 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
         if(const auto* body=pin->driver())
         {
             if(!body->getCore().getSim()) return invalid("Kinematic pin target is outside simulation.");
+            if(!(body->getCore().getFlags()&PxRigidBodyFlag::eKINEMATIC))
+                return invalid("Dynamic surface attachments are unavailable.");
             const auto* it=drivers.find(body);
             if(it==drivers.end())
             {
@@ -413,14 +417,31 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     static_assert(sizeof(HullInstance)==80,"Convex instance layout");
     p.first=1+(time.n+3)/4+p.tris+(time.n+127)/128;
     struct Motion { PxVec3 center; PxU32 locks; PxVec4 linear; PxVec3 angular; PxU32 refs; PxVec4 dx,da; };
-    static_assert(sizeof(Motion)==80,"Kinematic motion layout");
+    static_assert(sizeof(Motion)==80,"Rigid motion layout");
+    bool dynamic=false;
     PxInlineArray<Motion,8> motions;
     for(const auto* body:drivers)
     {
         const auto& c=body->getCore().getCore();
-        if(!(c.mFlags&PxRigidBodyFlag::eKINEMATIC) ||
-           !motions.pushBack(Motion{c.body2World.p,PxU32(c.lockFlags),PxVec4(c.linearVelocity,c.maxPenBias),
-                                    c.angularVelocity,0,PxVec4(0.f),PxVec4(0.f)})) return false;
+        Motion motion={c.body2World.p,PxU32(c.lockFlags),PxVec4(c.linearVelocity,c.maxPenBias),
+                       c.angularVelocity,0,PxVec4(0.f),PxVec4(0.f)};
+        if(!(c.mFlags&PxRigidBodyFlag::eKINEMATIC))
+        {
+            if(body->getCore().isSleeping())
+            {
+                motion.linear=PxVec4(0,0,0,c.maxPenBias);
+                motion.angular=PxVec3(0.f);
+            }
+            else
+            {
+                const auto node=body->getCore().getInternalIslandNodeIndex().index();
+                if(!island || node>=island->nodes() || node>=0x80000000u)
+                    return invalid("Awake surface contact body has no rigid solver slot.");
+                motion.locks=0x80000000u|node;
+                dynamic=true;
+            }
+        }
+        if(!motions.pushBack(motion)) return false;
     }
     const PxU64 motionBegin=16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*(PxU64(p.planes)+p.faceShapes)+
                       16ull*(PxU64(p.hulls)+p.hullWords+p.terrain);
@@ -433,10 +454,14 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
         dirty=maskDirty=true;
         if(!data.create(ctx,bytes,false,true)) return false;
     }
-    if(delta.size<16ull*time.n)
+    // Dynamic kernels bind the island table instead of status. Reserve a
+    // separate error word for the regular vertex pass to forward.
+    const PxU64 deltaBytes=16ull*(PxU64(time.n)+PxU32(dynamic));
+    if(deltaBytes>ctx.properties.limits.maxStorageBufferRange) return false;
+    if(delta.size<deltaBytes)
     {
         delta.destroy(device);
-        if(!delta.create(ctx,16ull*time.n,false)) return false;
+        if(!delta.create(ctx,deltaBytes,false)) return false;
     }
     const auto& geo=static_cast<const PxTriangleMeshGeometry&>(actor.getShape()->getGeometry());
     const auto& mesh=*static_cast<const Gu::TriangleMesh*>(geo.triangleMesh);
@@ -481,9 +506,20 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     const bool tgs=(time.flags&SurfaceTime::Tgs)!=0;
     const PxU32 steps=tgs?time.steps:1;
     bias.set(true,tgs,steps);
-    p={time.n,p.count,0,0,time.dt/float(steps),bias.deformableRigidAttachment,PxU32(tgs),fixedRefs,p.first,p.planes,p.slots,p.pen,p.tris,p.faceShapes,p.boxes,p.hulls,p.hullWords,p.terrain,p.records,p.fields,0,motions.size()};
+    p={time.n,p.count,0,0,time.dt/float(steps),bias.deformableRigidAttachment,PxU32(tgs),fixedRefs,p.first,p.planes,p.slots,
+       p.pen,p.tris,p.faceShapes,p.boxes,p.hulls,p.hullWords,p.terrain,p.records,p.fields,0,motions.size(),
+       dynamic?island->nodes():0,dynamic?island->slots():0};
     const Buffer* bindings[]={&state,&data,&delta,&status};
     updateBindings(bindings,4);
+    if(dynamic)
+    {
+        static const PxU32 dynamicCode[]={
+#include "SurfaceDynamic.inl"
+        };
+        if(!dynamicPass.pipeline && !dynamicPass.create(dynamicCode,sizeof(dynamicCode),sizeof(Push),4)) return false;
+        const Buffer* dynamicBindings[]={&state,&data,&delta,&island->buffer()};
+        dynamicPass.updateBindings(dynamicBindings,4);
+    }
     if(p.boxes)
     {
         static const PxU32 boxCode[]={
@@ -564,7 +600,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
         }
         vkCmdFillBuffer(target,data.handle,0,16,0);
     }
-    vkCmdFillBuffer(target,delta.handle,0,16ull*p.n,0);
+    vkCmdFillBuffer(target,delta.handle,0,deltaBytes,0);
     if(p.count) dispatch(target,0,p.count);
     if(p.planes || p.faceShapes)
     {
@@ -613,18 +649,23 @@ void SurfacePins::dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count)
     const bool indirect=stage==6 || stage==7;
     p.row=indirect?65535u*128:width*128;
     barrier(target);
-    bind(target);
-    vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+    ComputePass& pass=indirect && p.nodes?dynamicPass:*this;
+    pass.bind(target);
+    vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
     if(indirect) vkCmdDispatchIndirect(target,data.handle,4);
     else vkCmdDispatch(target,width,rows,1);
     barrier(target);
 }
-void SurfacePins::project(VkCommandBuffer target)
+void SurfacePins::count(VkCommandBuffer target)
 {
     if(!p.count && !p.planes && !p.faceShapes) return;
     // Accumulate attachment corrections before rigid contacts, as in PxgFEMClothCore.
     if(p.count) dispatch(target,1,p.count);
     if(p.planes || p.faceShapes) dispatch(target,6,1);
+}
+void SurfacePins::apply(VkCommandBuffer target)
+{
+    if(!p.count && !p.planes && !p.faceShapes) return;
     if(p.count) dispatch(target,2,p.count);
     if(p.planes || p.faceShapes) dispatch(target,7,1);
     dispatch(target,3,p.n);

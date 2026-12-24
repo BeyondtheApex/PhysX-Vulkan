@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SurfaceSimulation.h"
+#include "VolumeIsland.h"
 #include <cstring>
 namespace physx { namespace vk {
 SurfaceSimulation::~SurfaceSimulation()
@@ -52,13 +53,13 @@ void SurfaceSimulation::complete()
 }
 
 bool SurfaceSimulation::begin(NpDeformableSurface& actor,VkCommandBuffer cmd,const SurfaceTime& time,PxU32 iterations,PxU32 updates,
-                              float filter,Buffer& state,Buffer& status)
+                              float filter,Buffer& state,Buffer& status,VolumeIsland* island)
 {
     const bool tgs=(time.flags&SurfaceTime::Tgs)!=0;
     if(!iterations || !vertices || time.n!=vertices || (tgs && iterations!=time.steps) ||
        !motion.prepare(cmd,time,state,status) || (!tgs && !motion.bounds(updates,status))) return false;
     const float dt=tgs?time.dt/float(iterations):time.dt;
-    if(!pins.prepare(cmd,actor,time,state,status)) return false;
+    if(!pins.prepare(cmd,actor,time,state,status,island)) return false;
     if(single.active() && !membrane.prepare(cmd,single.plan,tgs,dt,state,single.work,status)) return false;
     if(combined.active() && !shared.prepare(cmd,combined.plan,2+PxU32(tgs),dt,state,combined.work,status)) return false;
     if(extra.active() && !bending.prepare(cmd,extra.plan,PxU32(tgs),dt,state,extra.work,status)) return false;
@@ -75,25 +76,22 @@ bool SurfaceSimulation::energy()
     if(extra.active() && !bending.average()) return false;
     return true;
 }
-bool SurfaceSimulation::record(NpDeformableSurface& actor,VkCommandBuffer cmd,const SurfaceTime& time,PxU32 iterations,PxU32 updates,
-                               PxU32 substeps,float filter,
-                               Buffer& state,Buffer& status)
+bool SurfaceSimulation::iterate(VkCommandBuffer cmd,const SurfaceTime& time,PxU32 iterations,PxU32 updates,
+                                PxU32 substeps,Buffer& status,PxU32 i,VolumeIsland* island)
 {
     const bool tgs=(time.flags&SurfaceTime::Tgs)!=0;
-    if(!begin(actor,cmd,time,iterations,updates,filter,state,status)) return false;
     const PxU32 period=updates?1+(iterations-1)/updates:0;
-    for(PxU32 i=0;i<iterations;++i)
+    if(tgs && (!motion.advance(period && i%period==0) || !motion.updateHistory() || !motion.bounds(updates,status))) return false;
+    if(collision.enabled())
     {
-        if(tgs && (!motion.advance(period && i%period==0) || !motion.updateHistory() || !motion.bounds(updates,status))) return false;
-        if(collision.enabled())
-        {
-            if(tgs || i==0) collision.update();
-            if(!collision.solve(substeps)) return false;
-        }
-        if(!energy()) return false;
-        pins.project(cmd);
-        if((tgs || i+1==iterations) && !dampStep()) return false;
+        if(tgs || i==0) collision.update();
+        if(!collision.solve(substeps)) return false;
     }
-    return motion.finalize();
+    if(!energy()) return false;
+    if(island) island->snapshot();
+    pins.count(cmd);
+    pins.apply(cmd);
+    if(island) island->apply();
+    return (!tgs && i+1!=iterations) || dampStep();
 }
 } }

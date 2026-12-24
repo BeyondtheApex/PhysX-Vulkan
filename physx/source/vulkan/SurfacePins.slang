@@ -315,6 +315,7 @@ void advanceMotion(uint i)
     if(i>=p.drivers) return;
     uint base=motionBase()+5*i;
     uint locks=pins[base].w;
+    if((locks&0x80000000u)!=0) return;
     float3 v=asfloat(pins[base+1].xyz),omega=asfloat(pins[base+2].xyz);
     if((locks&1)!=0) v.x=0;
     if((locks&2)!=0) v.y=0;
@@ -322,8 +323,15 @@ void advanceMotion(uint i)
     pins[base+3].xyz=asuint(fma(v,p.dt.xxx,asfloat(pins[base+3].xyz)));
     pins[base+4].xyz=asuint(fma(omega,p.dt.xxx,asfloat(pins[base+4].xyz)));
 }
+#ifdef PX_SURFACE_DYNAMIC
+#include "VolumeImpulse.slangh"
+void solve(uint i,out Delta result)
+{
+    result=(Delta)0;
+#else
 void solve(uint i)
 {
+#endif
     if(i>=p.slots || i>=pins[0].x) return;
     uint at=rowIndex(i);
     uint4 item=pins[at];
@@ -340,6 +348,10 @@ void solve(uint i)
     float4 n=asfloat(pins[at+1]);
     float3 v=0,omega=0,dx=0,da=0,arm=0;
     float clampPen=p.pen;
+#ifdef PX_SURFACE_DYNAMIC
+    uint body=0,sums=0;
+    float mass=0;
+#endif
     if(p.drivers!=0)
     {
         uint4 motion=pins[at+(p.faceShapes!=0?3:2)];
@@ -347,17 +359,42 @@ void solve(uint i)
         if(base!=0)
         {
             arm=asfloat(motion.xyz);
-            v=asfloat(pins[base+1].xyz);
             clampPen=max(clampPen,asfloat(pins[base+1].w));
-            omega=asfloat(pins[base+2].xyz);
-            dx=asfloat(pins[base+3].xyz);
-            da=asfloat(pins[base+4].xyz);
+#ifdef PX_SURFACE_DYNAMIC
+            uint key=pins[base].w;
+            if((key&0x80000000u)!=0)
+            {
+                uint node=key&0x7fffffffu;
+                if(node>=p.nodes) { fail(8192); return; }
+                uint slot=rigidTable[node].x;
+                if(slot==0 || slot>=p.bodies) { fail(8192); return; }
+                body=p.nodes+8*slot;
+                sums=p.nodes+8*p.bodies+2*slot;
+                float4 center=asfloat(rigidTable[body]);
+                mass=center.w;
+                arm-=center.xyz;
+                v=asfloat(rigidTable[body+4].xyz);
+                omega=asfloat(rigidTable[body+5].xyz);
+                dx=asfloat(rigidTable[body+6].xyz);
+                da=asfloat(rigidTable[body+7].xyz);
+            }
+            else
+#endif
+            {
+                v=asfloat(pins[base+1].xyz);
+                omega=asfloat(pins[base+2].xyz);
+                dx=asfloat(pins[base+3].xyz);
+                da=asfloat(pins[base+4].xyz);
+            }
         }
     }
     float3 rel=dx-movement(ids,w);
     float3 inv=float3(state[2*p.n+ids.x].w,state[2*p.n+ids.y].w,state[2*p.n+ids.z].w);
     float invDt=1.f/p.dt;
     float3 rn=wedge(arm,n.xyz);
+#ifdef PX_SURFACE_DYNAMIC
+    if(body!=0) rn=rotateResponse(body,rn);
+#endif
     float vn=inner(v,n.xyz)+inner(omega,rn);
     float cn=max(clampPen,(n.w+inner(rel,n.xyz)+inner(da,rn))*invDt)+vn;
     if(!isfinite(cn)) { fail(8192); return; }
@@ -365,6 +402,9 @@ void solve(uint i)
     {
         if(item.y==0 && cn>=0) return;
         pins[at].y=1;
+#ifdef PX_SURFACE_DYNAMIC
+        if(body!=0 && mass!=0) InterlockedAdd(rigidTable[sums].w,1);
+#endif
         [unroll] for(uint k=0;k<3;++k)
             if(inv[k]!=0 && w[k]>1.e-3f) accumulate(ids[k],3,1.f);
         return;
@@ -372,11 +412,27 @@ void solve(uint i)
     if(item.y==0) return;
     float3 masses=inv*asfloat(uint3(delta[ids.x].w,delta[ids.y].w,delta[ids.z].w));
     float unit=inner(w*w,masses);
+#ifdef PX_SURFACE_DYNAMIC
+    float deformable=unit;
+    float refs=0;
+    if(body!=0)
+    {
+        refs=float(rigidTable[sums].w);
+        unit=fma(refs,sq(rn)+mass,deformable);
+    }
+#endif
     float mult=unit>0?1.f/unit:0;
     float old=asfloat(item.w);
     float dn=max(-cn*mult,-old);
     float3 right=tangentAxis(n.xyz),up=wedge(n.xyz,right);
     float3 rt=wedge(arm,right),ru=wedge(arm,up);
+#ifdef PX_SURFACE_DYNAMIC
+    if(body!=0)
+    {
+        rt=rotateResponse(body,rt);
+        ru=rotateResponse(body,ru);
+    }
+#endif
     float2 velocity=float2(inner(v,right)+inner(omega,rt),inner(v,up)+inner(omega,ru));
     float2 ct=fma(float2(inner(right,rel)+inner(da,rt),inner(up,rel)+inner(da,ru)),invDt.xx,velocity);
     precise float3 tangentVel=fma(right,ct.xxx,up*ct.y);
@@ -386,12 +442,30 @@ void solve(uint i)
     if(len2>1.e-14f)
     {
         tangent=tangentVel*rsqrt(len2);
-        float2 lt=ct*mult;
+        float2 inverse=mult.xx;
+#ifdef PX_SURFACE_DYNAMIC
+        if(body!=0)
+        {
+            float2 response=fma(refs.xx,float2(sq(rt),sq(ru))+mass,deformable.xx);
+            inverse=select(response>0,1.f/response,float2(0));
+        }
+#endif
+        float2 lt=ct*inverse;
         df=-min(sqrt(fma(lt.x,lt.x,lt.y*lt.y)),asfloat(item.z)*abs(dn));
     }
     precise float3 shift=-fma(n.xyz,dn.xxx,tangent*df)*p.dt;
     if(!isfinite(old+dn) || !isfinite(unit) || !all(isfinite(shift))) { fail(8192); return; }
     pins[at].w=asuint(old+dn);
+#ifdef PX_SURFACE_DYNAMIC
+    if(body!=0 && mass!=0)
+    {
+        // The common island pass divides by the number of counted rows.
+        precise float3 torque=fma(rt,inner(tangent,right).xxx,ru*inner(tangent,up));
+        result.row=sums;
+        result.linear=fma(n.xyz,dn.xxx,tangent*df)*mass*refs;
+        result.angular=fma(rn,dn.xxx,torque*df)*refs;
+    }
+#endif
     [unroll] for(uint k=0;k<3;++k)
     {
         float factor=w[k]*masses[k];
@@ -402,6 +476,15 @@ void solve(uint i)
 void main(uint3 id:SV_DispatchThreadID)
 {
     uint i=id.x+p.row*id.y;
+#ifdef PX_SURFACE_DYNAMIC
+    Delta result;
+    solve(i,result);
+    if(p.stage==7)
+    {
+        if(p.slots<32) publish(result);
+        else reduceDeltas(id.x&127,result);
+    }
+#else
     if(i<id.x) return;
     if(p.stage==4) { generate(i); return; }
     if(p.stage==5)
@@ -421,6 +504,11 @@ void main(uint3 id:SV_DispatchThreadID)
         return;
     }
     if(i>=p.n) return;
+    if(i==0 && p.nodes!=0)
+    {
+        uint error=delta[p.n].x;
+        if(error!=0) fail(error);
+    }
     float4 value=asfloat(delta[i]);
     if(value.w!=0)
     {
@@ -434,4 +522,5 @@ void main(uint3 id:SV_DispatchThreadID)
         state[2*p.n+i].xyz=accumulated;
     }
     delta[i]=0;
+#endif
 }

@@ -12,6 +12,7 @@ class NpScene;
 class NpRigidDynamic;
 namespace vk {
 class SceneSurfaces;
+class VolumeIsland;
 PxDeformableAttachment* createSurfacePin(const PxDeformableAttachmentData&);
 void orphanSurfacePins(NpDeformableSurface&);
 struct SurfaceMaterial;
@@ -23,7 +24,7 @@ class SurfacePins final : public ComputePass
         float dt,bias;
         PxU32 tgs,refs,first,planes,slots;
         float pen;
-        PxU32 tris,faceShapes,boxes,hulls,hullWords,terrain,records,fields,words,drivers;
+        PxU32 tris,faceShapes,boxes,hulls,hullWords,terrain,records,fields,words,drivers,nodes,bodies;
     } p={};
     struct Primitive { PxVec4 origin,rotation; float friction; PxU32 mode; float rest,radius; PxVec4 dimensions; };
     struct Face { PxU32 x,y,z; float mu; };
@@ -32,7 +33,7 @@ class SurfacePins final : public ComputePass
     struct HullInstance { Primitive shape; PxQuat rotation; };
     ConvexHulls hulls;
     PxArray<HullInstance> hullShapes;
-    ComputePass boxPass,hullPass,terrainPass,fieldPass;
+    ComputePass boxPass,hullPass,terrainPass,fieldPass,dynamicPass;
     SceneSurfaces* surfaces=nullptr;
     struct TerrainCache final : SceneMeshes, PxUserAllocated
     {
@@ -49,16 +50,18 @@ class SurfacePins final : public ComputePass
     Buffer data,delta;
     void dispatch(VkCommandBuffer,PxU32 stage,PxU32 count);
 public:
-    explicit SurfacePins(Context& context):ComputePass(context),boxPass(context),hullPass(context),terrainPass(context),fieldPass(context) {}
+    explicit SurfacePins(Context& context):ComputePass(context),boxPass(context),hullPass(context),terrainPass(context),
+                                           fieldPass(context),dynamicPass(context) {}
     ~SurfacePins() { PX_DELETE(cache); data.destroy(device); delta.destroy(device); }
     bool capture(NpScene&,SceneSurfaces&,NpDeformableSurface&,const PxArray<float>&,const PxArray<SurfaceMaterial>&);
-    bool prepare(VkCommandBuffer,NpDeformableSurface&,const SurfaceTime&,Buffer&,Buffer&);
+    bool prepare(VkCommandBuffer,NpDeformableSurface&,const SurfaceTime&,Buffer&,Buffer&,VolumeIsland* island=nullptr);
     VkBuffer rigidCounts() const { return p.planes || p.faceShapes ? data.handle : VK_NULL_HANDLE; }
     void publish()
     {
         if(p.planes || p.faceShapes) dirty=maskDirty=false;
         if(cache && !cache->publish()) { PX_DELETE(cache); }
     }
-    void project(VkCommandBuffer);
+    void count(VkCommandBuffer);
+    void apply(VkCommandBuffer);
 };
 } }

@@ -9,7 +9,7 @@ struct Push
     uint tgs,refs;
     uint first,planes,slots;
     float pen;
-    uint tris,faceShapes,boxes,hulls,hullWords,terrain,records,fields,words,drivers;
+    uint tris,faceShapes,boxes,hulls,hullWords,terrain,records,fields,words,drivers,nodes,bodies;
 };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<float4> state;
@@ -21,8 +21,13 @@ struct Push
 #else
 [[vk::binding(2,0)]] RWStructuredBuffer<uint4> delta;
 #endif
+#ifdef PX_SURFACE_DYNAMIC
+[[vk::binding(3,0)]] RWStructuredBuffer<uint4> rigidTable;
+void fail(uint bit) { InterlockedOr(delta[p.n].x,bit); }
+#else
 [[vk::binding(3,0)]] RWStructuredBuffer<uint> status;
 void fail(uint bit) { InterlockedOr(status[0],bit); }
+#endif
 float3 point(float3 x,float3 y,float3 z,float3 weights)
 {
     return fma(z,weights.z.xxx,fma(x,weights.x.xxx,y*weights.y));
@@ -66,7 +71,8 @@ void storeRow(uint ticket,uint j,float3 normal,float pen,float mu,float3 weights
         uint index=mode>>2;
         if(index>p.drivers) { fail(8192); return; }
         uint base=index!=0?motionBase()+5*(index-1):0;
-        float3 arm=base!=0?anchor-asfloat(pins[base].xyz):float3(0);
+        // Dynamic lever arms use the center from the rigid solver snapshot.
+        float3 arm=base!=0?((pins[base].w&0x80000000u)!=0?anchor:anchor-asfloat(pins[base].xyz)):float3(0);
         pins[outAt+(p.faceShapes!=0?3:2)]=uint4(asuint(arm),base);
     }
 }

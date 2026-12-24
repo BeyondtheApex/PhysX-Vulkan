@@ -13,9 +13,9 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parent
-PROGRAMS = ("sparse_isosurface.exe", "isosurface.exe", "surface_kinematic_attachment.exe", "surface_kinematic.exe", "sdf_builder.exe", "skinning.exe", "anisotropy.exe", "smoothing.exe", "array_converter.exe", "particle_client.exe", "bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
+PROGRAMS = ("surface_dynamic.exe", "sparse_isosurface.exe", "isosurface.exe", "surface_kinematic_attachment.exe", "surface_kinematic.exe", "sdf_builder.exe", "skinning.exe", "anisotropy.exe", "smoothing.exe", "array_converter.exe", "particle_client.exe", "bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
             "PhysXFoundation_64.dll", "PhysXCooking_64.dll")
-REFERENCES = ("sparse-isosurface-v2.ref", "isosurface-v1.ref", "surface-kinematic-attachment-v1.ref", "surface-kinematic-v1.ref", "sdf-builder-v1.ref", "deformable-skinning-v1.ref", "anisotropy-v1.ref", "smoothing-v1.ref", "array-converter-v1.ref", "particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "surface-membrane-v1.ref", "surface-shell-v1.ref", "surface-scene-v1.ref", "surface-contact-v1.ref", "surface-self-v1.ref", "surface-pair-v1.ref", "surface-pair-near-v1.ref", "surface-stitch-v1.ref", "surface-patch-v1.ref", "surface-world-v1.ref", "surface-static-v1.ref", "surface-offset-v1.ref", "surface-floor-v1.ref", "surface-corner-v1.ref", "surface-corner-repeat-v1.ref", "surface-ball-v1.ref", "surface-net-v1.ref", "surface-net-repeat-v1.ref", "surface-far-v1.ref", "surface-capsule-v1.ref",
+REFERENCES = ("surface-dynamic-v1.ref", "sparse-isosurface-v2.ref", "isosurface-v1.ref", "surface-kinematic-attachment-v1.ref", "surface-kinematic-v1.ref", "sdf-builder-v1.ref", "deformable-skinning-v1.ref", "anisotropy-v1.ref", "smoothing-v1.ref", "array-converter-v1.ref", "particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "surface-membrane-v1.ref", "surface-shell-v1.ref", "surface-scene-v1.ref", "surface-contact-v1.ref", "surface-self-v1.ref", "surface-pair-v1.ref", "surface-pair-near-v1.ref", "surface-stitch-v1.ref", "surface-patch-v1.ref", "surface-world-v1.ref", "surface-static-v1.ref", "surface-offset-v1.ref", "surface-floor-v1.ref", "surface-corner-v1.ref", "surface-corner-repeat-v1.ref", "surface-ball-v1.ref", "surface-net-v1.ref", "surface-net-repeat-v1.ref", "surface-far-v1.ref", "surface-capsule-v1.ref",
     "surface-maskplane-v1.ref", "surface-maskball-v1.ref", "surface-maskcapsule-v1.ref", "surface-masknet-v1.ref",
     "surface-box-v1.ref", "surface-tilt-v1.ref", "surface-boxnet-v1.ref", "surface-maskbox-v1.ref", "surface-maskboxnet-v1.ref", "surface-boxnet-repeat-v1.ref", "surface-maskboxnet-repeat-v1.ref",
     "surface-hull-v1.ref", "surface-prism-v1.ref", "surface-cap-v1.ref", "surface-hullnet-v1.ref", "surface-maskprism-v1.ref", "surface-maskhullnet-v1.ref", "surface-hullnet-repeat-v1.ref", "surface-maskhullnet-repeat-v1.ref", "surface-cap-repeat-v1.ref",
@@ -23,6 +23,7 @@ REFERENCES = ("sparse-isosurface-v2.ref", "isosurface-v1.ref", "surface-kinemati
     "surface-maskduo-v1.ref", "surface-masktrio-v1.ref", "surface-maskself-v1.ref", "surface-maskreset-v1.ref", "surface-maskcontrol-v1.ref", "surface-grid-v1.ref", "surface-grid-repeat-v1.ref", "surface-layers-v1.ref", "surface-layers-repeat-v1.ref", "surface-motion-v1.ref", "surface-damping-v1.ref", "volume-motion-v1.ref", "volume-elastic-v1.ref", "volume-voxel-v1.ref", "volume-v2.ref", "volume-reports-v1.ref", "volume-sleep-v2.ref", "volume-targets-v1.ref", "volume-stress-v1.ref", "volume-scene-stress-v1.ref", "volume-limit-v1.ref", "volume-tree-v1.ref", "volume-pair-v2.ref", "volume-floor-v1.ref", "volume-sphere-v1.ref", "volume-blend-v1.ref", "volume-static-filter-v1.ref", "volume-capsule-v1.ref", "volume-box-v1.ref", "volume-hull-v1.ref", "volume-hull-pair-v1.ref", "volume-mesh-v1.ref", "volume-field-v1.ref", "volume-interior-v1.ref", "volume-sdf-v1.ref", "volume-sdf-pair-v1.ref", "volume-kinematic-v1.ref", "volume-compound-v1.ref", "volume-dynamic-v1.ref", "volume-moving-v1.ref", "volume-tet-pair-v1.ref", "volume-tet-pair-repeat-v1.ref", "volume-anchor-pair-v1.ref", "volume-anchor-v1.ref", "volume-anchor-identity-v1.ref", "volume-anchor-retain-v1.ref", "volume-driver-filter-v1.ref", "volume-driver-field-mask-v1.ref", "volume-sdf-material-v1.ref", "sdf-texture-v1.ref", "volume-response-v1.ref", "volume-filter-v1.ref", "volume-filter-reports-v1.ref", "volume-self-v1.ref", "volume-self-reports-v1.ref", "volume-grid-v1.ref", "volume-grid-reports-v1.ref", "volume-grid-stress-v1.ref")
 PARTICLE_CHECKS = ("Surface plane rollback: 16 overflows, public buffers and retry verified",
                    "Surface ground reflections: 90112 values identical under eight sign masks",
+                   "Surface shared dynamic capsule: exact capacity, unpublished pose and retry passed",
                    "Surface rigid scene capacity: PGS and TGS shared limits, rollback and retry passed",
                    "Surface terrain pairs: 14 exact fits, 14 overflows and retries verified",
                    "Surface height rollback: 16 exact fits, 16 overflows and retries verified",
@@ -116,6 +117,7 @@ REQUIRED_OUTPUT = {
     "surface_kinematic_attachment": ('surface-kinematic-attachment values=118784 over=0 max=',),
     "isosurface": ('Isosurface high-z diagnostic Vulkan 54 vertices 104 triangles', 'Isosurface cloud: 74528 components', 'Isosurface full:', 'Isosurface topology errors '),
     "sparse_isosurface": ('SparseIsosurface high-z diagnostic Vulkan 54 vertices 104 triangles', 'Sparse non-cubic subgrids 16 sphere vertices 50 triangles 96', 'SparseIsosurface full:', 'SparseIsosurface topology errors '),
+    "surface_dynamic": ('Dynamic surface 0/113408 above 1e-5', 'Dynamic shape 106 0/14592', 'Dynamic shape 110 0/25856'),
     "smoothing": ("Smoothing fine grid diagnostic Vulkan", "Smoothing cloud: 28944 components", "Smoothing full: 55584 components,", " 0 outliers,"),
     "array_converter": ("Array converter: 6 packed streams, guards and bit patterns passed",),
     "particle_client": ("Renderer device: shared particle buffers and queue lifetime passed", "Diffuse full advection TGS:", "Installed PhysX Vulkan particle client passed"),
@@ -329,7 +331,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 72 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 73 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     if data["sha256"]["ref/volume-anchor-v1.ref"] != data["sha256"]["ref/volume-anchor-retain-v1.ref"]:
         raise SystemExit("Recheck CUDA world tetrahedron release behavior")
@@ -370,6 +372,7 @@ def main():
         ("surface_kinematic_attachment", [ROOT / "bin/surface_kinematic_attachment.exe", "../ref/surface-kinematic-attachment-v1.ref", *device]),
         ("isosurface", [ROOT / "bin/isosurface.exe", "../ref/isosurface-v1.ref", *device]),
         ("sparse_isosurface", [ROOT / "bin/sparse_isosurface.exe", "../ref/sparse-isosurface-v2.ref", *device]),
+        ("surface_dynamic", [ROOT / "bin/surface_dynamic.exe", "../ref/surface-dynamic-v1.ref", *device]),
         ("smoothing", [ROOT / "bin/smoothing.exe", "../ref/smoothing-v1.ref", *device]),
         ("array_converter", [ROOT / "bin/array_converter.exe", "../ref/array-converter-v1.ref", *device]),
         ("particle_client", [ROOT / "bin/particle_client.exe", "particle-scene-v4.trace", *device]),

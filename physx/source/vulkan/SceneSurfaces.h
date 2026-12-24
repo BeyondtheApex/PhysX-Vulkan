@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-#include "foundation/PxSimpleTypes.h"
+#include "TgsBodies.h"
 #include <vulkan/vulkan.h>
 
 namespace physx {
@@ -8,8 +8,15 @@ class NpDeformableSurface;
 class NpScene;
 namespace vk {
 class SceneSDF;
-class SceneSurfaces
+class VolumeIsland;
+class SceneSurfaces final : public IslandIterations
 {
+    VolumeIsland* bridge=nullptr;
+    VkCommandBuffer target=VK_NULL_HANDLE;
+    bool dynamic=false;
+    void beforeInternal() override {}
+    bool iterate(PxU32) override;
+    bool finishIterations() override;
     struct Frame;
     struct Group;
     bool recorded=false;
@@ -24,7 +31,11 @@ public:
     SceneSurfaces& operator=(const SceneSurfaces&)=delete;
     ~SceneSurfaces();
     void remove(NpDeformableSurface&);
-    bool capture(NpScene&,NpDeformableSurface&,bool tgs,float dt);
+    bool capture(NpScene&,NpDeformableSurface&,bool tgs,float dt,bool dynamicBodies);
+    bool hasDynamics() const { return active() && dynamic; }
+    bool pending() const { return target!=VK_NULL_HANDLE; }
+    PxU32 positionIterations() const;
+    bool couple(TgsBodies&,PxU32 positions,PxU32 velocities,bool forces);
     bool active() const { return frame || group; }
     bool run(PxU32& error);
 };

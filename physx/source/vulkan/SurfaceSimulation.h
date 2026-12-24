@@ -9,6 +9,7 @@
 #include "SurfaceDamping.h"
 
 namespace physx { namespace vk {
+class VolumeIsland;
 class SurfaceSimulation
 {
     PX_NOCOPY(SurfaceSimulation)
@@ -48,12 +49,13 @@ public:
         return collision.filters(&body,1,reset);
     }
     void publish() { pins.publish(); collision.publish(); }
-    void pinStep(VkCommandBuffer cmd) { pins.project(cmd); }
+    void countPins(VkCommandBuffer cmd) { pins.count(cmd); }
+    void applyPins(VkCommandBuffer cmd) { pins.apply(cmd); }
     VkBuffer rigidCounts() const { return pins.rigidCounts(); }
-    bool begin(NpDeformableSurface&,VkCommandBuffer,const SurfaceTime&,PxU32 iterations,PxU32 updates,float filter,Buffer&,Buffer&);
+    bool begin(NpDeformableSurface&,VkCommandBuffer,const SurfaceTime&,PxU32 iterations,PxU32 updates,float filter,Buffer&,Buffer&,VolumeIsland* island=nullptr);
     bool energy();
     bool dampStep() { return damping.plane() && damping.bend() && damping.apply(); }
-    bool record(NpDeformableSurface&,VkCommandBuffer,const SurfaceTime&,PxU32 iterations,PxU32 updates,
-                PxU32 substeps,float filter,Buffer& state,Buffer& status);
+    bool iterate(VkCommandBuffer,const SurfaceTime&,PxU32 iterations,PxU32 updates,
+                 PxU32 substeps,Buffer& status,PxU32 i,VolumeIsland* island);
 };
 } }

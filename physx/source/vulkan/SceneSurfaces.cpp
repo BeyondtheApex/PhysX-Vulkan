@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneSurfaces.h"
+#include "VolumeIsland.h"
 #include "SceneSDF.h"
 #include "SurfaceSimulation.h"
 #include "SurfaceLinks.h"
@@ -8,6 +9,8 @@
 #include "NpScene.h"
 #include "NpShape.h"
 #include "ScGpuActorSim.h"
+#include "PxsContext.h"
+#include "BpAABBManagerBase.h"
 #include "PxsSimpleIslandManager.h"
 #include "GuTriangleMesh.h"
 #include "geometry/PxTriangleMeshGeometry.h"
@@ -66,6 +69,24 @@ public:
         auto& islands=*getScene().getSimpleIslandManager();
         if(active) islands.activateNode(mNodeIndex);
         else islands.deactivateNode(mNodeIndex);
+    }
+    void isolate() { destroyLowLevelVolume(); }
+    bool update(const PxBounds3& bounds,float offset)
+    {
+        const PxU32 id=mShapeSim.getElementID();
+        auto& scene=getScene();
+        scene.getBoundsArray().setBounds(bounds,id);
+        if(!mShapeSim.isInBroadPhase())
+        {
+            auto& cache=scene.getLowLevelContext()->getTransformCache();
+            if(!cache.initEntry(id)) return false;
+            addToAABBMgr(Bp::FilterType::DEFORMABLE_SURFACE);
+            if(!mShapeSim.isInBroadPhase()) return false;
+            cache.setTransformCache(PxTransform(PxIdentity),0,id);
+        }
+        else scene.getAABBManager()->getChangedAABBMgActorHandleMap().growAndSet(id);
+        scene.updateContactDistance(id,offset);
+        return true;
     }
     bool asleep()
     {
@@ -130,7 +151,7 @@ struct SceneSurfaces::Frame : public PxUserAllocated
     PxU32 iterations=0,updates=0,mask=0;
     bool initialized=false,disableSleep=false,resetHistory=true;
     PxU32 substeps=0,base=0;
-    bool grouped=false,rebuilt=false,collide=false;
+    bool grouped=false,rebuilt=false,collide=false,gathered=false;
     float filter=0;
     float wake=0;
 
@@ -146,7 +167,7 @@ struct SceneSurfaces::Frame : public PxUserAllocated
     {
         return 96ull*state.vertices<=state.ctx.properties.limits.maxStorageBufferRange &&
                pass.createCommands() && work.create(state.ctx,96ull*state.vertices,false) &&
-               report.create(state.ctx,56,true,false,true) && control.create(state.ctx,68ull+8ull*state.vertices,false,true);
+               report.create(state.ctx,56,true,false,true) && control.create(state.ctx,92ull+8ull*state.vertices,false,true);
     }
     bool plan(NpScene& scene,PxShape& shape,bool flatten,bool self)
     {
@@ -223,7 +244,21 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         mask=initialized?PxU32(core.dirtyFlags):PxU32(Field::eALL);
         if(!initialized || state.wakeDirty) wake=core.wakeCounter;
         disableSleep=scene.getFlags().isSet(PxSceneFlag::eDISABLE_SLEEPING);
-        return iterations && dt>0 && std::isfinite(dt);
+        if(!iterations || !(dt>0) || !std::isfinite(dt)) return false;
+        gathered=false;
+        if(!owner.hasDynamics() && !scene.getNbActors(PxActorTypeFlag::eRIGID_DYNAMIC))
+        {
+            state.element->isolate();
+            return true;
+        }
+        if(!pass.begin() || !gather(pass.cmd) ||
+           !solver->simulation.integrator().sweep(pass.cmd,time,work,control)) return false;
+        const VkBufferCopy copy[]={{0,0,32},{68ull+8ull*time.n,32,24}};
+        vkCmdCopyBuffer(pass.cmd,control.handle,report.handle,2,copy);
+        if(!pass.finish()) return false;
+        PxU32 error=0;
+        gathered=check(error) && state.element->update(stepBounds,time.offset);
+        return gathered;
     }
     SurfaceStatus status={};
     PxBounds3 stepBounds=PxBounds3::empty();
@@ -273,14 +308,24 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         resetHistory=false;
         rebuilt=false;
     }
-    bool run(PxU32& error)
+    bool begin(VkCommandBuffer cmd,VolumeIsland* island)
     {
-        if(state.sleeping() && !resetHistory && !disableSleep && !state.wakeDirty && !mask) return true;
-        if(!pass.begin() || !gather(pass.cmd) ||
-           !solver->simulation.record(actor,pass.cmd,time,iterations,updates,substeps,filter,work,control)) return false;
+        return (gathered || gather(cmd)) && solver->simulation.begin(actor,cmd,time,iterations,updates,filter,work,control,island);
+    }
+    bool step(VkCommandBuffer cmd,PxU32 i,VolumeIsland* island)
+    {
+        return solver->simulation.iterate(cmd,time,iterations,updates,substeps,control,i,island);
+    }
+    bool finish(VkCommandBuffer cmd)
+    {
+        if(!solver->simulation.integrator().finalize()) return false;
         const VkBufferCopy copy={0,0,56};
-        vkCmdCopyBuffer(pass.cmd,control.handle,report.handle,1,&copy);
-        if(!pass.finish() || !check(error)) return false;
+        vkCmdCopyBuffer(cmd,control.handle,report.handle,1,&copy);
+        return true;
+    }
+    bool complete(PxU32& error)
+    {
+        if(!check(error)) return false;
         if(!pass.begin() || !state.transfer(pass.cmd,work,Field::ePOSITION_INVMASS|Field::eVELOCITY,false) ||
            !pass.finish()) return false;
         publish();
@@ -463,7 +508,7 @@ struct SceneSurfaces::Group : PxUserAllocated
         return true;
     }
     PxU64 info(PxU32 i) const { return 68ull+12ull*vertices+48ull*i; }
-    void copy(Frame& f,bool gather)
+    void copy(VkCommandBuffer cmd,Frame& f,bool gather)
     {
         const PxU64 n=f.state.vertices;
         VkBufferCopy moves[5];
@@ -473,17 +518,14 @@ struct SceneSurfaces::Group : PxUserAllocated
             const PxU64 a=16ull*field*n,b=16ull*(field*vertices+f.base);
             moves[i]={gather?a:b,gather?b:a,16ull*n};
         }
-        if(gather) vkCmdCopyBuffer(pass.cmd,f.work.handle,pool->work.handle,5,moves);
-        else vkCmdCopyBuffer(pass.cmd,pool->work.handle,f.work.handle,3,moves);
+        if(gather) vkCmdCopyBuffer(cmd,f.work.handle,pool->work.handle,5,moves);
+        else vkCmdCopyBuffer(cmd,pool->work.handle,f.work.handle,3,moves);
     }
-    bool run(PxU32& error)
+    bool begin(VkCommandBuffer cmd,VolumeIsland* island)
     {
-        if(!pass.begin()) return false;
-        const VkCommandBuffer cmd=pass.cmd;
         auto& collision=pool->collision;
         auto& control=pool->control;
         const float dt=frames[0]->time.dt/(tgs?float(iterations):1.f);
-        const PxU32 period=updates?1+(iterations-1)/updates:0;
         vkCmdFillBuffer(cmd,control.handle,0,8,0);
         for(PxU32 k=0;k<blocked.size();)
         {
@@ -494,7 +536,7 @@ struct SceneSurfaces::Group : PxUserAllocated
         for(PxU32 i=0;i<frames.size();++i)
         {
             Frame& f=*frames[i];
-            if(!f.gather(cmd) || !f.solver->simulation.begin(f.actor,cmd,f.time,iterations,updates,f.filter,f.work,f.control))
+            if((!f.gathered && !f.gather(cmd)) || !f.solver->simulation.begin(f.actor,cmd,f.time,iterations,updates,f.filter,f.work,f.control,island))
                 return false;
             const PxBounds3 b=f.initialized?f.state.bounds:
                 static_cast<const PxTriangleMeshGeometry&>(f.actor.getShape()->getGeometry()).triangleMesh->getLocalBounds();
@@ -510,63 +552,78 @@ struct SceneSurfaces::Group : PxUserAllocated
         for(auto* f:frames) bodies.pushBack(SurfaceLinks::Body{&f->actor,f->base});
         auto& links=pool->links;
         if(!links.prepare(cmd,bodies.begin(),frames.size(),vertices,dt,pool->work,control)) return false;
-        for(PxU32 i=0;i<iterations;++i)
+        return true;
+    }
+    bool step(VkCommandBuffer cmd,PxU32 i,VolumeIsland* island)
+    {
+        auto& collision=pool->collision;
+        auto& control=pool->control;
+        auto& links=pool->links;
+        const PxU32 period=updates?1+(iterations-1)/updates:0;
+        // All cloths share the refresh request. A single vertex can
+        // invalidate the cached contacts for every participant.
+        if(tgs || i==0)
         {
-            // All cloths share the refresh request. A single vertex can
-            // invalidate the cached contacts for every participant.
-            if(tgs || i==0)
+            if(tgs) for(auto* f:frames)
+                if(!f->solver->simulation.integrator().advance(period && i%period==0)) return false;
+            surfaceSync(cmd);
+            vkCmdFillBuffer(cmd,control.handle,12,4,0);
+            for(PxU32 j=0;j<frames.size();++j)
             {
-                if(tgs) for(auto* f:frames)
-                    if(!f->solver->simulation.integrator().advance(period && i%period==0)) return false;
-                surfaceSync(cmd);
-                vkCmdFillBuffer(cmd,control.handle,12,4,0);
-                for(PxU32 j=0;j<frames.size();++j)
+                const VkBufferCopy request={12,info(j)+40,4};
+                vkCmdCopyBuffer(cmd,frames[j]->control.handle,control.handle,1,&request);
+                if(i==0)
                 {
-                    const VkBufferCopy request={12,info(j)+40,4};
-                    vkCmdCopyBuffer(cmd,frames[j]->control.handle,control.handle,1,&request);
-                    if(i==0)
-                    {
-                        // Preserve per-actor row layouts. Only the first word
-                        // of each indirect header participates in the total.
-                        const VkBuffer count=frames[j]->solver->simulation.rigidCounts();
-                        const VkBufferCopy rows={0,info(j)+44,4};
-                        if(count) vkCmdCopyBuffer(cmd,count,control.handle,1,&rows);
-                        else vkCmdFillBuffer(cmd,control.handle,rows.dstOffset,4,0);
-                    }
-                }
-                collision.requests(frames.size(),tgs,i==0);
-                if(tgs)
-                {
-                    for(auto* f:frames)
-                    {
-                        const VkBufferCopy request={12,12,4};
-                        vkCmdCopyBuffer(cmd,control.handle,f->control.handle,1,&request);
-                    }
-                    for(auto* f:frames)
-                    {
-                        SurfaceMotion& m=f->solver->simulation.integrator();
-                        if(!m.updateHistory() || !m.bounds(updates,f->control)) return false;
-                    }
+                    // Preserve per-actor row layouts. Only the first word
+                    // of each indirect header participates in the total.
+                    const VkBuffer count=frames[j]->solver->simulation.rigidCounts();
+                    const VkBufferCopy rows={0,info(j)+44,4};
+                    if(count) vkCmdCopyBuffer(cmd,count,control.handle,1,&rows);
+                    else vkCmdFillBuffer(cmd,control.handle,rows.dstOffset,4,0);
                 }
             }
-            surfaceSync(cmd);
-            for(auto* f:frames) copy(*f,true);
-            if(tgs || i==0) collision.update();
-            if(!collision.solve(substeps)) return false;
-            surfaceSync(cmd);
-            for(auto* f:frames) copy(*f,false);
-            for(auto* f:frames) if(!f->solver->simulation.energy()) return false;
-            if(links.active())
+            collision.requests(frames.size(),tgs,i==0);
+            if(tgs)
             {
-                surfaceSync(cmd);
-                for(auto* f:frames) copy(*f,true);
-                links.project(cmd);
-                for(auto* f:frames) copy(*f,false);
+                for(auto* f:frames)
+                {
+                    const VkBufferCopy request={12,12,4};
+                    vkCmdCopyBuffer(cmd,control.handle,f->control.handle,1,&request);
+                }
+                for(auto* f:frames)
+                {
+                    SurfaceMotion& m=f->solver->simulation.integrator();
+                    if(!m.updateHistory() || !m.bounds(updates,f->control)) return false;
+                }
             }
-            for(auto* f:frames) f->solver->simulation.pinStep(cmd);
-            if(tgs || i+1==iterations)
-                for(auto* f:frames) if(!f->solver->simulation.dampStep()) return false;
         }
+        surfaceSync(cmd);
+        for(auto* f:frames) copy(cmd,*f,true);
+        if(tgs || i==0) collision.update();
+        if(!collision.solve(substeps)) return false;
+        surfaceSync(cmd);
+        for(auto* f:frames) copy(cmd,*f,false);
+        for(auto* f:frames) if(!f->solver->simulation.energy()) return false;
+        if(links.active())
+        {
+            surfaceSync(cmd);
+            for(auto* f:frames) copy(cmd,*f,true);
+            links.project(cmd);
+            for(auto* f:frames) copy(cmd,*f,false);
+        }
+        // A rigid driver can touch several surfaces. Count all its active
+        // constraints before computing any response from the shared snapshot.
+        if(island) island->snapshot();
+        for(auto* f:frames) f->solver->simulation.countPins(cmd);
+        for(auto* f:frames) f->solver->simulation.applyPins(cmd);
+        if(island) island->apply();
+        if(tgs || i+1==iterations)
+            for(auto* f:frames) if(!f->solver->simulation.dampStep()) return false;
+        return true;
+    }
+    bool finish(VkCommandBuffer cmd)
+    {
+        auto& control=pool->control;
         for(auto* f:frames)
         {
             if(!f->solver->simulation.integrator().finalize()) return false;
@@ -575,8 +632,12 @@ struct SceneSurfaces::Group : PxUserAllocated
         }
         const VkBufferCopy errorCopy={0,0,4};
         vkCmdCopyBuffer(cmd,control.handle,pool->report.handle,1,&errorCopy);
-        if(!pass.finish()) return false;
-        links.complete();
+        return true;
+    }
+    bool complete(PxU32& error)
+    {
+        auto& collision=pool->collision;
+        pool->links.complete();
         std::memcpy(&error,pool->report.mapped,4);
         if(error) return false;
         // Do not publish any actor if a sibling reported a device error.
@@ -597,15 +658,16 @@ struct SceneSurfaces::Group : PxUserAllocated
         return true;
     }
 };
-SceneSurfaces::~SceneSurfaces() { PX_DELETE(group); PX_DELETE(frame); }
+SceneSurfaces::~SceneSurfaces() { PX_DELETE(bridge); PX_DELETE(group); PX_DELETE(frame); }
 void SceneSurfaces::remove(NpDeformableSurface& actor)
 {
     PX_DELETE(group);
     group=nullptr;
     if(frame && &frame->actor==&actor) { PX_DELETE(frame); frame=nullptr; }
 }
-bool SceneSurfaces::capture(NpScene& scene,NpDeformableSurface& actor,bool tgs,float dt)
+bool SceneSurfaces::capture(NpScene& scene,NpDeformableSurface& actor,bool tgs,float dt,bool dynamicBodies)
 {
+    dynamic=dynamicBodies;
     auto& state=actor.vulkan();
     if(!state.vertices || state.initialized!=PxU32(Field::eALL))
         return reject("initialize and mark all three arrays before the first simulation.");
@@ -652,10 +714,59 @@ bool SceneSurfaces::recordFields(VkCommandBuffer cmd)
     if(!recorded) recorded=atlas.recordAtlas(cmd);
     return recorded;
 }
+PxU32 SceneSurfaces::positionIterations() const
+{
+    return group?group->iterations:(frame?frame->iterations:0);
+}
+bool SceneSurfaces::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,bool forces)
+{
+    if(!hasDynamics() || pending() || positions<positionIterations() || positions>255) return false;
+    if(!bridge) bridge=PX_NEW(VolumeIsland)(solver.ctx);
+    if(!bridge || !bridge->prepare(solver)) return false;
+    // Cloth shares the largest position count, and never adds velocity iterations.
+    auto configure=[positions](Frame& item){
+        item.iterations=positions;
+        if(item.time.flags&SurfaceTime::Tgs) item.time.steps=positions;
+    };
+    if(group)
+    {
+        group->iterations=positions;
+        for(auto* f:group->frames) configure(*f);
+    }
+    else configure(*frame);
+    recorded=false;
+    target=solver.cmd;
+    if(!(group?group->begin(target,bridge):frame->begin(target,bridge))) return false;
+    return solver.solveContactIsland(positions,velocities,forces,nullptr,this);
+}
+bool SceneSurfaces::iterate(PxU32 index)
+{
+    if(index>=positionIterations()) return true;
+    return group?group->step(target,index,bridge):frame->step(target,index,bridge);
+}
+bool SceneSurfaces::finishIterations()
+{
+    return group?group->finish(target):frame->finish(target);
+}
 bool SceneSurfaces::run(PxU32& error)
 {
-    recorded=false;
-    const bool ok=group?group->run(error):(frame && frame->run(error));
+    // Coupled frames were recorded into the rigid command buffer. Its fence
+    // must signal before reading a report or exposing any new surface state.
+    if(!pending())
+    {
+        if(!group && frame && frame->state.sleeping() && !frame->resetHistory && !frame->disableSleep &&
+           !frame->state.wakeDirty && !frame->mask) return true;
+        recorded=false;
+        ComputePass& pass=group?group->pass:frame->pass;
+        if(!pass.begin()) return false;
+        const VkCommandBuffer cmd=pass.cmd;
+        if(!(group?group->begin(cmd,nullptr):frame->begin(cmd,nullptr))) return false;
+        for(PxU32 i=0;i<positionIterations();++i)
+            if(!(group?group->step(cmd,i,nullptr):frame->step(cmd,i,nullptr))) return false;
+        if(!(group?group->finish(cmd):frame->finish(cmd)) || !pass.finish()) return false;
+    }
+    target=VK_NULL_HANDLE;
+    const bool ok=group?group->complete(error):frame->complete(error);
     if(ok && recorded) atlas.publishAtlas();
     if(!ok && error==SceneSurfaces::ContactOverflow)
     {

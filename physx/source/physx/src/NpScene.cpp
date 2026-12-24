@@ -3042,14 +3042,16 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 				for(const auto* fixed:mRigidStatics)
 					if(!supportsSurfaceShapes(fixed))
 						return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported static shape for surface simulation.");
+				bool dynamicBodies=false;
 				for(const auto* body:mRigidDynamics)
 				{
 					if(body->getCore().getActorFlags() & PxActorFlag::eDISABLE_SIMULATION) continue;
-					if(!(body->getRigidBodyFlags() & PxRigidBodyFlag::eKINEMATIC) || !supportsSurfaceShapes(body))
-						return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Surface simulation requires a supported kinematic rigid shape.");
+					dynamicBodies|=!(body->getRigidBodyFlags() & PxRigidBodyFlag::eKINEMATIC);
+					if(!supportsSurfaceShapes(body))
+						return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported Vulkan rigid geometry for surface simulation.");
 				}
 				auto& actor = static_cast<NpDeformableSurface&>(*mDeformableSurfaces.getEntries()[0]);
-				if(!vk::captureSurface(*mScene.getDynamicsContext(),*this,actor,elapsedTime)) return false;
+				if(!vk::captureSurface(*mScene.getDynamicsContext(),*this,actor,elapsedTime,dynamicBodies)) return false;
 			}
 			if(mDeformableVolumes.size())
 			{

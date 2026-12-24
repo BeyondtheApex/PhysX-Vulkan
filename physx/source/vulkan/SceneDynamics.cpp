@@ -258,7 +258,7 @@ public:
     SceneParticles particles;
     SceneVolumes volumes;
     SceneSurfaces surfaces;
-    bool surfaceOverflow=false;
+    bool surfaceOverflow=false,surfaceCompleted=false;
     bool predictParticles(float dt,const PxVec3& gravity)
     {
         if(!particles.needsPrediction) return true;
@@ -324,7 +324,7 @@ public:
     void invalidate(PxU32 id) { sceneShapes.invalidate(id); }
     const RigidShapeResult* integrated(PxU32 id) const
     {
-        if(hasBroadPhaseError(bp)) return nullptr;
+        if(surfaceOverflow || hasBroadPhaseError(bp)) return nullptr;
         const auto& cache=sceneShapes.output();
         const PxU32 index=cache.find(id);
         if(index!=PX_MAX_U32) return &cache.result(index);
@@ -347,7 +347,7 @@ public:
     void runNphase(PxsContactManagers& managers) override
     {
         if(hasBroadPhaseError(bp)) return;
-        surfaceOnly=!ready && surfaces.active() && !managers.mContactManagerMapping.size();
+        surfaceOnly=!ready && surfaces.active() && !surfaces.hasDynamics() && !managers.mContactManagerMapping.size();
         if(surfaceOnly) return;
         // Kinematics with rigid contacts need regular narrow phase. Reused
         // rigid scenes still have to drain their normal contact state.
@@ -369,7 +369,7 @@ public:
         reportsReady=false;
         if(hasBroadPhaseError(bp)) { particles.cancel(); return; }
         volumeCompleted=false;
-        surfaceOverflow=false;
+        surfaceCompleted=surfaceOverflow=false;
         mDt=dt;
         mInvDt=1.f/dt;
         mGravity=gravity;
@@ -378,10 +378,11 @@ public:
             PxU32 error=0;
             if(!surfaceOnly && (!ready || !solve())) { fail("surface rigid island"); return; }
             surfaceOnly=false;
-            if(!surfaces.run(error))
+            if(surfaceCompleted) return;
+            if(surfaceOverflow || !surfaces.run(error))
             {
                 // Only a completed dispatch with no published state can be retried.
-                if(error==SceneSurfaces::ContactOverflow)
+                if(surfaceOverflow || error==SceneSurfaces::ContactOverflow)
                 {
                     surfaceOverflow=true;
                     PxGetFoundation().error(PxErrorCode::eINTERNAL_ERROR,PX_FL,
@@ -646,7 +647,11 @@ bool SceneDynamics::collide()
     {
         PxsContactManager* cm=bucket.managers[i];
         const PxcNpWorkUnit& u=cm->getWorkUnit();
-        if(u.getGeomType0()==PxGeometryType::eTETRAHEDRONMESH || u.getGeomType1()==PxGeometryType::eTETRAHEDRONMESH)
+        // FEM cloths use triangle mesh geometry, but their deformed
+        // vertices and contact rows belong to the surface solver.
+        if(u.getGeomType0()==PxGeometryType::eTETRAHEDRONMESH || u.getGeomType1()==PxGeometryType::eTETRAHEDRONMESH ||
+           (u.getShapeCore0()->mShapeCoreFlags&PxShapeCoreFlag::eDEFORMABLE_SURFACE_SHAPE) ||
+           (u.getShapeCore1()->mShapeCoreFlags&PxShapeCoreFlag::eDEFORMABLE_SURFACE_SHAPE))
         {
             firstSolver[i]=PX_MAX_U32;
             bucket.outputs[i]={};
@@ -1005,6 +1010,7 @@ bool SceneDynamics::solve()
     PxU32& pos=particles.positions;
     PxU32& vel=particles.velocities;
     volumes.iterations(pos,vel);
+    if(surfaces.hasDynamics()) pos=PxMax(pos,surfaces.positionIterations());
     if(sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE))
     {
         const auto* nodes=sim.getActiveNodes(IG::Node::eRIGID_BODY_TYPE);
@@ -1398,7 +1404,11 @@ bool SceneDynamics::solve()
     {
         if(!solver.initialize(p,buffers[Velocities],buffers[Refs],buffers[Active],buffers[Bodies],buffers[Status],
                               pack(mGravity,step),mInvDt,cs,raw,&frame,mixed?articulations.iterations()->pass:nullptr,mixed)) return false;
-        if(volumes.hasDynamics())
+        if(surfaces.hasDynamics())
+        {
+            if(!surfaces.couple(solver,pos,vel,substeps)) return false;
+        }
+        else if(volumes.hasDynamics())
         {
             if(!volumes.collect(mIslandManager,ll,sdf) || !volumes.couple(solver,pos,vel,substeps)) return false;
         }
@@ -1481,6 +1491,20 @@ bool SceneDynamics::solve()
     if(!articulations.validate()) { fail("articulation",articulations.status()); return false; }
     for(PxU32 lane:linked.jointLanes)
         if(!SceneJoints::valid(linkRecords+lane*(sizeof(TgsFrictionCache)/4),0,lane)) return false;
+    if(surfaces.pending())
+    {
+        PxU32 error=0;
+        if(!surfaces.run(error))
+        {
+            // These staged slots were overwritten by a completed GPU frame
+            // that cannot be published. Force full uploads after recovery.
+            for(PxU32 i=start;i<total;++i) sceneBodies.retire(slots[i].node);
+            if(error==SceneSurfaces::ContactOverflow) { surfaceOverflow=true; return true; }
+            fail("coupled surface solve",error);
+            return false;
+        }
+        surfaceCompleted=true;
+    }
     if(volumes.pending())
     {
         PxU32 error=0;
@@ -1626,10 +1650,10 @@ bool surfaceCapacityExceeded(Dy::Context& dynamics)
 {
     return static_cast<SceneDynamics&>(dynamics).surfaceOverflow;
 }
-bool captureSurface(Dy::Context& dynamics,NpScene& scene,NpDeformableSurface& actor,float dt)
+bool captureSurface(Dy::Context& dynamics,NpScene& scene,NpDeformableSurface& actor,float dt,bool dynamicBodies)
 {
     auto& d=static_cast<SceneDynamics&>(dynamics);
-    return d.surfaces.capture(scene,actor,d.getSolverType()==PxSolverType::eTGS,dt);
+    return d.surfaces.capture(scene,actor,d.getSolverType()==PxSolverType::eTGS,dt,dynamicBodies);
 }
 void removeSurface(Dy::Context& dynamics,NpDeformableSurface& actor)
 {

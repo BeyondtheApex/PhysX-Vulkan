@@ -497,20 +497,22 @@ static bool surfaceSharedRigidCapacity(PxPhysics& sdk,PxVulkanContext& ctx,Error
         void submitTask(PxBaseTask& task) override { task.run(); task.release(); }
         PxU32 getWorkerCount() const override { return 0; }
     } host;
+    for(bool moving:{false,true})
     for(PxU32 mode=0;mode<2;++mode)
     for(PxU32 limit=3;limit<=4;++limit)
     {
         PxSceneDesc desc(sdk.getTolerancesScale());
         desc.cpuDispatcher=&host;
         desc.filterShader=PxDefaultSimulationFilterShader;
-        setupPinnedSurfaceScene(desc,mode,3);
-        desc.gpuDynamicsConfig.maxDeformableSurfaceContacts=limit;
+        setupPinnedSurfaceScene(desc,mode,moving?10:3);
+        desc.gpuDynamicsConfig.maxDeformableSurfaceContacts=moving?limit-2:limit;
         struct World
         {
             PxScene* scene;
             PxDeformableSurface* cloth[2]={};
             PxRigidStatic* plane=nullptr;
-            ~World() { PX_RELEASE(plane); PX_RELEASE(cloth[0]); PX_RELEASE(cloth[1]); PX_RELEASE(scene); }
+            PxRigidDynamic* driver=nullptr;
+            ~World() { PX_RELEASE(driver); PX_RELEASE(plane); PX_RELEASE(cloth[0]); PX_RELEASE(cloth[1]); PX_RELEASE(scene); }
         } w{PxCreateVulkanScene(sdk,desc,ctx)};
         if(!w.scene) return false;
         PxVec4 state[2][9],saved[2][9];
@@ -518,13 +520,28 @@ static bool surfaceSharedRigidCapacity(PxPhysics& sdk,PxVulkanContext& ctx,Error
         for(PxU32 i=0;i<2;++i)
         {
             w.cloth[i]=PxCreateVulkanDeformableSurface(sdk,ctx);
-            if(!w.cloth[i] || !setupPinnedSurface(sdk,*w.cloth[i],*w.scene,mode,state[i],3)) return false;
-            for(PxU32 j=0;j<3;++j) state[i][j].y+=4.f*i;
+            if(!w.cloth[i] || !setupPinnedSurface(sdk,*w.cloth[i],*w.scene,mode,state[i],moving?10:3)) return false;
+            for(PxU32 j=0;j<3;++j)
+                if(moving) state[i][j].x+=1.25f*i;
+                else state[i][j].y+=4.f*i;
             if(!PxUploadVulkanSurfaceData(*w.cloth[i],data(i),F::eALL)) return false;
         }
         std::memcpy(saved,state,sizeof(state));
-        w.plane=addSurfacePlanes(sdk,*w.scene,mode,false);
-        if(!w.plane) return false;
+        const PxTransform initial(PxVec3(1.125f,.25f,-.27734375f));
+        if(moving)
+        {
+            auto* mat=sdk.createMaterial(.375f,.25f,0);
+            w.driver=sdk.createRigidDynamic(initial);
+            auto* shape=mat && w.driver?
+                PxRigidActorExt::createExclusiveShape(*w.driver,PxCapsuleGeometry(.25f,1.25f),*mat):nullptr;
+            PX_RELEASE(mat);
+            if(!shape || !w.scene->addActor(*w.driver)) return false;
+        }
+        else
+        {
+            w.plane=addSurfacePlanes(sdk,*w.scene,mode,false);
+            if(!w.plane) return false;
+        }
         auto step=[&](bool fault){
             if(fault)
             {
@@ -536,6 +553,14 @@ static bool surfaceSharedRigidCapacity(PxPhysics& sdk,PxVulkanContext& ctx,Error
             errors.expectedCode=PxErrorCode::eINVALID_OPERATION;
             if(!ok || errors.expected || errors.failed || status!=(fault?PxU32(PxErrorCode::eINTERNAL_ERROR):0u))
                 return false;
+            if(moving)
+            {
+                const auto x=w.driver->getGlobalPose();
+                const auto v=w.driver->getLinearVelocity(),omega=w.driver->getAngularVelocity();
+                if(!x.isValid() || !v.isFinite() || !omega.isFinite()) return false;
+                if(fault && (!(x==initial) || !v.isZero() || !omega.isZero())) return false;
+                if(!fault && !(v.z<-.015625f)) return false;
+            }
             for(PxU32 i=0;i<2;++i) if(w.cloth[i])
             {
                 auto view=data(i);
@@ -552,6 +577,7 @@ static bool surfaceSharedRigidCapacity(PxPhysics& sdk,PxVulkanContext& ctx,Error
             if(!step(false)) return false;
         }
     }
+    std::puts("Surface shared dynamic capsule: exact capacity, unpublished pose and retry passed");
     std::puts("Surface rigid scene capacity: PGS and TGS shared limits, rollback and retry passed");
     return true;
 }
