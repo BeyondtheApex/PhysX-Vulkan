@@ -12,7 +12,8 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
     const bool anchorPair=kind==VolumePartner::AnchorPair;
     const bool fixedAnchor=kind==VolumePartner::Anchor || anchorPair;
     const bool compound=kind==VolumePartner::Compound;
-    const bool dynamic=kind==VolumePartner::Dynamic || compound;
+    const bool moving=kind==VolumePartner::Moving;
+    const bool dynamic=moving || kind==VolumePartner::Dynamic || compound;
     const PxU32 n=interior?729u:4u,words=dynamic?88:16*n+8,frames=interior?4u:32u;
     std::vector<float> ref(words),data(words);
     const bool terrain=kind==VolumePartner::Mesh || kind==VolumePartner::Field;
@@ -50,7 +51,7 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         struct Owner { PxRigidStatic* body; ~Owner(){ PX_RELEASE(body); } };
         Owner floor{},ball{};
         struct Driver { PxRigidDynamic* body; ~Driver(){ PX_RELEASE(body); } } driver{
-            dynamic?volumeDynamic(sdk,*scene.scene,mode,compound):prescribed?volumeDriver(sdk,*scene.scene,driverFilter?(mode/8)*16:mode):nullptr},peer{};
+            moving?anchorDriver(sdk,*scene.scene,mode):dynamic?volumeDynamic(sdk,*scene.scene,mode,compound):prescribed?volumeDriver(sdk,*scene.scene,driverFilter?(mode/8)*16:mode):nullptr},peer{};
         if(driverFilter && !volumeCompanion(sdk,*scene.scene,mode,floor.body,peer.body)) return false;
         if(fixedAnchor)
         {
@@ -78,9 +79,10 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
             if(twin || anchorPair || (third && i!=1)) a.body->getShape()->setSimulationFilterData(PxFilterData(0,0,1,0));
         }
         struct Anchor { PxDeformableAttachment* object=nullptr; ~Anchor(){ PX_RELEASE(object); } } anchor,extra;
-        if(fixedAnchor)
+        if(fixedAnchor || moving)
         {
-            anchor.object=anchorVolume(sdk,*actors[0].body,floor.body,actors[0].p,mode);
+            PxRigidActor* endpoint=moving?static_cast<PxRigidActor*>(driver.body):floor.body;
+            anchor.object=anchorVolume(sdk,*actors[0].body,endpoint,actors[0].p,mode);
             if(!anchor.object || anchor.object->userData) return false;
             anchor.object->userData=actors;
             // For half the world-tetrahedron cases, drive the second target
@@ -89,7 +91,7 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
             if(anchorPair && !(extra.object=anchorVolume(sdk,*actors[1].body,other,actors[1].p,mode^8))) return false;
             PxActor *a=nullptr,*b=nullptr;
             anchor.object->getActors(a,b);
-            if((mode&8)?(a!=floor.body || b!=actors[0].body):(a!=actors[0].body || b!=floor.body)) return false;
+            if((mode&8)?(a!=endpoint || b!=actors[0].body):(a!=actors[0].body || b!=endpoint)) return false;
         }
         struct Filter { PxDeformableElementFilter* object=nullptr; ~Filter(){ PX_RELEASE(object); } } filter,duplicate;
         const auto ends=[&](PxDeformableVolume* v,PxRigidActor* s) {
@@ -152,10 +154,11 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                 extra.object->getActors(a,b);
                 if(a!=actors[1].body || b) return false;
             }
+            if(moving && !moveEndpoint(*scene.scene,*driver.body,mode,f)) return false;
             if(anchor.object && (f<24 || (f==24 && !(anchorPair && mode>=56))))
             {
                 if(anchor.object->userData!=actors) return false;
-                moveAnchor(anchor.object,anchorPair?mode|16:mode,f);
+                moveAnchor(anchor.object,(moving || anchorPair)?mode|16:mode,f);
                 if(extra.object) moveAnchor(extra.object,mode|16,f);
             }
             if(masked && f==1)
@@ -335,6 +338,11 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         std::puts("Volume compound: 5120 CUDA frames, 450560 components, two shapes, filters and reinsertion passed");
         return true;
     }
+    if(moving)
+    {
+        std::puts("Volume moving attachments: 6144 CUDA frames, 540672 components, two-way impulses, wakeup and reinsertion passed");
+        return true;
+    }
     if(dynamic)
     {
         std::puts("Volume dynamic: 4096 CUDA frames, 360448 components, two-way impulses, sleep and active iteration counts passed");
@@ -422,7 +430,7 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
 
 static bool volumeGuard(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
 {
-    for(PxU32 mode=0;mode<20;++mode)
+    for(PxU32 mode=0;mode<24;++mode)
     {
         const bool overflow=(mode&2)!=0,dynamic=mode>=16;
         const VolumePartner kind=mode>=12?VolumePartner::SdfPair:mode>=8?VolumePartner::Field:mode>=4?VolumePartner::Mesh:VolumePartner::Plane;
@@ -509,6 +517,11 @@ static bool volumeGuard(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
             if(errors.expected || errors.failed) return false;
             errors.expectedCode=PxErrorCode::eINVALID_OPERATION;
         }
+        if(mode>=20)
+        {
+            pin.object=anchorVolume(sdk,*t.body,t.driver,t.p,6);
+            if(!pin.object) return false;
+        }
         if(overflow)
         {
             // A completed fetch can report a failed step. The error code
@@ -556,9 +569,43 @@ static bool volumeGuard(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
             {
                 if(std::memcmp(before,after,sizeof(before))) return false;
             }
-            else if(!PxIsFinite(after[7]) || !(after[7]<0) || !(after[13]<before[13])) return false;
+            else
+            {
+                if(!PxIsFinite(after[7]) || !(after[13]<before[13])) return false;
+                if(mode<20 && !(after[7]<0)) return false;
+                // CUDA two-shape control, two pins on tetrahedron 0. TGS
+                // reverses the sign compared to the contact-only control.
+                const float expected=(mode&1)?.207538605f:-.314139128f;
+                if(mode>=20 && PxAbs(after[7]-expected)>1.e-5f) return false;
+            }
+            if(mode>=20)
+            {
+                if(!overflow)
+                {
+                    t.driver->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,true);
+                    t.driver->setKinematicTarget(t.driver->getGlobalPose());
+                    if(!t.scene->simulate(1.f/128.f) || !t.scene->fetchResults(true,&status) || status) return false;
+                    t.driver->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,false);
+                    t.driver->wakeUp();
+                    if(!t.scene->simulate(1.f/128.f) || !t.scene->fetchResults(true,&status) || status) return false;
+                }
+                PxActor *a=nullptr,*b=nullptr;
+                PX_RELEASE(t.driver);
+                pin.object->getActors(a,b);
+                if(a!=t.body || b) return false;
+                if(overflow)
+                {
+                    errors.expectedCode=PxErrorCode::eINTERNAL_ERROR;
+                    errors.expected="Scene state is corrupted";
+                    if(t.scene->simulate(1.f/128.f) || errors.expected || errors.failed) return false;
+                    errors.expectedCode=PxErrorCode::eINVALID_OPERATION;
+                    continue;
+                }
+                if(!t.scene->simulate(1.f/128.f) || !t.scene->fetchResults(true,&status) || status) return false;
+            }
         }
     }
+    std::puts("Volume attachment capacity: two-way overflow isolation, mode switch and endpoint destruction passed");
     std::puts("Volume dynamic capacity: two contacts, exact fit and overflow without partial publication passed");
     std::puts("Volume SDF capacity: 2 contacts, exact fit, overflow and publication passed");
     std::puts("Volume mesh and field capacity: 4 and 34 contacts, exact fit, overflow and publication passed");

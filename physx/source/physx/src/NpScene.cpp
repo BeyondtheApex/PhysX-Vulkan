@@ -1633,7 +1633,7 @@ bool NpScene::addDeformableVolume(PxDeformableVolume& deformableVolume)
 	state.bounds = npVolume.getCollisionMesh()->getLocalBounds();
 	npVolume.setNpScene(this);
 	npShape->setSceneIfExclusive(this);
-	vk::bindVolumeAnchors(npVolume);
+	vk::bindVolumeAnchors(npVolume,true);
 #else
 	scAddDeformableVolume(npVolume);
 
@@ -1663,6 +1663,7 @@ void NpScene::removeDeformableVolume(PxDeformableVolume& deformableVolume, bool 
 {
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 	auto& actor = static_cast<NpDeformableVolume&>(deformableVolume);
+	vk::bindVolumeAnchors(actor,false);
 	vk::removeVolume(*mScene.getDynamicsContext(),actor);
 	actor.vulkan().leave();
 	mVulkanVolumeIds.deferredFreeID(actor.vulkan().gpuIndex);

@@ -593,6 +593,9 @@ PxU32 physx::NpRigidDynamicGetShapes(NpRigidDynamic& actor, NpShape* const*& sha
 
 void NpRigidDynamic::switchToNoSim()
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	vk::bindRigidAnchors(*this,false);
+#endif
 	NpActor::scSwitchToNoSim();
 	scPutToSleepInternal();
 }
@@ -600,6 +603,9 @@ void NpRigidDynamic::switchToNoSim()
 void NpRigidDynamic::switchFromNoSim()
 {
 	NpActor::scSwitchFromNoSim();
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	vk::bindRigidAnchors(*this,true);
+#endif
 }
 
 void NpRigidDynamic::wakeUpInternalNoKinematicTest(bool forceWakeUp, bool autowake)

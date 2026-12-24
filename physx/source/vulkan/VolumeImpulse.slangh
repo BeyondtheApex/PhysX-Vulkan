@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: Apache-2.0
+float3 rotateResponse(uint a,float3 r)
+{
+    return fma(asfloat(rigidTable[a+3].xyz),r.zzz,
+           fma(asfloat(rigidTable[a+1].xyz),r.xxx,asfloat(rigidTable[a+2].xyz)*r.y));
+}
+void addImpulse(uint row,uint k,float value)
+{
+    uint prior;
+    InterlockedOr(rigidTable[row][k],0,prior);
+    for(;;)
+    {
+        float total=asfloat(prior)+value;
+        if(!isfinite(total)) { fail(0x2000000); return; }
+        uint old;
+        InterlockedCompareExchange(rigidTable[row][k],prior,asuint(total),old);
+        if(old==prior) return;
+        prior=old;
+    }
+}
+// Combine equal solver slots inside a workgroup before the global
+// compare-exchange. Keep complete records for mixed bodies: each
+// unmatched right branch is flushed once at its first differing key.
+struct Delta
+{
+    uint row;
+    float3 linear,angular;
+};
+groupshared Delta partial[128];
+void publish(Delta d)
+{
+    if(d.row==0) return;
+    for(uint axis=0;axis<3;++axis)
+    {
+        addImpulse(d.row,axis,d.linear[axis]);
+        addImpulse(d.row+1,axis,d.angular[axis]);
+    }
+}
+void reduceDeltas(uint lane,Delta d)
+{
+    partial[lane]=d;
+    [loop] for(uint stride=1;stride<128;stride*=2)
+    {
+        GroupMemoryBarrierWithGroupSync();
+        if((lane&(2*stride-1))==0)
+        {
+            Delta other=partial[lane+stride];
+            if(d.row==0) d=other;
+            else if(d.row==other.row)
+            {
+                d.linear+=other.linear;
+                d.angular+=other.angular;
+            }
+            else publish(other);
+            partial[lane]=d;
+        }
+    }
+    if(lane==0) publish(d);
+}

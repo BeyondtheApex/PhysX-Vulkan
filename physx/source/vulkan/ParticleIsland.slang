@@ -54,13 +54,20 @@ void main(uint3 tid:SV_DispatchThreadID)
         return;
     }
     uint j=p.outputBase+i;
+#ifdef PX_VOLUME_ISLAND
+    if(p.stage==1 || p.stage==4)
+#else
     if(p.stage==1)
+#endif
     {
         if(i==0 || status[0]!=0) return;
 #ifdef PX_VOLUME_ISLAND
         uint sums=p.capacity+8*p.total+2*i;
-        table[sums]=0;
-        table[sums+1]=0;
+        if(p.stage==1)
+        {
+            table[sums]=0;
+            table[sums+1]=0;
+        }
 #endif
         float4 x=values[j],y=values[j+p.total],z=values[j+2*p.total];
         float3 linear=x.xyz,angular=float3(x.w,y.xy);
@@ -82,9 +89,17 @@ void main(uint3 tid:SV_DispatchThreadID)
 #ifdef PX_VOLUME_ISLAND
     uint sums=p.capacity+8*p.total+2*i;
     uint4 summed=table[sums];
+    // Attachment impulses are applied before solving contacts. The latter
+    // retain the independently counted normal constraints in summed.w.
+    if(p.stage==3) summed.w=table[sums+1].w;
     if(summed.w==0) return;
     float4 lin=float4(asfloat(summed.xyz),float(summed.w));
     float3 ang=asfloat(table[sums+1].xyz);
+    if(p.stage==3)
+    {
+        table[sums].xyz=0;
+        table[sums+1]=0;
+    }
 #else
     float4 lin=asfloat(inputData[2*i]);
     if(lin.w==0) return;

@@ -114,6 +114,17 @@ bool VolumeActor::join(Sc::Scene& scene,NpDeformableVolume& actor)
     wakeDirty=true;
     return element!=nullptr;
 }
+PxU32 VolumeActor::connect(PxNodeIndex other)
+{
+    auto& islands=*element->getScene().getSimpleIslandManager();
+    auto edge=islands.addContactManager(nullptr,element->getNodeIndex(),other,nullptr,IG::Edge::eSOFT_BODY_CONTACT);
+    islands.setEdgeConnected(edge,IG::Edge::eSOFT_BODY_CONTACT);
+    return edge;
+}
+void VolumeActor::disconnect(PxU32 edge)
+{
+    element->getScene().getSimpleIslandManager()->removeConnection(edge);
+}
 void VolumeActor::leave()
 {
     PX_DELETE(element);
@@ -418,7 +429,7 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
     shapes.clear();
     broad=count>1 || scene.getNbActors(PxActorTypeFlag::eRIGID_STATIC|PxActorTypeFlag::eRIGID_DYNAMIC)!=0;
     pos=vel=0;
-    dynamic=exchange=false;
+    dynamic=exchange=anchorExchange=false;
     for(const auto* actor:scene.getVulkanDynamics())
     {
         const auto& core=actor->getCore();
@@ -464,6 +475,8 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
 
 bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll,SceneSDF& sdf)
 {
+    for(auto* frame:frames)
+        if(dynamicVolumeAnchors(frame->actor)) anchorExchange=exchange=true;
     const auto& islandSim=manager.getAccurateIslandSim();
     for(PxU32 i=0;i<islandSim.getNbActiveIslands();++i)
     {
@@ -472,8 +485,10 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll,Scene
         {
             GET_CURRENT_ISLAND_EDGE
             auto* pair=static_cast<Sc::ShapeInteraction*>(manager.getInteractionFromEdgeIndex(edgeId));
-            if(!prepared || !pair) return false;
-            const PxU32 flags=pair->getPairFlags();
+            if(!prepared) return false;
+            // Attachment edges have no shape interaction. Their constraints
+            // are collected directly from the volume's live attachment list.
+            const PxU32 flags=pair?PxU32(pair->getPairFlags()):0;
             if((flags&PxPairFlag::eDETECT_DISCRETE_CONTACT) && (flags&PxPairFlag::eSOLVE_CONTACT))
             {
                 const bool first=pair->getActor0().getActorType()==PxActorType::eDEFORMABLE_VOLUME;
@@ -602,12 +617,15 @@ bool SceneVolumes::beginIterations(VkCommandBuffer cmd,VolumeIsland* island)
 {
     target=cmd;
     // World and static targets share one rigid ID in the attachment pool.
-    PxU64 refs=0;
-    for(auto* frame:frames) refs+=frame->anchors.collect(frame->actor);
-    if(refs>PX_MAX_U32) return false;
-    anchored=refs!=0;
+    VolumeAnchors::Counts counts;
+    anchored=false;
     for(auto* frame:frames)
-        if(!frame->anchors.prepare(cmd,frame->actor,frame->next,frame->work,frame->time,PxU32(refs))) return false;
+    {
+        if(!frame->anchors.collect(frame->actor,counts)) return false;
+        anchored|=frame->anchors.active();
+    }
+    for(auto* frame:frames)
+        if(!frame->anchors.prepare(cmd,frame->actor,frame->next,frame->work,frame->time,counts,island)) return false;
     if(!shapes.empty() || !edges.empty())
     {
         if(!pairs) pairs=PX_NEW(VolumePairs)(frames[0]->pass.ctx);
@@ -623,14 +641,21 @@ bool SceneVolumes::iterate(PxU32 i)
         if(i<pos && frame->time.positionIterations && !frame->pass.step()) return false;
         if(!frame->pass.solveElastic(i>=pos)) return false;
         // Attachments and rigid contacts share the vertex mass split.
+        if(frame->anchors.hasPrescribedMotion() && i && i<=frame->time.positionIterations)
+            frame->anchors.dispatch(target,3);
         frame->anchors.dispatch(target,1);
     }
+    if(exchange) bridge->snapshot();
     if(!shapes.empty())
     {
-        if(exchange) bridge->snapshot();
         pairs->countRigid(target,bodies.begin(),bodies.size(),i>0 && i<=frames[0]->time.positionIterations,anchored);
     }
-    if(anchored) for(auto* frame:frames) frame->anchors.dispatch(target,2);
+    if(anchored) for(auto* frame:frames) frame->anchors.dispatch(target,2,i);
+    if(anchorExchange)
+    {
+        bridge->applyAnchors();
+        if(!shapes.empty()) bridge->refresh();
+    }
     if(!shapes.empty())
     {
         pairs->solveRigid(target,bodies.begin(),bodies.size(),anchored);

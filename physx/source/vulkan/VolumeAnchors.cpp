@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "VolumeAnchors.h"
+#include "VolumeIsland.h"
 #include "NpActor.h"
+#include "NpRigidDynamic.h"
+#include "foundation/PxUnionCast.h"
 #include "NpDeformableVolume.h"
 #include "NpFactory.h"
 #include "NpScene.h"
@@ -38,16 +41,30 @@ public:
     PxArray<Entry> points;
     NpDeformableVolume* volume=nullptr;
     PxRigidActor* rigid=nullptr;
-    PxU32 side=0;
+    PxU32 side=0,edge=PX_MAX_U32;
     bool tetra=false,world=false;
     PxTransform pose=PxTransform(PxIdentity),endpoint=PxTransform(PxIdentity);
-    // Upstream resolves a static actor's frame on insertion and updatePose.
-    // Moving the actor alone does not rebind an existing attachment.
+    void disconnect()
+    {
+        if(!volume) return;
+        if(edge!=PX_MAX_U32) volume->vulkan().disconnect(edge);
+        edge=PX_MAX_U32;
+        volume->vulkan().anchorsDirty=true;
+    }
+    // Upstream stores static targets in world space and moving targets
+    // in the mass frame. Rebind on insertion or updatePose.
     void refresh()
     {
         if(!volume) return;
         volume->vulkan().anchorsDirty=true;
-        if(rigid && bound()) endpoint=rigid->getGlobalPose();
+        if(!rigid || !bound()) return;
+        if(auto* body=driver())
+        {
+            endpoint=body->getCore().getBody2Actor();
+            if(edge==PX_MAX_U32)
+                edge=volume->vulkan().connect(body->getCore().getInternalIslandNodeIndex());
+        }
+        else endpoint=rigid->getGlobalPose();
     }
     VolumeAnchor():PxDeformableAttachment(PxConcreteType::eDEFORMABLE_ATTACHMENT,
         PxBaseFlag::eOWNS_MEMORY|PxBaseFlag::eIS_RELEASABLE) {}
@@ -71,9 +88,15 @@ public:
         }
         return true;
     }
+    NpRigidDynamic* driver() const
+    {
+        return rigid && rigid->getConcreteType()==PxConcreteType::eRIGID_DYNAMIC?
+            static_cast<NpRigidDynamic*>(rigid):nullptr;
+    }
     bool bound() const
     {
-        return volume && volume->getNpScene() && (world || (rigid && NpActor::getFromPxActor(*rigid).getNpScene()==volume->getNpScene()));
+        return volume && volume->getNpScene() && (world || (rigid && NpActor::getFromPxActor(*rigid).getNpScene()==volume->getNpScene() &&
+               (!driver() || driver()->getCore().getSim())));
     }
     void updatePose(const PxTransform& value) override
     {
@@ -85,6 +108,7 @@ public:
     void release() override
     {
         if(!writable()) return;
+        disconnect();
         if(rigid) NpActor::getFromPxActor(*rigid).removeConnector(*rigid,NpConnectorType::eAttachment,this,
                                                                  "Missing rigid attachment.");
         if(volume)
@@ -120,12 +144,13 @@ PxDeformableAttachment* createVolumeAnchor(const PxDeformableAttachmentData& dat
 {
     const PxU32 a=data.actor[0] && data.actor[0]->getConcreteType()==PxConcreteType::eDEFORMABLE_VOLUME?0:1,b=1-a;
     const bool world=data.type[b]==Type::eWORLD && !data.actor[b];
-    const bool fixed=data.type[b]==Type::eRIGID && data.actor[b] &&
-                     data.actor[b]->getConcreteType()==PxConcreteType::eRIGID_STATIC;
+    const bool supported=data.type[b]==Type::eRIGID && data.actor[b] &&
+        (data.actor[b]->getConcreteType()==PxConcreteType::eRIGID_STATIC ||
+         data.actor[b]->getConcreteType()==PxConcreteType::eRIGID_DYNAMIC);
     if(!data.actor[a] || data.actor[a]->getConcreteType()!=PxConcreteType::eDEFORMABLE_VOLUME ||
-       (data.type[a]!=Type::eVERTEX && data.type[a]!=Type::eTETRAHEDRON) || (!world && !fixed))
+       (data.type[a]!=Type::eVERTEX && data.type[a]!=Type::eTETRAHEDRON) || (!world && !supported))
     {
-        invalid("Expected a simulation vertex or tetrahedron and a world or static rigid target.");
+        invalid("Expected a simulation vertex or tetrahedron and a world, static or dynamic rigid target.");
         return nullptr;
     }
     auto* anchor=PX_NEW(VolumeAnchor)();
@@ -137,7 +162,8 @@ PxDeformableAttachment* createVolumeAnchor(const PxDeformableAttachmentData& dat
     anchor->rigid=rigid;
     anchor->world=world;
     anchor->tetra=data.type[a]==Type::eTETRAHEDRON;
-    if(rigid && body.getNpScene() && NpActor::getFromPxActor(*rigid).getNpScene() && !anchor->bound())
+    const auto* rigidScene=rigid?NpActor::getFromPxActor(*rigid).getNpScene():nullptr;
+    if(rigidScene && body.getNpScene() && body.getNpScene()!=rigidScene)
     {
         invalid("Attachment endpoints belong to different scenes.");
         PX_DELETE(anchor);
@@ -160,23 +186,28 @@ void bindRigidAnchors(PxRigidActor& endpoint,bool joined)
     {
         auto* item=static_cast<VolumeAnchor*>(base);
         if(joined) item->refresh();
-        else if(item->volume) item->volume->vulkan().anchorsDirty=true;
+        else item->disconnect();
     }
 }
-void bindVolumeAnchors(NpDeformableVolume& actor)
+void bindVolumeAnchors(NpDeformableVolume& actor,bool joined)
 {
-    for(auto* item:actor.vulkan().anchors) item->refresh();
+    for(auto* item:actor.vulkan().anchors) joined?item->refresh():item->disconnect();
+}
+bool dynamicVolumeAnchors(NpDeformableVolume& actor)
+{
+    for(auto* item:actor.vulkan().anchors)
+        if(item->driver() && item->bound() && !(item->driver()->getCore().getFlags()&PxRigidBodyFlag::eKINEMATIC)) return true;
+    return false;
 }
 void orphanRigidAnchors(PxRigidActor& endpoint)
 {
-    if(endpoint.getConcreteType()!=PxConcreteType::eRIGID_STATIC) return;
     auto& actor=NpActor::getFromPxActor(endpoint);
     VolumeAnchor* anchor=nullptr;
     while(actor.getConnectors(NpConnectorType::eAttachment,&anchor,1))
     {
         actor.removeConnector(endpoint,NpConnectorType::eAttachment,anchor,"Missing rigid attachment.");
+        anchor->disconnect();
         anchor->rigid=nullptr;
-        anchor->refresh();
     }
 }
 void orphanVolumeAnchors(NpDeformableVolume& actor)
@@ -186,11 +217,13 @@ void orphanVolumeAnchors(NpDeformableVolume& actor)
     items.clear();
 }
 
-void VolumeAnchors::dispatch(VkCommandBuffer target,PxU32 stage)
+void VolumeAnchors::dispatch(VkCommandBuffer target,PxU32 stage,PxU32 iteration)
 {
     if(!active()) return;
-    const PxU32 groups=(p.count+127)/128,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
+    const PxU32 count=stage==3?p.drivers:p.count;
+    const PxU32 groups=(count+127)/128,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
     p.stage=stage;
+    p.iteration=iteration;
     p.row=128*width;
     VkMemoryBarrier barrier={};
     barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -207,12 +240,21 @@ void VolumeAnchors::dispatch(VkCommandBuffer target,PxU32 stage)
     sync();
 }
 
-PxU64 VolumeAnchors::collect(NpDeformableVolume& actor)
+bool VolumeAnchors::collect(NpDeformableVolume& actor,Counts& counts)
 {
-    PxU64 count=0;
-    for(const auto* item:actor.vulkan().anchors) if(item->bound()) count+=item->points.size();
-    p.count=PxU32(count);
-    return count;
+    p.count=0;
+    for(const auto* item:actor.vulkan().anchors)
+    {
+        if(!item->bound()) continue;
+        const PxU32 n=item->points.size();
+        // All active volumes referencing one rigid share its split factor.
+        auto* driver=item->driver();
+        PxU32& refs=driver?counts.moving[driver]:counts.fixed;
+        if(n>PX_MAX_U32-refs || n>PX_MAX_U32-p.count) return false;
+        refs+=n;
+        p.count+=n;
+    }
+    return true;
 }
 
 void VolumeAnchors::complete(NpDeformableVolume& actor)
@@ -225,15 +267,15 @@ void VolumeAnchors::complete(NpDeformableVolume& actor)
     }
 }
 
-bool VolumeAnchors::stage(VkCommandBuffer target,NpDeformableVolume& actor)
+bool VolumeAnchors::stage(VkCommandBuffer target,NpDeformableVolume& actor,PxU64 total)
 {
     const auto& items=actor.vulkan().anchors;
     const PxU64 bytes=PxU64(p.count)*sizeof(Pin);
-    if(bytes>ctx.properties.limits.maxStorageBufferRange) return false;
-    if(!pins.handle || pins.size<bytes)
+    if(total>ctx.properties.limits.maxStorageBufferRange) return false;
+    if(!pins.handle || pins.size<total)
     {
         Buffer next;
-        if(!next.create(ctx,bytes,false)) return false;
+        if(!next.create(ctx,total,false)) return false;
         pins.destroy(device);
         pins=next;
     }
@@ -241,9 +283,11 @@ bool VolumeAnchors::stage(VkCommandBuffer target,NpDeformableVolume& actor)
     if(upload.handle && upload.size<bytes) upload.destroy(device);
     if(!upload.handle && !upload.create(ctx,bytes,true)) return false;
     Pin* dst=static_cast<Pin*>(upload.mapped);
+    PxU32 index=0;
     for(const auto* item:items)
     {
         if(!item->bound()) continue;
+        const PxU32 row=item->driver()?4*p.count+6*index++:0;
         for(const auto& e:item->points)
         {
             if(item->tetra)
@@ -260,8 +304,13 @@ bool VolumeAnchors::stage(VkCommandBuffer target,NpDeformableVolume& actor)
                 for(PxU32 k=0;k<4;++k) dst->indices[k]=e.index;
             }
             dst->weights=e.weights;
-            const PxVec3 x=item->rigid?item->endpoint.transform(e.coordinate):e.coordinate;
-            dst->target=PxVec4(item->pose.transform(x),0);
+            if(row)
+                dst->target=PxVec4(item->endpoint.transformInv(item->pose.transform(e.coordinate)),PxUnionCast<float>(row));
+            else
+            {
+                const PxVec3 x=item->rigid?item->endpoint.transform(e.coordinate):e.coordinate;
+                dst->target=PxVec4(item->pose.transform(x),0);
+            }
             ++dst;
         }
     }
@@ -271,22 +320,55 @@ bool VolumeAnchors::stage(VkCommandBuffer target,NpDeformableVolume& actor)
 }
 
 bool VolumeAnchors::prepare(VkCommandBuffer target,NpDeformableVolume& actor,const Buffer& state,const Buffer& work,
-                            const VolumeTime& time,PxU32 refs)
+                            const VolumeTime& time,const Counts& counts,VolumeIsland* island)
 {
+    drivers.clear();
+    prescribed=false;
+    bool dynamic=false;
     if(!active()) return true;
-    if((actor.vulkan().anchorsDirty || !pins.handle) && !stage(target,actor)) return false;
+    static_assert(sizeof(Driver)==96,"Volume attachment motion layout");
+    for(const auto* item:actor.vulkan().anchors)
+    {
+        const auto* body=item->driver();
+        if(!body || !item->bound()) continue;
+        const auto& core=body->getCore().getCore();
+        const auto* entry=counts.moving.find(item->rigid);
+        if(!entry) return false;
+        PxU32 flags=PxU32(core.lockFlags);
+        if(!(core.mFlags&PxRigidBodyFlag::eKINEMATIC))
+        {
+            const auto node=body->getCore().getInternalIslandNodeIndex().index();
+            if(!island || node>=island->nodes() || node>=0x80000000u) return false;
+            flags=0x80000000u|node;
+            dynamic=true;
+        }
+        else prescribed=true;
+        if(!drivers.pushBack(Driver{core.body2World.p,flags,core.body2World.q,core.linearVelocity,
+                                   entry->second,PxVec4(core.angularVelocity,0),PxVec4(0.f),PxVec4(0.f)})) return false;
+    }
+    // Dynamic attachments cache the angular Jacobian and three reciprocal
+    // responses for reuse across all position and velocity iterations.
+    const PxU64 required=PxU64(p.count)*sizeof(Pin)*(dynamic?2:1)+PxU64(drivers.size())*sizeof(Driver);
+    if((actor.vulkan().anchorsDirty || pins.size<required) && !stage(target,actor,required)) return false;
+    for(PxU32 i=0;i<drivers.size();)
+    {
+        const PxU32 chunk=PxMin(drivers.size()-i,PxU32(65536/sizeof(Driver)));
+        vkCmdUpdateBuffer(target,pins.handle,PxU64(p.count)*sizeof(Pin)+i*sizeof(Driver),chunk*sizeof(Driver),drivers.begin()+i);
+        i+=chunk;
+    }
     const PxU32 n=actor.getSimulationMesh()->getNbVertices();
     static const PxU32 code[]={
 #include "VolumeAnchors.inl"
     };
-    if(!pipeline && !create(code,sizeof(code),sizeof(p),3)) return false;
-    const Buffer* bindings[]={&state,&work,&pins};
-    updateBindings(bindings,3);
+    if(!pipeline && !create(code,sizeof(code),sizeof(p),4)) return false;
+    const Buffer* bindings[]={&state,&work,&pins,island?&island->buffer():&pins};
+    updateBindings(bindings,4);
     Dy::BiasCoefficientCollection bias;
     const bool tgs=time.positionIterations!=0;
     const PxU32 steps=tgs?time.positionIterations:1;
     bias.set(true,tgs,steps);
-    p={n,p.count,0,0,PxU32(tgs),refs,time.dt/float(steps),bias.deformableRigidAttachment};
+    p={n,p.count,0,0,PxU32(tgs),counts.fixed,time.dt/float(steps),bias.deformableRigidAttachment,0,time.positionIterations,drivers.size(),
+       island?island->nodes():0,island?island->slots():0};
     dispatch(target,0);
     return true;
 }

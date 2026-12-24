@@ -55,12 +55,13 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     if(!scene) return false;
     PxRigidStatic *floor=nullptr,*ball=nullptr;
     const bool compound=kind==VolumePartner::Compound;
-    const bool dynamic=kind==VolumePartner::Dynamic || compound;
+    const bool moving=kind==VolumePartner::Moving;
+    const bool dynamic=moving || kind==VolumePartner::Dynamic || compound;
     const bool mask=kind==VolumePartner::DriverMask;
     if(mask) mode+=48;
     const bool driverFilter=kind==VolumePartner::DriverFilter || mask;
     const bool prescribed=kind==VolumePartner::Kinematic || driverFilter;
-    PxRigidDynamic* driver=dynamic?volumeDynamic(sdk,*scene,mode,compound):prescribed?volumeDriver(sdk,*scene,driverFilter?(mode/8)*16:mode):nullptr;
+    PxRigidDynamic* driver=moving?anchorDriver(sdk,*scene,mode):dynamic?volumeDynamic(sdk,*scene,mode,compound):prescribed?volumeDriver(sdk,*scene,driverFilter?(mode/8)*16:mode):nullptr;
     PxRigidDynamic* peer=nullptr;
     if(driverFilter && !volumeCompanion(sdk,*scene,mode,floor,peer)) return false;
     const bool fixedAnchor=anchorPair || kind==VolumePartner::Anchor || kind==VolumePartner::AnchorIdentity || kind==VolumePartner::AnchorRetain;
@@ -86,6 +87,7 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     }
     PxDeformableAttachment *anchor=nullptr,*extra=nullptr;
     if(anchorPair && !(extra=anchorVolume(sdk,*actors[1].body,floor,actors[1].p,mode^8))) return false;
+    if(moving && !(anchor=anchorVolume(sdk,*actors[0].body,driver,actors[0].p,mode))) return false;
     if(fixedAnchor && !(anchor=anchorVolume(sdk,*actors[0].body,floor,actors[0].p,mode))) return false;
     PxDeformableElementFilter* filter=nullptr;
     // The stock heightfield kernel has no element filter input. This
@@ -126,6 +128,11 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
         }
         else if(fixedAnchor && !(kind==VolumePartner::AnchorRetain && worldTet(mode) && f==24))
             moveAnchor(anchor,mode,f);
+        if(moving)
+        {
+            if(!moveEndpoint(*scene,*driver,mode,f)) return false;
+            moveAnchor(anchor,mode|16,f);
+        }
         if(driverFilter) moveDrivers(driver,floor,peer,mode,f);
         else if(prescribed && driver) driveVolume(*driver,mode,f);
         PxU32 status=0;

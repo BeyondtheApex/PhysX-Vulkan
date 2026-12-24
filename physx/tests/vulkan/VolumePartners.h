@@ -76,7 +76,7 @@ static PxDeformableElementFilter* filterPartners(PxPhysics& sdk,PxDeformableVolu
     return sdk.createDeformableElementFilter(filter);
 }
 
-enum class VolumePartner { Volume,Plane,Sphere,Mixed,Filtered,Capsule,Box,Hull,HullPair,Mesh,Field,Interior,Sdf,SdfPair,Kinematic,DriverFilter,DriverMask,Dynamic,Compound,Anchor,AnchorIdentity,AnchorRetain,AnchorPair };
+enum class VolumePartner { Volume,Plane,Sphere,Mixed,Filtered,Capsule,Box,Hull,HullPair,Mesh,Field,Interior,Sdf,SdfPair,Kinematic,DriverFilter,DriverMask,Dynamic,Compound,Anchor,AnchorIdentity,AnchorRetain,AnchorPair,Moving };
 
 struct VolumeCase
 {
@@ -109,6 +109,7 @@ static constexpr VolumeCase volumeCases[]={
     {"anchoridentity","volume-anchor-identity-v1.ref",64,true},
     {"anchorretain","volume-anchor-retain-v1.ref",64,true},
     {"anchorpair","volume-anchor-pair-v1.ref",32,true},
+    {"moving","volume-moving-v1.ref",192,true},
 };
 
 #include "CookPrism.h"
@@ -328,7 +329,7 @@ static void dynamicState(const PxRigidDynamic& body,float* dst)
     const auto pose=body.getGlobalPose();
     const auto v=body.getLinearVelocity(),w=body.getAngularVelocity();
     const float values[]={pose.p.x,pose.p.y,pose.p.z,pose.q.x,pose.q.y,pose.q.z,pose.q.w,
-        v.x,v.y,v.z,w.x,w.y,w.z,body.getWakeCounter(),body.isSleeping()?1.f:0.f,body.getMass()};
+        v.x,v.y,v.z,w.x,w.y,w.z,body.getWakeCounter(),body.getScene()?(body.isSleeping()?1.f:0.f):-1.f,body.getMass()};
     std::memcpy(dst,values,sizeof(values));
 }
 
@@ -536,7 +537,7 @@ static bool anchorObstacles(PxPhysics& sdk,PxScene& scene,VolumePartner kind,PxU
     return !(mode&32) || (ball=volumeGround(sdk,scene,0,VolumePartner::Sphere))!=nullptr;
 }
 
-static PxDeformableAttachment* anchorVolume(PxPhysics& sdk,PxDeformableVolume& volume,PxRigidStatic* rigid,const PxVec4* points,PxU32 mode)
+static PxDeformableAttachment* anchorVolume(PxPhysics& sdk,PxDeformableVolume& volume,PxRigidActor* rigid,const PxVec4* points,PxU32 mode)
 {
     using Type=PxDeformableAttachmentTargetType;
     PxDeformableAttachmentData d;
@@ -586,4 +587,33 @@ static PxFilterFlags suppressVolumeTwins(PxFilterObjectAttributes,PxFilterData a
 {
     flags=PxPairFlag::eCONTACT_DEFAULT;
     return a.word2 && b.word2?PxFilterFlag::eSUPPRESS:PxFilterFlag::eDEFAULT;
+}
+
+static PxU32 anchorMotion(PxU32 mode)
+{
+    const PxU32 variants[]={0,3,5,6,1,4,5,7};
+    return 16+2*variants[(mode/8)%8]+mode%2;
+}
+static PxRigidDynamic* anchorDriver(PxPhysics& sdk,PxScene& scene,PxU32 mode)
+{
+    const PxU32 variant=mode>=128?8+mode%2:2*((mode/8)%8)+mode%2;
+    auto* driver=mode<64?volumeDriver(sdk,scene,anchorMotion(mode)):volumeDynamic(sdk,scene,variant,false);
+    if(driver && !(mode&32))
+    {
+        PxShape* shape=nullptr;
+        if(driver->getShapes(&shape,1)!=1) { PX_RELEASE(driver); return nullptr; }
+        shape->setLocalPose(PxTransform(PxVec3(-12,0,0)));
+    }
+    if(driver && mode>=128 && !(mode&16)) driver->putToSleep();
+    return driver;
+}
+static bool moveEndpoint(PxScene& scene,PxRigidDynamic& driver,PxU32 mode,PxU32 frame)
+{
+    if(mode<64) driveVolume(driver,anchorMotion(mode),frame);
+    if(mode>=128 && (mode&16))
+    {
+        if(frame==3) scene.removeActor(driver);
+        if(frame==5 && !scene.addActor(driver)) return false;
+    }
+    return true;
 }

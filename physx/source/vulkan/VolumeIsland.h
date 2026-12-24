@@ -21,5 +21,7 @@ public:
     PxU32 slots() const { return p.total; }
     void snapshot() { dispatch(1); }
     void apply() { dispatch(2); }
+    void applyAnchors() { dispatch(3); }
+    void refresh() { dispatch(4); }
 };
 } }

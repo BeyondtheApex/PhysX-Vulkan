@@ -2,6 +2,7 @@
 #pragma once
 #include "VolumeStreams.h"
 #include "foundation/PxArray.h"
+#include "PxNodeIndex.h"
 
 namespace physx {
 class NpDeformableVolume;
@@ -29,6 +30,8 @@ struct VolumeActor
     void endSimulation();
     bool join(Sc::Scene& scene,NpDeformableVolume& actor);
     void leave();
+    PxU32 connect(PxNodeIndex node);
+    void disconnect(PxU32 edge);
     void setWake(float counter);
     bool sleeping() const;
     explicit VolumeActor(Context& context):ctx(context),streams(context) {}

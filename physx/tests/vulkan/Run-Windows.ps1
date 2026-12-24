@@ -260,6 +260,7 @@ $volumePartnerFiles = [ordered]@{
     sdf      = @("volume-sdf-v1.ref",589824)
     sdfpair  = @("volume-sdf-pair-v1.ref",147456)
     compound = @("volume-compound-v1.ref",1802240)
+    moving = @("volume-moving-v1.ref",2162688)
     anchorpair = @("volume-anchor-pair-v1.ref",589824)
     anchor = @("volume-anchor-v1.ref",589824)
     anchoridentity = @("volume-anchor-identity-v1.ref",589824)

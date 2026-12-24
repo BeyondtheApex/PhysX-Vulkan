@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "VolumeMotion.h"
+#include "foundation/PxHashMap.h"
 #include "PxDeformableAttachment.h"
 
 namespace physx {
@@ -8,9 +9,11 @@ class NpDeformableVolume;
 class PxRigidActor;
 namespace vk {
 class VolumeAnchor;
+class VolumeIsland;
 PxDeformableAttachment* createVolumeAnchor(const PxDeformableAttachmentData&);
 void bindRigidAnchors(PxRigidActor&,bool joined);
-void bindVolumeAnchors(NpDeformableVolume&);
+void bindVolumeAnchors(NpDeformableVolume&,bool joined);
+bool dynamicVolumeAnchors(NpDeformableVolume&);
 void orphanVolumeAnchors(NpDeformableVolume&);
 void orphanRigidAnchors(PxRigidActor&);
 
@@ -20,16 +23,34 @@ class VolumeAnchors final : public ComputePass
     {
         PxU32 n,count,row,stage,tgs,references;
         float dt,bias;
+        PxU32 iteration,positions,drivers,nodes,slots;
     } p={};
+    struct Driver
+    {
+        PxVec3 center;
+        PxU32 locks;
+        PxQuat rotation;
+        PxVec3 linear;
+        PxU32 references;
+        PxVec4 angular,translation,angle;
+    };
+    PxArray<Driver> drivers;
     Buffer pins,upload;
-    bool stage(VkCommandBuffer,NpDeformableVolume&);
+    bool prescribed=false;
+    bool stage(VkCommandBuffer,NpDeformableVolume&,PxU64 bytes);
 public:
     using ComputePass::ComputePass;
     ~VolumeAnchors() { pins.destroy(device); upload.destroy(device); }
     void complete(NpDeformableVolume&);
-    PxU64 collect(NpDeformableVolume&);
-    bool prepare(VkCommandBuffer,NpDeformableVolume&,const Buffer& state,const Buffer& work,const VolumeTime&,PxU32 refs);
+    struct Counts
+    {
+        PxHashMap<PxRigidActor*,PxU32> moving{0};
+        PxU32 fixed=0;
+    };
+    bool collect(NpDeformableVolume&,Counts&);
+    bool hasPrescribedMotion() const { return prescribed; }
+    bool prepare(VkCommandBuffer,NpDeformableVolume&,const Buffer& state,const Buffer& work,const VolumeTime&,const Counts&,VolumeIsland*);
     bool active() const { return p.count!=0; }
-    void dispatch(VkCommandBuffer,PxU32 stage);
+    void dispatch(VkCommandBuffer,PxU32 stage,PxU32 iteration=0);
 };
 } }
