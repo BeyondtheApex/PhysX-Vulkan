@@ -717,13 +717,9 @@ bool SceneDynamics::collide()
         }
         if(!(u.mFlags&PxcNpWorkUnitFlag::eDETECT_DISCRETE_CONTACT))
         {
-            if(!(u.mFlags&PxcNpWorkUnitFlag::eDETECT_CCD_CONTACTS))
-            {
-                fail("unsupported contact flags",u.mFlags);
-                return false;
-            }
-            // A sweep-only pair has no discrete manifold. As in the CUDA
-            // scene, Sc::Scene::updateCCDMultiPass owns its contact report.
+            // The filter can disable both tests without suppressing a pair.
+            // Leave the interaction alive for refiltering. A sweep-only
+            // pair is reported separately by Sc::Scene::updateCCDMultiPass.
             firstSolver[i]=PX_MAX_U32;
             bucket.outputs[i]={};
             continue;

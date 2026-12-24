@@ -168,6 +168,8 @@ def main():
         raise SystemExit("Unexpected fem_coupled_flags reference size")
     if files["ref/fem-trigger-v1.ref"].stat().st_size != 35712:
         raise SystemExit("Unexpected fem_trigger reference size")
+    if files["ref/rigid-pair-flags-v1.ref"].stat().st_size != 11520:
+        raise SystemExit("Unexpected rigid_pair_flags reference size")
     devices = set()
     for program in REQUIRED_OUTPUT:
         if program == "compare":
@@ -284,7 +286,7 @@ def main():
                       ("volume-grid-stress-v1.ref", 7077888)):
         if files["ref/" + key].stat().st_size != size:
             raise SystemExit("Incomplete CUDA grid trace: " + key)
-    manifest = {"format": 130, "base": BASE, "candidate": candidate,
+    manifest = {"format": 131, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):
