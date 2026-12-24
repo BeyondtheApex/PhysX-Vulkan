@@ -100,7 +100,14 @@ static bool transfer(Context& ctx,User& user,Particles& data,bool upload,PxU32 d
     if(diffuse && (upload || !positions || !velocities || !views.diffusePositionLife || !views.diffuseVelocity)) return false;
     if(!upload && !allocateReadback(ctx,temp,bytes)) return false;
     auto copy=[&](VkBuffer buffer,const void* values,VkDeviceSize size,VkDeviceSize offset) {
-        if(upload) vkCmdUpdateBuffer(cmd,buffer,0,size,values);
+        if(upload)
+        {
+            // vkCmdUpdateBuffer accepts at most 64 KiB per command.
+            const auto* src=static_cast<const PxU8*>(values);
+            constexpr VkDeviceSize limit=65536;
+            for(VkDeviceSize at=0;at<size;at+=limit)
+                vkCmdUpdateBuffer(cmd,buffer,at,PxMin(limit,size-at),src+at);
+        }
         else
         {
             const VkBufferCopy region={0,offset,size};

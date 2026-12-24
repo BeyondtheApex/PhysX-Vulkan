@@ -343,26 +343,14 @@ uint lowerBound(uint slot)
     }
     return lo;
 }
-// A range of at least 128 rows contains exactly one tile boundary
-// within its first 128 rows. Let that tile own the entire reduction.
-// This avoids launching one workgroup per inactive body or using
-// subgroup-width-dependent operations. Short ranges stay scalar.
-groupshared float4 partialLinear[128];
+// Each 128-row tile boundary in [begin,end) belongs to just one slot.
+// Split its contiguous range into the 512-row blocks of rigidDeltaAccum.cu.
+// Reuse each owner's now idle 16-word radix histogram for two partials.
+// A range touching two blocks may own just one tile boundary. With more
+// blocks each interior block alone contributes four tile boundaries.
+groupshared float3 partialLinear[128];
+groupshared float partialWeight[128];
 groupshared float3 partialAngular[128];
-// Accumulate velocity contributions with a local FP32 rounding correction.
-// Preserve the original count/weight path independently from the vector sum.
-void addResponse(inout float4 linear,inout float3 angular,inout float3 dl,inout float3 da,
-                 float4 linValue,float3 angValue)
-{
-    precise float3 x=linValue.xyz-dl,l=linear.xyz+x;
-    precise float3 y=angValue-da,w=angular+y;
-    precise float3 errorL=(l-linear.xyz)-x,errorA=(w-angular)-y;
-    dl=errorL;
-    da=errorA;
-    linear=float4(l,linear.w+linValue.w);
-    angular=w;
-}
-
 void reduceLongRange(uint tileStart,uint lane)
 {
     if(tileStart>=rows[2]) return;
@@ -370,38 +358,116 @@ void reduceLongRange(uint tileStart,uint lane)
     uint slot=slotAt(rows[permutationBase+tileStart]);
     if(slot==0) return;
     uint a=responses()+10*slot,begin=rows[a],end=rows[a+1];
-    if(end-begin<128 || tileStart-begin>=128) return;
+    if(end-begin<128) return;
+    uint firstTile=(begin+127)>>7;
+    uint owned=((end-1)>>7)-firstTile+1;
+    uint index=(tileStart>>7)-firstTile;
+    uint blocks=((end-1)>>9)-(begin>>9)+1;
+    if(index>=blocks) return;
     uint first=4+40*rows[permutationBase+begin];
     uint node=rows[first+22],tag=rows[first+23];
-    precise float4 lin=0;
-    precise float3 ang=0;
-    precise float3 dl=0;
-    precise float3 da=0;
-    for(uint k=begin+lane;k<end;k+=128)
+    uint output=histogram()+16*(tileStart>>7);
+    for(uint block=(begin&~511u)+512*index;block<end;block+=512*owned)
     {
-        uint r=4+40*rows[permutationBase+k];
-        if(node!=rows[r+22] || tag!=rows[r+23]) fail();
-        addResponse(lin,ang,dl,da,loadRow(r+32),loadRow(r+36).xyz);
+        // Eight lanes handle a logical warp, four consecutive rows
+        // per lane. Pair backwards from its last participating contact.
+        uint base=block+32*(lane>>3);
+        uint stop=min(base+32,end);
+        uint local=lane&7;
+        uint last=stop-1-4*local;
+        precise float3 l0=0,l1=0;
+        precise float3 w0=0,w1=0;
+        [unroll] for(uint t=0;t<4;++t)
+        {
+            uint k=last-t;
+            if(k>=base && k>=begin && k<stop)
+            {
+                uint r=4+40*rows[permutationBase+k];
+                if(node!=rows[r+22] || tag!=rows[r+23]) fail();
+                if(t<2)
+                {
+                    l0+=loadRow(r+32).xyz;
+                    w0+=loadRow(r+36).xyz;
+                }
+                else
+                {
+                    l1+=loadRow(r+32).xyz;
+                    w1+=loadRow(r+36).xyz;
+                }
+            }
+        }
+        l0+=l1;
+        w0+=w1;
+        partialLinear[lane]=l0;
+        partialAngular[lane]=w0;
+        GroupMemoryBarrierWithGroupSync();
+        [unroll] for(uint step=1;step<8;step<<=1)
+        {
+            if((local&(2*step-1))==0)
+            {
+                l0+=partialLinear[lane+step];
+                w0+=partialAngular[lane+step];
+                partialLinear[lane]=l0;
+                partialAngular[lane]=w0;
+            }
+            GroupMemoryBarrierWithGroupSync();
+        }
+        if(lane==0)
+        {
+            // A completed block carries the prefix of all 16 warps.
+            // At the final row, CUDA adds the preceding warp prefix to
+            // the last warp separately, even for an exactly full block.
+            uint tail=block+512<end?16:(end-block-1)>>5;
+            float3 sums[4];
+            float3 torques[4];
+            precise float3 l=0,w=0;
+            for(uint k=tail;k>0;--k)
+            {
+                l=partialLinear[(k-1)*8];
+                w=partialAngular[(k-1)*8];
+                [unroll] for(uint bit=0;bit<4;++bit)
+                {
+                    if(((tail-k)&(1u<<bit))!=0)
+                    {
+                        l+=sums[bit];
+                        w+=torques[bit];
+                    }
+                    else if(k>1)
+                    {
+                        sums[bit]=l;
+                        torques[bit]=w;
+                        break;
+                    }
+                }
+            }
+            if(tail<16)
+            {
+                l+=partialLinear[tail*8];
+                w+=partialAngular[tail*8];
+            }
+            save(output,float4(l,0));
+            save(output+4,float4(w,0));
+            output+=8;
+        }
+        if(block+512*owned<end) GroupMemoryBarrierWithGroupSync();
     }
-    partialLinear[lane]=lin;
-    partialAngular[lane]=ang;
+    if(index!=0) return;
+    // Preserve the independent 128-lane weight reduction.
+    precise float weight=0;
+    for(uint k=begin+lane;k<end;k+=128)
+        weight+=asfloat(rows[4+40*rows[permutationBase+k]+35]);
+    partialWeight[lane]=weight;
     GroupMemoryBarrierWithGroupSync();
     for(uint stride=64;stride>0;stride>>=1)
     {
         if(lane<stride)
         {
-            addResponse(lin,ang,dl,da,partialLinear[lane+stride],partialAngular[lane+stride]);
-            partialLinear[lane]=lin;
-            partialAngular[lane]=ang;
+            weight+=partialWeight[lane+stride];
+            partialWeight[lane]=weight;
         }
         GroupMemoryBarrierWithGroupSync();
     }
-    if(lane==0)
-    {
-        if(!all(isfinite(lin)) || !all(isfinite(ang))) { fail(); lin=0; ang=0; }
-        save(a+2,lin);
-        save(a+6,float4(ang,0));
-    }
+    if(lane==0) rows[a+5]=asuint(weight);
 }
 void reduceBody(uint slot)
 {
@@ -433,8 +499,51 @@ void reduceBody(uint slot)
         if(node!=none && (node!=rows[r+22] || tag!=rows[r+23])) { fail(); return; }
         node=rows[r+22];
         tag=rows[r+23];
-        lin+=loadRow(a+2);
-        ang+=loadRow(a+6).xyz;
+        uint firstTile=(begin+127)>>7;
+        uint owned=((end-1)>>7)-firstTile+1;
+        // The second CUDA pass adds a prefix of preceding blocks to
+        // the final contact. Each of 32 owners handles a consecutive run.
+        uint span=(rows[2]+16383)/16384;
+        uint last=(end-1)>>9;
+        uint first=begin>>9;
+        uint groups=last/span-first/span;
+        float3 sums[5],torques[5];
+        precise float3 l=0,w=0,tail=0,spin=0;
+        for(uint group=0;group<=groups;++group)
+        {
+            uint origin=(last/span-group)*span;
+            l=0; w=0;
+            for(uint block=max(origin,first);block<=last && block<origin+span;++block)
+            {
+                uint b=block-first;
+                uint dst=histogram()+16*(firstTile+(b<owned?b:b-owned))+(b<owned?0:8);
+                l+=loadRow(dst).xyz;
+                w+=loadRow(dst+4).xyz;
+            }
+            if(group==0)
+            {
+                tail=l; spin=w;
+                l=0; w=0;
+                continue;
+            }
+            [unroll] for(uint bit=0;bit<5;++bit)
+            {
+                if(((group-1)&(1u<<bit))!=0)
+                {
+                    l+=sums[bit];
+                    w+=torques[bit];
+                }
+                else if(group<groups)
+                {
+                    sums[bit]=l;
+                    torques[bit]=w;
+                    break;
+                }
+            }
+        }
+        lin.xyz+=tail+l;
+        ang+=spin+w;
+        lin.w+=asfloat(rows[a+5]);
     }
     else if(slot!=0)
     {

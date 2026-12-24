@@ -6,7 +6,11 @@
 #include "SDFCook.h"
 
 namespace {
+#ifdef TEST_TERRAIN_STRESS
+constexpr PxU32 count=4097;
+#else
 constexpr PxU32 count=97;
+#endif
 #include "InstalledClient/ParticleIO.h"
 PxFilterFlags filter(PxFilterObjectAttributes,PxFilterData a,PxFilterObjectAttributes,PxFilterData b,
                      PxPairFlags& flags,const void*,PxU32)
@@ -161,6 +165,15 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 }
 int main(int argc,char** argv)
 {
+#ifdef TEST_TERRAIN_STRESS
+    // 129, 257 and 513 particles straddle workgroup and block boundaries.
+    // Exercise the second level of rigid velocity reduction up to 4097.
+    const PxU32 stress[]={
+        192,193,194,195,196,197,198,199,448,449,450,451,452,453,454,455,
+        960,961,962,963,964,965,966,967,1987,1990,4035,4038,8131,8134
+    };
+    return sceneTraceMain(argc,argv,"Particle terrain load",stress,run);
+#else
     // Dynamic SDF, kinematic BV32 and heightfield, larger dynamic clouds.
     const PxU32 modes[]={
         0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,
@@ -170,4 +183,5 @@ int main(int argc,char** argv)
         64,65,66,67,68,69,70,71,128,129,130,131,132,133,134,135
     };
     return sceneTraceMain(argc,argv,"Particle terrain motion",modes,run);
+#endif
 }

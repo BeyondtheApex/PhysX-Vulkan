@@ -196,6 +196,8 @@ def main():
         raise SystemExit("Unexpected link_contact_access reference size")
     if files["ref/link-contact-host-v1.ref"].stat().st_size != 3072:
         raise SystemExit("Unexpected link_contact_host reference size")
+    if files["ref/particle-terrain-stress-v1.ref"].stat().st_size != 5528064:
+        raise SystemExit("Unexpected particle_terrain_stress reference size")
     devices = set()
     for program in REQUIRED_OUTPUT:
         if program == "compare":
@@ -312,7 +314,7 @@ def main():
                       ("volume-grid-stress-v1.ref", 7077888)):
         if files["ref/" + key].stat().st_size != size:
             raise SystemExit("Incomplete CUDA grid trace: " + key)
-    manifest = {"format": 144, "base": BASE, "candidate": candidate,
+    manifest = {"format": 145, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

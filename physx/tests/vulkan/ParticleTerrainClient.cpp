@@ -45,7 +45,7 @@ PxTriangleMesh* cook(PxPhysics& sdk,bool quad,bool odd)
     return PxCreateTriangleMesh(p,d,sdk.getPhysicsInsertionCallback());
 }
 
-bool test(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,bool tgs,bool reinsert,Trace& trace)
+bool test(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,bool tgs,bool reinsert,Trace& trace,Particles* baseline=nullptr)
 {
     const bool useField=mode==field || mode==fieldSdf;
     const bool quad=mode==quadSdf;
@@ -184,6 +184,20 @@ bool test(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,bool tgs,b
         if(!scene->simulate(.0625f) || !scene->fetchResults(true,&error) || error) return false;
         scene->fetchResultsParticleSystem();
         if(!transfer(ctx,*user,data,false)) return false;
+        if(baseline)
+        {
+            if(!reinsert)
+            {
+                baseline[f]=data;
+                continue;
+            }
+            if(std::memcmp(baseline[f].position,data.position,sizeof(data.position)) ||
+               std::memcmp(baseline[f].velocity,data.velocity,sizeof(data.velocity)))
+            {
+                std::printf("Particle terrain reinsert mismatch mode=%u tgs=%u frame=%u\n",mode,unsigned(tgs),f);
+                return false;
+            }
+        }
         for(PxU32 i=0;i<count;++i)
         {
             const PxVec4 pair[]={data.position[i],data.velocity[i]};
@@ -210,7 +224,15 @@ int main(int argc,char** argv)
     bool reinsert=false;
     auto run=[&](PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trace)
     {
-        return test(sdk,ctx,cpu,mode,false,reinsert,trace) && test(sdk,ctx,cpu,mode,true,reinsert,trace);
+        // A matching CUDA tolerance alone can hide an ordering change on
+        // rebind. Also compare both Vulkan runs bit for bit on this device.
+        std::vector<Particles> baseline(reinsert?12:0);
+        for(bool tgs:{false,true})
+        {
+            if(reinsert && !test(sdk,ctx,cpu,mode,tgs,false,trace,baseline.data())) return false;
+            if(!test(sdk,ctx,cpu,mode,tgs,reinsert,trace,reinsert?baseline.data():nullptr)) return false;
+        }
+        return true;
     };
     // The validation kit uses fixed modes. The independent CUDA probe
     // uses the base executable with an explicit command-line selection.
