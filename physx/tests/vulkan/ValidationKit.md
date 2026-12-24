@@ -19,6 +19,8 @@ python -I Validate.py
 
 格式 12 的离线包包含 `particle-primitives.ref`，记录了 65,568 次平面、球、胶囊及盒体接触检测。`particles.exe` 逐位核对命中记录、8,196 个弥散粒子单向修正位置及 8,196 项边界密度，另测接触区间溢出、回滚和重试。这组内部测试自行提供形状列表。下一组公开场景测试由粗筛和过滤回调产生列表。
 
+以下公开场景回归覆盖单粒子接触。额外的多系统密集流体测试仍有动态刚体和粒子速度超差，未纳入本包。通过此包不能证明完整粒子与刚体耦合已达生产要求。
+
 公开场景还要求 `particle-pair-modes-v4.ref`。核对 `Particle public primitives` 的 256 帧球、胶囊和平面接触、`Particle public scene` 的 112 帧盒体接触、`Particle filters` 的 352 帧同配置对照和 32 帧入场前禁用检查，以及 `Particle lifecycle` 的 64 帧休眠、静态和运动学对照及 64 帧重新入场连续性检查。固定版 CUDA 在入场前禁用刚体碰撞仍有响应，Vulkan 的两种顺序均应禁用。重入检查使用 CUDA 不间断轨迹作参考。
 
 同目录还需 `particle-constraints.ref` 和 `particle-box-v2.ref`，内部标记为 `PhysX-4f5f4773/Constraints/2` 和 `PhysX-4f5f4773/Box/2`。`particles.exe` 对照 90,720 次 PGS/TGS 粒子与刚体或连杆接触求解，检查独立累计力、速度增量、空间冲量和稳定分组。另测共享动态刚体、整帧回写、失败回滚和重试。`Particle box: 64 frames` 检查内部绑定的静态及动态盒接触，对照原版 CUDA 公开场景的轴向位置与速度。联合求解需同时出现 `Particle island: 64 frames`、`Particle island rotation: 48 frames` 和 `Particle island rollback: 24 GPU faults`。这三项覆盖刚体与粒子共同迭代、偏心碰撞的旋转和重力、失败后双方保留原状态并重试。报告包含各 8 行 `Constraint link=` 与 `CUDA grouped link=`，以及 `Constraint stable grouping`、`Constraint tile boundaries`、`Constraint wall`、`Shared particle body`。若队列支持时间戳，`Dense particle contacts` 报告 11,340 条密集接触的求解耗时，单位为微秒。

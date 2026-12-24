@@ -172,8 +172,11 @@ float3 impulse(float2 history,float error,float2 slip,float3 mult,float friction
     updated.x=max(0.f,change+history.x);
     precise float2 required=slip*mult.yz;
     precise float squared=fma(required.x,required.x,required.y*required.y);
-    float magnitude=sqrt(squared);
-    precise float2 ratio=required*(magnitude>=1.e-16f?rsqrt(squared):0.f);
+    // Keep the rounded length used for the friction clamp when normalizing.
+    // Replacing the two operations with rsqrt changes the tangential impulse.
+    precise float magnitude=sqrt(squared);
+    precise float invLength=magnitude>=1.e-16f?1.f/max(magnitude,1.e-16f):0.f;
+    precise float2 ratio=required*invLength;
     float df=min(magnitude+history.y,updated.x*friction)-history.y;
     updated.y=history.y+df;
     if(!isfinite(magnitude) || !isfinite(change)) fail();
@@ -329,6 +332,20 @@ uint lowerBound(uint slot)
 // subgroup-width-dependent operations. Short ranges stay scalar.
 groupshared float4 partialLinear[128];
 groupshared float3 partialAngular[128];
+// Accumulate velocity contributions with a local FP32 rounding correction.
+// Preserve the original count/weight path independently from the vector sum.
+void addResponse(inout float4 linear,inout float3 angular,inout float3 dl,inout float3 da,
+                 float4 linValue,float3 angValue)
+{
+    precise float3 x=linValue.xyz-dl,l=linear.xyz+x;
+    precise float3 y=angValue-da,w=angular+y;
+    precise float3 errorL=(l-linear.xyz)-x,errorA=(w-angular)-y;
+    dl=errorL;
+    da=errorA;
+    linear=float4(l,linear.w+linValue.w);
+    angular=w;
+}
+
 void reduceLongRange(uint tileStart,uint lane)
 {
     if(tileStart>=rows[2]) return;
@@ -341,12 +358,13 @@ void reduceLongRange(uint tileStart,uint lane)
     uint node=rows[first+22],tag=rows[first+23];
     precise float4 lin=0;
     precise float3 ang=0;
+    precise float3 dl=0;
+    precise float3 da=0;
     for(uint k=begin+lane;k<end;k+=128)
     {
         uint r=4+40*rows[permutationBase+k];
         if(node!=rows[r+22] || tag!=rows[r+23]) fail();
-        lin+=loadRow(r+32);
-        ang+=loadRow(r+36).xyz;
+        addResponse(lin,ang,dl,da,loadRow(r+32),loadRow(r+36).xyz);
     }
     partialLinear[lane]=lin;
     partialAngular[lane]=ang;
@@ -355,8 +373,7 @@ void reduceLongRange(uint tileStart,uint lane)
     {
         if(lane<stride)
         {
-            lin+=partialLinear[lane+stride];
-            ang+=partialAngular[lane+stride];
+            addResponse(lin,ang,dl,da,partialLinear[lane+stride],partialAngular[lane+stride]);
             partialLinear[lane]=lin;
             partialAngular[lane]=ang;
         }
@@ -397,14 +414,15 @@ void reduceBody(uint slot)
     }
     else if(slot!=0)
     {
+        precise float3 dl=0;
+        precise float3 da=0;
         for(uint k=begin;k<end;++k)
         {
             uint r=4+40*rows[permutation(p.pass-1)+k];
             if(node!=none && (node!=rows[r+22] || tag!=rows[r+23])) { fail(); return; }
             node=rows[r+22];
             tag=rows[r+23];
-            lin+=loadRow(r+32);
-            ang+=loadRow(r+36).xyz;
+            addResponse(lin,ang,dl,da,loadRow(r+32),loadRow(r+36).xyz);
         }
     }
     if(!all(isfinite(lin)) || !all(isfinite(ang))) { fail(); return; }

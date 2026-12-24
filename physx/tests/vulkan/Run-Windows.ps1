@@ -296,8 +296,9 @@ function Invoke-ParticleRegression {
     $constraints = spirv-dis "$build/vulkan/ParticleConstraints.spv"
     if ($LASTEXITCODE -or !($constraints -match 'OpControlBarrier') -or !($constraints -match 'OpLoopMerge') -or !($constraints -match ' Fma ') -or
         !($constraints -match 'OpAtomicOr') -or !($constraints -match 'NoContraction') -or
+        !($constraints -match ' Sqrt ') -or ($constraints -match ' InverseSqrt ') -or
         ($constraints -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
-        throw 'Particle constraints lost validation, FP32 arithmetic or ordered reduction'
+        throw 'Particle constraints lost validation, FP32 friction normalization or ordered reduction'
     }
     $primitives = spirv-dis "$build/vulkan/ParticlePrimitives.spv"
     if ($LASTEXITCODE -or !($primitives -match 'OpControlBarrier') -or !($primitives -match ' Fma ') -or
