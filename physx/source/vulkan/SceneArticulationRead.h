@@ -6,6 +6,7 @@
 
 namespace physx {
 struct PxsBodyCore;
+namespace Dy { struct ArticulationJointCore; }
 namespace Sc { class ArticulationSim; }
 namespace vk {
 class SceneArticulations;
@@ -48,7 +49,7 @@ class SceneArticulationRead final : public SceneReadQueue<SceneArticulationReadS
     PxArray<Entry> objects;
     DirectMass<const PxsBodyCore*> mass;
     struct Frame { PxTransform local,world; };
-    struct Joint { PxTransform parent,child; };
+    struct Joint { PxTransform parent,child; PxReal maximum[3]; };
     DirectSnapshot<const PxsBodyCore*,Frame> frames;
     DirectSnapshot<const PxsBodyCore*,Joint> joints;
     PxTransform publishWorld(const PxsBodyCore&,const PxTransform&);
@@ -61,7 +62,7 @@ public:
     bool track(Sc::ArticulationSim&,bool added);
     void rememberMass(Sc::ArticulationSim&,const PxsBodyCore&);
     void rememberFrame(Sc::ArticulationSim&,const PxsBodyCore&);
-    void rememberJoint(Sc::ArticulationSim&,const PxsBodyCore&,const PxTransform&,const PxTransform&);
+    void rememberJoint(Sc::ArticulationSim&,const PxsBodyCore&,const Dy::ArticulationJointCore&);
     void flushMass() { mass.flush(); frames.flush(); joints.flush(); ++generation; }
     void publish(Sc::ArticulationSim&,PxU32 slot);
     const PxArticulationGPUAPIMaxCounts& counts() const { return limits; }

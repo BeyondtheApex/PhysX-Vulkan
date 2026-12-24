@@ -3,7 +3,6 @@
 #include "foundation/PxSimpleTypes.h"
 #include "foundation/PxVec3.h"
 #include "foundation/PxQuat.h"
-#include "foundation/PxTransform.h"
 
 namespace physx {
 class PxSceneDesc;
@@ -32,7 +31,7 @@ namespace Sc { class BodyCore; class BodySim; struct UpdateCachedParams; }
 namespace Sc { class Scene; class ArticulationSim; }
 namespace IG { class SimpleIslandManager; }
 namespace Bp { class BroadPhase; class BoundsArray; }
-namespace Dy { class Context; }
+namespace Dy { class Context; struct ArticulationJointCore; }
 namespace vk {
 struct RigidShapeResult;
 PxVulkanContext& dynamicsDevice(Dy::Context&);
@@ -73,7 +72,7 @@ void invalidateDirectVelocity(Dy::Context&,Sc::BodySim&,PxU32 mask,bool reset);
 void queueDirectTarget(Dy::Context&,PxU32 node);
 void preserveDirectMass(Dy::Context&,const Sc::BodySim&);
 void preserveDirectMassFrame(Dy::Context&,const Sc::BodySim&,PxQuat&);
-void preserveDirectJointFrame(Dy::Context&,const Sc::BodySim&,const PxTransform&,const PxTransform&);
+void preserveDirectJointFrame(Dy::Context&,const Sc::BodySim&,const Dy::ArticulationJointCore&);
 void setDirectActorRotation(Dy::Context&,PxU32,const PxQuat&);
 void registerBody(Dy::Context&,PxU32 node);
 // Valid between the solver fence and the next simulation step.

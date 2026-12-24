@@ -411,10 +411,10 @@ public:
         }
         sceneBodies.rememberFrame(body.getNodeIndex().index(),body.getBody2Actor().q,body.getBody2World().q,actor);
     }
-    void preserveDirectJointFrame(const Sc::BodySim& body,const PxTransform& parent,const PxTransform& child)
+    void preserveDirectJointFrame(const Sc::BodySim& body,const Dy::ArticulationJointCore& joint)
     {
         if(auto* tree=body.getArticulation())
-            articulations.reader.rememberJoint(*tree,body.getBodyCore().getCore(),parent,child);
+            articulations.reader.rememberJoint(*tree,body.getBodyCore().getCore(),joint);
     }
     void setDirectActorRotation(PxU32 node,const PxQuat& actor)
     {
@@ -2096,9 +2096,9 @@ void preserveDirectMassFrame(Dy::Context& dynamics,const Sc::BodySim& body,PxQua
     static_cast<SceneDynamics&>(dynamics).preserveDirectMassFrame(body,actor);
 }
 
-void preserveDirectJointFrame(Dy::Context& dynamics,const Sc::BodySim& body,const PxTransform& parent,const PxTransform& child)
+void preserveDirectJointFrame(Dy::Context& dynamics,const Sc::BodySim& body,const Dy::ArticulationJointCore& joint)
 {
-    static_cast<SceneDynamics&>(dynamics).preserveDirectJointFrame(body,parent,child);
+    static_cast<SceneDynamics&>(dynamics).preserveDirectJointFrame(body,joint);
 }
 
 void setDirectActorRotation(Dy::Context& dynamics,PxU32 node,const PxQuat& actor)

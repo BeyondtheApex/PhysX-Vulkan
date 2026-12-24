@@ -7,6 +7,7 @@
 #include "ScArticulationCore.h"
 #include "ScBodySim.h"
 #include "DyArticulationTendon.h"
+#include "DyArticulationJointCore.h"
 #include "PxArticulationTendonData.h"
 #include <cstring>
 
@@ -93,11 +94,15 @@ void SceneArticulationRead::rememberFrame(Sc::ArticulationSim& owner,const PxsBo
 }
 
 void SceneArticulationRead::rememberJoint(Sc::ArticulationSim& owner,const PxsBodyCore& core,
-                                          const PxTransform& parent,const PxTransform& child)
+                                          const Dy::ArticulationJointCore& joint)
 {
     const PxU32 id=owner.getCore().getCore().gpuRemapIndex;
     if(id<objects.size() && objects[id].owner==&owner && objects[id].inserted!=generation)
-        joints.remember(&core,{parent,child});
+    {
+        // Inverse dynamics addresses limits by local DOF (at most three).
+        const auto* v=joint.maxJointVelocity;
+        joints.remember(&core,{joint.parentPose,joint.childPose,{v[0],v[1],v[2]}});
+    }
 }
 
 // A validated Direct pose changes the uploaded world frame immediately.

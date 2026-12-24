@@ -24,7 +24,7 @@ static void preserveJointFrame(Sc::ArticulationJointSim* sim)
 	const auto& body=sim->getChild();
 	auto& scene=body.getScene();
 	if(scene.isUsingVulkanDynamics())
-		vk::preserveDirectJointFrame(*scene.getDynamicsContext(),body,sim->getCore().getParentPose(),sim->getCore().getChildPose());
+		vk::preserveDirectJointFrame(*scene.getDynamicsContext(),body,sim->getCore().getCore());
 }
 #endif
 
@@ -283,6 +283,9 @@ void Sc::ArticulationJointCore::setFrictionParams(PxArticulationAxis::Enum axis,
 
 void Sc::ArticulationJointCore::setMaxJointVelocity(PxReal maxJointV)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	preserveJointFrame(getSim());
+#endif
 	mCore.setMaxJointVelocity(maxJointV);
 
 	setSimDirty();
@@ -290,6 +293,9 @@ void Sc::ArticulationJointCore::setMaxJointVelocity(PxReal maxJointV)
 
 void Sc::ArticulationJointCore::setMaxJointVelocity(PxArticulationAxis::Enum axis, PxReal maxJointV)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	preserveJointFrame(getSim());
+#endif
 	mCore.setMaxJointVelocity(axis, maxJointV);
 
 	setSimDirty();

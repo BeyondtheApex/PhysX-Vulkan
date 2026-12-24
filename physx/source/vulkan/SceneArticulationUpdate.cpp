@@ -112,7 +112,7 @@ bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneSh
                 if(core.dofIds[k]>=6) return false;
                 src[20+k]=core.dofIds[k];
                 // 5.9.1 inverse dynamics indexes this array by local DOF.
-                if(p.operation==3) PxMemCopy(src+7+8*k,&core.maxJointVelocity[k],4);
+                if(p.operation==3) PxMemCopy(src+7+8*k,old?&old->maximum[k]:&core.maxJointVelocity[k],4);
                 PxMemCopy(src+24+k,d.getJointPositions()+joint.jointOffset+k,4);
                 PxMemCopy(src+28+k,d.getJointVelocities()+joint.jointOffset+k,4);
             }

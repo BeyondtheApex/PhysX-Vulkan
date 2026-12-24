@@ -167,7 +167,12 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     }
     auto* joint=tip->getInboundJoint();
     joint->setJointType(mode&8?PxArticulationJointType::eREVOLUTE:PxArticulationJointType::ePRISMATIC);
-    joint->setMotion(mode&8?PxArticulationAxis::eSWING2:PxArticulationAxis::eY,PxArticulationMotion::eFREE);
+#ifdef TEST_ARTICULATION_JOINT_LIMIT
+    constexpr auto rotation=PxArticulationAxis::eTWIST;
+#else
+    constexpr auto rotation=PxArticulationAxis::eSWING2;
+#endif
+    joint->setMotion(mode&8?rotation:PxArticulationAxis::eY,PxArticulationMotion::eFREE);
     joint->setParentPose(PxTransform(PxVec3(1,0,0)));
     auto step=[&](){return w.scene->simulate(1.f/64.f) && w.scene->fetchResults(true);};
     if(!w.scene->addArticulation(*w.tree) || !step()) return false;
@@ -175,7 +180,19 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     if(!api.init(w.tree->getGPUIndex())) return false;
     for(PxU32 frame=0;frame<5;++frame)
     {
-#ifdef TEST_ARTICULATION_JOINT_FRAME
+#ifdef TEST_ARTICULATION_JOINT_LIMIT
+        // Test the active axis and the other axis in both directions.
+        // Compensation also publishes link velocities on the device.
+        if(frame==1)
+        {
+            const auto axis=mode&4?PxArticulationAxis::eTWIST:PxArticulationAxis::eY;
+            joint->setMaxJointVelocity(axis,.25f);
+            joint->setMaxJointVelocity(axis,.5f);
+            Payload omega={{0,0,.25f}},v={{mode&16?-2.f:2.f}},update={};
+            if((!fixed && !api.invoke(omega,Write::eROOT_ANGULAR_VELOCITY)) ||
+               !api.invoke(v,Write::eJOINT_VELOCITY) || !api.invoke(update,Op::eUPDATE_KINEMATIC)) return false;
+        }
+#elif defined(TEST_ARTICULATION_JOINT_FRAME)
         // CPU frame edits become visible to Direct operations on upload.
         if(frame==1)
         {
@@ -209,6 +226,7 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             tip->setMassSpaceInertiaTensor(PxVec3(2,4,8));
         }
 #endif
+#ifndef TEST_ARTICULATION_JOINT_LIMIT
         if(frame==2)
         {
 #if defined(TEST_ARTICULATION_MASS_FRAME) || defined(TEST_ARTICULATION_JOINT_FRAME)
@@ -228,6 +246,7 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             Payload f={{0,0,0,0,4,0}},t={{0,0,0,0,0,2}};
             if(!api.invoke(f,Write::eLINK_FORCE) || !api.invoke(t,Write::eLINK_TORQUE)) return false;
         }
+#endif
         if(frame>=3 && !step()) return false;
         auto read=[&](auto type,PxU32 floats,const char* label)
         {
@@ -237,7 +256,10 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             std::memcpy(v,p.data,sizeof(v));
             return trace.compare(v,(floats+3)/4,frame,label);
         };
-#if defined(TEST_ARTICULATION_MASS_FRAME) || defined(TEST_ARTICULATION_JOINT_FRAME)
+#ifdef TEST_ARTICULATION_JOINT_LIMIT
+        if(!read(Op::eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION,fixed?1:7,"initial bias")) return false;
+#endif
+#if defined(TEST_ARTICULATION_MASS_FRAME) || defined(TEST_ARTICULATION_JOINT_FRAME) || defined(TEST_ARTICULATION_JOINT_LIMIT)
         if(!read(Read::eROOT_GLOBAL_POSE,7,"root") || !read(Read::eLINK_GLOBAL_POSE,14,"links") ||
            !read(Read::eJOINT_ACCELERATION,1,"ja") || !read(Read::eLINK_LINEAR_ACCELERATION,6,"la")) return false;
 #endif
@@ -280,7 +302,12 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 }
 int main(int argc,char** argv)
 {
-#ifdef TEST_ARTICULATION_JOINT_FRAME
+#ifdef TEST_ARTICULATION_JOINT_LIMIT
+    const PxU32 modes[]={
+        0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,
+        16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31};
+    return sceneTraceMain(argc,argv,"Articulation joint limits",modes,run);
+#elif defined(TEST_ARTICULATION_JOINT_FRAME)
     const PxU32 modes[]={
         0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,
         32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47};
