@@ -2,7 +2,7 @@
 struct Push
 {
     uint bodies,n,tets,m,jacobi,stage,row,flags;
-    float gx,gy,gz,dt,step,invDt,velocityScale,wakeReset;
+    float gx,gy,gz,dt,step,invDt,velocityScale,wakeReset,invStep;
 };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> data;
@@ -179,7 +179,7 @@ void correct(uint index,bool deformation)
     precise float3 dx=correction.xyz*scale;
     float4 x=asfloat(next[i]),v=asfloat(next[p.n+i]),d=asfloat(work[1+i]);
     save(i,float4(x.xyz+dx,x.w));
-    save(p.n+i,float4(fma(dx,(1.f/p.step).xxx,v.xyz),v.w));
+    save(p.n+i,float4(fma(dx,p.invStep.xxx,v.xyz),v.w));
     d.xyz+=dx;
     if(!all(isfinite(d))) fail(16);
     work[1+i]=asuint(d);

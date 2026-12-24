@@ -133,7 +133,7 @@ bool VolumeMotion::prepare(VkCommandBuffer commands,const VolumeLayout& l,const 
     ready=false;
     remaining=t.positionIterations;
     p={l,0,0,PxU32(remaining!=0)|(PxU32(t.forcesEachStep)<<1)|(PxU32(scheduled)<<2),
-       t.gx,t.gy,t.gz,t.dt,substep,1.f/t.dt,t.velocityScale,t.wakeReset};
+       t.gx,t.gy,t.gz,t.dt,substep,1.f/t.dt,t.velocityScale,t.wakeReset,1.f/substep};
     volumeBarrier(target);
     vkCmdFillBuffer(target,work.handle,0,bytes[3],0);
     dispatch(Headers,l.bodies);
@@ -160,7 +160,9 @@ bool VolumeMotion::resume(VkCommandBuffer commands,const VolumeTime& time)
     remaining=time.positionIterations;
     p.step=p.dt/float(remaining?remaining:1);
     p.velocityScale=time.velocityScale;
-    ep.invStep=1.f/p.step;
+    // Both the elastic and external CUDA passes receive the host reciprocal.
+    // A device reciprocal can round differently (e.g. 1/64 s split seven ways).
+    ep.invStep=p.invStep=1.f/p.step;
     return p.step>0 && std::isfinite(ep.invStep);
 }
 

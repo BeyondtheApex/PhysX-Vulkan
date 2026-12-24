@@ -83,9 +83,9 @@ class VolumeMotion final : public ComputePass
     {
         VolumeLayout layout;
         PxU32 phase,row,flags;
-        float gx,gy,gz,dt,step,invDt,velocityScale,wakeReset;
+        float gx,gy,gz,dt,step,invDt,velocityScale,wakeReset,invStep;
     } p={};
-    static_assert(sizeof(Push)==64,"FEM push layout");
+    static_assert(sizeof(Push)==68,"FEM push layout");
     PxU32 remaining=0;
     ComputePass elastic;
     struct ElasticPush
