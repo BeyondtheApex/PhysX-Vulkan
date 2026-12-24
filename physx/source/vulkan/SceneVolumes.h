@@ -3,6 +3,7 @@
 #include "VolumePairs.h"
 #include "VolumeIsland.h"
 #include "SurfaceLinks.h"
+#include "SurfaceVolumeContacts.h"
 
 namespace physx {
 class NpDeformableVolume;
@@ -25,6 +26,9 @@ class SceneVolumes : private IslandIterations
     PxArray<VolumeRigid::Shape> shapes;
     VolumeTetPairs* tetPairs=nullptr;
     SurfaceVolumeLinks* surfaceLinks=nullptr;
+    SurfaceVolumeContacts* surfaceContacts=nullptr;
+    PxArray<SurfaceVolumePair> surfacePairs;
+    PxU32 mixedCapacity=0;
     bool hasTetPairs=false;
     VolumePairs* pairs=nullptr;
     PxU32 pos=0,vel=0,capacity=0;
@@ -61,6 +65,7 @@ public:
     bool configureRigidIterations(PxU32 positions,PxU32 velocities);
     bool beginSurface(VkCommandBuffer,VolumeIsland*,const SurfaceLinks::Body*,PxU32 count,PxU32 vertices,float dt,Buffer&,Buffer&);
     bool linked() const;
+    bool hasSurfaceContacts() const { return !surfacePairs.empty(); }
     bool solveSurface(PxU32 i);
     bool finishSurface() { return finishIterations(); }
     bool validate(PxU32& error);

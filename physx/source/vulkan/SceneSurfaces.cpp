@@ -579,9 +579,14 @@ struct SceneSurfaces::Group : PxUserAllocated
         if(!collision.prepare(cmd,pool->work,control,dt,offset,0)) return false;
         PxInlineArray<SurfaceLinks::Body,8> bodies;
         if(!bodies.reserve(frames.size())) return false;
-        for(auto* f:frames) bodies.pushBack(SurfaceLinks::Body{&f->actor,f->base});
+        for(auto* f:frames) bodies.pushBack(SurfaceLinks::Body{&f->actor,f->base,f->solver->contact.begin()});
         auto& links=pool->links;
         if(!links.prepare(cmd,bodies.begin(),frames.size(),vertices,dt,pool->work,control)) return false;
+        if(volumes && volumes->hasSurfaceContacts())
+        {
+            surfaceSync(cmd);
+            for(auto* f:frames) copy(cmd,*f,true);
+        }
         if(volumes && !volumes->beginSurface(cmd,island,bodies.begin(),frames.size(),vertices,dt,pool->work,control))
             return false;
         return true;

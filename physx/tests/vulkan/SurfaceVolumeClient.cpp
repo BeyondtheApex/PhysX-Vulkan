@@ -32,7 +32,11 @@ PxFilterFlags filter(PxFilterObjectAttributes a,PxFilterData,PxFilterObjectAttri
     // Keep direct cloth-volume contacts disabled in this attachment test.
     if(PxGetFilterObjectType(a)==PxFilterObjectType::eRIGID_DYNAMIC ||
        PxGetFilterObjectType(b)==PxFilterObjectType::eRIGID_DYNAMIC) return PxFilterFlag::eDEFAULT;
+#ifdef TEST_CONTACTS
+    return PxFilterFlag::eDEFAULT;
+#else
     return PxFilterFlag::eSUPPRESS;
+#endif
 }
 
 struct World
@@ -109,13 +113,16 @@ bool setup(PxPhysics& sdk,World& w,Snapshot& s,PxU32 mode)
     PxCookingParams params(sdk.getTolerancesScale());
     params.buildGPUData=true;
     auto& insert=sdk.getPhysicsInsertionCallback();
-    const PxVec3 p[]={{0,0,0},{1,0,0},{0,1,0},{0,0,1}};
+    PxVec3 p[]={{0,0,0},{1,0,0},{0,1,0},{0,0,1}};
+#ifdef TEST_CONTACTS
+    if(mode&128) for(auto& point:p) point.x+=4.f;
+#endif
     const PxU32 ids[]={0,1,2,3};
     PxTetrahedronMeshDesc t;
     t.points.data=p; t.points.stride=sizeof(PxVec3); t.points.count=4;
     t.tetrahedrons.data=ids; t.tetrahedrons.stride=16; t.tetrahedrons.count=1;
     auto* asset=w.asset=PxCreateDeformableVolumeMesh(params,t,t,PxDeformableVolumeSimulationDataDesc(),insert);
-    auto* vm=w.material=sdk.createDeformableVolumeMaterial(1024.f,.25f,0);
+    auto* vm=w.material=sdk.createDeformableVolumeMaterial(1024.f,.25f,mode&32?.25f:0.f);
     const auto flags=PxShapeFlag::eSIMULATION_SHAPE|PxShapeFlag::eSCENE_QUERY_SHAPE;
     auto* vs=w.shape=asset && vm?sdk.createShape(PxTetrahedronMeshGeometry(asset->getCollisionMesh()),&vm,1,true,flags):nullptr;
     const bool volume=vs && w.volume->attachShape(*vs) &&
@@ -127,7 +134,7 @@ bool setup(PxPhysics& sdk,World& w,Snapshot& s,PxU32 mode)
     d.triangles.data=ids; d.triangles.stride=12; d.triangles.count=1;
     params.meshPreprocessParams|=PxMeshPreprocessingFlag::eENABLE_VERT_MAPPING;
     auto* mesh=PxCreateTriangleMesh(params,d,insert);
-    auto* sm=sdk.createDeformableSurfaceMaterial(1024.f,.25f,0,.03125f);
+    auto* sm=sdk.createDeformableSurfaceMaterial(1024.f,.25f,mode&32?.5f:0.f,.03125f);
     auto* ss=mesh && sm?sdk.createShape(PxTriangleMeshGeometry(mesh),&sm,1,true,flags):nullptr;
     const bool surface=ss && w.surface->attachShape(*ss);
     PX_RELEASE(ss);
@@ -139,17 +146,32 @@ bool setup(PxPhysics& sdk,World& w,Snapshot& s,PxU32 mode)
     w.volume->setDeformableBodyFlag(PxDeformableBodyFlag::eDISABLE_SELF_COLLISION,true);
     w.surface->setDeformableBodyFlag(PxDeformableBodyFlag::eDISABLE_SELF_COLLISION,true);
     w.surface->setLinearDamping(0);
+#ifdef TEST_CONTACTS
+    w.surface->getShape()->setContactOffset(.0625f);
+    w.surface->getShape()->setRestOffset(.03125f);
+    w.volume->getShape()->setContactOffset(.0625f);
+    w.volume->getShape()->setRestOffset(.015625f);
+#endif
     for(PxU32 i=0;i<4;++i)
     {
         s.volume[i]=s.volume[i+8]=PxVec4(p[i],1);
         s.volume[i+4]=PxVec4(PxZero);
         s.volume[i+12]=PxVec4(p[i],0);
+#ifdef TEST_CONTACTS
+        if(mode&16) { s.volume[i].x+=4.f; s.volume[i+8].x+=4.f; }
+#endif
     }
     for(PxU32 i=0;i<3;++i)
     {
         s.surface[i]=PxVec4(p[i]+PxVec3(0,0,-.015625f),1);
         s.surface[i+3]=PxVec4(0,0,-.125f,0);
         s.surface[i+6]=PxVec4(p[i],0);
+#ifdef TEST_CONTACTS
+        if(!(mode&64)) { s.surface[i].x+=.25f; s.surface[i].y+=.25f; }
+        if(mode&16) s.surface[i].x+=4.f;
+        if(mode&32) s.surface[i+3].x=.25f;
+        s.surface[i].z=(mode&8)?.00390625f:-.03125f;
+#endif
     }
     return true;
 }
@@ -295,7 +317,14 @@ int main(int argc,char** argv)
 #endif
     Trace total;
     ok=ok && cpu && sdk && !fopen_s(&total.file,argv[1],openMode);
+#ifdef TEST_CONTACTS
+    // 16/17 move the live state before step one. 128/129 translate
+    // both cooked rest meshes too, including their starting broad phase.
+    // The final pair also projects the triangle-tetrahedron attachment.
+    const PxU32 modes[]={0,1,8,9,16,17,128,129,32,33,64,65,2,3};
+#else
     const PxU32 modes[]={0,1,2,3,6,7,10,11,14,15};
+#endif
     for(PxU32 mode:modes)
     {
         if(!ok) break;
@@ -312,7 +341,12 @@ int main(int argc,char** argv)
     if(ok && (std::fgetc(total.file)!=EOF || std::ferror(total.file))) ok=false;
 #endif
     if(total.file && std::fclose(total.file)) ok=false;
-    std::printf("SurfaceVolume full: %u components, %u outliers, peak %.9g, %u bit differences\n",
+#ifdef TEST_CONTACTS
+    const auto label="SurfaceVolumeContacts";
+#else
+    const auto label="SurfaceVolume";
+#endif
+    std::printf("%s full: %u components, %u outliers, peak %.9g, %u bit differences\n",label,
                 total.samples,total.errors,total.peak,total.different);
     if(cpu) cpu->release();
     if(ctx) ctx->release();
