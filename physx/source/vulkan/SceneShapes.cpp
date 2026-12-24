@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneShapes.h"
+#include "SceneBodies.h"
+#include "SceneArticulationRead.h"
+#include "ScScene.h"
+#include "ScArticulationSim.h"
+#include "ScArticulationCore.h"
+#include "BpAABBManagerBase.h"
+#include "SceneDynamics.h"
 #include "ScBodySim.h"
 #include "ScShapeSim.h"
 #include "GuBounds.h"
@@ -154,20 +161,103 @@ bool SceneShapes::collect(const PxsRigidBody& rigid,PxU32 node)
     {
         const auto& shape=*static_cast<const Sc::ShapeSim*>(body.getElements()[i]);
         if(!(shape.getFlags() & PxU32(PxShapeFlag::eSIMULATION_SHAPE|PxShapeFlag::eTRIGGER_SHAPE|PxShapeFlag::eSCENE_QUERY_SHAPE))) continue;
-        const PxU32 id=shape.getElementID();
-        if(id>=pass.ctx.properties.limits.maxStorageBufferRange/sizeof(RigidShape) ||
-           !cover(owners,id,Owner()) || !cover(cache.indices,id,PX_MAX_U32)) return false;
-        if(owners[id].node!=node)
-        {
-            invalidate(id);
-            if(!describe(id,node,shape.getCore())) return false;
-        }
-        const PxU32 index=cache.indices[id];
-        if(index<cache.active.size() && cache.active[index]==id) return false;
-        cache.indices[id]=cache.active.size();
-        if(!append(cache.active,id)) return false;
+        if(!collectShape(shape,node)) return false;
     }
     return true;
+}
+
+bool SceneShapes::collectShape(const Sc::ShapeSimBase& shape,PxU32 node)
+{
+    const PxU32 id=shape.getElementID();
+    if(id>=pass.ctx.properties.limits.maxStorageBufferRange/sizeof(RigidShape) ||
+       !cover(owners,id,Owner()) || !cover(cache.indices,id,PX_MAX_U32)) return false;
+    if(owners[id].node!=node)
+    {
+        invalidate(id);
+        if(!describe(id,node,shape.getCore())) return false;
+    }
+    const PxU32 index=cache.indices[id];
+    if(index<cache.active.size() && cache.active[index]==id) return false;
+    cache.indices[id]=cache.active.size();
+    return append(cache.active,id);
+}
+
+PxU32 SceneShapes::deviceNode(const Sc::BodySim& body,const SceneBodies& bodies,const SceneArticulationRead& registry)
+{
+    if(body.isKinematic()) return PX_MAX_U32;
+    if(!body.isArticulationLink())
+    {
+        const PxU32 node=body.getNodeIndex().index();
+        return bodies.hasBody(node)?node:PX_MAX_U32;
+    }
+    auto* tree=body.getArticulation();
+    if(!tree || !registry.state) return PX_MAX_U32;
+    const PxU32 index=tree->getCore().getCore().gpuRemapIndex;
+    if(index>=registry.objects.size()) return PX_MAX_U32;
+    const auto& entry=registry.objects[index];
+    if(entry.owner!=tree || !entry.published) return PX_MAX_U32;
+    const PxU32 j=body.getNodeIndex().articulationLinkId();
+    if(j>=tree->getArticulationData().getLinkCount() || tree->getBodies()[j]!=&body) return PX_MAX_U32;
+    return linkTag|(entry.deviceBase+12*j);
+}
+
+bool SceneShapes::editedShape(const Sc::BodySim& body,const SceneBodies& bodies,const SceneArticulationRead& registry)
+{
+    if(deviceNode(body,bodies,registry)==PX_MAX_U32) return false;
+    pendingEdits=true;
+    return true;
+}
+
+// In Direct scenes a local edit must use the last device pose. The SDK
+// update task only knows the original host pose. Consume only dirty BP
+// elements, after pose writes and automatic link updates have had a chance
+// to publish their own bounds and remove the corresponding dirty bits.
+bool SceneShapes::refresh(Sc::Scene& scene,const SceneBodies& bodies,const SceneArticulationRead& registry)
+{
+    if(!pendingEdits) return true;
+    auto& dirty=scene.getDirtyShapeSimMap();
+    auto& bp=*scene.getAABBManager();
+    auto collectDirty=[&](bool link) {
+        PxBitMap::Iterator it(dirty);
+        PxU32 id;
+        while((id=it.getNext())!=PxBitMap::Iterator::DONE)
+        {
+            const auto* shape=reinterpret_cast<const Sc::ShapeSim*>(bp.getUserData(id));
+            const auto* body=shape?shape->getBodySim():nullptr;
+            if(!body || !shape->isInBroadPhase() || link!=body->isArticulationLink()) continue;
+            const PxU32 node=deviceNode(*body,bodies,registry);
+            if(node==PX_MAX_U32) continue;
+            if(!writing) beginWrite();
+            if(!collectShape(*shape,node)) return false;
+        }
+        return true;
+    };
+    bool ok=collectDirty(true);
+    if(ok && writing) endLinks(*registry.state,0,PxU32(registry.state->size/16));
+    ok=ok && collectDirty(false);
+    if(writing)
+    {
+        // Resident rows are validated by the SDK owner table rather than
+        // an active island slot, including shapes on sleeping actors.
+        const bool submitted=ok && init() && pass.begin() &&
+            record(pass.cmd,bodies.scene(),bodies.nodeCapacity(),PX_MAX_U32,0) && pass.finish();
+        ok=submitted && static_cast<const PxU32*>(cache.host.mapped)[cache.active.size()*16]==0;
+        if(ok)
+        {
+            for(PxU32 i=0;i<cache.active.size();++i)
+            {
+                const PxU32 id=cache.active[i];
+                const auto* shape=reinterpret_cast<const Sc::ShapeSim*>(bp.getUserData(id));
+                publishWrittenShape(scene,*shape,cache.result(i));
+                saved.invalidate(id);
+            }
+        }
+        // Keep all unrelated shapes resident. Only the new bounds and
+        // transforms above need a host upload during the next collision.
+        finishWrite(submitted,false);
+    }
+    pendingEdits=!ok;
+    return ok;
 }
 
 bool SceneShapes::grow(Buffer& buffer,VkDeviceSize bytes,Buffer* previous,bool host)
@@ -187,12 +277,8 @@ bool SceneShapes::grow(Buffer& buffer,VkDeviceSize bytes,Buffer* previous,bool h
     return true;
 }
 
-bool SceneShapes::record(VkCommandBuffer target,const Buffer& scene,PxU32 capacity,PxU32 firstDynamic,PxU32 total,
-                         VkBuffer writeStatus)
+bool SceneShapes::init()
 {
-    if(writing!=bool(writeStatus)) return false;
-    const PxU32 count=cache.active.size();
-    if(!count) return true;
     if(!pass.pipeline)
     {
         static const PxU32 code[]={
@@ -200,6 +286,16 @@ bool SceneShapes::record(VkCommandBuffer target,const Buffer& scene,PxU32 capaci
         };
         if(!pass.create(code,sizeof(code),sizeof(Params),4,&linkSet)) return false;
     }
+    return true;
+}
+
+bool SceneShapes::record(VkCommandBuffer target,const Buffer& scene,PxU32 capacity,PxU32 firstDynamic,PxU32 total,
+                         VkBuffer writeStatus)
+{
+    if(writing!=(writeStatus!=VK_NULL_HANDLE || firstDynamic==PX_MAX_U32)) return false;
+    const PxU32 count=cache.active.size();
+    if(!count) return true;
+    if(!init()) return false;
     const VkDeviceSize outputBytes=VkDeviceSize(count)*sizeof(RigidShapeResult);
     const VkDeviceSize idBytes=((VkDeviceSize(count)+3)/4)*16;
     const VkDeviceSize descriptorBytes=VkDeviceSize(edited.size())*sizeof(RigidShape);
@@ -255,7 +351,7 @@ bool SceneShapes::record(VkCommandBuffer target,const Buffer& scene,PxU32 capaci
         }
         vkCmdCopyBuffer(target,cache.host.handle,points.handle,regions.size(),regions.begin());
     }
-    if(writing)
+    if(writeStatus)
     {
         // Preserve untouched resident shapes, even across several writes
         // before the next step. Empty slots remain explicitly invalid.
@@ -297,7 +393,7 @@ bool SceneShapes::record(VkCommandBuffer target,const Buffer& scene,PxU32 capaci
     if(count>linkShapes) dispatch(scene,linkShapes,count,pass.set);
     const VkBufferCopy reads[]={{0,0,outputBytes},{outputBytes+idBytes,outputBytes,4}};
     vkCmdCopyBuffer(target,cache.gpu.handle,cache.host.handle,2,reads);
-    if(writing)
+    if(writeStatus)
     {
         const VkBufferCopy status={outputBytes+idBytes,4,4};
         vkCmdCopyBuffer(target,cache.gpu.handle,writeStatus,1,&status);

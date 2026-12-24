@@ -28,10 +28,13 @@ void main(uint3 tid:SV_DispatchThreadID)
     if(p.links!=0)
     {
         node^=0x80000000u;
-        if(node>=p.links) { InterlockedOr(results[p.status].x,2u); return; }
+        bool resident=p.firstDynamic==0xffffffffu;
+        if(node>=p.links || (resident && p.links-node<4)) { InterlockedOr(results[p.status].x,2u); return; }
         // The input bank's two unused pose rows carry the body-to-actor
         // transform. The output bank contains the integrated COM pose.
-        uint src=p.trees+10*node,dst=src+p.trees+10*p.links;
+        // An edited shape instead references four consecutive committed
+        // link rows, starting at its body-to-actor position.
+        uint src=resident?node:p.trees+10*node,dst=resident?src+2:src+p.trees+10*p.links;
         valid=worldShapeFromCOM(k,asfloat(scene[dst+1]),asfloat(scene[dst].xyz),
                                 asfloat(scene[src+1]),asfloat(scene[src].xyz),q,pos,lo,hi);
     }
@@ -48,7 +51,7 @@ void main(uint3 tid:SV_DispatchThreadID)
             if(slot==0) return;
             b=p.total+8*(slot-1)-7;
         }
-        else
+        else if(p.firstDynamic!=0xffffffffu)
         {
             uint slot=scene[p.capacity*14+node*3].x;
             if(slot<p.firstDynamic || slot>=p.total) { InterlockedOr(results[p.status].x,4u); return; }

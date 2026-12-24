@@ -23,6 +23,10 @@ python -I Validate.py
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
 
+格式 189 加入 direct_shape.exe 和 direct_shape_queued.exe，复用原版 direct-shape-v1.ref。局部姿态与 Direct 命令使用不同顺序，另测重新挂接、重置过滤及 8 组预置控制。原版运动差异仍计失败。
+
+格式 188 加入 volume_particle_multitet.exe 与 volume-particle-multitet-v1.ref，共面双四面体与多粒子碰撞，24 个模式。--capacity 检查 6 行容量与 2 行溢出后的逐位恢复。
+
 格式 187 将五个刚体 _queued 客户端扩到位姿。articulation_submit 另测三轮交错位姿写读、形状和节点编号复用、下一步真实碰撞与场景释放。FemActivity.py 可按 FEM 明细表和参考目录汇总原版唤醒计时与睡眠状态。
 
 格式 186 加入 scene.trace.direct。bp.exe 在普通场景之外再跑设备持有运动的刚体读写、D6、接触及 SDF。CompareTraces.py --resident 指定这份文件，使用原始 scene.trace 中相同记录和门限。

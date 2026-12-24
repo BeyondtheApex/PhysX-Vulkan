@@ -161,6 +161,15 @@ PX_FORCE_INLINE void ShapeSimBase::internalAddToBroadPhase()
 	PX_ASSERT(!isInBroadPhase());
 
 	addToAABBMgr(getCore().getContactOffset(), getBPGroup(*this), (getCore().mShapeFlags & PxShapeFlag::eTRIGGER_SHAPE) ? Bp::ElementType::eTRIGGER : Bp::ElementType::eSHAPE);
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	// Newly attached and reinserted shapes also need the resident pose.
+	// An actor's initial insertion has no device state to refresh.
+	Scene& scene = getScene();
+	if(scene.isUsingVulkanDynamics())
+		if(const BodySim* body = getBodySim())
+			if(vk::editedShape(*scene.getDynamicsContext(), *body))
+				scene.getDirtyShapeSimMap().growAndSet(getElementID());
+#endif
 }
 
 PX_FORCE_INLINE bool ShapeSimBase::internalRemoveFromBroadPhase(bool wakeOnLostTouch)
@@ -611,7 +620,14 @@ void ShapeSimBase::markBoundsForUpdate()
 {
 	Scene& scene = getScene();
 	if (isInBroadPhase())
+	{
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		if(scene.isUsingVulkanDynamics())
+			if(const BodySim* body = getBodySim())
+				vk::editedShape(*scene.getDynamicsContext(), *body);
+#endif
 		scene.getDirtyShapeSimMap().growAndSet(getElementID());
+	}
 }
 
 static PX_FORCE_INLINE void updateInteraction(Scene& scene, Interaction* i, const bool isDynamic, const bool isAsleep)

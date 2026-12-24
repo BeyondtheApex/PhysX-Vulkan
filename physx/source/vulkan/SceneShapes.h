@@ -8,7 +8,10 @@ namespace physx {
 class PxsRigidBody;
 struct PxsShapeCore;
 class PxConvexMesh;
+namespace Sc { class Scene; class ShapeSimBase; class BodySim; }
 namespace vk {
+class SceneBodies;
+class SceneArticulationRead;
 class SceneShapes
 {
     struct Owner { PxU32 node=PX_MAX_U32; const PxConvexMesh* hull=nullptr; };
@@ -20,7 +23,7 @@ class SceneShapes
     PxU32 linkShapes=0,trees=0,links=0;
     SceneShapeCache& cache;
     SceneShapeCache saved;
-    bool writing=false;
+    bool writing=false,pendingEdits=false;
     PxArray<Owner> owners;
     PxHashMap<const PxConvexMesh*,Hull> hulls;
     PxArray<PxU32> freeBlocks,edited;
@@ -31,10 +34,15 @@ class SceneShapes
     Buffer shapes,points,previousShapes,previousPoints;
     bool grow(Buffer& buffer,VkDeviceSize bytes,Buffer* previous=nullptr,bool host=false);
     bool describe(PxU32 id,PxU32 node,const PxsShapeCore& shape);
+    bool collectShape(const Sc::ShapeSimBase&,PxU32 node);
+    static PxU32 deviceNode(const Sc::BodySim&,const SceneBodies&,const SceneArticulationRead&);
+    bool init();
 public:
     SceneShapes(Context& ctx,SceneShapeCache& output) : pass(ctx),cache(output),hulls(0) {}
     ~SceneShapes();
     void invalidate(PxU32 id);
+    bool editedShape(const Sc::BodySim&,const SceneBodies&,const SceneArticulationRead&);
+    bool refresh(Sc::Scene&,const SceneBodies&,const SceneArticulationRead&);
     void begin();
     // Collect link shapes first. Their dense link indices have a separate
     // namespace from the rigid island nodes used in the second dispatch.

@@ -66,6 +66,7 @@ void publishShapes(const Dy::Context&,const Sc::BodySim&,const Sc::UpdateCachedP
 void publishWrittenShapes(Sc::Scene&,const Sc::BodySim&);
 void publishWrittenShape(Sc::Scene&,const Sc::ShapeSim&,const RigidShapeResult&);
 void invalidateShape(Dy::Context& dynamics,PxU32 id);
+bool editedShape(Dy::Context&,const Sc::BodySim&);
 const RigidShapeResult* integratedShape(const Dy::Context& dynamics,PxU32 id);
 // Called before returning an island node to the allocation pool.
 void retireBody(Dy::Context&,PxU32 node);

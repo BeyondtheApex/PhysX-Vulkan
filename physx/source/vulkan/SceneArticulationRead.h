@@ -35,6 +35,7 @@ class SceneArticulationRead final : public SceneReadQueue<SceneArticulationReadS
     friend class SceneArticulations;
     friend class SceneArticulationWrite;
     friend class SceneArticulationUpdate;
+    friend class SceneShapes;
     struct Entry
     {
         Sc::ArticulationSim* owner=nullptr;

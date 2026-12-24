@@ -366,7 +366,9 @@ public:
         // selection. An asynchronous read may never wait for its producer.
         if(articulations.reader.hasPendingMotion() && !articulations.writer.wait(!asynchronous)) return false;
         if(asynchronous) return request && articulations.update.enqueue(scene,articulations.reader,sceneShapes,*request);
-        return articulations.update.submit(scene,articulations.reader,sceneShapes,request);
+        return articulations.update.submit(scene,articulations.reader,sceneShapes,request) &&
+               (request || !sceneBodies.deviceMotion() ||
+                sceneShapes.refresh(scene.getScScene(),sceneBodies,articulations.reader));
     }
     bool setTrees(PxVulkanContext& context,const PxVulkanArticulationWrite& request,PxReal wake,bool asynchronous)
     {
@@ -469,6 +471,10 @@ public:
     {
         sceneShapes.invalidate(id);
         writer.visit([id](SceneWrite& pass){ pass.invalidate(id); });
+    }
+    bool editedShape(const Sc::BodySim& body)
+    {
+        return sceneBodies.deviceMotion() && sceneShapes.editedShape(body,sceneBodies,articulations.reader);
     }
     const RigidShapeResult* integrated(PxU32 id) const
     {
@@ -1974,6 +1980,11 @@ bool SceneDynamics::solve()
 void invalidateShape(Dy::Context& dynamics,PxU32 id)
 {
     static_cast<SceneDynamics&>(dynamics).invalidate(id);
+}
+
+bool editedShape(Dy::Context& dynamics,const Sc::BodySim& body)
+{
+    return static_cast<SceneDynamics&>(dynamics).editedShape(body);
 }
 
 const RigidShapeResult* integratedShape(const Dy::Context& dynamics,PxU32 id)

@@ -272,6 +272,10 @@ def main():
         raise SystemExit("Unexpected particle_boundary reference size")
     if files["ref/fem-late-sleep-v1.ref"].stat().st_size != 37888:
         raise SystemExit("Unexpected fem_late_sleep reference size")
+    if files["ref/volume-particle-multitet-v1.ref"].stat().st_size != 172032:
+        raise SystemExit("Unexpected volume_particle_multitet reference size")
+    if files["ref/direct-shape-v1.ref"].stat().st_size != 1792:
+        raise SystemExit("Unexpected direct_shape reference size")
     devices = set()
     for program in REQUIRED_OUTPUT:
         if program == "compare":
@@ -388,7 +392,7 @@ def main():
                       ("volume-grid-stress-v1.ref", 7077888)):
         if files["ref/" + key].stat().st_size != size:
             raise SystemExit("Incomplete CUDA grid trace: " + key)
-    manifest = {"format": 187, "base": BASE, "candidate": candidate,
+    manifest = {"format": 189, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):
