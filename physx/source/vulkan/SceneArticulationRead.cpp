@@ -15,7 +15,7 @@ namespace physx { namespace vk {
 namespace a=articulation;
 using ReadType=PxArticulationGPUAPIReadType;
 
-bool SceneArticulationRead::init()
+bool SceneArticulationReadSlot::init()
 {
     static_assert(sizeof(Params)==52 && sizeof(PxTransform)==28 && sizeof(PxVec3)==12 &&
                   sizeof(PxGpuFixedTendonData)==32 && sizeof(PxGpuTendonJointCoefficientData)==16 &&
@@ -130,7 +130,7 @@ bool SceneArticulationRead::nextFrame()
 // of source word offsets. Tendon children have a table per parent. Bit 31
 // selects raw SDK input for an edit, a sleeping tree or a new insertion.
 // No application indices or user output are mapped by the SDK.
-bool SceneArticulationRead::snapshot(const SceneArticulations& sc,Params& p,const Buffer*& resident)
+bool SceneArticulationReadSlot::snapshot(const SceneArticulations& sc,Params& p,const Buffer*& resident)
 {
     using S=SceneArticulations;
     const PxU32 limit=ctx.properties.limits.maxStorageBufferRange/4;
@@ -159,6 +159,7 @@ bool SceneArticulationRead::snapshot(const SceneArticulations& sc,Params& p,cons
         return true;
     };
 
+    const auto& frames=sc.reader.frames;
     const PxU32 t=p.type,nt=sc.owners.size();
     const auto slot=t<3?S::Scratch:t==3?S::Motion:t<6 || t>=15?S::Joints:S::State;
     const PxU32 controls=sc.links*(sizeof(a::Frame)/4);
@@ -168,7 +169,7 @@ bool SceneArticulationRead::snapshot(const SceneArticulations& sc,Params& p,cons
     p.bank=PxU32(sc.uploads[S::State].size/4);
     for(PxU32 id=0;id<p.capacity;++id)
     {
-        const Entry& e=objects[id];
+        const auto& e=sc.reader.objects[id];
         if(!e.owner) continue;
         auto& d=e.owner->getArticulationData();
         const bool active=e.slot!=PX_MAX_U32;
@@ -317,7 +318,7 @@ bool SceneArticulationRead::submit(const SceneArticulations& sc,const PxVulkanAr
        !r.dataBytes || r.indexBytes>limit || r.dataBytes>limit || (r.indexOffset&3) || (r.dataOffset&3) ||
        r.indexOffset>r.indexBytes || r.count>(r.indexBytes-r.indexOffset)/4 || r.dataOffset>r.dataBytes ||
        (r.signal && (r.wait==r.signal || r.statusOffset==VK_WHOLE_SIZE))) return false;
-    Params p={};
+    SceneArticulationReadSlot::Params p={};
     p.type=t;
     p.stride=strides[t];
     p.capacity=objects.size();
@@ -337,7 +338,13 @@ bool SceneArticulationRead::submit(const SceneArticulations& sc,const PxVulkanAr
            (r.statusOffset>=r.dataOffset && r.statusOffset<r.dataOffset+span*r.count*p.stride*4)) return false;
         p.status=PxU32(r.statusOffset/4);
     }
-    if(!wait() || (!pipeline && !init())) return false;
+    auto* slot=acquire();
+    return slot && slot->record(sc,r,p);
+}
+
+bool SceneArticulationReadSlot::record(const SceneArticulations& sc,const PxVulkanArticulationRead& r,Params& p)
+{
+    if(!pipeline && !init()) return false;
     Buffer indices,data;
     indices.handle=r.indices;
     indices.size=r.indexBytes;

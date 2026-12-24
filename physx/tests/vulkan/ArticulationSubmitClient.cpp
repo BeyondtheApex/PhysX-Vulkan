@@ -373,6 +373,59 @@ struct Fixture
         return true;
     }
 
+    bool linkReads(PxVulkanContext& ctx)
+    {
+        using Type=PxArticulationGPUAPIReadType;
+        constexpr Type::Enum types[]={Type::eJOINT_POSITION,Type::eJOINT_VELOCITY,Type::eLINK_GLOBAL_POSE,
+            Type::eROOT_LINEAR_VELOCITY,Type::eLINK_LINEAR_ACCELERATION,Type::eLINK_INCOMING_JOINT_FORCE,
+            Type::eJOINT_TARGET_POSITION,Type::eLINK_GLOBAL_POSE};
+        static_assert(PX_ARRAY_SIZE(types)==jobs,"one query per output range");
+        auto* it=static_cast<PxU32*>(host.mapped);
+        it[0]=it[2]=trees[0]->getGPUIndex();
+        it[1]=trees[1]->getGPUIndex();
+        it[3]=PX_MAX_U32;
+        auto read=[&](PxU32 j,bool async,bool delayed) {
+            const auto q=request(j,async);
+            PxVulkanArticulationRead r;
+            r.type=types[j];
+            r.count=q.count;
+            r.indices=q.indices;
+            r.indexBytes=q.indexBytes;
+            r.indexOffset=q.indexOffset;
+            r.data=q.data;
+            r.dataBytes=q.dataBytes;
+            r.dataOffset=q.dataOffset;
+            r.statusOffset=q.statusOffset;
+            r.wait=delayed?VK_NULL_HANDLE:q.wait;
+            r.signal=q.signal;
+            auto invalid=r;
+            invalid.statusOffset=r.dataOffset;
+            if(PxGetVulkanArticulationData(*scene,ctx,invalid)) return false;
+            return PxGetVulkanArticulationData(*scene,ctx,r)==(async || j!=jobs-1);
+        };
+        for(PxU32 round=0;round<2;++round)
+        {
+            PxU32 expected[jobs][words];
+            std::memset(src.mapped,0xcd,sizeof(expected));
+            for(PxU32 j=0;j<jobs;++j)
+            {
+                if(!read(j,false,false)) return false;
+                std::memcpy(expected[j],static_cast<PxU32*>(src.mapped)+words*j,4*words);
+                if(expected[j][0]!=(j==jobs-1?1u<<24:0)) return false;
+            }
+            for(PxU32 k=1;k<words;++k) if(expected[jobs-1][k]!=0xcdcdcdcdu) return false;
+            std::memset(src.mapped,0xcd,sizeof(expected));
+            if(!submitBatch(ctx,!round,4,[&](bool delayed) {
+                for(PxU32 j=0;j<jobs;++j) if(!read(j,true,delayed)) return false;
+                return true;
+            }) || std::memcmp(src.mapped,expected,sizeof(expected))) return false;
+            std::printf("Articulation read round %u, %u snapshots, %zu output bytes identical\n",
+                        round,jobs,sizeof(expected));
+            if(!scene->simulate(1.f/64.f) || !scene->fetchResults(true)) return false;
+        }
+        return true;
+    }
+
     template<class Batch>
     bool submitBatch(PxVulkanContext& ctx,bool hold,uint64_t target,Batch batch)
     {
@@ -454,7 +507,8 @@ int main(int argc,char** argv)
     if(ctx && sdk && cpu)
     {
         Fixture test;
-        ok=test.setup(*sdk,*cpu,*ctx) && test.verify(*ctx,false) && test.verify(*ctx,true) && test.rigid(*sdk,*ctx) && test.reports(*sdk,*ctx);
+        ok=test.setup(*sdk,*cpu,*ctx) && test.verify(*ctx,false) && test.verify(*ctx,true) && test.rigid(*sdk,*ctx) && test.reports(*sdk,*ctx) &&
+           test.linkReads(*ctx);
     }
     PX_RELEASE(cpu);
     PX_RELEASE(sdk);

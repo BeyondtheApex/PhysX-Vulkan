@@ -168,6 +168,8 @@ REQUIRED_OUTPUT = {
                             "Rigid submit round 1, 8 snapshots, 10112 output bytes identical",
                             "Contact and D6 submit round 0, 8 snapshots, 10112 output bytes identical",
                             "Contact and D6 submit round 1, 8 snapshots, 10112 output bytes identical",
+                            "Articulation read round 0, 8 snapshots, 10112 output bytes identical",
+                            "Articulation read round 1, 8 snapshots, 10112 output bytes identical",
                             "Articulation submit passed"),
     "convex_core_plane": ('Convex core vs plane full: 16384 components,', 'Mode 31 complete 512 components'),
     "convex_core_contact": ('Convex core contacts full: 24576 components,', 'Mode 47 complete 512 components'),

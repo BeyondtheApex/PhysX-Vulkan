@@ -9,8 +9,28 @@ struct PxsBodyCore;
 namespace Sc { class ArticulationSim; }
 namespace vk {
 class SceneArticulations;
-class SceneArticulationRead final : public SceneReadPass
+class SceneArticulationReadSlot final : public SceneReadPass
 {
+    friend class SceneArticulationRead;
+    struct Params
+    {
+        PxU32 type,capacity,stride,indices;
+        PxU32 output,status,span,nested;
+        PxU32 width,bank,items,stage;
+        PxU32 attachments;
+    };
+    bool init();
+    bool snapshot(const SceneArticulations&,Params&,const Buffer*&);
+    bool record(const SceneArticulations&,const PxVulkanArticulationRead&,Params&);
+public:
+    explicit SceneArticulationReadSlot(Context& context) : SceneReadPass(context) {}
+};
+
+// The registry is shared, but each in-flight read captures its own table.
+// A new frame drains the readers before reusing the resident solver banks.
+class SceneArticulationRead final : public SceneReadQueue<SceneArticulationReadSlot>
+{
+    friend class SceneArticulationReadSlot;
     friend class SceneArticulations;
     friend class SceneArticulationWrite;
     friend class SceneArticulationUpdate;
@@ -36,17 +56,8 @@ class SceneArticulationRead final : public SceneReadPass
     bool needsUpdate=false;
     PxU32 freeHead=PX_MAX_U32;
     PxArticulationGPUAPIMaxCounts limits;
-    struct Params
-    {
-        PxU32 type,capacity,stride,indices;
-        PxU32 output,status,span,nested;
-        PxU32 width,bank,items,stage;
-        PxU32 attachments;
-    };
-    bool init();
-    bool snapshot(const SceneArticulations&,Params&,const Buffer*&);
 public:
-    explicit SceneArticulationRead(Context& ctx) : SceneReadPass(ctx) {}
+    explicit SceneArticulationRead(Context& context) : SceneReadQueue(context) {}
     bool track(Sc::ArticulationSim&,bool added);
     void rememberMass(Sc::ArticulationSim&,const PxsBodyCore&);
     void rememberFrame(Sc::ArticulationSim&,const PxsBodyCore&);

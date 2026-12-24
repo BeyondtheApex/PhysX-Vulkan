@@ -15,7 +15,7 @@ struct IslandIterations;
 
 class SceneArticulations
 {
-    friend class SceneArticulationRead;
+    friend class SceneArticulationReadSlot;
     friend class ParticleIsland;
     friend class VolumeIsland;
     ArticulationInertia pass;
