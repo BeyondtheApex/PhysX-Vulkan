@@ -95,7 +95,12 @@ void Sc::BodyCore::setBody2World(const PxTransform& p)
 
 void Sc::BodyCore::setCMassLocalPose(const PxTransform& newBody2Actor)
 {
-	const PxTransform oldActor2World = mCore.body2World * mCore.getBody2Actor().getInverse();
+	PxTransform oldActor2World = mCore.body2World * mCore.getBody2Actor().getInverse();
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	BodySim* sim=getSim();
+	if(sim && !sim->isArticulationLink() && sim->getScene().isUsingVulkanDynamics())
+		vk::preserveDirectMassFrame(*sim->getScene().getDynamicsContext(), *sim, oldActor2World.q);
+#endif
 	const PxTransform newBody2World = oldActor2World * newBody2Actor;
 
 	PX_ASSERT(newBody2World.p.isFinite());

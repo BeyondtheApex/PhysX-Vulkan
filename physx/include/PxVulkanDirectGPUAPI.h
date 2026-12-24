@@ -254,11 +254,13 @@ PX_C_EXPORT PX_PHYSX_CORE_API bool PxEvaluateVulkanSDFDistances(
 // switch to dynamic they apply on the first active step, unless replaced
 // by another velocity write or cleared by explicitly putting it to sleep.
 // A single force or torque channel accepts kinematic actors with zero
-// response. These single-channel calls use mass and inertia as of the
-// last simulation upload. CPU edits take effect on the next step. A
-// newly added actor uses its SDK mass until its first successful step.
-// Multi-channel requests including force or torque require
-// dynamic actors throughout the batch.
+// response. These single-channel calls use mass, inertia and local mass
+// frame orientation as of the last successful simulation. A Direct pose
+// write updates the actor orientation immediately. CPU edits to mass
+// properties take effect on the next step. A newly added actor uses SDK
+// properties until its first successful step. Multi-channel requests
+// including force or torque require dynamic actors throughout the batch
+// and use current SDK mass properties.
 // Duplicate targets reject the entire batch.
 struct PxVulkanRigidWrite
 {

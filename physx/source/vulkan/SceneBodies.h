@@ -2,6 +2,7 @@
 #pragma once
 #include "ComputePass.h"
 #include "foundation/PxBitMap.h"
+#include "foundation/PxQuat.h"
 #include "DirectMass.h"
 #include "TgsFrame.h"
 
@@ -79,7 +80,35 @@ public:
     }
     bool hasMassSnapshot() const { return mass.valid(); }
     const DeviceMass* priorMass(PxU32 node) const { return mass.find(node); }
-    void discardMass(PxU32 node) { mass.discard(node); }
+    // Only rotations are snapshotted. Translations always follow the live
+    // actor, including an origin shift between two local COM edits.
+    struct MassFrame { PxQuat local,world,actor; };
+    void rememberFrame(PxU32 node,const PxQuat& local,const PxQuat& world,PxQuat& actor)
+    {
+        if(node>=uploadedNodes || reused.boundedTest(node)) return;
+        // Repeated COM edits collapse to a single device upload. Reuse
+        // the actor rotation to avoid rounding through intermediate frames.
+        if(const auto* saved=priorFrame(node)) { actor=saved->actor; return; }
+        if(frame.reserve(2*(frame.size()+1))) frame.insert(node,{local,world,actor});
+        else mass.invalidate();
+    }
+    const MassFrame* priorFrame(PxU32 node) const
+    {
+        const auto* old=frame.find(node);
+        return old?&old->second:nullptr;
+    }
+    void publishFrame(PxU32 node,const PxQuat& actor,const PxQuat& world)
+    {
+        PX_ASSERT(priorFrame(node));
+        auto& saved=frame[node];
+        saved.world=world;
+        saved.actor=actor;
+    }
+    void discardMass(PxU32 node)
+    {
+        mass.discard(node);
+        if(frame.size()) frame.erase(node);
+    }
     void registerBody(PxU32 node)
     {
         // A fresh actor has no device state. Only reused node IDs need
@@ -91,6 +120,7 @@ public:
     void flushMass(PxU32 nodes)
     {
         mass.flush();
+        if(frame.size()) frame.clear();
         if(hasReused) reused.clear();
         hasReused=false;
         uploadedNodes=nodes;
@@ -125,6 +155,7 @@ public:
 private:
     PxHashMap<PxU32,KinematicVelocity> kinematic{0};
     DirectMass<PxU32> mass;
+    PxHashMap<PxU32,MassFrame> frame{0};
     PxBitMap reused;
     PxU32 uploadedNodes=0;
     bool hasReused=false;

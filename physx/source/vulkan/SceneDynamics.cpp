@@ -361,6 +361,15 @@ public:
         }
         sceneBodies.rememberMass(body.getNodeIndex().index(),c.inverseMass,c.inverseInertia);
     }
+    void preserveDirectMassFrame(const Sc::BodySim& body,PxQuat& actor)
+    {
+        sceneBodies.rememberFrame(body.getNodeIndex().index(),body.getBody2Actor().q,body.getBody2World().q,actor);
+    }
+    void setDirectActorRotation(PxU32 node,const PxQuat& actor)
+    {
+        if(const auto* f=sceneBodies.priorFrame(node))
+            sceneBodies.publishFrame(node,actor,actor*f->local);
+    }
     void invalidateDirectVelocity(Sc::BodySim& body,PxU32 mask,bool reset)
     {
         const PxU32 node=body.getNodeIndex().index();
@@ -1968,6 +1977,16 @@ void invalidateDirectVelocity(Dy::Context& dynamics,Sc::BodySim& body,PxU32 mask
 void preserveDirectMass(Dy::Context& dynamics,const Sc::BodySim& body)
 {
     static_cast<SceneDynamics&>(dynamics).preserveDirectMass(body);
+}
+
+void preserveDirectMassFrame(Dy::Context& dynamics,const Sc::BodySim& body,PxQuat& actor)
+{
+    static_cast<SceneDynamics&>(dynamics).preserveDirectMassFrame(body,actor);
+}
+
+void setDirectActorRotation(Dy::Context& dynamics,PxU32 node,const PxQuat& actor)
+{
+    static_cast<SceneDynamics&>(dynamics).setDirectActorRotation(node,actor);
 }
 
 void registerBody(Dy::Context& dynamics,PxU32 node)

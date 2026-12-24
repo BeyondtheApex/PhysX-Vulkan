@@ -31,6 +31,18 @@ void main(uint3 tid:SV_DispatchThreadID)
         if(status!=0) return;
         uint node=packet[dst+1].w;
         uint meta=1+p.nodes+p.stride*node;
+        // A pending CPU mass-frame edit is applied at the next upload.
+        // Update the old world frame for any intervening Direct torque.
+        if(p.pose!=none && (packet[meta].y&4)!=0)
+        {
+            uint k=p.pose+i*7;
+            float4 actor=float4(load3(k),asfloat(data[k+3]));
+            float4 local=asfloat(uint4(packet[1+node].yzw,packet[meta].w));
+            // The shape pass has consumed both local pose slots. Return
+            // the actor orientation and world orientation of the old COM.
+            packet[dst+2]=asuint(actor);
+            packet[dst+3]=asuint(product(actor,local));
+        }
         if((packet[meta].y&1)==0) return;
         uint b=14*node;
         if(p.pose!=none)

@@ -2,6 +2,7 @@
 #pragma once
 #include "foundation/PxSimpleTypes.h"
 #include "foundation/PxVec3.h"
+#include "foundation/PxQuat.h"
 
 namespace physx {
 class PxSceneDesc;
@@ -64,6 +65,8 @@ const RigidShapeResult* integratedShape(const Dy::Context& dynamics,PxU32 id);
 void retireBody(Dy::Context&,PxU32 node);
 void invalidateDirectVelocity(Dy::Context&,Sc::BodySim&,PxU32 mask,bool reset);
 void preserveDirectMass(Dy::Context&,const Sc::BodySim&);
+void preserveDirectMassFrame(Dy::Context&,const Sc::BodySim&,PxQuat&);
+void setDirectActorRotation(Dy::Context&,PxU32,const PxQuat&);
 void registerBody(Dy::Context&,PxU32 node);
 // Valid between the solver fence and the next simulation step.
 void readBodyAcceleration(const Dy::Context&,PxU32 node,PxU32& lastNode,PxVec3& linear,PxVec3& angular);

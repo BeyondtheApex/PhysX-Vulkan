@@ -6,6 +6,9 @@
 #include "NpRigidDynamic.h"
 #include "NpRigidActorTemplateInternal.h"
 #include "NpScene.h"
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "vulkan/SceneDynamics.h"
+#endif
 #include "omnipvd/NpOmniPvdSetData.h"
 
 using namespace physx;
@@ -85,6 +88,11 @@ void NpRigidDynamic::setGlobalPose(const PxTransform& pose, bool autowake)
 	
 	const PxTransform body2World = newPose * mCore.getBody2Actor();
 	scSetBody2World(body2World);
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(npScene && npScene->getScScene().isUsingVulkanDynamics() && mCore.getSim())
+		vk::setDirectActorRotation(*npScene->getScScene().getDynamicsContext(),
+		                           mCore.getInternalIslandNodeIndex().index(),newPose.q);
+#endif
 
 	OMNI_PVD_WRITE_SCOPE_BEGIN(pvdWriter, pvdRegData)
 	OMNI_PVD_SET_EXPLICIT(pvdWriter, pvdRegData, OMNI_PVD_CONTEXT_HANDLE, PxRigidActor, globalPose, *static_cast<PxRigidActor*>(this), newPose);

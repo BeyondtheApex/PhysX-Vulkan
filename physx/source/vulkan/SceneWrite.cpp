@@ -91,9 +91,21 @@ bool SceneWrite::prepare(NpScene& scene,SceneBodies& bodies,SceneShapes& shapes,
             const auto& local=core.getBody2Actor();
             PxMemCopy(dst+4,&local.q,16);
             PxMemCopy(dst+8,&local.p,12);
+            if(const auto* q=bodies.priorFrame(node))
+            {
+                // Preserve packet capacity. The claim uses only x, and
+                // the fourth word of the body header was unused.
+                dst[1]|=4u;
+                PxMemCopy(words+4*(1+node)+1,&q->local,12);
+                PxMemCopy(dst+3,&q->local.w,4);
+            }
             if(!shapes.collect(sim->getLowLevelBody(),node)) return false;
         }
-        else if(torque) PxMemCopy(dst+4,&core.getBody2World().q,16);
+        else if(torque)
+        {
+            const auto* q=singleLoad?bodies.priorFrame(node):nullptr;
+            PxMemCopy(dst+4,q?&q->world:&core.getBody2World().q,16);
+        }
         if(torque) PxMemCopy(dst+4*(p.stride-1),prior?&prior->inertia:&core.getInverseInertia(),12);
     }
     return bodies.reserveKinematics(PxMin(kinematic,p.count));
@@ -126,6 +138,13 @@ void SceneWrite::publish(NpScene& scene,SceneBodies& bodies,const Params& p)
         }
         if(pose)
         {
+            if(bodies.priorFrame(r.node))
+            {
+                PxQuat world,actorQ;
+                PxMemCopy(&world,&r.localP,16);
+                PxMemCopy(&actorQ,&r.localQ,16);
+                bodies.publishFrame(r.node,actorQ,world);
+            }
             core.setBody2World(PxTransform(r.position,r.rotation));
             auto& manager=actor.getShapeManager();
             manager.markActorForSQUpdate(scene.getSQAPI(),actor);

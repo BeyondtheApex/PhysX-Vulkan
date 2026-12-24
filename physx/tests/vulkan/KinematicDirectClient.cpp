@@ -67,6 +67,7 @@ struct Direct
             for(PxU32 i=0;i<count;i++)
             {
                 edits.pose[i].p.x+=8;
+                edits.pose[i].q=PxQuat(0,0,1,0);
                 edits.fields[0][i]=PxVec3(12);
                 edits.fields[1][i]=PxVec3(-7);
             }
@@ -211,6 +212,14 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
                 if(activate) w.body[2]->wakeUp();
             }
             const bool edit=frame==0 || frame==3 || frame==7 || frame==11;
+            if(edit && (mode&4096))
+            {
+                auto& target=*w.body[1];
+                if(mode&8192)
+                    target.setCMassLocalPose(PxTransform(PxVec3(0,.0625f,0),PxQuat(.5f,-.5f,.5f,.5f)));
+                const PxQuat q=frame==0 || frame==7?PxQuat(.5f,.5f,.5f,.5f):PxQuat(PxIdentity);
+                target.setCMassLocalPose(PxTransform(PxVec3(.125f,0,0),q));
+            }
             if((mode&1024) && (frame==3 || frame==7))
             {
                 // A second edit before the next simulation must still
@@ -249,7 +258,27 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
                     p.fields[2][i]=PxVec3(1,2,-4)*s;
                     p.fields[3][i]=PxVec3(2,1,-4)*s;
                 }
+                if((mode&8192) && (frame==0 || frame==11))
+                {
+                    Packet first=p;
+                    first.pose[1].q=PxQuat(.5f,.5f,-.5f,.5f);
+                    if(!api.submit(*w.scene,gpu,first,1)) return false;
+                }
+                if((mode&16384) && frame==7)
+                {
+                    // A pose between two mass edits supersedes the cached
+                    // actor rotation without changing the uploaded local COM.
+                    if(!api.submit(*w.scene,gpu,p,1)) return false;
+                    w.body[1]->setCMassLocalPose(PxTransform(PxVec3(.125f,0,0),PxQuat(.5f,-.5f,.5f,.5f)));
+                }
                 if((frame==0 || frame==11) && !api.submit(*w.scene,gpu,p,1)) return false;
+#ifndef TEST_CUDA
+                if(mode&4096)
+                {
+                    Packet prior={};
+                    if(!api.submit(*w.scene,gpu,prior,0) || !api.rollback(*w.scene,gpu,prior,ids)) return false;
+                }
+#endif
                 if((mode&4) && !api.submit(*w.scene,gpu,p,8)) return false;
                 if((mode&8) && !api.submit(*w.scene,gpu,p,16)) return false;
             }
@@ -320,6 +349,55 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
         }
     }
 #ifndef TEST_CUDA
+    // A Vulkan atomic pose + torque batch uses the current mass frame.
+    // A following single torque still uses the last uploaded local frame
+    // until the simulation succeeds. Test both with diagonal inertia and
+    // a rotation mapping the local z axis onto the world x axis.
+    if((mode&4096) && !(mode&6))
+    {
+        w.scene->removeActor(*w.body[1]);
+        PX_RELEASE(w.body[1]);
+        if(!add(1)) return false;
+        for(auto* actor:w.body)
+        {
+            actor->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,false);
+            actor->wakeUp();
+        }
+        if(!step()) return false;
+        Packet p={};
+        for(PxU32 i=0;i<count;++i)
+        {
+            ids[i]=w.body[count-1-i]->getGPUIndex();
+            p.pose[i]=PxTransform(float(2-i),0,0);
+            for(auto& field:p.fields) field[i]=PxVec3(0.f);
+        }
+        p.fields[3][1]=PxVec3(1,0,0);
+        auto& body=*w.body[1];
+        body.setCMassLocalPose(PxTransform(PxVec3(0),PxQuat(.5f,.5f,.5f,.5f)));
+        const bool replace=(mode&8192)!=0;
+        if(!api.refresh(gpu,ids) || !api.submit(*w.scene,gpu,p,31) ||
+           (replace && !api.submit(*w.scene,gpu,p,16)) || !step()) return false;
+        const float first=replace?1.f/128.f:1.f/512.f;
+        auto check=[&](float x)
+        {
+            const auto v=body.getAngularVelocity();
+            return v.isFinite() && (v-PxVec3(x,0,0)).magnitude()<=1e-8f;
+        };
+        if(!check(first) || !api.submit(*w.scene,gpu,p,16) || !step() || !check(first+1.f/512.f)) return false;
+        // Native scenes also permit a CPU teleport and origin shift.
+        // The next local edit must preserve both the new position and
+        // orientation. The two cyclic rotations map local y onto world x
+        // until the next upload replaces the previous device mass frame.
+        body.setAngularVelocity(PxVec3(0.f));
+        body.setCMassLocalPose(PxTransform(PxIdentity));
+        const PxQuat q(.5f,.5f,.5f,.5f);
+        body.setGlobalPose(PxTransform(PxVec3(1,0,0),q));
+        w.scene->shiftOrigin(PxVec3(.125f,0,0));
+        body.setCMassLocalPose(PxTransform(PxVec3(.125f,0,0)));
+        const auto current=body.getGlobalPose();
+        if(!(current.q==q) || !(current.p==PxVec3(.875f,0,0)) ||
+           !api.submit(*w.scene,gpu,p,16) || !step() || !check(1.f/256.f)) return false;
+    }
     // The native Vulkan API can address newly inserted actors before
     // their first simulation. Last-frame state never belongs to them.
     if(mode==132 || mode==133)
@@ -336,6 +414,7 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             actor->setMassSpaceInertiaTensor(PxVec3(4.f));
             ids[1]=actor->getGPUIndex();
             Packet p={};
+            for(auto& field:p.fields) for(auto& v:field) v=PxVec3(0.f);
             p.fields[2][1]=PxVec3(2,0,0);
             p.fields[3][1]=PxVec3(1,0,0);
             if(!api.refresh(gpu,ids) || !api.submit(*w.scene,gpu,p,8) || !api.submit(*w.scene,gpu,p,16) ||
@@ -349,7 +428,11 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 }
 int main(int argc,char** argv)
 {
-#ifdef TEST_KINEMATIC_LOADS
+#ifdef TEST_KINEMATIC_MASS_FRAME
+    PxU32 modes[24],n=0;
+    for(PxU32 edits:{0u,8192u,24576u})
+        for(PxU32 mask=8;mask<16;++mask) modes[n++]=4096u|128u|edits|mask;
+#elif defined(TEST_KINEMATIC_LOADS)
     // Separate force and torque calls with and without retention. Test
     // steady state, writes between switch and step, mass edits, repeated
     // switches with node reuse, and immediate actor replacement.
