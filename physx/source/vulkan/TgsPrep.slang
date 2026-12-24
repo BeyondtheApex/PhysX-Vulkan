@@ -132,7 +132,9 @@ void prepareHeader(uint m,uint h,uint c,uint route,bool invalidFrame)
     float3 t0=0,t1=0;
     if(f.count>0) {
         float3 rel=a.lin.xyz-b.lin.xyz;
-        t0=rel-normal.xyz*inner(normal.xyz,rel);
+        // Keep CUDA's fused subtraction when projecting out the normal.
+        // Rounding the product first can change a nearly zero tangent component.
+        t0=mad(-normal.xyz,float3(inner(normal.xyz,rel)),rel);
         if(inner(t0,t0)<=0.0001)
             t0=abs(normal.x)<0.70710678 ? float3(0,-normal.z,normal.y) : float3(-normal.y,normal.x,0);
         // PxVec3::normalize divides by the rounded magnitude. A direct
@@ -165,6 +167,14 @@ void putRow(uint r,float4 ra,float4 rb,float2 response,float separation,float li
 float2 response(float3 ra,float3 rb,float4 mass,float lenSq)
 {
     return mad(float2(inner(ra,ra),inner(rb,rb)),mass.zw,mass.xy*lenSq);
+}
+
+// The PGS prep kernel rounds the X product first for the first tangent
+// on both bodies. The second tangent and angular terms start with Y.
+float pgsLinearSpeed(uint axis,float3 tangent,float3 velocity)
+{
+    return axis==0 ? mad(tangent.z,velocity.z,mad(tangent.y,velocity.y,tangent.x*velocity.x))
+                   : inner(tangent,velocity);
 }
 
 void prepareRows(uint m,uint h,uint c)
@@ -243,8 +253,8 @@ void prepareRows(uint m,uint h,uint c)
             float3 ra=filterSlop(cross(armA,t),slop),rb=filterSlop(cross(armB,t),slop);
             float3 ia=inertia(a,ra),ib=inertia(b,rb);
             if(p.pgs!=0) {
-                float v0=inner(t,a.lin.xyz)+inner(ra,a.ang.xyz);
-                float v1=inner(t,b.lin.xyz)+inner(rb,b.ang.xyz);
+                float v0=pgsLinearSpeed(axis,t,a.lin.xyz)+inner(ra,a.ang.xyz);
+                float v1=pgsLinearSpeed(axis,t,b.lin.xyz)+inner(rb,b.ang.xyz);
                 putRow(r,float4(ia,inner(t,error)*p.invDt),float4(ib,inner(target,t)-(v0-v1)),
                        response(ia,ib,mass,1.0),0,0,0);
                 continue;

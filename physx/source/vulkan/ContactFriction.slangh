@@ -18,6 +18,17 @@ float3 rotate(float4 q,float3 v)
     return mad(q.xyz,inner(q.xyz,v),mad(v,mad(q.w,q.w,-0.5),c*q.w));
 }
 float3 inverseRotate(float4 q,float3 v) { return rotate(float4(-q.xyz,q.w),v); }
+// Grow the friction patch in body space. Unlike the normal transform,
+// projecting the new anchor rounds the X product before the Y and Z
+// multiply-adds. Losing a bit here can change the friction bias.
+float3 localAnchor(float4 q,float3 v)
+{
+    q.xyz=-q.xyz;
+    v*=2.0;
+    float3 c=mad(q.yzx,v.zxy,-q.zxy*v.yzx);
+    float d=mad(q.z,v.z,mad(q.y,v.y,q.x*v.x));
+    return mad(q.xyz,d,mad(v,mad(q.w,q.w,-0.5),c*q.w));
+}
 struct Anchors {
     float3 nA,nB;
     float3 a0,a1,b0,b1;
@@ -85,13 +96,13 @@ Anchors correlate(Body a,Body b,float3 normal,uint4 span,uint count,uint flags,f
         }
     }
     if(f.count==2) {
-        f.a1=inverseRotate(a.q,w1-a.pos);
-        f.b1=inverseRotate(b.q,w1-b.pos);
+        f.a1=localAnchor(a.q,w1-a.pos);
+        f.b1=localAnchor(b.q,w1-b.pos);
         f.id1=id1;
     }
     if(f.count!=0 && !retained) {
-        f.a0=inverseRotate(a.q,w0-a.pos);
-        f.b0=inverseRotate(b.q,w0-b.pos);
+        f.a0=localAnchor(a.q,w0-a.pos);
+        f.b0=localAnchor(b.q,w0-b.pos);
         f.id0=id0;
     }
     return f;
