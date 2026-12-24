@@ -311,6 +311,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_ARTICULATION_JOINT_FRAME') ArticulationPropertyClient articulation_joint_frames articulation-joint-frames-v1.ref 64000
     if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_CALLBACK_FAILURE') ParticleCallbackClient particle_callback_failure particle-callback-chain-v1.ref 117600 }
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_ARTICULATION_JOINT_LIMIT') ArticulationPropertyClient articulation_joint_limits articulation-joint-limits-v1.ref 67840
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_ARTICULATION_GRAVITY') ArticulationPropertyClient articulation_gravity articulation-gravity-v1.ref 16000
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248

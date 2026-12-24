@@ -510,7 +510,7 @@ public:
             const auto& sim=mIslandManager.getAccurateIslandSim();
             sceneBodies.flushTargets(sim.getActiveKinematics(),sim.getNbActiveKinematics());
             sceneBodies.flushMass(sim.getNbNodes());
-            articulations.reader.flushMass();
+            articulations.reader.publishProperties(gravity);
         }
     }
     void updateScene(PxReal dt,const PxVec3& gravity)

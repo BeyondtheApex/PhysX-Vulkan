@@ -53,6 +53,7 @@ class SceneArticulationRead final : public SceneReadQueue<SceneArticulationReadS
     DirectSnapshot<const PxsBodyCore*,Frame> frames;
     DirectSnapshot<const PxsBodyCore*,Joint> joints;
     PxTransform publishWorld(const PxsBodyCore&,const PxTransform&);
+    PxVec3 uploadedGravity{PxZero};
     PxU64 generation=0;
     bool needsUpdate=false;
     PxU32 freeHead=PX_MAX_U32;
@@ -63,7 +64,14 @@ public:
     void rememberMass(Sc::ArticulationSim&,const PxsBodyCore&);
     void rememberFrame(Sc::ArticulationSim&,const PxsBodyCore&);
     void rememberJoint(Sc::ArticulationSim&,const PxsBodyCore&,const Dy::ArticulationJointCore&);
-    void flushMass() { mass.flush(); frames.flush(); joints.flush(); ++generation; }
+    void publishProperties(const PxVec3& gravity)
+    {
+        mass.flush();
+        frames.flush();
+        joints.flush();
+        uploadedGravity=gravity;
+        ++generation;
+    }
     void publish(Sc::ArticulationSim&,PxU32 slot);
     const PxArticulationGPUAPIMaxCounts& counts() const { return limits; }
     bool nextFrame();

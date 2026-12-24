@@ -245,7 +245,9 @@ bool SceneArticulationUpdate::record(NpScene& scene,SceneArticulationRead& regis
             else if(p.operation==3 || p.operation==4)
             {
                 span=cols;
-                const auto& gravity=scene.getScScene().getGravity();
+                // The GPU context samples scene gravity when the solver
+                // runs. Only a scene with no uploaded state uses the SDK value.
+                const auto& gravity=registry.generation?registry.uploadedGravity:scene.getScScene().getGravity();
                 p.gx=gravity.x;
                 p.gy=gravity.y;
                 p.gz=gravity.z;

@@ -180,7 +180,19 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     if(!api.init(w.tree->getGPUIndex())) return false;
     for(PxU32 frame=0;frame<5;++frame)
     {
-#ifdef TEST_ARTICULATION_JOINT_LIMIT
+#ifdef TEST_ARTICULATION_GRAVITY
+        if(frame==1)
+        {
+            w.scene->setGravity(PxVec3(.25f,-3,1));
+            if(mode&4) tip->setActorFlag(PxActorFlag::eDISABLE_GRAVITY,true);
+        }
+        if(frame==2) w.scene->setGravity(PxVec3(.5f,-4,2));
+        if(frame==4)
+        {
+            w.scene->setGravity(PxVec3(0,-2,0));
+            if(mode&4) tip->setActorFlag(PxActorFlag::eDISABLE_GRAVITY,false);
+        }
+#elif defined(TEST_ARTICULATION_JOINT_LIMIT)
         // Test the active axis and the other axis in both directions.
         // Compensation also publishes link velocities on the device.
         if(frame==1)
@@ -226,7 +238,7 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             tip->setMassSpaceInertiaTensor(PxVec3(2,4,8));
         }
 #endif
-#ifndef TEST_ARTICULATION_JOINT_LIMIT
+#if !defined(TEST_ARTICULATION_JOINT_LIMIT) && !defined(TEST_ARTICULATION_GRAVITY)
         if(frame==2)
         {
 #if defined(TEST_ARTICULATION_MASS_FRAME) || defined(TEST_ARTICULATION_JOINT_FRAME)
@@ -259,7 +271,7 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 #ifdef TEST_ARTICULATION_JOINT_LIMIT
         if(!read(Op::eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION,fixed?1:7,"initial bias")) return false;
 #endif
-#if defined(TEST_ARTICULATION_MASS_FRAME) || defined(TEST_ARTICULATION_JOINT_FRAME) || defined(TEST_ARTICULATION_JOINT_LIMIT)
+#if defined(TEST_ARTICULATION_MASS_FRAME) || defined(TEST_ARTICULATION_JOINT_FRAME) || defined(TEST_ARTICULATION_JOINT_LIMIT) || defined(TEST_ARTICULATION_GRAVITY)
         if(!read(Read::eROOT_GLOBAL_POSE,7,"root") || !read(Read::eLINK_GLOBAL_POSE,14,"links") ||
            !read(Read::eJOINT_ACCELERATION,1,"ja") || !read(Read::eLINK_LINEAR_ACCELERATION,6,"la")) return false;
 #endif
@@ -302,7 +314,10 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 }
 int main(int argc,char** argv)
 {
-#ifdef TEST_ARTICULATION_JOINT_LIMIT
+#ifdef TEST_ARTICULATION_GRAVITY
+    const PxU32 modes[]={0,1,2,3,4,5,6,7};
+    return sceneTraceMain(argc,argv,"Articulation gravity",modes,run);
+#elif defined(TEST_ARTICULATION_JOINT_LIMIT)
     const PxU32 modes[]={
         0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,
         16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31};
