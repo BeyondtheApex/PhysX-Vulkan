@@ -4,6 +4,7 @@
 #include <cudamanager/PxCudaContext.h>
 #include <extensions/PxCudaHelpersExt.h>
 
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 using namespace physx;
@@ -79,6 +80,16 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& cpu,PxU32 mod
 }
 int main(int argc,char** argv)
 {
+    PxU32 first=0,end=selfModes;
+    if(argc==4)
+    {
+        // Optional single-mode capture for the independent reduction probe.
+        const char* last=argv[3]+std::strlen(argv[3]);
+        const auto result=std::from_chars(argv[3],last,first);
+        if(result.ec!=std::errc() || result.ptr!=last || first>=selfModes) return 1;
+        end=first+1;
+    }
+    else if(argc!=3) return 1;
     PxDefaultAllocator allocator;
     PxDefaultErrorCallback error;
     auto* foundation=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,error);
@@ -89,13 +100,13 @@ int main(int argc,char** argv)
     auto* context=PxCreateCudaContextManager(*foundation,PxCudaContextManagerDesc());
     auto* cpu=PxDefaultCpuDispatcherCreate(2);
     FILE* out=nullptr;
-    const char* kind=argc==3?argv[2]:"";
+    const char* kind=argv[2];
     const PxU32 side=!std::strcmp(kind,"grid")?3:(!std::strcmp(kind,"layers")?8:0);
     const bool reset=!std::strcmp(kind,"maskreset");
     const bool masked=!std::strcmp(kind,"maskself"),control=reset || !std::strcmp(kind,"maskcontrol");
     bool ok=physics && context && context->contextIsValid() && cpu && (side || masked || control || !std::strcmp(kind,"pair")) &&
             !fopen_s(&out,argv[1],"wb");
-    for(PxU32 i=0;ok && i<selfModes;++i) ok=run(*physics,*context,*cpu,i,out,side,masked,control,reset);
+    for(PxU32 i=first;ok && i<end;++i) ok=run(*physics,*context,*cpu,i,out,side,masked,control,reset);
     if(out && std::fclose(out)) ok=false;
     if(cpu) cpu->release();
     if(context) context->release();
