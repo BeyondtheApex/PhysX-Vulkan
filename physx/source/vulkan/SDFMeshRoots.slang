@@ -47,14 +47,23 @@ void main(uint3 tid:SV_DispatchThreadID)
         float3 offset=asfloat(descriptors[frame+1].xyz);
         EditBasis inv=editScale(asfloat(descriptors[5*lo+1]),editInverseScale(asfloat(descriptors[5*lo].xyz)));
         EditBasis sourceScale=editScale(r,asfloat(s.xyz));
-        // Reverse directions subtract the translation before rotation.
-        // Avoid cancellation between separately rotated world positions.
-        EditBasis reverse=editPose(float4(-relative.xyz,relative.w));
+        if((range.x&3)==3)
+        {
+            // The reverse pair targets the other field. Transform the
+            // difference of the two world positions in that field's frame.
+            uint first=descriptors[frame+3].x;
+            if(first>=lo || lo-first!=1) { InterlockedOr(atlas[0],128u); return; }
+            relative.xyz=-relative.xyz;
+            offset=editOffset(q,asfloat(descriptors[5*first+3].xyz)-t);
+        }
+        // GuContactMeshMesh composes the two scales and the padded
+        // relative rotation before transforming the source vertices.
+        EditBasis fused=inv.compose(editPose(relative)).compose(sourceScale);
+        float3 translation=inv.apply(offset);
         uint3 keys=uint3(rank,0,lo);
         [unroll] for(uint j=0;j<3;j++)
         {
-            float3 v=sourceScale.apply(asfloat(meshes[pos+ids[j]].xyz));
-            float3 point=inv.apply((range.x&3)==3 ? reverse.apply(v-offset) : rotate(relative,v)+offset);
+            float3 point=fused.transform(asfloat(meshes[pos+ids[j]].xyz),translation);
             if(!all(isfinite(point))) InterlockedOr(atlas[0],128u);
             roots[3*i+j]=uint4(asuint(point),keys[j]);
         }

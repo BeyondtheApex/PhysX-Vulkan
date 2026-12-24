@@ -18,6 +18,13 @@ struct EditBasis
         precise float3 v=x*p.x+y*p.y+z*p.z;
         return v;
     }
+    // The editable mesh path rounds both pairs before the final sum.
+    // A one-ULP change here can pick a different patch anchor.
+    float3 transform(float3 p,float3 t)
+    {
+        precise float3 v=(x*p.x+y*p.y)+(z*p.z+t);
+        return v;
+    }
     EditBasis compose(EditBasis b)
     {
         EditBasis c;

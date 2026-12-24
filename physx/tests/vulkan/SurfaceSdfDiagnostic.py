@@ -68,6 +68,11 @@ def prepare(build, folder, vertex, normal, reflection, arch, cap=False):
                 if(sep==0.f && pos==pos.maximum(sdfTexture.sdfBoxLower).minimum(sdfTexture.sdfBoxHigher))
                     dir=PxVolumeGrad(sdfTexture, pos).getNormalized();
                 """ + text[offset:]
+    build_gpu_probe(build, folder, unit, text, arch)
+
+
+def build_gpu_probe(build, folder, unit, text, arch):
+    source = Path(unit['file'])
     local = folder / source.name
     local.write_text(text, encoding='utf8')
     args = split(unit['command'])
