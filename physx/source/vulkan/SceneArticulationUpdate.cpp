@@ -86,7 +86,11 @@ bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneSh
             if(p.operation==2 || p.operation==3) PxMemCopy(out+28,prior?&prior->inertia:&c.inverseInertia,12);
             if(!j)
             {
-                out[25]=(e.owner->getCore().getCore().flags & PxArticulationFlag::eFIX_BASE)?0:6;
+                // Base changes also change the number of columns written.
+                // Direct queries keep the published layout until upload.
+                const bool fixed=e.published && !p.automatic?e.fixedBase:
+                    e.owner->getCore().getCore().flags.isSet(PxArticulationFlag::eFIX_BASE);
+                out[25]=fixed?0:6;
                 out[26]=d.getDofs();
                 continue;
             }

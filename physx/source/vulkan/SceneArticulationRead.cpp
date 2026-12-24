@@ -121,6 +121,7 @@ void SceneArticulationRead::publish(Sc::ArticulationSim& owner,PxU32 slot)
     PX_ASSERT(id<objects.size() && objects[id].owner==&owner);
     objects[id].slot=slot;
     objects[id].published=true;
+    objects[id].fixedBase=owner.getCore().getCore().flags.isSet(PxArticulationFlag::eFIX_BASE);
 }
 
 bool SceneArticulationRead::nextFrame()

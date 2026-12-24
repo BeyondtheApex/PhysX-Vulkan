@@ -23,6 +23,8 @@ python -I Validate.py
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
 
+格式 162 加入 `articulation_state.exe` 和 `articulation-state-v1.ref`。固定基座切换前后的矩阵列数，定长和空间腱的属性、子项及多步运动。
+
 格式 161 加入 `articulation_gravity.exe` 和 `articulation-gravity-v1.ref`。关节树在步间改变重力或禁用重力，Direct 补偿沿用上次已上传重力。
 
 格式 160 加入 `articulation_joint_limits.exe` 和 `articulation-joint-limits-v1.ref`。32 组关节速度上限、轴与 Direct 科氏力和离心力补偿，检查下一次上传前后的读数。

@@ -40,6 +40,7 @@ class SceneArticulationRead final : public SceneReadQueue<SceneArticulationReadS
         Sc::ArticulationSim* owner=nullptr;
         PxU32 slot=PX_MAX_U32;
         bool published=false;
+        bool fixedBase=false;
         PxU32 kinematic=0;
         // Offsets into the last validated download. Only a sleeping
         // transition whose island stayed active can resume these values.
