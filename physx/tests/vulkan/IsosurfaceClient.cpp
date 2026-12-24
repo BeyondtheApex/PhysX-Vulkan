@@ -192,6 +192,31 @@ bool cloud(PxPhysics& physics,Context& ctx,Trace& trace)
         for(PxU32 test=0;test<standalone;++test)
         {
             const PxU32 mode=test==8?14:test;
+#if defined(TEST_SPARSE) && defined(TEST_UNUSED_PREFIX)
+            // Preserve every active row and its ID. Duplicate the selected
+            // rows outside [0,n) into vacant, unselected prefix locations.
+            // The set of prefix particles then matches the selected cloud.
+            if(mode==4)
+            {
+                Particles prefix=data;
+                bool used[129]={};
+                for(PxU32 i=0;i<129;++i) if(indices[i]<129) used[indices[i]]=true;
+                PxU32 next=0,copied=0;
+                for(PxU32 i=0;i<129;++i)
+                {
+                    if(indices[i]<129) continue;
+                    while(next<129 && used[next]) ++next;
+                    if(next>=129) return false;
+                    prefix.position[next]=data.position[indices[i]];
+                    prefix.phase[next]=data.phase[indices[i]];
+                    ++next;
+                    ++copied;
+                }
+                std::printf("Duplicated %u rows into inactive prefix slots\n",copied);
+                if(!transfer(ctx,*buffer,prefix,true)) return false;
+            }
+            if(mode==5 && !transfer(ctx,*buffer,data,true)) return false;
+#endif
             const bool axesEnabled=mode==4 || mode==14;
             if(mode==14)
             {
