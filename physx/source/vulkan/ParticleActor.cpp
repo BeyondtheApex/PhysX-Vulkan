@@ -147,9 +147,9 @@ PxBounds3 NpPBDParticleSystem::getWorldBounds(PxReal inflation) const
 
 PxU32 NpPBDParticleSystem::getGpuParticleSystemIndex()
 {
-    NP_READ_CHECK(getNpScene());
-    if(!getNpScene() || (getNpScene()->getFlags()&PxSceneFlag::eENABLE_DIRECT_GPU_API))
-        PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"No Direct GPU particle index available.");
-    return PX_MAX_U32;
+    NpScene* scene=getNpScene();
+    NP_READ_CHECK(scene);
+    if(!scene || !(scene->getFlagsFast()&PxSceneFlag::eENABLE_DIRECT_GPU_API)) return PX_MAX_U32;
+    return mVulkan.gpuIndex;
 }
 }

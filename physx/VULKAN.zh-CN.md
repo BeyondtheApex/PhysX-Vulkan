@@ -180,7 +180,7 @@ $env:Path = "D:\physx\out\install-vk-pbd\bin;$env:Path"
 
 ### 场景粒子系统索引
 
-CUDA 应用通过启用 `eENABLE_DIRECT_GPU_API` 后的 `getGpuParticleSystemIndex()` 取得编号。Vulkan 应用在插入场景后调用 `PxGetVulkanParticleSystemIndex(system)`，回调直接使用 `views.gpuIndex`。没有场景时返回 `PX_MAX_U32`。保留原方法在未启用 CUDA Direct GPU 标志时的无效值。Vulkan 场景继续拒绝 CUDA 直连接口，避免误用 CUDA 指针或事件。此编号用于应用按系统寻址，与当前场景的遍历顺序和 GPU 求解内部的紧排数组无关。
+系统加入 Vulkan 场景后，`PxGetVulkanParticleSystemIndex(system)` 和回调的 `views.gpuIndex` 均给出场景内编号。与 CUDA 一样，启用 `eENABLE_DIRECT_GPU_API` 时，标准接口 `getGpuParticleSystemIndex()` 返回该编号，否则返回 `PX_MAX_U32`。Vulkan 系统脱离场景后两个查询均返回 `PX_MAX_U32`。编号与遍历顺序和求解内部的紧排数组无关，迁移或重新入场后应重新查询。安装客户端以两个场景核对同时存在的多个系统、回调、系统释放、场景释放和延迟重用。
 
 沿用上游 `Cm::DeferredIDPool`。编号在单个场景内唯一，移除时立即失效，在该场景下一次 `endSimulation` 之后可以复用。重新插入必须重新查询编号。同源用例分别创建两个场景、五个系统。场景 A 最初交付 0、1、2。将编号 1 的系统移到 B 后，它在 B 的编号为 0。A 在步进前后分别发出 3、1，再移除并重新加入两项后，仍按上游顺序分配。双系统回调测试同时验证应用记录命令时拿到的编号。
 

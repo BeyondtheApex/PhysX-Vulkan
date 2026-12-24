@@ -261,68 +261,109 @@ static bool runCallbacks(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool t
     return ok;
 }
 
-static bool indexTest(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu)
+static bool indexTest(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool direct)
 {
     PxSceneDesc desc(sdk.getTolerancesScale());
     desc.cpuDispatcher=&cpu;
     desc.filterShader=PxDefaultSimulationFilterShader;
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS|PxSceneFlag::eDISABLE_SLEEPING;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
+    if(direct) desc.flags|=PxSceneFlag::eENABLE_DIRECT_GPU_API;
 #ifdef TEST_CUDA
-    desc.flags|=PxSceneFlag::eENABLE_DIRECT_GPU_API;
     desc.cudaContextManager=&ctx;
     auto* a=sdk.createScene(desc);
     auto* b=sdk.createScene(desc);
     auto create=[&]() {return sdk.createPBDParticleSystem(ctx);};
-    auto id=[](PxPBDParticleSystem& system) {return system.getGpuParticleSystemIndex();};
 #else
     auto* a=PxCreateVulkanScene(sdk,desc,ctx);
     auto* b=PxCreateVulkanScene(sdk,desc,ctx);
     auto create=[&]() {return PxCreateVulkanPBDParticleSystem(sdk,ctx);};
-    auto id=[](PxPBDParticleSystem& system) {return PxGetVulkanParticleSystemIndex(system);};
+    struct CheckIndex final : PxVulkanParticleSystemCallback
+    {
+        PxPBDParticleSystem* system=nullptr;
+        PxU32 expected=PX_MAX_U32,events=0;
+        bool check(const PxVulkanParticleSystemViews& v,PxU32 stage)
+        {
+            return events++==stage && v.system==system && v.gpuIndex==expected && !v.nbParticles;
+        }
+        bool onBegin(const PxVulkanParticleSystemViews& v,VkCommandBuffer) override { return check(v,0); }
+        bool onAdvance(const PxVulkanParticleSystemViews&,VkCommandBuffer) override { return false; }
+        bool onPostSolve(const PxVulkanParticleSystemViews& v,VkCommandBuffer) override { return check(v,1); }
+    } callbacks[5];
 #endif
     PxPBDParticleSystem* systems[5]={};
     auto run=[&]() {
         if(!a || !b) return false;
-        for(auto& s:systems) if(!(s=create())) return false;
+        auto allocate=[&](PxU32 i) {
+            if(!(systems[i]=create())) return false;
+#ifndef TEST_CUDA
+            callbacks[i].system=systems[i];
+            if(!PxSetVulkanParticleSystemCallback(*systems[i],&callbacks[i])) return false;
+#endif
+            return true;
+        };
+        for(PxU32 i=0;i<5;++i) if(!allocate(i)) return false;
         auto verify=[&](PxU32 i0,PxU32 i1,PxU32 i2,PxU32 i3,PxU32 i4) {
             const PxU32 expected[]={i0,i1,i2,i3,i4};
             for(PxU32 i=0;i<5;++i)
             {
                 auto& s=*systems[i];
+                if((s.getScene()!=nullptr)!=(expected[i]!=PX_MAX_U32)) return false;
 #ifdef TEST_CUDA
+                // Release builds of the CUDA SDK dereference a null scene.
                 if(!s.getScene()) continue;
 #else
-                if(s.getScene() && s.getGpuParticleSystemIndex()!=PX_MAX_U32) return false;
+                if(PxGetVulkanParticleSystemIndex(s)!=expected[i]) return false;
+                callbacks[i].expected=expected[i];
 #endif
-                if(id(s)!=expected[i]) return false;
+                if(s.getGpuParticleSystemIndex()!=(direct?expected[i]:PX_MAX_U32)) return false;
             }
             return true;
         };
-        auto tick=[&](){
+        auto tick=[&](PxScene* scene) {
+#ifndef TEST_CUDA
+            for(auto& cb:callbacks) cb.events=0;
+#endif
             PxU32 error=0;
-            if(!a->simulate(.01f) || !a->fetchResults(true,&error) || error) return false;
-            a->fetchResultsParticleSystem();
+            if(!scene->simulate(.01f) || !scene->fetchResults(true,&error) || error) return false;
+            scene->fetchResultsParticleSystem();
+#ifndef TEST_CUDA
+            for(const auto& cb:callbacks)
+                if(cb.events!=(cb.system->getScene()==scene?2u:0u)) return false;
+#endif
             return true;
         };
+        if(!verify(PX_MAX_U32,PX_MAX_U32,PX_MAX_U32,PX_MAX_U32,PX_MAX_U32)) return false;
         for(PxU32 i=0;i<3;++i) if(!a->addActor(*systems[i])) return false;
-        if(!verify(0,1,2,PX_MAX_U32,PX_MAX_U32) || !tick() ||
+        if(!verify(0,1,2,PX_MAX_U32,PX_MAX_U32) || !tick(a) ||
            !verify(0,1,2,PX_MAX_U32,PX_MAX_U32)) return false;
         a->removeActor(*systems[1]);
         if(!a->addActor(*systems[3]) || !b->addActor(*systems[1])) return false;
         if(!verify(0,0,2,3,PX_MAX_U32)) return false;
-        if(!tick() || !a->addActor(*systems[4])) return false;
+        if(!tick(b) || !tick(a) || !a->addActor(*systems[4])) return false;
         if(!verify(0,0,2,3,1)) return false;
         a->removeActor(*systems[3]);
         a->removeActor(*systems[2]);
-        if(!tick() || !a->addActor(*systems[2]) || !a->addActor(*systems[3])) return false;
-        if(!verify(0,0,2,3,1)) return false;
-        return true;
+        if(!verify(0,0,PX_MAX_U32,PX_MAX_U32,1)) return false;
+        if(!tick(a) || !a->addActor(*systems[2]) || !a->addActor(*systems[3])) return false;
+        if(!verify(0,0,2,3,1) || !tick(a)) return false;
+        systems[2]->release();
+        systems[2]=nullptr;
+        if(!allocate(2) || !a->addActor(*systems[2]) || !verify(0,0,4,3,1) || !tick(a)) return false;
+        a->release();
+        a=nullptr;
+        return verify(PX_MAX_U32,0,PX_MAX_U32,PX_MAX_U32,PX_MAX_U32) && tick(b);
     };
     const bool ok=run();
-    if(ok) std::puts("Particle indices: stable membership, scene migration and deferred reuse passed");
+    if(ok) std::printf("Particle indices (%s): stable membership, scene migration and deferred reuse passed\n",
+                       direct?"Direct":"standard");
     for(auto* s:systems) if(s) s->release();
     if(a) a->release();
     if(b) b->release();
     return ok;
+}
+
+static bool indexTest(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu)
+{
+    return indexTest(sdk,ctx,cpu,true) && indexTest(sdk,ctx,cpu,false);
 }
