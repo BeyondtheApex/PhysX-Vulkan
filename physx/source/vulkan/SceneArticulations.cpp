@@ -32,6 +32,7 @@ void SceneArticulations::thresholdSlots(TgsBodySlot* slots) const
 SceneArticulations::~SceneArticulations()
 {
     reader.wait();
+    if(reader.state) update.waitForState();
     for(Buffer& buffer:buffers) buffer.destroy(pass.device);
 }
 
@@ -57,7 +58,7 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
     auto* base=static_cast<PxU8*>(buffers[Upload].mapped);
     auto* trees=reinterpret_cast<a::Tree*>(base+offsets[Trees]);
     auto* bodies=reinterpret_cast<a::Link*>(base+offsets[Links]);
-    auto* motion=reinterpret_cast<a::Dof*>(base+offsets[Motion]);
+    auto* motion=reinterpret_cast<a::Dof*>(base+offsets[MotionData]);
     auto* frames=reinterpret_cast<a::Frame*>(base+offsets[Joints]);
     auto* controls=reinterpret_cast<a::Control*>(frames+links);
     auto* states=reinterpret_cast<a::TreeSleep*>(base+offsets[State]);
@@ -107,7 +108,8 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
             {
                 auto& tendon=*data.getSpatialTendon(k);
                 const PxU32 n=tendon.getNumAttachments();
-                springs[spring++]={point,n,a::SpatialTendon,0,{tendon.mStiffness,tendon.mDamping,tendon.mLimitStiffness,tendon.mOffset}};
+                const PxU32 from=reader.state && entry.published?1+entry.deviceSpatial+k+2*(point-begin):0;
+                springs[spring++]={point,n,a::SpatialTendon,from,{tendon.mStiffness,tendon.mDamping,tendon.mLimitStiffness,tendon.mOffset}};
                 for(PxU32 j=0;j<n;++j)
                 {
                     const auto& v=tendon.getAttachment(j);
@@ -116,11 +118,13 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
                                      vec(v.relativeOffset,v.coefficient),{v.restLength,v.lowLimit,v.highLimit,0}};
                 }
             }
+            const PxU32 fixedBegin=point;
             for(PxU32 k=0;k<data.getFixedTendonCount();++k)
             {
                 auto& tendon=*data.getFixedTendon(k);
                 const PxU32 n=tendon.getNumJoints();
-                springs[spring++]={point,n,a::FixedTendon,0,{tendon.mStiffness,tendon.mDamping,tendon.mLimitStiffness,tendon.mOffset}};
+                const PxU32 from=reader.state && entry.published?1+entry.deviceFixed+k+2*(point-fixedBegin):0;
+                springs[spring++]={point,n,a::FixedTendon,from,{tendon.mStiffness,tendon.mDamping,tendon.mLimitStiffness,tendon.mOffset}};
                 for(PxU32 j=0;j<n;++j)
                 {
                     const auto& v=tendon.getTendonJoint(j);
@@ -172,6 +176,17 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
             prev.linearInvMass.w=c.inverseMass;
             prev.sleepLinearWake=vec(rigid.mSleepLinVelAcc,c.wakeCounter);
             prev.sleepAngular=vec(rigid.mSleepAngVelAcc);
+            if(reader.state)
+            {
+                // These input rows are unused by the solver. Pair the
+                // last committed location with the new active ordering.
+                const PxU32 oldBase=entry.deviceBase;
+                const PxU32 nextBase=12*tree.first+2*tree.dof;
+                const PxU32 jointOffset=12*tree.count+2*(cursor-tree.dof);
+                const PxU32 route[]={entry.published?oldBase+12*i:PX_MAX_U32,oldBase+jointOffset,
+                                     nextBase+12*i,nextBase+jointOffset};
+                PxMemCopy(&prev.acceleration.top,route,16);
+            }
             frames[index]={};
             if(!i) continue;
             const auto& joint=data.getJointData(i);
@@ -190,6 +205,11 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
                 const auto& fr=j.frictionParams[axis];
                 const auto& lim=j.limits[axis];
                 const float force=data.getJointForces()[id];
+                if(reader.state && !entry.published)
+                {
+                    const a::Vec driveState={force,data.getJointTargetPositions()[id],data.getJointTargetVelocities()[id],0};
+                    PxMemCopy(reinterpret_cast<PxU8*>(&prev)+80+16*k,&driveState,16);
+                }
                 motion[cursor]={{0,0,0,previousJoint?previousJoint[id].y:data.getJointVelocities()[id]},{0,0,0,j.maxJointVelocity[axis]},
                                 {j.armature[axis],force,force,0}};
                 controls[cursor]={axis,PxU32(j.motion[axis]),PxU32(drive.driveType),
@@ -211,7 +231,7 @@ bool SceneArticulations::prepare(SceneShapes& shapes,const IG::IslandSim& sim,co
     error=links=dofs=mimics=tendons=attachments=0;
     dt=timestep;
     disableSleep=noSleep;
-    if(!reader.nextFrame()) return false;
+    if(!reader.nextFrame() || (reader.state && !update.waitForState())) return false;
     owners.clear();
     const PxU32 count=sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE);
     if(!count)
@@ -254,7 +274,7 @@ bool SceneArticulations::prepare(SceneShapes& shapes,const IG::IslandSim& sim,co
         vel=PxMax(vel,PxU32(owner->getIterationCounts())>>8);
         owners.pushBack(owner);
     }
-    if(!pos || (!ready && !pass.init())) return false;
+    if(!pos || (reader.state && !noSleep) || (!ready && !pass.init())) return false;
     ready=true;
     const PxU64 bank=pass.stateBytes(count,links)/2,jointBytes=PxU64(dofs)*sizeof(a::Vec);
     const PxU64 sizes[]={PxU64(count)*sizeof(a::Tree),PxU64(links)*sizeof(a::Link),
@@ -271,7 +291,8 @@ bool SceneArticulations::prepare(SceneShapes& shapes,const IG::IslandSim& sim,co
     // pack() may still read velocities from the preceding GPU result.
     if(!reserve(Upload,total) || !pack(shapes,1.f/scale,offsets)) return false;
     for(auto& entry:reader.objects) entry.resumeLinks=0;
-    if(!reserve(Download,16+bank+jointBytes)) return false;
+    if(reader.state && !reserve(Pending,PxU64(links)*192+PxU64(dofs)*32+PxU64(tendons)*16+PxU64(attachments)*32)) return false;
+    if(!reserve(Download,reader.state?16:16+bank+jointBytes)) return false;
     shapes.endLinks(buffers[State],count,links);
     step=tgs?dt/float(pos):dt;
     gravityDt=vec(gravity,dt);
@@ -328,8 +349,52 @@ bool SceneArticulations::configure(ArticulationInertia::ContactSetup* contacts)
         }
     }
     if(!reserve(Scratch,bytes)) return false;
+    if(reader.state)
+    {
+        if(!exchange.pipeline)
+        {
+            static const PxU32 code[]={
+#include "SceneArticulationState.inl"
+            };
+            if(!exchange.create(code,sizeof(code),sizeof(StateParams),4,exchangeSets,3)) return false;
+        }
+        const Buffer* slots[]={buffers[Live].handle?&buffers[Live]:&buffers[Trees],&buffers[State],
+                              &buffers[Links],&buffers[MotionData]};
+        exchange.updateBindings(slots,4);
+        slots[3]=&buffers[Joints];
+        exchange.updateBindings(slots,4,exchangeSets[0]);
+        if(tendons)
+        {
+            slots[2]=&buffers[Pending];
+            exchange.updateBindings(slots,4,exchangeSets[2]);
+            slots[2]=&buffers[Links];
+        }
+        slots[0]=&buffers[Pending];
+        slots[3]=&buffers[Scratch];
+        exchange.updateBindings(slots,4,exchangeSets[1]);
+    }
     return pass.prepare(count,links,dofs,gravityDt,schedule.substeps,true,buffers[Trees],buffers[Links],
-                        buffers[Motion],buffers[Scratch],nullptr,0,0,&setup);
+                        buffers[MotionData],buffers[Scratch],nullptr,0,0,&setup);
+}
+
+void SceneArticulations::recordState(VkCommandBuffer cmd,PxU32 stage)
+{
+    const PxU32 count=owners.size();
+    const PxU64 end=pass.bytes(count,links,dofs,true)-PxU64(links)*sizeof(a::Response);
+    const PxU32 blocks=((stage==3?tendons:links)+127)/128,height=(blocks+65534)/65535;
+    const PxU32 springs=6*links+5*dofs+(mimics?count+2*mimics:0)+count;
+    const StateParams params={count,links,PxU32(end/16-dofs),stage,springs,tendons,12*links+2*dofs,
+                              128*((blocks+height-1)/height)};
+    const auto stages=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkMemoryBarrier order={};
+    order.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    order.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+    order.dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(cmd,stages,stages,0,1,&order,0,nullptr,0,nullptr);
+    exchange.bind(cmd,stage?exchangeSets[stage-1]:VK_NULL_HANDLE);
+    vkCmdPushConstants(cmd,exchange.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
+    vkCmdDispatch(cmd,params.width/128,height,1);
+    vkCmdPipelineBarrier(cmd,stages,stages,0,1,&order,0,nullptr,0,nullptr);
 }
 
 bool SceneArticulations::recordBegin(VkCommandBuffer cmd)
@@ -337,6 +402,12 @@ bool SceneArticulations::recordBegin(VkCommandBuffer cmd)
     if(owners.empty()) return true;
     for(PxU32 i=0;i<=State;++i)
         vkCmdCopyBuffer(cmd,buffers[Upload].handle,buffers[i].handle,1,&uploads[i]);
+    if(reader.state)
+    {
+        recordState(cmd,0);
+        if(dofs) recordState(cmd,1);
+        if(tendons) recordState(cmd,3);
+    }
     // Mixed preparation needs the rigid frames produced by TgsFrame::gather.
     return deferred || pass.recordScene(cmd);
 }
@@ -372,6 +443,7 @@ bool SceneArticulations::recordEnd(VkCommandBuffer cmd)
     const PxU32 count=owners.size();
     const PxU64 bank=uploads[State].size,jointBytes=PxU64(dofs)*sizeof(a::Vec);
     if(!pass.recordFinalize(cmd) || !pass.recordPublish(cmd,false,disableSleep)) return false;
+    if(reader.state) recordState(cmd,2);
     VkMemoryBarrier barrier={};
     barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -381,8 +453,8 @@ bool SceneArticulations::recordEnd(VkCommandBuffer cmd)
     const PxU64 jointOffset=pass.bytes(count,links,dofs,true)-PxU64(links)*sizeof(a::Response)-jointBytes;
     const VkBufferCopy parts[]={{0,0,16},{jointOffset,16+bank,jointBytes}};
     const VkBufferCopy state={bank,16,bank};
-    vkCmdCopyBuffer(cmd,buffers[Scratch].handle,buffers[Download].handle,dofs?2:1,parts);
-    vkCmdCopyBuffer(cmd,buffers[State].handle,buffers[Download].handle,1,&state);
+    vkCmdCopyBuffer(cmd,buffers[Scratch].handle,buffers[Download].handle,!reader.state && dofs?2:1,parts);
+    if(!reader.state) vkCmdCopyBuffer(cmd,buffers[State].handle,buffers[Download].handle,1,&state);
     return true;
 }
 
@@ -396,6 +468,28 @@ bool SceneArticulations::validate()
 void SceneArticulations::publish()
 {
     if(owners.empty()) return;
+    if(reader.state)
+    {
+        // Commit only after all island and FEM status checks succeeded.
+        PxSwap(buffers[Live],buffers[Pending]);
+        PxU32 slot=0,base=0,spring=12*links+2*dofs;
+        for(auto* owner:owners)
+        {
+            reader.publish(*owner,slot++);
+            const auto& d=owner->getArticulationData();
+            auto& entry=reader.objects[owner->getCore().getCore().gpuRemapIndex];
+            entry.deviceBase=base;
+            entry.deviceSpatial=spring;
+            for(PxU32 j=0;j<d.getSpatialTendonCount();++j)
+                spring+=1+2*d.getSpatialTendon(j)->getNumAttachments();
+            entry.deviceFixed=spring;
+            for(PxU32 j=0;j<d.getFixedTendonCount();++j)
+                spring+=1+2*d.getFixedTendon(j)->getNumJoints();
+            base+=12*d.getLinkCount()+2*d.getDofs();
+            owner->clearGPUDirtyFlags();
+        }
+        return;
+    }
     const auto* states=reinterpret_cast<const a::TreeSleep*>(static_cast<const PxU8*>(buffers[Download].mapped)+16);
     const auto* bodies=reinterpret_cast<const a::PublishedLink*>(states+owners.size());
     const auto* joint=reinterpret_cast<const a::Vec*>(bodies+links);

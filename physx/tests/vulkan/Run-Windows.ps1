@@ -115,6 +115,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]SceneBodies.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneRead.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneD6Read.inl') -or
+                !($dependencies -match 'vulkan[/\\]SceneArticulationState.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneArticulationRead.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneArticulationWrite.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneArticulationUpdate.inl') -or
@@ -1270,6 +1271,11 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($queue -match 'OpControlBarrier') -or !($queue -match 'LocalSize 128 1 1') -or
         ($queue -match 'OpGroupNonUniform|OpTypeInt 64|OpTypeFloat|OpAtomic')) {
         throw 'SDF queue lost portable prefix scan or deterministic integer placement'
+    }
+    $state = spirv-dis "$build/vulkan/SceneArticulationState.spv"
+    if ($LASTEXITCODE -or !($state -match ' Fma ') -or !($state -match 'NoContraction') -or
+        ($state -match 'OpGroupNonUniform|OpTypeFloat 16|OpTypeInt 64')) {
+        throw 'Articulation state lost portable FP32 mass-frame transforms'
     }
     $artRead = spirv-dis "$build/vulkan/SceneArticulationRead.spv"
     if ($LASTEXITCODE -or !($artRead -match 'OpAtomicOr') -or !($artRead -match ' Fma ') -or

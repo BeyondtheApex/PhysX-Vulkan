@@ -66,7 +66,8 @@ void main(uint3 tid:SV_DispatchThreadID)
     {
         for(uint k=0;k<4;++k) result[k]=word(s+k);
         uint lengths=s+4;
-        if((s&0x80000000u)==0) lengths=p.attachments+12*word(s-4)+8;
+        if((s&0x80000000u)==0)
+            lengths=p.attachments==0xffffffffu?s+8:p.attachments+12*word(s-4)+8;
         result[4]=word(lengths+1); result[5]=word(lengths+2); result[6]=word(lengths);
     }
     else if(t==16)

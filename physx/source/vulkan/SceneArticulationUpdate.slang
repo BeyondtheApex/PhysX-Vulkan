@@ -221,12 +221,70 @@ void computeColumns(uint job,uint lane)
     }
 }
 
+// Stages 3 and 4 rebind the matrix workspace to the committed state.
+// One lane per link owns all its DOFs. Stage 4 is the only writer and
+// runs after selection, shape and numeric validation have completed.
+uint4 stateAt(uint row)
+{
+    uint b=4*row;
+    return uint4(workspace[b],workspace[b+1],workspace[b+2],workspace[b+3]);
+}
+void storeVector(uint row,uint4 value)
+{
+    uint b=4*row;
+    workspace[b]=value.x;
+    workspace[b+1]=value.y;
+    workspace[b+2]=value.z;
+}
+void transferState(uint i)
+{
+    if(i>=p.trees-1) return;
+    uint4 route=packet[1+i];
+    if(route.y==0) return;
+    uint4 head=packet[p.trees+route.w];
+    uint r=route.y-1,dst=p.output+8*i,src=p.input+8*i;
+    if(p.stage==3)
+    {
+        packet[dst]=stateAt(r+3);
+        packet[dst+1]=stateAt(r+2);
+        packet[dst+2]=stateAt(r+1);
+        packet[dst+3]=stateAt(r);
+        packet[dst+4]=stateAt(r+4);
+        packet[dst+5]=stateAt(r+5);
+        if(i==head.x) return;
+        uint4 joint=packet[src];
+        for(uint k=0;k<joint.y;++k)
+        {
+            uint4 v=stateAt(route.z+2*(joint.w+k));
+            packet[src+6][k]=v.w;
+            packet[src+7][k]=v.y;
+        }
+        return;
+    }
+    if(any(packet[0].xyz!=0) || head.z==0 || (head.w==0 && p.operation!=3)) return;
+    if(route.x!=0)
+    {
+        storeVector(r+2,packet[dst+1]);
+        storeVector(r+3,packet[dst]);
+        workspace[4*(r+3)+3]=packet[dst].w;
+    }
+    if(p.automatic!=0) return;
+    storeVector(r+4,packet[dst+4]);
+    storeVector(r+5,packet[dst+5]);
+    if(head.w==0) return;
+    for(uint j=6;j<10;++j) storeVector(r+j,uint4(0));
+    if(i==head.x) return;
+    uint4 joint=packet[src];
+    for(uint k=0;k<joint.y;++k) workspace[4*(route.z+2*(joint.w+k))]=0;
+}
+
 // Each tree owns a disjoint interval in topological order. No shared
 // memory limit on depth and no subgroup size or forward-progress assumption.
 [numthreads(64,1,1)]
 void main(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
     uint k=tid.x+tid.y*p.width;
+    if(p.stage>=3) { transferState(k); return; }
     if(p.stage!=0 && ((p.operation>=1 && p.operation<=4) || p.operation==7))
     {
         computeColumns(group.x+p.groups*group.y,lane);

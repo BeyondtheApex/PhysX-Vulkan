@@ -19,7 +19,7 @@ bool SceneArticulationWrite::init()
     static const PxU32 code[]={
 #include "SceneArticulationWrite.inl"
     };
-    return create(code,sizeof(code),sizeof(Params),3);
+    return create(code,sizeof(code),sizeof(Params),4);
 }
 
 // Storage for the transaction is compact in the scene's actual topology.
@@ -43,7 +43,9 @@ bool SceneArticulationWrite::prepare(const SceneArticulationRead& registry,const
         const PxU32 n=t<5?d.getDofs():t<8?1:t<10?d.getLinkCount():
                       t<12?d.getFixedTendonCount():d.getSpatialTendonCount();
         const bool nested=t==11 || t==13;
-        const PxU64 meta=t==5?7:t==8?n:t==9?7ull*n:nested?2ull*n:0;
+        const auto& entry=registry.objects[id];
+        const bool deviceOnly=registry.state && entry.published;
+        const PxU64 meta=t==5?7:t==8?n:t==9?7ull*n:nested?2ull*n:deviceOnly && t>=10?n:0;
         const PxU32 h=used;
         const PxU64 head=3+meta;
         if(head>limit-used || !reserve(used+PxU32(head),used)) return false;
@@ -55,7 +57,29 @@ bool SceneArticulationWrite::prepare(const SceneArticulationRead& registry,const
         words[h+2]=used;
         PxU32* aux=words+h+3;
         PxU64 payload=PxU64(n)*p.stride;
-        if(nested)
+        if(deviceOnly)
+        {
+            // Bit 31 distinguishes device rows from packet word offsets.
+            words[h+2]=0x80000000u | (entry.deviceBase+(t<5?12*d.getLinkCount():0));
+            payload=0;
+        }
+        if(deviceOnly && t>=10)
+        {
+            PxU32 row=t<12?entry.deviceFixed:entry.deviceSpatial;
+            for(PxU32 j=0;j<n;++j)
+            {
+                const PxU32 children=t<12?d.getFixedTendon(j)->getNumJoints():d.getSpatialTendon(j)->getNumAttachments();
+                if(nested)
+                {
+                    if(children>p.nested) return false;
+                    aux[2*j]=children;
+                    aux[2*j+1]=row+1;
+                }
+                else aux[j]=row;
+                row+=1+2*children;
+            }
+        }
+        else if(nested)
         {
             payload=0;
             for(PxU32 j=0;j<n;++j)
@@ -76,8 +100,11 @@ bool SceneArticulationWrite::prepare(const SceneArticulationRead& registry,const
                 if(t==8) PxMemCopy(aux+j,prior?&prior->inverse:&c.inverseMass,4);
                 else
                 {
-                    const auto* frame=registry.frames.find(&c);
-                    PxMemCopy(aux+7*j,frame?&frame->world.q:&c.body2World.q,16);
+                    if(payload)
+                    {
+                        const auto* frame=registry.frames.find(&c);
+                        PxMemCopy(aux+7*j,frame?&frame->world.q:&c.body2World.q,16);
+                    }
                     PxMemCopy(aux+7*j+4,prior?&prior->inertia:&c.inverseInertia,12);
                 }
             }
@@ -108,15 +135,16 @@ void SceneArticulationWrite::publish(SceneArticulationRead& registry,const Param
         auto& owner=*registry.objects[id].owner;
         auto& d=owner.getArticulationData();
         const PxU32 n=words[h+1];
-        const auto* raw=words+words[h+2];
-        if(t<5)
+        const bool deviceOnly=(words[h+2]&0x80000000u)!=0;
+        const auto* raw=deviceOnly?nullptr:words+words[h+2];
+        if(!deviceOnly && t<5)
         {
             float* fields[]={d.getJointPositions(),d.getJointVelocities(),d.getJointForces(),
                              d.getJointTargetVelocities(),d.getJointTargetPositions()};
             PxMemCopy(fields[t],raw,4*n);
             if(t==1) PxMemCopy(d.getJointNewVelocities(),raw,4*n);
         }
-        else if(t<8)
+        else if(!deviceOnly && t<8)
         {
             auto& root=*d.getLink(0).bodyCore;
             if(t==5)
@@ -131,7 +159,7 @@ void SceneArticulationWrite::publish(SceneArticulationRead& registry,const Param
                 d.getMotionVelocity(0)=Cm::SpatialVectorF(root.angularVelocity,root.linearVelocity);
             }
         }
-        else if(t==8 || t==9)
+        else if(!deviceOnly && (t==8 || t==9))
         {
             for(PxU32 j=0;j<n;++j)
             {
@@ -140,7 +168,7 @@ void SceneArticulationWrite::publish(SceneArticulationRead& registry,const Param
                 owner.getBodies()[j]->setSpatialAcceleration(t==8?&acceleration:nullptr,t==9?&acceleration:nullptr);
             }
         }
-        else if(t>=10)
+        else if(!deviceOnly && t>=10)
         {
             for(PxU32 j=0;j<n;++j)
             {
@@ -196,6 +224,7 @@ void SceneArticulationWrite::publish(SceneArticulationRead& registry,const Param
         if(t==0 || t==5) registry.objects[id].kinematic|=1;
         if(t==1 || t==6 || t==7) registry.objects[id].kinematic|=2;
         if(registry.objects[id].kinematic) registry.needsUpdate=true;
+        if(deviceOnly) continue;
         d.setDataDirty(true);
         owner.internalWakeUp(wake);
     }
@@ -236,8 +265,8 @@ bool SceneArticulationWrite::submit(SceneArticulationRead& registry,const PxVulk
     indices.size=r.indexBytes;
     data.handle=r.data;
     data.size=r.dataBytes;
-    const Buffer* bindings[]={&indices,&data,&packet};
-    updateBindings(bindings,3);
+    const Buffer* bindings[]={&indices,&data,&packet,registry.state && registry.state->handle?registry.state:&packet};
+    updateBindings(bindings,4);
     bind();
     const PxU32 groups=(p.items+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
     p.width=width*128;

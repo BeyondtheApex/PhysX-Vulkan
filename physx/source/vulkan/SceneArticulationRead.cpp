@@ -166,7 +166,7 @@ bool SceneArticulationReadSlot::snapshot(const SceneArticulations& sc,Params& p,
 
     const auto& frames=sc.reader.frames;
     const PxU32 t=p.type,nt=sc.owners.size();
-    const auto slot=t<3?S::Scratch:t==3?S::Motion:t<6 || t>=15?S::Joints:S::State;
+    const auto slot=t<3?S::Scratch:t==3?S::MotionData:t<6 || t>=15?S::Joints:S::State;
     const PxU32 controls=sc.links*(sizeof(a::Frame)/4);
     const PxU32 ranges=controls+sc.dofs*(sizeof(a::Control)/4)+(sc.mimics?nt*4+sc.mimics*8:0);
     const PxU32 springs=ranges+nt*4;
@@ -177,7 +177,7 @@ bool SceneArticulationReadSlot::snapshot(const SceneArticulations& sc,Params& p,
         const auto& e=sc.reader.objects[id];
         if(!e.owner) continue;
         auto& d=e.owner->getArticulationData();
-        const bool active=e.slot!=PX_MAX_U32;
+        const bool active=!sc.reader.state && e.slot!=PX_MAX_U32;
         const PxU8 *input=nullptr,*output=nullptr;
         a::Tree tree={};
         if(active)
@@ -196,6 +196,23 @@ bool SceneArticulationReadSlot::snapshot(const SceneArticulations& sc,Params& p,
         if(PxU64(n)*PxMax(p.nested,1u)>p.span || n>=limit || !alloc(1+n,table)) return false;
         words[id+1]=table;
         words[table]=n;
+        if(sc.reader.state && e.published && t<15)
+        {
+            resident=sc.reader.state;
+            p.bank=8;
+            if(t<6)
+            {
+                const PxU32 at=4*(e.deviceBase+12*d.getLinkCount());
+                constexpr PxU32 fields[]={3,1,0,4,6,5};
+                for(PxU32 j=0;j<n;++j) words[table+1+j]=at+8*j+fields[t];
+            }
+            else
+            {
+                constexpr PxU32 rows[]={2,5,4,2,5,4,7,6,8};
+                for(PxU32 j=0;j<n;++j) words[table+1+j]=4*(e.deviceBase+12*j+rows[t-6]);
+            }
+            continue;
+        }
         if(t<6)
         {
             const float* fields[]={d.getJointPositions(),d.getJointVelocities(),d.getJointAccelerations(),
@@ -262,6 +279,27 @@ bool SceneArticulationReadSlot::snapshot(const SceneArticulations& sc,Params& p,
             continue;
         }
         const bool fixed=t<=16;
+        if(sc.reader.state && e.published)
+        {
+            resident=sc.reader.state;
+            p.attachments=PX_MAX_U32;
+            PxU32 row=fixed?e.deviceFixed:e.deviceSpatial;
+            for(PxU32 j=0;j<n;++j)
+            {
+                const PxU32 count=fixed?d.getFixedTendon(j)->getNumJoints():d.getSpatialTendon(j)->getNumAttachments();
+                if(t==15 || t==17) words[table+1+j]=4*row;
+                else
+                {
+                    PxU32 sub;
+                    if(count>p.nested || !alloc(1+count,sub)) return false;
+                    words[table+1+j]=sub;
+                    words[sub]=count;
+                    for(PxU32 k=0;k<count;++k) words[sub+1+k]=4*(row+1+2*k);
+                }
+                row+=1+2*count;
+            }
+            continue;
+        }
         const PxU32 first=active && n?reinterpret_cast<const a::TendonRange*>(input+4*ranges)[e.slot].first+
                                       (fixed?d.getSpatialTendonCount():0):0;
         for(PxU32 j=0;j<n;++j)

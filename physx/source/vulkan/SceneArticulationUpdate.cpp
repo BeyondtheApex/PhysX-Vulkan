@@ -35,6 +35,13 @@ SceneArticulationUpdate::~SceneArticulationUpdate()
     for(auto* slot:slots) PX_DELETE(slot);
     wait();
     matrices.destroy(device);
+    localPacket.destroy(device);
+}
+
+bool SceneArticulationUpdate::waitForState()
+{
+    for(auto* slot:slots) if(!slot->wait()) return false;
+    return wait();
 }
 
 bool SceneArticulationUpdate::init()
@@ -43,7 +50,7 @@ bool SceneArticulationUpdate::init()
     static const PxU32 code[]={
 #include "SceneArticulationUpdate.inl"
     };
-    return create(code,sizeof(code),sizeof(Params),4);
+    return create(code,sizeof(code),sizeof(Params),4,&stateSet);
 }
 
 // Match the SceneShapes direct-write layout. Each link is also a
@@ -51,7 +58,7 @@ bool SceneArticulationUpdate::init()
 bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneShapes& shapes,const Params& p)
 {
     if(p.operation && !registry.mass.valid()) return false;
-    if(!p.automatic && (!registry.frames.valid() || !registry.joints.valid())) return false;
+    if((!p.automatic || registry.state) && (!registry.frames.valid() || !registry.joints.valid())) return false;
     auto* words=static_cast<PxU32*>(packet.mapped);
     PxMemZero(words,16*size_t(p.output));
     PxU32 first=0;
@@ -65,6 +72,7 @@ bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneSh
         head[0]=first;
         head[1]=n;
         head[3]=e.kinematic;
+        const bool deviceOnly=registry.state && e.published;
         for(PxU32 j=0;j<n;++j)
         {
             const auto& link=d.getLink(j);
@@ -75,12 +83,22 @@ bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneSh
             const PxU32 i=first+j;
             if(e.kinematic && !shapes.collect(e.owner->getBodies()[j]->getLowLevelBody(),i)) return false;
             auto* out=words+4*(p.output+8*i);
-            PxMemCopy(out,&world.q,16);
-            PxMemCopy(out+4,&world.p,12);
-            PxMemCopy(out+8,&local.q,16);
-            PxMemCopy(out+12,&local.p,12);
-            PxMemCopy(out+16,&c.angularVelocity,12);
-            PxMemCopy(out+20,&c.linearVelocity,12);
+            if(deviceOnly)
+            {
+                auto* route=words+4*(1+i);
+                route[1]=1+e.deviceBase+12*j;
+                route[2]=e.deviceBase+12*n;
+                route[3]=id;
+            }
+            else
+            {
+                PxMemCopy(out,&world.q,16);
+                PxMemCopy(out+4,&world.p,12);
+                PxMemCopy(out+8,&local.q,16);
+                PxMemCopy(out+12,&local.p,12);
+                PxMemCopy(out+16,&c.angularVelocity,12);
+                PxMemCopy(out+20,&c.linearVelocity,12);
+            }
             const auto* prior=p.operation?registry.mass.find(&c):nullptr;
             if(p.operation) PxMemCopy(out+24,prior?&prior->inverse:&c.inverseMass,4);
             if(p.operation==2 || p.operation==3) PxMemCopy(out+28,prior?&prior->inertia:&c.inverseInertia,12);
@@ -104,7 +122,7 @@ bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneSh
             src[1]=joint.nbDof;
             src[2]=core.jointType;
             src[3]=joint.jointOffset;
-            const auto* old=p.automatic?nullptr:registry.joints.find(&c);
+            const auto* old=p.automatic && !deviceOnly?nullptr:registry.joints.find(&c);
             const auto& parent=old?old->parent:core.parentPose;
             const auto& child=old?old->child:core.childPose;
             PxMemCopy(src+4,&parent.p,12);
@@ -117,8 +135,11 @@ bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneSh
                 src[20+k]=core.dofIds[k];
                 // 5.9.1 inverse dynamics indexes this array by local DOF.
                 if(p.operation==3) PxMemCopy(src+7+8*k,old?&old->maximum[k]:&core.maxJointVelocity[k],4);
-                PxMemCopy(src+24+k,d.getJointPositions()+joint.jointOffset+k,4);
-                PxMemCopy(src+28+k,d.getJointVelocities()+joint.jointOffset+k,4);
+                if(!deviceOnly)
+                {
+                    PxMemCopy(src+24+k,d.getJointPositions()+joint.jointOffset+k,4);
+                    PxMemCopy(src+28+k,d.getJointVelocities()+joint.jointOffset+k,4);
+                }
             }
         }
         first+=n;
@@ -141,23 +162,28 @@ void SceneArticulationUpdate::publish(NpScene& scene,SceneArticulationRead& regi
         }
         e.kinematic=0;
         auto& d=e.owner->getArticulationData();
+        const bool deviceOnly=registry.state && e.published;
         for(PxU32 j=0;j<head[1];++j)
         {
             auto& sim=*e.owner->getBodies()[j];
             auto& c=*d.getLink(j).bodyCore;
             const PxU32 i=head[0]+j;
             const auto* out=words+4*(p.output+8*i);
-            if(words[4*(1+i)])
+            const bool moved=deviceOnly?head[3] && (!p.automatic || (head[3]&1)):words[4*(1+i)]!=0;
+            if(moved)
             {
-                PxTransform world;
-                PxMemCopy(&world.q,out,16);
-                PxMemCopy(&world.p,out+4,12);
-                sim.getBodyCore().setBody2World(p.automatic?world:registry.publishWorld(c,world));
+                if(!deviceOnly)
+                {
+                    PxTransform world;
+                    PxMemCopy(&world.q,out,16);
+                    PxMemCopy(&world.p,out+4,12);
+                    sim.getBodyCore().setBody2World(p.automatic?world:registry.publishWorld(c,world));
+                }
                 auto& actor=*static_cast<NpArticulationLink*>(sim.getPxActor());
                 actor.getShapeManager().markActorForSQUpdate(scene.getSQAPI(),actor);
                 publishWrittenShapes(scene.getScScene(),sim);
             }
-            if(!p.automatic)
+            if(!p.automatic && !deviceOnly)
             {
                 PxMemCopy(&c.angularVelocity,out+16,12);
                 PxMemCopy(&c.linearVelocity,out+20,12);
@@ -168,6 +194,7 @@ void SceneArticulationUpdate::publish(NpScene& scene,SceneArticulationRead& regi
                 d.getLinkIncomingJointForces()[j]=zero;
             }
         }
+        if(deviceOnly) continue;
         if(!p.automatic && head[3] && d.getDofs()) PxMemZero(d.getJointAccelerations(),4*d.getDofs());
         d.setDataDirty(true);
     }
@@ -310,20 +337,56 @@ bool SceneArticulationUpdate::record(NpScene& scene,SceneArticulationRead& regis
     else p.results=p.input+8*PxU32(links);
     UpdateTransaction tx{shapes};
     if(registry.needsUpdate) shapes.beginWrite();
+    const bool deviceState=registry.state && registry.state->handle && links;
+    const VkDeviceSize packetBytes=16*rows;
+    if(deviceState && localPacket.size<packetBytes)
+    {
+        Buffer next;
+        if(!next.create(ctx,PxMin<VkDeviceSize>(limit,packetBytes+packetBytes/2),false))
+        {
+            next.destroy(device);
+            return false;
+        }
+        localPacket.destroy(device);
+        localPacket=next;
+    }
     if(!pack(registry,shapes,p) || !begin()) return false;
-    const Buffer* bindings[]={indices.handle?&indices:&packet,data.handle?&data:&packet,&packet,
-                             matrices.handle?&matrices:&packet};
+    const auto& work=deviceState?localPacket:packet;
+    const Buffer* bindings[]={indices.handle?&indices:&work,data.handle?&data:&work,&work,
+                             matrices.handle?&matrices:&work};
     updateBindings(bindings,4);
+    if(deviceState)
+    {
+        // Host input contains topology, properties and routing. The
+        // dynamic rows are gathered, processed and committed on device.
+        const VkBufferCopy upload={0,0,packetBytes};
+        vkCmdCopyBuffer(cmd,packet.handle,work.handle,1,&upload);
+        bindings[3]=registry.state;
+        updateBindings(bindings,4,stateSet);
+    }
+    auto transfer=[&](PxU32 stage)
+    {
+        Params x=p;
+        x.stage=stage;
+        const PxU32 blocks=(PxU32(links)+63)/64;
+        const PxU32 y=(blocks+65534)/65535;
+        x.width=64*((blocks+y-1)/y);
+        bind(cmd,stateSet);
+        vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(x),&x);
+        vkCmdDispatch(cmd,x.width/64,y,1);
+        updateBarrier(cmd);
+    };
     const PxU32 groups=(p.count+63)/64,height=(groups+65534)/65535,width=(groups+height-1)/height;
     p.width=64*width;
     updateBarrier(cmd);
+    if(deviceState) transfer(3);
     bind();
     vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
     vkCmdDispatch(cmd,width,height,1);
     updateBarrier(cmd);
     if(registry.needsUpdate)
     {
-        if(!shapes.record(cmd,packet,PxU32(links),0,p.output,packet.handle)) return false;
+        if(!shapes.record(cmd,work,PxU32(links),0,p.output,work.handle)) return false;
         updateBarrier(cmd);
     }
     if(p.operation==2)
@@ -354,6 +417,34 @@ bool SceneArticulationUpdate::record(NpScene& scene,SceneArticulationRead& regis
     // The clean read-only path never records shape updates or publishes
     // SDK state. Stage 2 owns the device status and all-or-nothing output.
     if(asynchronous) return submitRead(before,after);
+    if(deviceState)
+    {
+        const bool publishState=registry.needsUpdate || p.operation==3;
+        if(publishState) transfer(4);
+        // Download transaction status and per-tree claims, never the
+        // link motion of a published tree. A new tree may still use its
+        // SDK seed before its first successful simulation.
+        auto copyRows=[&](PxU32 first,PxU32 count)
+        {
+            const VkBufferCopy region={16ull*first,16ull*first,16ull*count};
+            vkCmdCopyBuffer(cmd,work.handle,packet.handle,1,&region);
+        };
+        copyRows(0,1);
+        if(publishState)
+        {
+            copyRows(p.trees,p.capacity);
+            const PxU32* words=static_cast<const PxU32*>(packet.mapped);
+            for(PxU32 id=0;id<p.capacity;++id)
+            {
+                const auto& e=registry.objects[id];
+                if(!e.owner || e.published || (p.automatic && !e.kinematic)) continue;
+                const auto* head=words+4*(p.trees+id);
+                copyRows(1+head[0],head[1]);
+                copyRows(p.output+8*head[0],8*head[1]);
+            }
+        }
+        updateBarrier(cmd);
+    }
     if(!submitAndWait(before,after)) return false;
     tx.submitted=true;
     const auto* words=static_cast<const PxU32*>(packet.mapped);

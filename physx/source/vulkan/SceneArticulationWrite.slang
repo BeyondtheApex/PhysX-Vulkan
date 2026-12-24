@@ -10,6 +10,7 @@ struct Params
 [[vk::binding(0,0)]] StructuredBuffer<uint> indices;
 [[vk::binding(1,0)]] RWStructuredBuffer<uint> data;
 [[vk::binding(2,0)]] RWStructuredBuffer<uint> packet;
+[[vk::binding(3,0)]] RWStructuredBuffer<uint4> bank;
 
 float3 xyzAt(uint offset) { return asfloat(uint3(packet[offset],packet[offset+1],packet[offset+2])); }
 float4 quatAt(uint offset) { return float4(xyzAt(offset),asfloat(packet[offset+3])); }
@@ -41,12 +42,15 @@ void main(uint3 tid:SV_DispatchThreadID)
     uint j=item/p.nested;
     if(j>=packet[h+1]) return;
     uint t=p.type;
-    uint dst=packet[h+2]+j*p.stride;
+    uint key=packet[h+2];
+    bool resident=(key&0x80000000u)!=0;
+    uint base=key&0x7fffffffu;
+    uint dst=base+j*p.stride;
     if(t==11 || t==13)
     {
         uint child=item%p.nested;
         if(child>=packet[h+3+2*j]) return;
-        dst=packet[h+4+2*j]+child*p.stride;
+        dst=packet[h+4+2*j]+child*(resident?2:p.stride);
     }
     uint result[8]={0,0,0,0,0,0,0,0};
     uint src=p.input+index*p.stride;
@@ -75,7 +79,7 @@ void main(uint3 tid:SV_DispatchThreadID)
         else
         {
             uint a=h+3+7*j;
-            float4 q=quatAt(a);
+            float4 q=resident?asfloat(bank[base+12*j+3]):quatAt(a);
             v=rotate(q,xyzAt(a+4)*rotateInv(q,v));
         }
         valid=valid && all(isfinite(v));
@@ -85,5 +89,40 @@ void main(uint3 tid:SV_DispatchThreadID)
     {
         if(!valid) InterlockedOr(packet[0],1u<<26);
     }
-    else for(uint k=0;k<p.stride;++k) packet[dst+k]=result[k];
+    else if(!resident)
+    {
+        for(uint k=0;k<p.stride;++k) packet[dst+k]=result[k];
+    }
+    else if(t<5)
+    {
+        uint at=base+2*j;
+        if(t==0) bank[at].w=result[0];
+        if(t==1) bank[at].y=result[0];
+        if(t==2) bank[at+1].x=result[0];
+        if(t==3) bank[at+1].z=result[0];
+        if(t==4) bank[at+1].y=result[0];
+    }
+    else if(t==5)
+    {
+        bank[base+3]=uint4(result[0],result[1],result[2],result[3]);
+        bank[base+2].xyz=uint3(result[4],result[5],result[6]);
+    }
+    else if(t<10)
+    {
+        uint row=t==6?5:t==7?4:t==8?10:11;
+        bank[base+12*j+row].xyz=uint3(result[0],result[1],result[2]);
+    }
+    else if(t==10 || t==12)
+    {
+        uint row=packet[h+3+j];
+        bank[row]=uint4(result[0],result[1],result[2],result[3]);
+        if(t==10) bank[row+2]=uint4(result[6],result[4],result[5],0);
+    }
+    else if(t==11)
+        bank[dst]=uint4(result[1],asuint(float(result[2])),0,result[0]);
+    else
+    {
+        bank[dst]=uint4(result[0],result[1],result[2],result[4]);
+        bank[dst+1]=uint4(result[3],result[5],result[6],0);
+    }
 }

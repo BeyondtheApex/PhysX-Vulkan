@@ -15,7 +15,8 @@ class SceneArticulationUpdate final : public SceneReadPass, public PxUserAllocat
         PxU32 automatic,stage,operation,destination,results,groups;
         float gx,gy,gz;
     };
-    Buffer matrices;
+    Buffer matrices,localPacket;
+    VkDescriptorSet stateSet=VK_NULL_HANDLE;
     // Only the scene's primary pass owns slots. Each outstanding read
     // retains its own snapshot, scratch, command buffer and descriptors.
     PxArray<SceneArticulationUpdate*> slots;
@@ -26,6 +27,7 @@ class SceneArticulationUpdate final : public SceneReadPass, public PxUserAllocat
 public:
     explicit SceneArticulationUpdate(Context& ctx) : SceneReadPass(ctx) {}
     ~SceneArticulationUpdate();
+    bool waitForState();
     bool submit(NpScene&,SceneArticulationRead&,SceneShapes&,const PxVulkanArticulationCompute*);
     bool enqueue(NpScene&,SceneArticulationRead&,SceneShapes&,const PxVulkanArticulationCompute&);
 };

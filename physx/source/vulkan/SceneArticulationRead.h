@@ -42,12 +42,17 @@ class SceneArticulationRead final : public SceneReadQueue<SceneArticulationReadS
         bool published=false;
         bool fixedBase=false;
         PxU32 kinematic=0;
+        // Start of the committed tree in float4 rows. Valid only when
+        // state is present and published is true. Independent of slot.
+        PxU32 deviceBase=0;
+        PxU32 deviceSpatial=0,deviceFixed=0;
         // Offsets into the last validated download. Only a sleeping
         // transition whose island stayed active can resume these values.
         PxU64 resumeLinks=0,resumeJoints=0;
         PxU64 inserted=0;
     };
     PxArray<Entry> objects;
+    const Buffer* state=nullptr;
     DirectMass<const PxsBodyCore*> mass;
     struct Frame { PxTransform local,world; };
     struct Joint { PxTransform parent,child; PxReal maximum[3]; };

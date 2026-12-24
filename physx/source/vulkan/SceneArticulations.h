@@ -20,8 +20,12 @@ class SceneArticulations
     friend class VolumeIsland;
     ArticulationInertia pass;
     PxArray<Sc::ArticulationSim*> owners;
-    enum Slot { Trees, Links, Motion, Joints, State, Scratch, External, Work, Upload, Download, Count };
+    enum Slot { Trees, Links, MotionData, Joints, State, Scratch, External, Work, Live, Pending, Upload, Download, Count };
     Buffer buffers[Count];
+    ComputePass exchange;
+    VkDescriptorSet exchangeSets[3]={};
+    struct StateParams { PxU32 trees,links,joints,stage,springs,tendons,base,width; };
+    void recordState(VkCommandBuffer,PxU32 stage);
     PxU32 links=0,dofs=0,mimics=0,tendons=0,attachments=0,error=0;
     ArticulationIterations schedule={};
     VkBufferCopy uploads[State+1]={};
@@ -33,10 +37,15 @@ class SceneArticulations
     bool reserve(Slot slot,PxU64 bytes);
     bool pack(SceneShapes& shapes,float invScale,const PxU64* offsets);
 public:
+    enum class Motion { Mirror, Device };
     SceneArticulationRead reader;
     SceneArticulationWrite writer;
     SceneArticulationUpdate update;
-    explicit SceneArticulations(Context& ctx) : pass(ctx),reader(ctx),writer(ctx),update(ctx) {}
+    explicit SceneArticulations(Context& ctx,Motion mode=Motion::Mirror) :
+        pass(ctx),exchange(ctx),reader(ctx),writer(ctx),update(ctx)
+    {
+        if(mode==Motion::Device) reader.state=&buffers[Live];
+    }
     ~SceneArticulations();
     bool prepare(SceneShapes& shapes,const IG::IslandSim& sim,const PxVec3& gravity,float timestep,float scale,
                bool tgs,bool substeps,bool split,bool noSleep,PxU32& pos,PxU32& vel);
