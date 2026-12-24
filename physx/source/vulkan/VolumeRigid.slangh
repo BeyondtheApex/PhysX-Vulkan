@@ -95,8 +95,8 @@ bool loadRigidTet(uint face,out Tetra t)
 {
     t=(Tetra)0;
     uint first=5*p.tets+2*p.collisionTets+p.entries+4*face;
-#ifdef PX_VOLUME_SDF
-    // SDF sampling considers interior tetrahedra as well.
+#if defined(PX_VOLUME_SDF) || defined(PX_VOLUME_CORE)
+    // SDF sampling and convex core BV32 traversal include interior cells.
     if((data[first]&0x80000000u)!=0 && p.mode<4) return false;
 #else
     if((data[first]&(p.mode<4?0xc0000000u:0x40000000u))!=0) return false;
@@ -123,7 +123,7 @@ bool loadRigidTet(uint face,out Tetra t)
         if(id>=p.m) { fail(0x800000); return false; }
         t.v[j]=asfloat(state[2*p.n+id].xyz);
     }
-#ifndef PX_VOLUME_TERRAIN
+#if !defined(PX_VOLUME_TERRAIN) && !defined(PX_VOLUME_CORE)
     // The primitive midphase rejects degenerate and inverted cells.
     // Mesh traversal performs this test after transforming to vertex space.
     if(inner(t.v[1]-t.v[0],wedge(t.v[2]-t.v[0],t.v[3]-t.v[0]))<=1.e-9f) return false;

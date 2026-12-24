@@ -34,7 +34,7 @@ void VolumeRigid::dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count,Kind k
     const bool dynamic=indirect && stage>0 && stage<4;
     args.stage=kind==Terrain?cache.size():kind==Sdf?PxU32(atlas->fields().size/4):stage;
     args.row=dynamic?65535u*128:width*widthPerGroup;
-    ComputePass* passes[Count]={this,&spheres,&capsules,&boxes,&hulls,&terrain,&fieldsPass};
+    ComputePass* passes[Count]={this,&spheres,&capsules,&boxes,&hulls,&terrain,&fieldsPass,&cores};
     auto& pass=stage==1 || stage==2 || stage==5?(coupled?dynamicSolver:solver):*passes[kind];
     pass.bind(target);
     vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(args),&args);
@@ -80,7 +80,7 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
             potential+=PxMin(PxU64(capacity),faces*s.count);
             continue;
         }
-        potential+=s.kind==Plane?4ull*s.count:s.count;
+        potential+=(s.kind==Plane || s.kind==Core)?4ull*s.count:s.count;
         if(s.kind!=Hull) continue;
         const auto* hull=static_cast<const PxConvexMesh*>(s.mesh);
         if(!hull || !hull->isGpuCompatible()) return false;
@@ -139,6 +139,9 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
     static const PxU32 hullCode[]={
 #include "VolumeHull.inl"
     };
+    static const PxU32 coreCode[]={
+#include "VolumeCore.inl"
+    };
     auto bind=[&](Kind kind,ComputePass& pass,const PxU32* shader,PxU32 size)
     {
         if(!active[kind]) return true;
@@ -149,7 +152,8 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
     if(!bind(Sphere,spheres,sphereCode,sizeof(sphereCode)) ||
        !bind(Capsule,capsules,capsuleCode,sizeof(capsuleCode)) ||
        !bind(Box,boxes,boxCode,sizeof(boxCode)) ||
-       !bind(Hull,hulls,hullCode,sizeof(hullCode))) return false;
+       !bind(Hull,hulls,hullCode,sizeof(hullCode)) ||
+       !bind(Core,cores,coreCode,sizeof(coreCode))) return false;
     terrainActive=active[Terrain];
     indirect=terrainActive || active[Sdf];
     if(!cache.prepare()) return false;
@@ -211,8 +215,8 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
             const PxU32 mode=s.mode|(s.driverKey?motion<<2:0);
             if(s.driverKey) motion+=5;
             if(s.kind!=group) continue;
-            if(s.kind==Sdf && s.fieldIndex>=atlas->fieldSlots()) return false;
-            const PxU32 base=s.kind==Sdf?s.fieldIndex:s.kind==Terrain?cache.base(s.mesh):s.kind==Hull?PxU32(contactBytes/16)+offsets.find(s.mesh)->second:0;
+            if(s.kind==Sdf && s.geometryIndex>=atlas->fieldSlots()) return false;
+            const PxU32 base=(s.kind==Sdf || s.kind==Core)?s.geometryIndex:s.kind==Terrain?cache.base(s.mesh):s.kind==Hull?PxU32(contactBytes/16)+offsets.find(s.mesh)->second:0;
             args={p.n,p.tets,p.m,p.collisionTets,p.entries,0,0,slots,s.begin,s.count,mode,p.dt,
                   s.originDistance,s.rotation,s.friction,s.bias,s.rest,s.radius,s.extents,base,s.scaleRotation};
             const bool field=s.kind==Terrain && s.mesh->is<PxHeightField>();

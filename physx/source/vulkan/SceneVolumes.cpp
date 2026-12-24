@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneVolumes.h"
+#include "ConvexCoreShape.h"
 #include "SceneParticles.h"
 #include "VolumeParticles.h"
 #include "VolumeAnchors.h"
@@ -40,6 +41,11 @@ bool supportsVolumeRigid(const PxGeometry& geometry)
         case PxGeometryType::eSPHERE:
         case PxGeometryType::eCAPSULE:
         case PxGeometryType::eBOX: return true;
+        case PxGeometryType::eCONVEXCORE:
+        {
+            PxVec3 size;
+            return coreDimensions(static_cast<const PxConvexCoreGeometry&>(geometry),size);
+        }
         case PxGeometryType::eCONVEXMESH:
             return static_cast<const PxConvexMeshGeometry&>(geometry).convexMesh->isGpuCompatible();
         case PxGeometryType::eTRIANGLEMESH:
@@ -630,6 +636,15 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll,Scene
                             kind=VolumeRigid::Box;
                             extents=static_cast<const PxBoxGeometry&>(geometry).halfExtents;
                             break;
+                        case PxGeometryType::eCONVEXCORE:
+                        {
+                            const auto& core=static_cast<const PxConvexCoreGeometry&>(geometry);
+                            if(!coreDimensions(core,extents)) return false;
+                            kind=VolumeRigid::Core;
+                            radius=core.getMargin();
+                            slot=PxU32(core.getCoreType());
+                            break;
+                        }
                         case PxGeometryType::eCONVEXMESH:
                         {
                             kind=VolumeRigid::Hull;

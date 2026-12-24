@@ -11,7 +11,7 @@ class VolumeIsland;
 class VolumeRigid final : public ComputePass
 {
 public:
-    enum Kind : PxU32 { Plane,Sphere,Capsule,Box,Hull,Terrain,Sdf,Count };
+    enum Kind : PxU32 { Plane,Sphere,Capsule,Box,Hull,Terrain,Sdf,Core,Count };
     struct Motion
     {
         PxVec3 center;
@@ -34,12 +34,12 @@ public:
         PxVec4 scaleRotation;
         PxRefCounted* mesh;
         SceneSDF* fields;
-        PxU32 fieldIndex,begin,count;
+        PxU32 geometryIndex,begin,count; // SDF slot or convex core type
         size_t driverKey;
         Motion motion;
     };
     explicit VolumeRigid(Context& context):ComputePass(context),solver(context),dynamicSolver(context),spheres(context),capsules(context),boxes(context),hulls(context),
-        terrain(context),fieldsPass(context),cache(context) {}
+        terrain(context),fieldsPass(context),cores(context),cache(context) {}
     ~VolumeRigid() { contacts.destroy(device); }
     bool prepare(VkCommandBuffer,const Buffer&,const Buffer&,const Buffer&,const VolumeResponse::Push&,
                  const PxArray<Shape>&,PxU32 capacity,VolumeIsland*);
@@ -60,7 +60,7 @@ private:
         PxVec4 scaleRotation;
     } args={};
     bool coupled=false;
-    ComputePass solver,dynamicSolver,spheres,capsules,boxes,hulls,terrain,fieldsPass;
+    ComputePass solver,dynamicSolver,spheres,capsules,boxes,hulls,terrain,fieldsPass,cores;
     SceneMeshes cache;
     SceneSDF* atlas=nullptr;
     bool indirect=false,terrainActive=false;

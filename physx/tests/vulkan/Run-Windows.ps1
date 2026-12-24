@@ -269,6 +269,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CORE_MESH_MIXED') ConvexCoreMeshClient convex_core_mesh_mixed convex-core-mesh-mixed-v1.ref 51712
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceCoreClient surface_core surface-core-v1.ref 184320
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CORE_GRID') SurfaceCoreClient surface_core_grid surface-core-grid-v1.ref 995328
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags VolumeCoreClient volume_core volume-core-v1.ref 61440
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248
@@ -1293,6 +1294,18 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($prepModule -match ' Fma ') -or !($prepModule -match 'OpAtomicExchange') -or
         !($prepModule -match 'OpAtomicOr')) {
         throw 'TGS preparation shader lost arithmetic or writeback operations'
+    }
+    foreach ($kernel in 'CoreNphase','CoreMesh','SurfaceCore','VolumeCore') {
+        $module = spirv-dis "$build/vulkan/$kernel.spv"
+        if ($LASTEXITCODE -or !($module -match 'NoContraction') -or !($module -match ' Fma ') -or
+            !($module -match 'OpAtomicOr') -or ($module -match 'OpGroupNonUniform|OpTypeFloat (16|64)')) {
+            throw "$kernel lost ordered FP32 math, device status or workgroup portability"
+        }
+        # Direct SPIR-V generation can confuse the two conditional operands
+        # of the cap complement. A valid module can still have this defect.
+        if ($module -match ' Fma (%[0-9]+) %float_1_253333[0-9]* \1$') {
+            throw "$kernel reused its cap factor as an angle"
+        }
     }
     $primitive = spirv-dis "$build/vulkan/PrimitiveNphase.spv"
     if ($LASTEXITCODE -or !($primitive -match 'OpAtomicOr') -or !($primitive -match ' Fma ') -or
