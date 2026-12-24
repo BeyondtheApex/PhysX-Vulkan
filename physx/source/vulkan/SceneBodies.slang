@@ -42,8 +42,19 @@ void main(uint3 tid:SV_DispatchThreadID)
         scene[slot+1]=packet[id*2+1];
         if(id<p.start) return;
         uint offset=header.w;
-        for(uint mask=header.y;mask!=0;mask&=mask-1)
-            scene[header.x*14+firstbitlow(mask)]=packet[offset++];
+        bool preserve=(header.y&0x80000000u)!=0;
+        for(uint mask=header.y&0x3fffu;mask!=0;mask&=mask-1)
+        {
+            uint row=firstbitlow(mask),dst=header.x*14+row;
+            uint4 value=packet[offset++];
+            if(preserve)
+            {
+                if(row<2) value.xyz=scene[dst].xyz;
+                if(row==6) value.y=scene[dst].y; // wake counter
+                if(row==11) value.y=(value.y&~31u)|(scene[dst].y&31u); // sleep flags
+            }
+            scene[dst]=value;
+        }
         return;
     }
     uint activeCount=p.total-p.start;

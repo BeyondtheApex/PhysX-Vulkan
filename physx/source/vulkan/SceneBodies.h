@@ -169,7 +169,9 @@ public:
         hasReused=false;
         uploadedNodes=nodes;
     }
-    explicit SceneBodies(Context& ctx) : exchange(ctx) {}
+    enum class Motion { Mirror, Device };
+    explicit SceneBodies(Context& ctx,Motion mode=Motion::Mirror) : exchange(ctx),motion(mode) {}
+    bool deviceMotion() const { return motion==Motion::Device; }
     ~SceneBodies();
     bool init();
     // Each prepare follows the fence for the preceding use. The slot order
@@ -182,7 +184,8 @@ public:
     void download(VkCommandBuffer target,float dt);
     void publish();
     const Buffer& scene() const { return resident; }
-    const TgsBodySim& body(PxU32 node) const { return mirror[node]; }
+    // In device mode the CPU copy contains only the last SDK upload.
+    const TgsBodySim& body(PxU32 node) const { PX_ASSERT(!deviceMotion()); return mirror[node]; }
     // Only after the write fence. The same fields have been patched on
     // device, so the next solver upload can skip these rows.
     TgsBodySim* writtenBody(PxU32 node) { return hasBody(node) ? &mirror[node] : nullptr; }
@@ -197,6 +200,7 @@ public:
     PxU32 reportedBodies() const { return reportCount; }
     PxU32 uploadedRows() const { return rows; }
 private:
+    const Motion motion;
     PxHashMap<PxU32,KinematicVelocity> kinematic{0};
     Transitions transitions[2]={{0},{0}};
     PxU32 pending=0;

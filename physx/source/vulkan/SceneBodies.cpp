@@ -67,6 +67,8 @@ bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accele
     capacity=nodes;
     start=firstDynamic;
     rows=staged=0;
+    // Direct consumers load acceleration from the device node table.
+    if(deviceMotion()) accelerations=false;
     reportAccelerations=accelerations;
     reportCount=inactiveBase=0;
     if(!accelerations)
@@ -82,7 +84,7 @@ bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accele
     const PxU32 activeCount=total-start;
     const PxU32 maxReports=accelerations ? PxMin(capacity,activeCount+priorActive) : 0;
     if(accelerations && (!reportMap.resize(nodes,PX_MAX_U32) || !reportOwners.reserve(maxReports))) return false;
-    const VkDeviceSize downloadBytes=resultsEnd()+VkDeviceSize(maxReports)*32;
+    const VkDeviceSize downloadBytes=deviceMotion()?0:resultsEnd()+VkDeviceSize(maxReports)*32;
     // IDs of bodies leaving the active set must survive both halves of
     // the exchange, so place them after the overlapping input/output area.
     inactiveBase=PxU32(PxMax(uploadBytes,downloadBytes)/16);
@@ -117,14 +119,21 @@ bool SceneBodies::stage(PxU32 slot,const TgsBodySim& body)
     auto* dst=static_cast<PxU8*>(packet.mapped);
     auto* shadow=reinterpret_cast<PxU8*>(&mirror[node]);
     const auto* src=reinterpret_cast<const PxU8*>(&body);
+    // Device-owned motion is initialized once per node lifetime. Do
+    // not upload stale SDK velocities when changing inverse mass or
+    // penetration bias. Shared rows are merged by SceneBodies.slang.
+    const bool preserve=deviceMotion() && known[node]==Resident;
     for(PxU32 j=0;j<14;++j)
     {
-        if(known[node] && !std::memcmp(shadow+16*j,src+16*j,16)) continue;
+        if(preserve && (j==4 || j==5 || j==7 || j==8 || j>=12)) continue;
+        const PxU32 skip=preserve && j<2?12u:0u;
+        if(known[node] && !std::memcmp(shadow+16*j+skip,src+16*j+skip,16-skip)) continue;
         header.bodyFlags|=1u<<j;
         PxMemCopy(dst+16*(2*slots.size()+rows),src+16*j,16);
         PxMemCopy(shadow+16*j,src+16*j,16);
         ++rows;
     }
+    if(preserve && header.bodyFlags) header.bodyFlags|=1u<<31;
     known[node]=Staged;
     ++staged;
     return true;
@@ -192,6 +201,7 @@ bool SceneBodies::upload(VkCommandBuffer target)
 
 void SceneBodies::download(VkCommandBuffer target,float dt)
 {
+    if(deviceMotion()) return;
     order(target);
     exchange.bind(target);
     dispatch(target,2,PxMax(staged,reportCount),1.f/dt);
@@ -205,6 +215,11 @@ void SceneBodies::publish()
     {
         const PxU32 node=slots[i].node;
         if(kinematic.size()) kinematic.erase(node);
+        if(deviceMotion())
+        {
+            known[node]=Resident;
+            continue;
+        }
         auto& body=mirror[node];
         const auto& result=results[i-start];
         body.linearMass=result.linearMass;

@@ -153,6 +153,73 @@ static bool testSceneBodies(vk::Context& ctx)
     // device allocation itself is still large enough.
     const auto allocation=storage.scene().handle;
     if(!run(small,0,initial-1) || !run(large,0,initial-1) || allocation!=storage.scene().handle) return false;
+    // A test-only transfer stands in for the solver modifying a device
+    // record. No state read by the test is used to build the next upload.
+    vk::SceneBodies device(ctx,vk::SceneBodies::Motion::Device);
+    if(!device.init()) return false;
+    const unsigned id=order[0];
+    Body host=expected[id];
+    host.linearMass.w=1.f;
+    host.angularClamp.w=-20.f;
+    host.thresholds.x=.25f;
+    Body solved=host;
+    solved.linearMass.x=-7.f;
+    solved.angularClamp.y=3.f;
+    solved.position.z=42.f;
+    solved.rotation={0,1,0,0};
+    solved.sleepLinearFreeze.x=1.f;
+    solved.sleepAngularScale.w=.25f;
+    solved.flags|=1;
+    solved.thresholds.y=.5f;
+    solved.externalLinear.z=3.f;
+    solved.externalAngular.y=7.f;
+    for(unsigned step=0;step<5;++step)
+    {
+        if(step==2)
+        {
+            // A simultaneous SDK edit to a shared row must not overwrite
+            // any of its three device-owned velocity components.
+            host.linearMass.w=solved.linearMass.w=2.f;
+            host.angularClamp.w=solved.angularClamp.w=-10.f;
+            host.thresholds.x=solved.thresholds.x=.125f;
+            host.flags^=64u;
+            solved.flags^=64u;
+        }
+        if(step==4) device.retire(id);
+        if(!device.prepare(step<2?small:large,1,2,true)) return false;
+        auto* active=device.active();
+        active[0].node=~0u;
+        active[1].node=id;
+        if(!device.stage(1,host) || device.uploadedRows()!=(step==0 || step==4?14u:step==2?4u:0u))
+        {
+            std::fprintf(stderr,"Device motion step %u uploaded %u rows\n",step,device.uploadedRows());
+            return false;
+        }
+        if(!direct.begin() || !device.upload(direct.cmd)) return false;
+        const auto& gpu=device.scene();
+        const VkDeviceSize offset=VkDeviceSize(id)*sizeof(Body);
+        if(!step)
+        {
+            vkCmdUpdateBuffer(direct.cmd,gpu.handle,offset,sizeof(Body),&solved);
+            VkMemoryBarrier b={};
+            b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+            b.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+            vkCmdPipelineBarrier(direct.cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 0,1,&b,0,nullptr,0,nullptr);
+        }
+        device.download(direct.cmd,1.f/64);
+        const VkBufferCopy inspect={offset,0,sizeof(Body)};
+        vkCmdCopyBuffer(direct.cmd,gpu.handle,scratch.v.handle,1,&inspect);
+        if(!direct.finish()) return false;
+        device.publish();
+        if(device.reportedBodies() || std::memcmp(scratch.v.mapped,step==4?&host:&solved,sizeof(Body)))
+        {
+            std::fprintf(stderr,"Device ownership mismatch at step %u\n",step);
+            return false;
+        }
+    }
+    std::puts("Device motion: 5 frames, shared rows, migration and node recycling passed");
     std::printf("Resident scene: %u frames, %u bodies, unchanged 0 rows, edit 1 row, recycled 14 rows, migration and sparse reports passed\n",
                 frame,initial);
     return true;

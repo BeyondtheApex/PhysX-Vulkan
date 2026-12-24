@@ -245,7 +245,8 @@ REQUIRED_OUTPUT = {
     "resources": ("Vulkan pipeline reuse: concurrent publication, private descriptors, byte identity and 5 dispatches",
                   "Vulkan shared device: 7 rejections, 129 concurrent queue submissions,", "Vulkan resource recovery: 34 injected failures, 31 verified GPU dispatches, 6 volume round trips",),
     "compare": ("SDF reflection:",),
-    "tgs": ("Articulation publication:",),
+    "tgs": ("Articulation publication:", "Device motion: 5 frames, shared rows, migration and node recycling passed",
+            "Resident scene: 10 frames, 257 bodies, unchanged 0 rows, edit 1 row, recycled 14 rows, migration and sparse reports passed"),
 }
 
 
