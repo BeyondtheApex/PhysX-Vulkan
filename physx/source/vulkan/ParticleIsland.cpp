@@ -23,7 +23,7 @@ void ParticleIsland::linkDispatch(PxU32 stage)
     // or contact patch indices are changed by particle coupling.
     params.firstPatch=p.capacity;
     params.patchCount=p.total;
-    const PxU32 groups=stage==3?1:(((stage==2 || stage==5)?params.trees:params.links)+63)/64;
+    const PxU32 groups=stage==3?1:(((stage==2 || stage==5 || stage==6)?params.trees:params.links)+63)/64;
     const PxU32 rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
     params.rowSize=width*64;
     particleEventBarrier(batch.target);
@@ -152,7 +152,7 @@ bool ParticleIsland::record(TgsBodies& solver,const Buffer& leaves,const Particl
 void ParticleIsland::beforeInternal()
 {
     if(!pendingLinks) return;
-    linkDispatch(2);
+    linkDispatch(6);
     pendingLinks=false;
 }
 
@@ -171,13 +171,11 @@ bool ParticleIsland::iterate(PxU32 index,bool stageLinks)
     if(!standalone) dispatch(2);
     if(links)
     {
-        // The first PGS partition reads the prior solver velocity. Raw
-        // particle impulses join the rigid impulses after that partition.
-        // The final position/velocity pass and TGS flush before advancing.
-        // FEM performs its first pushImpulse in this iteration. Stage
-        // particle impulses when the FEM bridge owns that propagation.
-        pendingLinks=!deferred && p.pgs && links->pass.dynamicCount && !links->schedule.split &&
-                     index+1!=positionEnd && index+1!=velocityEnd;
+        // TGS position steps and the last pass before a velocity save
+        // flush immediately. Otherwise the next mixed partition starts
+        // with the prior snapshot. FEM owns its own pushImpulse ordering.
+        pendingLinks=!deferred && (p.pgs || index>=positionEnd) && links->pass.dynamicCount &&
+                     !links->schedule.split && index+1!=positionEnd && index+1!=velocityEnd;
         if(!pendingLinks) linkDispatch(stageLinks?5:2);
     }
     return true;

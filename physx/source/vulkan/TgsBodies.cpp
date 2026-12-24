@@ -342,7 +342,11 @@ bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityItera
     {
         if(coupled)
         {
-            if(!coupled->recordOutputVelocity(cmd) || !solveMixedContacts(time,velocity,friction,true)) return false;
+            if(!coupled->recordOutputVelocity(cmd)) return false;
+            // The first partition reads the unmodified snapshot. Later
+            // partitions see both rigid and pending particle impulses.
+            if(particles) particles->beforeInternal();
+            if(!solveMixedContacts(time,velocity,friction,true)) return false;
         }
         else
         {
@@ -351,7 +355,6 @@ bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityItera
             solveContacts();
             reduce(true);
         }
-        if(particles) particles->beforeInternal();
         if(articulations && !articulations->solveInternal(cmd,time,velocity,friction)) return false;
         if(particles && !particles->iterate(iteration++)) return false;
         if(hasContacts) contacts.solveStatic(cmd);

@@ -23,6 +23,10 @@ python -I Validate.py
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
 
+格式 150 加入 `particle_joint_child.exe` 和 `particle-joint-child-v1.ref`。10 组子连杆直接接触。原版存在传播差异，独立控制见 [传播诊断](ParticleJointDiagnostic.zh-CN.md)。
+
+格式 149 加入 `particle_joint_feedback.exe` 和 `particle-joint-feedback-v1.ref`。27 组粒子、刚体与关节树耦合，覆盖 TGS 速度迭代与跨分区冲量传播。
+
 格式 148 加入 `direct_mass_frame.exe` 和 `direct-mass-frame-v1.ref`。24 个模式核对连续编辑质心局部旋转、Direct 位姿、单独力矩、回滚与原点迁移。
 
 格式 147 加入 `particle_mixed_overflow.exe` 和 `particle-mixed-overflow-v1.ref`。12 个静态槽已占满时同时接入 SDF 与高度场，保留原版失败及独立计数和溢出对照。详见 [粒子地形诊断](ParticleTerrain.zh-CN.md)。

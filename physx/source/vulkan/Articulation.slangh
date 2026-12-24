@@ -109,4 +109,6 @@ uint staticRange(uint i) { return contactRow(p.points+4*p.patches)+i; }
 // or 2 + the local link retaining an inter-partition impulse.
 // The high bit marks unconsumed slabs for a skipped partition.
 static const uint skippedSlabs=0x80000000u;
+// Per-link particle impulses staged for the next mixed partition sweep.
+static const uint stagedImpulses=0x40000000u;
 bool partitionPending(uint root) { return scratch[traversalBase(root)].z>=2; }

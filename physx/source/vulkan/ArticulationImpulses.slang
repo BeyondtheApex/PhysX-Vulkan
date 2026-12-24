@@ -117,17 +117,28 @@ void consume(uint4 t,uint4 span)
         return;
     }
     if(!partial && info.x==0 && dirty<2) return;
+    uint staged=dirty&stagedImpulses;
+    dirty&=~stagedImpulses;
     float scale=1.0/float(span.z!=0?span.z:max(1u,info.x));
     uint last=root+info.y;
     uint held=dirty>=2?root+(dirty-2):unused;
     if(held!=unused) last=max(last,held);
+    // Partial propagation follows only the rigid partition paths.
+    // Keep other links' particle impulses until their paths are visited,
+    // and include any remaining particle-only links in the terminal sweep.
+    if(staged!=0 && !partial) last=root+t.y-1;
+    uint remaining=0;
     for(uint i=root;i<=last;++i)
     {
         uint at=traversalBase(i);
         scratch[at+2].w=0;
-        if(i!=held) spatial(at+3,float3(0),float3(0));
+        if(staged==0 && i!=held) spatial(at+3,float3(0),float3(0));
+        if(staged!=0 && !partial)
+        {
+            Pair z=readPair(at+3);
+            if(any(z.top!=0) || any(z.bottom!=0)) mark(i,incoming,remaining);
+        }
     }
-    uint remaining=0;
     if(held!=unused) mark(held,incoming,remaining);
     // Keep producer order, including repeated links across slabs.
     // A pair within a single slab shares the same mass split.
@@ -167,6 +178,7 @@ void consume(uint4 t,uint4 span)
         Pair z=readPair(at+3);
         float3 q;
         Pair parent=addPair(readPair(up),parentImpulse(i,l,z,q));
+        if(staged!=0) spatial(at+3,float3(0),float3(0));
         Pair sum=addPair(readPair(state),z);
         spatial(up,parent.top,parent.bottom);
         spatial(state,sum.top,sum.bottom);
@@ -177,7 +189,7 @@ void consume(uint4 t,uint4 span)
         preview(common,last);
         // Keep Z at the holding link until a later partition or the
         // terminal sweep reaches its parent. Never consume it twice.
-        if(info.x!=0 || held!=unused) scratch[stack].z=2+(common-root);
+        if(info.x!=0 || held!=unused) scratch[stack].z=staged|(2+(common-root));
         return;
     }
     uint at=solverBase(root);

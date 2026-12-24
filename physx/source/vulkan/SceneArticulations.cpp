@@ -350,9 +350,13 @@ bool SceneArticulations::recordStandalone(VkCommandBuffer cmd,PxU32 pos,PxU32 ve
         const bool velocity=i>=pos;
         const bool friction=velocity || schedule.tgs || frictionEveryIteration || pos-i<=3;
         if(!schedule.beforeContacts(cmd,elapsed,velocity)) return false;
-        if(betweenTrees && (!pass.recordOutputVelocity(cmd) ||
-           !pass.recordCoupledContacts(cmd,elapsed,velocity,friction))) return false;
-        if(particles) particles->beforeInternal();
+        if(betweenTrees)
+        {
+            if(!pass.recordOutputVelocity(cmd)) return false;
+            // Match the mixed rigid path when the pool holds only links.
+            if(particles) particles->beforeInternal();
+            if(!pass.recordCoupledContacts(cmd,elapsed,velocity,friction)) return false;
+        }
         if(!schedule.solveInternal(cmd,elapsed,velocity,friction)) return false;
         if(particles && !particles->iterate(i)) return false;
         if(!schedule.advance(cmd,velocity,i+1==pos)) return false;

@@ -82,9 +82,17 @@ void applyImpulses(uint tree)
 #endif
         spatial(traversalBase(i)+3,impulse.top,impulse.bottom);
     }
-    // Phase 5 only stages the per-link sums. Even an empty tree must
-    // overwrite the traversal range to prevent reuse of older impulses.
+    // Phase 5 leaves the per-link sums for FEM. Phase 6 gives them
+    // to the partition sweep. Both overwrite even empty trees so no
+    // previous particle or rigid impulse can be replayed.
     if(!changed || p.phase==5) return;
+#ifndef PX_VOLUME_LINKS
+    if(p.phase==6)
+    {
+        scratch[stack].z=stagedImpulses;
+        return;
+    }
+#endif
     for(uint index=t.y;index>0;--index)
     {
         uint i=root+index-1;
@@ -118,7 +126,7 @@ void main(uint3 tid:SV_DispatchThreadID)
         if(i==0 && scratch[0].x!=0) InterlockedOr(sums[0],0x04000000u);
         return;
     }
-    if(i>=((p.phase==2 || p.phase==5)?p.trees:p.links)) return;
+    if(i>=((p.phase==2 || p.phase==5 || p.phase==6)?p.trees:p.links)) return;
 #endif
     uint status;
     InterlockedOr(scratch[0].x,0,status);
