@@ -125,6 +125,37 @@ void constrain(uint at,uint4 pair)
     }
 }
 
+// CUDA tests one particle per warp. A Vulkan lane walks several tetrahedra,
+// so concurrent appends can interleave different particles. Restore particle
+// order within each contact tile before the vertex and particle reductions.
+// Only store a permutation in the unused fourth word. The contact payload
+// and force history remain paired in their original slots.
+groupshared uint keys[128],order[128],unsorted;
+void prepareOrder(uint lane,uint first,uint count)
+{
+    uint i=first+lane;
+    uint key=0xffffffffu;
+    if(lane<count) key=rows[p.contacts+5*i].x;
+    keys[lane]=key;
+    if(lane==0) unsorted=0;
+    GroupMemoryBarrierWithGroupSync();
+    if(key<keys[max(lane,1u)-1]) InterlockedOr(unsorted,1u);
+    GroupMemoryBarrierWithGroupSync();
+    if(unsorted!=0)
+    {
+        if(lane<count)
+        {
+            uint rank=0;
+            [loop] for(uint j=0;j<count;++j)
+                rank+=uint(keys[j]<key || (keys[j]==key && j<lane));
+            order[rank]=i;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if(lane<count) rows[p.contacts+5*i].w=order[lane];
+    }
+    else if(lane<count) rows[p.contacts+5*i].w=i;
+}
+
 [numthreads(128,1,1)]
 void main(uint3 id:SV_DispatchThreadID)
 {
@@ -149,7 +180,17 @@ void main(uint3 id:SV_DispatchThreadID)
     }
     uint2 range=rows[p.header].xy;
     uint i=range.x+id.x+id.y*(65535u*128);
+    uint lane=id.x&127,first=i-lane;
+    if(first>=range.y) return; // padding in the last indirect dispatch row
+    uint count=min(128u,range.y-first);
+    bool multiple=p.collisionTets>1 && count>1;
+    if(p.stage==1 && multiple) prepareOrder(lane,first,count);
     if(i>=range.y) return;
+    if(p.stage==2 && multiple)
+    {
+        i=rows[p.contacts+5*i].w;
+        if(i<first || i>=first+count) { fail(0x400000); return; }
+    }
     uint at=p.contacts+5*i;
     uint4 pair=rows[at];
     if(pair.x>=p.active) return;

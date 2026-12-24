@@ -5,9 +5,10 @@ Use a Windows release build of the original CUDA SDK generated with Ninja and co
 ```powershell
 python VolumeParticleEventDiagnostic.py D:/physx/out/cuda C:/baseline/triple.exe C:/candidate/triple.exe C:/captures/triple-01
 python VolumeParticleEventDiagnostic.py D:/physx/out/cuda C:/baseline/volume.exe C:/candidate/volume.exe C:/captures/volume-01 --volume-only
+python VolumeParticleEventDiagnostic.py D:/physx/out/cuda C:/baseline/multitet.exe C:/candidate/multitet.exe C:/captures/multitet-01 --multi-tet
 ```
 
-Use VolumeParticleClient.cpp for the second command. The default is two runs per configuration. Increase it using `--runs N`. The script requires an unused output directory and keeps all traces and logs. It returns 2 if any Vulkan comparison fails. The original absolute tolerance of 1e-6 applies to all comparisons. Read each Vulkan log for the mode, first mismatch and full count. The JSON file contains hashes, exit codes and all pairwise differences between reference captures.
+Build VolumeParticleClient.cpp for the second and third commands. Define TEST_PARTICLE_MULTITET for both executables of the third command only. This fixture covers a pair of tetrahedra sharing a face, with 24 modes of 16 frames and 43,008 components in each capture. The default is two runs per configuration. Increase it using `--runs N`. The script requires an unused output directory and keeps all traces and logs. It returns 2 if any Vulkan comparison fails. The original absolute tolerance of 1e-6 applies to all comparisons. Read each Vulkan log for the mode, first mismatch and full count. The JSON file contains hashes, exit codes and all pairwise differences between reference captures.
 
 - `stock` uses the stock executable and DLL without CUDA_LAUNCH_BLOCKING.
 - `blocking` uses the same executable and DLL with CUDA_LAUNCH_BLOCKING=1 only in that process.

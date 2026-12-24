@@ -71,7 +71,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('build', 'cuda', 'vulkan', 'output'):
         parser.add_argument(name, type=lambda x: Path(x).resolve())
-    parser.add_argument('--volume-only', action='store_true')
+    fixture = parser.add_mutually_exclusive_group()
+    fixture.add_argument('--volume-only', action='store_true')
+    fixture.add_argument('--multi-tet', action='store_true')
     parser.add_argument('--runs', type=int, default=2)
     args = parser.parse_args()
     if args.runs < 2:
@@ -84,6 +86,7 @@ def main():
     for name in (args.cuda.name, 'PhysX_64.dll', 'PhysXCommon_64.dll',
                  'PhysXCooking_64.dll', 'PhysXFoundation_64.dll'):
         shutil.copy2(args.cuda.parent / name, probe)
+    samples = 43008 if args.multi_tet else 15360 if args.volume_only else 33280
     traces, results = {}, {}
     failed = False
     for label, exe in [('stock', args.cuda), ('blocking', args.cuda), ('one-wait', probe / args.cuda.name)]:
@@ -93,7 +96,7 @@ def main():
             if run(exe, ref, out / (key + '.log'), label == 'blocking') != 0:
                 raise RuntimeError(f'Cannot capture {key}')
             data = ref.read_bytes()
-            values = struct.unpack('<15360f' if args.volume_only else '<33280f', data)
+            values = struct.unpack(f'<{samples}f', data)
             if not all(map(math.isfinite, values)):
                 raise ValueError(f'Non-finite values in {key}')
             traces[key] = values
@@ -101,7 +104,7 @@ def main():
             code = run(args.vulkan, ref, log)
             result = results[key] = dict(sha256=hashlib.sha256(data).hexdigest(),
                                          vulkan_exit=code, log=log.name)
-            if not args.volume_only:
+            if not (args.volume_only or args.multi_tet):
                 # Mode 2, frame 0. Gravity has no z component. Unit mass
                 # vertices and particles, root mass 2 and child mass 1.
                 v = values[3840:3960]

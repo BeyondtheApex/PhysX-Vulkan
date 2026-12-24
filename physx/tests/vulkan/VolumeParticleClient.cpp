@@ -17,6 +17,11 @@ using namespace physx;
 
 namespace {
 constexpr PxU32 count=3;
+#ifdef TEST_PARTICLE_MULTITET
+constexpr PxU32 vertices=5,tets=2;
+#else
+constexpr PxU32 vertices=4,tets=1;
+#endif
 #include "InstalledClient/ParticleIO.h"
 #ifdef TEST_CUDA
 struct Hook final : PxGpuLoadHook
@@ -60,7 +65,7 @@ struct World
 using V=PxDeformableVolumeDataFlag;
 struct Snapshot
 {
-    PxVec4 volume[16],reports[2];
+    PxVec4 volume[4*vertices],reports[2];
     bool transfer(Context& ctx,World& w,bool upload)
     {
 #ifdef TEST_CUDA
@@ -71,15 +76,15 @@ struct Snapshot
             auto* driver=ctx.getCudaContext();
             return device && !(upload?driver->memcpyHtoD(addr,host,n*16):driver->memcpyDtoH(host,addr,n*16));
         };
-        if(!copy(w.volume->getSimPositionInvMassBufferD(),volume,4) ||
-           !copy(w.volume->getSimVelocityBufferD(),volume+4,4) ||
-           !copy(w.volume->getPositionInvMassBufferD(),volume+8,4) ||
-           !copy(w.volume->getRestPositionBufferD(),volume+12,4)) return false;
+        if(!copy(w.volume->getSimPositionInvMassBufferD(),volume,vertices) ||
+           !copy(w.volume->getSimVelocityBufferD(),volume+vertices,vertices) ||
+           !copy(w.volume->getPositionInvMassBufferD(),volume+2*vertices,vertices) ||
+           !copy(w.volume->getRestPositionBufferD(),volume+3*vertices,vertices)) return false;
         if(upload) w.volume->markDirty(V::eALL);
         return true;
 #else
         PX_UNUSED(ctx);
-        PxVulkanVolumeHostData v={volume,volume+4,volume+8,volume+12,4,4};
+        PxVulkanVolumeHostData v={volume,volume+vertices,volume+2*vertices,volume+3*vertices,vertices,vertices};
         if(upload) return PxUploadVulkanVolumeData(*w.volume,v,V::eALL);
         return PxDownloadVulkanVolumeData(*w.volume,v,V::eALL);
 #endif
@@ -93,18 +98,20 @@ struct Snapshot
         return true;
     }
 };
-static_assert(sizeof(Snapshot)==18*16,"Canonical body state");
+static_assert(sizeof(Snapshot)==(4*vertices+2)*16,"Canonical body state");
 
 bool setup(PxPhysics& sdk,Context& ctx,World& w,Snapshot& s,Particles& data,PxU32 mode)
 {
     PxCookingParams params(sdk.getTolerancesScale());
     params.buildGPUData=true;
     auto& insert=sdk.getPhysicsInsertionCallback();
-    const PxVec3 p[]={{0,0,0},{1,0,0},{0,1,0},{0,0,1}};
-    const PxU32 ids[]={0,1,2,3};
+    // The larger fixture adds a tetrahedron sharing the z=0 face.
+    // The single-tet cases pass only the original prefix to cooking.
+    const PxVec3 p[]={{0,0,0},{1,0,0},{0,1,0},{0,0,1},{0,0,-1}};
+    const PxU32 ids[]={0,1,2,3,0,2,1,4};
     PxTetrahedronMeshDesc t;
-    t.points.data=p; t.points.stride=sizeof(PxVec3); t.points.count=4;
-    t.tetrahedrons.data=ids; t.tetrahedrons.stride=16; t.tetrahedrons.count=1;
+    t.points.data=p; t.points.stride=sizeof(PxVec3); t.points.count=vertices;
+    t.tetrahedrons.data=ids; t.tetrahedrons.stride=16; t.tetrahedrons.count=tets;
     auto* asset=w.asset=PxCreateDeformableVolumeMesh(params,t,t,PxDeformableVolumeSimulationDataDesc(),insert);
     auto* vm=w.material=sdk.createDeformableVolumeMaterial(1024.f,.25f,mode&4?.25f:0.f);
     const auto flags=PxShapeFlag::eSIMULATION_SHAPE|PxShapeFlag::eSCENE_QUERY_SHAPE;
@@ -127,11 +134,11 @@ bool setup(PxPhysics& sdk,Context& ctx,World& w,Snapshot& s,Particles& data,PxU3
     w.system->setContactOffset(.0625f);
     if(!(mode&2)) w.system->setSimulationFilterData(PxFilterData(1,0,0,0));
     const auto phase=w.system->createPhase(w.pm,PxParticlePhaseFlags());
-    for(PxU32 i=0;i<4;++i)
+    for(PxU32 i=0;i<vertices;++i)
     {
-        s.volume[i]=s.volume[i+8]=PxVec4(p[i],1);
-        s.volume[i+4]=PxVec4(PxZero);
-        s.volume[i+12]=PxVec4(p[i],0);
+        s.volume[i]=s.volume[i+2*vertices]=PxVec4(p[i],1);
+        s.volume[i+vertices]=PxVec4(PxZero);
+        s.volume[i+3*vertices]=PxVec4(p[i],0);
     }
     for(PxU32 i=0;i<count;++i)
     {
@@ -140,6 +147,17 @@ bool setup(PxPhysics& sdk,Context& ctx,World& w,Snapshot& s,Particles& data,PxU3
         const float z=i && !(mode&8)?-.25f:mode&4?.0078125f:-.015625f;
         data.position[i]=PxVec4(x,y,z,i==2?.5f:1.f);
         data.velocity[i]=PxVec4(mode&4?.125f:0.f,0,.25f,0);
+#ifdef TEST_PARTICLE_MULTITET
+        // 64 brings all three particles close to the common edge.
+        // 128 selects a sloping face and 256 starts inside the solid.
+        if(i==0 || (mode&64))
+        {
+            data.position[i].x=-.015625f;
+            if(mode&128) data.position[i].x=1.0078125f-y;
+            if(mode&256) data.position[i].x=.158f;
+        }
+        else data.position[i].z=-1.5f;
+#endif
         data.phase[i]=phase;
     }
     if(!transfer(ctx,*w.buffer,data,true)) return false;
@@ -163,7 +181,7 @@ struct Trace
         return std::fwrite(values,16,n,file)==n;
 #else
         if(!file) return true; // Independent capacity probe, finite states only.
-        PxVec4 reference[16];
+        PxVec4 reference[4*vertices];
         if(std::fread(reference,16,n,file)!=n) return false;
         for(PxU32 i=0;i<n;++i)
         {
@@ -216,7 +234,7 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     if(!w.scene || !w.system || !w.buffer || !w.volume || !setup(sdk,ctx,w,s,data,mode) || !s.transfer(ctx,w,true)) return false;
     if(retry)
     {
-        // This scene starts with exactly three simultaneous contacts.
+        // Each of the three particles starts in contact with every tet.
         // Failure must reach fetchResults before either actor publishes.
         Snapshot current;
         Particles result;
@@ -234,9 +252,9 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     }
     if(reference)
     {
-        // Leave one actual contact at the original one-row limit. Preserve
+        // Keep the contacts from the first particle only. Preserve
         // all active particles, solver settings and public volume buffers.
-        data.position[1].z=data.position[2].z=-.25f;
+        data.position[1].z=data.position[2].z=tets==1?-.25f:-1.5f;
         if(!transfer(ctx,*w.buffer,data,true)) return false;
         w.buffer->raiseFlags(PxParticleBufferFlag::eALL);
     }
@@ -248,9 +266,9 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
         if(!s.transfer(ctx,w,false) || !s.report(w) || !transfer(ctx,*w.buffer,data,false)) return false;
         if(frame==0)
         {
-            std::printf("Mode %u first vz particle %.9g volume %.9g\n",mode,data.velocity[0].z,s.volume[4].z);
-            if((mode&2) && !(mode&48) && s.volume[4].z==0.f) return false;
-            if((mode&32) && (s.volume[4].z!=0.f || data.velocity[0].z!=.25f)) return false;
+            std::printf("Mode %u first vz particle %.9g volume %.9g\n",mode,data.velocity[0].z,s.volume[vertices].z);
+            if((mode&2) && !(mode&48) && s.volume[vertices].z==0.f) return false;
+            if((mode&32) && (s.volume[vertices].z!=0.f || data.velocity[0].z!=.25f)) return false;
         }
         if(reference)
         {
@@ -262,7 +280,7 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
                     std::memcmp(data.phase,original.particles.phase,sizeof(data.phase))) return false;
         }
         if(!trace.compare(data.position,count,frame,"position") || !trace.compare(data.velocity,count,frame,"velocity") ||
-           !trace.compare(s.volume,16,frame,"volume") || !trace.compare(s.reports,2,frame,"reports")) return false;
+           !trace.compare(s.volume,4*vertices,frame,"volume") || !trace.compare(s.reports,2,frame,"reports")) return false;
     }
     return true;
 }
@@ -305,16 +323,20 @@ int main(int argc,char** argv)
     {
         Trace baseline,restored;
         RetryFrame reference[16];
-        for(PxU32 mode=10;mode<=11 && ok;++mode)
-            ok=run(*sdk,*ctx,*cpu,mode,baseline,1,reference) &&
-               run(*sdk,*ctx,*cpu,mode,restored,1,reference,true) &&
-               run(*sdk,*ctx,*cpu,mode,total,count);
-        if(ok && (baseline.samples!=3072 || restored.samples!=3072 || total.samples!=3072)) ok=false;
-        if(ok) std::printf("VolumeParticle retry 3072 components and all phases matched fresh scenes exactly\n");
+        constexpr PxU32 begin=tets==1?10:74;
+        constexpr PxU32 samples=2*16*(2*count+4*vertices+2)*4;
+        for(PxU32 mode=begin;mode<begin+2 && ok;++mode)
+            ok=run(*sdk,*ctx,*cpu,mode,baseline,tets,reference) &&
+               run(*sdk,*ctx,*cpu,mode,restored,tets,reference,true) &&
+               run(*sdk,*ctx,*cpu,mode,total,tets*count);
+        if(ok && (baseline.samples!=samples || restored.samples!=samples || total.samples!=samples)) ok=false;
+        if(ok) std::printf("VolumeParticle retry %u components and all phases matched fresh scenes exactly\n",samples);
         std::printf("VolumeParticle capacity %s, %u finite components at exact capacity\n",
                     ok?"passed":"failed",total.samples);
     }
-#ifdef TEST_PARTICLE_DISABLE
+#ifdef TEST_PARTICLE_MULTITET
+    const PxU32 modes[]={2,3,6,7,74,75,78,79,130,131,134,135,202,203,206,207,258,259,262,263,330,331,334,335};
+#elif defined(TEST_PARTICLE_DISABLE)
     // Enabled, disabled before scene insertion, and disabled afterwards.
     // The flag reads back set in both cases. Compare all states even if
     // the reference registered an initial broad-phase pair before insertion.
@@ -340,7 +362,9 @@ int main(int argc,char** argv)
     if(total.file && std::fclose(total.file)) ok=false;
     if(!capacity)
     {
-#ifdef TEST_PARTICLE_DISABLE
+#ifdef TEST_PARTICLE_MULTITET
+        std::printf("VolumeParticleMultiTet full: %u components, %u outliers, peak %.9g, %u bit differences\n",
+#elif defined(TEST_PARTICLE_DISABLE)
         std::printf("VolumeParticleDisable full: %u components, %u outliers, peak %.9g, %u bit differences\n",
 #else
         std::printf("VolumeParticle full: %u components, %u outliers, peak %.9g, %u bit differences\n",

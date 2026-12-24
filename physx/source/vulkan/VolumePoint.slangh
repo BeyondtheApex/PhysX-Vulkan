@@ -69,20 +69,19 @@ void consider(uint v,float3 x,uint t)
     if((mask&4)!=0) face(x,a,c,d,b,false,hit);
     if((mask&8)!=0) face(x,b,c,d,a,false,hit);
     if(!inside && hit.squared>p.distance*p.distance) return;
-#ifdef PX_VOLUME_PARTICLE
-    precise float length=sqrt(hit.squared);
-    if(!inside && hit.squared>=1.e-8f)
-    {
-        float3 direction=(x-hit.point)*inverseLength(length);
-        if(inner(direction,hit.normal)>=.8f) hit.normal=direction;
-    }
-#else
-    // sbClothVertCollision normalizes closestP - p after selecting
-    // the closest face. The squared distance in that operation rounds
-    // the x product before accumulating y and z.
+    // sbParticleCollision and sbClothVertCollision normalize the
+    // selected displacement separately from the face distance test.
+    // Round the x product before contracting y and z.
     float3 delta=x-hit.point;
     precise float xx=delta.x*delta.x;
     precise float length=sqrt(fma(delta.z,delta.z,fma(delta.y,delta.y,xx)));
+#ifdef PX_VOLUME_PARTICLE
+    if(!inside && hit.squared>=1.e-8f)
+    {
+        float3 direction=delta*inverseLength(length);
+        if(inner(direction,hit.normal)>=.8f) hit.normal=direction;
+    }
+#else
     if(!inside && length>1.e-10f)
     {
         float3 direction=delta*inverseLength(length);
