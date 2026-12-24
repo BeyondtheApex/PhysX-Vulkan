@@ -339,6 +339,28 @@ function New-VolumeSceneReference {
     if($LASTEXITCODE){throw 'FEM CUDA SDF material diagnostic failed'}
 }
 
+function New-SurfaceReference([ValidateSet('Motion','Damping')] [string]$kind) {
+    $build="$OutputRoot/cuda"
+    $kernel="FEMCloth.cu"
+    $unit=Get-Content "$build/compile_commands.json" -Raw | ConvertFrom-Json |
+        Where-Object { [IO.Path]::GetFileName($_.file) -eq $kernel } | Select-Object -First 1
+    if(!$unit){throw 'CUDA surface compile information missing'}
+    $flags=[regex]::Matches($unit.command,'(?:-I|-D)(?:"[^"]+"|[^ ]+)') | ForEach-Object { $_.Value.Replace('"','') }
+    $bin=(Get-ChildItem "$build/lib/bin/*/release/PhysXCommon_64.dll").DirectoryName
+    $objects=(Get-ChildItem "$build/sdk_gpu_source_bin" -Recurse -Include "FEMCloth.cu.obj","FEMClothExternalSolve.cu.obj").FullName
+    if($objects.Count -ne 2){throw 'Missing CUDA surface kernels'}
+    $name="surface-"+$kind.ToLowerInvariant()
+    nvcc -use_fast_math -std=c++17 "-arch=sm_$CudaArch" -Xcompiler=-MD @flags -c "$PSScriptRoot/Surface${kind}Reference.cu" -o "$build/$name.obj"
+    if($LASTEXITCODE){throw 'CUDA surface driver compile failed'}
+    link /nologo "$build/$name.obj" $objects "$env:CUDA_PATH/lib/x64/cudart.lib" "/LIBPATH:$bin" PhysXFoundation_64.lib PhysXCommon_64.lib "/out:$bin/$name.exe"
+    if($LASTEXITCODE){throw 'CUDA surface driver link failed'}
+    $tmp=Join-Path $build ($name+"-"+[Guid]::NewGuid().ToString('N')+".partial")
+    & "$bin/$name.exe" $tmp
+    $bytes=if($kind -eq "Motion"){49446480}else{6087904}
+    if($LASTEXITCODE -or (Get-Item $tmp).Length -ne $bytes){throw "CUDA surface $kind capture failed"}
+    [IO.File]::Move($tmp,"$build/$name-v1.ref",$true)
+}
+
 function New-VolumeReference([ValidateSet("Motion","Elastic","Voxel","Stress","Tree","Response")] [string]$kind) {
     $build="$OutputRoot/cuda"
     $kernel=if($kind -in "Tree","Response"){"softBody.cu"}else{"softBodyGM.cu"}
@@ -442,6 +464,21 @@ function Invoke-ParticleRegression {
     $reportsRef=Join-Path (Split-Path -Parent $primitiveRef) 'volume-reports-v1.ref'
     if(!(Test-Path -LiteralPath $reportsRef -PathType Leaf) -or (Get-Item $reportsRef).Length -ne 24576) {
         throw "Missing or truncated CUDA volume reports: $reportsRef"
+    }
+    foreach($kind in "Motion","Damping") {
+        $name="surface-"+$kind.ToLowerInvariant()+"-v1.ref"
+        $path=Join-Path (Split-Path -Parent $primitiveRef) $name
+        $bytes=if($kind -eq "Motion"){49446480}else{6087904}
+        if(!(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item $path).Length -ne $bytes){
+            throw "Missing or truncated CUDA surface reference $path"
+        }
+        $shader=spirv-dis "$build/vulkan/Surface$kind.spv"
+        if($LASTEXITCODE -or !($shader -match ' Fma ') -or !($shader -match 'OpAtomicOr') -or
+           ($shader -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform') -or
+           ($kind -eq "Motion" -and !($shader -match 'OpAtomicUMax')) -or
+           ($kind -eq "Damping" -and !($shader -match 'OpAtomicCompareExchange'))){
+            throw "Surface $kind lost portable FP32 operations or validation"
+        }
     }
     $motionRef=Join-Path (Split-Path -Parent $primitiveRef) 'volume-motion-v1.ref'
     if(!(Test-Path -LiteralPath $motionRef -PathType Leaf) -or (Get-Item $motionRef).Length -ne 21951078) {
@@ -612,7 +649,7 @@ function Invoke-ParticleRegression {
     }
     cl /nologo /c /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_SUPPORT_VULKAN_PHYSX=1 /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleBoxReference.cpp" "/Fo$build/particle-box.obj"
     if ($LASTEXITCODE) { throw 'Public particle scene build failed' }
-    $island = 'VolumeSelf','VolumeResponse','VolumeTree','VolumeStress','VolumeMotion','VolumePlan','VolumeStreams','DeformableMaterials','ParticleIsland','ScenePoses','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ArticulationInertia','SDFContacts','SDFTriangles','SDFQueue','SDFMeshes','SDFPatches' | ForEach-Object { "$objects/$_.cpp.obj" }
+    $island = 'VolumeSelf','VolumeResponse','VolumeTree','VolumeStress','SurfaceMotion','SurfaceDamping','VolumeMotion','VolumePlan','VolumeStreams','DeformableMaterials','ParticleIsland','ScenePoses','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ArticulationInertia','SDFContacts','SDFTriangles','SDFQueue','SDFMeshes','SDFPatches' | ForEach-Object { "$objects/$_.cpp.obj" }
     slangc "$PSScriptRoot/SDFTexture.slang" -I "$sdk/source/vulkan" -entry main -stage compute -target spirv -profile spirv_1_5 -fp-mode precise -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5 -o "$build/SDFTexture.spv"
     if($LASTEXITCODE){throw "SDF texture shader compilation failed"}
     spirv-val --target-env vulkan1.2 "$build/SDFTexture.spv"
@@ -1084,6 +1121,8 @@ if (!$VulkanOnly -or $OfflineReference) {
 }
 if (!$VulkanOnly) {
     New-ParticleReference
+    New-SurfaceReference Motion
+    New-SurfaceReference Damping
     New-VolumeReference Motion
     New-VolumeReference Elastic
     New-VolumeReference Voxel

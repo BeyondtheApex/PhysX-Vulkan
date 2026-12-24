@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "SurfaceMotion.h"
+#include "SurfaceDamping.h"
 #include "VolumeMotion.h"
 #include "VolumeStress.h"
 #include "VolumeTree.h"
@@ -65,6 +67,8 @@ struct Errors : PxErrorCallback
 
 #include "ParticleDensityRegression.h"
 #include "ParticleFrameRegression.h"
+#include "SurfaceMotionRegression.h"
+#include "SurfaceDampingRegression.h"
 #include "VolumeMotionRegression.h"
 #include "VolumeImpulseRegression.h"
 #include "VolumeElasticRegression.h"
@@ -561,6 +565,8 @@ int main(int argc,char** argv)
     PxU32 trajectoryDifferences=0;
     const bool ok=physics && volumeTexture::FilterPass(static_cast<vk::Context&>(*ctx)).compare(argv[1]) &&
                   VolumeImpulseChecks(static_cast<vk::Context&>(*ctx)).check() &&
+                  surfaceMotion(static_cast<vk::Context&>(*ctx),argv[1]) &&
+                  surfaceDamping(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumeMotion(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumeElastic(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumeSelf(static_cast<vk::Context&>(*ctx),argv[1]) &&
