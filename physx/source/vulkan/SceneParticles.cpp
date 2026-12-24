@@ -499,6 +499,20 @@ bool SceneParticles::begin(ComputePass& owner,const Buffer& status)
 {
     if(!owner.begin()) return false;
     vkCmdFillBuffer(owner.cmd,status.handle,0,4,0);
+    // onBegin runs before gathering its own buffers. Earlier systems
+    // have already established their new offsets in the CUDA loop.
+    const bool callbacks=!systems.empty() && systems[0]->step.reportConstraints;
+    if(callbacks) for(auto* s:systems)
+    {
+        auto& b=s->bindings;
+        const auto* old=b.changed && s->previous.hasState?b.simulation.committed():nullptr;
+        for(PxU32 i=0;i<b.size();++i)
+        {
+            auto& link=b.at(i);
+            const PxU32 start=link.start.load(std::memory_order_relaxed);
+            link.callbackStart=old?old->offsetById(link.buffer->getUniqueId(),start):start;
+        }
+    }
     for(auto* s:systems)
     {
         auto& sim=s->bindings.simulation;
@@ -506,24 +520,35 @@ bool SceneParticles::begin(ComputePass& owner,const Buffer& status)
         // Preserve the last published order and neighborhood through
         // a rejected preflight, even if a callback registers only later.
         sim.deferOrder=needsPrediction;
-        if(!s->callback) continue;
-        auto before=s->previous.hasState?s->previous:s->current;
-        before.status=status.handle;
-        if(before.hasState && before.nbParticles)
+        if(!callbacks) continue;
+        if(s->callback)
         {
-            // onBegin can write these two channels. Gather from a compact
-            // temporary, never from a modified committed generation.
-            const PxU64 n=before.nbParticles;
-            if(!sim.ensure(sim.work,PxMax(8*n,4+27ull*s->current.maxParticles))) return false;
-            const VkBufferCopy regions[]={{before.positionInvMass.offset,0,16*n},
-                                          {before.velocity.offset,16*n,16*n}};
-            vkCmdCopyBuffer(owner.cmd,before.velocity.buffer,sim.work.handle,2,regions);
-            before.positionInvMass={sim.work.handle,0,16*n};
-            before.velocity={sim.work.handle,16*n,16*n};
-            sim.beginInput=true;
+            auto before=s->previous.hasState?s->previous:s->current;
+            before.status=status.handle;
+            if(before.hasState && before.nbParticles)
+            {
+                // onBegin can write these two channels. Gather from a compact
+                // temporary, never from a modified committed generation.
+                const PxU64 n=before.nbParticles;
+                if(!sim.ensure(sim.work,PxMax(8*n,4+27ull*s->current.maxParticles))) return false;
+                const VkBufferCopy regions[]={{before.positionInvMass.offset,0,16*n},
+                                              {before.velocity.offset,16*n,16*n}};
+                vkCmdCopyBuffer(owner.cmd,before.velocity.buffer,sim.work.handle,2,regions);
+                before.positionInvMass={sim.work.handle,0,16*n};
+                before.velocity={sim.work.handle,16*n,16*n};
+                sim.beginInput=true;
+            }
+            if(!recordParticleEvent(owner.cmd,*s->callback,&PxVulkanParticleSystemCallback::onBegin,
+                                    before)) return false;
         }
-        if(!recordParticleEvent(owner.cmd,*s->callback,&PxVulkanParticleSystemCallback::onBegin,
-                                before,sim.committed())) return false;
+        PxU32 start=0;
+        auto& b=s->bindings;
+        for(PxU32 i=0;i<b.size();++i)
+        {
+            auto& link=b.at(i);
+            link.callbackStart=start;
+            start+=link.buffer->getNbActiveParticles();
+        }
     }
     return true;
 }
@@ -600,9 +625,7 @@ bool SceneParticles::post(VkCommandBuffer cmd)
     for(auto* s:systems)
     {
         s->current.hasState=true;
-        auto& sim=s->bindings.simulation;
-        if(s->callback && !recordParticleEvent(cmd,*s->callback,&PxVulkanParticleSystemCallback::onPostSolve,
-                                               s->current,&sim.transfers[sim.next]))
+        if(s->callback && !recordParticleEvent(cmd,*s->callback,&PxVulkanParticleSystemCallback::onPostSolve,s->current))
             return false;
     }
     particleEventBarrier(cmd);

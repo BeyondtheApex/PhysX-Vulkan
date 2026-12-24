@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ParticleSimulation.h"
 #include "ParticleDiffuse.h"
+#include "NpPBDParticleSystem.h"
 
 namespace physx { namespace vk {
 
@@ -15,26 +16,30 @@ void particleEventBarrier(VkCommandBuffer cmd)
 }
 
 namespace {
-// Match getFlatListStartIndex() to the layout visible to this callback.
-// Other threads retain the published offsets until the whole step succeeds.
-thread_local const ParticleTransfer* callbackLayout=nullptr;
-struct CallbackLayout
+// The scene guard identifies the recording scene without a global registry.
+// Restore it on every exit, including a callback that rejects the recording.
+thread_local const bool* callbackScene=nullptr;
+struct CallbackScene
 {
-    const ParticleTransfer* previous=callbackLayout;
-    explicit CallbackLayout(const ParticleTransfer* layout) { callbackLayout=layout; }
-    ~CallbackLayout() { callbackLayout=previous; }
+    const bool* previous=callbackScene;
+    explicit CallbackScene(PxPBDParticleSystem* system)
+    {
+        callbackScene=system?static_cast<NpPBDParticleSystem*>(system)->vulkan().bindings.sceneGuard:nullptr;
+    }
+    ~CallbackScene() { callbackScene=previous; }
 };
 }
 
-PxU32 particleBufferOffset(PxU32 id,PxU32 published)
+PxU32 ParticleLink::offset() const
 {
-    return callbackLayout?callbackLayout->offsetById(id,published):published;
+    if(callbackScene && owner && owner->sceneGuard==callbackScene) return callbackStart;
+    return start.load(std::memory_order_relaxed);
 }
 
 bool recordParticleEvent(VkCommandBuffer cmd,PxVulkanParticleSystemCallback& callback,
-                         ParticleEvent event,const PxVulkanParticleSystemViews& views,const ParticleTransfer* layout)
+                         ParticleEvent event,const PxVulkanParticleSystemViews& views)
 {
-    CallbackLayout scope(views.hasState && views.nbParticleBuffers?layout:nullptr);
+    CallbackScene scope(views.system);
     particleEventBarrier(cmd);
     if(!(callback.*event)(views,cmd)) return false;
     particleEventBarrier(cmd);
@@ -274,7 +279,7 @@ bool ParticleSimulation::advance(VkCommandBuffer cmd)
     if(!cmd || cmd!=recording || !constrained || advanced) return false;
     if(prepared.callback && transfers[next].count() &&
        (!prepared.views || !recordParticleEvent(cmd,*prepared.callback,&PxVulkanParticleSystemCallback::onAdvance,
-                                                *prepared.views,&transfers[next]))) return false;
+                                                *prepared.views))) return false;
     advanced=true;
     return true;
 }

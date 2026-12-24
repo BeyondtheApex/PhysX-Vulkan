@@ -39,8 +39,7 @@ struct ParticleStep
 using ParticleEvent=bool (PxVulkanParticleSystemCallback::*)(const PxVulkanParticleSystemViews&,VkCommandBuffer);
 void particleEventBarrier(VkCommandBuffer);
 bool recordParticleEvent(VkCommandBuffer,PxVulkanParticleSystemCallback&,ParticleEvent,
-                         const PxVulkanParticleSystemViews&,const ParticleTransfer*);
-PxU32 particleBufferOffset(PxU32 id,PxU32 published);
+                         const PxVulkanParticleSystemViews&);
 
 // Resident self-contact chain. The caller owns the submission and fence.
 // Flat attributes and bounds use two generations. Scratch and pipelines can

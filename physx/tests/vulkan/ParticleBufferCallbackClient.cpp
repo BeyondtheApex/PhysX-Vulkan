@@ -4,6 +4,9 @@
 #include <PxParticleGpu.h>
 #else
 #include <PxVulkanParticleBuffer.h>
+#ifdef TEST_PARTICLE_BUFFER_CALLBACK_REJECT
+#include <thread>
+#endif
 #endif
 
 namespace {
@@ -30,9 +33,18 @@ struct Probe final : Base
     bool history=false,edit=false,valid=true;
     // onBegin sees the preceding layout. onAdvance and onPostSolve
     // must index the new unsorted array, before host publication.
+#ifdef TEST_PARTICLE_BUFFER_PEER
+    Probe* peer=nullptr;
+    PxVec4 other[3];
+#endif
     PxVec4 offsets[3];
     void observe(PxU32 stage,PxU32 active)
     {
+#ifdef TEST_PARTICLE_BUFFER_PEER
+        other[stage]=stage || history ?
+            PxVec4(float(peer->first->getFlatListStartIndex()),float(peer->target->getFlatListStartIndex()),
+                   float(peer->last->getFlatListStartIndex()),0) : PxVec4(PxZero);
+#endif
         offsets[stage]=stage || history ?
             PxVec4(float(first->getFlatListStartIndex()),float(target->getFlatListStartIndex()),
                    float(last->getFlatListStartIndex()),float(active)) : PxVec4(PxZero);
@@ -77,7 +89,7 @@ struct Probe final : Base
     using View=PxVulkanParticleSystemViews;
     Transfer host{PxGetVulkanDevice(ctx).device};
 #if defined(TEST_PARTICLE_BUFFER_CALLBACK_REJECT)
-    PxU32 reject=0;
+    PxU32 reject=0,external=PX_MAX_U32;
 #endif
     bool onBegin(const View& v,VkCommandBuffer cmd) override
     {
@@ -94,7 +106,12 @@ struct Probe final : Base
     {
         observe(1,v.nbParticles);
 #if defined(TEST_PARTICLE_BUFFER_CALLBACK_REJECT)
-        if(reject==1) return false;
+        if(reject)
+        {
+            std::thread reader([&]() { external=target->getFlatListStartIndex(); });
+            reader.join();
+            if(reject==1) return false;
+        }
 #endif
         advance=target->getFlatListStartIndex();
         if(events++!=1 || v.gpuIndex!=id || v.system!=actor || advance>=v.nbParticles) return false;
@@ -196,9 +213,13 @@ struct Probe final : Base
         if(advance!=offset || post!=offset || std::memcmp(&result.position,data.position,16) ||
            std::memcmp(&result.velocity,data.velocity,16))
             std::printf("Frame %u system %u advance %u post %u published %u\n",frame,id,advance,post,offset);
-        const PxVec4 row[]={offsets[0],offsets[1],offsets[2],PxVec4(float(advance),float(post),float(offset),float(result.sorted)),
+        const PxVec4 row[]={
+#ifdef TEST_PARTICLE_BUFFER_PEER
+            other[0],other[1],other[2],
+#endif
+            offsets[0],offsets[1],offsets[2],PxVec4(float(advance),float(post),float(offset),float(result.sorted)),
             result.position,result.velocity,data.position[0],data.velocity[0]};
-        return trace.compare(row,8,frame,"particle buffer callback");
+        return trace.compare(row,PX_ARRAY_SIZE(row),frame,"particle buffer callback");
     }
     ~Probe()
     {
@@ -226,13 +247,48 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     auto* scene=PxCreateVulkanScene(sdk,desc,ctx);
 #endif
     auto* mat=sdk.createPBDMaterial(.25f,0,0,0,0,0,0,0,0);
+#if defined(TEST_PARTICLE_BUFFER_CALLBACK_REJECT) && !defined(TEST_CUDA)
+    auto* wall=sdk.createRigidStatic(PxTransform(PxVec3(0,-8,0)));
+    auto* solid=sdk.createMaterial(.5f,.25f,0);
+#endif
     auto simulate=[&]() {
         Probe a(ctx),b(ctx);
         if(!scene || !mat || !a.init(sdk,*scene,*mat,0,(mode&2)!=0) || !b.init(sdk,*scene,*mat,1,(mode&2)!=0)) return false;
+#ifdef TEST_PARTICLE_BUFFER_PEER
+        a.peer=&b;
+        b.peer=&a;
+#endif
+#if defined(TEST_PARTICLE_BUFFER_CALLBACK_REJECT) && !defined(TEST_CUDA)
+        if(!wall || !solid || !PxRigidActorExt::createExclusiveShape(*wall,PxBoxGeometry(1,1,1),*solid) ||
+           !scene->addActor(*wall)) return false;
+#endif
         for(PxU32 f=0;f<8;++f)
         {
             a.prepare(f);
             b.prepare(f);
+#if defined(TEST_PARTICLE_BUFFER_CALLBACK_REJECT) && !defined(TEST_CUDA)
+            if(f==1)
+            {
+                // A distant static actor causes a separate prediction submission.
+                // Reject it twice and retry the same update against the original trace.
+                Particles data;
+                if(!transfer(ctx,*a.first,data,false)) return false;
+                const PxU32 phase=data.phase[0];
+                data.phase[0]=0xfffffu;
+                if(!transfer(ctx,*a.first,data,true)) return false;
+                a.first->raiseFlags(PxParticleBufferFlag::eUPDATE_PHASE);
+                for(PxU32 attempt=0;attempt<2;++attempt)
+                {
+                    if(scene->simulate(.03125f) || a.events!=1 || b.events!=1 ||
+                       a.target->getFlatListStartIndex()!=count || b.target->getFlatListStartIndex()!=count) return false;
+                    a.prepare(f);
+                    b.prepare(f);
+                }
+                data.phase[0]=phase;
+                if(!transfer(ctx,*a.first,data,true)) return false;
+                a.first->raiseFlags(PxParticleBufferFlag::eUPDATE_PHASE);
+            }
+#endif
             PxU32 error=0;
             if(!scene->simulate(.03125f) || !scene->fetchResults(true,&error) || error) return false;
             scene->fetchResultsParticleSystem();
@@ -248,13 +304,17 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
         if(!scene->simulate(.03125f) || !scene->fetchResults(true,&error) ||
            error!=PxU32(PxErrorCode::eINTERNAL_ERROR)) return false;
         scene->fetchResultsParticleSystem();
-        if(a.offsets[a.reject].y!=1.f || a.target->getFlatListStartIndex()!=count ||
+        if(a.external!=count || a.offsets[a.reject].y!=1.f || a.target->getFlatListStartIndex()!=count ||
            b.target->getFlatListStartIndex()!=count) return false;
         std::printf("Mode %u rejected callback %u, committed offsets retained\n",mode,a.reject);
 #endif
         return true;
     };
     const bool ok=simulate();
+#if defined(TEST_PARTICLE_BUFFER_CALLBACK_REJECT) && !defined(TEST_CUDA)
+    if(wall) wall->release();
+    if(solid) solid->release();
+#endif
     if(scene) scene->release();
     if(mat) mat->release();
     return ok;
@@ -264,5 +324,9 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 int main(int argc,char** argv)
 {
     const PxU32 modes[]={0,1,2,3};
+#ifdef TEST_PARTICLE_BUFFER_PEER
+    return sceneTraceMain(argc,argv,"Particle peer callbacks",modes,run);
+#else
     return sceneTraceMain(argc,argv,"Particle buffer callbacks",modes,run);
+#endif
 }

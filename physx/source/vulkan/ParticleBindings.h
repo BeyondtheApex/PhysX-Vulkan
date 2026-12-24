@@ -21,6 +21,8 @@ struct ParticleLink
     PxU32 diffuseLimit=0,diffuseSlot=PX_MAX_U32;
     bool pendingDiffuseParams=false;
     bool busy=false;
+    PxU32 callbackStart=0;
+    PxU32 offset() const;
     bool sceneLocked() const;
     bool writable() const;
     bool detach();
@@ -33,10 +35,7 @@ protected:
     explicit BoundStorage(PxType type) : Api(type) {}
 public:
     ParticleLink link;
-    PxU32 getFlatListStartIndex() const override
-    {
-        return particleBufferOffset(this->getUniqueId(),link.start.load(std::memory_order_relaxed));
-    }
+    PxU32 getFlatListStartIndex() const override { return link.offset(); }
     void raiseFlags(PxParticleBufferFlag::Enum value) override { if(!link.sceneLocked()) link.flags|=value; }
 };
 
