@@ -245,7 +245,10 @@ void detachVolume(PxPBDParticleSystem& user)
 bool SceneParticles::collect(const PxsContactManager& cm,PxsContext& ll)
 {
     const auto& unit=cm.getWorkUnit();
-    if(!(unit.mFlags&PxcNpWorkUnitFlag::eDETECT_DISCRETE_CONTACT)) return true;
+    // CUDA excludes modifiable pairs from its particle narrow phase.
+    // They publish neither particle constraints nor modifiable patches.
+    using F=PxcNpWorkUnitFlag;
+    if(!(unit.mFlags&F::eDETECT_DISCRETE_CONTACT) || (unit.mFlags&F::eMODIFIABLE_CONTACT)) return true;
     auto* pair=cm.getShapeInteraction();
     if(!pair) return false;
     const bool first=pair->getActor0().isParticleSystem()!=0;

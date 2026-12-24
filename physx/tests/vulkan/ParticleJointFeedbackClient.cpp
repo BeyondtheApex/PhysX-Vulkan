@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneTrace.h"
+#ifdef TEST_PARTICLE_MODIFY
+#include <atomic>
+#endif
 #ifndef TEST_CUDA
 #include <PxVulkanParticleBuffer.h>
 #endif
@@ -14,6 +17,31 @@ enum Option : PxU32
     SixSteps=1024,TwoVel=2048,ThreeVel=4096,ContactLast=8192,Counter=16384,Isolated=32768
 };
 
+#ifdef TEST_PARTICLE_MODIFY
+// Only particle pairs carry these flags. Keep the ordinary contact
+// between the sphere and the root active in every control.
+enum Policy : PxU32 { Normal,ModifyAll,SuppressAll,ModifyLinks,ModifySphere,NoCallback };
+struct Monitor final : PxContactModifyCallback
+{
+    std::atomic<PxU32> changes{0};
+    void onContactModify(PxContactModifyPair*,PxU32 n) override { changes+=n; }
+};
+PxFilterFlags selectPairs(PxFilterObjectAttributes a,PxFilterData,PxFilterObjectAttributes b,PxFilterData,
+                          PxPairFlags& flags,const void* input,PxU32 bytes)
+{
+    using Type=PxFilterObjectType;
+    const auto left=PxGetFilterObjectType(a),right=PxGetFilterObjectType(b);
+    flags=PxPairFlag::eCONTACT_DEFAULT;
+    if(bytes!=sizeof(PxU32)) return PxFilterFlag::eKILL;
+    if(left!=Type::ePARTICLESYSTEM && right!=Type::ePARTICLESYSTEM) return PxFilterFlag::eDEFAULT;
+    const auto target=left==Type::ePARTICLESYSTEM?right:left;
+    const PxU32 policy=*static_cast<const PxU32*>(input);
+    if(policy==SuppressAll) return PxFilterFlag::eSUPPRESS;
+    if(policy==ModifyAll || policy==NoCallback || (policy==ModifyLinks && target==Type::eARTICULATION) ||
+       (policy==ModifySphere && target==Type::eRIGID_DYNAMIC)) flags|=PxPairFlag::eMODIFY_CONTACTS;
+    return PxFilterFlag::eDEFAULT;
+}
+#endif
 struct Group
 {
     PxPBDParticleSystem* system;
@@ -33,7 +61,16 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     const float at=child?1.f:0.f;
     PxSceneDesc desc(sdk.getTolerancesScale());
     desc.cpuDispatcher=&cpu;
+#ifdef TEST_PARTICLE_MODIFY
+    const PxU32 policy=mode>>16;
+    Monitor callbacks;
+    desc.filterShader=selectPairs;
+    desc.filterShaderData=&policy;
+    desc.filterShaderDataSize=sizeof(policy);
+    if(policy!=NoCallback) desc.contactModifyCallback=&callbacks;
+#else
     desc.filterShader=PxDefaultSimulationFilterShader;
+#endif
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
     desc.solverType=tgs?PxSolverType::eTGS:PxSolverType::ePGS;
@@ -150,6 +187,9 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
         };
         if(!snapshot(*extra,"dynamic") || !snapshot(*root,"root") || !snapshot(*tip,"child")) return false;
         if(counter && !snapshot(*counter,"counter")) return false;
+#ifdef TEST_PARTICLE_MODIFY
+        if(callbacks.changes.load()) return false;
+#endif
         tree->copyInternalStateToCache(*cache,PxArticulationCacheFlag::eLINK_INCOMING_JOINT_FORCE);
         for(PxU32 i=0;i<2;++i)
         {
@@ -169,7 +209,11 @@ int main(int argc,char** argv)
     constexpr PxU32 both=TwoSystems|Direct;
     constexpr PxU32 tgs=both|Temporal;
     const PxU32 modes[]={
-#ifdef TEST_PARTICLE_JOINT_CHILD
+#ifdef TEST_PARTICLE_MODIFY
+        both,tgs,both|(ModifyAll<<16),tgs|(ModifyAll<<16),both|(SuppressAll<<16),tgs|(SuppressAll<<16),
+        both|(ModifyLinks<<16),tgs|(ModifyLinks<<16),both|(ModifySphere<<16),tgs|(ModifySphere<<16),
+        both|(NoCallback<<16),tgs|(NoCallback<<16)
+#elif defined(TEST_PARTICLE_JOINT_CHILD)
         // Isolate the CUDA 5.9.1 child impulse propagation issue.
         both|Child,both|Child|TwoVel,tgs|Child,tgs|Child|TwoVel,
         tgs|BothLinks|TwoVel,both|BothLinks|TwoVel,

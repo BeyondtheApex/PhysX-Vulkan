@@ -318,6 +318,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_ROUTING' + '/DTEST_PARTICLE_GRID') SurfaceParticleMany surface_particle_routing_grid surface-particle-routing-grid-v1.ref 1054208
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags ArticulationMatrixClient articulation_matrices articulation-matrices-v1.ref 75264
     if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_CALLBACK_FEM_RETRY') ParticleCallbackClient particle_callback_fem_retry particle-callback-chain-v1.ref 117600 }
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_MODIFY') ParticleJointFeedbackClient particle_joint_modify particle-joint-modify-v1.ref 36864
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248
