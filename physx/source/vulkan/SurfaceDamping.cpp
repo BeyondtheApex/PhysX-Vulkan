@@ -71,7 +71,8 @@ bool SurfaceDamping::apply()
 {
     if(!target || p.stage!=2) return false;
     dispatch(p.n);
-    target=VK_NULL_HANDLE;
+    // apply clears every delta. The next TGS substep reuses the same bindings.
+    p.stage=0;
     return true;
 }
 } }

@@ -2,6 +2,7 @@
 #include "SurfaceMembrane.h"
 #include "SurfaceShell.h"
 #include "SurfaceMotion.h"
+#include "SurfaceTopology.h"
 #include "SurfaceDamping.h"
 #include "VolumeMotion.h"
 #include "VolumeStress.h"
@@ -15,6 +16,9 @@
 #include "VolumePlan.h"
 #include "VolumeStreams.h"
 #include "PxVulkanDeformableVolume.h"
+#include "PxVulkanDeformableSurface.h"
+#include "extensions/PxDefaultSimulationFilterShader.h"
+#include "GuTriangleMesh.h"
 #include "extensions/PxTetMakerExt.h"
 #include "ParticleDensity.h"
 #include "ParticleFrame.h"
@@ -71,6 +75,8 @@ struct Errors : PxErrorCallback
 #include "ParticleFrameRegression.h"
 #include "SurfaceMembraneRegression.h"
 #include "SurfaceShellRegression.h"
+#include "SurfaceTopologyRegression.h"
+#include "SurfaceSceneRegression.h"
 #include "SurfaceMotionRegression.h"
 #include "SurfaceDampingRegression.h"
 #include "VolumeMotionRegression.h"
@@ -570,6 +576,8 @@ int main(int argc,char** argv)
     const bool ok=physics && volumeTexture::FilterPass(static_cast<vk::Context&>(*ctx)).compare(argv[1]) &&
                   VolumeImpulseChecks(static_cast<vk::Context&>(*ctx)).check() &&
                   surfaceMembrane(static_cast<vk::Context&>(*ctx),argv[1]) &&
+                  surfaceTopology(*physics,static_cast<vk::Context&>(*ctx)) &&
+                  surfaceScenes(*physics,*ctx,argv[1]) &&
                   surfaceShell(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   surfaceMotion(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   surfaceDamping(static_cast<vk::Context&>(*ctx),argv[1]) &&

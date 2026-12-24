@@ -6,6 +6,7 @@
 #include "NpScene.h"
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "NpDeformableVolume.h"
+#include "NpDeformableSurface.h"
 #endif
 #include "NpRigidStatic.h"
 #include "NpRigidDynamic.h"
@@ -110,6 +111,8 @@ void NpScene::fetchResultsPreContactCallbacks()
 	// Match the CUDA controller's remap lifetime in Sc::Scene::endSimulation.
 	mVulkanParticleIds.processDeferredIds();
 	mVulkanVolumeIds.processDeferredIds();
+	for(PxU32 i=0;i<mDeformableSurfaces.size();++i)
+		static_cast<NpDeformableSurface*>(mDeformableSurfaces.getEntries()[i])->vulkan().endSimulation();
 	for(PxU32 i=0;i<mDeformableVolumes.size();++i)
 		static_cast<NpDeformableVolume*>(mDeformableVolumes.getEntries()[i])->vulkan().endSimulation();
 #endif

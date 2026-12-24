@@ -27,7 +27,7 @@ bool SurfaceMotion::init()
 
 void SurfaceMotion::dispatch(PxU32 stage)
 {
-    const PxU32 groups=stage==4?1:(p.time.n+127)/128,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
+    const PxU32 groups=(stage==4 || stage==6)?1:(p.time.n+127)/128,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
     p.stage=stage;
     p.row=width*128;
     surfaceBarrier(target);
@@ -60,6 +60,14 @@ bool SurfaceMotion::prepare(VkCommandBuffer commands,const SurfaceTime& t,Buffer
     surfaceBarrier(target);
     vkCmdFillBuffer(target,status,0,12,0);
     dispatch(0);
+    return true;
+}
+bool SurfaceMotion::bounds(PxU32 updates,Buffer& control)
+{
+    if(!target || control.handle!=status || control.size<56) return false;
+    p.forced=updates;
+    dispatch(6);
+    dispatch(5);
     return true;
 }
 bool SurfaceMotion::advance(bool forcePairs)

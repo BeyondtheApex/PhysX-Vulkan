@@ -15,8 +15,10 @@ import time
 ROOT = Path(__file__).resolve().parent
 PROGRAMS = ("particle_client.exe", "bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
             "PhysXFoundation_64.dll", "PhysXCooking_64.dll")
-REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "surface-membrane-v1.ref", "surface-shell-v1.ref", "surface-motion-v1.ref", "surface-damping-v1.ref", "volume-motion-v1.ref", "volume-elastic-v1.ref", "volume-voxel-v1.ref", "volume-v2.ref", "volume-reports-v1.ref", "volume-sleep-v2.ref", "volume-targets-v1.ref", "volume-stress-v1.ref", "volume-scene-stress-v1.ref", "volume-limit-v1.ref", "volume-tree-v1.ref", "volume-pair-v2.ref", "volume-floor-v1.ref", "volume-sphere-v1.ref", "volume-blend-v1.ref", "volume-static-filter-v1.ref", "volume-capsule-v1.ref", "volume-box-v1.ref", "volume-hull-v1.ref", "volume-hull-pair-v1.ref", "volume-mesh-v1.ref", "volume-field-v1.ref", "volume-interior-v1.ref", "volume-sdf-v1.ref", "volume-sdf-pair-v1.ref", "volume-kinematic-v1.ref", "volume-compound-v1.ref", "volume-dynamic-v1.ref", "volume-moving-v1.ref", "volume-tet-pair-v1.ref", "volume-tet-pair-repeat-v1.ref", "volume-anchor-pair-v1.ref", "volume-anchor-v1.ref", "volume-anchor-identity-v1.ref", "volume-anchor-retain-v1.ref", "volume-driver-filter-v1.ref", "volume-driver-field-mask-v1.ref", "volume-sdf-material-v1.ref", "sdf-texture-v1.ref", "volume-response-v1.ref", "volume-filter-v1.ref", "volume-filter-reports-v1.ref", "volume-self-v1.ref", "volume-self-reports-v1.ref", "volume-grid-v1.ref", "volume-grid-reports-v1.ref", "volume-grid-stress-v1.ref")
-PARTICLE_CHECKS = ("Surface membrane: 2280928 words,", "Surface shell: 1812528 words,",
+REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "surface-membrane-v1.ref", "surface-shell-v1.ref", "surface-scene-v1.ref", "surface-motion-v1.ref", "surface-damping-v1.ref", "volume-motion-v1.ref", "volume-elastic-v1.ref", "volume-voxel-v1.ref", "volume-v2.ref", "volume-reports-v1.ref", "volume-sleep-v2.ref", "volume-targets-v1.ref", "volume-stress-v1.ref", "volume-scene-stress-v1.ref", "volume-limit-v1.ref", "volume-tree-v1.ref", "volume-pair-v2.ref", "volume-floor-v1.ref", "volume-sphere-v1.ref", "volume-blend-v1.ref", "volume-static-filter-v1.ref", "volume-capsule-v1.ref", "volume-box-v1.ref", "volume-hull-v1.ref", "volume-hull-pair-v1.ref", "volume-mesh-v1.ref", "volume-field-v1.ref", "volume-interior-v1.ref", "volume-sdf-v1.ref", "volume-sdf-pair-v1.ref", "volume-kinematic-v1.ref", "volume-compound-v1.ref", "volume-dynamic-v1.ref", "volume-moving-v1.ref", "volume-tet-pair-v1.ref", "volume-tet-pair-repeat-v1.ref", "volume-anchor-pair-v1.ref", "volume-anchor-v1.ref", "volume-anchor-identity-v1.ref", "volume-anchor-retain-v1.ref", "volume-driver-filter-v1.ref", "volume-driver-field-mask-v1.ref", "volume-sdf-material-v1.ref", "sdf-texture-v1.ref", "volume-response-v1.ref", "volume-filter-v1.ref", "volume-filter-reports-v1.ref", "volume-self-v1.ref", "volume-self-reports-v1.ref", "volume-grid-v1.ref", "volume-grid-reports-v1.ref", "volume-grid-stress-v1.ref")
+PARTICLE_CHECKS = ("Surface topology: 6 meshes, 1901 constraints, 3282 terminal copies",
+                   "Public surface scenes: 2304 frames, 1009152 values, 0 over tolerance,",
+                   "Surface membrane: 2280928 words,", "Surface shell: 1812528 words,",
                    "Surface motion: 1040 CUDA stages, 10710880 words,", "Surface damping: 811584 words,",
                    "Volume motion: 480 bodies, 22 CUDA snapshots, 11 device faults and rollback passed",
                    "Volume elastic: 12 CUDA iterations, 111456 components, 15 GPU faults and retry passed",
@@ -93,6 +95,7 @@ REQUIRED_OUTPUT = {
            "Public FEM shapes: cooked volume and surface, 17 replacements", "Vulkan particle buffers:",
            "Public Vulkan volume scene: 8 TGS steps, material replacement and velocity upload passed",
            "Public volume filter lifetime: strided groups, wildcard, live edits and actor release passed",
+           "Public Vulkan surface scene: 8 TGS steps, material replacement and velocity upload passed",
            "Public Vulkan surface: 8 dirty masks, three device views, exclusive shape and material lifetime passed",
            "Public Vulkan volume: 16 dirty masks, four device views, child mesh and shape lifetime passed",
            "Particle memory release events: 2"),
@@ -234,7 +237,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 48 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 49 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     if data["sha256"]["ref/volume-anchor-v1.ref"] != data["sha256"]["ref/volume-anchor-retain-v1.ref"]:
         raise SystemExit("Recheck CUDA world tetrahedron release behavior")

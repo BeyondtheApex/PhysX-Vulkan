@@ -259,7 +259,7 @@ px_compile_compute(VolumeSdf -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gp
 px_compile_compute(VolumeStress -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(SurfaceMembrane -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(SurfaceShell -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
-target_sources(PhysX PRIVATE "${_vk_src}/SurfaceActor.cpp" "${_vk_src}/SurfacePlan.cpp" "${_vk_src}/SurfaceMembrane.cpp" "${_vk_src}/SurfaceShell.cpp")
+target_sources(PhysX PRIVATE "${_vk_src}/SurfaceActor.cpp" "${_vk_src}/SurfaceSimulation.cpp" "${_vk_src}/SurfaceTopology.cpp" "${_vk_src}/SceneSurfaces.cpp" "${_vk_src}/SurfacePlan.cpp" "${_vk_src}/SurfaceMembrane.cpp" "${_vk_src}/SurfaceShell.cpp")
 px_compile_compute(SurfaceMotion -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(SurfaceDamping -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 target_sources(PhysX PRIVATE "${_vk_src}/SurfaceMotion.cpp" "${_vk_src}/SurfaceDamping.cpp")

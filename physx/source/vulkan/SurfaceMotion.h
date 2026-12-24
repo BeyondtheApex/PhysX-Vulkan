@@ -33,6 +33,7 @@ public:
     // Record into unpublished working buffers. The caller must check error
     // and discard all work for the scene if any device stage failed.
     bool prepare(VkCommandBuffer,const SurfaceTime&,Buffer& state,Buffer& control);
+    bool bounds(PxU32 updates,Buffer& control);
     bool advance(bool forcePairs);
     bool updateHistory();
     bool finalize();

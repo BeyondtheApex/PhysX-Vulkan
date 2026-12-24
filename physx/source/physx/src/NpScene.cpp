@@ -8,6 +8,7 @@
 #include "vulkan/BroadPhase.h"
 #include "vulkan/SceneDynamics.h"
 #include "vulkan/VolumeAnchors.h"
+#include "NpDeformableSurface.h"
 #include "NpDeformableVolume.h"
 #include "NpPBDParticleSystem.h"
 #endif
@@ -244,7 +245,7 @@ NpScene::~NpScene()
 	while(particleCount--)
 		removeParticleSystem(*mPBDParticleSystems.getEntries()[particleCount], false);
 #endif
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	PxU32 deformableSurfaceCount = mDeformableSurfaces.size();
 	while (deformableSurfaceCount--)
 		removeDeformableSurface(*mDeformableSurfaces.getEntries()[deformableSurfaceCount], false);
@@ -547,7 +548,7 @@ bool NpScene::addActorInternal(PxActor& actor, const PxBVH* bvh)
 		{
 			return outputError<PxErrorCode::eINVALID_PARAMETER>(__LINE__, "PxScene::addActor(): Individual articulation links can not be added to the scene");
 		}
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 		case (PxConcreteType::eDEFORMABLE_SURFACE):
 		{
 			return addDeformableSurface(static_cast<PxDeformableSurface&>(actor));
@@ -869,7 +870,7 @@ void NpScene::removeActorInternal(PxActor& actor, bool wakeOnLostTouch, bool rem
 		}
 		break;
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 		case PxActorType::eDEFORMABLE_SURFACE:
 		{
 			NpDeformableSurface& npDeformableSurface = static_cast<NpDeformableSurface&>(actor);
@@ -1544,7 +1545,7 @@ bool NpScene::addDeformableSurface(PxDeformableSurface& deformableSurface)
 		return PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION, PX_FL,
 			"PxScene::addActor(): Deformable surfaces can only be simulated by GPU-accelerated scenes!");
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	if (mDeformableSurfaces.size() == PX_MAX_NB_DEFORMABLE_SURFACE)
 		return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__,
 			"PxScene::addActor(): Deformable surface exceeds maximum number of instances per scene (PX_MAX_NB_DEFORMABLE_SURFACE)!");
@@ -1557,6 +1558,20 @@ bool NpScene::addDeformableSurface(PxDeformableSurface& deformableSurface)
 		return outputError<PxErrorCode::eINVALID_PARAMETER>(__LINE__,
 			"PxScene::addActor(): Deformable surface does not have a shape attached, will not be added to scene!");
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	auto& state = npSurface.vulkan();
+	if (!mScene.isUsingVulkanDynamics() || &vk::dynamicsDevice(*mScene.getDynamicsContext()) != &state.ctx)
+		return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Surface requires the same Vulkan dynamics device.");
+	if (!mDeformableSurfaces.insert(&deformableSurface)) return false;
+	state.bounds = static_cast<const PxTriangleMeshGeometry&>(npShape->getGeometry()).triangleMesh->getLocalBounds();
+	if (!state.join(mScene,npSurface))
+	{
+		mDeformableSurfaces.erase(&deformableSurface);
+		return false;
+	}
+	npSurface.setNpScene(this);
+	npShape->setSceneIfExclusive(this);
+#else
 	scAddDeformableSurface(this, npSurface);
 
 	Sc::ShapeCore* shapeCore = &npShape->getCore();
@@ -1571,6 +1586,7 @@ bool NpScene::addDeformableSurface(PxDeformableSurface& deformableSurface)
 	npSurface.addElementFilters(deformableSurface);
 
 	OMNI_PVD_ADD(OMNI_PVD_CONTEXT_HANDLE, PxScene, actors, static_cast<PxScene&>(*this), static_cast<PxActor&>(deformableSurface));
+#endif
 
 	return true;
 #else
@@ -1581,7 +1597,14 @@ bool NpScene::addDeformableSurface(PxDeformableSurface& deformableSurface)
 
 void NpScene::removeDeformableSurface(PxDeformableSurface& deformableSurface, bool /*wakeOnLostTouch*/)
 {
-#if PX_SUPPORT_GPU_PHYSX
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	auto& actor = static_cast<NpDeformableSurface&>(deformableSurface);
+	vk::removeSurface(*mScene.getDynamicsContext(),actor);
+	actor.vulkan().leave();
+	static_cast<NpShape*>(actor.getShape())->setSceneIfExclusive(NULL);
+	actor.setNpScene(NULL);
+	removeFromDeformableSurfaceList(actor);
+#elif PX_SUPPORT_GPU_PHYSX
 	NpDeformableSurface& npSurface = reinterpret_cast<NpDeformableSurface&>(deformableSurface);
 
 	npSurface.removeAttachments(deformableSurface, false);
@@ -1689,7 +1712,7 @@ void NpScene::removeDeformableVolume(PxDeformableVolume& deformableVolume, bool 
 
 PxU32 NpScene::getNbDeformableSurfaces() const
 {
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	NP_READ_CHECK(this);
 	return mDeformableSurfaces.size();
 #else
@@ -1699,7 +1722,7 @@ PxU32 NpScene::getNbDeformableSurfaces() const
 
 PxU32 NpScene::getDeformableSurfaces(PxDeformableSurface** userBuffer, PxU32 bufferSize, PxU32 startIndex) const
 {
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	NP_READ_CHECK(this);
 	return Cm::getArrayOfPointers(userBuffer, bufferSize, startIndex, mDeformableSurfaces.getEntries(), mDeformableSurfaces.size());
 #else
@@ -2989,6 +3012,14 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 		{
 			// Reject incompatible bindings before mutating scratch, frame state or task dependencies.
 			syncMaterialEvents();
+			if(mDeformableSurfaces.size())
+			{
+				if(mDeformableSurfaces.size()!=1 || mDeformableVolumes.size() || mArticulations.size() ||
+				   mPBDParticleSystems.size() || mRigidStatics.size() || mRigidDynamics.size())
+					return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan surface coupling is not connected.");
+				auto& actor = static_cast<NpDeformableSurface&>(*mDeformableSurfaces.getEntries()[0]);
+				if(!vk::captureSurface(*mScene.getDynamicsContext(),*this,actor,elapsedTime)) return false;
+			}
 			if(mDeformableVolumes.size())
 			{
 				if(mArticulations.size() || mPBDParticleSystems.size())

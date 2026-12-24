@@ -4,6 +4,7 @@
 #include "SceneBodies.h"
 #include "SceneParticles.h"
 #include "SceneVolumes.h"
+#include "SceneSurfaces.h"
 #include "NpScene.h"
 #include "SceneArticulations.h"
 #include "SceneRead.h"
@@ -256,6 +257,7 @@ public:
     }
     SceneParticles particles;
     SceneVolumes volumes;
+    SceneSurfaces surfaces;
     bool predictParticles(float dt,const PxVec3& gravity)
     {
         if(!particles.needsPrediction) return true;
@@ -343,7 +345,7 @@ public:
     }
     void runNphase(PxsContactManagers& managers) override
     {
-        if(hasBroadPhaseError(bp)) return;
+        if(hasBroadPhaseError(bp) || surfaces.active()) return;
         // Kinematics with rigid contacts need regular narrow phase. Reused
         // rigid scenes still have to drain their normal contact state.
         volumeOnly=!ready && volumes.hasFrame() && !volumes.hasDynamics() && !particles.systems.size() && !managers.mContactManagerMapping.size();
@@ -367,6 +369,12 @@ public:
         mDt=dt;
         mInvDt=1.f/dt;
         mGravity=gravity;
+        if(surfaces.active())
+        {
+            PxU32 error=0;
+            if(!surfaces.run(error)) fail("deformable surface solve",error);
+            return;
+        }
         if(volumeOnly)
         {
             const auto& sim=mIslandManager.getAccurateIslandSim();
@@ -1594,6 +1602,16 @@ bool captureParticles(Dy::Context& dynamics,NpScene& scene,PxPBDParticleSystem* 
 {
     auto& d=static_cast<SceneDynamics&>(dynamics);
     return d.particles.capture(scene,systems,count,rigid) && d.predictParticles(dt,scene.getScScene().getGravity());
+}
+
+bool captureSurface(Dy::Context& dynamics,NpScene& scene,NpDeformableSurface& actor,float dt)
+{
+    auto& d=static_cast<SceneDynamics&>(dynamics);
+    return d.surfaces.capture(scene,actor,d.getSolverType()==PxSolverType::eTGS,dt);
+}
+void removeSurface(Dy::Context& dynamics,NpDeformableSurface& actor)
+{
+    static_cast<SceneDynamics&>(dynamics).surfaces.remove(actor);
 }
 
 bool captureVolume(Dy::Context& dynamics,NpScene& scene,PxDeformableVolume* const* actors,PxU32 count,float dt)

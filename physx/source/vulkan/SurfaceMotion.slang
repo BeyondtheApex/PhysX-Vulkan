@@ -111,10 +111,62 @@ void finalize(uint i,float4 x,float4 v)
     if(!all(isfinite(v)) || !isfinite(m)) fail(16);
     state[p.n+i]=v;
 }
+// Swept bounds use the pre-solve positions. Reduce once per workgroup
+// before merging ordered floating-point keys across the dispatch.
+groupshared float3 low[128];
+groupshared float3 high[128];
+uint ordered(float f)
+{
+    uint bits=asuint(f);
+    return bits^((bits&0x80000000u)!=0?0xffffffffu:0x80000000u);
+}
+void bounds(uint i,uint lane)
+{
+    bool valid=i<p.n;
+    float3 x=0;
+    if(valid) x=state[i].xyz;
+    low[lane]=valid?x:float3(3.402823466e38f);
+    high[lane]=valid?x:float3(-3.402823466e38f);
+    GroupMemoryBarrierWithGroupSync();
+    for(uint width=64;width!=0; width>>=1)
+    {
+        if(lane<width)
+        {
+            low[lane]=min(low[lane],low[lane+width]);
+            high[lane]=max(high[lane],high[lane+width]);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if(lane==0 && valid)
+    {
+        precise float margin=float(max(1u,p.forced))*(p.offset+asfloat(status[2]));
+        float3 a=low[0]-margin,b=high[0]+margin;
+        if(!all(isfinite(a)) || !all(isfinite(b))) fail(64);
+        [unroll] for(uint j=0;j<3;++j)
+        {
+            InterlockedMin(status[8+j],ordered(a[j]));
+            InterlockedMax(status[11+j],ordered(b[j]));
+        }
+    }
+}
 [numthreads(128,1,1)]
-void main(uint3 tid:SV_DispatchThreadID)
+void main(uint3 tid:SV_DispatchThreadID,uint lane:SV_GroupIndex)
 {
     uint i=tid.x+p.row*tid.y;
+    if(p.stage==6)
+    {
+        if(i==0 && status[3]!=0)
+        {
+            status[8]=status[9]=status[10]=0xffffffffu;
+            status[11]=status[12]=status[13]=0;
+        }
+        return;
+    }
+    if(p.stage==5)
+    {
+        if(status[3]!=0) bounds(i,lane);
+        return;
+    }
     if(i>=p.n) return;
     if(p.stage==4)
     {

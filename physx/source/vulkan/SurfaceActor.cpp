@@ -49,7 +49,8 @@ void vk::SurfaceActor::detach()
     for(auto& field:fields) field.destroy(ctx.device);
     initialized=vertices=0;
     bounds=PxBounds3::empty();
-    asleep=false;
+    pending=completed=None;
+    wakeDirty=true;
 }
 bool vk::SurfaceActor::transfer(VkCommandBuffer commands,const Buffer& packed,PxU32 mask,bool gather) const
 {
@@ -107,7 +108,7 @@ PxBounds3 NpDeformableSurface::getWorldBounds(float inflation) const
 bool NpDeformableSurface::isSleeping() const
 {
     NP_READ_CHECK(getNpScene());
-    return !getNpScene() || (mVulkan.asleep && !(getNpScene()->getFlags()&PxSceneFlag::eDISABLE_SLEEPING));
+    return !getNpScene() || (mVulkan.sleeping() && !(getNpScene()->getFlags()&PxSceneFlag::eDISABLE_SLEEPING));
 }
 
 bool NpDeformableSurface::attachShape(PxShape& shape)

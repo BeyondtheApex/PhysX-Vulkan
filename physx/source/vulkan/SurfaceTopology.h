@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include "foundation/PxArray.h"
+#include "foundation/PxVec4.h"
+
+namespace physx {
+namespace Gu { class TriangleMesh; }
+namespace vk {
+struct SurfaceMaterial
+{
+    PxVec4 membrane; // Young's modulus, Poisson's ratio, thickness, elasticity damping
+    float stiffness,bendingDamping;
+};
+struct SurfaceBatch
+{
+    PxArray<PxU32> words,ends;
+    PxU32 copies=0;
+    PxU32 count() const { return ends.empty()?0:ends.back(); }
+};
+// Cook once from the same immutable mesh and material data used by the
+// stock host. No vertex state is read back from the simulation.
+struct SurfaceTopology
+{
+    SurfaceBatch membrane,shared,bending;
+    PxArray<PxU32> damping;
+    PxU32 triangles=0,pairs=0;
+    bool cook(const Gu::TriangleMesh&,const SurfaceMaterial*,PxU32 count,bool flatten);
+};
+} }

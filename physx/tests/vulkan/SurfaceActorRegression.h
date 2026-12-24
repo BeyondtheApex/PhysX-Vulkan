@@ -92,6 +92,56 @@ static bool testSurfaceActor(PxPhysics& physics,PxVulkanContext& context,const c
         actor->detachShape();
         if(shape->getReferenceCount()!=1 || actor->getShape() || PxGetVulkanSurfaceBuffer(*actor,F::eREST_POSITION,range) ||
            !other->attachShape(*shape) || PxDownloadVulkanSurfaceData(*other,to,F::ePOSITION_INVMASS)) return false;
+        Dispatcher dispatcher;
+        PxSceneDesc sceneDesc(physics.getTolerancesScale());
+        sceneDesc.cpuDispatcher=&dispatcher;
+        sceneDesc.filterShader=filter;
+        sceneDesc.gravity=PxVec3(0,-9.8125f,0);
+        sceneDesc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+        sceneDesc.broadPhaseType=PxBroadPhaseType::eGPU;
+        sceneDesc.solverType=PxSolverType::eTGS;
+        struct World
+        {
+            PxScene* scene;
+            ~World() { PX_RELEASE(scene); }
+        } world{PxCreateVulkanScene(physics,sceneDesc,context)};
+        if(!world.scene || !world.scene->addActor(*other)) return false;
+        other->setDeformableBodyFlag(PxDeformableBodyFlag::eDISABLE_SELF_COLLISION,true);
+        if(expected)
+        {
+            *expected="initialize and mark all three arrays";
+            if(world.scene->simulate(1.f/64.f) || *expected) return false;
+        }
+        from.count=4;
+        to.velocity=target+4;
+        for(PxU32 i=0;i<4;++i)
+        {
+            source[i]=PxVec4(points[i],1);
+            source[4+i]=PxVec4(0.f);
+            source[8+i]=PxVec4(points[i],0);
+        }
+        if(!PxUploadVulkanSurfaceData(*other,from,F::eALL)) return false;
+        for(PxU32 i=0;i<8;++i)
+        {
+            if(i==2) shape->setDeformableSurfaceMaterials(&mat,1);
+            if(i==4)
+            {
+                for(PxU32 j=0;j<4;++j) source[4+j]=PxVec4(.5f,0,0,0);
+                if(!PxUploadVulkanSurfaceData(*other,from,F::eVELOCITY)) return false;
+            }
+            PxU32 err=0;
+            if(!world.scene->simulate(1.f/64.f) || !world.scene->fetchResults(true,&err) || err ||
+               !PxDownloadVulkanSurfaceData(*other,to,F::eALL) || !other->getWorldBounds().isValid()) return false;
+            for(PxU32 j=0;j<4;++j)
+            {
+                if(!target[j].isFinite() || !target[4+j].isFinite() || target[j].w!=1 ||
+                   target[8+j]!=source[8+j] || !(target[j].y<source[j].y) ||
+                   (i>=4 && !(target[j].x>source[j].x))) return false;
+            }
+        }
+        PX_RELEASE(world.scene);
+        if(other->getScene()) return false;
+        std::puts("Public Vulkan surface scene: 8 TGS steps, material replacement and velocity upload passed");
         PX_RELEASE(shape);
         return other->getShape() && other->getShape()->getReferenceCount()==1 && !other->getShape()->getActor();
     };
