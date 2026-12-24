@@ -33,7 +33,11 @@ struct VolumeImpulseChecks : vk::ComputePass
         for(Word j=1;j<=bodies;++j)
         {
             const Word node=nodes-j;
+            // ParticleIsland.slang maps an ordinary rigid node to a
+            // single slot and marks the link base invalid.
             state[4*node]=j;
+            state[4*node+1]=1;
+            state[4*node+2]=PX_INVALID_U32;
             const Word a=nodes+8*j;
             state[4*a+3]=bits(1.f);
             for(Word k=0;k<3;++k) state[4*(a+1+k)+k]=bits(1.f);
@@ -69,7 +73,13 @@ struct VolumeImpulseChecks : vk::ComputePass
             vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_HOST_BIT,0,1,&b,0,nullptr,0,nullptr);
         }
-        if(!finish() || static_cast<const Word*>(work.mapped)[0]!=0) return false;
+        if(!finish()) return false;
+        const Word error=static_cast<const Word*>(work.mapped)[0];
+        if(error)
+        {
+            std::printf("Volume impulse status=%x count=%u bodies=%u\n",error,count,bodies);
+            return false;
+        }
         for(Word j=0;j<slots;++j)
         {
             const Word hits=j && j<=bodies?active/bodies:0;
