@@ -63,6 +63,7 @@ class ParticleSimulation : public PxUserAllocated
     Buffer retiredOrdered,retiredContacts;
     bool valid=false,pending=false,constrained=false,advanced=false,solved=false;
     friend class ParticleBatch;
+    friend class ParticleIsland;
     bool stageBodies(VkCommandBuffer);
     void resetBodySums(VkCommandBuffer);
     bool beginConstraints(VkCommandBuffer,const ParticleBodyIteration*,bool last);

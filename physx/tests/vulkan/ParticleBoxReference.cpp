@@ -29,16 +29,20 @@ static bool transfer(Context& ctx,PxParticleBuffer& user,Particles& data,bool up
     return ok;
 }
 
-static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool dynamic,bool spec,FILE* trace)
+// The first eight cases are axial. The remaining six exercise rotation,
+// gravity and both TGS force schedules, with speculative CCD off and on.
+enum class Motion { axial,spin,spinFrameForces };
+static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool dynamic,bool spec,FILE* trace,Motion mode=Motion::axial)
 {
+    const bool spin=mode!=Motion::axial;
     PxSceneDesc desc(sdk.getTolerancesScale());
     desc.cpuDispatcher=&cpu;
     desc.filterShader=PxDefaultSimulationFilterShader;
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
     desc.solverType=tgs?PxSolverType::eTGS:PxSolverType::ePGS;
-    desc.gravity=PxVec3(0);
-    if(tgs) desc.flags|=PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS;
+    desc.gravity=spin?PxVec3(0,-1.f,.25f):PxVec3(0);
+    if(tgs && mode!=Motion::spinFrameForces) desc.flags|=PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS;
     desc.cudaContextManager=&ctx;
     auto* scene=sdk.createScene(desc);
     auto* system=sdk.createPBDParticleSystem(ctx);
@@ -57,6 +61,12 @@ static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool d
         d->setMass(1.f);
         d->setLinearDamping(0.f);
         d->setAngularDamping(0.f);
+        if(spin)
+        {
+            d->setMassSpaceInertiaTensor(PxVec3(4.f,1.f,.25f));
+            d->setLinearVelocity(PxVec3(.125f,.0625f,-.25f));
+            d->setAngularVelocity(PxVec3(.0625f,-.125f,.1875f));
+        }
     }
     auto simulate=[&]() {
         if(!scene || !system || !user || !material || !scene->addActor(*wall) || !scene->addActor(*system)) return false;
@@ -69,6 +79,11 @@ static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool d
         data.phase[0]=system->createPhase(material,{});
         data.position[0]=PxVec4(.53125f,0,0,1);
         data.velocity[0]=PxVec4(-.25f,0,0,0);
+        if(spin)
+        {
+            data.position[0]=PxVec4(.53125f,.25f,-.125f,1);
+            data.velocity[0]=PxVec4(-.5f,.25f,-.375f,0);
+        }
         if(!transfer(ctx,*user,data,true)) return false;
         user->setNbActiveParticles(1);
         user->raiseFlags(PxParticleBufferFlag::eALL);
@@ -79,6 +94,19 @@ static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool d
             if(!scene->simulate(.0625f) || !scene->fetchResults(true,&err) || err) return false;
             scene->fetchResultsParticleSystem();
             if(!transfer(ctx,*user,data,false)) return false;
+            if(spin)
+            {
+                const auto& p=data.position[0];
+                const auto& v=data.velocity[0];
+                const auto pose=wall->getGlobalPose();
+                const auto l=wall->is<PxRigidDynamic>()->getLinearVelocity();
+                const auto a=wall->is<PxRigidDynamic>()->getAngularVelocity();
+                const float full[]={p.x,p.y,p.z,v.x,v.y,v.z,pose.p.x,pose.p.y,pose.p.z,
+                    pose.q.x,pose.q.y,pose.q.z,pose.q.w,l.x,l.y,l.z,a.x,a.y,a.z};
+                for(float value:full) if(!PxIsFinite(value)) return false;
+                if(std::fwrite(full,sizeof(full),1,trace)!=1) return false;
+                continue;
+            }
             float sample[]={data.position[0].x,data.velocity[0].x,wall->getGlobalPose().p.x,
                 dynamic?wall->is<PxRigidDynamic>()->getLinearVelocity().x:0.f};
             for(float value:sample) if(!PxIsFinite(value)) return false;
@@ -115,15 +143,17 @@ int main(int argc,char** argv)
     bool ok=physics && context && cpu;
     FILE* trace=nullptr;
     if(fopen_s(&trace,argv[1],"wb")!=0) ok=false;
-    constexpr char tag[]="PhysX-4f5f4773/Box/1";
+    constexpr char tag[]="PhysX-4f5f4773/Box/2";
     if(ok && std::fwrite(tag,1,sizeof(tag),trace)!=sizeof(tag)) ok=false;
     if(ok)
     {
         for(int i=0;i<8;++i)
             ok&=run(*physics,*context,*cpu,(i&1)!=0,(i&2)!=0,(i&4)!=0,trace);
+        for(int i=0;i<6;++i)
+            ok&=run(*physics,*context,*cpu,i%3!=0,true,i>=3,trace,i%3==2?Motion::spinFrameForces:Motion::spin);
     }
     if(trace && std::fclose(trace)!=0) ok=false;
-    if(ok) std::puts("Particle box CUDA: 64 public scene frames");
+    if(ok) std::puts("Particle box CUDA: 112 public scene frames");
     if(cpu) cpu->release();
     if(context) context->release();
     if(physics) physics->release();

@@ -174,7 +174,11 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     else vkCmdFillBuffer(cmd,status.handle,0,clearBytes,0);
     dependency(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
     hasFrame=input!=NULL;
-    if(hasFrame) frame.gather(cmd);
+    if(hasFrame)
+    {
+        island={input->scene,input->frames,bodies,velocities,status,input->capacity,input->dt};
+        frame.gather(cmd);
+    }
     if(gatherLinks)
     {
         // Copy the actual device-generated velocities, inertia and clamps
@@ -274,13 +278,13 @@ void TgsBodies::solveRigidPartition(PxU32 i)
     dependency(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT);
     contacts.dispatch(cmd,TgsContacts::Solve,i?contacts.ends[i-1]:0,contacts.ends[i]);
 }
-bool TgsBodies::solveMixedContacts(float elapsed,bool velocityIteration,bool friction)
+bool TgsBodies::solveMixedContacts(float elapsed,bool velocityIteration,bool friction,bool deferStatic)
 {
     if(!coupled || !coupled->sharedPool || !coupled->velocityPublished || routeGeneration!=coupled->routeGeneration) return false;
     contacts.params.skipFriction=PxU32(!friction);
     if(coupled->linkJobs && coupled->p.tgs) mergeStage(Rotations,coupled->dynamicCount);
     if(!coupled->recordPool(cmd,elapsed,velocityIteration,friction,true,true,this)) return false;
-    if(hasContacts) contacts.solveStatic(cmd);
+    if(hasContacts && !deferStatic) contacts.solveStatic(cmd);
     return true;
 }
 
@@ -306,11 +310,11 @@ void TgsBodies::dispatch(Stage stage)
     dependency(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT);
 }
 
-void TgsBodies::reduce()
+void TgsBodies::reduce(bool deferStatic)
 {
     average.record(cmd);
     dependency(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT);
-    if(hasContacts) contacts.solveStatic(cmd);
+    if(hasContacts && !deferStatic) contacts.solveStatic(cmd);
 }
 
 void TgsBodies::propagate(bool velocityIteration)
@@ -320,7 +324,7 @@ void TgsBodies::propagate(bool velocityIteration)
 }
 
 bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityIterations, bool substepForces,
-                                   const ArticulationIterations* articulations)
+                                   const ArticulationIterations* articulations,ParticleIterations* particles)
 {
     if((!hasContacts && !hasFrame) || !positionIterations || (hasFrame && bool(frame.params.substepForces)!=substepForces))
     {
@@ -333,13 +337,22 @@ bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityItera
                    routeGeneration!=coupled->routeGeneration || bool(coupled->p.substeps)!=substepForces ||
                    (coupled->p.tgs && coupled->p.setup!=3))) return false;
     if(!coupled && articulations && articulations->pass->dynamicCount) return false;
+    PxU32 iteration=0;
     auto solve=[&](float time,bool velocity,bool friction)
     {
-        if(coupled) return coupled->recordOutputVelocity(cmd) && solveMixedContacts(time,velocity,friction);
-        contacts.params.skipFriction=PxU32(!friction);
-        markContacts(time,velocity?0.0f:-PX_MAX_F32);
-        solveContacts();
-        reduce();
+        if(coupled)
+        {
+            if(!coupled->recordOutputVelocity(cmd) || !solveMixedContacts(time,velocity,friction,true)) return false;
+        }
+        else
+        {
+            contacts.params.skipFriction=PxU32(!friction);
+            markContacts(time,velocity?0.0f:-PX_MAX_F32);
+            solveContacts();
+            reduce(true);
+        }
+        if(particles && !particles->iterate(iteration++)) return false;
+        if(hasContacts) contacts.solveStatic(cmd);
         return true;
     };
     float elapsed = 0;
@@ -365,6 +378,7 @@ bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityItera
     if(coupled) mergeStage(Sync,1);
     writeContactReports();
     if(articulations && articulations->pass->hasHistory && !articulations->pass->recordContactReports(cmd)) return false;
+    if(particles && !particles->finishIterations()) return false;
     finishFrame();
     return true;
 }

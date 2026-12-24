@@ -6,9 +6,25 @@
 namespace physx { namespace vk {
 struct ArticulationIterations;
 class ArticulationInertia;
+// Between dynamic averaging and static constraints, before propagation.
+// finish runs before the sparse scene commit so particle faults can veto it.
+struct ParticleIterations
+{
+    virtual bool iterate(PxU32 index)=0;
+    virtual bool finishIterations()=0;
+protected:
+    ~ParticleIterations()=default;
+};
 class TgsBodies final : public ComputePass
 {
     friend class ArticulationInertia;
+    friend class ParticleIsland;
+    struct IslandBuffers
+    {
+        Buffer scene,frames,bodies,velocities,status;
+        PxU32 capacity;
+        float dt;
+    } island={};
     TgsAverage average;
     ComputePass merge;
     VkDescriptorSet rotationSet=VK_NULL_HANDLE;
@@ -93,7 +109,7 @@ public:
                     ArticulationInertia* shared=nullptr,bool gatherLinks=false);
     // Record after publishing link velocities. Both streams contribute to
     // one active mask and one average. Static rigid jobs execute last.
-    bool solveMixedContacts(float elapsed,bool velocityIteration,bool friction);
+    bool solveMixedContacts(float elapsed,bool velocityIteration,bool friction,bool deferStatic=false);
     void markContacts(float elapsed, float minPen) { if(hasContacts) contacts.mark(cmd,elapsed,minPen); }
     void solveContacts() { if(hasContacts) contacts.solve(cmd); }
     void writeContactReports()
@@ -110,9 +126,9 @@ public:
     // forces disabled, frame.gather integrates external forces. Without a
     // FrameStream, the incoming velocities must already include frame forces.
     bool solveContactIsland(PxU32 positionIterations, PxU32 velocityIterations, bool substepForces,
-                            const ArticulationIterations* articulations=nullptr);
+                            const ArticulationIterations* articulations=nullptr,ParticleIterations* particles=nullptr);
     void accelerate() { dispatch(Accelerate); }
-    void reduce();
+    void reduce(bool deferStatic=false);
     void propagate(bool velocityIteration);
     void writeBack() { dispatch(WriteBack); if(hasContacts && !params.pgs) contacts.conclude(cmd); }
 };

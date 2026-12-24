@@ -30,14 +30,22 @@ bool ParticleConstraints::prepare(VkCommandBuffer target,const ParticlePrimitive
        batch.bodies.size<4*batch.bodyWords(batch.nodes,batch.slots,batch.links) ||
        batch.rows.size<4*batch.words(pairs.limit,batch.slots) ||
        PxU64(g.materials)*g.materialStride+1+n+g.groups>metadata.size/4) return false;
+    const bool scratch=shared && !shared->staged.handle;
+    if(scratch && last) return false;
     if(shared && (!status || status->size<4 || batch.links ||
-       shared->staged.size<4*batch.bodyWords(batch.nodes,batch.slots,0) ||
+       (!scratch && shared->staged.size<4*batch.bodyWords(batch.nodes,batch.slots,0)) ||
        shared->sums.size<4*shared->sumWords(batch.slots))) return false;
-    const auto& bodies=shared?shared->staged:batch.bodies;
+    const auto& bodies=shared && !scratch?shared->staged:batch.bodies;
     const Buffer* all[]={&ordered,&pairs.contacts,&bodies,&batch.rows,&metadata,&state,&work,&fluid,
-                         &batch.bodies,shared?&shared->sums:nullptr,status};
-    // For a single system the fluid status is also the commit flag.
-    const unsigned streams=shared?(status==&fluid?10u:11u):8u;
+                         nullptr,nullptr,nullptr};
+    unsigned streams=8;
+    if(shared)
+    {
+        if(!scratch) all[streams++]=&batch.bodies;
+        all[streams++]=&shared->sums;
+        // For a single system the fluid status is also the commit flag.
+        if(status!=&fluid) all[streams++]=status;
+    }
     for(unsigned i=0;i<streams;++i)
     {
         const auto& a=*all[i];
@@ -63,7 +71,7 @@ bool ParticleConstraints::prepare(VkCommandBuffer target,const ParticlePrimitive
         const Buffer* accumulation[]={&shared->sums,status,&bodies,&batch.rows};
         const Buffer* publish[]={&batch.bodies,status,&bodies,&batch.rows};
         updateBindings(accumulation,4,sets[3]);
-        updateBindings(publish,4,sets[4]);
+        if(last) updateBindings(publish,4,sets[4]);
     }
     const Buffer* solve[]={&ordered,&metadata,&bodies,&batch.rows};
     const Buffer* start[]={&state,&pairs.contacts,&work,&batch.rows};

@@ -30,6 +30,8 @@ struct ParticleConstraintBatch
 // previous frame intact. Each iteration starts with zero raw sums.
 struct ParticleBodyIteration
 {
+    // The island builds its table in scratch directly. In that mode
+    // staged is empty and only the raw sums are written by constraints.
     Buffer staged,sums;
     static PxU64 sumWords(PxU32 slots) { return 8ull*slots; }
 };

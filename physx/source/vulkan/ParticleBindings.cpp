@@ -296,8 +296,8 @@ bool ParticleBatch::constrain(VkCommandBuffer cmd,const Entry* entries,PxU32 cou
     return true;
 }
 
-bool ParticleBatch::recordImpl(VkCommandBuffer cmd,Context& ctx,Bp::BroadPhase* bp,const Buffer& cache,
-    PxU32 leafCount,const Buffer& status,const Entry* entries,PxU32 count)
+bool ParticleBatch::prepareEntries(VkCommandBuffer cmd,Context& ctx,const Buffer& cache,
+    PxU32 leafCount,const Buffer& status,const Entry* entries,PxU32 count,PxArray<PxU32>& coupled)
 {
     if(target || !cmd || !entries || !count || count>leafCount || !cache.handle || !status.handle ||
        cache.size<64ull*leafCount || status.size<4 || cache.handle==status.handle) return false;
@@ -311,12 +311,9 @@ bool ParticleBatch::recordImpl(VkCommandBuffer cmd,Context& ctx,Bp::BroadPhase* 
     }
     PxSort(ids.begin(),count);
     for(PxU32 i=1;i<count;++i) if(ids[i-1]==ids[i]) return false;
-    PxArray<PxU32> coupled;
     if(!planBodyGroups(entries,count,cache,status,coupled)) return false;
     PxU32 prepared=0;
-    bool querying=false;
     auto abort=[&]() {
-        if(querying) discardShapeQueries(*bp,cmd);
         PxU32 ignored;
         for(PxU32 i=0;i<prepared;++i) systems[i]->complete(false,ignored);
         return false;
@@ -327,18 +324,30 @@ bool ParticleBatch::recordImpl(VkCommandBuffer cmd,Context& ctx,Bp::BroadPhase* 
         const ParticleBounds::Leaf leaf={cache,status,entry.leaf};
         if(!entry.system.prepare(cmd,entry.step,&leaf,entry.diffuse)) return abort();
     }
+    target=cmd;
+    return true;
+}
+
+bool ParticleBatch::recordImpl(VkCommandBuffer cmd,Context& ctx,Bp::BroadPhase* bp,const Buffer& cache,
+    PxU32 leafCount,const Buffer& status,const Entry* entries,PxU32 count)
+{
+    PxArray<PxU32> coupled;
+    if(!prepareEntries(cmd,ctx,cache,leafCount,status,entries,count,coupled)) return false;
+    auto abort=[&]() {
+        PxU32 ignored;
+        complete(false,ignored);
+        return false;
+    };
     if(bp)
     {
-        querying=beginShapeQueries(*bp,cmd,cache,leafCount,status);
-        if(!querying) return abort();
+        if(!beginShapeQueries(*bp,cmd,cache,leafCount,status)) return abort();
+        active=bp;
     }
     if(!constrain(cmd,entries,count,coupled)) return abort();
     for(auto* system:systems) if(!system->simulation.advance(cmd)) return abort();
     for(auto* system:systems) if(!system->simulation.integrate(cmd)) return abort();
     if(bp && !finishShapeQueries(*bp,cmd)) return abort();
     for(auto* system:systems) if(!system->publish(cmd)) return abort();
-    target=cmd;
-    active=bp;
     return true;
 }
 

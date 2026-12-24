@@ -79,19 +79,24 @@ struct ConstraintChecks
         vkDestroyQueryPool(owner.device,pool,nullptr);
         return ok;
     }
-    bool box(const std::string& path)
+    bool box(const std::string& path,bool coupled)
     {
-        constexpr char tag[]="PhysX-4f5f4773/Box/1";
+        IslandFixture fixture(owner.ctx);
+        if(coupled && !fixture.init()) return false;
+        auto& queue=coupled?static_cast<vk::ComputePass&>(fixture.solver):owner;
+        constexpr char tag[]="PhysX-4f5f4773/Box/2";
         char boxVersion[sizeof(tag)]={};
-        std::ifstream trace(path+"particle-box-v1.ref",std::ios::binary);
+        std::ifstream trace(path+"particle-box-v2.ref",std::ios::binary);
         if(!trace.read(boxVersion,sizeof(boxVersion)) || std::memcmp(boxVersion,tag,sizeof(tag))) return false;
-        float worst=0;
-        for(U cfg=0;cfg<8;++cfg)
+        float worst=0,spinWorst=0;
+        for(U cfg=0;cfg<(coupled?14u:8u);++cfg)
         {
             vk::ParticleBindings bindings(owner.ctx);
             auto* user=PxCreateVulkanParticleBuffer(PxGetPhysics(),1,owner.ctx);
             if(!user) return false;
-            const bool tgs=(cfg&1)!=0,dynamic=(cfg&2)!=0;
+            const bool spin=cfg>=8,dynamic=spin || (cfg&2)!=0;
+            const bool tgs=spin?(cfg-8)%3!=0:(cfg&1)!=0;
+            const bool forces=spin?(cfg-8)%3==1:tgs;
             auto runBox=[&](){
                 Case c(1,0);
                 vk::ParticleStep step={};
@@ -99,15 +104,17 @@ struct ConstraintChecks
                 vk::ParticleCalibration calibration;
                 step.grid={1,groups,materials,stride,0,0,0,0,0,0,0,0,0};
                 c.meta[2]=0;
-                c.meta[2+groups]=word(.2f);
+                const float material[stride]={.2f,0,0,1,0,0,.1f,0,0,0,0,0,1,1,1};
+                std::memcpy(c.meta.data()+2+groups,material,sizeof(material));
                 step.groups=c.meta.data()+2;
                 step.materials=step.groups+groups;
                 step.shapeRestOffset=.0625f;
                 params.x=params.y=params.z=8;
                 params.shapeContactDistance=.125f;
-                params.speculative=(cfg&4)!=0;
+                params.speculative=spin?cfg>=11:(cfg&4)!=0;
+                if(spin) { step.grid.gy=-1.f; step.grid.gz=.25f; }
                 params.disableSelfCollision=true;
-                if(!calibration.configure(step,params,.0625f,4,1,tgs,tgs)) return false;
+                if(!calibration.configure(step,params,.0625f,4,1,tgs,forces)) return false;
                 user->setNbActiveParticles(1);
                 user->raiseFlags(PxParticleBufferFlag::eALL);
                 if(!bindings.add(*user)) return false;
@@ -116,43 +123,109 @@ struct ConstraintChecks
                 *shape={PxVec4(0.f,0.f,0.f,.02f),PxVec4(0,0,0,1),PxVec4(.5f,2.f,2.f,0),3,0,dynamic?0u:0xffffffffu,0};
                 vk::ParticlePrimitiveBatch stream={ordered,1,contacts,1};
                 Batch batch={table,rows,1,2,0};
+                if(coupled)
+                {
+                    fixture.reset(spin);
+                    batch.nodes=fixture.capacity;
+                    if(dynamic) shape->node=fixture.node;
+                }
                 step.primitives=&stream;
                 step.constraints=&batch;
                 float prev[]={.53125f,-.25f,0.f,0.f};
                 for(U frame=0;frame<8;++frame)
                 {
-                    float ref[4]={};
-                    if(!trace.read(reinterpret_cast<char*>(ref),sizeof(ref))) return false;
+                    float ref[19]={};
+                    if(!trace.read(reinterpret_cast<char*>(ref),spin?sizeof(ref):4*sizeof(float))) return false;
                     auto* mem=static_cast<U*>(table.mapped);
-                    std::memset(mem,0,68*4);
-                    mem[0]=mem[1]=1;
-                    mem[2]=0xffffffffu;
-                    U j=4+32;
-                    mem[j]=word(prev[2]);
-                    mem[j+3]=word(1.f);
-                    mem[j+4]=mem[j+9]=mem[j+14]=word(1.f);
-                    mem[j+16]=word(prev[3]);
-                    shape->centerContact.x=prev[2];
-                    if(!owner.begin()) return false;
-                    auto cmd=owner.cmd;
-                    const U phase=0;
-                    const PxVec4 pos(prev[0],0,0,1),vel(prev[1],0,0,0);
-                    if(!frame)
+                    constexpr U j=4+32;
+                    if(!coupled)
                     {
-                        vkCmdUpdateBuffer(cmd,v.positionInvMass,0,16,&pos);
-                        vkCmdUpdateBuffer(cmd,v.velocity,0,16,&vel);
-                        vkCmdUpdateBuffer(cmd,v.phase,0,4,&phase);
+                        std::memset(mem,0,68*4);
+                        mem[0]=mem[1]=1;
+                        mem[2]=0xffffffffu;
+                        mem[j]=word(prev[2]);
+                        mem[j+3]=word(1.f);
+                        mem[j+4]=mem[j+9]=mem[j+14]=word(1.f);
+                        mem[j+16]=word(prev[3]);
+                        shape->centerContact.x=prev[2];
                     }
-                    if(!bindings.recordMain(cmd,step)) return false;
-                    vk::particleEventBarrier(cmd);
-                    const VkBufferCopy a={0,0,16},b={0,16,16};
-                    vkCmdCopyBuffer(cmd,v.positionInvMass,state.handle,1,&a);
-                    vkCmdCopyBuffer(cmd,v.velocity,state.handle,1,&b);
-                    U fault=0;
-                    if(!bindings.complete(owner.finish(),fault) || fault) return false;
+                    auto submit=[&](U expected) {
+                        if(!queue.begin()) return false;
+                        auto cmd=queue.cmd;
+                        const U phase=0;
+                        const PxVec4 pos=spin?PxVec4(.53125f,.25f,-.125f,1):PxVec4(prev[0],0,0,1);
+                        const PxVec4 vel=spin?PxVec4(-.5f,.25f,-.375f,0):PxVec4(prev[1],0,0,0);
+                        if(!frame)
+                        {
+                            vkCmdUpdateBuffer(cmd,v.positionInvMass,0,16,&pos);
+                            vkCmdUpdateBuffer(cmd,v.velocity,0,16,&vel);
+                            vkCmdUpdateBuffer(cmd,v.phase,0,4,&phase);
+                        }
+                        const bool recorded=coupled?fixture.record(bindings,step,dynamic,tgs):bindings.recordMain(cmd,step);
+                        if(!recorded) return false;
+                        vk::particleEventBarrier(cmd);
+                        const VkBufferCopy a={0,0,16},b={0,16,16};
+                        vkCmdCopyBuffer(cmd,v.positionInvMass,state.handle,1,&a);
+                        vkCmdCopyBuffer(cmd,v.velocity,state.handle,1,&b);
+                        U fault=0;
+                        bool done=queue.finish();
+                        bool accepted=coupled?fixture.island.complete(done,fault):bindings.complete(done,fault);
+                        if(!done || accepted!=(expected==0) || fault!=expected)
+                        {
+                            std::printf("Box cfg%u frame%u expected %x got %x accepted %u\n",
+                                cfg,frame,expected,fault,U(accepted));
+                            return false;
+                        }
+                        return true;
+                    };
+                    if(coupled && !spin && frame==1)
+                    {
+                        const auto before=fixture.body();
+                        U particle[8];
+                        std::memcpy(particle,state.mapped,sizeof(particle));
+                        auto unchanged=[&]() {
+                            return !std::memcmp(particle,state.mapped,sizeof(particle)) &&
+                                   !std::memcmp(&before,&fixture.body(),sizeof(before));
+                        };
+                        stream.limit=0;
+                        if(!submit(Prim::overflow) || !unchanged()) return false;
+                        stream.limit=1;
+                        shape->node=fixture.node-1;
+                        if(!submit(Pass::invalid) || !unchanged()) return false;
+                        shape->node=dynamic?fixture.node:0xffffffffu;
+                        auto* slot=reinterpret_cast<vk::TgsBodySlot*>(static_cast<U*>(fixture.scene.mapped)+68*fixture.capacity);
+                        slot[1].node=fixture.capacity;
+                        if(!submit(16384u) || !unchanged()) return false;
+                        slot[1].node=fixture.node;
+                    }
+                    if(!submit(0)) return false;
                     auto* out=static_cast<PxVec4*>(state.mapped);
+                    if(spin)
+                    {
+                        const auto& rb=fixture.body();
+                        const auto& p=rb.position;
+                        const auto& q=rb.rotation;
+                        const auto& l=rb.linearMass;
+                        const auto& a=rb.angularClamp;
+                        const float full[]={out[0].x,out[0].y,out[0].z,out[1].x,out[1].y,out[1].z,
+                            p.x,p.y,p.z,q.x,q.y,q.z,q.w,l.x,l.y,l.z,a.x,a.y,a.z};
+                        for(U k=0;k<19;++k)
+                        {
+                            float diff=std::fabs(full[k]-ref[k]);
+                            if(!std::isfinite(diff)) return false;
+                            if(diff>1.e-5f)
+                                std::printf("Box cfg%u frame%u k%u Vk %.9g CUDA %.9g\n",cfg,frame,k,full[k],ref[k]);
+                            spinWorst=std::max(spinWorst,diff);
+                        }
+                        continue;
+                    }
                     float actual[4]={out[0].x,out[1].x,prev[2],0};
-                    if(dynamic)
+                    if(coupled && dynamic)
+                    {
+                        actual[2]=fixture.body().position.x;
+                        actual[3]=fixture.body().linearMass.x;
+                    }
+                    else if(dynamic)
                     {
                         float motion=0;
                         std::memcpy(&motion,mem+j+24,4);
@@ -167,8 +240,8 @@ struct ConstraintChecks
                         if(!std::isfinite(diff)) return false;
                         worst=std::max(worst,diff);
                     }
-                    // The test fixture owns the external pose. Use the
-                    // Vulkan displacement, never the reference state.
+                    // The standalone fixture owns the pose. The island
+                    // continues from its resident scene without host inputs.
                     std::memcpy(prev,actual,sizeof(actual));
                 }
                 return true;
@@ -177,8 +250,11 @@ struct ConstraintChecks
             user->release();
             if(!ok) return false;
         }
-        std::printf("Particle box: 64 frames against CUDA PGS/TGS static/dynamic, speculative off/on, max %.9g\n",worst);
-        return trace.peek()==EOF && worst<=1.e-5f;
+        std::printf("%s: 64 frames against CUDA PGS/TGS static/dynamic, speculative off/on, max %.9g\n",
+                    coupled?"Particle island":"Particle box",worst);
+        if(coupled) std::puts("Particle island rollback: 24 GPU faults, both states retained and retry passed");
+        if(coupled) std::printf("Particle island rotation: 48 frames, max %.9g\n",spinWorst);
+        return (!coupled || trace.peek()==EOF) && worst<=1.e-5f && spinWorst<=1.e-5f;
     }
     bool wall()
     {
@@ -520,6 +596,6 @@ struct ConstraintChecks
         if(values[Batch::words(n,slots)]!=0x12345678) return false;
         std::puts("Constraint tile boundaries: short, 128, straddling, dense, aliased nodes and recovery passed");
         std::puts("Constraint stable grouping, signed sums, invalid input, count, link, range, phase, tail and retry passed");
-        return measure(grid,it) && wall() && box(path);
+        return measure(grid,it) && wall() && box(path,false) && box(path,true);
     }
 };
