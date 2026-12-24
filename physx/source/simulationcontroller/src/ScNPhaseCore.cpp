@@ -521,6 +521,17 @@ static bool findTriggerContacts(TriggerInteraction* tri, bool toBeDeleted, bool 
 		const PxU32 elementID0 = primitive0->getElementID();
 		const PxU32 elementID1 = primitive1->getElementID();
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		// Gu has no trigger overlap test for volumes. Keep the SDK release
+		// result and diagnose it without calling the assertion-only stub.
+		if(primitive1->getGeometryType()==PxGeometryType::eTETRAHEDRONMESH &&
+		   s0.getActor().getScene().isUsingVulkanDynamics())
+		{
+			PX_WARN_ONCE("Trigger overlaps with tetrahedron meshes are unsupported. Filter this pair in the scene shader.");
+			overlap = false;
+		}
+		else
+#endif
 #if PX_SUPPORT_GPU_PHYSX
 		if(transformCache.hadAllocationFailure())
 		{
@@ -563,24 +574,10 @@ static bool findTriggerContacts(TriggerInteraction* tri, bool toBeDeleted, bool 
 		const ActorCore& actorCore0 = s0.getActor().getActorCore();
 		const ActorCore& actorCore1 = s1.getActor().getActorCore();
 
-#if PX_SUPPORT_GPU_PHYSX
-		if (actorCore0.getActorCoreType() == PxActorType::eDEFORMABLE_VOLUME)
-			triggerPair.triggerActor = static_cast<const DeformableVolumeCore&>(actorCore0).getPxActor();
-		else if (actorCore0.getActorCoreType() == PxActorType::eDEFORMABLE_SURFACE)
-			triggerPair.triggerActor = static_cast<const DeformableSurfaceCore&>(actorCore0).getPxActor();
-		else
-#endif
-			triggerPair.triggerActor = static_cast<const RigidCore&>(actorCore0).getPxActor();
-
-#if PX_SUPPORT_GPU_PHYSX
-		if (actorCore1.getActorCoreType() == PxActorType::eDEFORMABLE_VOLUME)
-			triggerPair.otherActor = static_cast<const DeformableVolumeCore&>(actorCore1).getPxActor();
-		else if (actorCore1.getActorCoreType() == PxActorType::eDEFORMABLE_SURFACE)
-			triggerPair.otherActor = static_cast<const DeformableSurfaceCore&>(actorCore1).getPxActor();
-		else
-#endif
-			triggerPair.otherActor = static_cast<const RigidCore&>(actorCore1).getPxActor();
-		
+		// The owning simulation object knows its actor type even in
+		// Vulkan-only builds where PX_SUPPORT_GPU_PHYSX is disabled.
+		triggerPair.triggerActor = s0.getActor().getPxActor();
+		triggerPair.otherActor = s1.getActor().getPxActor();
 
 		triggerPairExtra = TriggerPairExtraData(s0.getElementID(), s1.getElementID(),
 							actorCore0.getOwnerClient(), actorCore1.getOwnerClient());

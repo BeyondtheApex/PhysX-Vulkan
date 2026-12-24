@@ -3041,15 +3041,16 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 					for(PxU32 i=0;i<shapes.getNbShapes();++i)
 					{
 						const auto& shape=*shapes.getShapes()[i];
-						if((shape.getFlags() & PxShapeFlag::eTRIGGER_SHAPE) ||
-						   ((shape.getFlags() & PxShapeFlag::eSIMULATION_SHAPE) && shape.getGeometry().getType()!=PxGeometryType::ePLANE &&
+						// Triggers remain in the SDK's trigger interaction path.
+						// Only simulation shapes enter the FEM contact kernels.
+						if((shape.getFlags() & PxShapeFlag::eSIMULATION_SHAPE) && shape.getGeometry().getType()!=PxGeometryType::ePLANE &&
 						    shape.getGeometry().getType()!=PxGeometryType::eSPHERE &&
 						    shape.getGeometry().getType()!=PxGeometryType::eCAPSULE &&
 						    shape.getGeometry().getType()!=PxGeometryType::eBOX &&
 						    shape.getGeometry().getType()!=PxGeometryType::eCONVEXCORE &&
 						    shape.getGeometry().getType()!=PxGeometryType::eCONVEXMESH &&
 						    shape.getGeometry().getType()!=PxGeometryType::eHEIGHTFIELD &&
-						    shape.getGeometry().getType()!=PxGeometryType::eTRIANGLEMESH))
+						    shape.getGeometry().getType()!=PxGeometryType::eTRIANGLEMESH)
 							return false;
 					}
 					return true;
@@ -3081,8 +3082,7 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 					{
 						const auto& shape=*shapes.getShapes()[i];
 						const PxShapeFlags flags=shape.getFlagsFast();
-						if((flags & PxShapeFlag::eTRIGGER_SHAPE) ||
-						   ((flags & PxShapeFlag::eSIMULATION_SHAPE) && !vk::supportsVolumeRigid(shape.getGeometry())))
+						if((flags & PxShapeFlag::eSIMULATION_SHAPE) && !vk::supportsVolumeRigid(shape.getGeometry()))
 							return false;
 					}
 					return true;
