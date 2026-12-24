@@ -320,6 +320,7 @@ bool SceneParticles::capture(NpScene& scene,PxPBDParticleSystem* const* list,PxU
     cancel();
     systems.clear();
     contacts=needsPrediction=needsAtlas=hasLinks=false;
+    mixed=count && (scene.getNbDeformableSurfaces() || scene.getNbDeformableVolumes());
     positions=velocities=0;
     if(!systems.reserve(count)) return reject("cannot allocate the system list");
     for(PxU32 i=0;i<count;++i)
@@ -330,7 +331,7 @@ bool SceneParticles::capture(NpScene& scene,PxPBDParticleSystem* const* list,PxU
         const auto& data=core.getShapeCore().getLLCore();
         if(data.mCallback) return reject("CUDA particle callbacks require Vulkan interop");
         if(!state.volume) return reject("missing scene volume");
-        if(rigid && state.bindings.size() && !(data.mFlags&PxParticleFlag::eDISABLE_RIGID_COLLISION))
+        if(state.bindings.size() && (mixed || (rigid && !(data.mFlags&PxParticleFlag::eDISABLE_RIGID_COLLISION))))
             needsPrediction=true;
         else if(!state.volume->update(nullptr)) return false;
         positions=PxMax(positions,PxU32(data.solverIterationCounts)&255u);
@@ -368,6 +369,8 @@ bool SceneParticles::capture(NpScene& scene,PxPBDParticleSystem* const* list,PxU
         p.speculative=data.mFlags&PxParticleFlag::eENABLE_SPECULATIVE_CCD;
         systems.pushBack(&state);
     }
+    mixed=mixed && !systems.empty();
+    if(mixed) needsPrediction=true;
     return true;
 }
 
@@ -498,6 +501,9 @@ void SceneParticles::cancel()
 {
     PxU32 ignored;
     if(inFlight) island.complete(false,ignored);
+    if(batch.target) batch.complete(false,ignored);
+    stream=nullptr;
+    fem.clear();
     if(predicted)
         for(auto* s:systems) if(s->bindings.pending) s->bindings.complete(false,ignored);
     predicted=inFlight=false;
@@ -522,6 +528,97 @@ bool SceneParticles::couple(TgsBodies& owner,const Buffer& leaves,const Buffer& 
     inFlight=true;
     if(standalone && !scene.recordStandalone(owner.cmd,positions,velocities,friction,&island)) return false;
     return hasLinks || post(owner.cmd);
+}
+
+bool SceneParticles::beginFem(TgsBodies& owner,const Buffer& leaves,const Buffer& status,const PxVec3& gravity,
+                              float dt,bool tgs,bool substeps,PxU32 nodes,PxU32 slots,const IG::IslandSim* sim)
+{
+    if(stream || hasLinks || !bind(nodes,slots,sim) || !configure(status,gravity,dt,tgs,substeps)) return false;
+    stream=&owner;
+    femStatus=&status;
+    femLeaves=&leaves;
+    prescribedLeader=nullptr;
+    if(entries.empty()) return true;
+    if(!predicted || !fem.reserve(entries.size())) return false;
+    const auto cmd=owner.cmd;
+    if(contacts) for(auto* s:systems) s->volume->upload(cmd);
+    if(!sim && contacts)
+    {
+        // Let the outer FEM pass drive the rigid island. ParticleIsland
+        // still owns the shared rigid snapshot and velocity reductions.
+        if(!island.record(owner,leaves,entries.begin(),entries.size(),positions,velocities,substeps,
+                          nullptr,nullptr,nullptr,true)) return false;
+        inFlight=true;
+    }
+    else
+    {
+        PxArray<PxU32> coupled;
+        if(!batch.prepareEntries(cmd,ctx,leaves,entries.size(),status,entries.begin(),entries.size(),coupled)) return false;
+        if(!coupled.empty())
+        {
+            prescribedLeader=&entries[coupled[0]].system.simulation;
+            if(!prescribedLeader->stageBodies(cmd)) return false;
+        }
+        for(auto& entry:entries)
+        {
+            auto& s=entry.system.simulation;
+            if(!s.beginConstraints(cmd,entry.step.constraints?&prescribedLeader->rigid:nullptr,false)) return false;
+        }
+    }
+    for(auto& entry:entries)
+    {
+        auto& s=entry.system.simulation;
+        auto* actor=static_cast<NpPBDParticleSystem*>(entry.step.views->system);
+        // Match ParticleVolume::update, including when this flag was set
+        // before insertion. Keep the system's self solve and callbacks.
+        if(actor->getCore().getFlags()&PxParticleFlag::eDISABLE_RIGID_COLLISION) continue;
+        fem.pushBack(ParticleFem{actor,&entry.step,
+            &s.ordered,&s.state[s.next],&s.metadata[s.next],&s.fluid,&s.work,s.transfers[s.next].count()});
+    }
+    particleEventBarrier(cmd);
+    return true;
+}
+
+bool SceneParticles::projectFem(PxU32 iteration)
+{
+    if(inFlight) return island.iterate(iteration);
+    if(prescribedLeader) prescribedLeader->resetBodySums(stream->cmd);
+    for(auto& entry:entries)
+        if(!entry.system.simulation.iterateConstraints(stream->cmd,iteration,true)) return false;
+    return true;
+}
+
+void SceneParticles::applyFem()
+{
+    for(auto& entry:entries) entry.system.simulation.applyConstraints(stream->cmd);
+}
+
+bool SceneParticles::finishFem()
+{
+    if(inFlight) return island.finishIterations();
+    for(auto& entry:entries) if(!entry.system.simulation.endConstraints(stream->cmd)) return false;
+    for(auto& entry:entries) if(!entry.system.simulation.advance(stream->cmd)) return false;
+    for(auto& entry:entries) if(!entry.system.simulation.integrate(stream->cmd)) return false;
+    return true;
+}
+
+bool SceneParticles::validateFem(PxU32& error) const
+{
+    error=*static_cast<const PxU32*>(femStatus->mapped);
+    return !error;
+}
+
+bool SceneParticles::publishFem()
+{
+    for(auto& entry:entries) if(!entry.system.publish(stream->cmd)) return false;
+    return post(stream->cmd);
+}
+
+bool SceneParticles::completeFem(PxU32& error)
+{
+    stream=nullptr;
+    fem.clear();
+    return complete(true,*femLeaves,error);
 }
 
 bool SceneParticles::publishLinks(VkCommandBuffer cmd)

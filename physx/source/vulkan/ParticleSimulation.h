@@ -65,10 +65,12 @@ class ParticleSimulation : public PxUserAllocated
     friend class ParticleBindings;
     friend class ParticleBatch;
     friend class ParticleIsland;
+    friend struct SceneParticles;
     bool stageBodies(VkCommandBuffer);
     void resetBodySums(VkCommandBuffer);
     bool beginConstraints(VkCommandBuffer,const ParticleBodyIteration*,bool last);
-    bool iterateConstraints(VkCommandBuffer,PxU32);
+    bool iterateConstraints(VkCommandBuffer,PxU32,bool defer=false);
+    void applyConstraints(VkCommandBuffer cmd) { density.apply(cmd,prepared.grid); }
     bool endConstraints(VkCommandBuffer);
     bool ensure(Buffer&,PxU64 words,bool host=false,Buffer* retired=nullptr);
 public:

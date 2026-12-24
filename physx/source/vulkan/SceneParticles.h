@@ -2,6 +2,7 @@
 #pragma once
 #include "ParticleActor.h"
 #include "ParticleIsland.h"
+#include "ParticleFem.h"
 
 namespace physx {
 namespace IG { class IslandSim; }
@@ -26,6 +27,21 @@ struct SceneParticles
     Buffer table,prescribed;
     PxArray<ParticleBatch::Entry> entries;
     const PxU32 limit;
+    // A mixed frame uses the solver command buffer for the solve and,
+    // after all device reports are accepted, for a separate publication.
+    PxArray<ParticleFem> fem;
+    TgsBodies* stream=nullptr;
+    const Buffer *femStatus=nullptr,*femLeaves=nullptr;
+    ParticleSimulation* prescribedLeader=nullptr;
+    bool mixed=false;
+    bool beginFem(TgsBodies&,const Buffer&,const Buffer&,const PxVec3&,float,bool,bool,
+                  PxU32 nodes,PxU32 slots,const IG::IslandSim*);
+    bool projectFem(PxU32 iteration);
+    void applyFem();
+    bool finishFem();
+    bool validateFem(PxU32& error) const;
+    bool publishFem();
+    bool completeFem(PxU32& error);
     bool contacts=false,needsPrediction=false,predicted=false,inFlight=false;
     SceneParticles(Context& device,SceneMeshes& meshes,SceneSDF& atlas,PxU32 maxContacts):ctx(device),cache(meshes),sdf(atlas),island(device),limit(maxContacts) {}
     ~SceneParticles() { cancel(); table.destroy(ctx.device); prescribed.destroy(ctx.device); }

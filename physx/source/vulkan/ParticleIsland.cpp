@@ -35,8 +35,9 @@ void ParticleIsland::linkDispatch(PxU32 stage)
 
 bool ParticleIsland::record(TgsBodies& solver,const Buffer& leaves,const ParticleBatch::Entry* entries,
     PxU32 count,PxU32 positions,PxU32 velocities,bool substeps,const ArticulationIterations* trees,
-    SceneArticulations* scene,const Buffer* prescribedStatus)
+    SceneArticulations* scene,const Buffer* prescribedStatus,bool defer)
 {
+    deferred=defer;
     pendingLinks=false;
     positionEnd=positions;
     velocityEnd=positions+velocities;
@@ -143,7 +144,7 @@ bool ParticleIsland::record(TgsBodies& solver,const Buffer& leaves,const Particl
         auto& sim=b->simulation;
         if(!sim.beginConstraints(cmd,sim.prepared.constraints?&scratch:nullptr,false)) return abort();
     }
-    if(standalone) return true; // SceneParticles drives the tree-only schedule.
+    if(standalone || deferred) return true; // SceneParticles drives the tree-only schedule.
     if(!solver.solveContactIsland(positions,velocities,substeps,trees,this)) return abort();
     return true;
 }
@@ -166,7 +167,7 @@ bool ParticleIsland::iterate(PxU32 index)
     }
     leader->resetBodySums(batch.target);
     for(auto* b:batch.systems)
-        if(!b->simulation.iterateConstraints(batch.target,index)) return false;
+        if(!b->simulation.iterateConstraints(batch.target,index,deferred)) return false;
     if(!standalone) dispatch(2);
     if(links)
     {
@@ -186,7 +187,7 @@ bool ParticleIsland::finishIterations()
     for(auto* b:batch.systems) if(!b->simulation.endConstraints(batch.target)) return false;
     for(auto* b:batch.systems) if(!b->simulation.advance(batch.target)) return false;
     for(auto* b:batch.systems) if(!b->simulation.integrate(batch.target)) return false;
-    return links || publish();
+    return deferred || links || publish();
 }
 
 bool ParticleIsland::publish()

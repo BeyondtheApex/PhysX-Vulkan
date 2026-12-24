@@ -233,10 +233,10 @@ bool ParticleSimulation::beginConstraints(VkCommandBuffer cmd,const ParticleBody
                                    work,neighbors,fluid,state[next],&prepared.motion);
 }
 
-bool ParticleSimulation::iterateConstraints(VkCommandBuffer cmd,PxU32 iteration)
+bool ParticleSimulation::iterateConstraints(VkCommandBuffer cmd,PxU32 iteration,bool defer)
 {
     return density.iterate(cmd,prepared.grid,prepared.fluid,prepared.iterations,&prepared.motion,iteration,
-                           prepared.constraints?&constraints:nullptr);
+                           prepared.constraints?&constraints:nullptr,defer);
 }
 
 bool ParticleSimulation::endConstraints(VkCommandBuffer cmd)

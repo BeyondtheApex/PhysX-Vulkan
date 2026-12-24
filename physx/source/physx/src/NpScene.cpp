@@ -3018,8 +3018,7 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 			syncMaterialEvents();
 			if(mDeformableSurfaces.size())
 			{
-				if(mArticulations.size() ||
-				   mPBDParticleSystems.size())
+				if(mArticulations.size())
 					return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan surface coupling is not connected.");
 				auto supportsSurfaceShapes=[](const auto* fixed)
 				{
@@ -3055,7 +3054,7 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 			}
 			if(mDeformableVolumes.size())
 			{
-				if(mArticulations.size() || mPBDParticleSystems.size())
+				if(mArticulations.size())
 					return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan mixed volume coupling is not connected.");
 				// Reject unsupported simulation geometry before starting a step.
 				// A failure in the island task would permanently invalidate the scene.

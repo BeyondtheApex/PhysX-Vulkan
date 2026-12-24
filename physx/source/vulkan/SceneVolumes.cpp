@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneVolumes.h"
+#include "SceneParticles.h"
+#include "VolumeParticles.h"
 #include "VolumeAnchors.h"
 #include "VolumeTetPairs.h"
 #include "SurfaceVolumeLinks.h"
@@ -368,6 +370,7 @@ SceneVolumes::~SceneVolumes()
     PX_DELETE(tetPairs);
     PX_DELETE(surfaceLinks);
     PX_DELETE(surfaceContacts);
+    PX_DELETE(particleContacts);
     PX_DELETE(pairs);
     for(auto* frame:frames) PX_DELETE(frame);
 }
@@ -435,7 +438,9 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
     prepared=false;
     edges.clear();
     shapes.clear();
-    broad=count>1 || scene.getNbActors(PxActorTypeFlag::eRIGID_STATIC|PxActorTypeFlag::eRIGID_DYNAMIC)!=0;
+    systems=nullptr;
+    driveParticles=false;
+    broad=count>1 || scene.getNbPBDParticleSystems() || scene.getNbActors(PxActorTypeFlag::eRIGID_STATIC|PxActorTypeFlag::eRIGID_DYNAMIC)!=0;
     pos=vel=0;
     dynamic=exchange=anchorExchange=false;
     hasTetPairs=false;
@@ -550,7 +555,8 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll,Scene
                     const PxU32 b=static_cast<VolumeElement&>(other.getActor()).index();
                     if(a==b || b>=frames.size() || !edges.pushBack(VolumePairs::Edge{a,b})) return false;
                 }
-                else
+                else if(!other.getActor().isParticleSystem() &&
+                        other.getActor().getActorType()!=PxActorType::eDEFORMABLE_SURFACE)
                 {
                     const auto& geometry=other.getCore().getGeometry();
                     const bool prescribed=!other.getActor().isStaticRigid();
@@ -665,6 +671,12 @@ bool SceneVolumes::beginIterations(VkCommandBuffer cmd,VolumeIsland* island)
 {
     target=cmd;
     activeBridge=island;
+    if(systems && !systems->fem.empty())
+    {
+        if(!particleContacts) particleContacts=PX_NEW(VolumeParticles)(frames[0]->pass.ctx);
+        if(!particleContacts || !particleContacts->prepare(cmd,bodies.begin(),bodies.size(),frames[0]->time,
+                                                          systems->fem.begin(),systems->fem.size())) return false;
+    }
     // World and static targets share one rigid ID in the attachment pool.
     VolumeAnchors::Counts counts;
     anchored=false;
@@ -690,6 +702,7 @@ bool SceneVolumes::beginIterations(VkCommandBuffer cmd,VolumeIsland* island)
 
 bool SceneVolumes::iterate(PxU32 i)
 {
+    if(driveParticles && !systems->projectFem(i)) return false;
     for(auto* frame:frames)
     {
         if(i<pos && frame->time.positionIterations && !frame->pass.step()) return false;
@@ -729,11 +742,18 @@ bool SceneVolumes::iterate(PxU32 i)
     if(!edges.empty() && !pairs->solve(target,bodies.begin(),bodies.size(),i==0)) return false;
     for(auto* frame:frames)
         if((!edges.empty() || frame->contacts.enabled()) && !frame->pass.applyExternal()) return false;
+    if(systems && !systems->fem.empty() && particleContacts->active())
+    {
+        if(!particleContacts->solve(target,i)) return false;
+        for(auto* frame:frames) if(!frame->pass.applyExternal()) return false;
+    }
+    if(driveParticles) systems->applyFem();
     return true;
 }
 
 bool SceneVolumes::finishIterations()
 {
+    if(driveParticles && !systems->finishFem()) return false;
     activeBridge=nullptr;
     for(auto* frame:frames) if(!frame->finalize()) return false;
     if((!shapes.empty() || !edges.empty()) && frames.size()>1) pairs->report(target,frames[0]->report);
@@ -759,8 +779,11 @@ bool SceneVolumes::configureRigidIterations(PxU32 positions,PxU32 velocities)
     return true;
 }
 
-bool SceneVolumes::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,bool forces)
+bool SceneVolumes::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,bool forces,
+                          SceneParticles* particles,bool standalone)
 {
+    systems=particles;
+    driveParticles=systems!=nullptr;
     if(!configureRigidIterations(positions,velocities)) return false;
     if(exchange)
     {
@@ -776,12 +799,18 @@ bool SceneVolumes::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,boo
     }
     if(!beginIterations(solver.cmd,exchange?bridge:nullptr)) return false;
     inFlight=true;
+    if(standalone)
+    {
+        for(PxU32 i=0;i<pos+vel;++i) if(!iterate(i)) return false;
+        return finishIterations();
+    }
     return solver.solveContactIsland(pos,vel,forces,nullptr,this);
 }
 
 bool SceneVolumes::beginSurface(VkCommandBuffer cmd,VolumeIsland* island,const SurfaceLinks::Body* ss,PxU32 count,PxU32 vertices,
-                                float dt,Buffer& state,Buffer& control)
+                                float dt,Buffer& state,Buffer& control,SceneParticles* particles)
 {
+    systems=particles;
     if(!prepared || !broad || inFlight || (exchange && !island)) return false;
     prepared=false;
     for(auto* frame:frames)
@@ -832,7 +861,10 @@ bool SceneVolumes::run(PxU32& error)
         if(!finishIterations() || !stream.finish()) return false;
     }
     inFlight=false;
-    if(!validate(error) || !stream.begin() || !publish(stream.cmd) || !stream.finish()) return false;
+    if(!validate(error) || (systems && !systems->validateFem(error))) return false;
+    ComputePass& out=systems?static_cast<ComputePass&>(*systems->stream):static_cast<ComputePass&>(stream);
+    if(!out.begin() || !publish(out.cmd) || (systems && !systems->publishFem()) || !out.finish() ||
+       (systems && !systems->completeFem(error))) return false;
     commit();
     return true;
 }

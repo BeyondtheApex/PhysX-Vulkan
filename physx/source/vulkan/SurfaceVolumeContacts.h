@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-#include "VolumePairs.h"
+#include "VolumePoint.h"
 #include "SurfaceLinks.h"
 
 namespace physx { namespace vk {
@@ -14,13 +14,7 @@ struct SurfaceVolumePair
 class SurfaceVolumeContacts : public PxUserAllocated
 {
     PX_NOCOPY(SurfaceVolumeContacts)
-    struct Find
-    {
-        PxU32 n,m,tets,nodes,edges,first,count,row;
-        PxU32 stage,header,capacity,contacts,positions,friction,masks;
-        float distance,thickness;
-        PxU32 masksBase,maskCount;
-    };
+    using Find=VolumePointFind;
     struct Solve
     {
         PxU32 n,tets,collisionTets,entries,slots,vertices,header,contacts,stage;
@@ -39,7 +33,6 @@ class SurfaceVolumeContacts : public PxUserAllocated
     PxU32 vertices=0;
     float dt=0;
     bool allocate(Buffer&,PxU64,bool host=false);
-    bool pack(Batch&,const VolumePairs::Body&);
     void process(VkCommandBuffer,PxU32 i,PxU32 stage);
 public:
     explicit SurfaceVolumeContacts(Context& c):ctx(c),find(c),solve(c),apply(c) {}

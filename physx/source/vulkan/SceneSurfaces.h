@@ -9,6 +9,7 @@ class NpScene;
 namespace vk {
 class SceneSDF;
 class SceneVolumes;
+struct SceneParticles;
 class VolumeIsland;
 class SceneSurfaces final : public IslandIterations
 {
@@ -16,6 +17,8 @@ class SceneSurfaces final : public IslandIterations
     VkCommandBuffer target=VK_NULL_HANDLE;
     bool dynamic=false;
     SceneVolumes* coupledVolumes=nullptr;
+    SceneParticles* coupledParticles=nullptr;
+    VolumeIsland* activeBridge=nullptr;
     void beforeInternal() override {}
     bool iterate(PxU32) override;
     bool finishIterations() override;
@@ -37,7 +40,7 @@ public:
     bool hasDynamics() const { return active() && dynamic; }
     bool pending() const { return target!=VK_NULL_HANDLE; }
     PxU32 positionIterations() const;
-    bool couple(TgsBodies&,PxU32 positions,PxU32 velocities,bool forces,SceneVolumes* volumes);
+    bool couple(TgsBodies&,PxU32 positions,PxU32 velocities,bool forces,SceneVolumes* volumes,SceneParticles* particles=nullptr,bool standalone=false);
     bool active() const { return frame || group; }
     bool run(PxU32& error,SceneVolumes* volumes=nullptr);
 };

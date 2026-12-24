@@ -376,9 +376,10 @@ public:
         if(surfaces.active())
         {
             PxU32 error=0;
-            if(!surfaceOnly && (!ready || !solve())) { fail("surface rigid island"); return; }
+            if(!surfaceOnly && (!ready || !solve())) { particles.cancel(); fail("surface rigid island"); return; }
             surfaceOnly=false;
             if(surfaceCompleted) return;
+            if(surfaceOverflow) particles.cancel();
             if(!surfaceOverflow && volumes.hasFrame() && !volumes.collect(mIslandManager,ll,sdf)) { fail("volume contact collection"); return; }
             if(surfaceOverflow || !surfaces.run(error,volumes.hasFrame()?&volumes:nullptr))
             {
@@ -408,7 +409,7 @@ public:
         else if(!ready || !solve()) { particles.cancel(); fail("rigid island"); return; }
         PxU32 volumeError=0;
         if(!volumeCompleted && ((volumes.hasFrame() && !volumes.collect(mIslandManager,ll,sdf)) || !volumes.run(volumeError))) { particles.cancel(); fail("deformable volume solve",volumeError); return; }
-        if(particles.systems.size() && (!particles.contacts || particles.predicted))
+        if(!particles.mixed && particles.systems.size() && (!particles.contacts || particles.predicted))
         {
             PxU32 error=0;
             if(!reserve(ParticleLeaves,64ull*particles.systems.size(),true) || !reserve(ParticleStatus,4,true) ||
@@ -651,8 +652,10 @@ bool SceneDynamics::collide()
         // FEM cloths use triangle mesh geometry, but their deformed
         // vertices and contact rows belong to the surface solver.
         if(u.getGeomType0()==PxGeometryType::eTETRAHEDRONMESH || u.getGeomType1()==PxGeometryType::eTETRAHEDRONMESH ||
-           (u.getShapeCore0()->mShapeCoreFlags&PxShapeCoreFlag::eDEFORMABLE_SURFACE_SHAPE) ||
-           (u.getShapeCore1()->mShapeCoreFlags&PxShapeCoreFlag::eDEFORMABLE_SURFACE_SHAPE))
+           (u.getGeomType0()==PxGeometryType::eTRIANGLEMESH &&
+            (u.getShapeCore0()->mShapeCoreFlags&PxShapeCoreFlag::eDEFORMABLE_SURFACE_SHAPE)) ||
+           (u.getGeomType1()==PxGeometryType::eTRIANGLEMESH &&
+            (u.getShapeCore1()->mShapeCoreFlags&PxShapeCoreFlag::eDEFORMABLE_SURFACE_SHAPE)))
         {
             firstSolver[i]=PX_MAX_U32;
             bucket.outputs[i]={};
@@ -1011,7 +1014,7 @@ bool SceneDynamics::solve()
     PxU32& pos=particles.positions;
     PxU32& vel=particles.velocities;
     volumes.iterations(pos,vel);
-    if(surfaces.hasDynamics()) pos=PxMax(pos,surfaces.positionIterations());
+    if(surfaces.hasDynamics() || particles.mixed) pos=PxMax(pos,surfaces.positionIterations());
     if(sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE))
     {
         const auto* nodes=sim.getActiveNodes(IG::Node::eRIGID_BODY_TYPE);
@@ -1035,6 +1038,38 @@ bool SceneDynamics::solve()
     if(!n && !trees)
     {
         if(linkCount) return false;
+        if(particles.mixed)
+        {
+            // The rigid pool may be empty. Preserve the split between BP
+            // prediction, the shared solver pass and validated publication.
+            if(!reserve(ParticleLeaves,64ull*particles.systems.size(),true) || !reserve(ParticleStatus,4,true) ||
+               (volumes.hasFrame() && !volumes.collect(mIslandManager,ll,sdf))) return false;
+            if(particles.predicted ? !solver.begin() : !particles.begin(solver,buffers[ParticleStatus])) return false;
+            if(!particles.beginFem(solver,buffers[ParticleLeaves],buffers[ParticleStatus],mGravity,mDt,!pgs,substeps,
+                                   capacity,start,&sim)) return false;
+            if(surfaces.active())
+            {
+                if(!surfaces.couple(solver,pos,vel,substeps,volumes.hasFrame()?&volumes:nullptr,&particles,true)) return false;
+            }
+            else if(!volumes.couple(solver,pos,vel,substeps,&particles,true)) return false;
+            if(!solver.finish()) return false;
+            PxU32 error=0;
+            if(surfaces.active())
+            {
+                if(!surfaces.run(error))
+                {
+                    particles.cancel();
+                    if(error!=SceneSurfaces::ContactOverflow) { fail("surface and particle solve",error); return false; }
+                    surfaceOverflow=true;
+                }
+                else surfaceCompleted=true;
+            }
+            else
+            {
+                if(!volumes.run(error)) { fail("volume and particle solve",error); return false; }
+                volumeCompleted=true;
+            }
+        }
         previousPatches=0;
         laneIds[historyIndex].clear();
         for(PxU32 i=0;i<bucket.count;++i)
@@ -1405,15 +1440,18 @@ bool SceneDynamics::solve()
     {
         if(!solver.initialize(p,buffers[Velocities],buffers[Refs],buffers[Active],buffers[Bodies],buffers[Status],
                               pack(mGravity,step),mInvDt,cs,raw,&frame,mixed?articulations.iterations()->pass:nullptr,mixed)) return false;
+        SceneParticles* shared=particles.mixed?&particles:nullptr;
+        if(shared && !shared->beginFem(solver,buffers[ParticleLeaves],buffers[Status],mGravity,mDt,!pgs,
+                                      substeps,capacity,total,nullptr)) return false;
         if(surfaces.hasDynamics())
         {
             SceneVolumes* mixedVolumes=volumes.hasFrame()?&volumes:nullptr;
             if(mixedVolumes && !mixedVolumes->collect(mIslandManager,ll,sdf)) return false;
-            if(!surfaces.couple(solver,pos,vel,substeps,mixedVolumes)) return false;
+            if(!surfaces.couple(solver,pos,vel,substeps,mixedVolumes,shared)) return false;
         }
         else if(volumes.hasDynamics())
         {
-            if(!volumes.collect(mIslandManager,ll,sdf) || !volumes.couple(solver,pos,vel,substeps)) return false;
+            if(!volumes.collect(mIslandManager,ll,sdf) || !volumes.couple(solver,pos,vel,substeps,shared)) return false;
         }
         else if(particles.contacts)
         {
@@ -1483,7 +1521,7 @@ bool SceneDynamics::solve()
     }
     else if(!sceneShapes.record(solver.cmd,articulations.state(),0,0,0)) return false;
     const bool submitted=solver.finish();
-    if(particles.inFlight)
+    if(particles.inFlight && !particles.mixed)
     {
         PxU32 error=0;
         if(!particles.complete(submitted,buffers[ParticleLeaves],error)) { fail("coupled particle solve",error); return false; }

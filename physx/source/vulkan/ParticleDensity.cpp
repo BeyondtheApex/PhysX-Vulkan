@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ParticleDensity.h"
+#include "ParticleSimulation.h"
 #include "ParticleConstraints.h"
 #include <cmath>
 
@@ -161,7 +162,7 @@ bool ParticleDensity::beginIterations(VkCommandBuffer target,const ParticleGrid&
 }
 
 bool ParticleDensity::iterate(VkCommandBuffer target,const ParticleGrid& g,const ParticleFluid& f,
-    const ParticleIteration& it,const ParticleMotion* motion,PxU32 i,ParticleConstraints* constraints)
+    const ParticleIteration& it,const ParticleMotion* motion,PxU32 i,ParticleConstraints* constraints,bool defer)
 {
     SolvePush& p=solveParams;
     const PxU32 width=p.row/128,rows=(g.capacity+p.row-1)/p.row;
@@ -181,6 +182,7 @@ bool ParticleDensity::iterate(VkCommandBuffer target,const ParticleGrid& g,const
         {
             if(constraints)
                 constraints->iterate(target,motion && i>=motion->positionIterations,true,i+1==it.positions);
+            if(defer) return true;
             solver.bind(target,alternate[1]);
         }
         vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -189,6 +191,20 @@ bool ParticleDensity::iterate(VkCommandBuffer target,const ParticleGrid& g,const
         vkCmdDispatch(target,width,rows,1);
     }
     return true;
+}
+
+// Mixed FEM solvers add to the sorted correction bank after the
+// particle and rigid projections. Consume and clear it only once.
+void ParticleDensity::apply(VkCommandBuffer target,const ParticleGrid& g)
+{
+    SolvePush& p=solveParams;
+    solver.bind(target,alternate[1]);
+    for(p.stage=3;p.stage<5;++p.stage)
+    {
+        particleEventBarrier(target);
+        vkCmdPushConstants(target,solver.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        vkCmdDispatch(target,p.row/128,(g.capacity+p.row-1)/p.row,1);
+    }
 }
 
 bool ParticleDensity::endIterations(const ParticleGrid& g,const ParticleMotion* motion)

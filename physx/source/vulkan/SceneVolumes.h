@@ -17,6 +17,8 @@ namespace vk {
 // deformation work space and submission resources while the body is active.
 class VolumeTetPairs;
 class SurfaceVolumeLinks;
+struct SceneParticles;
+class VolumeParticles;
 class SceneVolumes : private IslandIterations
 {
     struct Frame;
@@ -33,6 +35,9 @@ class SceneVolumes : private IslandIterations
     VolumePairs* pairs=nullptr;
     PxU32 pos=0,vel=0,capacity=0;
     bool prepared=false,broad=false,dynamic=false,inFlight=false,exchange=false,anchored=false,anchorExchange=false;
+    SceneParticles* systems=nullptr;
+    VolumeParticles* particleContacts=nullptr;
+    bool driveParticles=false;
     VolumeIsland* bridge=nullptr;
     VolumeIsland* activeBridge=nullptr; // Borrowed for the duration of beginIterations through finishIterations.
     VkCommandBuffer target=VK_NULL_HANDLE;
@@ -55,15 +60,15 @@ public:
     bool pending() const { return inFlight; }
     void iterations(PxU32& positions,PxU32& velocities) const
     {
-        if(hasDynamics()) { positions=PxMax(positions,pos); velocities=PxMax(velocities,vel); }
+        if(prepared) { positions=PxMax(positions,pos); velocities=PxMax(velocities,vel); }
     }
-    bool couple(TgsBodies&,PxU32 positions,PxU32 velocities,bool forces);
+    bool couple(TgsBodies&,PxU32 positions,PxU32 velocities,bool forces,SceneParticles* particles=nullptr,bool standalone=false);
     bool run(PxU32& error);
     // The surface pool owns the command stream in a mixed island.
     PxU32 positionIterations() const { return pos; }
     PxU32 totalIterations() const { return pos+vel; }
     bool configureRigidIterations(PxU32 positions,PxU32 velocities);
-    bool beginSurface(VkCommandBuffer,VolumeIsland*,const SurfaceLinks::Body*,PxU32 count,PxU32 vertices,float dt,Buffer&,Buffer&);
+    bool beginSurface(VkCommandBuffer,VolumeIsland*,const SurfaceLinks::Body*,PxU32 count,PxU32 vertices,float dt,Buffer&,Buffer&,SceneParticles* particles);
     bool linked() const;
     bool hasSurfaceContacts() const { return !surfacePairs.empty(); }
     bool solveSurface(PxU32 i);

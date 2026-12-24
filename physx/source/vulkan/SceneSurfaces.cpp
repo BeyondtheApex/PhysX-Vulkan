@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneSurfaces.h"
 #include "SceneVolumes.h"
+#include "SceneParticles.h"
+#include "SurfaceParticles.h"
 #include "VolumeIsland.h"
 #include "SceneSDF.h"
 #include "SurfaceSimulation.h"
@@ -372,8 +374,9 @@ struct SurfacePool final : PxUserAllocated
 {
     SurfaceSelf collision;
     SurfaceLinks links;
+    SurfaceParticles particles;
     Buffer work,control,report;
-    explicit SurfacePool(Context& ctx):collision(ctx),links(ctx) {}
+    explicit SurfacePool(Context& ctx):collision(ctx),links(ctx),particles(ctx) {}
     ~SurfacePool()
     {
         work.destroy(collision.device);
@@ -387,6 +390,7 @@ struct SceneSurfaces::Group : PxUserAllocated
     PxArray<Frame*> frames;
     ComputePass pass;
     SurfacePool* pool=nullptr;
+    SceneParticles* systems=nullptr;
     PxU32 vertices=0,iterations=0,updates=0,substeps=0;
     bool tgs=false;
     PxArray<PxU32> blocked;
@@ -582,12 +586,14 @@ struct SceneSurfaces::Group : PxUserAllocated
         for(auto* f:frames) bodies.pushBack(SurfaceLinks::Body{&f->actor,f->base,f->solver->contact.begin()});
         auto& links=pool->links;
         if(!links.prepare(cmd,bodies.begin(),frames.size(),vertices,dt,pool->work,control)) return false;
-        if(volumes && volumes->hasSurfaceContacts())
+        if(systems || (volumes && volumes->hasSurfaceContacts()))
         {
             surfaceSync(cmd);
             for(auto* f:frames) copy(cmd,*f,true);
         }
-        if(volumes && !volumes->beginSurface(cmd,island,bodies.begin(),frames.size(),vertices,dt,pool->work,control))
+        if(systems && !systems->fem.empty() && !pool->particles.prepare(cmd,bodies.begin(),frames.size(),vertices,dt,pool->work,control,
+                                                systems->fem.begin(),systems->fem.size())) return false;
+        if(volumes && !volumes->beginSurface(cmd,island,bodies.begin(),frames.size(),vertices,dt,pool->work,control,systems))
             return false;
         return true;
     }
@@ -661,6 +667,14 @@ struct SceneSurfaces::Group : PxUserAllocated
         }
         for(auto* f:frames) f->solver->simulation.applyPins(cmd);
         if(island) island->apply();
+        if(systems && !systems->fem.empty() && pool->particles.active())
+        {
+            surfaceSync(cmd);
+            for(auto* f:frames) copy(cmd,*f,true);
+            if(!pool->particles.solve(cmd,i)) return false;
+            for(auto* f:frames) copy(cmd,*f,false);
+            surfaceSync(cmd);
+        }
         if(tgs || i+1==iterations)
             for(auto* f:frames) if(!f->solver->simulation.dampStep()) return false;
         return true;
@@ -709,11 +723,15 @@ struct SceneSurfaces::Group : PxUserAllocated
             error=reason;
         }
         if(error) return false;
-        if(!pass.begin()) return false;
-        if(volumes && !volumes->publish(pass.cmd)) return false;
+        if(systems && !systems->validateFem(error)) return false;
+        ComputePass& out=systems?static_cast<ComputePass&>(*systems->stream):pass;
+        if(!out.begin()) return false;
+        if(volumes && !volumes->publish(out.cmd)) return false;
         for(auto* f:frames)
-            if(!f->state.transfer(pass.cmd,f->work,Field::ePOSITION_INVMASS|Field::eVELOCITY,false)) return false;
-        if(!pass.finish()) return false;
+            if(!f->state.transfer(out.cmd,f->work,Field::ePOSITION_INVMASS|Field::eVELOCITY,false)) return false;
+        if(systems && !systems->publishFem()) return false;
+        if(!out.finish() || (systems && !systems->completeFem(error))) return false;
+        systems=nullptr;
         collision.publish();
         if(volumes) volumes->commit();
         for(auto* f:frames) f->publish();
@@ -736,7 +754,7 @@ bool SceneSurfaces::capture(NpScene& scene,NpDeformableSurface& actor,bool tgs,f
     // SDK 5.9.1 preserves eKINEMATIC and eUSE_ANISOTROPIC_MODEL in the
     // actor flags. Neither selects a different FEM cloth kernel or motion.
     const PxU32 count=scene.getNbDeformableSurfaces();
-    if(count>1 || group || !state.links.empty() || scene.getNbDeformableVolumes())
+    if(count>1 || group || !state.links.empty() || scene.getNbDeformableVolumes() || scene.getNbPBDParticleSystems())
     {
         PxArray<PxDeformableSurface*> actors;
         if(!actors.resize(count) || scene.getDeformableSurfaces(actors.begin(),count)!=count) return false;
@@ -777,13 +795,20 @@ PxU32 SceneSurfaces::positionIterations() const
 {
     return group?group->iterations:(frame?frame->iterations:0);
 }
-bool SceneSurfaces::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,bool forces,SceneVolumes* volumes)
+bool SceneSurfaces::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,bool forces,SceneVolumes* volumes,
+                           SceneParticles* particles,bool standalone)
 {
-    if(!hasDynamics() || pending() || positions<positionIterations() || positions>255) return false;
+    if((!hasDynamics() && !standalone) || (particles && !group) || pending() || positions<positionIterations() || positions>255) return false;
     if(volumes && (!group || !volumes->configureRigidIterations(positions,velocities))) return false;
     coupledVolumes=volumes;
-    if(!bridge) bridge=PX_NEW(VolumeIsland)(solver.ctx);
-    if(!bridge || !bridge->prepare(solver)) return false;
+    coupledParticles=particles;
+    if(group) group->systems=particles;
+    if(!standalone)
+    {
+        if(!bridge) bridge=PX_NEW(VolumeIsland)(solver.ctx);
+        if(!bridge || !bridge->prepare(solver)) return false;
+    }
+    activeBridge=standalone?nullptr:bridge;
     // Cloth shares the largest position count, and never adds velocity iterations.
     auto configure=[positions](Frame& item){
         item.iterations=positions;
@@ -797,20 +822,30 @@ bool SceneSurfaces::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,bo
     else configure(*frame);
     recorded=false;
     target=solver.cmd;
-    if(!(group?group->begin(target,bridge,volumes):frame->begin(target,bridge))) return false;
+    if(!(group?group->begin(target,activeBridge,volumes):frame->begin(target,activeBridge))) return false;
+    if(standalone)
+    {
+        for(PxU32 i=0;i<positions+velocities;++i) if(!iterate(i)) return false;
+        return finishIterations();
+    }
     return solver.solveContactIsland(positions,velocities,forces,nullptr,this);
 }
 bool SceneSurfaces::iterate(PxU32 index)
 {
     // Match PxgCudaSolverCore and PxgTGSCudaSolverCore ordering. The volume
     // snapshots the velocities after the surface has applied its impulses.
+    if(coupledParticles && !coupledParticles->projectFem(index)) return false;
     if(index<positionIterations() &&
-       !(group?group->step(target,index,bridge):frame->step(target,index,bridge))) return false;
-    return !coupledVolumes || group->solveVolumes(target,index,*coupledVolumes);
+       !(group?group->step(target,index,activeBridge):frame->step(target,index,activeBridge))) return false;
+    if(coupledVolumes && !group->solveVolumes(target,index,*coupledVolumes)) return false;
+    if(coupledParticles) coupledParticles->applyFem();
+    return true;
 }
 bool SceneSurfaces::finishIterations()
 {
     if(coupledVolumes && !coupledVolumes->finishSurface()) return false;
+    if(coupledParticles && !coupledParticles->finishFem()) return false;
+    coupledParticles=nullptr;
     return group?group->finish(target):frame->finish(target);
 }
 bool SceneSurfaces::run(PxU32& error,SceneVolumes* volumes)

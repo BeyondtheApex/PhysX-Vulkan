@@ -223,6 +223,17 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceKinematicAttachment surface_kinematic_attachment surface-kinematic-attachment-v1.ref 475136
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DYNAMIC') SurfaceKinematicClient surface_dynamic surface-dynamic-v1.ref 453632
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DYNAMIC') SurfaceVolumeClient surface_volume_dynamic surface-volume-dynamic-v1.ref 84480
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceParticleClient surface_particle surface-particle-v1.ref 122880
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DYNAMIC') SurfaceParticleClient surface_particle_dynamic surface-particle-dynamic-v1.ref 155648
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceParticleMany surface_particle_many surface-particle-many-v1.ref 3162624
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags VolumeParticleClient volume_particle volume-particle-v1.ref 61440
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_DISABLE') VolumeParticleClient volume_particle_disable volume-particle-disable-v1.ref 36864
+    if (!$cuda -and (!$VulkanOnly -or $OfflineReference)) {
+        $log="$build/volume_particle_capacity.log"
+        & "$bin/volume_particle.exe" --capacity 2>&1 | Tee-Object -FilePath $log
+        if ($LASTEXITCODE -or !(Select-String -Path $log -SimpleMatch 'VolumeParticle capacity passed, 3072') -or
+            (Select-String -Path $log -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) { throw 'Volume particle capacity test failed' }
+    }
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceFlagClient surface_flags surface-flags-v1.ref 356352
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CONTACTS') SurfaceVolumeClient surface_volume_contacts surface-volume-contacts-v1.ref 103936
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_MIXED_FILTER') SurfaceVolumeClient surface_volume_filter surface-volume-filter-v1.ref 148480

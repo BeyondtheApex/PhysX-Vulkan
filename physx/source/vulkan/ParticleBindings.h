@@ -100,6 +100,7 @@ public:
     bool complete(bool submitted,PxU32& error);
 private:
     friend class ParticleIsland;
+    friend struct SceneParticles;
     bool prepareEntries(VkCommandBuffer,Context&,const Buffer&,PxU32,const Buffer&,const Entry*,PxU32,PxArray<PxU32>&);
     bool constrain(VkCommandBuffer,const Entry*,PxU32,const PxArray<PxU32>&);
     bool recordImpl(VkCommandBuffer,Context&,Bp::BroadPhase*,const Buffer&,PxU32,const Buffer&,const Entry*,PxU32);

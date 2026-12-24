@@ -41,7 +41,8 @@ class ParticleDensity : public ComputePass
                          const Buffer&,const Buffer&,const Buffer&,const ParticlePredict::Neighborhood&,
                          const Buffer&,const Buffer&,const ParticleMotion*);
     bool iterate(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,const ParticleIteration&,
-                 const ParticleMotion*,PxU32,ParticleConstraints*);
+                 const ParticleMotion*,PxU32,ParticleConstraints*,bool defer=false);
+    void apply(VkCommandBuffer,const ParticleGrid&);
     bool endIterations(const ParticleGrid&,const ParticleMotion*);
     ComputePass solver,spin;
     ParticleFrame frame;

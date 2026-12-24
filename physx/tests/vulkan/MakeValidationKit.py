@@ -74,6 +74,16 @@ def main():
         raise SystemExit("Unexpected surface_volume_contacts reference size")
     if files["ref/surface-volume-filter-v1.ref"].stat().st_size != 148480:
         raise SystemExit("Unexpected surface_volume_filter reference size")
+    if files["ref/surface-particle-v1.ref"].stat().st_size != 122880:
+        raise SystemExit("Unexpected surface_particle reference size")
+    if files["ref/surface-particle-dynamic-v1.ref"].stat().st_size != 155648:
+        raise SystemExit("Unexpected surface_particle_dynamic reference size")
+    if files["ref/surface-particle-many-v1.ref"].stat().st_size != 3162624:
+        raise SystemExit("Unexpected surface_particle_many reference size")
+    if files["ref/volume-particle-v1.ref"].stat().st_size != 61440:
+        raise SystemExit("Unexpected volume_particle reference size")
+    if files["ref/volume-particle-disable-v1.ref"].stat().st_size != 36864:
+        raise SystemExit("Unexpected volume_particle_disable reference size")
     devices = set()
     for program in REQUIRED_OUTPUT:
         if program == "compare":
@@ -81,7 +91,8 @@ def main():
         log = args.build / f"{program}.log"
         text = log.read_text(encoding="utf-8", errors="replace")
         gpu = re.findall(r"^Regression GPU .+$", text, re.M)
-        if (log.stat().st_mtime_ns < files[f"bin/{program}.exe"].stat().st_mtime_ns or
+        binary = "volume_particle" if program == "volume_particle_capacity" else program
+        if (log.stat().st_mtime_ns < files[f"bin/{binary}.exe"].stat().st_mtime_ns or
                 len(gpu) != 1 or missing_output(program, text) or
                 re.search(r"VUID-|SYNC-HAZARD|Validation Error", text, re.I)):
             raise SystemExit(f"Missing or invalid {program} run. Run Run-Windows.ps1 first.")
@@ -189,7 +200,7 @@ def main():
                       ("volume-grid-stress-v1.ref", 7077888)):
         if files["ref/" + key].stat().st_size != size:
             raise SystemExit("Incomplete CUDA grid trace: " + key)
-    manifest = {"format": 79, "base": BASE, "candidate": candidate,
+    manifest = {"format": 84, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

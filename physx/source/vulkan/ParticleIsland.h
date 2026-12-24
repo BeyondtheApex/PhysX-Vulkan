@@ -19,7 +19,7 @@ class ParticleIsland final : private IslandIterations
     VkDescriptorSet mergeSet=VK_NULL_HANDLE;
     bool publish();
     SceneArticulations* links=nullptr;
-    bool standalone=false,pendingLinks=false;
+    bool standalone=false,pendingLinks=false,deferred=false;
     PxU32 positionEnd=0,velocityEnd=0;
     void beforeInternal() override;
     void linkDispatch(PxU32 stage);
@@ -32,7 +32,7 @@ public:
     // failure discard cmd. Otherwise call complete exactly once.
     bool record(TgsBodies&,const Buffer& leaves,const ParticleBatch::Entry*,PxU32 count,
                 PxU32 positions,PxU32 velocities,bool substeps,const ArticulationIterations* trees=nullptr,
-                SceneArticulations* scene=nullptr,const Buffer* prescribedStatus=nullptr);
+                SceneArticulations* scene=nullptr,const Buffer* prescribedStatus=nullptr,bool defer=false);
     bool complete(bool submitted,PxU32& error) { return batch.complete(submitted,error); }
 };
 } }
