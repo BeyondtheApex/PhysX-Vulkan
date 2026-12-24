@@ -611,8 +611,19 @@ int main(int argc,char** argv)
                   surfacePinScenes(*physics,*ctx,argv[1],19,trajectoryDifferences) &&
                   surfacePinScenes(*physics,*ctx,argv[1],20,trajectoryDifferences) &&
                   surfacePinScenes(*physics,*ctx,argv[1],21,trajectoryDifferences) &&
-                  surfaceRigidRollback(*physics,*ctx,errors,false) &&
-                  surfaceRigidRollback(*physics,*ctx,errors,true) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],22,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],23,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],24,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],25,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],26,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],27,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],28,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],29,trajectoryDifferences) &&
+                  surfacePinScenes(*physics,*ctx,argv[1],30,trajectoryDifferences) &&
+                  surfaceRigidRollback(*physics,*ctx,errors,3) &&
+                  surfaceRigidRollback(*physics,*ctx,errors,15) &&
+                  surfaceRigidRollback(*physics,*ctx,errors,22) &&
+                  surfaceRigidRollback(*physics,*ctx,errors,24) &&
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,0) &&
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,1) &&
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,2) &&

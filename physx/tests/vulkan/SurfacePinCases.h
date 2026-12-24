@@ -8,7 +8,7 @@ static PxFilterFlags floorFilter(PxFilterObjectAttributes,PxFilterData a,PxFilte
     return a.word2 || b.word2 ? PxFilterFlag::eSUPPRESS : PxFilterFlag::eDEFAULT;
 }
 // Cases 5 and 8 are independent repeats of the preceding CUDA captures.
-static bool usesSurfaceGrid(PxU32 kind) { return (kind>=7 && kind<=9) || kind==17; }
+static bool usesSurfaceGrid(PxU32 kind) { return (kind>=7 && kind<=9) || kind==17 || kind==25; }
 static void setupPinnedSurfaceScene(PxSceneDesc& desc,PxU32 mode,PxU32 kind)
 {
     desc.gravity=kind>=3?PxVec3(-1.f,kind==4?-1.f:0,0):PxVec3(0,-1.f,0);
@@ -114,6 +114,39 @@ static PxRigidStatic* addSurfacePlanes(PxPhysics& sdk,PxScene& scene,PxU32 mode,
     if(!shape || (corner && !wall) || !scene.addActor(*rigid)) PX_RELEASE(rigid);
     return rigid;
 }
+#include "CookPrism.h"
+static PxShape* addSurfaceHull(PxPhysics& sdk,PxRigidStatic& rigid,PxMaterial& material,PxU32 mode,PxU32 kind)
+{
+    const PxU32 sides=kind==22?4u:(kind==24?32u:7u);
+    PxVec3 points[64];
+    for(PxU32 i=0;i<sides;++i)
+    {
+        const float angle=PxTwoPi*float(i)/float(sides);
+        points[i]=PxVec3(PxCos(angle),-.5f,PxSin(angle));
+        points[i+sides]=PxVec3(points[i].x,.5f,points[i].z);
+    }
+    PxMeshScale scale(PxVec3(.1875f,.5f,.125f),PxQuat(mode&16?.25f:0.f,PxVec3(0,1,0)));
+    if(sides==4)
+    {
+        for(PxU32 i=0;i<8;++i) points[i]=PxVec3(i&1?.1875f:-.1875f,i&2?.125f:-.125f,i&4?.25f:-.25f);
+        scale=PxMeshScale();
+    }
+    PxConvexMesh* mesh=nullptr;
+    if(sides==32) mesh=cookMaxPrism(sdk,points);
+    else
+    {
+        PxCookingParams params(sdk.getTolerancesScale());
+        params.buildGPUData=true;
+        PxConvexMeshDesc desc;
+        desc.points={points,sizeof(PxVec3),2*sides};
+        desc.flags=PxConvexFlag::eCOMPUTE_CONVEX;
+        mesh=PxCreateConvexMesh(params,desc,sdk.getPhysicsInsertionCallback());
+    }
+    PxShape* shape=mesh && mesh->isGpuCompatible()?
+        PxRigidActorExt::createExclusiveShape(rigid,PxConvexMeshGeometry(mesh,scale),material):nullptr;
+    PX_RELEASE(mesh);
+    return shape;
+}
 static PxRigidStatic* addSurfaceObstacle(PxPhysics& sdk,PxScene& scene,PxU32 mode,PxU32 kind)
 {
     if(kind<6) return addSurfacePlanes(sdk,scene,mode,kind==4);
@@ -123,13 +156,14 @@ static PxRigidStatic* addSurfaceObstacle(PxPhysics& sdk,PxScene& scene,PxU32 mod
     const PxVec3 interior[]={PxVec3(1.25f,1.25f,z),PxVec3(1.5f,1.5f,z),PxVec3(2.f,2.f,z),PxVec3(1.5f,1.515625f,z)};
     const PxQuat q=kind==10?PxQuat(mode&16?.125f:0.f,PxVec3(0,0,1)):PxQuat(PxIdentity);
     const bool box=kind>=15;
-    const PxQuat tilt=kind==16?PxQuat(mode&16?.125f:-.0625f,PxVec3(1,0,0)):q;
+    const PxQuat tilt=kind>=23?PxQuat(PxHalfPi,PxVec3(1,0,0)):kind==16?PxQuat(mode&16?.125f:-.0625f,PxVec3(1,0,0)):q;
     auto* rigid=sdk.createRigidStatic(PxTransform((grid?interior:centers)[(mode>>1)&3],tilt));
     auto* mat=sdk.createMaterial(.375f,(mode&8)?.25f:0,0);
     PxShape* shape=nullptr;
     if(rigid && mat)
     {
-        if(box) shape=PxRigidActorExt::createExclusiveShape(*rigid,PxBoxGeometry(.1875f,.125f,.25f),*mat);
+        if(kind>=22) shape=addSurfaceHull(sdk,*rigid,*mat,mode,kind);
+        else if(box) shape=PxRigidActorExt::createExclusiveShape(*rigid,PxBoxGeometry(.1875f,.125f,.25f),*mat);
         else if(kind==10) shape=PxRigidActorExt::createExclusiveShape(*rigid,PxCapsuleGeometry(.25f,.1875f),*mat);
         else shape=PxRigidActorExt::createExclusiveShape(*rigid,PxSphereGeometry(.25f),*mat);
     }
@@ -140,7 +174,7 @@ static PxRigidStatic* addSurfaceObstacle(PxPhysics& sdk,PxScene& scene,PxU32 mod
 static PxU32 surfaceScenario(PxU32 index)
 {
     if(index<11) return index;
-    const PxU32 scenarios[]={3,6,10,7,15,16,17,15,17};
+    const PxU32 scenarios[]={3,6,10,7,15,16,17,15,17,17,17,22,23,24,25,23,25};
     return scenarios[index-11];
 }
 static PxDeformableElementFilter* filterSurface(PxPhysics& sdk,PxDeformableSurface& actor,PxRigidStatic& rigid,

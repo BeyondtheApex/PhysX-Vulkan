@@ -16,7 +16,7 @@ struct Hook : PxGpuLoadHook
 bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& cpu,PxU32 mode,PxU32 index,FILE* out)
 {
     const PxU32 kind=surfaceScenario(index);
-    const bool filtering=(index>=11 && index<=14) || index>=18;
+    const bool filtering=(index>=11 && index<=14) || (index>=18 && index<=19) || index>=26;
     PxSceneDesc desc(sdk.getTolerancesScale());
     desc.cpuDispatcher=&cpu;
     desc.cudaContextManager=&gpu;
@@ -107,10 +107,10 @@ int main(int argc,char** argv)
     PxU32 kind=PX_MAX_U32;
     if(argc==3)
     {
-        if(argv[2][0]=='1' && argv[2][1]>='0' && argv[2][1]<='9' && !argv[2][2]) kind=10u+PxU32(argv[2][1]-'0');
+        if((argv[2][0]=='1' || argv[2][0]=='2') && argv[2][1]>='0' && argv[2][1]<='9' && !argv[2][2]) kind=10u*PxU32(argv[2][0]-'0')+PxU32(argv[2][1]-'0');
         else if(argv[2][0]>='0' && argv[2][0]<='9' && !argv[2][1]) kind=PxU32(argv[2][0]-'0');
     }
-    bool ok=physics && context && context->contextIsValid() && cpu && kind<=19 && kind!=5 && kind!=8 &&
+    bool ok=physics && context && context->contextIsValid() && cpu && kind<=27 && kind!=20 && kind!=21 && kind!=5 && kind!=8 &&
             !fopen_s(&out,argv[1],"wb");
     for(PxU32 i=0;ok && i<pinModes;++i) ok=run(*physics,*context,*cpu,i,kind,out);
     if(out && std::fclose(out)) ok=false;

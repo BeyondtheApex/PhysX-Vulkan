@@ -407,6 +407,15 @@ $surfacePinReferences = [ordered]@{
     'surface-maskboxnet-v1.ref' = 2523136
     'surface-boxnet-repeat-v1.ref' = 2523136
     'surface-maskboxnet-repeat-v1.ref' = 2523136
+    'surface-hull-v1.ref' = 360448
+    'surface-prism-v1.ref' = 360448
+    'surface-cap-v1.ref' = 360448
+    'surface-hullnet-v1.ref' = 2523136
+    'surface-maskprism-v1.ref' = 360448
+    'surface-maskhullnet-v1.ref' = 2523136
+    'surface-hullnet-repeat-v1.ref' = 2523136
+    'surface-maskhullnet-repeat-v1.ref' = 2523136
+    'surface-cap-repeat-v1.ref' = 360448
 }
 function New-SurfacePinReference {
     $build="$OutputRoot/cuda"
@@ -439,6 +448,15 @@ function New-SurfacePinReference {
             'surface-maskboxnet-v1.ref' {'19'}
             'surface-boxnet-repeat-v1.ref' {'17'}
             'surface-maskboxnet-repeat-v1.ref' {'19'}
+            'surface-hull-v1.ref' {'22'}
+            'surface-prism-v1.ref' {'23'}
+            'surface-cap-v1.ref' {'24'}
+            'surface-hullnet-v1.ref' {'25'}
+            'surface-maskprism-v1.ref' {'26'}
+            'surface-maskhullnet-v1.ref' {'27'}
+            'surface-hullnet-repeat-v1.ref' {'25'}
+            'surface-maskhullnet-repeat-v1.ref' {'27'}
+            'surface-cap-repeat-v1.ref' {'24'}
             default {throw "Unexpected surface reference"}
         }
         & "$bin/surface-pin.exe" $tmp $case

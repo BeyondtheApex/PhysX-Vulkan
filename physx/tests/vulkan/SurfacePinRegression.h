@@ -12,14 +12,17 @@ static bool surfacePinScenes(PxPhysics& sdk,PxVulkanContext& context,const std::
                          "surface-far-v1.ref","surface-capsule-v1.ref",
                          "surface-maskplane-v1.ref","surface-maskball-v1.ref","surface-maskcapsule-v1.ref","surface-masknet-v1.ref",
                          "surface-box-v1.ref","surface-tilt-v1.ref","surface-boxnet-v1.ref","surface-maskbox-v1.ref","surface-maskboxnet-v1.ref",
-                         "surface-boxnet-repeat-v1.ref","surface-maskboxnet-repeat-v1.ref"};
+                         "surface-boxnet-repeat-v1.ref","surface-maskboxnet-repeat-v1.ref",
+                         "surface-hull-v1.ref","surface-prism-v1.ref","surface-cap-v1.ref","surface-hullnet-v1.ref","surface-maskprism-v1.ref","surface-maskhullnet-v1.ref","surface-hullnet-repeat-v1.ref","surface-maskhullnet-repeat-v1.ref","surface-cap-repeat-v1.ref"};
     const char* labels[]={"worldpin","staticpin","offsetpin","floor","corner","cornerrepeat",
                           "ball","net","netrepeat","far","capsule","maskplane","maskball","maskcapsule","masknet",
-                          "box","tilt","boxnet","maskbox","maskboxnet","boxnetrepeat","maskboxnetrepeat"};
+                          "box","tilt","boxnet","maskbox","maskboxnet","boxnetrepeat","maskboxnetrepeat",
+                          "hull","prism","cap","hullnet","maskprism","maskhullnet","hullnetrepeat","maskhullnetrepeat","caprepeat"};
     const PxU32 capture=kind;
-    if(capture==20) kind=17;
-    if(capture==21) kind=19;
-    const bool filtering=(kind>=11 && kind<=14) || kind>=18;
+    if(capture==28) kind=25;
+    if(capture==29) kind=27;
+    if(capture==30) kind=24;
+    const bool filtering=(kind>=11 && kind<=14) || kind==18 || kind==19 || kind==21 || kind>=26;
     kind=surfaceScenario(kind);
     if(kind==5 || kind==8) --kind;
     const auto folder=path.substr(0,path.find_last_of("/\\")+1);
@@ -194,8 +197,10 @@ static bool surfacePinScenes(PxPhysics& sdk,PxVulkanContext& context,const std::
            (kind || identity.peek()==std::char_traits<char>::eof());
 }
 
-static bool surfaceRigidRollback(PxPhysics& sdk,PxVulkanContext& context,Errors& errors,bool box)
+static bool surfaceRigidRollback(PxPhysics& sdk,PxVulkanContext& context,Errors& errors,PxU32 kind)
 {
+    const bool finiteShape=kind!=3;
+    const PxU32 slots=kind==24?5u:4u;
     using F=PxDeformableSurfaceDataFlag;
     struct Host : PxCpuDispatcher
     {
@@ -205,14 +210,13 @@ static bool surfaceRigidRollback(PxPhysics& sdk,PxVulkanContext& context,Errors&
     for(PxU32 mode=0;mode<16;++mode)
     {
         PxVec4 control[18];
-        for(PxU32 trial=0;trial<(box?3u:2u);++trial)
+        for(PxU32 trial=0;trial<(finiteShape?3u:2u);++trial)
         {
             PxSceneDesc desc(sdk.getTolerancesScale());
             desc.cpuDispatcher=&dispatcher;
             desc.filterShader=PxDefaultSimulationFilterShader;
-            const PxU32 kind=box?15u:3u;
             setupPinnedSurfaceScene(desc,mode,kind);
-            desc.gpuDynamicsConfig.maxDeformableSurfaceContacts=box?(trial==2?4:3):1;
+            desc.gpuDynamicsConfig.maxDeformableSurfaceContacts=finiteShape?(trial==2?slots:slots-1):1;
             struct World
             {
                 PxScene* scene;
@@ -234,8 +238,8 @@ static bool surfaceRigidRollback(PxPhysics& sdk,PxVulkanContext& context,Errors&
                 for(PxU32 i=9;i<12;++i) state[i].x+=4.f;
                 if(!PxUploadVulkanSurfaceData(*w.sibling,other,F::eALL)) return false;
             }
-            // Four corners project inside the triangle. No vertex is in range.
-            w.rigid=addSurfaceObstacle(sdk,*w.scene,box?mode&~6u:mode,kind);
+            // Four corners or five reduced contacts project inside the triangle.
+            w.rigid=addSurfaceObstacle(sdk,*w.scene,finiteShape?mode&~6u:mode,kind);
             if(!w.rigid) return false;
             const PxTransform away(PxVec3(-2.f,0,0)),nearby=w.rigid->getGlobalPose();
             auto step=[&](PxU32 expected){
@@ -287,7 +291,9 @@ static bool surfaceRigidRollback(PxPhysics& sdk,PxVulkanContext& context,Errors&
             }
         }
     }
-    std::puts(box?"Surface box rollback: 16 exact fits, 16 overflows and retries verified":
+    std::puts(kind==24?"Surface cap rollback: 16 exact fits, 16 overflows and retries verified":
+              kind==22?"Surface hull rollback: 16 exact fits, 16 overflows and retries verified":
+              kind==15?"Surface box rollback: 16 exact fits, 16 overflows and retries verified":
                   "Surface plane rollback: 16 overflows, public buffers and retry verified");
     return true;
 }

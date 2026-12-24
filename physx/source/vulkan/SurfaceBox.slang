@@ -3,50 +3,8 @@
 // femClothPrimitives.cu, convexTriangle.cuh and contactReduction.cuh.
 // Four independent 16-lane tiles. Workgroup barriers include padded tiles,
 // so neither the subgroup width nor subgroup partitioning affects the result.
-#include "SurfaceRows.slangh"
+#include "SurfaceClip.slangh"
 #include "BoxTopology.slangh"
-// Transform the mesh separately from the translation. The vertex
-// transform rounds the scaled vector before accumulating the cross term.
-float3 localVertex(float4 q,float3 x)
-{
-    float3 v=x*2.f;
-    float m=fma(q.w,q.w,-.5f);
-    float3 first=fma(wedge(q.xyz,v),q.www,v*m);
-    return fma(q.xyz,inner(q.xyz,v).xxx,first);
-}
-struct ClipPlane { float3 u,v,w; };
-ClipPlane frame(float3 n)
-{
-    ClipPlane m;
-    if(abs(n.z)<=.9999f)
-    {
-        float x=-n.y,y=n.x,h=1.f/(1.f+n.z),r=h*x*y;
-        m.u=float3(fma(h*x,x,n.z),r,y);
-        m.v=float3(r,fma(h*y,y,n.z),-x);
-        m.w=float3(-y,x,n.z);
-    }
-    else
-    {
-        float3 u=float3(0,1,-1),v=float3(0,1,0)-n;
-        float f=-2.f/sq(v);
-        float3 g=f*v,k=(-f*inner(u,v))*v;
-        m.u=fma(u,k.xxx,v*g.x)-u*u.x;
-        m.v=fma(u,k.yyy,v*g.y)-u*u.y;
-        m.w=fma(u,k.zzz,v*g.z)-u*u.z;
-        m.u.x+=1; m.v.y+=1; m.w.z+=1;
-    }
-    return m;
-}
-float3 project(ClipPlane m,float3 v)
-{
-    return fma(m.w,v.zzz,fma(m.u,v.xxx,m.v*v.y));
-}
-float3 restore(ClipPlane m,float3 v)
-{
-    return float3(inner(m.u,v),inner(m.v,v),inner(m.w,v));
-}
-struct Selection { uint2 faces; float3 axis; };
-static const uint none=0xffffffffu;
 Selection selectFaces(float3 a,float3 b,float3 c,float3 n,float3 h,float reach)
 {
     Selection s;
@@ -90,38 +48,6 @@ Selection selectFaces(float3 a,float3 b,float3 c,float3 n,float3 h,float reach)
         s.faces=inner(normals[winner.x],s.axis)>inner(normals[winner.y],s.axis)?winner:winner.yx;
     return s;
 }
-bool crossing(float2 a,float2 b,float2 x)
-{
-    if(a.y==b.y || x.y<min(a.y,b.y) || x.y>max(a.y,b.y)) return false;
-    float dy=a.y-b.y;
-    float left=fma(x.y-b.y,a.x-b.x,(b.x+1.1920928955078125e-7f)*dy);
-    return dy>0?left>=x.x*dy:left<=x.x*dy;
-}
-float area(float2 a,float2 b,float2 c)
-{
-    float2 x=a-c,y=b-c;
-    return fma(x.x,y.y,-x.y*y.x);
-}
-bool intersectEdges(float3 a,float3 b,float3 c,float3 d,out float3 x,out float3 y)
-{
-    x=y=0;
-    float h=area(c.xy,d.xy,a.xy),k=area(c.xy,d.xy,b.xy);
-    float f=area(a.xy,b.xy,c.xy),g=area(a.xy,b.xy,d.xy);
-    if(h*k>=0 || f*g>=0) return false;
-    x=fma((b-a),(-h*(1.f/(k-h))).xxx,a);
-    y=fma((d-c),(-f*(1.f/(g-f))).xxx,c);
-    return true;
-}
-float3 barycentric(float3 a,float3 b,float3 c,float3 pt)
-{
-    float3 v=b-a,w=c-a,x=pt-a;
-    float r=sq(v),s=inner(v,w),t=sq(w),m=inner(v,x),k=inner(w,x);
-    float det=fma(r,t,-s*s);
-    precise float2 uv=float2(fma(t,m,-s*k),fma(r,k,-s*m))*(1.f/det);
-    precise float first=1.f-uv.x-uv.y;
-    return float3(first,uv);
-}
-
 // Each tile has four corner tests and twelve possible edge crossings.
 // Use their original order for exact ties, independent of execution order.
 groupshared float4 hit[64];
@@ -192,11 +118,11 @@ void main(uint3 group:SV_GroupID,uint tid:SV_GroupIndex)
     float4 center=asfloat(pins[at]),q=asfloat(pins[at+1]),mat=asfloat(pins[at+2]);
     float3 h=asfloat(pins[at+3].xyz);
     float4 inv=conjugateBox(q);
-    float3 offset=boxRotate(inv,-center.xyz);
-    float3 a=localVertex(inv,state[face.x].xyz)+offset;
-    float3 b=localVertex(inv,state[face.y].xyz)+offset;
-    float3 c=localVertex(inv,state[face.z].xyz)+offset;
-    float3 n=wedge(b-a,c-a);
+    precise float3 offset=boxRotate(inv,-center.xyz);
+    precise float3 a=localVertex(inv,state[face.x].xyz)+offset;
+    precise float3 b=localVertex(inv,state[face.y].xyz)+offset;
+    precise float3 c=localVertex(inv,state[face.z].xyz)+offset;
+    precise float3 n=wedge(b-a,c-a);
     float mag=sq(n);
     if(mag>0) n*=rsqrt(mag);
     if(lane==0)
@@ -224,36 +150,12 @@ void main(uint3 group:SV_GroupID,uint tid:SV_GroupIndex)
         {
             uint k=lane%4;
             float3 corner=corners[polygons[f][k]]*h;
-            float3 start=project(m,corner),pt=0,deltaPos=0;
-            bool inside=false;
-            if(lane<4)
+            float3 next=corners[polygons[f][(k+1)%4]]*h;
+            float4 candidate;
+            if(clipCorner(a,b,c,n,u,v,w,m,lane/4,corner,next,normals[f],center.w,candidate,weights,normal,sep))
             {
-                inside=(crossing(u.xy,v.xy,start.xy)!=crossing(v.xy,w.xy,start.xy))!=crossing(w.xy,u.xy,start.xy);
-                pt=fma(-n,(inner(n,corner)-inner(n,a)).xxx,corner);
-                deltaPos=corner-pt;
-            }
-            else
-            {
-                uint side=lane/4;
-                float3 end=project(m,corners[polygons[f][(k+1)%4]]*h);
-                float3 p0,p1;
-                inside=intersectEdges(start,end,side==1?u:(side==2?v:w),side==1?w:(side==2?u:v),p0,p1);
-                pt=restore(m,p1);
-                deltaPos=restore(m,p0)-pt;
-            }
-            bool positive=inner(deltaPos,normals[f])<0;
-            float len2=sq(deltaPos);
-            if(inside && (!positive || len2<=center.w*center.w))
-            {
-                weights=barycentric(a,b,c,pt);
-                if(all(weights>=-.0001f) && all(weights<=1.0001f))
-                {
-                    precise float magnitude=sqrt(len2);
-                    sep=(positive?1.f:-1.f)*magnitude;
-                    normal=len2>0?deltaPos*((positive?1.f:-1.f)*inverseLength(magnitude)):float3(0);
-                    hit[tid]=float4(pt,sep);
-                    valid[tid]=1;
-                }
+                hit[tid]=candidate;
+                valid[tid]=1;
             }
         }
         GroupMemoryBarrierWithGroupSync();

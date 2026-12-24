@@ -162,7 +162,7 @@ float3 axis(float4 q)
 }
 void roundContact(uint i)
 {
-    if(i>=p.tris*(p.faceShapes-p.boxes)) return;
+    if(i>=p.tris*(p.faceShapes-p.boxes-p.hulls)) return;
     uint j=i%p.tris,k=i/p.tris;
     uint at=shapeBase()+4*(p.planes+k);
     float4 center=asfloat(pins[at]),mat=asfloat(pins[at+2]);

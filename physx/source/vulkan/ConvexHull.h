@@ -24,6 +24,7 @@ public:
     ConvexHulls() : offsets(0) {}
     void clear() { offsets.clear(); records.clear(); }
     PxU32 size() const { return records.size(); }
+    const HullRecord* data() const { return records.begin(); }
 
     bool lookup(const PxConvexMesh* mesh,PxU32& offset) const
     {

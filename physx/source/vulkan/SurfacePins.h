@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "SurfaceMotion.h"
+#include "ConvexHull.h"
 #include "foundation/PxArray.h"
 #include "foundation/PxVec4.h"
 #include "PxDeformableAttachment.h"
@@ -19,12 +20,15 @@ class SurfacePins final : public ComputePass
         float dt,bias;
         PxU32 tgs,refs,first,planes,slots;
         float pen;
-        PxU32 tris,faceShapes,boxes;
+        PxU32 tris,faceShapes,boxes,hulls,hullWords;
     } p={};
     struct Primitive { PxVec4 origin,rotation; float friction; PxU32 mode; float rest,radius; PxVec4 dimensions; };
     struct Face { PxU32 x,y,z; float mu; };
     PxArray<Primitive> planes,roundShapes,boxes;
-    ComputePass boxPass;
+    struct HullInstance { Primitive shape; PxQuat rotation; };
+    ConvexHulls hulls;
+    PxArray<HullInstance> hullShapes;
+    ComputePass boxPass,hullPass;
     PxArray<Face> faces;
     PxArray<float> coefficients;
     PxArray<PxU32> mask;
@@ -33,7 +37,7 @@ class SurfacePins final : public ComputePass
     Buffer data,delta;
     void dispatch(VkCommandBuffer,PxU32 stage,PxU32 count);
 public:
-    explicit SurfacePins(Context& context):ComputePass(context),boxPass(context) {}
+    explicit SurfacePins(Context& context):ComputePass(context),boxPass(context),hullPass(context) {}
     ~SurfacePins() { data.destroy(device); delta.destroy(device); }
     bool capture(NpScene&,NpDeformableSurface&,const PxArray<float>&,const PxArray<SurfaceMaterial>&);
     bool prepare(VkCommandBuffer,NpDeformableSurface&,const SurfaceTime&,Buffer&,Buffer&);
