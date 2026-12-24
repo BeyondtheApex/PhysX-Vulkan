@@ -107,6 +107,9 @@ public:
     {
         const auto* sizes=data.groupElementCounts;
         const auto* ids=data.groupElementIndices;
+        // A rigid actor has no element indices. An omitted count array
+        // and one explicit zero per deformable group both mean the whole
+        // actor. The bounds check below rejects any positive rigid count.
         const PxU32 groups=PxMax(sizes[0].count,sizes[1].count);
         for(PxU32 side=0;side<2;++side)
         {
@@ -148,7 +151,7 @@ static PxDeformableElementFilter* createSurfaceFilter(const PxDeformableElementF
     auto* volume=other && other->getConcreteType()==PxConcreteType::eDEFORMABLE_VOLUME?
         static_cast<NpDeformableVolume*>(other):nullptr;
     if(!other || (!pair && !volume && (!rigidEndpoint(*other) ||
-       data.groupElementCounts[1-side].count || data.groupElementIndices[1-side].count)))
+       data.groupElementIndices[1-side].count)))
     {
         invalid("Expected a surface, volume or rigid endpoint without rigid element indices.");
         return nullptr;
@@ -381,7 +384,7 @@ PxDeformableElementFilter* createVolumeFilter(const PxDeformableElementFilterDat
     {
         if(data.actor[i] && rigidEndpoint(*data.actor[i]))
         {
-            if(rigid || data.groupElementCounts[i].count || data.groupElementIndices[i].count)
+            if(rigid || data.groupElementIndices[i].count)
             {
                 invalid("A rigid endpoint must be paired with a volume and cannot specify elements.");
                 return nullptr;

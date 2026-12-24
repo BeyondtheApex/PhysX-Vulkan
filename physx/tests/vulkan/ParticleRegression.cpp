@@ -81,6 +81,7 @@ struct Errors : PxErrorCallback
 #include "SurfaceSelfRegression.h"
 #include "SurfacePairRegression.h"
 #include "SurfacePinRegression.h"
+#include "FemRigidGroups.h"
 #include "SurfaceMotionRegression.h"
 #include "SurfaceDampingRegression.h"
 #include "SurfaceContactRegression.h"
@@ -258,8 +259,44 @@ struct Batch
         if(record()) return false;
         gpu[3].size=sortedBytes;
         if(pass.record(pass.cmd,g,gpu[0],gpu[1],gpu[2],&gpu[0])) return false;
-        g.y=63;
+        g.y=0;
         if(record()) return false;
+        g.y=PX_MAX_U32;
+        if(record()) return false;
+        g.y=63;
+        // The SDK accepts a non-power-of-two axis. Require sufficient
+        // cell storage and run the accepted case in its own submission.
+        const bool fits=sortedBytes>=4ull*(20ull*c.n+2ull*g.x*g.y*g.z);
+        U alternateStatus=0;
+        if(!fits)
+        {
+            if(record()) return false;
+        }
+        else if(mode==Single)
+        {
+            if(!record()) return false;
+            VkMemoryBarrier barrier={};
+            barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            barrier.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
+            barrier.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+            vkCmdPipelineBarrier(pass.cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 0,1,&barrier,0,nullptr,0,nullptr);
+            const VkBufferCopy status={0,0,4};
+            vkCmdCopyBuffer(pass.cmd,gpu[2].handle,host[2].handle,1,&status);
+            barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+            barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+            vkCmdPipelineBarrier(pass.cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+                                 0,1,&barrier,0,nullptr,0,nullptr);
+            if(!pass.finish() || !pass.begin()) return false;
+            std::memcpy(&alternateStatus,host[2].mapped,4);
+            std::memcpy(host[2].mapped,c.aux.data(),4);
+            // Restore all inputs before starting the original CUDA trace.
+            for(U i=0;i<6;++i)
+            {
+                const VkBufferCopy copy={0,0,bytes[i]};
+                vkCmdCopyBuffer(pass.cmd,host[i].handle,gpu[i].handle,1,&copy);
+            }
+        }
         g.y=c.y();
         if(!record()) return false;
         if(!c.diffuse())
@@ -320,6 +357,7 @@ struct Batch
         vkCmdPipelineBarrier(pass.cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
                              0,1,&b,0,nullptr,0,nullptr);
         if(!pass.finish() || std::memcmp(c.meta.data(),host[1].mapped,bytes[1])) return false;
+        if(fits && mode==Single && std::memcmp(&alternateStatus,host[2].mapped,4)) return false;
         for(U i=0;i<6;++i) std::memcpy(streams[i],host[i].mapped,bytes[i]);
         if(!c.diffuse())
         {
@@ -641,6 +679,7 @@ int main(int argc,char** argv)
                   surfacePinScenes(*physics,*ctx,argv[1],46,trajectoryDifferences) &&
                   surfacePinScenes(*physics,*ctx,argv[1],47,trajectoryDifferences) &&
                   surfacePinScenes(*physics,*ctx,argv[1],48,trajectoryDifferences) &&
+                  femRigidGroups(*physics,*ctx,errors) &&
                   surfaceRigidRollback(*physics,*ctx,errors,3) &&
                   surfaceRigidRollback(*physics,*ctx,errors,15) &&
                   surfaceRigidRollback(*physics,*ctx,errors,22) &&
