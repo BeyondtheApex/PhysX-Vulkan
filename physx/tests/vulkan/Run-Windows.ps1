@@ -302,6 +302,12 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags ParticlePhaseClient particle_phases particle-phases-v1.ref 155520
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_PHASE_DIAGNOSTIC') ParticlePhaseClient particle_phase_switch particle-phase-switch-v1.ref 27648
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags ContactMaskClient contact_mask contact-mask-v1.ref 768
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags ParticleCallbackClient particle_callback_chain particle-callback-chain-v1.ref 117600
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_CALLBACK_RETRY') ParticleCallbackClient particle_callback_retry particle-callback-chain-v1.ref 117600 }
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_CALLBACK_DIAGNOSTIC') ParticleCallbackClient particle_callback_change particle-callback-change-v1.ref 84000
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags SceneLifecycleClient scene_lifecycle scene-lifecycle-v1.ref 10880
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_VOLUME_SDF_MIRROR') VolumeSdfMirror volume_sdf_mirror volume-sdf-mirror-v1.ref 177280
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_ARTICULATION_MASS_FRAME') ArticulationPropertyClient articulation_mass_frames articulation-mass-frames-v1.ref 128000
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248

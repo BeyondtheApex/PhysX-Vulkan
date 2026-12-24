@@ -23,6 +23,16 @@ python -I Validate.py
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
 
+格式 158 加入 `articulation_mass_frames.exe` 和 `articulation-mass-frames-v1.ref`。64 组关节树质心局部姿态、属性延迟上传、Direct 写入与重新入场。
+
+格式 157 加入 `volume_sdf_mirror.exe` 和 `volume-sdf-mirror-v1.ref`。40 个模式覆盖四面体、镜像、逐元素过滤、运动学和动态 SDF，用原始 CUDA 对照并检查未屏蔽顶点的运动方向。
+
+格式 156 加入 `scene_lifecycle.exe` 和 `scene-lifecycle-v1.ref`。18 组刚体和 D6 生命周期、场景迁移和失效索引。
+
+格式 155 加入 `particle_callback_change.exe` 和 `particle-callback-change-v1.ref`。粒子回调切换自碰撞和重入的原版比较，独立修正对照见 ParticleCallbackDiagnostic.zh-CN.md。
+
+格式 154 加入 `particle_callback_chain.exe` 和 `particle-callback-chain-v1.ref`。两种求解器逐帧比较 14 组回调、写速度、相位、重排、平滑和各向异性。`particle_callback_retry.exe` 复用同一原版参考，额外检查预测被拒绝两次、扩容后重新提交。
+
 格式 153 加入 `contact_mask.exe` 和 `contact-mask-v1.ref`。两种求解器切换离散与 CCD 检测标志，分别改变过滤数据、重插和重建管理器，检查 Direct 接触流。
 
 格式 152 加入 `particle_phase_switch.exe` 和 `particle-phase-switch-v1.ref`。八组多缓冲活动数和运行中禁用自碰撞。保留 CUDA 原版 1457 项超差。详见 [独立诊断](ParticlePhaseDiagnostic.zh-CN.md)。

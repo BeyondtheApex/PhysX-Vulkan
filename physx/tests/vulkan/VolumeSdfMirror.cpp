@@ -3,6 +3,7 @@
 #include <PxPhysicsAPI.h>
 #include <extensions/PxDeformableVolumeExt.h>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
@@ -28,6 +29,37 @@ struct Hook : PxGpuLoadHook
 using Context=PxVulkanContext;
 #endif
 
+struct MirrorTrace
+{
+    FILE* file=nullptr;
+    PxU32 samples=0,errors=0,different=0,checks=0,misses=0;
+    float peak=0.f;
+    bool record(const float* data,PxU32 n)
+    {
+        for(PxU32 i=0;i<n;++i) if(!std::isfinite(data[i])) return false;
+#if defined(TEST_VOLUME_SDF_MIRROR) && !defined(TEST_CUDA)
+        float ref[64];
+        if(n>64 || std::fread(ref,sizeof(float),n,file)!=n) return false;
+        for(PxU32 i=0;i<n;++i)
+        {
+            if(!std::isfinite(ref[i])) return false;
+            const float diff=std::abs(ref[i]-data[i]);
+            peak=PxMax(peak,diff);
+            if(std::memcmp(ref+i,data+i,sizeof(float))) ++different;
+            if(diff>1.e-5f)
+            {
+                if(!errors) std::printf("First difference at %u CUDA %.9g Vulkan %.9g\n",samples+i,ref[i],data[i]);
+                ++errors;
+            }
+        }
+#else
+        if(std::fwrite(data,sizeof(float),n,file)!=n) return false;
+#endif
+        samples+=n;
+        return true;
+    }
+};
+
 struct Actor
 {
     PxDeformableVolume* body=nullptr;
@@ -49,7 +81,7 @@ struct Actor
         PX_RELEASE(body);
         PX_RELEASE(asset);
     }
-    bool sample(FILE* file)
+    bool sample(MirrorTrace& trace)
     {
 #ifdef TEST_CUDA
         cuda->acquireContext();
@@ -67,14 +99,15 @@ struct Actor
 #endif
         const auto b=body->getWorldBounds(1.f);
         if(b.isEmpty() || !b.isValid()) return false;
-        for(auto* values:{p,v,c,r}) if(std::fwrite(values,256,1,file)!=1) return false;
+        for(auto* values:{p,v,c,r})
+            for(PxU32 i=0;i<16;++i) if(!trace.record(&values[i].x,4)) return false;
         const float extra[]={b.minimum.x,b.minimum.y,b.minimum.z,b.maximum.x,b.maximum.y,b.maximum.z,
                              body->getWakeCounter(),float(body->isSleeping())};
-        return std::fwrite(extra,sizeof(extra),1,file)==1;
+        return trace.record(extra,8);
     }
 };
 
-bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,PxU32 mode,FILE* file)
+bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,PxU32 mode,MirrorTrace& trace)
 {
     PxSceneDesc desc(sdk.getTolerancesScale());
     desc.gravity=PxVec3(0.f);
@@ -95,7 +128,10 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,PxU32 mode,FILE* 
     // Bit 5 places the leading vertices exactly on the analytical box face.
     // Bits 6-7 select SDF storage and bit 8 selects the solver.
     const PxU32 kind=(mode>>3)&3;
-    const PxVec3 scale(mode&1?-1.25f:1.25f,mode&2?-1.f:1.f,mode&4?-.875f:.875f);
+    // Block 512 scans the positive-scale planar contact from both sides.
+    const bool scan=mode>=512;
+    const float gap=scan?(float(mode&7)-3.f)/512.f:(mode&32?0.f:-.015625f);
+    const PxVec3 scale=scan?PxVec3(1.25f,1.f,.875f):PxVec3(mode&1?-1.25f:1.25f,mode&2?-1.f:1.f,mode&4?-.875f:.875f);
     const PxTransform pose(PxVec3(-1.25f,2.f,0.f));
     struct Obstacle
     {
@@ -191,7 +227,7 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,PxU32 mode,FILE* 
     Ext::allocateAndInitializeHostMirror(*a.body,nullptr,a.p,a.v,a.c,a.r);
 #endif
     if(!a.p || !a.v || !a.c || !a.r) return false;
-    Ext::transform(*a.body,PxTransform(PxVec3(mode&32?0.f:-.015625f,2.f,0.f)),1.f,a.p,a.v,a.c,a.r);
+    Ext::transform(*a.body,PxTransform(PxVec3(gap,2.f,0.f)),1.f,a.p,a.v,a.c,a.r);
     Ext::updateMass(*a.body,100.f,50.f,a.p);
     Ext::copyToDevice(*a.body,PxDeformableVolumeDataFlag::eALL,a.p,a.v,a.c,a.r);
 
@@ -213,12 +249,23 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,PxU32 mode,FILE* 
         if(f==2) PX_RELEASE(filter.item);
         if(kind==2) dynamic->setKinematicTarget(pose);
         PxU32 status=0;
-        if(!world.scene->simulate(1.f/128.f) || !world.scene->fetchResults(true,&status) || status || !a.sample(file)) return false;
+        if(!world.scene->simulate(1.f/128.f) || !world.scene->fetchResults(true,&status) || status || !a.sample(trace)) return false;
+        if(f==0 || f==2)
+        {
+            const float initial=gap;
+            for(PxU32 i=0;i<4;++i)
+            {
+                const bool masked=kind && !f && !(i&1);
+                const float x=a.p[leading[i]].x;
+                ++trace.checks;
+                if(masked?std::abs(x-initial)>1.e-5f:x<=initial) ++trace.misses;
+            }
+        }
         const auto frame=rigid->getGlobalPose();
         const auto v=dynamic?dynamic->getLinearVelocity():PxVec3(0.f);
         const auto w=dynamic?dynamic->getAngularVelocity():PxVec3(0.f);
         const float values[]={frame.p.x,frame.p.y,frame.p.z,frame.q.x,frame.q.y,frame.q.z,frame.q.w,v.x,v.y,v.z,w.x,w.y,w.z};
-        if(std::fwrite(values,sizeof(values),1,file)!=1) return false;
+        if(!trace.record(values,13)) return false;
     }
     return true;
 }
@@ -226,15 +273,25 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,PxU32 mode,FILE* 
 
 int main(int argc,char** argv)
 {
-#ifdef TEST_CUDA
-    if(argc!=3) return 1;
+#ifdef TEST_VOLUME_SDF_MIRROR
+    constexpr int args=2;
 #else
-    if(!regressionDevice::parse(argc,argv,3)) return 1;
+    constexpr int args=3;
 #endif
+#ifdef TEST_CUDA
+    if(argc!=args) return 1;
+#else
+    if(!regressionDevice::parse(argc,argv,args)) return 1;
+#endif
+#ifndef TEST_VOLUME_SDF_MIRROR
     PxU32 mode=0;
     const char* end=argv[2]+std::strlen(argv[2]);
     const auto parsed=std::from_chars(argv[2],end,mode);
-    if(parsed.ec!=std::errc() || parsed.ptr!=end || (mode>=512 || (mode&7))) return 1;
+    if(parsed.ec!=std::errc() || parsed.ptr!=end || (mode>512 || (mode&7))) return 1;
+    const PxU32 blocks[]={mode};
+#else
+    const PxU32 blocks[]={0,8,80,152,264};
+#endif
     PxDefaultAllocator allocator;
     PxDefaultErrorCallback errors;
     auto* base=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,errors);
@@ -254,13 +311,29 @@ int main(int argc,char** argv)
     if(ctx) regressionDevice::report(*ctx);
     bool ok=ctx!=nullptr;
 #endif
-    FILE* file=nullptr;
-    ok=ok && sdk && cpu && !fopen_s(&file,argv[1],"wbx");
-    for(PxU32 i=0;ok && i<8;++i) ok=test(*sdk,*ctx,*cpu,mode+i,file);
-    if(file && std::fclose(file)) ok=false;
+    MirrorTrace trace;
+#if defined(TEST_VOLUME_SDF_MIRROR) && !defined(TEST_CUDA)
+    const char* access="rb";
+#else
+    const char* access="wbx";
+#endif
+    ok=ok && sdk && cpu && !fopen_s(&trace.file,argv[1],access);
+    for(PxU32 block:blocks)
+        for(PxU32 i=0;ok && i<8;++i) ok=test(*sdk,*ctx,*cpu,block+i,trace);
+#if defined(TEST_VOLUME_SDF_MIRROR) && !defined(TEST_CUDA)
+    if(ok && (std::fgetc(trace.file)!=EOF || std::ferror(trace.file))) ok=false;
+#endif
+    if(trace.file && std::fclose(trace.file)) ok=false;
+    std::printf("Mirror SDF full: %u components, %u outliers, peak %.9g, %u bit differences\n",
+                trace.samples,trace.errors,trace.peak,trace.different);
+    std::printf("Mirror geometry %u checks, %u failures\n",trace.checks,trace.misses);
     PX_RELEASE(cpu);
     PX_RELEASE(ctx);
     PX_RELEASE(sdk);
     base->release();
+#if defined(TEST_VOLUME_SDF_MIRROR) && !defined(TEST_CUDA)
+    return !ok?1:trace.errors || trace.misses?2:0;
+#else
     return ok?0:1;
+#endif
 }

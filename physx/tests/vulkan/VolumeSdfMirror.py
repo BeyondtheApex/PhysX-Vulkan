@@ -110,12 +110,13 @@ def geometry(data, leading, start):
     # The box spans x in [-2.5,0] for every sign pattern. On the first
     # step an unfiltered leading vertex must move toward positive x.
     # On frame 2 the release makes all four query vertices active.
-    initial = 0.0 if start & 32 else -.015625
     filtered = (start >> 3) & 3
     failures = []
-    samples = []
+    samples, velocity = [], []
     for i in range(COUNT):
+        initial = (i-3)/512 if start==512 else (0.0 if start & 32 else -.015625)
         ids = leading[start+i]
+        velocity.append([data[STRIDE*FRAMES*i+64+4*v] for v in ids])
         for f in (0,2):
             base = STRIDE*(FRAMES*i+f)
             x = [data[base+4*v] for v in ids]
@@ -124,7 +125,7 @@ def geometry(data, leading, start):
                 masked = filtered and not f and j in (0,2)
                 if (abs(p-initial) > 1e-5 if masked else p <= initial):
                     failures.append([start+i,f,j,p])
-    return dict(failures=failures, leading_x=samples)
+    return dict(failures=failures, leading_x=samples, first_vx=velocity)
 
 
 def main():
@@ -137,8 +138,8 @@ def main():
     p.add_argument('--blocks', type=int, nargs='+', default=[8])
     p.add_argument('--zero', action='store_true', help='also capture a separate CUDA zero-normal control')
     args = p.parse_args()
-    if any(n < 0 or n >= 512 or n % 8 for n in args.blocks) or len(set(args.blocks)) != len(args.blocks):
-        p.error('Use unique multiples of eight in [0,504]')
+    if any(n < 0 or n > 512 or n % 8 for n in args.blocks) or len(set(args.blocks)) != len(args.blocks):
+        p.error('Use unique multiples of eight in [0,512]')
     dest = args.output.resolve()
     dest.mkdir(parents=True)
     build_client(args.cuda.resolve(), dest / 'stock', True)
