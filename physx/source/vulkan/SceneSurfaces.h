@@ -9,6 +9,8 @@ namespace vk {
 class SceneSurfaces
 {
     struct Frame;
+    struct Group;
+    Group* group=nullptr;
     Frame* frame=nullptr;
 public:
     SceneSurfaces()=default;
@@ -17,7 +19,7 @@ public:
     ~SceneSurfaces();
     void remove(NpDeformableSurface&);
     bool capture(NpScene&,NpDeformableSurface&,bool tgs,float dt);
-    bool active() const { return frame!=nullptr; }
+    bool active() const { return frame || group; }
     bool run(PxU32& error);
 };
 } }

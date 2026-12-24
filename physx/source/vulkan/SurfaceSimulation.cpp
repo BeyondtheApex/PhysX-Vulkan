@@ -51,20 +51,37 @@ void SurfaceSimulation::complete()
     upload.destroy(ctx.device);
 }
 
-bool SurfaceSimulation::record(VkCommandBuffer cmd,const SurfaceTime& time,PxU32 iterations,PxU32 updates,
-                               PxU32 substeps,float filter,
-                               Buffer& state,Buffer& status)
+bool SurfaceSimulation::begin(VkCommandBuffer cmd,const SurfaceTime& time,PxU32 iterations,PxU32 updates,
+                              float filter,Buffer& state,Buffer& status)
 {
     const bool tgs=(time.flags&SurfaceTime::Tgs)!=0;
     if(!iterations || !vertices || time.n!=vertices || (tgs && iterations!=time.steps) ||
        !motion.prepare(cmd,time,state,status) || (!tgs && !motion.bounds(updates,status))) return false;
     const float dt=tgs?time.dt/float(iterations):time.dt;
-    const PxU32 period=updates?1+(iterations-1)/updates:0;
     if(single.active() && !membrane.prepare(cmd,single.plan,tgs,dt,state,single.work,status)) return false;
     if(combined.active() && !shared.prepare(cmd,combined.plan,2+PxU32(tgs),dt,state,combined.work,status)) return false;
     if(extra.active() && !bending.prepare(cmd,extra.plan,PxU32(tgs),dt,state,extra.work,status)) return false;
     if(collision.enabled() && !collision.prepare(cmd,state,status,dt,time.offset,filter)) return false;
     if(!damping.prepare(cmd,vertices,triangles,pairs,dt,state,model,delta,status)) return false;
+    return true;
+}
+bool SurfaceSimulation::energy(bool damp)
+{
+    for(auto end:single.ends) if(!membrane.partition(end)) return false;
+    for(auto end:combined.ends) if(!shared.partition(end)) return false;
+    if(combined.active() && !shared.average()) return false;
+    for(auto end:extra.ends) if(!bending.partition(end)) return false;
+    if(extra.active() && !bending.average()) return false;
+    if(damp && (!damping.plane() || !damping.bend() || !damping.apply())) return false;
+    return true;
+}
+bool SurfaceSimulation::record(VkCommandBuffer cmd,const SurfaceTime& time,PxU32 iterations,PxU32 updates,
+                               PxU32 substeps,float filter,
+                               Buffer& state,Buffer& status)
+{
+    const bool tgs=(time.flags&SurfaceTime::Tgs)!=0;
+    if(!begin(cmd,time,iterations,updates,filter,state,status)) return false;
+    const PxU32 period=updates?1+(iterations-1)/updates:0;
     for(PxU32 i=0;i<iterations;++i)
     {
         if(tgs && (!motion.advance(period && i%period==0) || !motion.updateHistory() || !motion.bounds(updates,status))) return false;
@@ -73,12 +90,7 @@ bool SurfaceSimulation::record(VkCommandBuffer cmd,const SurfaceTime& time,PxU32
             if(tgs || i==0) collision.update();
             if(!collision.solve(substeps)) return false;
         }
-        for(auto end:single.ends) if(!membrane.partition(end)) return false;
-        for(auto end:combined.ends) if(!shared.partition(end)) return false;
-        if(combined.active() && !shared.average()) return false;
-        for(auto end:extra.ends) if(!bending.partition(end)) return false;
-        if(extra.active() && !bending.average()) return false;
-        if((tgs || i+1==iterations) && (!damping.plane() || !damping.bend() || !damping.apply())) return false;
+        if(!energy(tgs || i+1==iterations)) return false;
     }
     return motion.finalize();
 }

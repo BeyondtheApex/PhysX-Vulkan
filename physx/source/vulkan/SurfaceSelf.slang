@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // femClothClothMidPhase.cu and FEMClothConstraintPrep.cu
 #include "SurfaceDistance.slangh"
-struct Push { uint n,tris,capacity,leaves,stage,first,count,row; float distance,filterSq; };
+struct Push { uint n,tris,capacity,leaves,stage,first,count,row; float distance,filterSq; uint actors,tgs; };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] StructuredBuffer<float4> state;
 // Cooked faces with edge ownership masks, then binary heap of refitted boxes.
@@ -48,19 +48,53 @@ void emit(uint4 ids,uint type)
     }
     candidates[type*p.capacity+slot]=ids;
 }
-void vertexTriangle(uint vertex,uint3 tri)
+// The vertex owner map follows the contact solver's per-vertex properties.
+// Each actor entry contains offset, filter, active edge faces, self flag,
+// previous broad phase bounds, refresh request and an activity bit.
+uint owner(uint vertex) { return status[17+2*p.n+vertex]; }
+uint entry(uint actor) { return 17+3*p.n+12*actor; }
+bool acceptPair(uint x,uint y,bool edge,out float distance,out float filterSq)
+{
+    distance=p.distance;
+    filterSq=p.filterSq;
+    if(p.actors==0) return !edge || x>y;
+    uint v=edge?tree[x].x:x;
+    uint a=owner(v),b=owner(tree[y].x);
+    uint i=entry(a),j=entry(b);
+    distance=asfloat(status[i])+asfloat(status[j]);
+    if(a==b)
+    {
+        filterSq=asfloat(status[i+1]);
+        return status[i+3]!=0 && (!edge || x>y);
+    }
+    uint mask=entry(p.actors)+a*((p.actors+31)/32)+(b>>5);
+    if((status[mask]&(1u<<(b&31)))!=0) return false;
+    // Query the actor with fewer active edge faces. Equal counts keep
+    // the pair order of the broad phase, newest shape first.
+    if(edge && (status[i+2]>status[j+2] || (status[i+2]==status[j+2] && a<b))) return false;
+    if(p.tgs!=0)
+    {
+        [unroll] for(uint k=0;k<3;++k)
+            if(asfloat(status[i+4+k])>asfloat(status[j+7+k])+distance ||
+               asfloat(status[j+4+k])>asfloat(status[i+7+k])+distance) return false;
+    }
+    filterSq=-1.f;
+    return true;
+}
+void vertexTriangle(uint vertex,uint3 tri,float distance,float filterSq)
 {
     if(any(tri==vertex)) return;
     float3 v=position(vertex),a=position(tri.x),b=position(tri.y),c=position(tri.z);
     float d=sq(v-nearest(v,a,b,c));
-    if(!(d<p.distance*p.distance && d>1.e-14f)) return;
+    if(!(d<distance*distance && d>1.e-14f)) return;
+    if(filterSq<0) { emit(uint4(vertex,tri),0); return; }
     v=rest(vertex);
     a=rest(tri.x);
     b=rest(tri.y);
     c=rest(tri.z);
-    if(min(sq(v-a),min(sq(v-b),sq(v-c)))<=p.filterSq) return;
+    if(min(sq(v-a),min(sq(v-b),sq(v-c)))<=filterSq) return;
     uint4 ids=uint4(vertex,tri);
-    if(!(sq(v-nearest(v,a,b,c))>p.filterSq)) ids.x|=0x80000000u;
+    if(!(sq(v-nearest(v,a,b,c))>filterSq)) ids.x|=0x80000000u;
     emit(ids,0);
 }
 float endpoint(float3 x,float3 a,float3 b)
@@ -70,16 +104,16 @@ float endpoint(float3 x,float3 a,float3 b)
     float t=m>0?saturate(inner(edge,x-a)/m):.5f;
     return sq(x-fma(b,t.xxx,a*(1.f-t)));
 }
-bool validRestEdges(uint4 ids)
+bool validRestEdges(uint4 ids,float filterSq)
 {
     float3 a=rest(ids.x),b=rest(ids.y),c=rest(ids.z),d=rest(ids.w);
     float2 st;
     float m;
     if(lineLine(a,b,c,d,st,m) && (any(st<0) || any(st>1)))
         m=min(min(endpoint(a,c,d),endpoint(b,c,d)),min(endpoint(c,a,b),endpoint(d,a,b)));
-    return m>p.filterSq;
+    return m>filterSq;
 }
-void edgeEdge(uint4 first,uint4 second)
+void edgeEdge(uint4 first,uint4 second,float distance,float filterSq)
 {
     for(uint i=0;i<3;++i)
     {
@@ -93,10 +127,11 @@ void edgeEdge(uint4 first,uint4 second)
             float2 st;
             float m;
             if(!lineLine(position(ids.x),position(ids.y),position(ids.z),position(ids.w),st,m) ||
-               any(st<1.e-6f) || any(st>1.f-1.e-6f) || !(m<p.distance*p.distance && m>1.e-14f)) continue;
+               any(st<1.e-6f) || any(st>1.f-1.e-6f) || !(m<distance*distance && m>1.e-14f)) continue;
+            if(filterSq<0) { emit(ids,1); continue; }
             float3 a=rest(ids.x),b=rest(ids.y),c=rest(ids.z),d=rest(ids.w);
-            if(min(min(sq(a-c),sq(b-c)),min(sq(a-d),sq(b-d)))<=p.filterSq) continue;
-            if(!validRestEdges(ids)) ids.x|=0x80000000u;
+            if(min(min(sq(a-c),sq(b-c)),min(sq(a-d),sq(b-d)))<=filterSq) continue;
+            if(!validRestEdges(ids,filterSq)) ids.x|=0x80000000u;
             emit(ids,1);
         }
     }
@@ -120,8 +155,10 @@ void query(uint i,bool edge)
         if(t>=p.tris) return;
         uint vertex=lane/p.leaves;
         float3 x=position(vertex);
-        if(all(upper(p.leaves+t)>=x-p.distance) && all(lower(p.leaves+t)<=x+p.distance))
-            vertexTriangle(vertex,tree[t].xyz);
+        float dist,filter;
+        if(all(upper(p.leaves+t)>=x-p.distance) && all(lower(p.leaves+t)<=x+p.distance) &&
+           acceptPair(vertex,t,false,dist,filter))
+            vertexTriangle(vertex,tree[t].xyz,dist,filter);
         return;
     }
     uint4 tri=0;
@@ -129,7 +166,7 @@ void query(uint i,bool edge)
     if(edge)
     {
         tri=tree[i];
-        if(tri.w==0 || i==0) return;
+        if(tri.w==0 || (i==0 && p.actors==0)) return;
         a=lower(p.leaves+i)-p.distance;
         b=upper(p.leaves+i)+p.distance;
     }
@@ -145,10 +182,11 @@ void query(uint i,bool edge)
         {
             if(node<p.leaves) { node*=2; continue; }
             uint t=node-p.leaves;
-            if(t<p.tris)
+            float dist,filter;
+            if(t<p.tris && acceptPair(i,t,edge,dist,filter))
             {
-                if(!edge) vertexTriangle(i,tree[t].xyz);
-                else if(i>t) edgeEdge(tri,tree[t]);
+                if(!edge) vertexTriangle(i,tree[t].xyz,dist,filter);
+                else edgeEdge(tri,tree[t],dist,filter);
             }
         }
         node=skip(node);
@@ -158,7 +196,18 @@ void query(uint i,bool edge)
 void main(uint3 id:SV_DispatchThreadID)
 {
     uint i=id.x+p.row*id.y;
-    if(i>=p.count || status[3]==0) return;
+    if(i>=p.count) return;
+    if(p.stage==3)
+    {
+        if(status[entry(i)+10]!=0) InterlockedOr(status[3],1);
+        return;
+    }
+    if(status[3]==0) return;
+    if(p.stage==4)
+    {
+        if(i==0) { status[4]=0; status[5]=0; }
+        return;
+    }
     if(p.stage==0) refit(i);
     else query(i,p.stage==2);
 }

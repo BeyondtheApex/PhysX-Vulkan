@@ -3014,7 +3014,7 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 			syncMaterialEvents();
 			if(mDeformableSurfaces.size())
 			{
-				if(mDeformableSurfaces.size()!=1 || mDeformableVolumes.size() || mArticulations.size() ||
+				if(mDeformableVolumes.size() || mArticulations.size() ||
 				   mPBDParticleSystems.size() || mRigidStatics.size() || mRigidDynamics.size())
 					return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan surface coupling is not connected.");
 				auto& actor = static_cast<NpDeformableSurface&>(*mDeformableSurfaces.getEntries()[0]);

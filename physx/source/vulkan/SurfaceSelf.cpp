@@ -43,7 +43,7 @@ bool SurfaceSelf::build(VkCommandBuffer commands,PxU32 n,const SurfaceTopology& 
     vkCmdCopyBuffer(commands,upload.handle,tree.handle,1,&faces);
     vkCmdCopyBuffer(commands,upload.handle,control.handle,1,&material);
     sync(commands);
-    p={n,triangles,capacity,leaves,0,0,0,0,0,0};
+    p={n,triangles,capacity,leaves,0,0,0,0,0,0,0,0};
     return true;
 }
 bool SurfaceSelf::prepare(VkCommandBuffer commands,Buffer& state,Buffer& control,float dt,float offset,float filter)

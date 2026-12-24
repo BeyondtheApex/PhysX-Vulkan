@@ -353,6 +353,25 @@ function New-SurfaceSceneReference {
     [IO.File]::Move($tmp,$file,$true)
 }
 
+$surfacePairReferences = [ordered]@{
+    'surface-pair-v1.ref' = 720896
+    'surface-pair-near-v1.ref' = 720896
+}
+function New-SurfacePairReference {
+    $build="$OutputRoot/cuda"
+    $bin=(Get-ChildItem "$build/lib/bin/*/release/PhysXCommon_64.dll").DirectoryName
+    cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG "/I$Workspace/upstream/PhysX/physx/include" "$PSScriptRoot/SurfacePairReference.cpp" "/Fo$build/surface-pair.obj" "/Fe$bin/surface-pair.exe" /link "/LIBPATH:$bin" PhysXCooking_64.lib PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXExtensions_static_64.lib
+    if($LASTEXITCODE){throw 'CUDA surface pair collision build failed'}
+    foreach($entry in $surfacePairReferences.GetEnumerator()) {
+        $file=Join-Path $build $entry.Key
+        $tmp="$file.$([guid]::NewGuid().ToString('N')).partial"
+        $case=if($entry.Key -like '*-near-*'){'1'}else{'0'}
+        & "$bin/surface-pair.exe" $tmp $case
+        if($LASTEXITCODE -or (Get-Item -LiteralPath $tmp).Length -ne $entry.Value){throw "CUDA surface pair capture failed: $file"}
+        [IO.File]::Move($tmp,$file,$true)
+    }
+}
+
 $surfaceSelfReferences = [ordered]@{
     'surface-self-v1.ref' = 327680
     'surface-grid-v1.ref' = 917504
@@ -501,7 +520,7 @@ function Invoke-ParticleRegression {
     if(!(Test-Path -LiteralPath $reportsRef -PathType Leaf) -or (Get-Item $reportsRef).Length -ne 24576) {
         throw "Missing or truncated CUDA volume reports: $reportsRef"
     }
-    foreach($entry in $surfaceSelfReferences.GetEnumerator()) {
+    foreach($entry in ($surfaceSelfReferences+$surfacePairReferences).GetEnumerator()) {
         $file=Join-Path (Split-Path -Parent $primitiveRef) $entry.Key
         if(!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item $file).Length -ne $entry.Value){
             throw "Missing or truncated CUDA surface self collision: $file"
@@ -1169,6 +1188,7 @@ if (!$VulkanOnly) {
     New-ParticleReference
     New-SurfaceSceneReference
     New-SurfaceSelfReference
+    New-SurfacePairReference
     foreach($kind in $surfaceBytes.Keys) { New-SurfaceReference $kind }
     New-VolumeReference Motion
     New-VolumeReference Elastic

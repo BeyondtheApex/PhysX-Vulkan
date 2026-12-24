@@ -79,6 +79,7 @@ struct Errors : PxErrorCallback
 #include "SurfaceTopologyRegression.h"
 #include "SurfaceSceneRegression.h"
 #include "SurfaceSelfRegression.h"
+#include "SurfacePairRegression.h"
 #include "SurfaceMotionRegression.h"
 #include "SurfaceDampingRegression.h"
 #include "SurfaceContactRegression.h"
@@ -581,6 +582,8 @@ int main(int argc,char** argv)
                   surfaceMembrane(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   surfaceTopology(*physics,static_cast<vk::Context&>(*ctx)) &&
                   surfaceScenes(*physics,*ctx,argv[1]) &&
+                  surfacePairScenes(*physics,*ctx,argv[1],false) &&
+                  surfacePairScenes(*physics,*ctx,argv[1],true) &&
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,0) &&
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,1) &&
                   surfaceSelfScenes(*physics,*ctx,argv[1],trajectoryDifferences,2) &&

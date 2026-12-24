@@ -35,6 +35,9 @@ public:
     ~SurfaceSimulation();
     bool build(VkCommandBuffer,PxU32,const SurfaceTopology&,PxU32 capacity,Buffer& status);
     void complete();
+    SurfaceMotion& integrator() { return motion; }
+    bool begin(VkCommandBuffer,const SurfaceTime&,PxU32 iterations,PxU32 updates,float filter,Buffer&,Buffer&);
+    bool energy(bool damp);
     bool record(VkCommandBuffer,const SurfaceTime&,PxU32 iterations,PxU32 updates,
                 PxU32 substeps,float filter,Buffer& state,Buffer& status);
 };

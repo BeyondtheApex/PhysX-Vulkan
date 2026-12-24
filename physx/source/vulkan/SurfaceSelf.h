@@ -9,6 +9,7 @@ class SurfaceSelf final : public ComputePass
     {
         PxU32 n,tris,capacity,leaves,stage,first,count,row;
         float distance,filterSq;
+        PxU32 actors,tgs;
     } p={};
     Buffer tree,upload,pairs,delta;
     SurfaceContact response;
@@ -21,6 +22,7 @@ public:
     bool build(VkCommandBuffer,PxU32 vertices,const SurfaceTopology&,PxU32 capacity,Buffer& status);
     void complete() { upload.destroy(device); }
     bool prepare(VkCommandBuffer,Buffer& state,Buffer& status,float dt,float offset,float filter);
+    void requests(PxU32 actors,bool tgs) { p.actors=actors; p.tgs=PxU32(tgs); dispatch(3,actors); dispatch(4,1); }
     void update();
     bool solve(PxU32 steps);
 };
