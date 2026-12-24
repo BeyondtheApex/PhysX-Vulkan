@@ -169,7 +169,7 @@ void applyLinear(inout State a, inout State b, float3 axis, float delta, float4 
 }
 
 // A Vulkan implementation may lower sqrt(x) to x*rsqrt(x). Recover the
-// rounding residual for the joint break threshold.
+// rounding residual for cone projection and the joint break threshold.
 float frictionLength(float squared)
 {
     precise float estimate = sqrt(squared);
@@ -244,9 +244,16 @@ void solvePatch(uint h,inout State a,inout State b,float2 refs,bool marking)
             float ix = frictionImpulse(x,a,b,t0.xyz,refs,bias,false);
             float iy = frictionImpulse(y,a,b,t1.xyz,refs,bias,false);
             precise float squared = mad(ix,ix,iy*iy);
-            // Match the link solver. Keep the rounded length separate from
-            // the reciprocal before projecting the friction impulse.
+#ifdef TGS_JOINTS
+            // Mixed graphs forward contact velocities into joint rows. Split
+            // velocities scale with the slab count, amplifying a one-ulp
+            // length error before reduction. Correct the root on this path.
+            precise float magnitude = frictionLength(squared);
+#else
+            // Pure contacts use the link solver's native square root and
+            // a separate reciprocal, as in the ordinary CUDA projection.
             precise float magnitude = sqrt(squared);
+#endif
             if (magnitude > staticLimit) {
                 precise float ratio = min(dynamicLimit,magnitude)*(1.0/max(magnitude,1.17549435e-38));
                 ix *= ratio;
