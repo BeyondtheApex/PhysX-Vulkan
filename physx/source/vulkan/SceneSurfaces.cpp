@@ -182,9 +182,9 @@ struct SceneSurfaces::Frame : public PxUserAllocated
             std::memcpy(next->faces.begin(),topology.damping.begin(),16ull*topology.triangles);
             for(PxU32 j=0;j<topology.triangles;++j)
                 next->activeEdges+=PxU32(next->faces[4*j+3]!=0);
-            next->contact.swap(topology.contact);
             rebuilt=true;
         }
+        next->contact.swap(topology.contact);
         next->materials.swap(values);
         next->flatten=flatten;
         next->capacity=capacity;
@@ -202,6 +202,7 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         collide=self;
         if(!plan(scene,shape,core.surfaceFlags.isSet(PxDeformableSurfaceFlag::eENABLE_FLATTENING),self))
             return reject("failed to build topology or resolve scene material bindings.");
+        if(!solver->simulation.capture(scene,actor,solver->contact)) return reject("surface rigid contacts unavailable.");
         const bool every=tgs && scene.getFlags().isSet(PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS);
         const auto gravity=scene.getScScene().getGravity();
         iterations=core.solverIterationCounts&255u;
@@ -258,6 +259,7 @@ struct SceneSurfaces::Frame : public PxUserAllocated
     }
     void publish()
     {
+        solver->simulation.publish();
         wake=status.wake;
         state.bounds=stepBounds;
         if(!disableSleep && status.changed) state.completed=wake>0?SurfaceActor::Wake:SurfaceActor::Sleep;
@@ -558,7 +560,14 @@ struct SceneSurfaces::Group : PxUserAllocated
         std::memcpy(&error,pool->report.mapped,4);
         if(error) return false;
         // Do not publish any actor if a sibling reported a device error.
-        for(auto* f:frames) if(!f->check(error)) return false;
+        for(auto* f:frames)
+        {
+            PxU32 reason=0;
+            if(f->check(reason)) continue;
+            if(reason!=SceneSurfaces::ContactOverflow) { error=reason; return false; }
+            error=reason;
+        }
+        if(error) return false;
         if(!pass.begin()) return false;
         for(auto* f:frames)
             if(!f->state.transfer(pass.cmd,f->work,Field::ePOSITION_INVMASS|Field::eVELOCITY,false)) return false;
@@ -617,5 +626,17 @@ bool SceneSurfaces::capture(NpScene& scene,NpDeformableSurface& actor,bool tgs,f
     }
     return &frame->actor==&actor && frame->prepare(scene,tgs,dt);
 }
-bool SceneSurfaces::run(PxU32& error) { return group?group->run(error):(frame && frame->run(error)); }
+bool SceneSurfaces::run(PxU32& error)
+{
+    const bool ok=group?group->run(error):(frame && frame->run(error));
+    if(!ok && error==SceneSurfaces::ContactOverflow)
+    {
+        // A fresh capture gathers the original public arrays and rebuilds contact history.
+        PX_DELETE(group);
+        group=nullptr;
+        PX_DELETE(frame);
+        frame=nullptr;
+    }
+    return ok;
+}
 } }

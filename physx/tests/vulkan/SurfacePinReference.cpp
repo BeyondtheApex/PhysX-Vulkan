@@ -19,11 +19,11 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& cpu,PxU32 mod
     desc.cpuDispatcher=&cpu;
     desc.cudaContextManager=&gpu;
     desc.filterShader=PxDefaultSimulationFilterShader;
-    setupPinnedSurfaceScene(desc,mode);
+    setupPinnedSurfaceScene(desc,mode,kind);
     auto* scene=sdk.createScene(desc);
     auto* actor=sdk.createDeformableSurface(gpu);
     PxVec4 state[9];
-    bool ok=scene && actor && setupPinnedSurface(sdk,*actor,*scene,mode,state);
+    bool ok=scene && actor && setupPinnedSurface(sdk,*actor,*scene,mode,state,kind);
     const PxU32 n=3;
     auto transfer=[&](bool upload){
         gpu.acquireContext();
@@ -41,15 +41,26 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& cpu,PxU32 mod
         return valid;
     };
     ok=ok && transfer(true);
-    auto* rigid=kind?sdk.createRigidStatic(kind==2?pinStaticPose(false):PxTransform(PxIdentity)):nullptr;
-    if(kind) ok=ok && rigid && scene->addActor(*rigid);
-    auto* link=ok?anchorSurface(sdk,*actor,mode,rigid):nullptr;
-    ok=ok && link;
+    const bool plane=kind>=3;
+    PxRigidStatic* rigid=nullptr;
+    if(plane && ok)
+    {
+        rigid=addSurfacePlanes(sdk,*scene,mode,kind==4);
+        ok=rigid!=nullptr;
+    }
+    else if(kind)
+    {
+        rigid=sdk.createRigidStatic(kind==2?pinStaticPose(false):PxTransform(PxIdentity));
+        ok=ok && rigid && scene->addActor(*rigid);
+    }
+    const bool attached=!plane || (mode&64);
+    auto* link=ok && attached?anchorSurface(sdk,*actor,mode,plane?nullptr:rigid):nullptr;
+    ok=ok && (!attached || link);
     for(PxU32 f=0;ok && f<pinFrames;++f)
     {
         if(kind==2 && f==2) rigid->setGlobalPose(pinStaticPose(true));
-        if(f==4 && (mode&32)) link->updatePose(PxTransform(PxVec3(0,.00390625f,0)));
-        if(f==8 && (mode&64)) PX_RELEASE(link);
+        if(!plane && f==4 && (mode&32)) link->updatePose(PxTransform(PxVec3(0,.00390625f,0)));
+        if(!plane && f==8 && (mode&64)) PX_RELEASE(link);
         scene->simulate(1.f/64.f);
         ok=scene->fetchResults(true) && transfer(false);
         if(!ok) break;
@@ -80,7 +91,7 @@ int main(int argc,char** argv)
     auto* cpu=PxDefaultCpuDispatcherCreate(2);
     FILE* out=nullptr;
     bool ok=physics && context && context->contextIsValid() && cpu && argc==3 && argv[2][0]>='0' &&
-            argv[2][0]<='2' && !argv[2][1] && !fopen_s(&out,argv[1],"wb");
+            argv[2][0]<='4' && !argv[2][1] && !fopen_s(&out,argv[1],"wb");
     for(PxU32 i=0;ok && i<pinModes;++i) ok=run(*physics,*context,*cpu,i,PxU32(argv[2][0]-'0'),out);
     if(out && std::fclose(out)) ok=false;
     if(cpu) cpu->release();

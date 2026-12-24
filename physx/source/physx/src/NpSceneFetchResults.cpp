@@ -6,6 +6,7 @@
 #include "NpScene.h"
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "NpDeformableVolume.h"
+#include "vulkan/SceneDynamics.h"
 #include "NpDeformableSurface.h"
 #endif
 #include "NpRigidStatic.h"
@@ -227,7 +228,13 @@ bool NpScene::fetchResults(bool block, PxU32* errorState)
 		PX_PROFILE_STOP_CROSSTHREAD("Basic.simulate", getContextId());
 
 		if(errorState)
+		{
 			*errorState = 0;
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+			if(mScene.isUsingVulkanDynamics() && vk::surfaceCapacityExceeded(*mScene.getDynamicsContext()))
+				*errorState = PxU32(PxErrorCode::eINTERNAL_ERROR);
+#endif
+		}
 
 #if PX_SUPPORT_OMNI_PVD
 		OmniPvdPxSampler* omniPvdSampler = NpPhysics::getInstance().mOmniPvdSampler;
@@ -668,7 +675,13 @@ void NpScene::fetchResultsFinish(PxU32* errorState)
 		fetchResultsPostContactCallbacks();
 
 		if (errorState)
+		{
 			*errorState = 0;
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+			if(mScene.isUsingVulkanDynamics() && vk::surfaceCapacityExceeded(*mScene.getDynamicsContext()))
+				*errorState = PxU32(PxErrorCode::eINTERNAL_ERROR);
+#endif
+		}
 
 		PX_PROFILE_STOP_CROSSTHREAD("Basic.fetchResults", getContextId());
 		PX_PROFILE_STOP_CROSSTHREAD("Basic.simulate", getContextId());

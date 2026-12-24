@@ -13,6 +13,7 @@ class SceneSurfaces
     Group* group=nullptr;
     Frame* frame=nullptr;
 public:
+    static constexpr PxU32 ContactOverflow=0x4000u; // SurfacePins.slang
     SceneSurfaces()=default;
     SceneSurfaces(const SceneSurfaces&)=delete;
     SceneSurfaces& operator=(const SceneSurfaces&)=delete;

@@ -3022,8 +3022,16 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 				   mPBDParticleSystems.size() || mRigidDynamics.size())
 					return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan surface coupling is not connected.");
 				for(const auto* fixed:mRigidStatics)
-					if(fixed->getNbShapes())
-						return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Surface contacts with static shapes are not connected.");
+				{
+					const auto& shapes=fixed->getShapeManager();
+					for(PxU32 i=0;i<shapes.getNbShapes();++i)
+					{
+						const auto& shape=*shapes.getShapes()[i];
+						if((shape.getFlags() & PxShapeFlag::eTRIGGER_SHAPE) ||
+						   ((shape.getFlags() & PxShapeFlag::eSIMULATION_SHAPE) && shape.getGeometry().getType()!=PxGeometryType::ePLANE))
+							return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported static shape for surface simulation.");
+					}
+				}
 				auto& actor = static_cast<NpDeformableSurface&>(*mDeformableSurfaces.getEntries()[0]);
 				if(!vk::captureSurface(*mScene.getDynamicsContext(),*this,actor,elapsedTime)) return false;
 			}

@@ -6,10 +6,13 @@
 static bool surfacePinScenes(PxPhysics& sdk,PxVulkanContext& context,const std::string& path,PxU32 kind,PxU32& differences)
 {
     using F=PxDeformableSurfaceDataFlag;
-    const char* names[]={"surface-world-v1.ref","surface-static-v1.ref","surface-offset-v1.ref"};
-    const char* labels[]={"worldpin","staticpin","offsetpin"};
+    const char* names[]={"surface-world-v1.ref","surface-static-v1.ref","surface-offset-v1.ref",
+                         "surface-floor-v1.ref","surface-corner-v1.ref","surface-corner-repeat-v1.ref"};
+    const char* labels[]={"worldpin","staticpin","offsetpin","floor","corner","cornerrepeat"};
+    const PxU32 capture=kind;
+    if(kind==5) kind=4;
     const auto folder=path.substr(0,path.find_last_of("/\\")+1);
-    std::ifstream in(folder+names[kind],std::ios::binary);
+    std::ifstream in(folder+names[capture],std::ios::binary);
     // Stock world triangles ignore pose changes and release. Also require the
     // behavior of the same attachment on an identity static body.
     std::ifstream identity;
@@ -27,7 +30,7 @@ static bool surfacePinScenes(PxPhysics& sdk,PxVulkanContext& context,const std::
         PxSceneDesc desc(sdk.getTolerancesScale());
         desc.cpuDispatcher=&dispatcher;
         desc.filterShader=PxDefaultSimulationFilterShader;
-        setupPinnedSurfaceScene(desc,mode);
+        setupPinnedSurfaceScene(desc,mode,kind);
         struct World
         {
             PxScene* scene;
@@ -41,30 +44,39 @@ static bool surfacePinScenes(PxPhysics& sdk,PxVulkanContext& context,const std::
         PxVulkanSurfaceHostData data={state,state+n,state+2*n,n};
         PxDeformableSurface* found=nullptr;
         VkDescriptorBufferInfo before={},after={};
-        if(!w.scene || !w.actor || !setupPinnedSurface(sdk,*w.actor,*w.scene,mode,state) ||
+        if(!w.scene || !w.actor || !setupPinnedSurface(sdk,*w.actor,*w.scene,mode,state,kind) ||
            w.actor->getScene()!=w.scene || w.scene->getNbDeformableSurfaces()!=1 ||
            w.scene->getDeformableSurfaces(&found,1)!=1 || found!=w.actor ||
            !PxUploadVulkanSurfaceData(*w.actor,data,F::eALL) ||
            !PxGetVulkanSurfaceBuffer(*w.actor,F::ePOSITION_INVMASS,before)) return false;
-        if(kind)
+        const bool plane=kind>=3;
+        if(plane)
+        {
+            w.rigid=addSurfacePlanes(sdk,*w.scene,mode,kind==4);
+            if(!w.rigid) return false;
+        }
+        else if(kind)
         {
             w.rigid=sdk.createRigidStatic(kind==2?pinStaticPose(false):PxTransform(PxIdentity));
             if(!w.rigid || !w.scene->addActor(*w.rigid)) return false;
         }
-        w.link=anchorSurface(sdk,*w.actor,mode,w.rigid);
-        if(!w.link) return false;
+        if(!plane || (mode&64))
+        {
+            w.link=anchorSurface(sdk,*w.actor,mode,plane?nullptr:w.rigid);
+            if(!w.link) return false;
+        }
         auto endpoints=[&](){
             PxActor *a=nullptr,*b=nullptr;
             w.link->getActors(a,b);
-            return ((mode&8)?b:a)==w.actor && ((mode&8)?a:b)==w.rigid;
+            return ((mode&8)?b:a)==w.actor && ((mode&8)?a:b)==(plane?nullptr:w.rigid);
         };
-        if(!endpoints()) return false;
+        if(w.link && !endpoints()) return false;
         const PxU32 count=n*12+8;
         for(PxU32 f=0;f<pinFrames;++f)
         {
             if(kind==2 && f==2) w.rigid->setGlobalPose(pinStaticPose(true));
-            if(f==4 && (mode&32)) w.link->updatePose(PxTransform(PxVec3(0,.00390625f,0)));
-            if(f==8 && (mode&64)) PX_RELEASE(w.link);
+            if(!plane && f==4 && (mode&32)) w.link->updatePose(PxTransform(PxVec3(0,.00390625f,0)));
+            if(!plane && f==8 && (mode&64)) PX_RELEASE(w.link);
             PxU32 error=0;
             if(!w.scene->simulate(1.f/64.f) || !w.scene->fetchResults(true,&error) || error ||
                !PxDownloadVulkanSurfaceData(*w.actor,data,F::eALL)) return false;
@@ -121,9 +133,98 @@ static bool surfacePinScenes(PxPhysics& sdk,PxVulkanContext& context,const std::
             if(!endpoints()) return false;
         }
     }
-    std::printf("Surface %s full: %u/%u above 1e-5, max %.9g, parity %s\n",labels[kind],over,checked,peak,
+    std::printf("Surface %s full: %u/%u above 1e-5, max %.9g, parity %s\n",labels[capture],over,checked,peak,
                 over?"FAILED":"passed");
     differences+=over;
     return checked==90112 && in.peek()==std::char_traits<char>::eof() &&
            (kind || identity.peek()==std::char_traits<char>::eof());
+}
+
+static bool surfacePlaneRollback(PxPhysics& sdk,PxVulkanContext& context,Errors& errors)
+{
+    using F=PxDeformableSurfaceDataFlag;
+    struct Host : PxCpuDispatcher
+    {
+        void submitTask(PxBaseTask& task) override { task.run(); task.release(); }
+        PxU32 getWorkerCount() const override { return 0; }
+    } dispatcher;
+    for(PxU32 mode=0;mode<16;++mode)
+    {
+        PxVec4 control[18];
+        for(PxU32 trial=0;trial<2;++trial)
+        {
+            PxSceneDesc desc(sdk.getTolerancesScale());
+            desc.cpuDispatcher=&dispatcher;
+            desc.filterShader=PxDefaultSimulationFilterShader;
+            setupPinnedSurfaceScene(desc,mode,3);
+            desc.gpuDynamicsConfig.maxDeformableSurfaceContacts=1;
+            struct World
+            {
+                PxScene* scene;
+                PxDeformableSurface* actor;
+                PxRigidStatic* rigid=nullptr;
+                PxDeformableSurface* sibling=nullptr;
+                ~World() { PX_RELEASE(sibling); PX_RELEASE(rigid); PX_RELEASE(actor); PX_RELEASE(scene); }
+            } w{PxCreateVulkanScene(sdk,desc,context),PxCreateVulkanDeformableSurface(sdk,context)};
+            PxVec4 state[18];
+            for(PxVec4& x:state) x=PxVec4(0.f);
+            PxVulkanSurfaceHostData other={state+9,state+12,state+15,3};
+            PxVulkanSurfaceHostData data={state,state+3,state+6,3};
+            if(!w.scene || !w.actor || !setupPinnedSurface(sdk,*w.actor,*w.scene,mode,state,3) ||
+               !PxUploadVulkanSurfaceData(*w.actor,data,F::eALL)) return false;
+            if(mode&8)
+            {
+                w.sibling=PxCreateVulkanDeformableSurface(sdk,context);
+                if(!w.sibling || !setupPinnedSurface(sdk,*w.sibling,*w.scene,mode,state+9,3)) return false;
+                for(PxU32 i=9;i<12;++i) state[i].x+=4.f;
+                if(!PxUploadVulkanSurfaceData(*w.sibling,other,F::eALL)) return false;
+            }
+            w.rigid=addSurfacePlanes(sdk,*w.scene,mode,false);
+            if(!w.rigid) return false;
+            const PxTransform away(PxVec3(-2.f,0,0)),nearby=w.rigid->getGlobalPose();
+            auto step=[&](PxU32 expected){
+                PxU32 error=0;
+                if(!w.scene->simulate(1.f/64.f)) return false;
+                if(mode&4)
+                {
+                    const PxContactPairHeader* pairs=nullptr;
+                    PxU32 count=0;
+                    if(!w.scene->fetchResultsStart(pairs,count,true) || count) return false;
+                    w.scene->fetchResultsFinish(&error);
+                }
+                else if(!w.scene->fetchResults(true,&error)) return false;
+                if(error!=expected ||
+                   !PxDownloadVulkanSurfaceData(*w.actor,data,F::eALL) ||
+                   (w.sibling && !PxDownloadVulkanSurfaceData(*w.sibling,other,F::eALL)))
+                {
+                    std::printf("Fault mode %u expected %u got %u\n",mode,expected,error);
+                    return false;
+                }
+                return true;
+            };
+            w.rigid->setGlobalPose(away);
+            if(!step(0)) return false;
+            if(trial)
+            {
+                PxVec4 before[18];
+                std::memcpy(before,state,sizeof(state));
+                w.rigid->setGlobalPose(nearby);
+                errors.expected="Vulkan surface contact capacity exceeded.";
+                errors.expectedCode=PxErrorCode::eINTERNAL_ERROR;
+                if(!step(PxU32(PxErrorCode::eINTERNAL_ERROR)) || errors.expected || errors.failed ||
+                   std::memcmp(before,state,sizeof(state))) return false;
+                errors.expectedCode=PxErrorCode::eINVALID_OPERATION;
+                w.rigid->setGlobalPose(away);
+            }
+            if(!step(0)) return false;
+            if(!trial) std::memcpy(control,state,sizeof(state));
+            else if(std::memcmp(control,state,sizeof(state)))
+            {
+                std::printf("Retry mode %u failed %.9g vs %.9g\n",mode,state[0].x,control[0].x);
+                return false;
+            }
+        }
+    }
+    std::puts("Surface plane rollback: 16 overflows, public buffers and retry verified");
+    return true;
 }

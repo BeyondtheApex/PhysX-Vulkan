@@ -258,6 +258,7 @@ public:
     SceneParticles particles;
     SceneVolumes volumes;
     SceneSurfaces surfaces;
+    bool surfaceOverflow=false;
     bool predictParticles(float dt,const PxVec3& gravity)
     {
         if(!particles.needsPrediction) return true;
@@ -366,13 +367,24 @@ public:
         reportsReady=false;
         if(hasBroadPhaseError(bp)) { particles.cancel(); return; }
         volumeCompleted=false;
+        surfaceOverflow=false;
         mDt=dt;
         mInvDt=1.f/dt;
         mGravity=gravity;
         if(surfaces.active())
         {
             PxU32 error=0;
-            if(!surfaces.run(error)) fail("deformable surface solve",error);
+            if(!surfaces.run(error))
+            {
+                // Only a completed dispatch with no published state can be retried.
+                if(error==SceneSurfaces::ContactOverflow)
+                {
+                    surfaceOverflow=true;
+                    PxGetFoundation().error(PxErrorCode::eINTERNAL_ERROR,PX_FL,
+                        "Vulkan surface contact capacity exceeded. Increase maxDeformableSurfaceContacts or reduce overlap.");
+                }
+                else fail("deformable surface solve",error);
+            }
             return;
         }
         if(volumeOnly)
@@ -1604,6 +1616,10 @@ bool captureParticles(Dy::Context& dynamics,NpScene& scene,PxPBDParticleSystem* 
     return d.particles.capture(scene,systems,count,rigid) && d.predictParticles(dt,scene.getScScene().getGravity());
 }
 
+bool surfaceCapacityExceeded(Dy::Context& dynamics)
+{
+    return static_cast<SceneDynamics&>(dynamics).surfaceOverflow;
+}
 bool captureSurface(Dy::Context& dynamics,NpScene& scene,NpDeformableSurface& actor,float dt)
 {
     auto& d=static_cast<SceneDynamics&>(dynamics);
