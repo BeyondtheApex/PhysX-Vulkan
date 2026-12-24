@@ -3,7 +3,7 @@ struct Push
 {
     uint stage,width,n,live,count,limit,tiles,base;
     float contact,rest,scale;
-    uint diffuse;
+    uint diffuse; // 0 primary, 1 strict diffuse stream, 2 scene diffuse projection
     float offset,invRadius,spiky1,ceiling;
     uint hulls,topology,meshes,records;
     uint fields,slots,atlasWords;
@@ -21,6 +21,10 @@ struct Shape { float4 center,rotation,dimensions; uint4 id; };
 #endif
 [[vk::binding(3,0)]] RWStructuredBuffer<uint> dst;
 groupshared uint scan[128];
+// Match the order of the five rigid-particle GPU buckets. Only the scene
+// diffuse stream repurposes the link word. Its contacts never feed back.
+static const uint HULL_PASS=0,PRIMITIVE_PASS=1,MESH_PASS=2,SDF_PASS=3,HEIGHT_PASS=4;
+static const uint SCENE_DIFFUSE=2;
 static const uint INVALID=0x01000000u,OVERFLOW=0x02000000u;
 void fail(uint bits) { uint old; InterlockedOr(dst[0],bits,old); }
 
@@ -329,6 +333,7 @@ uint generate(uint i,uint first,uint end,bool write)
             for(uint l=0;l<4;++l) dst[j+l]=asuint(hit[l]);
             uint tag=s.id.w;
             if(s.id.x==5) tag=packet[instanceBase(s.id.w)+1].z;
+            if(p.diffuse==SCENE_DIFFUSE) tag=s.id.x==5?HULL_PASS:PRIMITIVE_PASS;
             dst[j+4]=i; dst[j+5]=s.id.y; dst[j+6]=s.id.z; dst[j+7]=tag;
 #ifdef PX_PARTICLE_CORES
             if(pending) { dst[j+4]=i|DEPTH_BIT; dst[j+5]=k; }
@@ -424,7 +429,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     {
         uint count=0;
         if(i<p.live) count=generate(i,0,0,false);
-        if(p.diffuse!=0 && count>12) fail(OVERFLOW);
+        if(p.diffuse==1 && count>12) fail(OVERFLOW);
         uint rank=prefix(lane,count);
         if(i<p.live) dst[4+i]=rank;
         if(lane==127) dst[tileStart()+tile]=scan[lane];
@@ -471,14 +476,29 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
         state[p.n+i]=asuint(min(rho,p.ceiling));
         return;
     }
-    if(end-begin>12) { fail(OVERFLOW); return; }
-    float3 pos=readPosition(i);
-    for(uint k=begin;k<end;++k)
+    // Keep every row and all capacity checks. Only the public diffuse
+    // projection has CUDA's per-particle cap. Break ties in packet order.
+    bool limited=end-begin>12;
+    if(limited)
     {
-        uint j=p.base+8*k;
-        float3 n=asfloat(uint3(dst[j],dst[j+1],dst[j+2]));
-        pos=fma(-n,asfloat(dst[j+3]).xxx,pos);
+        if(p.diffuse!=SCENE_DIFFUSE) { fail(OVERFLOW); return; }
+        uint old;
+        InterlockedAdd(dst[3],end-begin-12,old);
     }
+    float3 pos=readPosition(i);
+    uint used=0;
+    [loop] for(uint bucket=0;bucket<=(limited?HEIGHT_PASS:0) && used<12;++bucket)
+    {
+        for(uint k=begin;k<end && used<12;++k)
+        {
+            uint j=p.base+8*k;
+            if(limited && dst[j+7]!=bucket) continue;
+            float3 n=asfloat(uint3(dst[j],dst[j+1],dst[j+2]));
+            pos=fma(-n,asfloat(dst[j+3]).xxx,pos);
+            ++used;
+        }
+    }
+    if(used!=min(12u,end-begin)) { fail(INVALID); return; }
     if(all(isfinite(pos)))
     {
         for(uint k=0;k<3;++k) state[4*i+k]=asuint(pos[k]);

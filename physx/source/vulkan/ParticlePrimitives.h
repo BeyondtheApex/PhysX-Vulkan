@@ -63,11 +63,11 @@ class ParticlePrimitives
     ComputePass depthPass,meshPass,fieldPass;
     bool recordBatch(VkCommandBuffer,const ParticlePrimitiveBatch&,const Buffer&,const Buffer&,
                      PxU32,PxU32,float,float,bool,bool,bool,
-                     const ParticlePrimitiveBoundary*,const ParticlePrimitiveBatch*);
+                     const ParticlePrimitiveBoundary*,const ParticlePrimitiveBatch*,bool sceneDiffuse=false);
 public:
     explicit ParticlePrimitives(Context& context):primitivePass(context),corePass(context),depthPass(context),meshPass(context),fieldPass(context) {}
     enum : PxU32 { invalid=0x01000000,overflow=0x02000000 };
-    // CSR: error, total, two reserved, live+1 offsets, tile scratch,
+    // CSR: error, total, pass status, excess diffuse contacts, live+1 offsets, tile scratch,
     // then float4 normal/separation and uint4 particle/shape/node/linkData.
     static PxU64 first(PxU32 live) { return 5ull+live+(PxU64(live)+127)/128; }
     static PxU64 words(PxU32 live,PxU32 limit,PxU32 fields=0)

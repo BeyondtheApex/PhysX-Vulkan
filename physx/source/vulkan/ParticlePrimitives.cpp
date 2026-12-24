@@ -6,7 +6,7 @@
 namespace physx { namespace vk {
 bool ParticlePrimitives::recordBatch(VkCommandBuffer target,const ParticlePrimitiveBatch& batch,const Buffer& state,
     const Buffer& status,PxU32 capacity,PxU32 live,float contact,float rest,bool speculative,bool tgs,bool diffuse,
-    const ParticlePrimitiveBoundary* boundary,const ParticlePrimitiveBatch* prepared)
+    const ParticlePrimitiveBoundary* boundary,const ParticlePrimitiveBatch* prepared,bool sceneDiffuse)
 {
     static_assert(sizeof(ParticlePrimitive)==64,"Shader shape layout");
     static_assert(sizeof(ParticleHull)==32,"Shader hull instance layout");
@@ -46,7 +46,7 @@ bool ParticlePrimitives::recordBatch(VkCommandBuffer target,const ParticlePrimit
         PxU32 fields,slots,atlasWords;
     };
     Push p={0,0,capacity,live,batch.count,batch.limit,(live+127)/128,PxU32(first(live)),
-            contact,rest,speculative?(tgs&&!diffuse?1.f:.5f):0.f,PxU32(diffuse),0,0,0,0,batch.hullCount,batch.topology,
+            contact,rest,speculative?(tgs&&!diffuse?1.f:.5f):0.f,sceneDiffuse?2u:PxU32(diffuse),0,0,0,0,batch.hullCount,batch.topology,
             batch.meshCount,batch.meshRecords,batch.fieldCount,batch.fieldSlots,batch.atlas?PxU32(batch.atlas->size/4):0u};
     if(!pass.pipeline)
     {

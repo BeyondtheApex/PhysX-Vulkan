@@ -142,7 +142,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
             uint j=p.base+8*(first+count);
             for(uint l=0;l<4;++l) dst[j+l]=asuint(hit[l]);
             dst[j+4]=i; dst[j+5]=s.id.y; dst[j+6]=s.id.z;
-            dst[j+7]=single && p.diffuse==0?0xfffffffeu:info.z;
+            dst[j+7]=p.diffuse==SCENE_DIFFUSE?SDF_PASS:(single && p.diffuse==0?0xfffffffeu:info.z);
         }
         ++count;
     }

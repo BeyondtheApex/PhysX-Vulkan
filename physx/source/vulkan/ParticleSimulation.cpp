@@ -101,7 +101,7 @@ bool ParticleSimulation::prepare(VkCommandBuffer cmd,const ParticleStep& step,co
        !ensure(work,4+27*n) || !ensure(ordered,20*n+2*cells,false,step.views?&retiredOrdered:nullptr) ||
        !ensure(contacts,3*slots+n,false,step.views?&retiredContacts:nullptr) ||
        !ensure(volumes[next],ParticleBounds::words(g.capacity,diffuse?diffuse->capacity:0)) ||
-       !ensure(fluid,scratch) || !ensure(readback,1,true)) return false;
+       !ensure(fluid,scratch) || !ensure(readback,step.views?2u:1u,true)) return false;
 
     ParticleTransfer& transfer=transfers[next];
     if(!transfer.gather(cmd,g,flat,meta,leaf?leaf->status:fluid,slices,num,committed(),beginInput?&work:nullptr))
@@ -225,7 +225,7 @@ bool ParticleSimulation::beginConstraints(VkCommandBuffer cmd,const ParticleBody
         const auto input=prepared.diffuse->input();
         if(!diffusePrimitives.recordBatch(cmd,*prepared.diffusePrimitives,input.state,work,input.capacity,
             prepared.diffuse->active(),prepared.contactDistance,prepared.shapeRestOffset,prepared.speculative,tgs,true,
-            nullptr,prepared.primitives))
+            nullptr,prepared.primitives,prepared.views!=nullptr))
             return false;
     }
     if(prepared.constraints && (!prepared.primitives || (prepared.constraints->links && (!shared || shared->staged.handle)) ||
@@ -284,9 +284,14 @@ bool ParticleSimulation::publish(VkCommandBuffer cmd)
     if(publishRigid) constraints.publishBodies(cmd);
     if(prepared.diffuse) prepared.diffuse->publish(cmd,sceneStatus.handle?sceneStatus:fluid);
     transfers[next].publish();
-    // Copy just the sticky status. User writes are gated on-device.
+    // User writes are gated on-device. Keep the diffuse warning separate from sticky failure.
     const VkBufferCopy result={0,0,4};
     vkCmdCopyBuffer(cmd,sceneStatus.handle?sceneStatus.handle:fluid.handle,readback.handle,1,&result);
+    if(prepared.views && prepared.diffusePrimitives)
+    {
+        const VkBufferCopy warning={12,4,4};
+        vkCmdCopyBuffer(cmd,prepared.diffusePrimitives->contacts.handle,readback.handle,1,&warning);
+    }
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -309,6 +314,12 @@ bool ParticleSimulation::complete(bool submitted,PxU32& status)
     if(!submitted) return false;
     status=*static_cast<const PxU32*>(readback.mapped);
     if(status) return false;
+    if(prepared.views && prepared.diffusePrimitives)
+    {
+        const PxU32 excess=static_cast<const PxU32*>(readback.mapped)[1];
+        if(excess) PxGetFoundation().error(PxErrorCode::eDEBUG_WARNING,PX_FL,
+            "Vulkan diffuse particle projection ignored %u excess contacts at the limit of 12 per particle.",excess);
+    }
     retiredOrdered.destroy(predict.device);
     retiredContacts.destroy(predict.device);
     valid=true;
