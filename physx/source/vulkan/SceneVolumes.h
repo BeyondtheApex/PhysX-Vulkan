@@ -2,6 +2,7 @@
 #pragma once
 #include "VolumePairs.h"
 #include "VolumeIsland.h"
+#include "SurfaceLinks.h"
 
 namespace physx {
 class NpDeformableVolume;
@@ -14,6 +15,7 @@ namespace vk {
 // A volume owns its public arrays. The scene owns the persistent rotations,
 // deformation work space and submission resources while the body is active.
 class VolumeTetPairs;
+class SurfaceVolumeLinks;
 class SceneVolumes : private IslandIterations
 {
     struct Frame;
@@ -22,6 +24,7 @@ class SceneVolumes : private IslandIterations
     PxArray<VolumePairs::Edge> edges;
     PxArray<VolumeRigid::Shape> shapes;
     VolumeTetPairs* tetPairs=nullptr;
+    SurfaceVolumeLinks* surfaceLinks=nullptr;
     bool hasTetPairs=false;
     VolumePairs* pairs=nullptr;
     PxU32 pos=0,vel=0,capacity=0;
@@ -51,5 +54,15 @@ public:
     }
     bool couple(TgsBodies&,PxU32 positions,PxU32 velocities,bool forces);
     bool run(PxU32& error);
+    // The surface pool owns the command stream in a mixed island.
+    PxU32 positionIterations() const { return pos; }
+    PxU32 totalIterations() const { return pos+vel; }
+    bool beginSurface(VkCommandBuffer,const SurfaceLinks::Body*,PxU32 count,PxU32 vertices,float dt,Buffer&,Buffer&);
+    bool linked() const;
+    bool solveSurface(PxU32 i);
+    bool finishSurface() { return finishIterations(); }
+    bool validate(PxU32& error);
+    bool publish(VkCommandBuffer cmd);
+    void commit();
 };
 } }

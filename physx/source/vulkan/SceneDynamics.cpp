@@ -379,7 +379,8 @@ public:
             if(!surfaceOnly && (!ready || !solve())) { fail("surface rigid island"); return; }
             surfaceOnly=false;
             if(surfaceCompleted) return;
-            if(surfaceOverflow || !surfaces.run(error))
+            if(volumes.hasFrame() && !volumes.collect(mIslandManager,ll,sdf)) { fail("volume contact collection"); return; }
+            if(surfaceOverflow || !surfaces.run(error,volumes.hasFrame()?&volumes:nullptr))
             {
                 // Only a completed dispatch with no published state can be retried.
                 if(surfaceOverflow || error==SceneSurfaces::ContactOverflow)

@@ -8,6 +8,7 @@ class NpDeformableSurface;
 class NpScene;
 namespace vk {
 class SceneSDF;
+class SceneVolumes;
 class VolumeIsland;
 class SceneSurfaces final : public IslandIterations
 {
@@ -37,6 +38,6 @@ public:
     PxU32 positionIterations() const;
     bool couple(TgsBodies&,PxU32 positions,PxU32 velocities,bool forces);
     bool active() const { return frame || group; }
-    bool run(PxU32& error);
+    bool run(PxU32& error,SceneVolumes* volumes=nullptr);
 };
 } }

@@ -297,6 +297,7 @@ px_compile_compute(SurfaceShell -emit-spirv-via-glsl -capability GLSL_400+GL_ARB
 target_sources(PhysX PRIVATE "${_vk_src}/SurfaceActor.cpp" "${_vk_src}/SurfaceSimulation.cpp" "${_vk_src}/SurfaceTopology.cpp" "${_vk_src}/SceneSurfaces.cpp" "${_vk_src}/SurfacePlan.cpp" "${_vk_src}/SurfaceMembrane.cpp" "${_vk_src}/SurfaceShell.cpp")
 px_compile_compute(SurfaceMotion -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(SurfaceLinks -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
+target_sources(PhysX PRIVATE "${_vk_src}/SurfaceVolumeLinks.cpp")
 px_compile_compute(SurfaceBox -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(SurfaceHull -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(SurfaceTerrain -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)

@@ -11,6 +11,7 @@ namespace Sc { class Scene; }
 namespace vk {
 class SurfaceElement;
 class SurfaceAttachment;
+class SurfaceVolumeAttachment;
 class SurfacePin;
 class VolumeFilter;
 bool collectSurfaceFilters(NpDeformableSurface&,PxArray<PxU32>&,PxU64&);
@@ -37,6 +38,7 @@ public:
     void endSimulation();
     bool sleeping() const;
     PxArray<SurfaceAttachment*> links;
+    PxArray<SurfaceVolumeAttachment*> volumeLinks;
     PxU64 linkRevision=0;
     PxU32 linkIndex=0;
     PxArray<SurfacePin*> pins;

@@ -70,7 +70,14 @@ void main(uint3 id:SV_DispatchThreadID)
         return;
     }
     if(i>=p.n) return;
-    float4 value=asfloat(delta[i]);
+    // The volume projection stores its error word and a reserved vertex
+    // range before the external deltas. Propagate that error to the pool.
+    if(p.stage==2 && i==0)
+    {
+        if(delta[0].x!=0) fail(delta[0].x);
+    }
+    uint at=p.stage==2?1+p.n+i:i;
+    float4 value=asfloat(delta[at]);
     if(value.w!=0)
     {
         float3 dx=value.xyz*(1.f/value.w);
@@ -82,5 +89,5 @@ void main(uint3 id:SV_DispatchThreadID)
         state[p.n+i].xyz=vel;
         state[2*p.n+i].xyz=accumulated;
     }
-    delta[i]=0;
+    delta[at]=0;
 }

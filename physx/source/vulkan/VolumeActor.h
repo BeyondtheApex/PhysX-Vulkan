@@ -12,6 +12,7 @@ class VolumeElement;
 class VolumeFilter;
 class VolumeAnchor;
 class VolumeTetAttachment;
+class SurfaceVolumeAttachment;
 struct VolumeActor
 {
     Context& ctx;
@@ -23,6 +24,7 @@ struct VolumeActor
     PxArray<VolumeFilter*> filters;
     PxArray<VolumeAnchor*> anchors;
     PxArray<VolumeTetAttachment*> tetAttachments;
+    PxArray<SurfaceVolumeAttachment*> surfaceLinks;
     PxU64 tetRevision=0;
     PxU32 batchIndex=PX_MAX_U32,collisionBase=0,faceBase=0;
     PxU64 filterRevision=0;

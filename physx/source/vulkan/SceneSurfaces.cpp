@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneSurfaces.h"
+#include "SceneVolumes.h"
 #include "VolumeIsland.h"
 #include "SceneSDF.h"
 #include "SurfaceSimulation.h"
@@ -521,8 +522,13 @@ struct SceneSurfaces::Group : PxUserAllocated
         if(gather) vkCmdCopyBuffer(cmd,f.work.handle,pool->work.handle,5,moves);
         else vkCmdCopyBuffer(cmd,pool->work.handle,f.work.handle,3,moves);
     }
-    bool begin(VkCommandBuffer cmd,VolumeIsland* island)
+    bool begin(VkCommandBuffer cmd,VolumeIsland* island,SceneVolumes* volumes=nullptr)
     {
+        if(volumes)
+        {
+            iterations=volumes->positionIterations();
+            if(tgs) for(auto* f:frames) f->time.steps=iterations;
+        }
         auto& collision=pool->collision;
         auto& control=pool->control;
         const float dt=frames[0]->time.dt/(tgs?float(iterations):1.f);
@@ -552,6 +558,8 @@ struct SceneSurfaces::Group : PxUserAllocated
         for(auto* f:frames) bodies.pushBack(SurfaceLinks::Body{&f->actor,f->base});
         auto& links=pool->links;
         if(!links.prepare(cmd,bodies.begin(),frames.size(),vertices,dt,pool->work,control)) return false;
+        if(volumes && !volumes->beginSurface(cmd,bodies.begin(),frames.size(),vertices,dt,pool->work,control))
+            return false;
         return true;
     }
     bool step(VkCommandBuffer cmd,PxU32 i,VolumeIsland* island)
@@ -621,6 +629,21 @@ struct SceneSurfaces::Group : PxUserAllocated
             for(auto* f:frames) if(!f->solver->simulation.dampStep()) return false;
         return true;
     }
+    bool solveVolumes(VkCommandBuffer cmd,PxU32 index,SceneVolumes& volumes)
+    {
+        if(volumes.linked())
+        {
+            surfaceSync(cmd);
+            for(auto* f:frames) copy(cmd,*f,true);
+        }
+        if(!volumes.solveSurface(index)) return false;
+        if(volumes.linked())
+        {
+            for(auto* f:frames) copy(cmd,*f,false);
+            surfaceSync(cmd);
+        }
+        return true;
+    }
     bool finish(VkCommandBuffer cmd)
     {
         auto& control=pool->control;
@@ -634,8 +657,9 @@ struct SceneSurfaces::Group : PxUserAllocated
         vkCmdCopyBuffer(cmd,control.handle,pool->report.handle,1,&errorCopy);
         return true;
     }
-    bool complete(PxU32& error)
+    bool complete(PxU32& error,SceneVolumes* volumes)
     {
+        if(volumes && !volumes->validate(error)) return false;
         auto& collision=pool->collision;
         pool->links.complete();
         std::memcpy(&error,pool->report.mapped,4);
@@ -650,10 +674,12 @@ struct SceneSurfaces::Group : PxUserAllocated
         }
         if(error) return false;
         if(!pass.begin()) return false;
+        if(volumes && !volumes->publish(pass.cmd)) return false;
         for(auto* f:frames)
             if(!f->state.transfer(pass.cmd,f->work,Field::ePOSITION_INVMASS|Field::eVELOCITY,false)) return false;
         if(!pass.finish()) return false;
         collision.publish();
+        if(volumes) volumes->commit();
         for(auto* f:frames) f->publish();
         return true;
     }
@@ -675,7 +701,7 @@ bool SceneSurfaces::capture(NpScene& scene,NpDeformableSurface& actor,bool tgs,f
     if(core.bodyFlags&PxDeformableBodyFlag::eKINEMATIC || core.surfaceFlags&PxDeformableSurfaceFlag::eUSE_ANISOTROPIC_MODEL)
         return reject("kinematic or anisotropic surface simulation is not connected.");
     const PxU32 count=scene.getNbDeformableSurfaces();
-    if(count>1 || group || !state.links.empty())
+    if(count>1 || group || !state.links.empty() || scene.getNbDeformableVolumes())
     {
         PxArray<PxDeformableSurface*> actors;
         if(!actors.resize(count) || scene.getDeformableSurfaces(actors.begin(),count)!=count) return false;
@@ -748,8 +774,9 @@ bool SceneSurfaces::finishIterations()
 {
     return group?group->finish(target):frame->finish(target);
 }
-bool SceneSurfaces::run(PxU32& error)
+bool SceneSurfaces::run(PxU32& error,SceneVolumes* volumes)
 {
+    if(volumes && (!group || pending())) return false;
     // Coupled frames were recorded into the rigid command buffer. Its fence
     // must signal before reading a report or exposing any new surface state.
     if(!pending())
@@ -760,13 +787,19 @@ bool SceneSurfaces::run(PxU32& error)
         ComputePass& pass=group?group->pass:frame->pass;
         if(!pass.begin()) return false;
         const VkCommandBuffer cmd=pass.cmd;
-        if(!(group?group->begin(cmd,nullptr):frame->begin(cmd,nullptr))) return false;
-        for(PxU32 i=0;i<positionIterations();++i)
-            if(!(group?group->step(cmd,i,nullptr):frame->step(cmd,i,nullptr))) return false;
+        if(!(group?group->begin(cmd,nullptr,volumes):frame->begin(cmd,nullptr))) return false;
+        const PxU32 iterations=volumes?volumes->totalIterations():positionIterations();
+        for(PxU32 i=0;i<iterations;++i)
+        {
+            if(i<positionIterations() && !(group?group->step(cmd,i,nullptr):frame->step(cmd,i,nullptr))) return false;
+            // The mixed projection also runs during the velocity iterations.
+            if(volumes && !group->solveVolumes(cmd,i,*volumes)) return false;
+        }
+        if(volumes && !volumes->finishSurface()) return false;
         if(!(group?group->finish(cmd):frame->finish(cmd)) || !pass.finish()) return false;
     }
     target=VK_NULL_HANDLE;
-    const bool ok=group?group->complete(error):frame->complete(error);
+    const bool ok=group?group->complete(error,volumes):frame->complete(error);
     if(ok && recorded) atlas.publishAtlas();
     if(!ok && error==SceneSurfaces::ContactOverflow)
     {

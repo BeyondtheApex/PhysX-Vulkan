@@ -3,6 +3,7 @@
 #include "VolumeIsland.h"
 #include "VolumeTetPairs.h"
 #include "SurfaceLinks.h"
+#include "SurfaceVolumeLinks.h"
 #include "SurfacePins.h"
 #include "NpActor.h"
 #include "NpRigidDynamic.h"
@@ -137,6 +138,9 @@ PxDeformableAttachment* createVolumeAnchor(const PxDeformableAttachmentData& dat
 {
     const auto surface=[](const PxActor* a){ return a && a->getConcreteType()==PxConcreteType::eDEFORMABLE_SURFACE; };
     if(surface(data.actor[0]) && surface(data.actor[1])) return createSurfaceAttachment(data);
+    for(PxU32 i=0;i<2;++i)
+        if(surface(data.actor[1-i]) && data.actor[i] && data.actor[i]->getConcreteType()==PxConcreteType::eDEFORMABLE_VOLUME)
+            return createSurfaceVolumeAttachment(data,i);
     if(surface(data.actor[0]) || surface(data.actor[1])) return createSurfacePin(data);
     if(data.actor[0] && data.actor[1] && data.actor[0]->getConcreteType()==PxConcreteType::eDEFORMABLE_VOLUME &&
        data.actor[1]->getConcreteType()==PxConcreteType::eDEFORMABLE_VOLUME) return createTetAttachment(data);
@@ -190,6 +194,7 @@ void bindRigidAnchors(PxRigidActor& endpoint,bool joined)
 void bindVolumeAnchors(NpDeformableVolume& actor,bool joined)
 {
     bindTetAttachments(actor,joined);
+    bindSurfaceVolumeLinks(actor,joined);
     for(auto* item:actor.vulkan().anchors) joined?item->refresh():item->disconnect();
 }
 bool dynamicVolumeAnchors(NpDeformableVolume& actor)
@@ -212,6 +217,7 @@ void orphanRigidAnchors(PxRigidActor& endpoint)
 void orphanVolumeAnchors(NpDeformableVolume& actor)
 {
     orphanTetAttachments(actor);
+    orphanSurfaceVolumeLinks(actor);
     auto& items=actor.vulkan().anchors;
     for(auto* item:items) item->volume=nullptr;
     items.clear();

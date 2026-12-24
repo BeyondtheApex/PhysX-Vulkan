@@ -2,6 +2,8 @@
 #include "SceneVolumes.h"
 #include "VolumeAnchors.h"
 #include "VolumeTetPairs.h"
+#include "SurfaceVolumeLinks.h"
+#include "PxDeformableSurface.h"
 #include "SceneSDF.h"
 #include "SceneVolumeContacts.h"
 #include "VolumeTree.h"
@@ -364,6 +366,7 @@ SceneVolumes::~SceneVolumes()
 {
     PX_DELETE(bridge);
     PX_DELETE(tetPairs);
+    PX_DELETE(surfaceLinks);
     PX_DELETE(pairs);
     for(auto* frame:frames) PX_DELETE(frame);
 }
@@ -443,6 +446,37 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
         break;
     }
     if(!count || !actors) return false;
+    const PxU32 surfaceCount=scene.getNbDeformableSurfaces();
+    if(surfaceCount)
+    {
+        // Capture the common iteration budget before either prediction
+        // fixes its substep. No CPU access to per-vertex simulation data.
+        broad=true;
+        PxInlineArray<PxDeformableSurface*,8> surfaces;
+        if(!surfaces.resize(surfaceCount) || scene.getDeformableSurfaces(surfaces.begin(),surfaceCount)!=surfaceCount)
+            return false;
+        auto shader=scene.getFilterShader();
+        if(!shader) return false;
+        for(auto* surface:surfaces)
+        {
+            PxU32 p,v;
+            surface->getSolverIterationCounts(p,v);
+            pos=PxMax(pos,p);
+            // PxgGpuContext::doPreIntegrationTaskCommon excludes cloth from
+            // the global velocity budget. The volume still solves it.
+            for(PxU32 j=0;j<count;++j)
+            {
+                PxPairFlags flags;
+                const PxFilterFlags response=shader(PxFilterObjectType::eDEFORMABLE_SURFACE,
+                    surface->getShape()->getSimulationFilterData(),PxFilterObjectType::eDEFORMABLE_VOLUME,
+                    actors[j]->getShape()->getSimulationFilterData(),flags,scene.getFilterShaderData(),scene.getFilterShaderDataSize());
+                if(response&(PxFilterFlag::eCALLBACK|PxFilterFlag::eNOTIFY))
+                    return reject("surface-volume filter callbacks are not connected.");
+                if(!(response&(PxFilterFlag::eSUPPRESS|PxFilterFlag::eKILL)) && flags)
+                    return reject("surface-volume contacts require an explicit filter until contact generation is connected.");
+            }
+        }
+    }
     for(PxU32 i=0;i<count;++i)
     {
         auto& actor=static_cast<NpDeformableVolume&>(*actors[i]);
@@ -725,12 +759,39 @@ bool SceneVolumes::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,boo
     return solver.solveContactIsland(pos,vel,forces,nullptr,this);
 }
 
+bool SceneVolumes::beginSurface(VkCommandBuffer cmd,const SurfaceLinks::Body* ss,PxU32 count,PxU32 vertices,
+                                float dt,Buffer& state,Buffer& control)
+{
+    if(!prepared || !broad || dynamic || inFlight || exchange) return false;
+    prepared=false;
+    for(auto* frame:frames)
+    {
+        if(!frame->pass.resume(cmd,frame->time)) return false;
+        frame->stress.resume(cmd);
+        frame->contacts.resume(cmd,frame->time);
+    }
+    if(!beginIterations(cmd,nullptr)) return false;
+    if(!surfaceLinks) surfaceLinks=PX_NEW(SurfaceVolumeLinks)(frames[0]->pass.ctx);
+    return surfaceLinks && surfaceLinks->prepare(cmd,ss,count,vertices,dt,state,control,bodies.begin(),bodies.size());
+}
+bool SceneVolumes::linked() const { return surfaceLinks && surfaceLinks->active(); }
+bool SceneVolumes::solveSurface(PxU32 i)
+{
+    if(!iterate(i)) return false;
+    if(linked())
+    {
+        surfaceLinks->project(target,bodies.begin());
+        for(auto* frame:frames)
+            if(!frame->actor.vulkan().surfaceLinks.empty() && !frame->pass.applyExternal()) return false;
+    }
+    return true;
+}
+
 bool SceneVolumes::run(PxU32& error)
 {
     if(!prepared) return true;
     prepared=false;
     auto& stream=frames[0]->pass;
-    const bool rigid=!shapes.empty(),coupled=rigid || !edges.empty();
     if(!inFlight)
     {
         if(exchange || (broad && !stream.begin())) return false;
@@ -740,6 +801,14 @@ bool SceneVolumes::run(PxU32& error)
         if(!finishIterations() || !stream.finish()) return false;
     }
     inFlight=false;
+    if(!validate(error) || !stream.begin() || !publish(stream.cmd) || !stream.finish()) return false;
+    commit();
+    return true;
+}
+
+bool SceneVolumes::validate(PxU32& error)
+{
+    const bool rigid=!shapes.empty(),coupled=rigid || !edges.empty();
     if(hasTetPairs) tetPairs->complete();
     if(pairs && !pairs->completeRigid(rigid)) return false;
     if(coupled)
@@ -749,11 +818,15 @@ bool SceneVolumes::run(PxU32& error)
         pairs->complete();
     }
     for(auto* frame:frames) if(!frame->validate(error)) return false;
-    // Publish all actors together only after checking every report.
-    if(!stream.begin()) return false;
-    for(auto* frame:frames) if(!frame->publish(stream.cmd)) return false;
-    if(!stream.finish()) return false;
-    for(auto* frame:frames) frame->commit();
     return true;
+}
+bool SceneVolumes::publish(VkCommandBuffer cmd)
+{
+    for(auto* frame:frames) if(!frame->publish(cmd)) return false;
+    return true;
+}
+void SceneVolumes::commit()
+{
+    for(auto* frame:frames) frame->commit();
 }
 } }

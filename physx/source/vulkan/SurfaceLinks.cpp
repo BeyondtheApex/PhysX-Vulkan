@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SurfaceLinks.h"
+#include "SurfaceVolumeLinks.h"
 #include "VolumeAnchors.h"
 #include "NpDeformableSurface.h"
 #include "NpFactory.h"
@@ -137,10 +138,12 @@ PxDeformableAttachment* createSurfaceAttachment(const PxDeformableAttachmentData
 }
 void bindSurfaceAttachments(NpDeformableSurface& actor,bool joined)
 {
+    bindSurfaceVolumeLinks(actor,joined);
     for(auto* item:actor.vulkan().links) item->bind(joined);
 }
 void orphanSurfaceAttachments(NpDeformableSurface& actor)
 {
+    orphanSurfaceVolumeLinks(actor);
     auto& list=actor.vulkan().links;
     for(auto* item:list)
     {
