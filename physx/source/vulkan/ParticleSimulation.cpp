@@ -42,7 +42,9 @@ bool ParticleSimulation::ensure(Buffer& buffer,PxU64 words,bool host,Buffer* ret
     Buffer replacement;
     if(!replacement.create(predict.ctx,4*words,host)) return false;
     // onBegin commands may still reference the previous scratch allocation.
-    if(retired) *retired=buffer;
+    // A canceled recording may leave the last successful allocation
+    // retired. Keep it until a replacement frame has been accepted.
+    if(retired && !retired->handle) *retired=buffer;
     else buffer.destroy(predict.device);
     buffer=replacement;
     return true;
@@ -95,8 +97,6 @@ bool ParticleSimulation::prepare(VkCommandBuffer cmd,const ParticleStep& step,co
     const PxU64 scratch=PxMax(4+8*groups+15*n,4+4*groups+16*n+2*slots);
     Buffer& flat=state[next];
     Buffer& meta=metadata[next];
-    retiredOrdered.destroy(predict.device);
-    retiredContacts.destroy(predict.device);
     if(!ensure(flat,16*n) || !ensure(meta,1+n+groups+materials+(rest?4*n:0)) ||
        !ensure(work,4+27*n) || !ensure(ordered,20*n+2*cells,false,step.callback?&retiredOrdered:nullptr) ||
        !ensure(contacts,3*slots+n,false,step.callback?&retiredContacts:nullptr) ||
@@ -104,7 +104,9 @@ bool ParticleSimulation::prepare(VkCommandBuffer cmd,const ParticleStep& step,co
        !ensure(fluid,scratch) || !ensure(readback,1,true)) return false;
 
     ParticleTransfer& transfer=transfers[next];
-    if(!transfer.gather(cmd,g,flat,meta,leaf?leaf->status:fluid,slices,num,committed())) return false;
+    if(!transfer.gather(cmd,g,flat,meta,leaf?leaf->status:fluid,slices,num,committed(),beginInput?&work:nullptr))
+        return false;
+    if(beginInput) particleEventBarrier(cmd); // gather finishes reading work before prediction reuses it
     upload(cmd,meta.handle,4*(1+n),step.groups,4*groups);
     upload(cmd,meta.handle,4*(1+n+groups),step.materials,4*materials);
     vkCmdFillBuffer(cmd,work.handle,0,16,0);
@@ -302,11 +304,11 @@ bool ParticleSimulation::complete(bool submitted,PxU32& status)
         return false;
     }
     pending=false;
-    retiredOrdered.destroy(predict.device);
-    retiredContacts.destroy(predict.device);
     if(!submitted) return false;
     status=*static_cast<const PxU32*>(readback.mapped);
     if(status) return false;
+    retiredOrdered.destroy(predict.device);
+    retiredContacts.destroy(predict.device);
     valid=true;
     next^=1;
     return true;

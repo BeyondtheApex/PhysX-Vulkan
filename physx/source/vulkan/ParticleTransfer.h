@@ -32,9 +32,11 @@ public:
     explicit ParticleTransfer(Context& context) : ComputePass(context) {}
     // The destination must be separate from the previous flat arrays.
     // Supply regular buffers followed by particle-and-diffuse buffers.
+    // Optional onBegin output contains previous->count() positions and
+    // velocities, packed with live rather than capacity stride.
     bool gather(VkCommandBuffer commands,const ParticleGrid&,const Buffer& state,
                 const Buffer& metadata,const Buffer& status,const ParticleSlice* inputs,
-                PxU32 num,const ParticleTransfer* previous=nullptr);
+                PxU32 num,const ParticleTransfer* previous=nullptr,const Buffer* callbackMotion=nullptr);
     // After the prediction fence the solver can share its own status.
     bool resume(VkCommandBuffer,const Buffer& status,const ParticleSlice*,PxU32);
     void publish();

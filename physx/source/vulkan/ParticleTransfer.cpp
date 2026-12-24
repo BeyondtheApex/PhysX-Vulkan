@@ -51,7 +51,7 @@ const ParticleTransfer::Entry* ParticleTransfer::find(PxU32 id) const
 
 bool ParticleTransfer::gather(VkCommandBuffer commands,const ParticleGrid& g,const Buffer& state,
     const Buffer& metadata,const Buffer& status,const ParticleSlice* inputs,PxU32 num,
-    const ParticleTransfer* previous)
+    const ParticleTransfer* previous,const Buffer* callbackMotion)
 {
     using F=PxParticleBufferFlag;
     const PxU64 n=g.capacity,limit=ctx.properties.limits.maxStorageBufferRange;
@@ -73,7 +73,15 @@ bool ParticleTransfer::gather(VkCommandBuffer commands,const ParticleGrid& g,con
         return true;
     };
     if(!add(state,32*n) || !add(metadata,4*base) || !add(status,4)) return false;
-    if(previous && (!add(previous->flat,1) || !add(previous->meta,1))) return false;
+    if(callbackMotion && !previous) return false;
+    const Buffer* motion=nullptr;
+    PxU32 priorStride=0;
+    if(previous)
+    {
+        motion=callbackMotion?callbackMotion:&previous->flat;
+        priorStride=callbackMotion?previous->count():previous->stride;
+        if(!add(*motion,32ull*priorStride) || !add(previous->meta,1)) return false;
+    }
     for(PxU32 i=0;i<num;++i)
     {
         const ParticleSlice& s=inputs[i];
@@ -125,7 +133,7 @@ bool ParticleTransfer::gather(VkCommandBuffer commands,const ParticleGrid& g,con
             if(reuse)
             {
                 const VkBufferCopy region={prior+bytes*old->first,out,bytes*reuse};
-                const Buffer& from=dst.handle==flat.handle?previous->flat:previous->meta;
+                const Buffer& from=dst.handle==flat.handle?*motion:previous->meta;
                 vkCmdCopyBuffer(target,from.handle,dst.handle,1,&region);
             }
             if(reuse<s.count)
@@ -135,7 +143,7 @@ bool ParticleTransfer::gather(VkCommandBuffer commands,const ParticleGrid& g,con
             }
         };
         copy(F::eUPDATE_POSITION,s.positions,flat,16,0,0);
-        copy(F::eUPDATE_VELOCITY,s.velocities,flat,16,16*n,previous?16ull*previous->stride:0);
+        copy(F::eUPDATE_VELOCITY,s.velocities,flat,16,16*n,16ull*priorStride);
         copy(F::eUPDATE_PHASE,s.phases,meta,4,4,4);
         if(s.rest.handle)
             copy(F::eUPDATE_RESTPOSITION,s.rest,meta,16,4*base,previous?4ull*previous->restBase:0);

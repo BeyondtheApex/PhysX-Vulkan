@@ -38,7 +38,7 @@ bool reserve(Context& ctx,Buffer& b,PxU64 bytes,bool host=false)
 class ParticleVolume final : public Sc::GPUActorSim
 {
     NpPBDParticleSystem& actor;
-    Buffer shapes,deviceShapes,contacts,spray,rows;
+    Buffer shapes,deviceShapes,contacts,spray,rows,history;
     VkDeviceSize uploadBytes=0;
     ParticlePrimitiveBatch primary={},diffuse={};
     ParticleConstraintBatch constraints={};
@@ -68,8 +68,41 @@ public:
         contacts.destroy(device);
         spray.destroy(device);
         rows.destroy(device);
+        history.destroy(device);
     }
     PxActor* getPxActor() const override { return &actor; }
+
+    // The metadata bank (including group and material tables) already
+    // survives a failed step. Preserve only the exposed parts of scratch,
+    // excluding grid cells, unused capacity and contact force accumulators.
+    bool preserve(VkCommandBuffer cmd,PxVulkanParticleSystemViews& view)
+    {
+        auto& ctx=actor.vulkan().bindings.context();
+        if(!view.nbParticles || view.sortedVelocity.buffer==history.handle) return true;
+        const PxU64 bytes=4ull*view.nbParticles*(12ull+view.maxNeighborhood);
+        if(!reserve(ctx,history,bytes)) return false;
+        VkDeviceSize offset=0;
+        auto save=[&](PxVulkanParticleRange& range) {
+            const VkBufferCopy region={range.offset,offset,range.bytes};
+            vkCmdCopyBuffer(cmd,range.buffer,history.handle,1,&region);
+            range={history.handle,offset,range.bytes};
+            offset+=range.bytes;
+        };
+        save(view.sortedPositionInvMass);
+        save(view.sortedVelocity);
+        save(view.sortedPhase);
+        save(view.unsortedToSorted);
+        save(view.sortedToUnsorted);
+        save(view.neighborCount);
+        save(view.neighborIndices);
+        return offset==bytes;
+    }
+    void releaseHistory()
+    {
+        history.destroy(actor.vulkan().bindings.context().device);
+        saved={};
+    }
+    PxVulkanParticleSystemViews saved={};
     bool update(const PxU32* leaf)
     {
         uploadBytes=0;
@@ -422,9 +455,36 @@ bool SceneParticles::begin(ComputePass& owner,const Buffer& status)
     vkCmdFillBuffer(owner.cmd,status.handle,0,4,0);
     for(auto* s:systems)
     {
-        if(!s->callback) continue;
+        auto& sim=s->bindings.simulation;
+        sim.beginInput=false;
+        if(!s->callback)
+        {
+            // This step may reuse scratch in place. A callback registered
+            // following a failed, unobserved step has no retained history.
+            s->previous={};
+            s->volume->releaseHistory();
+            continue;
+        }
         auto before=s->previous.hasState?s->previous:s->current;
         before.status=status.handle;
+        auto& saved=s->volume->saved;
+        saved=s->previous;
+        if(before.hasState && before.nbParticles)
+        {
+            // Only a separately submitted prediction can overwrite
+            // scratch before a recoverable scene rejection.
+            if(needsPrediction && !s->volume->preserve(owner.cmd,saved)) return false;
+            // onBegin can write these two channels. Gather from a compact
+            // temporary, never from a modified committed generation.
+            const PxU64 n=before.nbParticles;
+            if(!sim.ensure(sim.work,PxMax(8*n,4+27ull*s->current.maxParticles))) return false;
+            const VkBufferCopy regions[]={{before.positionInvMass.offset,0,16*n},
+                                          {before.velocity.offset,16*n,16*n}};
+            vkCmdCopyBuffer(owner.cmd,before.velocity.buffer,sim.work.handle,2,regions);
+            before.positionInvMass={sim.work.handle,0,16*n};
+            before.velocity={sim.work.handle,16*n,16*n};
+            sim.beginInput=true;
+        }
         if(!recordParticleEvent(owner.cmd,*s->callback,&PxVulkanParticleSystemCallback::onBegin,before)) return false;
     }
     return true;
@@ -442,7 +502,11 @@ bool SceneParticles::predict(ComputePass& owner,const Buffer& leaves,const Buffe
         entry.system.predicted=true;
     }
     particleEventBarrier(owner.cmd);
-    if(!owner.finish() || *static_cast<const PxU32*>(status.mapped)) return false;
+    if(!owner.finish()) return false;
+    // The prediction submission may have replaced previous sorted data,
+    // even if a later callback cancels the solver command buffer.
+    for(auto* s:systems) if(s->callback) s->previous=s->volume->saved;
+    if(*static_cast<const PxU32*>(status.mapped)) return false;
     const auto* words=static_cast<const PxU32*>(leaves.mapped);
     for(auto* s:systems)
     {
@@ -645,12 +709,17 @@ bool SceneParticles::complete(bool submitted,const Buffer& leaves,PxU32& error)
     const bool accepted=inFlight ? island.complete(submitted,error) :
         entries.size()?batch.complete(submitted,error):submitted;
     predicted=inFlight=false;
-    if(!accepted) return false;
+    if(!accepted)
+    {
+        if(submitted) for(auto* s:systems) if(s->callback) s->previous=s->volume->saved;
+        return false;
+    }
     // Only the published shape bounds cross the host boundary for PxActor.
     const auto* words=static_cast<const PxU32*>(leaves.mapped);
     for(auto* s:systems)
     {
         s->previous=s->current;
+        if(!needsPrediction || !s->current.nbParticles) s->volume->releaseHistory();
         if(!s->callback && !s->current.nbParticleBuffers) s->previous={};
         if(!s->current.nbParticleBuffers)
         {

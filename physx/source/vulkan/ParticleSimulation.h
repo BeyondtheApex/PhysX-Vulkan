@@ -62,6 +62,7 @@ class ParticleSimulation : public PxUserAllocated
     PxU32 next=0;
     Buffer retiredOrdered,retiredContacts;
     bool valid=false,pending=false,constrained=false,advanced=false,solved=false;
+    bool beginInput=false; // compact writable copy in work, consumed by gather
     friend class ParticleBindings;
     friend class ParticleBatch;
     friend class ParticleIsland;
