@@ -556,6 +556,7 @@ int main(int argc,char** argv)
     if(!ctx) return 5;
     regressionDevice::report(*ctx);
     auto* physics=PxCreatePhysics(PX_PHYSICS_VERSION,*foundation,PxTolerancesScale());
+    PxU32 trajectoryDifferences=0;
     const bool ok=physics && volumeMotion(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumeElastic(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumeSelf(static_cast<vk::Context&>(*ctx),argv[1]) &&
@@ -571,11 +572,15 @@ int main(int argc,char** argv)
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Box) &&
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Hull) &&
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::HullPair) &&
+                  volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Interior) &&
+                  volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Mesh,&trajectoryDifferences) &&
+                  volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Field,&trajectoryDifferences) &&
                   volumeGuard(*physics,static_cast<vk::Context&>(*ctx),errors) &&
                   volumeCooked(*physics,static_cast<vk::Context&>(*ctx),argv[1]) &&
                   particlePublicScenes(*physics,*ctx,argv[1]) && test(static_cast<vk::Context&>(*ctx),input,argv[1]);
     if(physics) physics->release();
     ctx->release();
     foundation->release();
-    return ok && !errors.failed?0:6;
+    if(!ok || errors.failed) return 6;
+    return trajectoryDifferences?7:0;
 }

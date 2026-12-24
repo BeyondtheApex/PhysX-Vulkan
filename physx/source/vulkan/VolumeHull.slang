@@ -20,14 +20,7 @@ float3 difference(Core core,Tetra t,float3 d,out uint id)
 }
 #include "VolumeCore.slangh"
 
-float3 rotateCore(float4 q,float3 v,bool inverse)
-{
-    precise float w2=fma(q.w,q.w,-.5f);
-    precise float3 term=wedge(q.xyz,v)*q.w;
-    precise float3 base=fma(v,w2.xxx,inverse?-term:term);
-    precise float3 axis=fma(q.xyz,inner(q.xyz,v).xxx,base);
-    return axis;
-}
+#include "VolumeTransform.slangh"
 
 [numthreads(64,1,1)]
 void main(uint3 index:SV_DispatchThreadID,uint lane:SV_GroupIndex)
@@ -38,10 +31,7 @@ void main(uint3 index:SV_DispatchThreadID,uint lane:SV_GroupIndex)
     if(lane<core.count)
     {
         float3 v=asfloat(contacts[p.hull+1+lane].xyz);
-        float3 rotated=rotateCore(p.scaleRotation,2.f*v,false);
-        precise float3 scaled=fma(rotated,p.extents,rotated*p.extents);
-        precise float3 local=rotateCore(p.scaleRotation,scaled,true);
-        hullVertex[lane]=rotateCore(p.rotation,2.f*local,false)+p.originDistance.xyz;
+        hullVertex[lane]=worldCore(v);
     }
     GroupMemoryBarrierWithGroupSync();
     convexContact(index.x+index.y*p.row,core);

@@ -254,6 +254,9 @@ $volumePartnerFiles = [ordered]@{
     box      = @("volume-box-v1.ref",442368)
     hull     = @("volume-hull-v1.ref",589824)
     hullpair = @("volume-hull-pair-v1.ref",147456)
+    mesh     = @("volume-mesh-v1.ref",442368)
+    field    = @("volume-field-v1.ref",442368)
+    interior = @("volume-interior-v1.ref",1867520)
 }
 
 function New-VolumeSceneReference {
@@ -468,11 +471,11 @@ function Invoke-ParticleRegression {
             throw "Missing or truncated CUDA grid reference: $gridRef"
         }
     }
-    foreach($name in 'VolumeResponse','VolumeSelf','VolumePair','VolumeRigid','VolumeSphere','VolumeCapsule','VolumeBox','VolumeHull') {
+    foreach($name in 'VolumeResponse','VolumeSelf','VolumePair','VolumeRigid','VolumeSphere','VolumeCapsule','VolumeBox','VolumeHull','VolumeTerrain') {
         $contact=spirv-dis "$build/vulkan/$name.spv"
         if ($LASTEXITCODE -or !($contact -match ' Fma ') -or !($contact -match 'OpAtomicOr') -or
             ($contact -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform') -or
-            ($name -in 'VolumeResponse','VolumeRigid','VolumeCapsule','VolumeBox','VolumeHull' -and !($contact -match 'NoContraction')) -or
+            ($name -in 'VolumeResponse','VolumeRigid','VolumeCapsule','VolumeBox','VolumeHull','VolumeTerrain' -and !($contact -match 'NoContraction')) -or
             ($name -in 'VolumeResponse','VolumeRigid' -and !($contact -match 'OpAtomicCompareExchange'))) {
             throw "$name lost portable FP32 geometry or validated contact writes"
         }
@@ -583,9 +586,12 @@ function Invoke-ParticleRegression {
     cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$sdk/source/lowlevelaabb/include" "/I$sdk/source/common/src" "/I$sdk/source/geomutils/src" "/I$sdk/source/geomutils/include" "/I$sdk/source/geomutils/src/mesh" "/I$sdk/source/geomutils/src/common" "/I$sdk/source/common/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link @island "$build/particle-box.obj" PhysXCooking_64.lib PhysXExtensions_static_64.lib "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/ParticlePredict.cpp.obj" "$objects/ParticleDensity.cpp.obj" "$objects/ParticleFrame.cpp.obj" "$objects/ParticleTransfer.cpp.obj" "$objects/ParticleSimulation.cpp.obj" "$objects/ParticleDiffuse.cpp.obj" "$objects/ParticlePrimitives.cpp.obj" "$objects/ParticleConstraints.cpp.obj" "$objects/ParticleBindings.cpp.obj" "$objects/ParticleParameters.cpp.obj" "$objects/ParticleBounds.cpp.obj" "$objects/ParticleMaterials.cpp.obj" "$objects/BroadPhase.cpp.obj" "$build/sdk_source_bin/CMakeFiles/LowLevelAABB.dir/__/__/lowlevelaabb/src/BpFiltering.cpp.obj" PhysX_64.lib PhysXCommon_64.lib "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan particle regression compilation failed' }
     & "$bin/particles.exe" $ParticleReference 2>&1 | Tee-Object -FilePath "$build/particles.log"
-    if ($LASTEXITCODE -or (Select-String -Path "$build/particles.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
+    $particleStatus=$LASTEXITCODE
+    if ($particleStatus -notin 0,7 -or (Select-String -Path "$build/particles.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
         throw "See $build/particles.log"
     }
+    # Finish the independent TGS checks before reporting trajectory errors.
+    $script:terrainMismatch=$particleStatus -eq 7
 }
 function New-TgsReference {
     $build = "$OutputRoot/cuda"
@@ -1056,5 +1062,7 @@ if (!$VulkanOnly) {
     New-TgsReference
     $TgsReference = "$OutputRoot/cuda/tgs.ref"
 }
+$script:terrainMismatch=$false
 if ($ParticleReference) { Invoke-ParticleRegression }
 if ($TgsReference) { Invoke-TgsRegression $TgsReference }
+if ($script:terrainMismatch) { throw "FEM mesh/heightfield CUDA trajectory mismatch. See $OutputRoot/vk/particles.log" }

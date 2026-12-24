@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
+#include "VolumeCook.h"
 
 static PxDeformableVolumeMesh* cookPartner(PxPhysics& sdk,bool tip)
 {
@@ -26,11 +27,18 @@ static PxDeformableVolumeMesh* cookPartner(PxPhysics& sdk,bool tip)
     return PxCreateDeformableVolumeMesh(params,mesh,mesh,PxDeformableVolumeSimulationDataDesc(),sdk.getPhysicsInsertionCallback());
 }
 
-static bool attachPartner(PxPhysics& sdk,PxScene& scene,PxDeformableVolume& body,PxU32 index,PxU32 mode,PxDeformableVolumeMesh*& asset)
+static bool attachPartner(PxPhysics& sdk,PxScene& scene,PxDeformableVolume& body,PxU32 index,PxU32 mode,PxDeformableVolumeMesh*& asset,bool dense=false)
 {
-    asset=cookPartner(sdk,index==1);
+    if(dense)
+    {
+        PxCookingParams params(sdk.getTolerancesScale());
+        params.buildGPUData=true;
+        asset=cookDenseVolume(params,sdk.getPhysicsInsertionCallback());
+    }
+    else asset=cookPartner(sdk,index==1);
     auto* mat=sdk.createDeformableVolumeMaterial(200000.f,.3f,index?.125f:.075f);
-    if(!asset || !mat) return false;
+    if(!asset || !mat || asset->getSimulationMesh()->getNbVertices()!=(dense?729u:4u) ||
+       asset->getCollisionMesh()->getNbVertices()!=(dense?729u:4u)) return false;
     auto* shape=sdk.createShape(PxTetrahedronMeshGeometry(asset->getCollisionMesh()),&mat,1,true,
                                 PxShapeFlag::eSIMULATION_SHAPE|PxShapeFlag::eSCENE_QUERY_SHAPE);
     if(!shape) return false;
@@ -68,7 +76,7 @@ static PxDeformableElementFilter* filterPartners(PxPhysics& sdk,PxDeformableVolu
     return sdk.createDeformableElementFilter(filter);
 }
 
-enum class VolumePartner { Volume,Plane,Sphere,Mixed,Filtered,Capsule,Box,Hull,HullPair };
+enum class VolumePartner { Volume,Plane,Sphere,Mixed,Filtered,Capsule,Box,Hull,HullPair,Mesh,Field,Interior };
 
 struct VolumeCase
 {
@@ -87,6 +95,9 @@ static constexpr VolumeCase volumeCases[]={
     {"box","volume-box-v1.ref",48,true},
     {"hull","volume-hull-v1.ref",64,true},
     {"hullpair","volume-hull-pair-v1.ref",16,true},
+    {"mesh","volume-mesh-v1.ref",48,true},
+    {"field","volume-field-v1.ref",48,true},
+    {"interior","volume-interior-v1.ref",10,true},
 };
 
 #include "CookPrism.h"
@@ -123,6 +134,64 @@ static PxShape* volumeHull(PxPhysics& sdk,PxMaterial& material,PxU32 mode)
     return shape;
 }
 
+static PxShape* volumeTerrain(PxPhysics& sdk,PxMaterial& mat,PxU32 mode,bool field)
+{
+    const PxU32 dim=mode<16?2:mode<32?5:19;
+    const float step=dim==2?4.f:dim==5?1.f:.25f;
+    const float half=.5f*float(dim-1)*step;
+    PxShape* shape=nullptr;
+    if(field)
+    {
+        PxHeightFieldSample samples[19*19]={};
+        for(PxU32 i=0;i<dim*dim;++i)
+        {
+            if(mode>=16 && (i&1)) samples[i].setTessFlag();
+            if(mode>=32) samples[i].height=PxI16(int(i%5)-2);
+            if(mode>=40) samples[i].materialIndex1=PxHeightFieldMaterial::eHOLE;
+        }
+        PxHeightFieldDesc desc;
+        desc.nbRows=desc.nbColumns=dim;
+        desc.samples.data=samples;
+        desc.samples.stride=sizeof(*samples);
+        auto* grid=PxCreateHeightField(desc,sdk.getPhysicsInsertionCallback());
+        if(!grid) return nullptr;
+        shape=sdk.createShape(PxHeightFieldGeometry(grid,PxMeshGeometryFlags(),.00390625f,step,step),mat,true);
+        grid->release();
+    }
+    else
+    {
+        PxVec3 points[19*19];
+        PxU32 triangles[18*18*6],count=0;
+        for(PxU32 i=0;i<dim*dim;++i)
+        {
+            const PxU32 r=i/dim,c=i%dim;
+            const float h=mode>=32?float(int(i%5)-2)*.00390625f:0.f;
+            points[i]=PxVec3(float(r)*step,h,float(c)*step);
+            if(r+1==dim || c+1==dim) continue;
+            PxU32 ids[]={i,i+1,i+dim,i+1+dim,i+dim,i+1};
+            if(mode>=8 && mode<16) { PxSwap(ids[1],ids[2]); PxSwap(ids[4],ids[5]); }
+            for(PxU32 id:ids) triangles[count++]=id;
+        }
+        PxCookingParams params(sdk.getTolerancesScale());
+        params.buildGPUData=true;
+        PxTriangleMeshDesc desc;
+        desc.points={points,sizeof(*points),dim*dim};
+        desc.triangles={triangles,3*sizeof(PxU32),count/3};
+        auto* mesh=PxCreateTriangleMesh(params,desc,sdk.getPhysicsInsertionCallback());
+        if(!mesh) return nullptr;
+        PxMeshScale scale;
+        if(mode>=32) scale=PxMeshScale(PxVec3(1.125f,1.f,.875f),PxQuat(.375f,PxVec3(0,1,0)));
+        shape=sdk.createShape(PxTriangleMeshGeometry(mesh,scale),mat,true);
+        mesh->release();
+    }
+    if(shape)
+    {
+        const PxQuat rot(-PxHalfPi+(mode>=24 && mode<32?.0625f:0.f),PxVec3(0,0,1));
+        shape->setLocalPose(PxTransform(PxVec3(mode>=40?.03125f:0,2.f+half+.25f,-half+.1875f),rot));
+    }
+    return shape;
+}
+
 static PxRigidStatic* volumeGround(PxPhysics& sdk,PxScene& scene,PxU32 mode,VolumePartner kind=VolumePartner::Plane)
 {
     auto* floor=sdk.createRigidStatic(PxTransform(PxIdentity));
@@ -134,7 +203,9 @@ static PxRigidStatic* volumeGround(PxPhysics& sdk,PxScene& scene,PxU32 mode,Volu
     const bool box=kind==VolumePartner::Box;
     const PxVec3 extents=mode>=32?PxVec3(.0625f,.09375f,.125f):PxVec3(.125f,.15625f,.1875f);
     const bool hull=kind==VolumePartner::Hull;
-    auto* shape=hull?volumeHull(sdk,*mat,mode):
+    const bool terrain=kind==VolumePartner::Mesh || kind==VolumePartner::Field;
+    auto* shape=terrain?volumeTerrain(sdk,*mat,mode,kind==VolumePartner::Field):
+                hull?volumeHull(sdk,*mat,mode):
                 box?sdk.createShape(PxBoxGeometry(extents),*mat,true):
                 capsule?sdk.createShape(PxCapsuleGeometry(mode>=32?.0625f:.25f,.1875f),*mat,true):
                 sphere?sdk.createShape(PxSphereGeometry(mode>=32?.0625f:.25f),*mat,true):
@@ -172,7 +243,7 @@ static PxRigidStatic* volumeGround(PxPhysics& sdk,PxScene& scene,PxU32 mode,Volu
                             mode>=16?PxVec3(-.21875f,2.25f,-.09375f):PxVec3(-.25f,2.25f,.25f);
         shape->setLocalPose(PxTransform(center));
     }
-    else if(mode>=16) shape->setLocalPose(PxTransform(PxVec3(.001953125f,0,0),PxQuat(-.375f,PxVec3(0,1,0))));
+    else if(!terrain && mode>=16) shape->setLocalPose(PxTransform(PxVec3(.001953125f,0,0),PxQuat(-.375f,PxVec3(0,1,0))));
     shape->setRestOffset(.00390625f);
     const bool ok=floor->attachShape(*shape) && scene.addActor(*floor);
     shape->release();
@@ -213,6 +284,31 @@ static bool volumeObstacles(PxPhysics& sdk,PxScene& scene,VolumePartner kind,PxU
                             PxRigidStatic*& first,PxRigidStatic*& second)
 {
     first=second=nullptr;
+    if(kind==VolumePartner::Interior)
+    {
+        if(mode<2) return true;
+        const auto g=mode<4?VolumePartner::Sphere:mode<6?VolumePartner::Box:
+                     mode<8?VolumePartner::Mesh:VolumePartner::Field;
+        first=volumeGround(sdk,scene,0,g);
+        PxShape* shape=nullptr;
+        if(!first || first->getShapes(&shape,1)!=1) return false;
+        if(g==VolumePartner::Sphere) shape->setGeometry(PxSphereGeometry(.046875f));
+        else if(g==VolumePartner::Box) shape->setGeometry(PxBoxGeometry(.04f,.05f,.06f));
+        else if(g==VolumePartner::Mesh)
+        {
+            auto geo=static_cast<const PxTriangleMeshGeometry&>(shape->getGeometry());
+            geo.scale=PxMeshScale(.03125f);
+            shape->setGeometry(geo);
+        }
+        else
+        {
+            auto geo=static_cast<const PxHeightFieldGeometry&>(shape->getGeometry());
+            geo.rowScale=geo.columnScale=.125f;
+            shape->setGeometry(geo);
+        }
+        shape->setLocalPose(PxTransform(PxVec3(.5f,2.5f,.5f)));
+        return true;
+    }
     if(kind==VolumePartner::Volume) return true;
     if(kind==VolumePartner::Mixed)
     {

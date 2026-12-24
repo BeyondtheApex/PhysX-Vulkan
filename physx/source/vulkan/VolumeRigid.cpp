@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "VolumeRigid.h"
 #include "convex/GuConvexMesh.h"
+#include "geometry/PxHeightField.h"
+#include "geometry/PxTriangleMesh.h"
 #include "foundation/PxHashMap.h"
 
 namespace physx { namespace vk {
@@ -8,13 +10,15 @@ void VolumeRigid::dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count,Kind k
 {
     const PxU32 widthPerGroup=kind>=Capsule?64:128;
     const PxU32 groups=(count+widthPerGroup-1)/widthPerGroup,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
-    args.stage=stage;
-    args.row=width*widthPerGroup;
-    ComputePass* passes[Count]={this,&spheres,&capsules,&boxes,&hulls};
-    auto& pass=*passes[kind];
+    const bool dynamic=indirect && stage>0 && stage<4;
+    args.stage=kind==Terrain?cache.size():stage;
+    args.row=dynamic?65535u*128:width*widthPerGroup;
+    ComputePass* passes[Count]={this,&spheres,&capsules,&boxes,&hulls,&terrain};
+    auto& pass=stage==1 || stage==2?solver:*passes[kind];
     pass.bind(target);
     vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(args),&args);
-    vkCmdDispatch(target,width,rows,1);
+    if(dynamic) vkCmdDispatchIndirect(target,contacts.handle,4);
+    else vkCmdDispatch(target,width,rows,1);
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
@@ -26,17 +30,29 @@ void VolumeRigid::dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count,Kind k
 bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffer& state,const Buffer& work,
                           const VolumeResponse::Push& p,const PxArray<Shape>& shapes,PxU32 capacity)
 {
-    PxCoalescedHashMap<const PxConvexMesh*,PxU32> offsets(0);
+    cache.begin();
+    PxCoalescedHashMap<PxRefCounted*,PxU32> offsets(0);
     PxU64 potential=0,hullRecords=0;
     bool active[Count]={};
     for(const auto& s:shapes)
     {
         active[s.kind]=true;
-        potential+=s.count;
+        if(s.kind==Terrain)
+        {
+            if(!s.mesh || !cache.collect(s.mesh)) return false;
+            PxU64 faces;
+            if(const auto* hf=s.mesh->is<PxHeightField>())
+                faces=2ull*(hf->getNbRows()-1)*(hf->getNbColumns()-1);
+            else faces=PxMin(4u,static_cast<const PxTriangleMesh*>(s.mesh)->getNbTriangles());
+            potential+=PxMin(PxU64(capacity),faces*s.count);
+            continue;
+        }
+        potential+=s.kind==Plane?4ull*s.count:s.count;
         if(s.kind!=Hull) continue;
-        if(!s.mesh || !s.mesh->isGpuCompatible()) return false;
+        const auto* hull=static_cast<const PxConvexMesh*>(s.mesh);
+        if(!hull || !hull->isGpuCompatible()) return false;
         if(offsets.find(s.mesh)) continue;
-        const PxU32 n=s.mesh->getNbVertices();
+        const PxU32 n=hull->getNbVertices();
         if(n<4 || n>64 || hullRecords+1+n>PX_MAX_U32 || !offsets.insert(s.mesh,PxU32(hullRecords))) return false;
         hullRecords+=1+n;
     }
@@ -48,7 +64,7 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
     if(contacts.size<bytes || !contacts.handle)
     {
         Buffer next;
-        if(!next.create(ctx,bytes,false)) return false;
+        if(!next.create(ctx,bytes,false,true)) return false;
         contacts.destroy(device);
         contacts=next;
     }
@@ -59,6 +75,11 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
     static_assert(sizeof(Push)==128,"VolumeRigid push layout");
     const Buffer* buffers[]={&model,&state,&work,&contacts};
     updateBindings(buffers,4);
+    static const PxU32 solveCode[]={
+#include "VolumeSolve.inl"
+    };
+    if(!solver.pipeline && !solver.create(solveCode,sizeof(solveCode),sizeof(args),4)) return false;
+    solver.updateBindings(buffers,4);
     static const PxU32 sphereCode[]={
 #include "VolumeSphere.inl"
     };
@@ -82,6 +103,19 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
        !bind(Capsule,capsules,capsuleCode,sizeof(capsuleCode)) ||
        !bind(Box,boxes,boxCode,sizeof(boxCode)) ||
        !bind(Hull,hulls,hullCode,sizeof(hullCode))) return false;
+    indirect=active[Terrain];
+    if(!cache.prepare()) return false;
+    if(indirect)
+    {
+        static const PxU32 terrainCode[]={
+#include "VolumeTerrain.inl"
+        };
+        if(!terrain.pipeline && !terrain.create(terrainCode,sizeof(terrainCode),sizeof(args),4)) return false;
+        if(!cache.record(target)) return false;
+        const Buffer* bindings[]={&model,&state,&cache.buffer(),&contacts};
+        terrain.updateBindings(bindings,4);
+    }
+    else if(!cache.publish()) return false;
     // The immutable upload lives after the full contact reservation. Keep
     // one copy per mesh across all transforms in this submission.
     for(PxU32 i=0;i<offsets.size();++i)
@@ -108,10 +142,16 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
     for(const auto& s:shapes)
     {
         if(s.kind!=group) continue;
-        const PxU32 base=s.kind==Hull?PxU32(contactBytes/16)+offsets.find(s.mesh)->second:0;
+        const PxU32 base=s.kind==Terrain?cache.base(s.mesh):s.kind==Hull?PxU32(contactBytes/16)+offsets.find(s.mesh)->second:0;
         args={p.n,p.tets,p.m,p.collisionTets,p.entries,0,0,slots,s.begin,s.count,s.mode,p.dt,
               s.originDistance,s.rotation,s.friction,s.bias,s.rest,s.radius,s.extents,base,s.scaleRotation};
         dispatch(target,0,s.count,s.kind);
+    }
+    if(indirect)
+    {
+        // Bound solver work by the live GPU count even for large meshes.
+        dispatch(target,4,1);
+        dispatch(target,3,slots);
     }
     return true;
 }

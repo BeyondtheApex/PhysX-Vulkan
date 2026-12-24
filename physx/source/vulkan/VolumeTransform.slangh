@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+float3 rotateCore(float4 q,float3 v,bool inverse)
+{
+    precise float w2=fma(q.w,q.w,-.5f);
+    precise float3 term=wedge(q.xyz,v)*q.w;
+    precise float3 base=fma(v,w2.xxx,inverse?-term:term);
+    precise float3 axis=fma(q.xyz,inner(q.xyz,v).xxx,base);
+    return axis;
+}
+
+float3 scaleCore(float3 v,float3 scale)
+{
+    float3 rotated=rotateCore(p.scaleRotation,2.f*v,false);
+    precise float3 scaled=fma(rotated,scale,rotated*scale);
+    return rotateCore(p.scaleRotation,scaled,true);
+}
+float3 worldCore(float3 v)
+{
+    precise float3 local=scaleCore(v,p.extents);
+    return rotateCore(p.rotation,2.f*local,false)+p.originDistance.xyz;
+}

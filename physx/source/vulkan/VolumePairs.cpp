@@ -85,6 +85,7 @@ bool VolumePairs::stage(Body* bodies,PxU32 count)
         for(PxU32 i=0;i<b.faces;++i)
         {
             if(offsets[i]>b.entries || (i && offsets[i]<offsets[i-1])) return false;
+            if(!mesh.mGRB_tetraSurfaceHint[i]) faces[4*(b.faceBase+i)]|=0x40000000u;
             if(masks) masks[b.faceBase+i]=mesh.mGRB_tetraSurfaceHint[i];
             ends[b.faceBase+i]=cursor+offsets[i];
             bases[b.faceBase+i]=b.tetBase;
@@ -155,7 +156,7 @@ bool VolumePairs::prepare(VkCommandBuffer target,Body* bodies,PxU32 count,const 
         m+=b.collision;
         c+=b.faces;
         entries+=b.entries;
-        if(n>PX_MAX_U32 || t>PX_MAX_U32 || m>0x7fffffffu || c>PX_MAX_U32 || entries>PX_MAX_U32) return false;
+        if(n>PX_MAX_U32 || t>PX_MAX_U32 || m>0x3fffffffu || c>PX_MAX_U32 || entries>PX_MAX_U32) return false;
     }
     for(const auto& edge:edges)
     {
@@ -188,7 +189,7 @@ bool VolumePairs::prepare(VkCommandBuffer target,Body* bodies,PxU32 count,const 
         if(s.body>=count) return false;
         const auto& b=bodies[s.body];
         s.begin=b.faceBase;
-        s.count=s.kind==VolumeRigid::Plane?4*b.faces:b.faces;
+        s.count=b.faces;
     }
     if(!allocate(model,response.inputBytes(p)+16*c)) return false;
     // One volume already has exactly the state and work layout used by

@@ -2,7 +2,7 @@
 #pragma once
 #include "extensions/PxTetMakerExt.h"
 
-static PxDeformableVolumeMesh* cookSix(const PxCookingParams& params,const PxSimpleTriangleMesh& surface,
+static inline PxDeformableVolumeMesh* cookSix(const PxCookingParams& params,const PxSimpleTriangleMesh& surface,
                                       PxInsertionCallback& insert,PxU32 resolution,bool duplicate)
 {
     PxArray<PxVec3> vertices,simVertices;

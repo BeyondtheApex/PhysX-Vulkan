@@ -18,14 +18,14 @@ struct Partner
     PxDeformableVolumeMesh* asset;
     PxDeformableVolume* body;
     PxVec4 *p,*v,*c,*r;
-    bool write(PxCudaContextManager& gpu,FILE* out)
+    bool write(PxCudaContextManager& gpu,FILE* out,PxU32 n)
     {
         gpu.acquireContext();
         auto* context=gpu.getCudaContext();
         auto read=[&](PxVec4* dst,PxVec4* src){
-            if(context->memcpyDtoH(dst,reinterpret_cast<CUdeviceptr>(src),64)!=0) return false;
-            for(PxU32 i=0;i<4;++i) if(!dst[i].isFinite()) return false;
-            return std::fwrite(dst,64,1,out)==1;
+            if(context->memcpyDtoH(dst,reinterpret_cast<CUdeviceptr>(src),16*n)!=0) return false;
+            for(PxU32 i=0;i<n;++i) if(!dst[i].isFinite()) return false;
+            return std::fwrite(dst,16*n,1,out)==1;
         };
         bool ok=read(p,body->getSimPositionInvMassBufferD()) && read(v,body->getSimVelocityBufferD()) &&
                 read(c,body->getPositionInvMassBufferD()) && read(r,body->getRestPositionBufferD());
@@ -38,6 +38,7 @@ struct Partner
 };
 bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU32 mode,FILE* out,VolumePartner kind)
 {
+    const bool dense=kind==VolumePartner::Interior;
     const bool filtered=kind==VolumePartner::Filtered;
     const bool rigid=volumeCases[PxU32(kind)].single;
     PxSceneDesc desc(sdk.getTolerancesScale());
@@ -58,16 +59,17 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     {
         auto& a=actors[i];
         a.body=sdk.createDeformableVolume(gpu);
-        if(!a.body || !attachPartner(sdk,*scene,*a.body,i,mode,a.asset)) return false;
+        if(!a.body || !attachPartner(sdk,*scene,*a.body,i,dense?mode%2:mode,a.asset,dense)) return false;
         PxDeformableVolumeExt::allocateAndInitializeHostMirror(*a.body,&gpu,a.p,a.v,a.c,a.r);
         if(!a.p || !a.v || !a.c || !a.r) return false;
-        if(rigid) initializeFloorBody(*a.body,filtered?mode&1:mode,a.p,a.v,a.c,a.r);
+        if(dense) initializePartner(*a.body,0,0,a.p,a.v,a.c,a.r);
+        else if(rigid) initializeFloorBody(*a.body,filtered?mode&1:mode,a.p,a.v,a.c,a.r);
         else initializePartner(*a.body,i,mode,a.p,a.v,a.c,a.r);
     }
     PxDeformableElementFilter* filter=nullptr;
     if(filtered && !(filter=filterRigid(sdk,*actors[0].body,*floor,mode))) return false;
     if(!rigid && mode>=16 && !(filter=filterPartners(sdk,*actors[0].body,*actors[1].body,mode))) return false;
-    for(PxU32 f=0;f<32;++f)
+    for(PxU32 f=0;f<(dense?4u:32u);++f)
     {
         if(kind==VolumePartner::HullPair)
         {
@@ -77,7 +79,7 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
         if(f==4) PX_RELEASE(filter);
         PxU32 status=0;
         if(!scene->simulate(1.f/128.f) || !scene->fetchResults(true,&status) || status) return false;
-        for(PxU32 i=0;i<count;++i) if(!actors[i].write(gpu,out)) return false;
+        for(PxU32 i=0;i<count;++i) if(!actors[i].write(gpu,out,dense?729:4)) return false;
         if(rigid) continue;
         if(!f || (mode>=16 && f==4)) std::printf("mode %u target %.8g tip %.8g\n",mode,actors[0].v[0].z,actors[1].v[0].z);
     }

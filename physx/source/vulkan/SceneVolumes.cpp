@@ -3,6 +3,8 @@
 #include "SceneVolumeContacts.h"
 #include "VolumeTree.h"
 #include "GuBV32.h"
+#include "mesh/GuTriangleMesh.h"
+#include "geometry/PxHeightFieldGeometry.h"
 #include "NpDeformableVolume.h"
 #include "NpScene.h"
 #include "NpShape.h"
@@ -18,6 +20,28 @@
 #include <initializer_list>
 
 namespace physx { namespace vk {
+bool supportsVolumeStatic(const PxGeometry& geometry)
+{
+    switch(geometry.getType())
+    {
+        case PxGeometryType::ePLANE:
+        case PxGeometryType::eSPHERE:
+        case PxGeometryType::eCAPSULE:
+        case PxGeometryType::eBOX: return true;
+        case PxGeometryType::eCONVEXMESH:
+            return static_cast<const PxConvexMeshGeometry&>(geometry).convexMesh->isGpuCompatible();
+        case PxGeometryType::eTRIANGLEMESH:
+        {
+            const auto& g=static_cast<const PxTriangleMeshGeometry&>(geometry);
+            const auto& m=*static_cast<const Gu::TriangleMesh*>(g.triangleMesh);
+            return g.isValid() && !g.triangleMesh->getSDF() && m.mGRB_BV32Tree && m.mGRB_triIndices && m.mGRB_triAdjacencies && m.mGRB_faceRemap;
+        }
+        case PxGeometryType::eHEIGHTFIELD:
+            return static_cast<const PxHeightFieldGeometry&>(geometry).isValid();
+        default: return false;
+    }
+}
+
 namespace {
 using Field=PxDeformableVolumeDataFlag;
 bool reject(const char* reason)
@@ -458,7 +482,7 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll)
                     float radius=0;
                     PxVec3 extents(PxZero);
                     PxVec4 scaleRotation(0,0,0,1);
-                    const PxConvexMesh* mesh=nullptr;
+                    PxRefCounted* mesh=nullptr;
                     switch(geometry.getType())
                     {
                         case PxGeometryType::ePLANE: kind=VolumeRigid::Plane; break;
@@ -486,6 +510,24 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll)
                             extents=hull.scale.scale;
                             const auto& axes=hull.scale.rotation;
                             scaleRotation=PxVec4(axes.x,axes.y,axes.z,axes.w);
+                            break;
+                        }
+                        case PxGeometryType::eTRIANGLEMESH:
+                        {
+                            kind=VolumeRigid::Terrain;
+                            const auto& g=static_cast<const PxTriangleMeshGeometry&>(geometry);
+                            mesh=g.triangleMesh;
+                            extents=g.scale.scale;
+                            const auto& axes=g.scale.rotation;
+                            scaleRotation=PxVec4(axes.x,axes.y,axes.z,axes.w);
+                            break;
+                        }
+                        case PxGeometryType::eHEIGHTFIELD:
+                        {
+                            kind=VolumeRigid::Terrain;
+                            const auto& g=static_cast<const PxHeightFieldGeometry&>(geometry);
+                            mesh=g.heightField;
+                            extents=PxVec3(g.rowScale,g.heightScale,g.columnScale);
                             break;
                         }
                         default: return reject("unsupported rigid shape in deformable volume pair.");
@@ -543,6 +585,7 @@ bool SceneVolumes::run(PxU32& error)
     for(auto* frame:frames) if(!frame->finalize()) return false;
     if(coupled && frames.size()>1) pairs->report(stream.cmd,frames[0]->report);
     if(!stream.finish()) return false;
+    if(pairs && !pairs->completeRigid(rigid)) return false;
     if(coupled)
     {
         if(frames.size()>1) error=static_cast<const PxU32*>(frames[0]->report.mapped)[16];

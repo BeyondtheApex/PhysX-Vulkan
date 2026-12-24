@@ -32,6 +32,7 @@ public:
     void solveRigid(VkCommandBuffer,Body*,PxU32);
     bool solve(VkCommandBuffer,Body* bodies,PxU32 count,bool first);
     void report(VkCommandBuffer cmd,Buffer& dest) const;
+    bool completeRigid(bool used) { return rigid.complete(used); }
     void complete();
     void invalidate() { dirty=true; }
 private:

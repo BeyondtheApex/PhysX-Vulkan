@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "VolumeRigid.slangh"
 
-void plane(uint i)
+void planeVertex(uint face,float3 x)
 {
-    uint face=p.begin+i/4;
-    if(staticFiltered(face)) return;
-    uint index=data[5*p.tets+2*p.collisionTets+p.entries+4*face+(i%4)];
-    if(index>=p.m) { fail(0x800000); return; }
-    float3 x=asfloat(state[2*p.n+index].xyz);
     float3 r=x-p.originDistance.xyz;
     float4 q=p.rotation;
     // Match the contraction order of inverse rotation before subtracting
@@ -22,76 +17,34 @@ void plane(uint i)
     writeContact(face,x,normal,dist);
 }
 
-void solve(uint at)
-{
-    uint4 item=contacts[at];
-    uint4 ids=tet(item.x);
-    float4 w=asfloat(contacts[at+1]);
-    float4 n=asfloat(contacts[at+2]);
-    float3 rel=-displacement(ids,w);
-    float invDt=1.f/p.dt;
-    float cn=max(asfloat(item.w),(n.w+inner(rel,n.xyz))*invDt);
-    if(!isfinite(cn)) { fail(0x2000000); return; }
-    if(p.stage==1)
-    {
-        // Active contacts remain active for the rest of this step.
-        if(item.y==0 && cn>=0) return;
-        contacts[at].y=1;
-        for(uint j=0;j<4;++j)
-            if(w[j]>1.e-3f && delta(ids[j]).w!=0) scatter(ids[j],3,1.f);
-        return;
-    }
-    if(item.y==0) return;
-    float4 masses;
-    for(uint k=0;k<4;++k)
-    {
-        uint refs;
-        InterlockedOr(work[1+p.n+ids[k]].w,0,refs);
-        masses[k]=delta(ids[k]).w*asfloat(refs);
-    }
-    float4 w2=w*w;
-    float unit=fma(w2.w,masses.w,inner(w2.xyz,masses.xyz));
-    float mult=unit>0?1.f/unit:0;
-    float old=asfloat(contacts[at+3].x);
-    float dn=max(-cn*mult,-old);
-    float3 right=float3(1,0,0);
-    if(abs(n.y)<=.9999f)
-    {
-        right=float3(n.z,0,-n.x);
-        right*=inverseLength(sqrt(sq(right)));
-    }
-    float3 up=wedge(n.xyz,right);
-    float2 ct=float2(inner(right,rel),inner(up,rel))*invDt;
-    precise float3 tangentVel=fma(right,ct.xxx,up*ct.y);
-    float len2=sq(tangentVel);
-    float3 tangent=0;
-    float df=0;
-    if(len2>1.e-14f)
-    {
-        // FEM rigid friction uses reciprocal square root directly. Rounding
-        // sqrt first changes the tangential impulse during sustained contact.
-        tangent=tangentVel*rsqrt(len2);
-        float2 lt=ct*mult;
-        df=-min(sqrt(fma(lt.x,lt.x,lt.y*lt.y)),asfloat(item.z)*abs(dn));
-    }
-    precise float3 shift=-fma(n.xyz,dn.xxx,tangent*df)*p.dt;
-    if(!isfinite(old+dn) || !isfinite(unit) || !all(isfinite(shift))) { fail(0x2000000); return; }
-    contacts[at+3].x=asuint(old+dn);
-    for(uint i=0;i<4;++i)
-    {
-        if(masses[i]<=0) continue;
-        float3 dx=shift*(masses[i]*w[i]);
-        for(uint j=0;j<3;++j) scatter(ids[i],j,dx[j]);
-    }
-}
-
 [numthreads(128,1,1)]
 void main(uint3 index:SV_DispatchThreadID)
 {
     uint i=index.x+index.y*p.row;
     if(p.stage==0)
     {
-        if(i<p.count) plane(i);
+        uint face=p.begin+i;
+        Tetra t;
+        if(i>=p.count) return;
+        if(!loadRigidTet(face,t)) return;
+        [loop] for(uint j=0;j<4;++j) planeVertex(face,t.v[j]);
     }
-    else if(i<p.slots && i<contacts[0].x) solve(1+4*i);
+    else if(p.stage==4)
+    {
+        if(i==0)
+        {
+            uint reason=contacts[0].y;
+            if(reason!=0) fail(reason);
+            uint groups=(min(contacts[0].x,p.slots)+127)/128;
+            contacts[0].yzw=uint3(min(groups,65535u),(groups+65534)/65535,1);
+        }
+    }
+    else if(i<p.slots && i<contacts[0].x)
+    {
+        uint at=1+4*i;
+        uint4 item=contacts[at];
+        if(item.y<2) return;
+        float4 pt=asfloat(contacts[at+1]),n=asfloat(contacts[at+2]);
+        mapRigid(at,item.x,pt.xyz,n.xyz,n.w,pt.w,asfloat(item.z),asfloat(item.w),item.y-2);
+    }
 }

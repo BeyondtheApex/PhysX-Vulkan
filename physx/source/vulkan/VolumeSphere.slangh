@@ -3,7 +3,6 @@
 // tetrahedron is a tetrahedron, so all boundary faces fit in registers.
 float3 orderedCross(float3 a,float3 b) { return wedge(a,b); }
 #include "SDFGjk.slangh"
-struct Tetra { float3 v[4]; };
 
 float3 supportVertex(Tetra t,float3 dir)
 {
