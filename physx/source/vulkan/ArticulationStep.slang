@@ -4,9 +4,10 @@
 
 float4 conjugateQ(float4 q) { return float4(-q.xyz,q.w); }
 float4 shortest(float4 q) { return q.w<0?-q:q; }
-float4 normalizedQ(float4 q)
+float4 normalizedQ(float4 q,bool roundX=false)
 {
-    float m=mad(q.w,q.w,inner(q.xyz,q.xyz));
+    precise float x2=q.x*q.x;
+    float m=mad(q.w,q.w,roundX?mad(q.z,q.z,mad(q.y,q.y,x2)):inner(q.xyz,q.xyz));
     if(m<=0 || !isfinite(m)) { fail(8); return 0; }
     return q*rsqrt(m);
 }
@@ -109,7 +110,11 @@ void childPose(uint i,Link l,Pair v,inout float3 pos,inout float4 rot)
         else
         {
             if(l.flags.y==2) q=wrapAngle(q);
-            local=normalizedQ(composePose(shortest(turn(motion[j].angularSpeed.xyz,-q)),relative));
+            // updateBodiesLaunch1T rounds the relative scalar product
+            // and x squared first for revolute joints. The TGS substep
+            // rounds the joint scalar product and y squared first.
+            float4 dq=shortest(turn(motion[j].angularSpeed.xyz,-q));
+            local=p.tgs!=0?normalizedQ(composePose(dq,relative)):normalizedQ(frameProduct(dq,relative),true);
         }
         joint.w=q;
         put(jointBase(j),joint);
