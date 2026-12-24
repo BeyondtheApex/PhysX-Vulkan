@@ -10,16 +10,16 @@ namespace {
 using Op=PxArticulationGPUAPIComputeType;
 using Write=PxArticulationGPUAPIWriteType;
 using Read=PxArticulationGPUAPIReadType;
-struct Payload { float data[64]; };
-struct Direct
+template<PxU32 Width> struct DirectAPI
 {
+    struct Block { float data[Width]; };
     PxScene& scene;
     Context& ctx;
 #ifdef TEST_CUDA
     using C=Ext::PxCudaHelpersExt;
     PxU32* ids=nullptr;
     float* buf=nullptr;
-    ~Direct()
+    ~DirectAPI()
     {
         if(ids) C::freeDeviceBuffer(ctx,ids);
         if(buf) C::freeDeviceBuffer(ctx,buf);
@@ -34,19 +34,20 @@ struct Direct
     VkDevice device=VK_NULL_HANDLE;
     VkSemaphore signal=VK_NULL_HANDLE;
     VkFence fence=VK_NULL_HANDLE;
-    ~Direct()
+    ~DirectAPI()
     {
         if(signal) vkDestroySemaphore(device,signal,nullptr);
         if(fence) vkDestroyFence(device,fence,nullptr);
     }
-    bool asynchronous(PxVulkanArticulationCompute r)
+    bool asynchronous(PxVulkanArticulationCompute r,const Block& original)
     {
-        Payload expected;
+        Block expected;
         std::memcpy(&expected,buf.mapped,sizeof(expected));
-        std::memset(buf.mapped,0,sizeof(expected));
-        r.statusOffset=sizeof(Payload)-4;
+        // Centroidal momentum consumes the mass and bias from this same buffer.
+        std::memcpy(buf.mapped,&original,sizeof(original));
+        r.statusOffset=sizeof(Block)-4;
         r.signal=signal;
-        static_cast<PxU32*>(buf.mapped)[63]=PX_MAX_U32;
+        static_cast<PxU32*>(buf.mapped)[Width-1]=PX_MAX_U32;
         if(!PxSubmitVulkanArticulationData(scene,ctx,r)) return false;
         VkSubmitInfo info={};
         info.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -63,12 +64,12 @@ struct Direct
         return vkResetFences(device,1,&fence)==VK_SUCCESS && !std::memcmp(&expected,buf.mapped,sizeof(expected));
     }
 #endif
-    Direct(PxScene& s,Context& c):scene(s),ctx(c) {}
+    DirectAPI(PxScene& s,Context& c):scene(s),ctx(c) {}
     bool init(PxU32 id)
     {
 #ifdef TEST_CUDA
         ids=C::allocDeviceBuffer<PxU32>(ctx,1);
-        buf=C::allocDeviceBuffer<float>(ctx,64);
+        buf=C::allocDeviceBuffer<float>(ctx,Width);
         if(!ids || !buf) return false;
         C::copyHToD(ctx,ids,&id,1);
         return sync();
@@ -81,7 +82,7 @@ struct Direct
         fi.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         if(vkCreateSemaphore(device,&si,nullptr,&signal)!=VK_SUCCESS ||
            vkCreateFence(device,&fi,nullptr,&fence)!=VK_SUCCESS) return false;
-        if(!ids.init(d,4,true) || !buf.init(d,sizeof(Payload),true)) return false;
+        if(!ids.init(d,4,true) || !buf.init(d,sizeof(Block),true)) return false;
         std::memcpy(ids.mapped,&id,4);
         return true;
 #endif
@@ -89,10 +90,10 @@ struct Direct
 #ifndef TEST_CUDA
     void refresh(PxU32 id) { std::memcpy(ids.mapped,&id,4); }
 #endif
-    template<class T> bool invoke(Payload& p,T type)
+    template<class T> bool invoke(Block& p,T type)
     {
 #ifdef TEST_CUDA
-        C::copyHToD(ctx,buf,p.data,64);
+        C::copyHToD(ctx,buf,p.data,Width);
         if(!sync()) return false;
         auto& api=scene.getDirectGPUAPI();
         if constexpr(std::is_same_v<T,Write::Enum>)
@@ -102,7 +103,7 @@ struct Direct
             if(!api.getArticulationData(buf,ids,type,1)) return false;
         }
         else if(!api.computeArticulationData(buf,ids,type,1)) return false;
-        C::copyDToH(ctx,p.data,buf,64);
+        C::copyDToH(ctx,p.data,buf,Width);
         return sync();
 #else
         std::memcpy(buf.mapped,&p,sizeof(p));
@@ -112,7 +113,7 @@ struct Direct
         r.indices=ids.buffer;
         r.indexBytes=4;
         r.data=buf.buffer;
-        r.dataBytes=sizeof(Payload);
+        r.dataBytes=sizeof(Block);
         r.type=type;
         r.count=1;
         if constexpr(std::is_same_v<T,Write::Enum>)
@@ -123,12 +124,14 @@ struct Direct
         }
         else if(!PxComputeVulkanArticulationData(scene,ctx,r) ||
                 (type!=Op::eUPDATE_KINEMATIC && type!=Op::eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION &&
-                 !asynchronous(r))) return false;
+                 !asynchronous(r,p))) return false;
         std::memcpy(&p,buf.mapped,sizeof(p));
         return true;
 #endif
     }
 };
+using Direct=DirectAPI<64>;
+using Payload=Direct::Block;
 struct World
 {
     PxScene* scene=nullptr;
