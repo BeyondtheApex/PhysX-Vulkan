@@ -4,6 +4,8 @@ struct Push
     uint stage,width,n,live,limit,base,nodes,slots,links,groups,materials,stride,tgs,velocity;
     float dt,coefficient,rest;
     uint tiles,pass,applyVelocity,capturePGS;
+    float staticCoefficient;
+    uint hasSurfaces;
 };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<uint> state;
@@ -14,6 +16,7 @@ struct Push
 static const uint accumulateShared=2,finishShared=3;
 static const uint invalid=0x04000000u;
 static const uint none=0xffffffffu;
+static const uint surfaceTag=0xfffffffeu;
 void fail()
 {
     uint old;
@@ -119,7 +122,7 @@ void prepare(uint i)
         else if(tag!=0 || count!=1) { fail(); return; }
         slot+=index;
     }
-    else if(tag!=0) { fail(); return; }
+    else if(tag!=0 && (p.hasSurfaces==0 || tag!=surfaceTag)) { fail(); return; }
     uint j=4*p.nodes+32*slot;
     float4 pivot=body(j),point=particle(4*id);
     float4 hit=asfloat(uint4(data[a],data[a+1],data[a+2],data[a+3]));
@@ -212,7 +215,8 @@ void solve(uint i)
     {
         precise float3 f=impulse(last.xy,p.tgs!=0?projected:error,slip,mult,friction,adhesion,scale,projected,left);
         precise float3 delta=fma(b,f.zzz,fma(t,f.yyy,-n*f.x));
-        precise float3 correction=delta*d.w*p.coefficient;
+        bool oneWay=rows[r+22]==none && rows[r+23]==surfaceTag;
+        precise float3 correction=delta*d.w*(oneWay?p.staticCoefficient:p.coefficient);
         particleDelta=float4(correction,f.x!=0?1.f:0.f);
     }
     if(tangent.w>0)
@@ -238,10 +242,19 @@ void accumulate(uint i)
     uint start=data[4+i],end=data[5+i];
     if(start>end || end>rows[2] || (i==0 && start!=0) || (i+1==p.live && end!=rows[2])) { fail(); return; }
     if(start==end) return;
-    float4 sum=0;
-    for(uint k=start;k<end;++k) sum+=loadRow(4+40*k+28);
+    // CUDA averages the static mesh contributions independently, then
+    // adds them to the existing primitive accumulator.
+    float4 sum=0,oneWay=0;
+    for(uint k=start;k<end;++k)
+    {
+        uint r=4+40*k;
+        float4 v=loadRow(r+28);
+        if(p.hasSurfaces!=0 && rows[r+22]==none && rows[r+23]==surfaceTag) oneWay+=v;
+        else sum+=v;
+    }
     uint a=12*p.n+4*i;
     float3 v=fma(sum.xyz,(1.f/max(1.f,sum.w)).xxx,particle(a).xyz);
+    if(oneWay.w!=0.f) v=fma(oneWay.xyz,(1.f/oneWay.w).xxx,v);
     if(!all(isfinite(v))) { fail(); return; }
     state[a]=asuint(v.x); state[a+1]=asuint(v.y); state[a+2]=asuint(v.z);
 }

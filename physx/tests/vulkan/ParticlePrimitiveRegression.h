@@ -33,6 +33,98 @@ struct PrimitiveChecks
         std::memcpy(mesh+60,edges,sizeof(edges));
         std::memcpy(mesh+84,indices,sizeof(indices));
     }
+    bool surfaces()
+    {
+        const PxVec4 identity(0,0,0,1);
+        auto* list=static_cast<vk::ParticlePrimitive*>(shapes.mapped);
+        list[0]={PxVec4(0.f),identity,PxVec4(1,1,1,0),8,11,12,0};
+        list[1]={PxVec4(3,0,0,0),identity,PxVec4(.25f,.25f,.25f,0),vk::ParticlePrimitive::coreBase+2,21,22,23};
+        list[2]={PxVec4(-3,0,0,0),identity,PxVec4(1,1,1,0),5,31,32,0};
+        auto* instances=reinterpret_cast<vk::ParticleHull*>(list+3);
+        instances[0]={identity,2,0,33,0};
+        instances[1]={identity,0,1,13,0};
+        tetra(reinterpret_cast<U*>(instances+2));
+
+        // Two BV32 children with four layers each. The closer layers are
+        // deliberately encountered last. Offset 1 exercises rebased trees.
+        auto* mesh=static_cast<U*>(boundary.mapped)+4;
+        const U records=12+8*6;
+        auto row=[&](U at,U a,U b,U c,U d){U v[]={a,b,c,d};std::memcpy(mesh+4*at,v,16);};
+        row(0,3,24,8,12);
+        row(1,4,2,0,0);
+        row(2,8,1,0,1);
+        row(3,10,1,0,2);
+        for(U j=0;j<4;++j)
+        {
+            row(4+2*j,word(-.1f),word(-2.f),word(-2.f),j<2?2*(j+1):9+512*(j-2));
+            row(5+2*j,word(0.f),word(2.f),word(2.f),0);
+        }
+        for(U k=0;k<8;++k)
+        {
+            const U x=word((float(k)-7.f)/128.f);
+            row(12+3*k,x,word(-1.f),word(-1.f),0);
+            row(13+3*k,x,word(1.f),word(-1.f),0);
+            row(14+3*k,x,word(0.f),word(1.f),0);
+            row(36+3*k,3*k,3*k+1,3*k+2,k);
+            row(37+3*k,0,0,0,0);
+            row(38+3*k,0,0,0,0);
+        }
+        constexpr U n=257,total=6*256;
+        vk::ParticlePrimitiveBatch batch={shapes,3,output,total,1,24,true,&boundary,1,records+1};
+        auto* pos=static_cast<PxVec4*>(state.mapped);
+        auto* dst=static_cast<U*>(output.mapped);
+        auto& error=*static_cast<U*>(status.mapped);
+        auto submit=[&](bool diffuse,U fault=0,U prior=0){
+            error=prior;
+            for(U i=0;i<n;++i) pos[i]=pos[2*cap+i]=PxVec4(i==128?-.09375f:.03125f,0,0,1);
+            if(!owner.begin() || !pass.record(owner.cmd,batch,state,status,cap,n,.125f,.0625f,true,true,diffuse) ||
+               !owner.finish() || error!=fault) return false;
+            if(fault) return std::memcmp(pos,pos+2*cap,n*16)==0;
+            if(dst[1]!=total) return false;
+            for(U i=0;i<n;++i)
+            {
+                U first=dst[4+i],end=dst[5+i];
+                if(end>total || end-first!=(i==128?0u:6u)) return false;
+                U seen=0;
+                PxVec4 expected=pos[2*cap+i];
+                for(U k=first;k<end;++k)
+                {
+                    const U* pair=dst+Prim::first(n)+8*k;
+                    PxVec4 hit;
+                    std::memcpy(&hit,pair,16);
+                    if(!hit.isFinite() || hit.getXYZ()!=PxVec3(1,0,0) || pair[4]!=i ||
+                       pair[5]!=11 || pair[6]!=12 || pair[7]!=13)
+                    {
+                        std::printf("Mesh particle %u hit %.9g %.9g %.9g %.9g IDs %u %u %u %u\n",
+                            i,hit.x,hit.y,hit.z,hit.w,pair[4],pair[5],pair[6],pair[7]);
+                        return false;
+                    }
+                    const float layer=128.f*(hit.w+.03125f);
+                    if(layer<0.f || layer>5.f || float(U(layer))!=layer) return false;
+                    seen|=1u<<U(layer);
+                    if(diffuse) expected.x-=hit.w;
+                }
+                if(seen!=(i==128?0u:63u) || pos[i]!=expected) return false;
+            }
+            return true;
+        };
+        if(!submit(false) || !submit(true) || !submit(true,4,4)) return false;
+        --batch.limit;
+        if(!submit(true,Prim::overflow)) return false;
+        ++batch.limit;
+        auto reject=[&](U& value,U bad){
+            const U saved=value;
+            value=bad;
+            const bool ok=submit(true,Prim::invalid);
+            value=saved;
+            return ok;
+        };
+        if(!reject(mesh[11],2) || !reject(mesh[19],0) || !reject(mesh[144],24) ||
+           !reject(instances[1].offset,records+1) || !reject(batch.meshRecords,records) ||
+           !reject(list[0].linkData,1) || !submit(true)) return false;
+        std::puts("Particle meshes: BV32, six contacts, mixed packets, diffuse, overflow and retry passed");
+        return true;
+    }
     bool cores()
     {
         using namespace particleCoreFixture;
@@ -449,6 +541,6 @@ struct PrimitiveChecks
         if(total!=65568 || hits!=21378 || bad || changed ||
            different[0] || different[1] || different[2] || different[3]) return false;
         std::printf("Particle primitives: %u CUDA queries, %u contacts, 131 tiles, overflow, invalid shapes and recovery passed\n",total,hits);
-        return cores() && hulls() && bound(false) && bound(true);
+        return cores() && surfaces() && hulls() && bound(false) && bound(true);
     }
 };

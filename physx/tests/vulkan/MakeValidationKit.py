@@ -86,7 +86,11 @@ def main():
     with cores.open("rb") as f:
         if cores.stat().st_size != 255383 or f.read(23) != b"PhysX-4f5f4773/Cores/1\0":
             raise SystemExit("Unexpected particle core reference format")
-    manifest = {"format": 14, "base": BASE, "candidate": candidate,
+    meshes = files["ref/particle-meshes-v1.ref"]
+    with meshes.open("rb") as f:
+        if meshes.stat().st_size != 121622 or f.read(22) != b"PhysX-4f5f4773/Mesh/1\0":
+            raise SystemExit("Unexpected particle mesh reference format")
+    manifest = {"format": 15, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

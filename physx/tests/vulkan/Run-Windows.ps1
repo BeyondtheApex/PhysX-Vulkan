@@ -231,11 +231,13 @@ function New-ParticleBoxReference {
     $pairs="$pending.pairs"
     $hulls="$pending.hulls"
     $cores="$pending.cores"
-    & "$bin/particle-box.exe" $pending $pairs $hulls $cores
+    $surfaces="$pending.surfaces"
+    & "$bin/particle-box.exe" $pending $pairs $hulls $cores $surfaces
     if($LASTEXITCODE){throw 'Particle box CUDA client failed'}
     [IO.File]::Move($pending,"$build/particle-box-v2.ref",$true)
     [IO.File]::Move($pairs,"$build/particle-pair-modes-v4.ref",$true)
     [IO.File]::Move($hulls,"$build/particle-hulls-v1.ref",$true)
+    [IO.File]::Move($surfaces,"$build/particle-meshes-v1.ref",$true)
     [IO.File]::Move($cores,"$build/particle-cores-v1.ref",$true)
 }
 function New-ParticleConstraintReference {
@@ -302,6 +304,8 @@ function Invoke-ParticleRegression {
     $boxRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-box-v2.ref'
     $filterRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-pair-modes-v4.ref'
     $hullRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-hulls-v1.ref'
+    $meshRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-meshes-v1.ref'
+    if(!(Test-Path -LiteralPath $meshRef -PathType Leaf)) { throw "Missing CUDA particle mesh reference: $meshRef" }
     $coreRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-cores-v1.ref'
     if(!(Test-Path -LiteralPath $coreRef -PathType Leaf)) { throw "Missing CUDA particle core reference: $coreRef" }
     if(!(Test-Path -LiteralPath $hullRef -PathType Leaf)) { throw "Missing CUDA particle hull reference: $hullRef" }
@@ -314,7 +318,7 @@ function Invoke-ParticleRegression {
         ($constraints -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
         throw 'Particle constraints lost validation, FP32 friction normalization or ordered reduction'
     }
-    foreach($shader in 'ParticlePrimitives','ParticleCoreContacts') {
+    foreach($shader in 'ParticlePrimitives','ParticleCoreContacts','ParticleMeshContacts') {
         $primitives = spirv-dis "$build/vulkan/$shader.spv"
         if ($LASTEXITCODE -or !($primitives -match 'OpControlBarrier') -or !($primitives -match ' Fma ') -or
             !($primitives -match 'OpAtomicOr') -or !($primitives -match 'NoContraction') -or

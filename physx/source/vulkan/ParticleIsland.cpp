@@ -50,7 +50,8 @@ bool ParticleIsland::record(TgsBodies& solver,const Buffer& leaves,const Particl
             if(step.constraints && aliases(step.constraints->rows)) return false;
             const ParticlePrimitiveBatch* lists[]={step.primitives,step.diffusePrimitives};
             for(auto* list:lists)
-                if(list && (aliases(list->shapes) || aliases(list->contacts))) return false;
+                if(list && (aliases(list->shapes) || aliases(list->contacts) ||
+                   (list->surfaces && aliases(*list->surfaces)))) return false;
         }
     }
     if(!pass.pipeline)

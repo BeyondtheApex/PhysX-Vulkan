@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneParticles.h"
 #include "ConvexHull.h"
+#include "SceneMeshes.h"
+#include "geometry/PxTriangleMeshGeometry.h"
+#include "geometry/PxHeightFieldGeometry.h"
 #include "geometry/PxConvexCoreGeometry.h"
 #include "SceneDynamics.h"
 #include "NpPBDParticleSystem.h"
@@ -41,6 +44,8 @@ public:
     PxArray<ParticlePrimitive> candidates;
     PxArray<ParticleHull> instances;
     ConvexHulls hulls;
+    struct Surface { PxRefCounted* mesh; ParticleHull instance; };
+    PxArray<Surface> surfaces;
     explicit ParticleVolume(Sc::Scene& scene,NpPBDParticleSystem& owner)
         :GPUActorSim(scene,owner.getCore(),&owner.getCore().getShapeCore()),actor(owner)
     {
@@ -68,6 +73,7 @@ public:
         candidates.clear();
         instances.clear();
         hulls.clear();
+        surfaces.clear();
         if(!leaf || !leaf[15] || actor.getCore().getFlags()&PxParticleFlag::eDISABLE_RIGID_COLLISION)
         {
             destroyLowLevelVolume();
@@ -99,7 +105,7 @@ public:
         const VkBufferCopy region={0,0,uploadBytes};
         vkCmdCopyBuffer(cmd,shapes.handle,deviceShapes.handle,1,&region);
     }
-    bool bind(const Buffer& table,PxU32 nodes,PxU32 slots,PxU32 capacity)
+    bool bind(const Buffer& table,PxU32 nodes,PxU32 slots,PxU32 capacity,const SceneMeshes& cache)
     {
         const PxU32 count=candidates.size();
         if(!count) return true;
@@ -107,33 +113,47 @@ public:
         auto& ctx=state.bindings.context();
         auto& step=state.step;
         const PxU32 live=state.current.nbParticles;
-        const PxU32 limit=PxU32(PxMin(PxU64(capacity),PxU64(count)*live));
+        const PxU32 nm=surfaces.size();
+        const PxU64 perParticle=PxU64(count)+5ull*nm;
+        const PxU32 limit=PxU32(PxMin(PxU64(capacity),perParticle*live));
         const PxU32 nh=instances.size(),records=hulls.size();
-        const PxU64 bytes=ParticlePrimitiveBatch::shapeBytes(count,nh,records);
+        const PxU64 bytes=ParticlePrimitiveBatch::shapeBytes(count,nh,records,nm);
         const PxU64 inputBytes=bytes-128ull*nh*sizeof(PxVec4);
         if(!reserve(ctx,shapes,inputBytes,true) || (nh && !reserve(ctx,deviceShapes,bytes)) ||
            !reserve(ctx,contacts,4*ParticlePrimitives::words(live,limit)) ||
            !reserve(ctx,rows,4*ParticleConstraintBatch::words(limit,slots))) return false;
         auto* dst=static_cast<ParticlePrimitive*>(shapes.mapped);
         PxMemCopy(dst,candidates.begin(),sizeof(*dst)*count);
-        if(nh)
+        if(nh || nm)
         {
             auto* descriptors=reinterpret_cast<ParticleHull*>(dst+count);
-            PxMemCopy(descriptors,instances.begin(),sizeof(*descriptors)*nh);
-            hulls.copyTo(descriptors+nh);
-            uploadBytes=inputBytes;
+            if(nh) PxMemCopy(descriptors,instances.begin(),sizeof(*descriptors)*nh);
+            for(PxU32 m=0;m<nm;++m)
+            {
+                ParticleHull instance=surfaces[m].instance;
+                instance.offset=cache.base(surfaces[m].mesh);
+                if(instance.offset>=cache.size()) return false;
+                descriptors[nh+m]=instance;
+            }
+            if(nh)
+            {
+                hulls.copyTo(descriptors+nh+nm);
+                uploadBytes=inputBytes;
+            }
         }
         const auto& packet=nh?deviceShapes:shapes;
-        primary={packet,count,contacts,limit,nh,records,hasCores};
+        primary={packet,count,contacts,limit,nh,records,hasCores,nm?&cache.buffer():nullptr,nm,nm?cache.size():0u};
         constraints={table,rows,nodes,slots,0};
         step.primitives=&primary;
         step.constraints=&constraints;
         const PxU32 extra=state.current.maxDiffuseParticles;
         if(extra)
         {
-            const PxU32 d=PxU32(PxMin(PxU64(capacity),PxU64(count)*extra));
+            const PxU32 d=PxU32(PxMin(PxU64(capacity),perParticle*extra));
             if(!reserve(ctx,spray,4*ParticlePrimitives::words(extra,d))) return false;
-            diffuse={packet,count,spray,d,nh,records,hasCores};
+            diffuse=primary;
+            diffuse.contacts=spray;
+            diffuse.limit=d;
             step.diffusePrimitives=&diffuse;
         }
         return true;
@@ -198,6 +218,34 @@ bool SceneParticles::collect(const PxsContactManager& cm,PxsContext& ll)
                 }
                 default: return false;
             }
+            break;
+        }
+        case PxGeometryType::eHEIGHTFIELD:
+        {
+            static_assert(PxGeometryType::eHEIGHTFIELD==9,"particle heightfield layout");
+            const auto& gfield=static_cast<const PxHeightFieldGeometry&>(g);
+            if(!gfield.isValid() || !cache.collect(gfield.heightField)) return false;
+            auto& list=volume.surfaces;
+            tag=list.size();
+            if(tag==list.capacity() && (tag>PX_MAX_U32/2 || !list.reserve(PxMax(8u,tag*2)))) return false;
+            list.pushBack(ParticleVolume::Surface{gfield.heightField,
+                {PxVec4(0,0,0,1),volume.candidates.size(),0,0,0}});
+            size=PxVec3(gfield.rowScale,gfield.heightScale,gfield.columnScale);
+            break;
+        }
+        case PxGeometryType::eTRIANGLEMESH:
+        {
+            static_assert(PxGeometryType::eTRIANGLEMESH==8,"particle surface layout");
+            const auto& mesh=static_cast<const PxTriangleMeshGeometry&>(g);
+            // Signed distance fields have a distinct CUDA narrow phase.
+            if(!mesh.isValid() || mesh.triangleMesh->getSDF() || !cache.collect(mesh.triangleMesh)) return false;
+            auto& list=volume.surfaces;
+            tag=list.size();
+            if(tag==list.capacity() && (tag>PX_MAX_U32/2 || !list.reserve(PxMax(8u,tag*2)))) return false;
+            const auto& q=mesh.scale.rotation;
+            list.pushBack(ParticleVolume::Surface{mesh.triangleMesh,
+                {PxVec4(q.x,q.y,q.z,q.w),volume.candidates.size(),0,0,0}});
+            size=mesh.scale.scale;
             break;
         }
         case PxGeometryType::eCONVEXMESH:
@@ -404,7 +452,7 @@ bool SceneParticles::bind(PxU32 nodes,PxU32 slots,const IG::IslandSim* sim)
         }
     }
     for(auto* s:systems)
-        if(!s->volume->bind(input,nodes,slots,limit)) return false;
+        if(!s->volume->bind(input,nodes,slots,limit,cache)) return false;
     return true;
 }
 

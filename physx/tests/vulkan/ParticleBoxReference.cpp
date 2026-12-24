@@ -11,6 +11,7 @@
 #include <PxPhysicsAPI.h>
 #include <geometry/PxConvexCoreGeometry.h>
 #include <cstdio>
+#include <vector>
 
 using namespace physx;
 namespace {
@@ -205,6 +206,77 @@ static PxShape* createHull(PxPhysics& sdk,PxMaterial& material,PxU32 variant)
 // gravity and both TGS force schedules, with speculative CCD off and on.
 enum class Lifecycle { regular, prescribed, reinsert };
 enum class Motion { axial,spin,spinFrameForces };
+static PxShape* createField(PxPhysics& sdk,PxMaterial& material,PxU32 variant)
+{
+    constexpr PxU32 rows=17,cols=21;
+    PxHeightFieldSample grid[rows*cols]={};
+    for(PxU32 i=0;i<rows;++i)
+    for(PxU32 j=0;j<cols;++j)
+    {
+        auto& sample=grid[i*cols+j];
+        sample.height=variant==15?PxI16(int(i)-8):PxI16(-4);
+        sample.materialIndex0=0;
+        sample.materialIndex1=0;
+        if(variant==14 || variant==18) sample.materialIndex0=PxHeightFieldMaterial::eHOLE;
+        if(variant==14) sample.materialIndex1=PxHeightFieldMaterial::eHOLE;
+        if(variant==13 || (variant==16 && (i+j)%2)) sample.setTessFlag();
+    }
+    PxHeightFieldDesc desc;
+    desc.nbRows=rows; desc.nbColumns=cols;
+    desc.samples.data=grid; desc.samples.stride=sizeof(grid[0]);
+    auto* field=PxCreateHeightField(desc,sdk.getPhysicsInsertionCallback());
+    if(!field) return nullptr;
+    const float sx=variant==16?.0625f:.25f,sz=variant==16?.09375f:.5f;
+    const PxHeightFieldGeometry geometry(field,PxMeshGeometryFlags(),.015625f,sx,sz);
+    auto* shape=sdk.createShape(geometry,material,true);
+    field->release();
+    if(shape)
+    {
+        const PxQuat q(variant==17?-.375f:0.f,PxVec3(0,1,0));
+        const PxVec3 anchor(8.f*sx,variant==15?0.f:-.0625f,10.f*sz);
+        shape->setLocalPose(PxTransform(PxVec3(0,.5f,0)-q.rotate(anchor),q));
+    }
+    return shape;
+}
+
+static PxShape* createSurface(PxPhysics& sdk,PxMaterial& material,PxU32 variant)
+{
+    std::vector<PxVec3> points;
+    std::vector<PxU32> indices;
+    const PxU32 side=variant==7?48u:1u;
+    const PxU32 layers=variant==8?9u:1u;
+    for(PxU32 layer=0;layer<layers;++layer)
+    {
+        const float x=.5f-float(layer)/128.f;
+        const PxU32 start=PxU32(points.size());
+        for(PxU32 j=0;j<=side;++j)
+            for(PxU32 i=0;i<=side;++i)
+                points.emplace_back(x,4.f*i/side-2.f,4.f*j/side-2.f);
+        for(PxU32 j=0;j<side;++j)
+            for(PxU32 i=0;i<side;++i)
+            {
+                const PxU32 a=start+j*(side+1)+i,b=a+1,c=a+side+1,d=c+1;
+                if(variant==1) indices.insert(indices.end(),{a,c,b,b,c,d});
+                else indices.insert(indices.end(),{a,b,c,b,d,c});
+            }
+    }
+    PxTriangleMeshDesc desc;
+    desc.points.data=points.data(); desc.points.stride=sizeof(PxVec3); desc.points.count=PxU32(points.size());
+    desc.triangles.data=indices.data(); desc.triangles.stride=3*sizeof(PxU32); desc.triangles.count=PxU32(indices.size()/3);
+    PxCookingParams params(sdk.getTolerancesScale());
+    params.buildGPUData=true;
+    if(variant==7) params.meshPreprocessParams|=PxMeshPreprocessingFlag::eFORCE_32BIT_INDICES;
+    auto* mesh=PxCreateTriangleMesh(params,desc,sdk.getPhysicsInsertionCallback());
+    if(!mesh) return nullptr;
+    PxMeshScale scale;
+    if(variant==4) scale.scale=PxVec3(1,-1,1);
+    if(variant==5) scale=PxMeshScale(PxVec3(1,.75f,1.5f),PxQuat(.25f,PxVec3(1,0,0)));
+    auto* shape=sdk.createShape(PxTriangleMeshGeometry(mesh,scale),material,true);
+    mesh->release();
+    if(shape && variant==6) shape->setLocalPose(PxTransform(PxVec3(.015625f,0,0),PxQuat(.125f,PxVec3(0,0,1))));
+    return shape;
+}
+
 static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool dynamic,bool spec,Trace& trace,
                 Motion mode=Motion::axial,Filter filter=Filter::none,Lifecycle life=Lifecycle::regular,
                 PxGeometryType::Enum type=PxGeometryType::eBOX,PxU32 variant=0)
@@ -249,10 +321,14 @@ static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool d
             case PxGeometryType::ePLANE: return sdk.createShape(PxPlaneGeometry(),*rigidMaterial,true);
             case PxGeometryType::eBOX: return sdk.createShape(PxBoxGeometry(.5f,2.f,2.f),*rigidMaterial,true);
             case PxGeometryType::eCONVEXCORE: return createCore(sdk,*rigidMaterial,variant%6,variant/6);
+            case PxGeometryType::eHEIGHTFIELD: return createField(sdk,*rigidMaterial,variant);
+            case PxGeometryType::eTRIANGLEMESH: return createSurface(sdk,*rigidMaterial,variant);
             case PxGeometryType::eCONVEXMESH: return createHull(sdk,*rigidMaterial,variant);
             default: return nullptr;
         }
     };
+    if(wall && dynamic && (type==PxGeometryType::eTRIANGLEMESH || type==PxGeometryType::eHEIGHTFIELD))
+        wall->is<PxRigidDynamic>()->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,true);
     auto* shape=create();
     if(shape && type==PxGeometryType::ePLANE) shape->setLocalPose(PxTransform(PxVec3(.5f,0,0)));
     const bool prescribed=life!=Lifecycle::regular;
@@ -302,7 +378,21 @@ static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool d
             data.position[0]=PxVec4(.53125f,.25f,-.125f,1);
             data.velocity[0]=PxVec4(-.5f,.25f,-.375f,0);
         }
-        if(type==PxGeometryType::eCONVEXCORE)
+        if(type==PxGeometryType::eHEIGHTFIELD)
+        {
+            data.position[0]=PxVec4(.0625f,variant==19?.75f:.53125f,.09375f,1);
+            data.velocity[0]=PxVec4(spin?.25f:0.f,variant==19?-6.f:-.25f,spin?-.375f:0.f,0);
+        }
+        else if(type==PxGeometryType::eTRIANGLEMESH)
+        {
+            auto& x=data.position[0];
+            if(variant==2 || variant==3) x.y=2.03125f;
+            if(variant==3) x.z=2.03125f;
+            if(variant==9) { x.x=.75f; data.velocity[0].x=-6.f; }
+            if(variant==10) x.y=.5f;
+            if(variant==11) x.x=.5f;
+        }
+        else if(type==PxGeometryType::eCONVEXCORE)
         {
             const PxU32 core=variant%6,group=variant/6;
             if(group>=3)
@@ -347,7 +437,7 @@ static bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,bool tgs,bool d
             if(!scene->simulate(.0625f) || !scene->fetchResults(true,&err) || err) return false;
             scene->fetchResultsParticleSystem();
             if(!transfer(ctx,*user,data,false)) return false;
-            if(spin || type==PxGeometryType::eCONVEXMESH || type==PxGeometryType::eCONVEXCORE)
+            if(spin || type==PxGeometryType::eHEIGHTFIELD || type==PxGeometryType::eTRIANGLEMESH || type==PxGeometryType::eCONVEXMESH || type==PxGeometryType::eCONVEXCORE)
             {
                 const auto& p=data.position[0];
                 const auto& v=data.velocity[0];
@@ -393,23 +483,51 @@ static bool primitive(PxPhysics& physics,Context& context,PxCpuDispatcher& cpu,T
     return true;
 }
 
-enum class Series { box,filters,hulls,cores };
+enum class Series { box,filters,hulls,cores,surfaces };
 static bool suite(PxPhysics& physics,Context& context,PxCpuDispatcher& cpu,Trace& trace,Series series)
 {
     const bool filters=series==Series::filters,hulls=series==Series::hulls;
-    const bool cores=series==Series::cores;
+    const bool cores=series==Series::cores,surfaces=series==Series::surfaces;
+    constexpr char mesh[]="PhysX-4f5f4773/Mesh/1";
     constexpr char core[]="PhysX-4f5f4773/Cores/1";
     constexpr char convex[]="PhysX-4f5f4773/Hulls/1";
     constexpr char box[]="PhysX-4f5f4773/Box/2",pairs[]="PhysX-4f5f4773/PairFlags/4";
-    const char* tag=cores?core:hulls?convex:filters?pairs:box;
-    const size_t bytes=cores?sizeof(core):hulls?sizeof(convex):filters?sizeof(pairs):sizeof(box);
+    const char* tag=surfaces?mesh:cores?core:hulls?convex:filters?pairs:box;
+    const size_t bytes=surfaces?sizeof(mesh):cores?sizeof(core):hulls?sizeof(convex):filters?sizeof(pairs):sizeof(box);
 #ifdef TEST_CUDA
     if(std::fwrite(tag,bytes,1,trace.file)!=1) return false;
 #else
     char header[sizeof(pairs)];
     if(std::fread(header,bytes,1,trace.file)!=1 || std::memcmp(header,tag,bytes)) return false;
 #endif
-    if(cores)
+    if(surfaces)
+    {
+        for(PxU32 variant=0;variant<20;++variant)
+            for(PxU32 i=0;i<10;++i)
+            {
+                const bool moving=i>=8;
+                const auto surfaceType=variant<12?PxGeometryType::eTRIANGLEMESH:PxGeometryType::eHEIGHTFIELD;
+#ifndef TEST_CUDA
+                const long at=std::ftell(trace.file);
+                if(at<0) return false;
+#endif
+                if(!run(physics,context,cpu,(i&1)!=0,moving,moving || (i&2)!=0,trace,
+                        i>=4 && !moving?Motion::spin:Motion::axial,Filter::none,
+                        moving?Lifecycle::prescribed:Lifecycle::regular,surfaceType,variant))
+                {
+                    std::printf("Particle mesh variant %u mode %u failed\n",variant,i);
+                    return false;
+                }
+#ifndef TEST_CUDA
+                // Same lifecycle invariant as the box suite. CUDA 5.9.1
+                // fails on removal and reinsertion in the mesh scene too.
+                if(moving && (std::fseek(trace.file,at,SEEK_SET) ||
+                    !run(physics,context,cpu,(i&1)!=0,true,true,trace,Motion::axial,Filter::none,
+                         Lifecycle::reinsert,surfaceType,variant))) return false;
+#endif
+            }
+    }
+    else if(cores)
     {
         // Outer shell, near the point/segment core, 1.5x margin lateral contacts and penetration.
         for(PxU32 variant=0;variant<30;++variant)
@@ -482,7 +600,8 @@ static bool suite(PxPhysics& physics,Context& context,PxCpuDispatcher& cpu,Trace
     else if(!primitive(physics,context,cpu,trace,PxGeometryType::eBOX)) return false;
 #ifndef TEST_CUDA
     if(std::fgetc(trace.file)!=EOF || std::ferror(trace.file)) return false;
-    if(cores) std::printf("Particle public cores: 3360 CUDA frames, max %.9g\n",trace.peak);
+    if(surfaces) std::printf("Particle public meshes: 960 CUDA frames, 640 heightfield frames, 320 reinsert frames, max %.9g\n",trace.peak);
+    else if(cores) std::printf("Particle public cores: 3360 CUDA frames, max %.9g\n",trace.peak);
     else if(hulls) std::printf("Particle public hulls: 896 CUDA frames, max %.9g\n",trace.peak);
     else if(filters) std::printf("Particle public primitives: 256 CUDA frames, max %.9g\n",trace.peak);
     else std::printf("Particle public scene: 112 CUDA frames, max %.9g\n",trace.peak);
@@ -490,7 +609,7 @@ static bool suite(PxPhysics& physics,Context& context,PxCpuDispatcher& cpu,Trace
     return true;
 }
 
-bool compareScenes(PxPhysics& physics,Context& context,const char* box,const char* pairs,const char* hulls,const char* cores)
+bool compareScenes(PxPhysics& physics,Context& context,const char* box,const char* pairs,const char* hulls,const char* cores,const char* surfaces)
 {
     auto* cpu=PxDefaultCpuDispatcherCreate(2);
     if(!cpu) return false;
@@ -500,8 +619,8 @@ bool compareScenes(PxPhysics& physics,Context& context,const char* box,const cha
     constexpr auto mode="rb";
 #endif
     bool ok=true;
-    const char* paths[]={box,pairs,hulls,cores};
-    for(int i=0;i<4 && ok;++i)
+    const char* paths[]={box,pairs,hulls,cores,surfaces};
+    for(int i=0;i<5 && ok;++i)
     {
         Trace trace={};
         if(fopen_s(&trace.file,paths[i],mode)!=0) {ok=false; break;}
@@ -516,7 +635,7 @@ bool compareScenes(PxPhysics& physics,Context& context,const char* box,const cha
 #ifdef TEST_CUDA
 int main(int argc,char** argv)
 {
-    if(argc!=5) return 1;
+    if(argc!=6) return 1;
     PxDefaultAllocator allocator;
     PxDefaultErrorCallback errors;
     auto* foundation=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,errors);
@@ -528,8 +647,8 @@ int main(int argc,char** argv)
     } module;
     PxSetPhysXGpuLoadHook(&module);
     auto* context=PxCreateCudaContextManager(*foundation,PxCudaContextManagerDesc());
-    const bool ok=physics && context && compareScenes(*physics,*context,argv[1],argv[2],argv[3],argv[4]);
-    if(ok) std::puts("Particle box CUDA: 112 public scene frames and 704 filter/lifecycle/primitive frames and 896 hull frames and 3360 core frames");
+    const bool ok=physics && context && compareScenes(*physics,*context,argv[1],argv[2],argv[3],argv[4],argv[5]);
+    if(ok) std::puts("Particle box CUDA: 112 public scene frames and 704 filter/lifecycle/primitive frames and 896 hull frames and 3360 core frames and 960 mesh frames and 640 heightfield frames");
     if(context) context->release();
     if(physics) physics->release();
     foundation->release();
@@ -542,6 +661,6 @@ bool particlePublicScenes(PxPhysics& physics,PxVulkanContext& context,const char
     const std::string file(path),folder=file.substr(0,file.find_last_of("/\\")+1);
     return compareScenes(physics,context,(folder+"particle-box-v2.ref").c_str(),
                          (folder+"particle-pair-modes-v4.ref").c_str(),(folder+"particle-hulls-v1.ref").c_str(),
-                         (folder+"particle-cores-v1.ref").c_str());
+                         (folder+"particle-cores-v1.ref").c_str(),(folder+"particle-meshes-v1.ref").c_str());
 }
 #endif

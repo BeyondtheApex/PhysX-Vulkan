@@ -35,6 +35,7 @@ uint3 fieldNeighbors(uint base,uint2 size,uint tri)
     if(sharedZero) return (tri&1)==0 ? uint3(left,across,down) : uint3(right,across,up);
     return (tri&1)==0 ? uint3(up,across,left) : uint3(down,across,right);
 }
+#ifndef PX_PARTICLE_MESH
 float3 fieldVertex(Query q,uint cols,uint v)
 {
     return float3(float(v/cols),fieldHeight(q.base,v),float(v%cols))*q.scale.xyz;
@@ -46,3 +47,4 @@ void fieldTriangle(Query q,uint cols,uint tri,out float3 a,out float3 b,out floa
     b=fieldVertex(q,cols,v.y);
     c=fieldVertex(q,cols,v.z);
 }
+#endif

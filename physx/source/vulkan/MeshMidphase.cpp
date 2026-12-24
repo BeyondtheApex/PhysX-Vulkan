@@ -192,6 +192,14 @@ bool TriangleMeshes::append(const PxTriangleMesh& mesh,PxU32& base)
         for(PxU32 j=0;j<node.mNbNodes;j++)
         {
             const PxU32 code=node.isLeaf(j) ? node.mData[j] : (node.getChildOffset(j)<<1);
+            // A particle traverses this hierarchy independently. Return
+            // links avoid a per-lane stack and preserve the full tree depth.
+            if(!node.isLeaf(j))
+            {
+                MeshRecord& child=records[pos+1+node.getChildOffset(j)];
+                child.z=i;
+                child.w=j+1;
+            }
             records.pushBack(point(node.mMin[j].getXYZ(),code));
             records.pushBack(point(node.mMax[j].getXYZ(),0));
         }

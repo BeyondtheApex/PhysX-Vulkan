@@ -46,6 +46,8 @@ class ParticleConstraints : private ComputePass
         PxU32 stage,width,n,live,limit,base,nodes,slots,links,groups,materials,stride,tgs,velocity;
         float dt,coefficient,rest;
         PxU32 tiles,pass,applyVelocity,capturePGS;
+        float staticCoefficient;
+        PxU32 hasSurfaces;
     } p={};
     void dispatch(VkCommandBuffer,VkDescriptorSet,PxU32,PxU32);
 public:

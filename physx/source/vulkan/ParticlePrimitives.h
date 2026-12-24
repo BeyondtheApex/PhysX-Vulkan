@@ -32,8 +32,12 @@ struct ParticlePrimitiveBatch
     // then GPU scratch for up to 64 vertices and 64 planes per instance.
     PxU32 hullCount=0,topology=0;
     bool hasCores=false;
-    static PxU64 shapeBytes(PxU32 n,PxU32 hulls,PxU32 records)
-    { return 64ull*n+16ull*(130ull*hulls+records); }
+    // Shared SceneMeshes buffer, addressed in uint4 units. Mesh instance
+    // descriptors sit directly after the convex instance descriptors.
+    const Buffer* surfaces=nullptr;
+    PxU32 meshCount=0,meshRecords=0;
+    static PxU64 shapeBytes(PxU32 n,PxU32 hulls,PxU32 records,PxU32 meshes=0)
+    { return 64ull*n+16ull*(130ull*hulls+2ull*meshes+records); }
 };
 
 struct ParticlePrimitiveBoundary
@@ -52,12 +56,12 @@ class ParticlePrimitives
         explicit Pass(Context& context):ComputePass(context) {}
     };
     Pass primitivePass,corePass;
-    ComputePass depthPass;
+    ComputePass depthPass,meshPass;
     bool recordBatch(VkCommandBuffer,const ParticlePrimitiveBatch&,const Buffer&,const Buffer&,
                      PxU32,PxU32,float,float,bool,bool,bool,
                      const ParticlePrimitiveBoundary*,const ParticlePrimitiveBatch*);
 public:
-    explicit ParticlePrimitives(Context& context):primitivePass(context),corePass(context),depthPass(context) {}
+    explicit ParticlePrimitives(Context& context):primitivePass(context),corePass(context),depthPass(context),meshPass(context) {}
     enum : PxU32 { invalid=0x01000000,overflow=0x02000000 };
     // CSR: error, total, two reserved, live+1 offsets, tile scratch,
     // then float4 normal/separation and uint4 particle/shape/node/linkData.

@@ -14,20 +14,24 @@ bool ParticlePrimitives::recordBatch(VkCommandBuffer target,const ParticlePrimit
        !std::isfinite(contact) || !std::isfinite(rest) || contact<0 ||
        state.size<48ull*capacity || status.size<4 || batch.hullCount>batch.count ||
        (!batch.hullCount && batch.topology) ||
-       batch.shapes.size<batch.shapeBytes(batch.count,batch.hullCount,batch.topology) ||
+       batch.meshCount>batch.count-batch.hullCount || bool(batch.meshCount)!=bool(batch.surfaces) ||
+       bool(batch.meshCount)!=bool(batch.meshRecords) ||
+       (batch.surfaces && batch.surfaces->size<16ull*batch.meshRecords) ||
+       batch.shapes.size<batch.shapeBytes(batch.count,batch.hullCount,batch.topology,batch.meshCount) ||
        batch.contacts.size<4*words(live,batch.limit)) return false;
     if(boundary && (diffuse || boundary->fluid.size<4ull*(PxU64(boundary->offset)+live) ||
        !std::isfinite(boundary->restOffset) || !std::isfinite(boundary->invRadius) || boundary->invRadius<=0 ||
        !std::isfinite(boundary->spiky1) || boundary->spiky1<=0 ||
        !std::isfinite(boundary->ceiling) || boundary->ceiling<=0)) return false;
     auto& pass=batch.hasCores?corePass:primitivePass;
-    const Buffer* buffers[]={&state,&batch.shapes,&status,&batch.contacts,boundary?&boundary->fluid:nullptr};
-    for(unsigned i=0;i<(boundary?5u:4u);++i)
+    const Buffer* buffers[]={&state,&batch.shapes,&status,&batch.contacts,batch.surfaces,boundary?&boundary->fluid:nullptr};
+    for(unsigned i=0;i<6;++i)
     {
+        if(!buffers[i]) continue;
         const auto& a=*buffers[i];
         if(!a.handle || a.size>pass.ctx.properties.limits.maxStorageBufferRange) return false;
         for(unsigned j=0;j<i;++j)
-            if(a.handle==buffers[j]->handle || (a.memory && a.memory==buffers[j]->memory)) return false;
+            if(buffers[j] && (a.handle==buffers[j]->handle || (a.memory && a.memory==buffers[j]->memory))) return false;
     }
     struct Push
     {
@@ -35,10 +39,11 @@ bool ParticlePrimitives::recordBatch(VkCommandBuffer target,const ParticlePrimit
         float contact,rest,scale;
         PxU32 diffuse;
         float offset,invRadius,spiky1,ceiling;
-        PxU32 hulls,topology;
+        PxU32 hulls,topology,meshes,records;
     };
     Push p={0,0,capacity,live,batch.count,batch.limit,(live+127)/128,PxU32(first(live)),
-            contact,rest,speculative?(tgs&&!diffuse?1.f:.5f):0.f,PxU32(diffuse),0,0,0,0,batch.hullCount,batch.topology};
+            contact,rest,speculative?(tgs&&!diffuse?1.f:.5f):0.f,PxU32(diffuse),0,0,0,0,batch.hullCount,batch.topology,
+            batch.meshCount,batch.meshRecords};
     if(!pass.pipeline)
     {
         static const PxU32 code[]={
@@ -57,6 +62,20 @@ bool ParticlePrimitives::recordBatch(VkCommandBuffer target,const ParticlePrimit
         };
         if(!depthPass.create(code,sizeof(code),sizeof(Push),4)) return false;
     }
+    if(batch.meshCount)
+    {
+        if(!meshPass.pipeline)
+        {
+            static const PxU32 code[]={
+#include "ParticleMeshContacts.inl"
+            };
+            if(!meshPass.create(code,sizeof(code),sizeof(Push),4)) return false;
+        }
+        // Count and scatter read the status snapshot in contacts[2].
+        // Reuse binding 2 for read-only resident mesh topology.
+        const Buffer* inputs[]={&state,&batch.shapes,batch.surfaces,&batch.contacts};
+        meshPass.updateBindings(inputs,4);
+    }
     pass.updateBindings(buffers,4);
     pass.bind(target);
     particleEventBarrier(target);
@@ -67,14 +86,19 @@ bool ParticlePrimitives::recordBatch(VkCommandBuffer target,const ParticlePrimit
         const PxU32 rows=(groups+65534)/65535;
         p.stage=stage;
         p.width=(groups+rows-1)/rows;
-        vkCmdPushConstants(target,stage==8?depthPass.pipelineLayout:pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        const bool surface=batch.meshCount && (stage==1 || stage==3);
+        if(surface) meshPass.bind(target);
+        const auto layout=surface?meshPass.pipelineLayout:(stage==8?depthPass.pipelineLayout:pass.pipelineLayout);
+        vkCmdPushConstants(target,layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
         vkCmdDispatch(target,p.width,rows,1);
+        if(surface) pass.bind(target);
     };
     dispatch(0,(batch.count+127)/128);
     // Primary and diffuse passes normally consume the same packet back
     // to back. Primary validation and transform failures are sticky.
     if(!prepared || prepared->shapes.handle!=batch.shapes.handle || prepared->count!=batch.count ||
-       prepared->hullCount!=batch.hullCount || prepared->topology!=batch.topology)
+       prepared->hullCount!=batch.hullCount || prepared->topology!=batch.topology ||
+       prepared->meshCount!=batch.meshCount)
         dispatch(7,batch.hullCount);
     dispatch(5,1);
     dispatch(1,p.tiles);

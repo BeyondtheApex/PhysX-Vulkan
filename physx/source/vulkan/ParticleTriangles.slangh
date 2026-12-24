@@ -1,0 +1,217 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Same Voronoi regions as GuDistancePointTriangle.h::closestPtPointTriangle2.
+float3 triangleClosest(float3 x,float3 a,float3 b,float3 c)
+{
+    float3 ab=b-a,ac=c-a;
+    float d1=inner(ab,x-a),d2=inner(ac,x-a);
+    if(d1<=0 && d2<=0) return a;
+    float d3=inner(ab,x-b),d4=inner(ac,x-b);
+    if(d3>=0 && d4<=d3) return b;
+    float vc=fma(d1,d4,-d3*d2);
+    if(vc<=0 && d1>=0 && d3<=0) return fma(ab,(d1/(d1-d3)).xxx,a);
+    float d5=inner(ab,x-c),d6=inner(ac,x-c);
+    if(d6>=0 && d5<=d6) return c;
+    float vb=fma(d5,d2,-d1*d6);
+    if(vb<=0 && d2>=0 && d6<=0) return fma(ac,(d2/(d2-d6)).xxx,a);
+    float va=fma(d3,d6,-d5*d4);
+    float e=d4-d3,f=d5-d6;
+    if(va<=0 && e>=0 && f>=0) return fma(b-c,(-e/(e+f)).xxx,b);
+    float inv=1.f/((va+vb)+vc);
+    return fma(ac,(vc*inv).xxx,fma(ab,(vb*inv).xxx,a));
+}
+
+// Cull against the original side, test the swept sphere, and return
+// the constraint at the original position even for speculative contacts.
+bool triangleHit(float3 x,float3 center,float radius,float3 a,float3 b,float3 c,out float4 hit)
+{
+    hit=0;
+    float3 n=coreCross(b-a,c-a);
+    float len=lengthSq(n);
+    if(!isfinite(len)) { fail(INVALID); return false; }
+    if(len==0) return false;
+    n*=rsqrt(len);
+    if(inner(x-a,n)<=0.f || inner(center-a,n)>=radius) return false;
+    float3 gap=center-triangleClosest(center,a,b,c);
+    float sq=lengthSq(gap);
+    if(!isfinite(sq)) { fail(INVALID); return false; }
+    if(sq>radius*radius) return false;
+    if(p.scale!=0.f)
+    {
+        gap=x-triangleClosest(x,a,b,c);
+        sq=lengthSq(gap);
+    }
+    // A reciprocal square root can leave even a unit axis one ULP
+    // short. Apply one Newton correction in vector space.
+    precise float3 direction=sq>0.f?gap*rsqrt(sq):n;
+    precise float residual=.5f*(1.f-lengthSq(direction));
+    hit=float4(fma(direction,residual.xxx,direction),sqrt(sq));
+    if(!all(isfinite(hit))) { fail(INVALID); return false; }
+    return true;
+}
+
+#include "HeightField.slangh"
+float3 particleFieldVertex(uint base,uint cols,uint vertex,float3 scale)
+{
+    return float3(float(vertex/cols),fieldHeight(base,vertex),float(vertex%cols))*scale;
+}
+
+// CUDA scans cells row-major, then material 0 and 1. Unlike the mesh
+// reduction it keeps the first six accepted triangles.
+uint fieldContacts(Shape s,uint base,uint4 h,float3 x,float3 y,float radius,inout float4 hits[6])
+{
+    uint2 size=h.yz;
+    if(h.x!=fieldTag || any(size<2)) { fail(INVALID); return 0; }
+    if(h.w>0x20000000 || h.w/size.y!=size.x ||
+       h.w!=size.x*size.y || (h.w+3)/4>p.records-base-1) { fail(INVALID); return 0; }
+    float3 scale=s.dimensions.xyz;
+    float3 extent=abs(rotatePoint(s.rotation,float3(radius,0,0),true))+
+                  abs(rotatePoint(s.rotation,float3(0,radius,0),true))+
+                  abs(rotatePoint(s.rotation,float3(0,0,radius),true));
+    float3 lo=(y-extent)/scale,hi=(y+extent)/scale;
+    if(!all(isfinite(lo)) || !all(isfinite(hi))) { fail(INVALID); return 0; }
+    if(any(lo.xz>float2(size-1)) || any(hi.xz<0.f)) return 0;
+    uint2 start=min(uint2(max(floor(lo.xz),float2(0))),size-2);
+    uint2 end=min(uint2(min(ceil(hi.xz),float2(size))),size-1);
+    uint count=0;
+    for(uint r=start.x;r<end.x;++r)
+    for(uint c=start.y;c<end.y;++c)
+    {
+        uint cell=r*size.y+c;
+        float4 heights=float4(fieldHeight(base,cell),fieldHeight(base,cell+1),
+                              fieldHeight(base,cell+size.y),fieldHeight(base,cell+size.y+1));
+        if(all(heights>hi.y) || all(heights<lo.y)) continue;
+        uint sampleBits=fieldWord(base,cell);
+        for(uint t=0;t<2;++t)
+        {
+            if(((sampleBits>>(16+8*t))&127)==127) continue;
+            uint3 tri=fieldIndices(base,size.y,2*cell+t);
+            float3 a=particleFieldVertex(base,size.y,tri.x,scale);
+            float3 b=particleFieldVertex(base,size.y,tri.y,scale);
+            float3 c1=particleFieldVertex(base,size.y,tri.z,scale);
+            float4 hit;
+            if(triangleHit(x,y,radius,a,b,c1,hit))
+            {
+                hits[count++]=hit;
+                if(count==6) return count;
+            }
+        }
+    }
+    return count;
+}
+
+// BV32 children carry a parent and a continuation slot. A work item
+// needs only the current row and slot even in deep, irregular meshes.
+uint meshContacts(Shape s,uint base,uint4 h,float4 q,float3 x,float3 y,float radius,bool write,inout float4 hits[6])
+{
+    uint left=p.records-base;
+    if(any(h.xyz==0) || h.x>=h.w || h.w>=left || h.y>left-h.w || h.z>(left-h.w-h.y)/3)
+    { fail(INVALID); return 0; }
+    uint verts=base+h.w,faces=verts+h.y;
+    float3 scale=s.dimensions.xyz;
+    bool flip=scale.x*scale.y*scale.z<0;
+    float3 v=scaledDirection(y,q,1.f/scale);
+    // Use the shortest scale for a conservative bound when scale axes
+    // are rotated. Clamping in vertex space is not an exact closest
+    // point under a non-diagonal metric.
+    float3 factors=abs(scale);
+    float reach=radius/min(factors.x,min(factors.y,factors.z));
+    if(!all(isfinite(v)) || !isfinite(reach)) { fail(INVALID); return 0; }
+    uint node=0,slot=33,visits=1,count=0;
+    for(;;)
+    {
+        uint4 row=geometry[base+1+node];
+        if(row.x<=h.x || row.x>=h.w || row.y==0 || row.y>32 || row.y*2>h.w-row.x)
+        { fail(INVALID); return 0; }
+        // CUDA pushes intersecting siblings in ascending lane order
+        // then pops the last one first. Tied depths retain earlier hits.
+        if(slot==33) slot=row.y;
+        if(slot==0)
+        {
+            if(node==0) break;
+            if(row.z>=node || row.w==0 || row.w>32) { fail(INVALID); return 0; }
+            node=row.z;
+            slot=row.w-1;
+            continue;
+        }
+        if(slot>row.y) { fail(INVALID); return 0; }
+        uint index=base+row.x+2*(--slot);
+        uint4 lower=geometry[index];
+        float3 lo=asfloat(lower.xyz),hi=asfloat(geometry[index+1].xyz);
+        float3 gap=clamp(v,lo,hi)-v;
+        if(lengthSq(gap)>reach*reach) continue;
+        uint code=lower.w;
+        if((code&1)==0)
+        {
+            uint child=code>>1;
+            if(child<=node || child>=h.x || ++visits>h.x ||
+               any(geometry[base+1+child].zw!=uint2(node,slot+1))) { fail(INVALID); return 0; }
+            node=child;
+            slot=33;
+            continue;
+        }
+        uint t=code>>7,num=(code>>1)&63;
+        if(num==0 || num>32 || t>=h.z || num>h.z-t) { fail(INVALID); return 0; }
+        for(uint j=0;j<num;++j)
+        {
+            uint3 tri=geometry[faces+3*(t+j)].xyz;
+            if(any(tri>=h.y)) { fail(INVALID); return 0; }
+            if(flip) tri=tri.xzy;
+            float3 a=scaledDirection(asfloat(geometry[verts+tri.x].xyz),q,scale);
+            float3 b=scaledDirection(asfloat(geometry[verts+tri.y].xyz),q,scale);
+            float3 c=scaledDirection(asfloat(geometry[verts+tri.z].xyz),q,scale);
+            float4 hit;
+            if(!triangleHit(x,y,radius,a,b,c,hit)) continue;
+            if(count<6)
+            {
+                hits[count++]=hit;
+                if(!write && count==6) return count;
+            }
+            else
+            {
+                uint worst=0;
+                for(uint k=1;k<6;++k) if(hits[k].w>hits[worst].w) worst=k;
+                if(hit.w<hits[worst].w) hits[worst]=hit;
+            }
+        }
+    }
+    return count;
+}
+
+uint surfaceContacts(Shape s,uint particle,float3 origin,float3 center,float radius,
+                     uint first,uint end,bool write,inout uint oneWay)
+{
+    uint descriptor=instanceBase(p.hulls+s.id.w);
+    float4 q=asfloat(packet[descriptor]);
+    uint4 info=packet[descriptor+1];
+    uint base=info.y;
+    uint4 h=geometry[base];
+    float3 x=rotatePoint(s.rotation,origin-s.center.xyz,true);
+    float3 y=rotatePoint(s.rotation,center-s.center.xyz,true);
+    float4 hits[6]={};
+    uint count;
+    if(s.id.x==9) count=fieldContacts(s,base,h,x,y,radius,hits);
+    else count=meshContacts(s,base,h,q,x,y,radius,write,hits);
+    if(write)
+    {
+        if(first>end || count>end-first) { fail(OVERFLOW); return 0; }
+        for(uint k=0;k<count;++k)
+        {
+            float4 contact=float4(rotatePoint(s.rotation,hits[k].xyz,false),hits[k].w-(p.rest+s.dimensions.w));
+            if(!all(isfinite(contact))) { fail(INVALID); return 0; }
+            uint j=p.base+8*(first+k);
+            for(uint m=0;m<4;++m) dst[j+m]=asuint(contact[m]);
+            dst[j+4]=particle; dst[j+5]=s.id.y; dst[j+6]=s.id.z; dst[j+7]=info.z;
+            // The first twelve static mesh contacts use the CUDA one-way
+            // accumulator. Additional primary contacts use ordinary rows.
+            if(s.id.z==0xffffffffu && p.diffuse==0 && oneWay<12)
+            {
+                dst[j+7]=0xfffffffeu;
+                ++oneWay;
+            }
+        }
+    }
+    return count;
+}

@@ -233,7 +233,7 @@ public:
           pgs(desc.solverType==PxSolverType::ePGS),
           frictionEveryIteration(desc.flags & PxSceneFlag::eENABLE_FRICTION_EVERY_ITERATION),
           reportAccelerations(desc.flags & PxSceneFlag::eENABLE_BODY_ACCELERATIONS),
-          particles(np.ctx,desc.gpuDynamicsConfig.maxParticleContacts)
+          particles(np.ctx,geometryCache,desc.gpuDynamicsConfig.maxParticleContacts)
     {
         mMaxSolverConstraintSize=0;
         mSimulationController=NULL;
@@ -418,6 +418,9 @@ bool SceneDynamics::collideMeshes(PxU32 materials)
     if(!n)
     {
         previousMesh={};
+        // Particle-only meshes share the primitive submission below. Keep
+        // the old allocation alive through that fence, including relocation.
+        if(!sdfPairs.size() && geometryCache.size()) return true;
         return geometryCache.publish();
     }
     if(!meshReady)
@@ -754,6 +757,8 @@ bool SceneDynamics::collide()
         const VkBufferCopy copy={0,0,keep};
         vkCmdCopyBuffer(np.cmd,old.handle,buffers[Contacts].handle,1,&copy);
     }
+    const bool particleMeshes=!meshes.size() && !sdfPairs.size() && geometryCache.size();
+    if(ok && particleMeshes) ok=geometryCache.record(np.cmd);
     ok=ok && scenePoses.record(np.cmd,sceneShapes.output(),buffers[PoseUpload],buffers[Poses]) && np.record(np.cmd,stream);
     if(ok && meshes.size())
     {
@@ -768,6 +773,7 @@ bool SceneDynamics::collide()
         sdfContacts.copyReports(np.cmd,buffers[Reports],sdfBase);
     }
     ok=ok && np.finish();
+    if(ok && particleMeshes) ok=geometryCache.publish();
     old.destroy(np.device);
     if(!ok) return false;
     const PxU32 status=*static_cast<PxU32*>(buffers[NpStatus].mapped);

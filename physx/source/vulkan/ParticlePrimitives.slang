@@ -5,13 +5,17 @@ struct Push
     float contact,rest,scale;
     uint diffuse;
     float offset,invRadius,spiky1,ceiling;
-    uint hulls,topology;
+    uint hulls,topology,meshes,records;
 };
 struct Shape { float4 center,rotation,dimensions; uint4 id; };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<uint> state;
 [[vk::binding(1,0)]] RWStructuredBuffer<uint4> packet;
+#ifdef PX_PARTICLE_MESH
+[[vk::binding(2,0)]] StructuredBuffer<uint4> geometry;
+#else
 [[vk::binding(2,0)]] RWStructuredBuffer<uint> status;
+#endif
 [[vk::binding(3,0)]] RWStructuredBuffer<uint> dst;
 groupshared uint scan[128];
 static const uint INVALID=0x01000000u,OVERFLOW=0x02000000u;
@@ -55,7 +59,7 @@ Shape readShape(uint index)
     return s;
 }
 uint instanceBase(uint h) { return 4*p.count+2*h; }
-uint topologyBase() { return instanceBase(p.hulls); }
+uint topologyBase() { return instanceBase(p.hulls+p.meshes); }
 uint features(uint h) { return topologyBase()+p.topology+128*h; }
 float3 scaledDirection(float3 v,float4 rotation,float3 scale)
 {
@@ -270,6 +274,9 @@ void offsets(uint lane)
         base=addCapped(base,count);
     }
 }
+#ifdef PX_PARTICLE_MESH
+#include "ParticleTriangles.slangh"
+#endif
 uint generate(uint i,uint first,uint end,bool write)
 {
     float3 origin=readPosition(2*p.n+i);
@@ -278,12 +285,22 @@ uint generate(uint i,uint first,uint end,bool write)
     float sweep=sqrt(lengthSq(offset));
     if(!all(isfinite(center)) || !isfinite(sweep)) { fail(INVALID); return 0; }
     uint count=0;
+#ifdef PX_PARTICLE_MESH
+    uint oneWay=0;
+#endif
     for(uint k=0;k<p.count;++k)
     {
         Shape s=readShape(k);
         float radius=sweep+(p.contact+s.center.w);
         float4 hit;
         if(!isfinite(radius)) { fail(INVALID); continue; }
+#ifdef PX_PARTICLE_MESH
+        if(s.id.x==8 || s.id.x==9)
+        {
+            count+=surfaceContacts(s,i,origin,center,radius,first+count,end,write,oneWay);
+            continue;
+        }
+#endif
         bool found=false;
         [loop] for(uint step=0;step<2;++step)
         {
@@ -320,9 +337,17 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
     uint tile=group.x+group.y*p.width;
     uint i=128*tile+lane;
+#ifdef PX_PARTICLE_MESH
+    if(dst[2]!=0) return;
+#else
     if(p.stage==5)
     {
-        if(i==0) { uint old; InterlockedOr(status[0],dst[0],old); }
+        if(i==0)
+        {
+            uint old;
+            InterlockedOr(status[0],dst[0],old);
+            if(p.meshes!=0) dst[2]=old|dst[0];
+        }
         return;
     }
     if(status[0]!=0) return;
@@ -336,14 +361,24 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
             if(s.id.w>=p.hulls) { fail(INVALID); return; }
             if(packet[instanceBase(s.id.w)+1].x!=i) fail(INVALID);
         }
+        if(s.id.x==8 || s.id.x==9)
+        {
+            if(s.id.w>=p.meshes) { fail(INVALID); return; }
+            uint inst=instanceBase(p.hulls+s.id.w);
+            float4 r=asfloat(packet[inst]);
+            uint4 info=packet[inst+1];
+            if((s.id.x==9 && any(s.dimensions.xyz<=0)) || info.x!=i || info.y>=p.records || info.w!=0 || any(s.dimensions.xyz==0.f) ||
+               !all(isfinite(r)) || abs(dot(r,r)-1.f)>.00201f) fail(INVALID);
+        }
         float4 a=s.dimensions,q=s.rotation;
-        if((s.id.x>3 && s.id.x!=5 && !validCore(s.id.x,a.xyz)) || !all(isfinite(s.center)) || !all(isfinite(q)) || !all(isfinite(a)) ||
+        if((s.id.x>3 && s.id.x!=5 && s.id.x!=8 && s.id.x!=9 && !validCore(s.id.x,a.xyz)) || !all(isfinite(s.center)) || !all(isfinite(q)) || !all(isfinite(a)) ||
            abs(dot(q,q)-1.0f)>0.00201f || s.center.w<0.0f || !isfinite(p.rest+a.w) ||
            (s.id.x==0 && a.x<=0.0f) || (s.id.x==2 && (a.x<0.0f || a.y<=0.0f)) ||
            (s.id.x==3 && any(a.xyz<=0.0f))) fail(INVALID);
         return;
     }
     if(p.stage==2) { offsets(lane); return; }
+#endif
     if(tile>=p.tiles) return;
     if(p.stage==1)
     {
