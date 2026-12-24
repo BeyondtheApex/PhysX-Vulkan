@@ -74,7 +74,10 @@ uint localBase(uint job) { return (4+pointStride())*p.capacity+24*job; }
 uint priorLocalBase(Query q) { return p.parent-24*(p.entries+1-q.cacheSlot); }
 float3 relativeCenter(Query q)
 {
-    return isPlane(q) ? rotate(inv(q.shapeQ),q.meshPos.xyz-q.shapePos.xyz) :
+    // trimeshPlaneNarrowphase uses qinv.rotate(mesh.p - plane.p).
+    // Round the diagonal before accumulating the cross term, including
+    // during PCM refresh. One ulp here shifts every contact depth.
+    return isPlane(q) ? toSurface(inv(q.shapeQ),q.meshPos.xyz-q.shapePos.xyz) :
                         rotate(inv(q.meshQ),q.shapePos.xyz-q.meshPos.xyz);
 }
 // Refresh and merge bind the read-only previous manifold buffer at binding 0.
