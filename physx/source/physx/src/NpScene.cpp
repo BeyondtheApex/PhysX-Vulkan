@@ -1380,6 +1380,13 @@ bool NpScene::addArticulationInternal(PxArticulationReducedCoordinate& npa)
 	
 	npaRC.updateKinematicInternal(PxArticulationKinematicFlag::ePOSITION | PxArticulationKinematicFlag::eVELOCITY);
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	// The root has an articulation node only after scAddArticulation.
+	// Reconnect existing FEM anchors once all link IDs are assigned.
+	for(PxU32 i=0;i<nbLinks;++i)
+		vk::bindRigidAnchors(*linkStack[i],true);
+#endif
+
 	if (scArtSim)
 	{
 		//scArtSim->checkResize();
@@ -1906,6 +1913,9 @@ void NpScene::addArticulationLink(NpArticulationLink& link)
 
 void NpScene::removeArticulationLink(NpArticulationLink& link, bool wakeOnLostTouch)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	vk::bindRigidAnchors(link,false);
+#endif
 	NpArticulationJointReducedCoordinate* j = static_cast<NpArticulationJointReducedCoordinate*>(link.getInboundJoint());
 
 	link.removeConstraintsFromScene();
@@ -3054,8 +3064,8 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 			}
 			if(mDeformableVolumes.size())
 			{
-				if(mArticulations.size())
-					return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan mixed volume coupling is not connected.");
+				if(mArticulations.size() && mPBDParticleSystems.size())
+					return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan volume, articulation and particle coupling is not connected.");
 				// Reject unsupported simulation geometry before starting a step.
 				// A failure in the island task would permanently invalidate the scene.
 				const auto supportsShapes=[](const auto* actor)
@@ -3080,6 +3090,14 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 						continue;
 					if(!supportsShapes(actor))
 						return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported Vulkan rigid geometry for deformable volumes.");
+				}
+				for(PxU32 t=0;t<mArticulations.size();++t)
+				{
+					auto* tree=mArticulations.getEntries()[t];
+					NpArticulationLink*const* links=static_cast<NpArticulationReducedCoordinate*>(tree)->getLinks();
+					for(PxU32 i=0;i<tree->getNbLinks();++i)
+						if(!supportsShapes(links[i]))
+							return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported Vulkan link geometry for deformable volumes.");
 				}
 				if(!vk::captureVolume(*mScene.getDynamicsContext(),*this,mDeformableVolumes.getEntries(),
                                       mDeformableVolumes.size(),elapsedTime)) return false;

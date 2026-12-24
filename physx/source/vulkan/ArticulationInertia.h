@@ -9,6 +9,7 @@ class ArticulationInertia final : public ComputePass
 {
     friend class TgsBodies;
     friend class ParticleIsland;
+    friend class VolumeIsland;
     struct Params
     {
         articulation::Vec gravityDt;

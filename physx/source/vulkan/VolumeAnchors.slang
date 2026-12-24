@@ -60,16 +60,22 @@ void main(uint3 id:SV_DispatchThreadID)
         float3 v=2.f*arm;
         precise float3 term=wedge(q.xyz,v)*q.w;
         precise float3 sum=fma(v,fma(q.w,q.w,-.5f).xxx,term);
+        // The link branch in sb_rigidAttachmentPrepareLaunch rounds
+        // the axial product and contracts the transverse one instead.
+        if(dynamic && pins[base+3].w!=0)
+        {
+            precise float3 axial=v*fma(q.w,q.w,-.5f);
+            sum=fma(wedge(q.xyz,v),q.w.xxx,axial);
+        }
         arm=fma(q.xyz,inner(q.xyz,v).xxx,sum);
     }
-    uint body=0,row=0;
+    uint body=0,row=0,link=0xffffffffu;
     uint cache=4*p.count+6*p.drivers+4*i;
     if(dynamic && p.stage!=1)
     {
         uint node=key&0x7fffffffu;
-        if(node>=p.nodes) { fail(0x4000000); return; }
-        uint slot=rigidTable[node].x;
-        if(slot==0 || slot>=p.slots) { fail(0x4000000); return; }
+        uint slot;
+        if(!volumeSlot(p.nodes,p.slots,node,pins[base+3].w,slot,link)) { fail(0x4000000); return; }
         body=p.nodes+8*slot;
         row=p.nodes+8*p.slots+2*slot;
     }
@@ -89,7 +95,17 @@ void main(uint3 id:SV_DispatchThreadID)
             float3 y=float3(-arm.z,0,arm.x);
             float3 z=float3(arm.y,-arm.x,0);
             precise float3 unit=inv.xxx;
-            if(mass!=0)
+            if(link!=0xffffffffu)
+            {
+                // sb_rigidAttachmentPrepareLaunch keeps the three world
+                // moment arms. The tree consumes impulses and torques.
+                mass=1.f;
+                unit=float3(linkResponse(p.nodes,p.slots,link,float3(1,0,0),x),
+                            linkResponse(p.nodes,p.slots,link,float3(0,1,0),y),
+                            linkResponse(p.nodes,p.slots,link,float3(0,0,1),z))+inv;
+                if(!all(isfinite(unit))) { fail(0x4000000); return; }
+            }
+            else if(mass!=0)
             {
                 x=rotateResponse(body,x);
                 y=rotateResponse(body,y);

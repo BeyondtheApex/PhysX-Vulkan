@@ -62,7 +62,9 @@ public:
     {
         if(prepared) { positions=PxMax(positions,pos); velocities=PxMax(velocities,vel); }
     }
-    bool couple(TgsBodies&,PxU32 positions,PxU32 velocities,bool forces,SceneParticles* particles=nullptr,bool standalone=false);
+    bool couple(TgsBodies&,PxU32 positions,PxU32 velocities,bool forces,SceneParticles* particles=nullptr,bool standalone=false,
+                SceneArticulations* links=nullptr,const Buffer* prescribedStatus=nullptr,PxU32 nodes=0,
+                bool frictionEveryIteration=false);
     bool run(PxU32& error);
     // The surface pool owns the command stream in a mixed island.
     PxU32 positionIterations() const { return pos; }

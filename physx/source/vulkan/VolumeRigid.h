@@ -20,7 +20,9 @@ public:
         PxU32 filterStart;
         PxVec3 angular;
         PxU32 filterCount;
-        PxVec4 linearDelta,angularDelta;
+        PxVec3 linearDelta;
+        PxU32 tag; // PxNodeIndex::linkData() for articulations, zero otherwise
+        PxVec4 angularDelta;
     };
     struct Shape
     {

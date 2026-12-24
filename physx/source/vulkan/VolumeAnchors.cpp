@@ -56,9 +56,9 @@ public:
         if(!rigid || !bound()) return;
         if(auto* body=driver())
         {
-            endpoint=body->getCore().getBody2Actor();
+            endpoint=body->getBody2Actor();
             if(edge==PX_MAX_U32)
-                edge=volume->vulkan().connect(body->getCore().getInternalIslandNodeIndex());
+                edge=volume->vulkan().connect(body->getInternalIslandNodeIndex());
         }
         else endpoint=rigid->getGlobalPose();
     }
@@ -82,15 +82,11 @@ public:
         }
         return true;
     }
-    NpRigidDynamic* driver() const
-    {
-        return rigid && rigid->getConcreteType()==PxConcreteType::eRIGID_DYNAMIC?
-            static_cast<NpRigidDynamic*>(rigid):nullptr;
-    }
+    Sc::BodyCore* driver() const { return getBodyCore(rigid); }
     bool bound() const
     {
         return volume && volume->getNpScene() && (world || (rigid && NpActor::getFromPxActor(*rigid).getNpScene()==volume->getNpScene() &&
-               (!driver() || driver()->getCore().getSim())));
+               (!driver() || driver()->getSim())));
     }
     void updatePose(const PxTransform& value) override
     {
@@ -148,11 +144,12 @@ PxDeformableAttachment* createVolumeAnchor(const PxDeformableAttachmentData& dat
     const bool world=data.type[b]==Type::eWORLD && !data.actor[b];
     const bool supported=data.type[b]==Type::eRIGID && data.actor[b] &&
         (data.actor[b]->getConcreteType()==PxConcreteType::eRIGID_STATIC ||
-         data.actor[b]->getConcreteType()==PxConcreteType::eRIGID_DYNAMIC);
+         data.actor[b]->getConcreteType()==PxConcreteType::eRIGID_DYNAMIC ||
+         data.actor[b]->getConcreteType()==PxConcreteType::eARTICULATION_LINK);
     if(!data.actor[a] || data.actor[a]->getConcreteType()!=PxConcreteType::eDEFORMABLE_VOLUME ||
        (data.type[a]!=Type::eVERTEX && data.type[a]!=Type::eTETRAHEDRON) || (!world && !supported))
     {
-        invalid("Expected a simulation vertex or tetrahedron and a world, static or dynamic rigid target.");
+        invalid("Expected a simulation vertex or tetrahedron and a world, rigid body or articulation link target.");
         return nullptr;
     }
     auto* anchor=PX_NEW(VolumeAnchor)();
@@ -200,7 +197,7 @@ void bindVolumeAnchors(NpDeformableVolume& actor,bool joined)
 bool dynamicVolumeAnchors(NpDeformableVolume& actor)
 {
     for(auto* item:actor.vulkan().anchors)
-        if(item->driver() && item->bound() && !(item->driver()->getCore().getFlags()&PxRigidBodyFlag::eKINEMATIC)) return true;
+        if(item->driver() && item->bound() && !(item->driver()->getFlags()&PxRigidBodyFlag::eKINEMATIC)) return true;
     return false;
 }
 void orphanRigidAnchors(PxRigidActor& endpoint)
@@ -254,8 +251,9 @@ bool VolumeAnchors::collect(NpDeformableVolume& actor,Counts& counts)
         if(!item->bound()) continue;
         const PxU32 n=item->points.size();
         // All active volumes referencing one rigid share its split factor.
-        auto* driver=item->driver();
-        PxU32& refs=driver?counts.moving[driver]:counts.fixed;
+        // PxgAttachmentManager counts complete PxNodeIndex values. Two
+        // links on the same tree have independent reference counts.
+        PxU32& refs=item->driver()?counts.moving[item->rigid]:counts.fixed;
         if(n>PX_MAX_U32-refs || n>PX_MAX_U32-p.count) return false;
         refs+=n;
         p.count+=n;
@@ -337,20 +335,22 @@ bool VolumeAnchors::prepare(VkCommandBuffer target,NpDeformableVolume& actor,con
     {
         const auto* body=item->driver();
         if(!body || !item->bound()) continue;
-        const auto& core=body->getCore().getCore();
+        const auto& core=body->getCore();
         const auto* entry=counts.moving.find(item->rigid);
         if(!entry) return false;
-        PxU32 flags=PxU32(core.lockFlags);
+        PxU32 flags=PxU32(core.lockFlags),tag=0;
         if(!(core.mFlags&PxRigidBodyFlag::eKINEMATIC))
         {
-            const auto node=body->getCore().getInternalIslandNodeIndex().index();
+            const auto id=body->getInternalIslandNodeIndex();
+            const auto node=id.index();
             if(!island || node>=island->nodes() || node>=0x80000000u) return false;
+            if(id.isArticulation()) tag=id.linkData();
             flags=0x80000000u|node;
             dynamic=true;
         }
         else prescribed=true;
         if(!drivers.pushBack(Driver{core.body2World.p,flags,core.body2World.q,core.linearVelocity,
-                                   entry->second,PxVec4(core.angularVelocity,0),PxVec4(0.f),PxVec4(0.f)})) return false;
+                                   entry->second,core.angularVelocity,tag,PxVec4(0.f),PxVec4(0.f)})) return false;
     }
     // Dynamic attachments cache the angular Jacobian and three reciprocal
     // responses for reuse across all position and velocity iterations.

@@ -15,6 +15,8 @@
 #include "NpDeformableVolume.h"
 #include "NpScene.h"
 #include "NpRigidDynamic.h"
+#include "NpArticulationLink.h"
+#include "SceneArticulations.h"
 #include "NpShape.h"
 #include "ScGpuActorSim.h"
 #include "ScShapeInteraction.h"
@@ -442,7 +444,9 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
     driveParticles=false;
     broad=count>1 || scene.getNbPBDParticleSystems() || scene.getNbActors(PxActorTypeFlag::eRIGID_STATIC|PxActorTypeFlag::eRIGID_DYNAMIC)!=0;
     pos=vel=0;
-    dynamic=exchange=anchorExchange=false;
+    exchange=anchorExchange=false;
+    dynamic=scene.getNbArticulations()!=0;
+    broad|=dynamic;
     hasTetPairs=false;
     for(const auto* actor:scene.getVulkanDynamics())
     {
@@ -567,15 +571,27 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll,Scene
                     if(prescribed)
                     {
                         const auto id=other.getActor().getNodeIndex();
-                        if(id.index()>=islandSim.getNbNodes() || other.getActor().getActorType()!=PxActorType::eRIGID_DYNAMIC) return false;
-                        const auto* body=static_cast<PxsRigidBody*>(islandSim.getObject(id,IG::Node::eRIGID_BODY_TYPE));
-                        if(!body) return false;
-                        driverKey=reinterpret_cast<size_t>(other.getActor().getPxActor());
-                        if(!driverKey) return false;
-                        const auto& c=body->getCore();
+                        auto* actor=other.getActor().getPxActor();
+                        if(!actor || id.index()>=islandSim.getNbNodes()) return false;
+                        driverKey=reinterpret_cast<size_t>(actor);
+                        const PxsBodyCore* core=nullptr;
+                        if(other.getActor().getActorType()==PxActorType::eARTICULATION_LINK)
+                        {
+                            motion.tag=id.linkData();
+                            if(!(motion.tag&1)) return false;
+                            core=&static_cast<NpArticulationLink*>(actor)->getCore().getCore();
+                        }
+                        else
+                        {
+                            if(other.getActor().getActorType()!=PxActorType::eRIGID_DYNAMIC) return false;
+                            const auto* body=static_cast<PxsRigidBody*>(islandSim.getObject(id,IG::Node::eRIGID_BODY_TYPE));
+                            if(!body) return false;
+                            core=&body->getCore();
+                        }
+                        const auto& c=*core;
                         bias=PxMax(bias,c.maxPenBias);
                         motion.center=c.body2World.p;
-                        if(c.mFlags&PxRigidBodyFlag::eKINEMATIC) motion.locks=PxU32(c.lockFlags);
+                        if(!motion.tag && (c.mFlags&PxRigidBodyFlag::eKINEMATIC)) motion.locks=PxU32(c.lockFlags);
                         else
                         {
                             if(!dynamic || id.index()>=0x80000000u || !islandSim.getNode(id).isActive()) return false;
@@ -712,7 +728,7 @@ bool SceneVolumes::iterate(PxU32 i)
             frame->anchors.dispatch(target,3);
         frame->anchors.dispatch(target,1);
     }
-    if(exchange) activeBridge->snapshot();
+    if(exchange && !activeBridge->snapshot()) return false;
     if(!shapes.empty())
     {
         pairs->countRigid(target,bodies.begin(),bodies.size(),i>0 && i<=frames[0]->time.positionIterations,anchored);
@@ -721,7 +737,7 @@ bool SceneVolumes::iterate(PxU32 i)
     if(anchorExchange)
     {
         activeBridge->applyAnchors();
-        if(!shapes.empty()) activeBridge->refresh();
+        if(!shapes.empty() && !activeBridge->refresh()) return false;
     }
     if(!shapes.empty())
     {
@@ -780,15 +796,16 @@ bool SceneVolumes::configureRigidIterations(PxU32 positions,PxU32 velocities)
 }
 
 bool SceneVolumes::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,bool forces,
-                          SceneParticles* particles,bool standalone)
+                          SceneParticles* particles,bool standalone,SceneArticulations* links,
+                          const Buffer* prescribedStatus,PxU32 nodes,bool frictionEveryIteration)
 {
     systems=particles;
     driveParticles=systems!=nullptr;
-    if(!configureRigidIterations(positions,velocities)) return false;
+    if((prescribedStatus && !links) || (links && standalone) || !configureRigidIterations(positions,velocities)) return false;
     if(exchange)
     {
         if(!bridge) bridge=PX_NEW(VolumeIsland)(solver.ctx);
-        if(!bridge || !bridge->prepare(solver)) return false;
+        if(!bridge || !bridge->prepare(solver,links,prescribedStatus,nodes)) return false;
     }
     for(auto* frame:frames)
     {
@@ -804,7 +821,8 @@ bool SceneVolumes::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,boo
         for(PxU32 i=0;i<pos+vel;++i) if(!iterate(i)) return false;
         return finishIterations();
     }
-    return solver.solveContactIsland(pos,vel,forces,nullptr,this);
+    if(prescribedStatus) return links->recordStandalone(solver.cmd,pos,vel,frictionEveryIteration,this);
+    return solver.solveContactIsland(pos,vel,forces,links?links->iterations():nullptr,this);
 }
 
 bool SceneVolumes::beginSurface(VkCommandBuffer cmd,VolumeIsland* island,const SurfaceLinks::Body* ss,PxU32 count,PxU32 vertices,

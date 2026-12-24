@@ -656,14 +656,14 @@ struct SceneSurfaces::Group : PxUserAllocated
         }
         // A rigid driver can touch several surfaces. Count all its active
         // constraints before computing any response from the shared snapshot.
-        if(island) island->snapshot();
+        if(island && !island->snapshot()) return false;
         for(auto* f:frames) f->solver->simulation.countPins(cmd);
         bool applied=false;
         for(auto* f:frames) applied|=f->solver->simulation.solvePins(cmd);
         if(applied)
         {
             island->applyAnchors();
-            island->refresh();
+            if(!island->refresh()) return false;
         }
         for(auto* f:frames) f->solver->simulation.applyPins(cmd);
         if(island) island->apply();

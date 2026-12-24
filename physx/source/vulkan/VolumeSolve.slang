@@ -37,14 +37,12 @@ void solve(uint at)
 #ifdef PX_VOLUME_DYNAMIC
     uint rigid=motion!=0?contacts[motion].w:0;
     bool dynamic=(rigid&0x80000000u)!=0;
-    uint slot=0,a=0,sums=0;
+    uint slot=0,a=0,sums=0,link=0xffffffffu;
     float mass=0;
     if(dynamic)
     {
         uint node=rigid&0x7fffffffu;
-        if(node>=p.hull) { fail(0x2000000); return; }
-        slot=state[node].x;
-        if(slot==0 || slot>=p.mode) { fail(0x2000000); return; }
+        if(!volumeSlot(p.hull,p.mode,node,contacts[motion+3].w,slot,link)) { fail(0x2000000); return; }
         a=p.hull+8*slot;
         sums=p.hull+8*p.mode+2*slot;
         float4 center=asfloat(state[a]);
@@ -68,7 +66,8 @@ void solve(uint at)
     float invDt=1.f/p.dt;
     float3 rn=wedge(arm,n.xyz);
 #ifdef PX_VOLUME_DYNAMIC
-    if(dynamic) rn=rotateResponse(a,rn);
+    bool articulated=link!=0xffffffffu;
+    if(dynamic && !articulated) rn=rotateResponse(a,rn);
 #endif
     float vn=inner(v,n.xyz)+inner(omega,rn);
     float cn=max(asfloat(item.w),(n.w+inner(rel,n.xyz)+inner(da,rn))*invDt)+vn;
@@ -101,7 +100,9 @@ void solve(uint at)
     if(dynamic)
     {
         refs=float(state[sums].w);
-        unit=fma(refs,sq(rn)+mass,volumeTerm);
+        float response=sq(rn)+mass;
+        if(articulated) response=linkResponse(p.hull,p.mode,link,n.xyz,rn);
+        unit=fma(refs,response,volumeTerm);
     }
 #endif
     float mult=unit>0?1.f/unit:0;
@@ -111,7 +112,7 @@ void solve(uint at)
     float3 up=wedge(n.xyz,right);
     float3 rt=wedge(arm,right),ru=wedge(arm,up);
 #ifdef PX_VOLUME_DYNAMIC
-    if(dynamic)
+    if(dynamic && !articulated)
     {
         rt=rotateResponse(a,rt);
         ru=rotateResponse(a,ru);
@@ -132,7 +133,11 @@ void solve(uint at)
         float2 inverse=mult.xx;
         if(dynamic)
         {
-            float2 response=fma(refs.xx,float2(sq(rt),sq(ru))+mass,volumeTerm.xx);
+            float2 rigidResponse=float2(sq(rt),sq(ru))+mass;
+            if(articulated)
+                rigidResponse=float2(linkResponse(p.hull,p.mode,link,right,rt),
+                                     linkResponse(p.hull,p.mode,link,up,ru));
+            float2 response=fma(refs.xx,rigidResponse,volumeTerm.xx);
             inverse=select(response>0,1.f/response,float2(0));
         }
         float2 lt=ct*inverse;

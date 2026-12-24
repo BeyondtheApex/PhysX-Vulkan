@@ -17,6 +17,7 @@ class SceneArticulations
 {
     friend class SceneArticulationRead;
     friend class ParticleIsland;
+    friend class VolumeIsland;
     ArticulationInertia pass;
     PxArray<Sc::ArticulationSim*> owners;
     enum Slot { Trees, Links, Motion, Joints, State, Scratch, External, Work, Upload, Download, Count };

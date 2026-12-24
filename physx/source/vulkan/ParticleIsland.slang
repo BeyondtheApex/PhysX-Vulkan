@@ -3,7 +3,13 @@
 #include "RigidInertia.slangh"
 // One lane per active solver slot. Layouts follow TgsFrame, TgsBodies
 // and ParticleConstraintBatch. Sparse nodes are only read at setup.
-struct Push { uint total,start,capacity,outputBase,pgs,width,stage; };
+struct Push
+{
+    uint total,start,capacity,outputBase,pgs,width,stage;
+#ifdef PX_VOLUME_ISLAND
+    uint slots;
+#endif
+};
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<uint4> table;
 [[vk::binding(1,0)]] StructuredBuffer<uint4> inputData;
@@ -62,7 +68,7 @@ void main(uint3 tid:SV_DispatchThreadID)
     {
         if(i==0 || status[0]!=0) return;
 #ifdef PX_VOLUME_ISLAND
-        uint sums=p.capacity+8*p.total+2*i;
+        uint sums=p.capacity+8*p.slots+2*i;
         if(p.stage==1)
         {
             table[sums]=0;
@@ -87,7 +93,7 @@ void main(uint3 tid:SV_DispatchThreadID)
     }
     if(i<p.start) return;
 #ifdef PX_VOLUME_ISLAND
-    uint sums=p.capacity+8*p.total+2*i;
+    uint sums=p.capacity+8*p.slots+2*i;
     uint4 summed=table[sums];
     // Attachment impulses are applied before solving contacts. The latter
     // retain the independently counted normal constraints in summed.w.

@@ -50,7 +50,9 @@ class VolumeAnchors final : public ComputePass
         PxQuat rotation;
         PxVec3 linear;
         PxU32 references;
-        PxVec4 angular,translation,angle;
+        PxVec3 angular;
+        PxU32 tag;
+        PxVec4 translation,angle;
     };
     PxArray<Driver> drivers;
     Buffer pins,upload;

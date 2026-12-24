@@ -1,4 +1,47 @@
 // SPDX-License-Identifier: Apache-2.0
+// A link tag is PxNodeIndex::linkData(), never a packed node address.
+// The first link in the tree owns the sparse node entry.
+bool volumeSlot(uint nodes,uint slots,uint node,uint tag,out uint slot,out uint link)
+{
+    slot=0;
+    link=0xffffffffu;
+    if(node>=nodes) return false;
+    uint4 item=rigidTable[node];
+    uint index=tag>>1;
+    if(item.x==0 || item.x>=slots || item.y>slots-item.x || index>=item.y) return false;
+    if(item.z!=0xffffffffu)
+    {
+        if((tag&1)==0 || item.z>=slots || item.y>slots-item.z) return false;
+        link=item.z+index;
+    }
+    else if(tag!=0 || item.y!=1) return false;
+    slot=item.x+index;
+    return true;
+}
+
+// Six column response in PhysX force/motion order. The FEM contact
+// response is evaluated separately for the normal and both tangents.
+float linkResponse(uint nodes,uint slots,uint link,float3 axis,float3 moment)
+{
+    uint base=nodes+10*slots+9*link;
+    float3 angular=0,linear=0;
+    [unroll] for(uint i=0;i<3;++i)
+    {
+        float4 x=asfloat(rigidTable[base+3*i]);
+        float4 y=asfloat(rigidTable[base+3*i+1]);
+        float4 z=asfloat(rigidTable[base+3*i+2]);
+        float first=i==0?axis.x:i==1?axis.z:moment.y;
+        float second=i==0?axis.y:i==1?moment.x:moment.z;
+        angular=fma(x.xyz,first.xxx,angular);
+        linear=fma(float3(x.w,y.xy),first.xxx,linear);
+        angular=fma(float3(y.zw,z.x),second.xxx,angular);
+        linear=fma(z.yzw,second.xxx,linear);
+    }
+    float a=fma(angular.z,moment.z,fma(angular.x,moment.x,angular.y*moment.y));
+    float b=fma(linear.z,axis.z,fma(linear.x,axis.x,linear.y*axis.y));
+    return a+b;
+}
+
 float3 rotateResponse(uint a,float3 r)
 {
     return fma(asfloat(rigidTable[a+3].xyz),r.zzz,
