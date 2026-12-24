@@ -260,6 +260,10 @@ $volumePartnerFiles = [ordered]@{
     sdf      = @("volume-sdf-v1.ref",589824)
     sdfpair  = @("volume-sdf-pair-v1.ref",147456)
     compound = @("volume-compound-v1.ref",1802240)
+    anchorpair = @("volume-anchor-pair-v1.ref",589824)
+    anchor = @("volume-anchor-v1.ref",589824)
+    anchoridentity = @("volume-anchor-identity-v1.ref",589824)
+    anchorretain = @("volume-anchor-retain-v1.ref",589824)
     dynamic = @("volume-dynamic-v1.ref",1441792)
     kinematic = @("volume-kinematic-v1.ref",1474560)
     driverfilter = @("volume-driver-filter-v1.ref",589824)
@@ -488,13 +492,17 @@ function Invoke-ParticleRegression {
             throw "Missing or truncated CUDA grid reference: $gridRef"
         }
     }
-    foreach($name in 'VolumeResponse','VolumeSelf','VolumePair','VolumeRigid','VolumeSphere','VolumeCapsule','VolumeBox','VolumeHull','VolumeTerrain','VolumeSdf','VolumeSolve') {
+    $folder=Split-Path -Parent $primitiveRef
+    if((Get-FileHash "$folder/volume-anchor-v1.ref").Hash -ne (Get-FileHash "$folder/volume-anchor-retain-v1.ref").Hash) {
+        throw "Recheck CUDA world tetrahedron release behavior"
+    }
+    foreach($name in 'VolumeResponse','VolumeSelf','VolumePair','VolumeRigid','VolumeSphere','VolumeCapsule','VolumeBox','VolumeHull','VolumeTerrain','VolumeSdf','VolumeAnchors','VolumeSolve') {
         $contact=spirv-dis "$build/vulkan/$name.spv"
         if ($LASTEXITCODE -or !($contact -match ' Fma ') -or !($contact -match 'OpAtomicOr') -or
             ($contact -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform') -or
-            ($name -in 'VolumeResponse','VolumeRigid','VolumeCapsule','VolumeBox','VolumeHull','VolumeTerrain','VolumeSdf','VolumeSolve' -and !($contact -match 'NoContraction')) -or
+            ($name -in 'VolumeResponse','VolumeRigid','VolumeCapsule','VolumeBox','VolumeHull','VolumeTerrain','VolumeSdf','VolumeAnchors','VolumeSolve' -and !($contact -match 'NoContraction')) -or
             ($name -in 'VolumeRigid','VolumeTerrain','VolumeSdf' -and !($contact -match 'OpAtomicIAdd')) -or
-            ($name -in 'VolumeResponse','VolumeSolve' -and !($contact -match 'OpAtomicCompareExchange'))) {
+            ($name -in 'VolumeResponse','VolumeAnchors','VolumeSolve' -and !($contact -match 'OpAtomicCompareExchange'))) {
             throw "$name lost portable FP32 geometry or validated contact writes"
         }
     }
@@ -1089,4 +1097,4 @@ if (!$VulkanOnly) {
 $script:volumeMismatch=$false
 if ($ParticleReference) { Invoke-ParticleRegression }
 if ($TgsReference) { Invoke-TgsRegression $TgsReference }
-if ($script:volumeMismatch) { throw "FEM mesh/heightfield/SDF/element-filter CUDA trajectory mismatch. See $OutputRoot/vk/particles.log" }
+if ($script:volumeMismatch) { throw "FEM mesh/heightfield/SDF/element-filter/anchor CUDA trajectory mismatch. See $OutputRoot/vk/particles.log" }

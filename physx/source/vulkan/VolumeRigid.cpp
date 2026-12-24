@@ -227,10 +227,13 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
     return true;
 }
 
-void VolumeRigid::solve(VkCommandBuffer target,bool advance)
+void VolumeRigid::countReferences(VkCommandBuffer target,bool advance)
 {
     if(advance && args.count) dispatch(target,5,args.count);
     dispatch(target,1,args.slots);
+}
+void VolumeRigid::solve(VkCommandBuffer target)
+{
     dispatch(target,2,args.slots);
 }
 } }

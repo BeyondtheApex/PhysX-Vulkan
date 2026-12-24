@@ -8,6 +8,7 @@
 
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "vulkan/VolumeFilter.h"
+#include "vulkan/VolumeAnchors.h"
 #endif
 
 namespace physx
@@ -30,6 +31,7 @@ static PX_FORCE_INLINE void removeRigidActorT(T& rigidActor)
 	rigidActor.NpRigidActorTemplate<APIClass>::removeElementFilters(rigidActor, true);
 #elif defined(PX_SUPPORT_VULKAN_PHYSX)
 	// removeFromAggregate requires all non-aggregate connectors to be gone.
+	vk::orphanRigidAnchors(rigidActor);
 	vk::orphanRigidFilters(rigidActor);
 #endif
 

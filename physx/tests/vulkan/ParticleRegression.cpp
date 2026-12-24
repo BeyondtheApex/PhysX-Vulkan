@@ -581,6 +581,8 @@ int main(int argc,char** argv)
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Kinematic) &&
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Dynamic) &&
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Compound) &&
+                  volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::AnchorPair) &&
+                  volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Anchor,&trajectoryDifferences) &&
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::DriverFilter,&trajectoryDifferences) &&
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::SdfPair,&trajectoryDifferences) &&
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Mesh,&trajectoryDifferences) &&

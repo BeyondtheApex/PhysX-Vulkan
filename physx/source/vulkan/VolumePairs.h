@@ -29,7 +29,8 @@ public:
     ~VolumePairs();
     bool prepare(VkCommandBuffer,Body* bodies,PxU32 count,const PxArray<Edge>& edges,PxU32 capacity,const VolumeTime&,
                  PxArray<VolumeRigid::Shape>& shapes,PxU32 rigidCapacity,VolumeIsland* island=nullptr);
-    void solveRigid(VkCommandBuffer,Body*,PxU32,bool advance);
+    void countRigid(VkCommandBuffer,Body*,PxU32,bool advance,bool anchors);
+    void solveRigid(VkCommandBuffer,Body*,PxU32,bool anchors);
     bool solve(VkCommandBuffer,Body* bodies,PxU32 count,bool first);
     void report(VkCommandBuffer cmd,Buffer& dest) const;
     bool completeRigid(bool used) { return rigid.complete(used); }

@@ -3,6 +3,7 @@
 #include "NpPhysics.h"
 #include "NpFactory.h"
 #include "VolumeFilter.h"
+#include "VolumeAnchors.h"
 #include "NpShape.h"
 #include "PxVulkanDeformableVolume.h"
 #include "geometry/PxTetrahedronMeshGeometry.h"
@@ -48,6 +49,7 @@ void NpDeformableVolume::release()
     }
     if(scene) scene->removeActor(*this,false);
     if(getNpScene()) return;
+    vk::orphanVolumeAnchors(*this);
     vk::orphanVolumeFilters(*this);
     detachSimulationMesh();
     detachShape();

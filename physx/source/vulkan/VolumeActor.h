@@ -9,6 +9,7 @@ namespace Sc { class Scene; }
 namespace vk {
 class VolumeElement;
 class VolumeFilter;
+class VolumeAnchor;
 struct VolumeActor
 {
     Context& ctx;
@@ -18,10 +19,11 @@ struct VolumeActor
     PxBounds3 bounds=PxBounds3::empty();
     VolumeElement* element=nullptr;
     PxArray<VolumeFilter*> filters;
+    PxArray<VolumeAnchor*> anchors;
     PxU32 batchIndex=PX_MAX_U32,collisionBase=0,faceBase=0;
     PxU64 filterRevision=0;
     VkDescriptorBufferInfo targets={},stress={};
-    bool wakeDirty=true,singularStress=false;
+    bool anchorsDirty=true,wakeDirty=true,singularStress=false;
     enum Transition { None, Wake, Sleep };
     Transition pending=None,completed=None;
     void endSimulation();

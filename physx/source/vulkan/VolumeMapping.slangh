@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-void fail(uint reason) { InterlockedOr(work[0].x,reason); }
+#include "VolumeScatter.slangh"
 uint4 tet(uint i)
 {
     return uint4(data[4*i],data[4*i+1],data[4*i+2],data[4*i+3]);
@@ -74,26 +74,4 @@ bool mapPoint(uint id,float3 x,out uint index,out float4 bary)
     // The upstream mapping uses zero weights on tet zero when every
     // candidate is inverted or degenerate.
     return all(isfinite(bary));
-}
-float4 combine(float4 a,float4 b,float4 c,float4 d,float4 w)
-{
-    precise float4 v=b*w.y;
-    v=fma(a,w.xxxx,v);
-    v=fma(c,w.zzzz,v);
-    return fma(d,w.wwww,v);
-}
-void scatter(uint id,uint k,float delta)
-{
-    uint at=1+p.n+id;
-    uint old;
-    InterlockedOr(work[at][k],0,old);
-    for(;;)
-    {
-        float sum=asfloat(old)+delta;
-        if(!isfinite(sum)) { fail(0x400000); return; }
-        uint prev;
-        InterlockedCompareExchange(work[at][k],old,asuint(sum),prev);
-        if(old==prev) break;
-        old=prev;
-    }
 }

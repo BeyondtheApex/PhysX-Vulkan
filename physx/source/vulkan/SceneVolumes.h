@@ -22,7 +22,7 @@ class SceneVolumes : private IslandIterations
     PxArray<VolumeRigid::Shape> shapes;
     VolumePairs* pairs=nullptr;
     PxU32 pos=0,vel=0,capacity=0;
-    bool prepared=false,broad=false,dynamic=false,inFlight=false,exchange=false;
+    bool prepared=false,broad=false,dynamic=false,inFlight=false,exchange=false,anchored=false;
     VolumeIsland* bridge=nullptr;
     VkCommandBuffer target=VK_NULL_HANDLE;
     bool beginIterations(VkCommandBuffer,VolumeIsland*);

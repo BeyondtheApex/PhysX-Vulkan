@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneVolumes.h"
+#include "VolumeAnchors.h"
 #include "SceneSDF.h"
 #include "SceneVolumeContacts.h"
 #include "VolumeTree.h"
@@ -145,6 +146,7 @@ struct SceneVolumes::Frame : public PxUserAllocated
     SceneVolumeStress stress;
     VolumeTree tree;
     SceneVolumeContacts contacts;
+    VolumeAnchors anchors;
     Buffer input,upload,state,next,work,report;
     PxInlineArray<VolumePlan::Material,4> cached;
     bool needsUpload=true;
@@ -155,7 +157,7 @@ struct SceneVolumes::Frame : public PxUserAllocated
     bool initialized=false,disableSleep=false;
 
     explicit Frame(NpDeformableVolume& a):actor(a),pass(a.vulkan().ctx),stress(a.vulkan().ctx),tree(a.vulkan().ctx),
-        contacts(a.vulkan().ctx) {}
+        contacts(a.vulkan().ctx),anchors(a.vulkan().ctx) {}
     ~Frame()
     {
         actor.vulkan().stress={};
@@ -304,6 +306,7 @@ struct SceneVolumes::Frame : public PxUserAllocated
     {
         tree.complete();
         contacts.complete();
+        anchors.complete(actor);
         if(upload.handle) upload.destroy(pass.device);
         const auto* raw=static_cast<const PxU32*>(report.mapped);
         error=raw[0];
@@ -598,6 +601,13 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll,Scene
 bool SceneVolumes::beginIterations(VkCommandBuffer cmd,VolumeIsland* island)
 {
     target=cmd;
+    // World and static targets share one rigid ID in the attachment pool.
+    PxU64 refs=0;
+    for(auto* frame:frames) refs+=frame->anchors.collect(frame->actor);
+    if(refs>PX_MAX_U32) return false;
+    anchored=refs!=0;
+    for(auto* frame:frames)
+        if(!frame->anchors.prepare(cmd,frame->actor,frame->next,frame->work,frame->time,PxU32(refs))) return false;
     if(!shapes.empty() || !edges.empty())
     {
         if(!pairs) pairs=PX_NEW(VolumePairs)(frames[0]->pass.ctx);
@@ -612,13 +622,23 @@ bool SceneVolumes::iterate(PxU32 i)
     {
         if(i<pos && frame->time.positionIterations && !frame->pass.step()) return false;
         if(!frame->pass.solveElastic(i>=pos)) return false;
+        // Attachments and rigid contacts share the vertex mass split.
+        frame->anchors.dispatch(target,1);
     }
     if(!shapes.empty())
     {
         if(exchange) bridge->snapshot();
-        pairs->solveRigid(target,bodies.begin(),bodies.size(),i>0 && i<=frames[0]->time.positionIterations);
+        pairs->countRigid(target,bodies.begin(),bodies.size(),i>0 && i<=frames[0]->time.positionIterations,anchored);
+    }
+    if(anchored) for(auto* frame:frames) frame->anchors.dispatch(target,2);
+    if(!shapes.empty())
+    {
+        pairs->solveRigid(target,bodies.begin(),bodies.size(),anchored);
         if(exchange) bridge->apply();
-        for(auto* frame:frames) if(!frame->pass.applyExternal()) return false;
+    }
+    for(auto* frame:frames)
+    {
+        if((frame->anchors.active() || !shapes.empty()) && !frame->pass.applyExternal()) return false;
     }
     for(auto* frame:frames) if(!frame->contacts.solve(i==0)) return false;
     if(!edges.empty() && !pairs->solve(target,bodies.begin(),bodies.size(),i==0)) return false;

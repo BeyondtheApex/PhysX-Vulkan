@@ -76,7 +76,7 @@ static PxDeformableElementFilter* filterPartners(PxPhysics& sdk,PxDeformableVolu
     return sdk.createDeformableElementFilter(filter);
 }
 
-enum class VolumePartner { Volume,Plane,Sphere,Mixed,Filtered,Capsule,Box,Hull,HullPair,Mesh,Field,Interior,Sdf,SdfPair,Kinematic,DriverFilter,DriverMask,Dynamic,Compound };
+enum class VolumePartner { Volume,Plane,Sphere,Mixed,Filtered,Capsule,Box,Hull,HullPair,Mesh,Field,Interior,Sdf,SdfPair,Kinematic,DriverFilter,DriverMask,Dynamic,Compound,Anchor,AnchorIdentity,AnchorRetain,AnchorPair };
 
 struct VolumeCase
 {
@@ -105,6 +105,10 @@ static constexpr VolumeCase volumeCases[]={
     {"drivermask","volume-driver-field-mask-v1.ref",4,true},
     {"dynamic","volume-dynamic-v1.ref",128,true},
     {"compound","volume-compound-v1.ref",160,true},
+    {"anchor","volume-anchor-v1.ref",64,true},
+    {"anchoridentity","volume-anchor-identity-v1.ref",64,true},
+    {"anchorretain","volume-anchor-retain-v1.ref",64,true},
+    {"anchorpair","volume-anchor-pair-v1.ref",32,true},
 };
 
 #include "CookPrism.h"
@@ -517,4 +521,69 @@ static PxDeformableElementFilter* filterRigid(PxPhysics& sdk,PxDeformableVolume&
     data.groupElementCounts[side]={&count,4,1};
     data.groupElementIndices[side]={&id,4,1};
     return sdk.createDeformableElementFilter(data);
+}
+
+static bool worldTet(PxU32 mode) { return (mode&2) && !(mode&16); }
+
+static bool anchorObstacles(PxPhysics& sdk,PxScene& scene,VolumePartner kind,PxU32 mode,
+                            PxRigidStatic*& floor,PxRigidStatic*& ball)
+{
+    if((mode&16) || ((kind==VolumePartner::AnchorIdentity || kind==VolumePartner::AnchorPair) && worldTet(mode)))
+    {
+        floor=sdk.createRigidStatic((mode&16)?PxTransform(PxVec3(.5f,1.f,.25f)):PxTransform(PxIdentity));
+        if(!floor || !scene.addActor(*floor)) return false;
+    }
+    return !(mode&32) || (ball=volumeGround(sdk,scene,0,VolumePartner::Sphere))!=nullptr;
+}
+
+static PxDeformableAttachment* anchorVolume(PxPhysics& sdk,PxDeformableVolume& volume,PxRigidStatic* rigid,const PxVec4* points,PxU32 mode)
+{
+    using Type=PxDeformableAttachmentTargetType;
+    PxDeformableAttachmentData d;
+    const PxU32 a=(mode>>3)&1,b=1-a,count=(mode&4)?2:1;
+    const bool tet=(mode&2)!=0;
+    const PxU32 indices[]={0,tet?0u:2u};
+    const PxVec4 weights[]={PxVec4(.5f,.125f,.125f,.25f),PxVec4(.25f,.25f,.375f,.125f)};
+    PxVec4 targets[2];
+    for(PxU32 i=0;i<count;++i)
+    {
+        PxVec3 x=points[indices[i]].getXYZ();
+        if(tet)
+        {
+            x=PxVec3(0);
+            const auto* mesh=volume.getSimulationMesh();
+            for(PxU32 j=0;j<4;++j)
+            {
+                const PxU32 idx=(mesh->getTetrahedronMeshFlags()&PxTetrahedronMeshFlag::e16_BIT_INDICES)?static_cast<const PxU16*>(mesh->getTetrahedrons())[j]:
+                                                        static_cast<const PxU32*>(mesh->getTetrahedrons())[j];
+                x+=points[idx].getXYZ()*weights[i][j];
+            }
+        }
+        if(rigid) x=rigid->getGlobalPose().transformInv(x);
+        targets[i]=PxVec4(x,0);
+    }
+    d.actor[a]=&volume;
+    d.actor[b]=rigid;
+    d.type[a]=tet?Type::eTETRAHEDRON:Type::eVERTEX;
+    d.type[b]=rigid?Type::eRIGID:Type::eWORLD;
+    d.indices[a]={indices,4,count};
+    if(tet) d.coords[a]={weights,16,count};
+    d.coords[b]={targets,16,count};
+    d.pose[b]=PxTransform(PxVec3(.001953125f,0,0));
+    return sdk.createDeformableAttachment(d);
+}
+static void moveAnchor(PxDeformableAttachment*& anchor,PxU32 mode,PxU32 frame)
+{
+    if(frame==24) { PX_RELEASE(anchor); return; }
+    // Stock CUDA lacks updatePose for world tetrahedra.
+    if(worldTet(mode)) return;
+    if(frame==6) anchor->updatePose(PxTransform(PxVec3(.00390625f,.001953125f,0)));
+    if(frame==15) anchor->updatePose(PxTransform(PxVec3(0,0,.001953125f),PxQuat(.00390625f,PxVec3(1,0,0))));
+}
+
+static PxFilterFlags suppressVolumeTwins(PxFilterObjectAttributes,PxFilterData a,PxFilterObjectAttributes,PxFilterData b,
+                                         PxPairFlags& flags,const void*,PxU32)
+{
+    flags=PxPairFlag::eCONTACT_DEFAULT;
+    return a.word2 && b.word2?PxFilterFlag::eSUPPRESS:PxFilterFlag::eDEFAULT;
 }

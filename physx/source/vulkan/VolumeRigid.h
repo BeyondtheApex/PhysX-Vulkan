@@ -41,7 +41,8 @@ public:
     ~VolumeRigid() { contacts.destroy(device); }
     bool prepare(VkCommandBuffer,const Buffer&,const Buffer&,const Buffer&,const VolumeResponse::Push&,
                  const PxArray<Shape>&,PxU32 capacity,VolumeIsland*);
-    void solve(VkCommandBuffer,bool advance);
+    void countReferences(VkCommandBuffer,bool advance);
+    void solve(VkCommandBuffer);
     bool complete(bool used);
 private:
     struct Push

@@ -456,6 +456,16 @@ Vulkan 构建启用 SDK 原有的 `PxPhysics::createDeformableVolumeMaterial` �
 
 [复合刚体测试](tests/vulkan/VolumePartnerRegression.h)给同一刚体附加第二个球形状，再检查两个形状同时作用以及重复逐元素过滤、移除重加和释放次序。原版 `volume-compound-v1.ref` 为 1,802,240 字节，SHA-256 为 `3057a72d7fad4dd6ab7ec7f1a60de4389b97e65b79249e92477692aef0beed7c`。本机 160 组、5,120 帧、450,560 个分量与原版逐位一致。容量为两个接触时检查刚体响应，减到一个时检查错误码、回调、四组体积数组和 16 个刚体分量。失败帧在[场景控制器](source/simulationcontroller/src/ScScene.cpp)中跳过积分后回写任务，防止把未验证的唤醒计时写回刚体。
 
+### 体积与世界、静态刚体之间的附件
+
+应用通过 [PxPhysics::createDeformableAttachment](source/physx/src/NpPhysics.cpp) 创建顶点或四面体约束。[后端](source/vulkan/VolumeAnchors.cpp)复制带步长的参数，保留两端顺序及 userData。按原版的插入和 updatePose 时机，先变换静态刚体局部点，再施加附件姿态。端点离场暂停约束，重新入场时恢复。释放刚体只解除关联，失去刚体的附件不会再被解释为世界端点。
+
+每个约束点占用 64 字节设备存储。只在绑定变化时重新上传拓扑、权重和目标。[Slang 内核](source/vulkan/VolumeAnchors.slang)从当前模拟网格计算位置偏差及平方权重的逆质量。每轮先合计刚体接触与附件的顶点引用数，再按顺序求附件与接触，统一应用位移。静态端点共享同一刚体节点计数。双体积下先把接触计数写回各自的工作区，再收集附件修正，整个过程在 GPU 上完成。
+
+[原版](source/physx/src/NpDeformableAttachment.cpp)添加时接受 `eVOLUME_TET_GLOBAL_POSE`，移除与更新姿态的分支均缺少该枚举。RTX 3070 Laptop 上原版释放和延迟释放的两组轨迹 SHA-256 同为 `9514c0662dadf20511b552b2dfedda82c01443253f5bc569703e527ab677063e`。Vulkan 按 API 解除约束，原版 64 组在释放前 110,592 个分量最大误差为零。全部 147,456 个分量中有 5,176 个超差，最大绝对误差 0.649404526，均出现在世界四面体释放后。[回归](tests/vulkan/VolumePartnerRegression.h)保留失败。仅将该端点换成单位姿态静态刚体后，CUDA 轨迹与 Vulkan 的 147,456 个分量全部匹配。
+
+双体积对照另采集两份体积状态，以复现共享的刚体引用数及舍入顺序。32 组、1,024 帧、147,456 个分量最大绝对误差为零。测试还覆盖两个附件的端点顺序相反、重入、先销毁刚体、无效索引与步长、非法姿态、容量溢出后禁止部分发布。动态和运动学刚体、关节连杆、体积之间以及涉及表面的附件仍待支持。
+
 粒子与体积混合、关节树与体积混合仍受限。非默认塑性阈值属于内部字段，[公开材料接口](include/PxDeformableVolumeMaterial.h)没有对应设置项。固定提交的 [CUDA 调用](source/gpusimulationcontroller/src/PxgSoftBodyCore.cpp#L971)已注释，两个[塑性内核](source/gpusimulationcontroller/src/CUDA/softBodyGM.cu#L2787)也用恒假条件跳过执行。Vulkan 当前显式拒绝非默认内部阈值，不宣称已实现塑性。场景查询和完整形变接触仍待接入。
 
 不同网格的多体批处理、非均匀材料绑定、塑性、表面与体积接触、附件、多体双向耦合、混合 FEM 场景与 Direct GPU 尚未通过端到端验证。

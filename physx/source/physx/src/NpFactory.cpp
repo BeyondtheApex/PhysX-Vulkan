@@ -91,7 +91,7 @@ void NpFactory::release()
 	while(mShapeTracking.size())
 		static_cast<NpShape*>(mShapeTracking.getEntries()[0])->releaseInternal();
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	releaseAll(mAttachmentTracking);
 #endif
 #if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
@@ -157,6 +157,15 @@ void NpFactory::addShape(PxShape* shape, bool lock)
 }
 
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
+void NpFactory::trackVulkanAnchor(PxDeformableAttachment* anchor)
+{
+	addToTracking(mAttachmentTracking, anchor, mTrackingMutex, true);
+}
+void NpFactory::untrackVulkanAnchor(PxDeformableAttachment* anchor)
+{
+	PxMutex::ScopedLock lock(mTrackingMutex);
+	mAttachmentTracking.erase(anchor);
+}
 void NpFactory::trackVulkanFilter(PxDeformableElementFilter* filter)
 {
 	addToTracking(mElementFilterTracking, filter, mTrackingMutex, true);

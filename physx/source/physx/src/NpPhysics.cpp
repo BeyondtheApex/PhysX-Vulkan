@@ -7,6 +7,7 @@
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "vulkan/BroadPhase.h"
 #include "vulkan/VolumeFilter.h"
+#include "vulkan/VolumeAnchors.h"
 #include "BpBroadPhase.h"
 #endif
 
@@ -592,6 +593,8 @@ PxDeformableAttachment* NpPhysics::createDeformableAttachment(const PxDeformable
 {
 #if PX_SUPPORT_GPU_PHYSX
 	return NpFactory::getInstance().createDeformableAttachment(data);
+#elif defined(PX_SUPPORT_VULKAN_PHYSX)
+	return vk::createVolumeAnchor(data);
 #else
 	PX_UNUSED(data);
 	return NULL;

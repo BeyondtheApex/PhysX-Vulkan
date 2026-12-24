@@ -45,7 +45,9 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     desc.gravity=rigid?PxVec3(-9.8125f,0,0):PxVec3(0,-9.8125f,0);
     desc.cpuDispatcher=&dispatch;
     desc.cudaContextManager=&gpu;
-    desc.filterShader=PxDefaultSimulationFilterShader;
+    const bool anchorPair=kind==VolumePartner::AnchorPair;
+    if(anchorPair) mode+=32;
+    desc.filterShader=anchorPair?suppressVolumeTwins:PxDefaultSimulationFilterShader;
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
     desc.solverType=(mode&1)?PxSolverType::eTGS:PxSolverType::ePGS;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
@@ -61,21 +63,30 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     PxRigidDynamic* driver=dynamic?volumeDynamic(sdk,*scene,mode,compound):prescribed?volumeDriver(sdk,*scene,driverFilter?(mode/8)*16:mode):nullptr;
     PxRigidDynamic* peer=nullptr;
     if(driverFilter && !volumeCompanion(sdk,*scene,mode,floor,peer)) return false;
-    if((prescribed || dynamic)?!driver:!volumeObstacles(sdk,*scene,kind,mode,floor,ball)) return false;
-    const PxU32 count=rigid?1:2;
+    const bool fixedAnchor=anchorPair || kind==VolumePartner::Anchor || kind==VolumePartner::AnchorIdentity || kind==VolumePartner::AnchorRetain;
+    if(fixedAnchor)
+    {
+        if(!anchorObstacles(sdk,*scene,kind,mode,floor,ball)) return false;
+    }
+    else if((prescribed || dynamic)?!driver:!volumeObstacles(sdk,*scene,kind,mode,floor,ball)) return false;
+    const PxU32 count=rigid && !anchorPair?1:2;
     Partner actors[2]={};
     for(PxU32 i=0;i<count;++i)
     {
         auto& a=actors[i];
         a.body=sdk.createDeformableVolume(gpu);
-        if(!a.body || !attachPartner(sdk,*scene,*a.body,i,(dense || prescribed || dynamic)?mode%2:mode,a.asset,dense)) return false;
+        if(!a.body || !attachPartner(sdk,*scene,*a.body,anchorPair?0:i,(dense || prescribed || dynamic || fixedAnchor)?mode%2:mode,a.asset,dense)) return false;
+        if(anchorPair) a.body->getShape()->setSimulationFilterData(PxFilterData(0,0,1,0));
         if(prescribed && mode>=128) a.body->setSolverIterationCounts(5,2);
         PxDeformableVolumeExt::allocateAndInitializeHostMirror(*a.body,&gpu,a.p,a.v,a.c,a.r);
         if(!a.p || !a.v || !a.c || !a.r) return false;
         if(dense) initializePartner(*a.body,0,0,a.p,a.v,a.c,a.r);
-        else if(rigid) initializeFloorBody(*a.body,(filtered || prescribed || dynamic)?mode&1:mode,a.p,a.v,a.c,a.r);
+        else if(rigid) initializeFloorBody(*a.body,(filtered || prescribed || dynamic || fixedAnchor)?mode&1:mode,a.p,a.v,a.c,a.r);
         else initializePartner(*a.body,i,mode,a.p,a.v,a.c,a.r);
     }
+    PxDeformableAttachment *anchor=nullptr,*extra=nullptr;
+    if(anchorPair && !(extra=anchorVolume(sdk,*actors[1].body,floor,actors[1].p,mode^8))) return false;
+    if(fixedAnchor && !(anchor=anchorVolume(sdk,*actors[0].body,floor,actors[0].p,mode))) return false;
     PxDeformableElementFilter* filter=nullptr;
     // The stock heightfield kernel has no element filter input. This
     // separate capture disables only that shape for the same four steps.
@@ -103,6 +114,18 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
         }
         if(field && f==4) field->setFlag(PxShapeFlag::eSIMULATION_SHAPE,true);
         if(f==4) PX_RELEASE(filter);
+        if(anchorPair)
+        {
+            if(f==3 && floor)
+            {
+                scene->removeActor(*floor);
+                if(!scene->addActor(*floor)) return false;
+            }
+            moveAnchor(extra,mode|16,f);
+            moveAnchor(anchor,mode|16,f);
+        }
+        else if(fixedAnchor && !(kind==VolumePartner::AnchorRetain && worldTet(mode) && f==24))
+            moveAnchor(anchor,mode,f);
         if(driverFilter) moveDrivers(driver,floor,peer,mode,f);
         else if(prescribed && driver) driveVolume(*driver,mode,f);
         PxU32 status=0;
@@ -118,6 +141,8 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
         if(rigid) continue;
         if(!f || (mode>=16 && f==4)) std::printf("mode %u target %.8g tip %.8g\n",mode,actors[0].v[0].z,actors[1].v[0].z);
     }
+    PX_RELEASE(extra);
+    PX_RELEASE(anchor);
     for(PxU32 i=0;i<count;++i)
     {
         auto& a=actors[i];

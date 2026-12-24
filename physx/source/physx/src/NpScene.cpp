@@ -7,6 +7,7 @@
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "vulkan/BroadPhase.h"
 #include "vulkan/SceneDynamics.h"
+#include "vulkan/VolumeAnchors.h"
 #include "NpDeformableVolume.h"
 #include "NpPBDParticleSystem.h"
 #endif
@@ -923,6 +924,8 @@ static PX_FORCE_INLINE bool addRigidActorT(T& rigidActor, PxArray<T*>& rigidActo
 #if PX_SUPPORT_GPU_PHYSX
 	rigidActor.addAttachments(rigidActor);
 	rigidActor.addElementFilters(rigidActor);
+#elif defined(PX_SUPPORT_VULKAN_PHYSX)
+	vk::bindRigidAnchors(rigidActor,true);
 #endif
 
 	OMNI_PVD_SET(OMNI_PVD_CONTEXT_HANDLE, PxActor, worldBounds, static_cast<PxActor &>(rigidActor), rigidActor.getWorldBounds())
@@ -987,6 +990,8 @@ static PX_FORCE_INLINE void removeRigidActorT(T& rigidActor, NpScene* scene, boo
 #if PX_SUPPORT_GPU_PHYSX
 	rigidActor.removeAttachments(rigidActor, false);
 	rigidActor.removeElementFilters(rigidActor, false);
+#elif defined(PX_SUPPORT_VULKAN_PHYSX)
+	vk::bindRigidAnchors(rigidActor,false);
 #endif
 
 	rigidActor.getShapeManager().teardownAllSceneQuery(scene->getSQAPI(), rigidActor);
@@ -1628,6 +1633,7 @@ bool NpScene::addDeformableVolume(PxDeformableVolume& deformableVolume)
 	state.bounds = npVolume.getCollisionMesh()->getLocalBounds();
 	npVolume.setNpScene(this);
 	npShape->setSceneIfExclusive(this);
+	vk::bindVolumeAnchors(npVolume);
 #else
 	scAddDeformableVolume(npVolume);
 
