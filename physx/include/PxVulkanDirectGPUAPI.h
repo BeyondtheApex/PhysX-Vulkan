@@ -188,6 +188,8 @@ struct PxVulkanContactHeader
 // pointers. Points use PxContact or compressed PxExtendedContact. When the
 // first patch has eHAS_FACE_INDICES the PxU32 face indices follow the forces.
 // Actor values are opaque host identities, valid only while the actors live.
+// For articulation links PxNodeIndex::index() identifies the island node
+// and articulationLinkId() the link. The tree's getGPUIndex() is separate.
 struct PxVulkanContactPair
 {
     PxU32 contactPatches, contactPoints, contactForces, frictionPatches;

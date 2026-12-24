@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "NpScene.h"
-#include "NpRigidDynamic.h"
+#include "ScBodyCore.h"
 #include "NpCheck.h"
 #include "SceneContactRead.h"
 #include "SceneDynamics.h"
@@ -60,8 +60,9 @@ bool SceneContactRead::capture(const PartitionBucket& bucket,PxU32 index,bool me
        !address(mesh || modified ? reports : impulses,out.contactForces,(mesh ? 8 : 4)*n,j.forces) ||
        !address(impulses,out.frictionPatches,52*k,j.friction)) return false;
     const auto& u=bucket.managers[index]->getWorkUnit();
-    const bool dynamic[]={(u.mFlags&PxcNpWorkUnitFlag::eDYNAMIC_BODY0)!=0,
-                          (u.mFlags&PxcNpWorkUnitFlag::eDYNAMIC_BODY1)!=0};
+    using U=PxcNpWorkUnitFlag;
+    const bool dynamic[]={(u.mFlags&(U::eDYNAMIC_BODY0|U::eARTICULATION_BODY0))!=0,
+                          (u.mFlags&(U::eDYNAMIC_BODY1|U::eARTICULATION_BODY1))!=0};
     PxContactModifyPair pair;
     gPxvOffsetTable.fillPairPointers(pair,u.getShapeCore0(),u.getShapeCore1(),u.mRigidCore0,u.mRigidCore1,
                                     dynamic[0],dynamic[1]);
@@ -71,10 +72,11 @@ bool SceneContactRead::capture(const PartitionBucket& bucket,PxU32 index,bool me
     j.flags=PxU32(modified)|(PxU32(mesh)<<1);
     for(PxU32 s=0;s<2;s++)
     {
-        const auto* actor=pair.actor[s];
-        if(dynamic[s] && actor->getType()!=PxActorType::eRIGID_DYNAMIC) return false;
-        j.actors[s]=PxU64(size_t(actor));
-        j.nodes[s]=dynamic[s] ? static_cast<const NpRigidDynamic*>(actor)->getCore().getInternalIslandNodeIndex().getInd()
+        j.actors[s]=PxU64(size_t(pair.actor[s]));
+        // Shape-to-body mappings contain the island node plus link bits.
+        // The Direct API articulation index is a separate remap table.
+        const auto* core=s?u.mRigidCore1:u.mRigidCore0;
+        j.nodes[s]=dynamic[s] ? Sc::BodyCore::getCore(*static_cast<const PxsBodyCore*>(core)).getInternalIslandNodeIndex().getInd()
                               : PxNodeIndex().getInd();
     }
     hasModified|=modified;

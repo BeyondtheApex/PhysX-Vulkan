@@ -125,7 +125,8 @@ bool ContactModify::run(PxsContext& ll,const PartitionBucket& bucket,const Buffe
         const PxU32 n=capacity(u,out,ll.getCreateAveragePoint()),real=n-(average ? out.nbPatches : 0);
         const PxU32 flags=PxContactPatch::eMODIFIABLE|(faces ? 1u : 0u)|(average ? 256u : 0u)|
                           ((u.mFlags&U::eDISABLE_RESPONSE) ? 4u : 0u);
-        const bool d0=(u.mFlags&U::eDYNAMIC_BODY0)!=0,d1=(u.mFlags&U::eDYNAMIC_BODY1)!=0;
+        const bool d0=(u.mFlags&(U::eDYNAMIC_BODY0|U::eARTICULATION_BODY0))!=0;
+        const bool d1=(u.mFlags&(U::eDYNAMIC_BODY1|U::eARTICULATION_BODY1))!=0;
         const float limit=PxMin(d0 ? static_cast<const PxsBodyCore*>(u.mRigidCore0)->maxContactImpulse : PX_MAX_F32,
                                 d1 ? static_cast<const PxsBodyCore*>(u.mRigidCore1)->maxContactImpulse : PX_MAX_F32);
         const PxU64 patchByte=PxU64(out.contactPatches-base),pointByte=PxU64(out.contactPoints-base);
