@@ -29,7 +29,7 @@ void main(uint3 tid:SV_DispatchThreadID)
     {
         uint status=packet[0].x|(packet[0].y!=0 ? 1u<<27 : 0u);
         if(i==0 && p.status!=none) data[p.status]=status;
-        if(i==0 && p.deviceMotion!=0) { indices[0]=packet[0].x; indices[1]=packet[0].y; }
+        if(i==0 && p.deviceMotion==1) { indices[0]=packet[0].x; indices[1]=packet[0].y; }
         if(status!=0) return;
         uint node=packet[dst+1].w;
         uint meta=1+p.nodes+p.stride*node;
@@ -45,7 +45,7 @@ void main(uint3 tid:SV_DispatchThreadID)
             packet[dst+2]=asuint(actor);
             packet[dst+3]=asuint(product(actor,local));
         }
-        if(p.deviceMotion!=0)
+        if(p.deviceMotion==1)
         {
             bool resident=(packet[meta].y&8)!=0;
             indices[4*(1+i)]=resident ? packet[meta].x : 0;
@@ -72,8 +72,11 @@ void main(uint3 tid:SV_DispatchThreadID)
         }
         if(p.linear!=none) scene[b]=uint4(packet[dst+4].xyz,scene[b].w);
         if(p.angular!=none) scene[b+1]=uint4(packet[dst+5].xyz,scene[b+1].w);
-        if(p.force!=none) scene[b+12]=uint4(packet[dst+6].xyz,0);
-        if(p.torque!=none) scene[b+13]=uint4(packet[dst+7].xyz,0);
+        if(p.force!=none) scene[b+12].xyz=packet[dst+6].xyz;
+        if(p.torque!=none) scene[b+13].xyz=packet[dst+7].xyz;
+        if((packet[meta].y&16)!=0)
+            scene[b+12].w|=(p.linear!=none?1u:0u)|(p.angular!=none?2u:0u)|
+                            (p.force!=none?4u:0u)|(p.torque!=none?8u:0u);
         return;
     }
     uint node=indices[p.indices+i];

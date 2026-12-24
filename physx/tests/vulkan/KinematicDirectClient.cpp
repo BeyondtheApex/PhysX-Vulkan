@@ -27,6 +27,39 @@ struct Direct
     }
 #else
     RegressionAllocation nodes,data;
+#ifdef TEST_RIGID_SUBMIT_WRITE
+    VkDevice device=VK_NULL_HANDLE;
+    VkSemaphore signal=VK_NULL_HANDLE;
+    VkFence fence=VK_NULL_HANDLE;
+    ~Direct()
+    {
+        if(signal) vkDestroySemaphore(device,signal,nullptr);
+        if(fence) vkDestroyFence(device,fence,nullptr);
+    }
+    bool queued(PxScene& scene,Context& gpu,PxVulkanRigidWrite r,PxU32 expected,const Packet& p)
+    {
+        r.signal=signal;
+        r.statusOffset=sizeof(Packet);
+        r.dataBytes+=4;
+        auto* status=static_cast<PxU32*>(data.mapped)+sizeof(Packet)/4;
+        *status=PX_MAX_U32;
+        if(!PxSubmitVulkanRigidDynamicWrite(scene,gpu,r)) return false;
+        VkSubmitInfo info={};
+        info.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        const VkPipelineStageFlags stage=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        info.pWaitSemaphores=&signal;
+        info.pWaitDstStageMask=&stage;
+        info.waitSemaphoreCount=1;
+        if(PxSubmitVulkan(gpu,info,fence)!=VK_SUCCESS ||
+           vkWaitForFences(device,1,&fence,VK_TRUE,10000000000ull)!=VK_SUCCESS)
+        {
+            vkDeviceWaitIdle(device);
+            return false;
+        }
+        return vkResetFences(device,1,&fence)==VK_SUCCESS && *status==expected &&
+               !std::memcmp(data.mapped,&p,sizeof(Packet));
+    }
+#endif
 #endif
     bool init(Context& gpu,PxU32* ids)
     {
@@ -40,7 +73,18 @@ struct Direct
         return !gpu.getCudaContext()->streamSynchronize(nullptr);
 #else
         auto d=PxGetVulkanDevice(gpu);
-        if(!nodes.init(d,count*4,true) || !data.init(d,sizeof(Packet),true)) return false;
+        size_t bytes=sizeof(Packet);
+#ifdef TEST_RIGID_SUBMIT_WRITE
+        device=d.device;
+        VkSemaphoreCreateInfo si={};
+        si.sType=VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        VkFenceCreateInfo fi={};
+        fi.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        if(vkCreateSemaphore(device,&si,nullptr,&signal)!=VK_SUCCESS ||
+           vkCreateFence(device,&fi,nullptr,&fence)!=VK_SUCCESS) return false;
+        bytes+=4;
+#endif
+        if(!nodes.init(d,count*4,true) || !data.init(d,bytes,true)) return false;
         std::memcpy(nodes.mapped,ids,count*4);
         return true;
 #endif
@@ -86,10 +130,11 @@ struct Direct
         return true;
     }
 #endif
-    bool submit(PxScene& scene,Context& gpu,Packet& p,PxU32 mask,PxU32 expected=0)
+    bool submit(PxScene& scene,Context& gpu,Packet& p,PxU32 mask,PxU32 expected=0,bool newActor=false)
     {
 #ifdef TEST_CUDA
         PX_UNUSED(expected);
+        PX_UNUSED(newActor);
         auto& api=scene.getDirectGPUAPI();
         if(mask)
         {
@@ -129,6 +174,15 @@ struct Direct
             std::memcpy(data.mapped,&p,sizeof(p));
             PxVulkanRigidWrite r;
             setup(r);
+#ifdef TEST_RIGID_SUBMIT_WRITE
+            if(!(mask&1))
+            {
+                if(!newActor) return queued(scene,gpu,r,expected,p);
+                if(!queued(scene,gpu,r,1u<<24,p)) return false;
+            }
+#else
+            PX_UNUSED(newActor);
+#endif
             PxU32 status=PX_MAX_U32;
             r.completionStatus=&status;
             if(PxSetVulkanRigidDynamicData(scene,gpu,r)!=(expected==0) || status!=expected) return false;
@@ -501,7 +555,7 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             for(auto& field:p.fields) for(auto& v:field) v=PxVec3(0.f);
             p.fields[2][1]=PxVec3(2,0,0);
             p.fields[3][1]=PxVec3(1,0,0);
-            if(!api.refresh(gpu,ids) || !api.submit(*w.scene,gpu,p,8) || !api.submit(*w.scene,gpu,p,16) ||
+            if(!api.refresh(gpu,ids) || !api.submit(*w.scene,gpu,p,8,0,true) || !api.submit(*w.scene,gpu,p,16,0,true) ||
                !step()) return false;
 #ifdef TEST_DEVICE_MOTION
             if(!api.submit(*w.scene,gpu,p,0) || p.fields[0][1].x!=.00390625f || p.fields[1][1].x!=.00390625f) return false;

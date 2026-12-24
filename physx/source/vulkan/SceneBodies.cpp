@@ -184,11 +184,11 @@ bool SceneBodies::stage(PxU32 slot,const TgsBodySim& body)
     // not upload stale SDK velocities when changing inverse mass or
     // penetration bias. Shared rows are merged by SceneBodies.slang.
     const bool reset=(known[node]&Kinematic)!=0;
-    const PxU32 changed=known[node]>>4;
+    const bool maskReady=(known[node]&MaskReady)!=0;
     const bool preserve=deviceMotion() && ((known[node]&Resident) || reset);
     for(PxU32 j=0;j<14;++j)
     {
-        const bool replace=reset && (j<2 || j>=12) && !(changed&(1u<<(j<2?j:j-10)));
+        const bool replace=reset && (j<2 || j>=12);
         if(!replace && preserve && (j==4 || j==5 || j==7 || j==8 || j>=12)) continue;
         const PxU32 skip=preserve && j<2?12u:0u;
         if(!replace && known[node] && !(known[node]&Refresh) && !std::memcmp(shadow+16*j+skip,src+16*j+skip,16-skip)) continue;
@@ -198,7 +198,7 @@ bool SceneBodies::stage(PxU32 slot,const TgsBodySim& body)
         ++rows;
     }
     if(preserve && header.bodyFlags) header.bodyFlags|=1u<<31;
-    if(reset) header.bodyFlags|=(~changed&3u)<<29;
+    if(reset) header.bodyFlags|=(3u<<29)|(maskReady?1u<<28:0);
     known[node]=Staged;
     ++staged;
     return true;

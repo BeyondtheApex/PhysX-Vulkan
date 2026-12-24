@@ -44,6 +44,9 @@ void main(uint3 tid:SV_DispatchThreadID)
         uint offset=header.w;
         bool preserve=(header.y&0x80000000u)!=0;
         uint b=header.x*14;
+        // On transition reset the four fields except those explicitly
+        // replaced by a successful Direct write. Consume the mask once.
+        uint written=(header.y&(1u<<28))!=0 ? scene[b+12].w : 0;
         bool editFrame=preserve && (header.y&0x600u)!=0;
         uint4 oldQ=0,oldP=0;
         if(editFrame) { oldQ=scene[b+9]; oldP=scene[b+10]; }
@@ -53,7 +56,9 @@ void main(uint3 tid:SV_DispatchThreadID)
             uint4 value=packet[offset++];
             if(preserve)
             {
-                if(row<2 && (header.y&(1u<<(29+row)))==0) value.xyz=scene[dst].xyz;
+                if(row<2 && ((header.y&(1u<<(29+row)))==0 || (written&(1u<<row))!=0))
+                    value.xyz=scene[dst].xyz;
+                if(row>=12 && (written&(1u<<(row-10)))!=0) value.xyz=scene[dst].xyz;
                 if(row==6) value.y=scene[dst].y; // wake counter
                 if(row==11) value.y=(value.y&~31u)|(scene[dst].y&31u); // sleep flags
             }

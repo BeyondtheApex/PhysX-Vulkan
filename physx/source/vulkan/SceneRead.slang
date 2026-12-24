@@ -23,7 +23,16 @@ void vectorField(uint dst,uint i,uint row,uint field,uint mask,inout uint src,in
 {
     if(dst==0xffffffffu) return;
     float3 v;
-    if((mask&field)!=0) { v=load3(src); src+=3; }
+    if((mask&field)!=0)
+    {
+        v=load3(src);
+        src+=3;
+        if((mask&64)!=0 && field<=4)
+        {
+            uint base=row-(field==4?1u:0u);
+            if((scene[base+12].w&(field>>1))!=0) v=asfloat(scene[row].xyz);
+        }
+    }
     else v=asfloat(scene[row].xyz);
     if(p.stage!=0) store3(dst+3*i,v);
     else if(!all(isfinite(v))) valid=false;

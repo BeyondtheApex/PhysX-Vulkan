@@ -61,7 +61,7 @@ bool readContacts(Dy::Context&,PxVulkanContext&,const PxVulkanContactRead&);
 PxU32 shapeIndex(const Dy::Context&,const PxsShapeCore&);
 bool evaluateSDF(Dy::Context&,PxVulkanContext&,const PxVulkanSDFQuery&);
 void setD6Owner(Dy::Context&,PxU32 id,bool live);
-bool writeDynamics(Dy::Context&,NpScene&,PxVulkanContext&,const PxVulkanRigidWrite&);
+bool writeDynamics(Dy::Context&,NpScene&,PxVulkanContext&,const PxVulkanRigidWrite&,bool asynchronous=false);
 void publishShapes(const Dy::Context&,const Sc::BodySim&,const Sc::UpdateCachedParams&,Cm::PinnableBitMap&);
 void publishWrittenShapes(Sc::Scene&,const Sc::BodySim&);
 void invalidateShape(Dy::Context& dynamics,PxU32 id);

@@ -168,7 +168,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     SceneArticulations articulations;
     SceneRead reader;
     SceneShapes sceneShapes;
-    SceneWrite writer;
+    SceneReadQueue<SceneWrite> writer;
     ScenePoses scenePoses;
     RigidPartition partition;
     SceneJoints joints,linkJoints;
@@ -269,6 +269,8 @@ public:
     }
     ~SceneDynamics() override
     {
+        reader.wait();
+        writer.wait();
         d6Reader.wait();
         contactReader.wait();
         for(PxU32 i=0;i<Count;++i) buffers[i].destroy(np.device);
@@ -386,10 +388,12 @@ public:
         return &context==&np.ctx && !hasBroadPhaseError(bp) &&
                d6Reader.submit(request,buffers[JointInput],buffers[Status],buffers[LinkJointInput],buffers[LinkInput]);
     }
-    bool write(NpScene& scene,PxVulkanContext& context,const PxVulkanRigidWrite& request)
+    bool write(NpScene& scene,PxVulkanContext& context,const PxVulkanRigidWrite& request,bool asynchronous)
     {
-        return &context==&np.ctx && !hasBroadPhaseError(bp) && reader.wait() &&
-               writer.submit(scene,sceneBodies,sceneShapes,request,mIslandManager.getAccurateIslandSim().getNbNodes());
+        if(&context!=&np.ctx || hasBroadPhaseError(bp) || (!asynchronous && !reader.wait())) return false;
+        auto* slot=writer.acquire();
+        return slot && slot->submit(scene,sceneBodies,sceneShapes,request,
+                                    mIslandManager.getAccurateIslandSim().getNbNodes(),asynchronous);
     }
     void registerBody(PxU32 node)
     {
@@ -1294,7 +1298,7 @@ bool SceneDynamics::solve()
     };
     if(!n && sceneBodies.needsSeeds())
     {
-        if(!reader.wait() || !sceneBodies.prepare(capacity,1,1,false) || !seedBodies() ||
+        if(!reader.wait() || !writer.wait() || !sceneBodies.prepare(capacity,1,1,false) || !seedBodies() ||
            !solver.begin() || !sceneBodies.upload(solver.cmd) || !solver.finish()) return false;
         sceneBodies.publish();
     }
@@ -1385,7 +1389,7 @@ bool SceneDynamics::solve()
     const bool solving=entries || linkCount;
     const PxU64 limit=np.ctx.properties.limits.maxStorageBufferRange;
     const PxU64 forceBytes=impulseBytes(modify.points,modify.owners.size());
-    if(!reader.wait() || (n ? !sceneBodies.prepare(capacity,start,total,reportAccelerations,surfaces.active() || volumes.hasFrame()) : !prescribed.resize(total)) ||
+    if(!reader.wait() || !writer.wait() || (n ? !sceneBodies.prepare(capacity,start,total,reportAccelerations,surfaces.active() || volumes.hasFrame()) : !prescribed.resize(total)) ||
        sourceBytes>limit || !reserve(Source,sourceBytes,true) ||
        !reserve(Velocities,(output+3*PxU64(total))*16) || !reserve(Refs,spans*4) ||
        !reserve(Active,(PxU64(total)+p.articulations)*((p.slabs+31)/32)*4) || !reserve(Bodies,PxU64(total)*sizeof(TgsBodyData)) ||
@@ -2162,9 +2166,9 @@ void registerBody(Dy::Context& dynamics,PxU32 node)
     static_cast<SceneDynamics&>(dynamics).registerBody(node);
 }
 
-bool writeDynamics(Dy::Context& dynamics,NpScene& scene,PxVulkanContext& context,const PxVulkanRigidWrite& request)
+bool writeDynamics(Dy::Context& dynamics,NpScene& scene,PxVulkanContext& context,const PxVulkanRigidWrite& request,bool asynchronous)
 {
-    return static_cast<SceneDynamics&>(dynamics).write(scene,context,request);
+    return static_cast<SceneDynamics&>(dynamics).write(scene,context,request,asynchronous);
 }
 
 void readBodyAcceleration(const Dy::Context& dynamics,PxU32 node,PxU32& lastNode,PxVec3& linear,PxVec3& angular)

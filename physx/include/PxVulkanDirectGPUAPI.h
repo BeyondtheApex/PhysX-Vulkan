@@ -44,7 +44,7 @@ struct PxVulkanRigidRead
 // Without signal the call waits and returns true only for device success.
 // Multiple signaled rigid, D6 and contact reads can be submitted before
 // releasing a delayed producer. Each rigid read snapshots SDK edits at submission.
-// Simulation and Direct writes wait for readers of the resident body state.
+// Simulation and blocking Direct writes wait for readers of the resident body state.
 // Host argument rejection never submits or consumes a semaphore.
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxGetVulkanRigidDynamicData(
     PxScene& scene, PxVulkanContext& context, const PxVulkanRigidRead& request);
@@ -316,5 +316,14 @@ struct PxVulkanRigidWrite
 // notifications. A host-side rejection does not submit. A device rejection
 // signals completion with nonzero status and leaves the scene unchanged.
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxSetVulkanRigidDynamicData(
+    PxScene& scene, PxVulkanContext& context, const PxVulkanRigidWrite& request);
+
+// Queue velocities, force or torque in a Direct scene after warmup. Pose
+// edits also publish shape bounds and require the synchronous setter.
+// Only actors already resident from a successful step may be selected
+// (otherwise status bit 24). All validation and scatter are on device.
+// Same submission, semaphore, status and lifetime rules as
+// PxSubmitVulkanArticulationWrite. Rigid reads and writes share queue order.
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxSubmitVulkanRigidDynamicWrite(
     PxScene& scene, PxVulkanContext& context, const PxVulkanRigidWrite& request);
 }

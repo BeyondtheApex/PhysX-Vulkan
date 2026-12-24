@@ -21,9 +21,9 @@ class SceneBodies
     bool transactional=false;
     PxArray<TgsBodySim> mirror;
     // Low bits track ownership and failed attribute uploads. In the
-    // kinematic state the high nibble tracks the two velocity and two
-    // acceleration components explicitly replaced since the transition.
-    enum Ownership : PxU8 { Empty, Resident, Kinematic, Staged=4, Refresh=8 };
+    // kinematic state the first queued write initializes a component
+    // mask in externalLinear.w. Only the device knows its selection.
+    enum Ownership : PxU8 { Empty, Resident, Kinematic, Staged=4, Refresh=8, MaskReady=16 };
     PxArray<PxU8> known;
     PxArray<PxU32> retired;
     PxArray<VkBufferCopy> seeds;
@@ -164,10 +164,9 @@ public:
     NewBodies::Iterator newBodies() { return inserted.getIterator(); }
     bool needsSeeds() const { return inserted.size()!=0; }
     bool seed(PxU32 node,const TgsBodySim& body);
-    bool ownsVelocity(PxU32 node,PxU32 field) const
-    {
-        return hasBody(node) && (!(known[node]&Kinematic) || (known[node]&(field<<4)));
-    }
+    bool needsReset(PxU32 node) const { return hasBody(node) && (known[node]&Kinematic); }
+    bool hasWriteMask(PxU32 node) const { return hasBody(node) && (known[node]&MaskReady); }
+    void beginWriteMask(PxU32 node) { known[node]|=MaskReady; }
     bool registerBody(PxU32 node)
     {
         if(deviceMotion() && !inserted.insert(node,true)) return false;
@@ -199,10 +198,6 @@ public:
     void resetVelocity(PxU32 node)
     {
         if(deviceMotion() && hasBody(node)) known[node]=Kinematic;
-    }
-    void deviceWrite(PxU32 node,PxU32 fields)
-    {
-        if(known[node]&Kinematic) known[node]|=PxU8(fields<<4);
     }
     TgsBodySlot* active() { return slots.begin(); }
     bool stage(PxU32 slot,const TgsBodySim& body);

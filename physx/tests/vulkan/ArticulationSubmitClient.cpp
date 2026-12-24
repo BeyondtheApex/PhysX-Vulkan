@@ -502,6 +502,101 @@ struct Fixture
         return true;
     }
 
+    bool rigidWrites(PxPhysics& sdk,PxVulkanContext& ctx)
+    {
+        for(PxU32 i=0;i<2;++i)
+        {
+            auto* body=bodies[i]=sdk.createRigidDynamic(PxTransform(8.f+float(i),0,0));
+            if(!body || !scene->addActor(*body)) return false;
+        }
+        auto step=[&]() { return scene->simulate(1.f/64.f) && scene->fetchResults(true); };
+        if(!step()) return false;
+        auto* it=static_cast<PxU32*>(host.mapped);
+        auto* data=static_cast<PxU32*>(src.mapped);
+        for(PxU32 round=0;round<3;++round)
+        {
+            it[0]=it[2]=bodies[0]->getGPUIndex();
+            it[1]=bodies[1]->getGPUIndex();
+            it[3]=PX_MAX_U32;
+            std::memset(data,0,4*words*jobs);
+            for(PxU32 j=0;j<jobs;++j)
+            {
+                data[j*words]=PX_MAX_U32;
+                if(j==1 || j==5 || j==7) continue;
+                for(PxU32 k=0;k<6;++k)
+                {
+                    const float value=float(1+10*j+round+k);
+                    std::memcpy(data+j*words+2+k,&value,4);
+                }
+            }
+            data[3*words+7]=0x7fc00000u;
+            auto batch=[&](bool delayed)
+            {
+                for(PxU32 j=0;j<jobs;++j)
+                {
+                    const auto q=request(j,true);
+                    auto setup=[&](auto& r) {
+                        r.indices=q.indices;
+                        r.indexBytes=q.indexBytes;
+                        r.count=2;
+                        r.data=q.data;
+                        r.dataBytes=q.dataBytes;
+                        r.statusOffset=q.statusOffset;
+                        r.wait=delayed?VK_NULL_HANDLE:q.wait;
+                        r.signal=q.signal;
+                    };
+                    if(j==1 || j==5 || j==7)
+                    {
+                        PxVulkanRigidRead r;
+                        setup(r);
+                        r.offsets[1]=q.dataOffset;
+                        r.offsets[2]=q.dataOffset+24;
+                        if(!PxGetVulkanRigidDynamicData(*scene,ctx,r)) return false;
+                        continue;
+                    }
+                    if(j==6) bodies[0]->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,true);
+                    PxVulkanRigidWrite w;
+                    setup(w);
+                    w.offsets[j==6?2:1]=q.dataOffset;
+                    if(j==2) w.count=3;
+                    if(j==4) w.indexOffset=8;
+                    if(!j)
+                    {
+                        auto bad=w;
+                        bad.signal=VK_NULL_HANDLE;
+                        if(PxSubmitVulkanRigidDynamicWrite(*scene,ctx,bad)) return false;
+                        bad=w;
+                        bad.offsets[0]=q.dataOffset+32;
+                        if(PxSubmitVulkanRigidDynamicWrite(*scene,ctx,bad)) return false;
+                        bad=w;
+                        bad.statusOffset=q.dataOffset;
+                        if(PxSubmitVulkanRigidDynamicWrite(*scene,ctx,bad)) return false;
+                    }
+                    if(!PxSubmitVulkanRigidDynamicWrite(*scene,ctx,w)) return false;
+                }
+                return true;
+            };
+            if(!submitBatch(ctx,round!=1,round+1,batch,round==2)) return false;
+            const PxU32 status[]={0,0,1u<<25,1u<<26,1u<<24,0,0,0};
+            for(PxU32 j=0;j<jobs;++j) if(data[j*words]!=status[j]) return false;
+            // Earlier reads must retain both velocities despite the later
+            // role change. Rejected batches cannot patch even one actor.
+            if(std::memcmp(data+2,data+words+2,24) ||
+               std::memcmp(data+words+2,data+5*words+2,48) ||
+               std::memcmp(data+6*words+2,data+7*words+8,24) ||
+               std::memcmp(data+5,data+7*words+5,12)) return false;
+            for(PxU32 k=0;k<3;++k) if(data[7*words+2+k]) return false;
+            if(round!=2)
+            {
+                bodies[0]->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,false);
+                bodies[0]->wakeUp();
+                if(!step()) return false;
+            }
+            std::printf("Rigid command round %u, %u jobs in queue order\n",round,jobs);
+        }
+        return true;
+    }
+
     bool writes(PxVulkanContext& ctx)
     {
         using Write=PxArticulationGPUAPIWriteType;
@@ -827,6 +922,8 @@ int main(int argc,char** argv)
            test.linkReads(*ctx) && test.sdfReads(*sdk,*ctx);
         Fixture direct;
         ok=ok && direct.setup(*sdk,*cpu,*ctx,true) && direct.writes(*ctx);
+        Fixture rigid;
+        ok=ok && rigid.setup(*sdk,*cpu,*ctx,true) && rigid.rigidWrites(*sdk,*ctx);
     }
     PX_RELEASE(cpu);
     PX_RELEASE(sdk);

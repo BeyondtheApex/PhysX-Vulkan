@@ -98,8 +98,9 @@ bool SceneReadSlot::snapshot(const NpScene& scene,const SceneBodies& bodies,cons
         if(!(bodies.deviceMotion() && bodies.hasBody(node)) && p.offsets[0]!=PX_MAX_U32 && (!b || std::memcmp(&world.q,&b->rotation,16) ||
            std::memcmp(&world.p,&b->position,12) || std::memcmp(&local.q,&b->actorRotation,16) ||
            std::memcmp(&local.p,&b->actorPositionImpulse,12))) mask|=1;
-        if(p.offsets[1]!=PX_MAX_U32 && !(bodies.deviceMotion() && bodies.ownsVelocity(node,1)) && (!b || std::memcmp(&lin,&b->linearMass,12))) mask|=2;
-        if(p.offsets[2]!=PX_MAX_U32 && !(bodies.deviceMotion() && bodies.ownsVelocity(node,2)) && (!b || std::memcmp(&ang,&b->angularClamp,12))) mask|=4;
+        const bool deviceVelocity=bodies.deviceMotion() && bodies.hasBody(node) && !bodies.needsReset(node);
+        if(p.offsets[1]!=PX_MAX_U32 && !deviceVelocity && (!b || std::memcmp(&lin,&b->linearMass,12))) mask|=2;
+        if(p.offsets[2]!=PX_MAX_U32 && !deviceVelocity && (!b || std::memcmp(&ang,&b->angularClamp,12))) mask|=4;
         if(wantAccel && (!reportsReady || accels[i].mVulkanSolverNode!=node || !bodies.activeReport(node)))
         {
             if(p.offsets[3]!=PX_MAX_U32) mask|=8;
@@ -115,7 +116,7 @@ bool SceneReadSlot::snapshot(const NpScene& scene,const SceneBodies& bodies,cons
         words[1+node]=used;
         PxU32* out=words+used;
         used+=size;
-        *out++=mask;
+        *out++=mask | (bodies.hasWriteMask(node)?64u:0u);
         if(mask&1)
         {
             PxMemCopy(out,&world,28);
