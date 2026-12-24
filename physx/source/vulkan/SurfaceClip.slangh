@@ -26,7 +26,9 @@ ClipPlane frame(float3 n)
     {
         float3 u=float3(0,1,-1),v=float3(0,1,0)-n;
         float f=-2.f/sq(v);
-        float3 g=f*v,k=(-f*inner(u,v))*v;
+        // Round the two scaled vectors before combining the columns.
+        // Contracting either scale moves edge witnesses near parallel faces.
+        precise float3 g=f*v,k=(-f*inner(u,v))*v;
         m.u=fma(u,k.xxx,v*g.x)-u*u.x;
         m.v=fma(u,k.yyy,v*g.y)-u*u.y;
         m.w=fma(u,k.zzz,v*g.z)-u*u.z;

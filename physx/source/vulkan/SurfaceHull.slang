@@ -105,7 +105,10 @@ void vertexContact(uint id)
     if(depth>=h.center.w) return;
     // The vertex query yields an outward normal. The external solve
     // stores the opposite direction with the rigid endpoint first.
-    precise float3 world=-unitVector(boxRotate(h.q,unitVector(unscaled(h,normal))));
+    // normalizeSafe rounds the length in shape space. The subsequent
+    // getNormalized on the rotated normal uses the reciprocal square root.
+    precise float3 dir=boxRotate(h.q,unitVector(unscaled(h,normal)));
+    precise float3 world=sq(dir)>0?-dir*rsqrt(sq(dir)):float3(0);
     float mu=friction(h.mat.x,asfloat(pins[1+j/4][j%4]),asuint(h.mat.y));
     precise float pen=(depth-h.mat.z)+mass(state[2*p.n+j].xyz,world);
     writeRow(j,world,pen,mu,float3(1,0,0),asuint(h.mat.y),state[j].xyz+world*depth);
