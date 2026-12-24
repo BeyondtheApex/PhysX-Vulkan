@@ -13,9 +13,9 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parent
-PROGRAMS = ("aggregate.exe", "surface_link_contact.exe", "surface_link.exe", "volume_link_rebind.exe", "volume_link_contact.exe", "volume_link.exe", "surface_rigid_filter.exe", "volume_particle_disable.exe", "volume_particle.exe", "surface_particle_many.exe", "surface_particle_dynamic.exe", "surface_particle.exe", "surface_volume_filter.exe", "surface_volume_contacts.exe", "surface_flags.exe", "surface_volume_dynamic.exe", "surface_dynamic_attachment.exe", "surface_volume.exe", "surface_dynamic.exe", "sparse_isosurface.exe", "isosurface.exe", "surface_kinematic_attachment.exe", "surface_kinematic.exe", "sdf_builder.exe", "skinning.exe", "anisotropy.exe", "smoothing.exe", "array_converter.exe", "particle_client.exe", "bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
+PROGRAMS = ("surface_link_contact_rebind.exe", "volume_link_filter_rebind.exe", "volume_link_filter.exe", "surface_link_rebind.exe", "surface_link_upload.exe", "surface_link_multi.exe", "surface_particle_link.exe", "volume_particle_link.exe", "aggregate.exe", "surface_link_contact.exe", "surface_link.exe", "volume_link_rebind.exe", "volume_link_contact.exe", "volume_link.exe", "surface_rigid_filter.exe", "volume_particle_disable.exe", "volume_particle.exe", "surface_particle_many.exe", "surface_particle_dynamic.exe", "surface_particle.exe", "surface_volume_filter.exe", "surface_volume_contacts.exe", "surface_flags.exe", "surface_volume_dynamic.exe", "surface_dynamic_attachment.exe", "surface_volume.exe", "surface_dynamic.exe", "sparse_isosurface.exe", "isosurface.exe", "surface_kinematic_attachment.exe", "surface_kinematic.exe", "sdf_builder.exe", "skinning.exe", "anisotropy.exe", "smoothing.exe", "array_converter.exe", "particle_client.exe", "bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
             "PhysXFoundation_64.dll", "PhysXCooking_64.dll")
-REFERENCES = ("aggregate-v1.ref", "surface-link-contact-v1.ref", "surface-link-v1.ref", "volume-link-contact-v1.ref", "volume-link-v1.ref", "surface-rigid-filter-v1.ref", "volume-particle-disable-v1.ref", "volume-particle-v1.ref", "surface-particle-many-v1.ref", "surface-particle-dynamic-v1.ref", "surface-particle-v1.ref", "surface-volume-filter-v1.ref", "surface-volume-contacts-v1.ref", "surface-flags-v1.ref", "surface-volume-dynamic-v1.ref", "surface-dynamic-attachment-v1.ref", "surface-volume-v2.ref", "surface-dynamic-v1.ref", "sparse-isosurface-v2.ref", "isosurface-v1.ref", "surface-kinematic-attachment-v1.ref", "surface-kinematic-v1.ref", "sdf-builder-v1.ref", "deformable-skinning-v1.ref", "anisotropy-v1.ref", "smoothing-v1.ref", "array-converter-v1.ref", "particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "surface-membrane-v1.ref", "surface-shell-v1.ref", "surface-scene-v1.ref", "surface-contact-v1.ref", "surface-self-v1.ref", "surface-pair-v1.ref", "surface-pair-near-v1.ref", "surface-stitch-v1.ref", "surface-patch-v1.ref", "surface-world-v1.ref", "surface-static-v1.ref", "surface-offset-v1.ref", "surface-floor-v1.ref", "surface-corner-v1.ref", "surface-corner-repeat-v1.ref", "surface-ball-v1.ref", "surface-net-v1.ref", "surface-net-repeat-v1.ref", "surface-far-v1.ref", "surface-capsule-v1.ref",
+REFERENCES = ("volume-link-filter-v1.ref", "surface-link-upload-v1.ref", "surface-link-multi-v1.ref", "surface-particle-link-v1.ref", "volume-particle-link-v1.ref", "aggregate-v1.ref", "surface-link-contact-v1.ref", "surface-link-v1.ref", "volume-link-contact-v1.ref", "volume-link-v1.ref", "surface-rigid-filter-v1.ref", "volume-particle-disable-v1.ref", "volume-particle-v1.ref", "surface-particle-many-v1.ref", "surface-particle-dynamic-v1.ref", "surface-particle-v1.ref", "surface-volume-filter-v1.ref", "surface-volume-contacts-v1.ref", "surface-flags-v1.ref", "surface-volume-dynamic-v1.ref", "surface-dynamic-attachment-v1.ref", "surface-volume-v2.ref", "surface-dynamic-v1.ref", "sparse-isosurface-v2.ref", "isosurface-v1.ref", "surface-kinematic-attachment-v1.ref", "surface-kinematic-v1.ref", "sdf-builder-v1.ref", "deformable-skinning-v1.ref", "anisotropy-v1.ref", "smoothing-v1.ref", "array-converter-v1.ref", "particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "surface-membrane-v1.ref", "surface-shell-v1.ref", "surface-scene-v1.ref", "surface-contact-v1.ref", "surface-self-v1.ref", "surface-pair-v1.ref", "surface-pair-near-v1.ref", "surface-stitch-v1.ref", "surface-patch-v1.ref", "surface-world-v1.ref", "surface-static-v1.ref", "surface-offset-v1.ref", "surface-floor-v1.ref", "surface-corner-v1.ref", "surface-corner-repeat-v1.ref", "surface-ball-v1.ref", "surface-net-v1.ref", "surface-net-repeat-v1.ref", "surface-far-v1.ref", "surface-capsule-v1.ref",
     "surface-maskplane-v1.ref", "surface-maskball-v1.ref", "surface-maskcapsule-v1.ref", "surface-masknet-v1.ref",
     "surface-box-v1.ref", "surface-tilt-v1.ref", "surface-boxnet-v1.ref", "surface-maskbox-v1.ref", "surface-maskboxnet-v1.ref", "surface-boxnet-repeat-v1.ref", "surface-maskboxnet-repeat-v1.ref",
     "surface-hull-v1.ref", "surface-prism-v1.ref", "surface-cap-v1.ref", "surface-hullnet-v1.ref", "surface-maskprism-v1.ref", "surface-maskhullnet-v1.ref", "surface-hullnet-repeat-v1.ref", "surface-maskhullnet-repeat-v1.ref", "surface-cap-repeat-v1.ref",
@@ -140,6 +140,14 @@ REQUIRED_OUTPUT = {
     "surface_link": ('SurfaceLink full: 15104 components,', 'Mode 47 complete 1216 components'),
     "surface_link_contact": ('SurfaceLinkContact full: 45312 components,', 'Mode 6151 complete 1216 components'),
     "aggregate": ('Aggregate full: 3072 components,', 'Mode 7 complete 384 components'),
+    "volume_particle_link": ('VolumeParticleLink full: 33280 components,', 'Mode 151 complete 2176 components'),
+    "surface_particle_link": ('SurfaceParticleLink full: 44800 components,', 'Mode 6487 complete 1984 components'),
+    "surface_link_multi": ('SurfaceLinkMulti full: 30592 components,', 'Mode 32899 complete 1472 components'),
+    "surface_link_upload": ('SurfaceLinkMulti full: 30592 components,', 'Mode 32899 complete 1472 components'),
+    "surface_link_rebind": ('SurfaceLink full: 15104 components,', 'Mode 47 complete 1216 components'),
+    "volume_link_filter": ('VolumeLinkFilter full: 38656 components,', 'Mode 28951 complete 1920 components'),
+    "volume_link_filter_rebind": ('VolumeLinkFilter full: 38656 components,', 'Mode 28951 complete 1920 components'),
+    "surface_link_contact_rebind": ('SurfaceLinkContact full: 45312 components,', 'Mode 6151 complete 1216 components'),
     "smoothing": ("Smoothing fine grid diagnostic Vulkan", "Smoothing cloud: 28944 components", "Smoothing full: 55584 components,", " 0 outliers,"),
     "array_converter": ("Array converter: 6 packed streams, guards and bit patterns passed",),
     "particle_client": ("Renderer device: shared particle buffers and queue lifetime passed", "Diffuse full advection TGS:", "Installed PhysX Vulkan particle client passed"),
@@ -353,7 +361,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 91 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 96 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     if data["sha256"]["ref/volume-anchor-v1.ref"] != data["sha256"]["ref/volume-anchor-retain-v1.ref"]:
         raise SystemExit("Recheck CUDA world tetrahedron release behavior")
@@ -414,6 +422,14 @@ def main():
         ("surface_link", [ROOT / "bin/surface_link.exe", "../ref/surface-link-v1.ref", *device]),
         ("surface_link_contact", [ROOT / "bin/surface_link_contact.exe", "../ref/surface-link-contact-v1.ref", *device]),
         ("aggregate", [ROOT / "bin/aggregate.exe", "../ref/aggregate-v1.ref", *device]),
+        ("volume_particle_link", [ROOT / "bin/volume_particle_link.exe", "../ref/volume-particle-link-v1.ref", *device]),
+        ("surface_particle_link", [ROOT / "bin/surface_particle_link.exe", "../ref/surface-particle-link-v1.ref", *device]),
+        ("surface_link_multi", [ROOT / "bin/surface_link_multi.exe", "../ref/surface-link-multi-v1.ref", *device]),
+        ("surface_link_upload", [ROOT / "bin/surface_link_upload.exe", "../ref/surface-link-upload-v1.ref", *device]),
+        ("surface_link_rebind", [ROOT / "bin/surface_link_rebind.exe", "../ref/surface-link-v1.ref", *device]),
+        ("volume_link_filter", [ROOT / "bin/volume_link_filter.exe", "../ref/volume-link-filter-v1.ref", *device]),
+        ("volume_link_filter_rebind", [ROOT / "bin/volume_link_filter_rebind.exe", "../ref/volume-link-filter-v1.ref", *device]),
+        ("surface_link_contact_rebind", [ROOT / "bin/surface_link_contact_rebind.exe", "../ref/surface-link-contact-v1.ref", *device]),
         ("smoothing", [ROOT / "bin/smoothing.exe", "../ref/smoothing-v1.ref", *device]),
         ("array_converter", [ROOT / "bin/array_converter.exe", "../ref/array-converter-v1.ref", *device]),
         ("particle_client", [ROOT / "bin/particle_client.exe", "particle-scene-v4.trace", *device]),

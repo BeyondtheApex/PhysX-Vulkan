@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "FemLinkShared.h"
+#include "SurfaceLinkAnchor.h"
 #ifndef TEST_CUDA
 #include <PxVulkanDeformableSurface.h>
 #endif
@@ -104,23 +104,6 @@ bool setup(PxPhysics& sdk,World& w,Snapshot& s,PxU32 mode)
     return true;
 }
 
-PxDeformableAttachment* attach(PxPhysics& sdk,World& w,PxRigidActor* actor,bool triangle,bool reverse,PxU32 vertex)
-{
-    const PxU32 a=reverse?1u:0u,b=1-a;
-    const PxVec4 weights(.5f,.25f,.25f,0);
-    const PxVec3 point=triangle?PxVec3(.25f,.25f,0):vertex?PxVec3(1,0,0):PxVec3(PxZero);
-    const PxVec4 local(actor->getGlobalPose().transformInv(point),0);
-    PxDeformableAttachmentData d;
-    d.actor[a]=w.surface;
-    d.actor[b]=actor;
-    d.type[a]=triangle?PxDeformableAttachmentTargetType::eTRIANGLE:PxDeformableAttachmentTargetType::eVERTEX;
-    d.type[b]=PxDeformableAttachmentTargetType::eRIGID;
-    d.indices[a]={&vertex,4,1};
-    if(triangle) d.coords[a]={&weights,16,1};
-    d.coords[b]={&local,16,1};
-    return sdk.createDeformableAttachment(d);
-}
-
 bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trace)
 {
     PxSceneDesc desc(sdk.getTolerancesScale());
@@ -141,7 +124,7 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 #endif
     Snapshot s;
     if(!w.scene || !w.surface || !setup(sdk,w,s,mode) || !s.transfer(ctx,w,true)) return false;
-    return exerciseAnchors(sdk,w,w.surface,mode,attach,[&](PxU32 frame){
+    return exerciseAnchors(sdk,w,w.surface,mode,attachSurfaceLink<World>,[&](PxU32 frame){
         auto* target=mode&4?w.child:w.root;
         PxU32 status=0;
         if(!w.scene->simulate(1.f/64.f) || !w.scene->fetchResults(true,&status) || status ||

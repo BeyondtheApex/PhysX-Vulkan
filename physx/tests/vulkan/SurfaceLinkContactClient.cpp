@@ -1,142 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "FemLinkShared.h"
-#ifndef TEST_CUDA
-#include <PxVulkanDeformableSurface.h>
-#endif
-
-#pragma warning(push)
-#pragma warning(disable:4505)
-#include "SurfacePinCases.h"
-#pragma warning(pop)
+#include "SurfaceLinkCases.h"
 
 namespace {
-struct World
-{
-    PxScene* scene=nullptr;
-    PxArticulationReducedCoordinate* tree=nullptr;
-    PxArticulationLink *root=nullptr,*child=nullptr;
-    PxRigidDynamic* rigid=nullptr;
-    PxDeformableElementFilter *mask=nullptr,*duplicate=nullptr;
-    PxDeformableSurface* surface=nullptr;
-    PxMaterial* contact=nullptr;
-    ~World()
-    {
-        PX_RELEASE(duplicate);
-        PX_RELEASE(mask);
-        PX_RELEASE(rigid);
-        PX_RELEASE(tree);
-        PX_RELEASE(surface);
-        PX_RELEASE(contact);
-        PX_RELEASE(scene);
-    }
-};
-using V=PxDeformableSurfaceDataFlag;
-struct Snapshot
-{
-    PxVec4 surface[9],reports[2];
-    bool transfer(Context& ctx,World& w,bool upload)
-    {
-#ifdef TEST_CUDA
-        PxScopedCudaLock lock(ctx);
-        auto copy=[&](PxVec4* device,PxVec4* host,PxU32 n)
-        {
-            const auto addr=reinterpret_cast<CUdeviceptr>(device);
-            auto* driver=ctx.getCudaContext();
-            return device && !(upload?driver->memcpyHtoD(addr,host,n*16):driver->memcpyDtoH(host,addr,n*16));
-        };
-        if(!copy(w.surface->getPositionInvMassBufferD(),surface,3) ||
-           !copy(w.surface->getVelocityBufferD(),surface+3,3) ||
-           !copy(w.surface->getRestPositionBufferD(),surface+6,3)) return false;
-        if(upload) w.surface->markDirty(V::eALL);
-        return true;
-#else
-        PX_UNUSED(ctx);
-        PxVulkanSurfaceHostData v={surface,surface+3,surface+6,3};
-        if(upload) return PxUploadVulkanSurfaceData(*w.surface,v,V::eALL);
-        return PxDownloadVulkanSurfaceData(*w.surface,v,V::eALL);
-#endif
-    }
-    bool report(World& w)
-    {
-        const auto b=w.surface->getWorldBounds(1.f);
-        if(!b.isValid() || b.isEmpty()) return false;
-        reports[0]=PxVec4(b.minimum,w.surface->getWakeCounter());
-        reports[1]=PxVec4(b.maximum,w.surface->isSleeping()?1.f:0.f);
-        return true;
-    }
-};
-static_assert(sizeof(Snapshot)==11*16,"Canonical body state");
-
-// Mode bits select TGS, enabled contacts, a hit on the child,
-// prismatic motion, a separate dynamic, fixed base, a rigid impact,
-// two link hits, a rigid hit on the volume, eccentric friction and
-// per-iteration external forces. Bit 11 filters the targeted link element. Modes 0 and 1 suppress contacts.
-PxFilterFlags filter(PxFilterObjectAttributes,PxFilterData a,PxFilterObjectAttributes,PxFilterData b,
-                     PxPairFlags& flags,const void*,PxU32)
-{
-    flags=PxPairFlag::eCONTACT_DEFAULT;
-    return a.word0||b.word0?PxFilterFlag::eSUPPRESS:PxFilterFlag::eDEFAULT;
-}
-
-bool setup(PxPhysics& sdk,World& w,Snapshot& s,PxU32 mode)
-{
-    if(!setupPinnedSurface(sdk,*w.surface,*w.scene,(mode&512)?4:0,s.surface,6)) return false;
-    w.tree=sdk.createArticulationReducedCoordinate();
-    if(!w.tree) return false;
-    w.tree->setSolverIterationCounts(4,1);
-    w.tree->setArticulationFlag(PxArticulationFlag::eFIX_BASE,(mode&32)!=0);
-    const float distance=(mode&128)?.375f:1.f;
-    const PxVec3 center((mode&128)?.125f:(mode&4)?-.75f:.25f,.25f,-.15234375f);
-    w.contact=sdk.createMaterial(.25f,.25f,0);
-    if(!w.contact) return false;
-    w.root=w.tree->createLink(nullptr,PxTransform(center));
-    w.child=w.root?w.tree->createLink(w.root,PxTransform(center+PxVec3(distance,0,0))):nullptr;
-    if(!w.child) return false;
-    w.root->setMass(2.f);
-    w.root->setMassSpaceInertiaTensor(PxVec3(.5f,.75f,1.f));
-    w.child->setMass(1.f);
-    w.child->setMassSpaceInertiaTensor(PxVec3(.25f,.375f,.5f));
-    for(auto* link:{w.root,w.child})
-    {
-        link->setLinearDamping(0);
-        link->setAngularDamping(0);
-        auto* sphere=sdk.createShape(PxSphereGeometry(.125f),*w.contact,true);
-        if(!sphere) return false;
-        if(!(mode&2)) sphere->setSimulationFilterData(PxFilterData(1,0,0,0));
-        if(mode&512) sphere->setLocalPose(PxTransform(PxVec3(.03125f,-.0625f,0)));
-        bool attached=link->attachShape(*sphere);
-        sphere->release();
-        if(!attached) return false;
-    }
-    auto* joint=w.child->getInboundJoint();
-    joint->setParentPose(PxTransform(PxVec3(.5f*distance,0,0)));
-    joint->setChildPose(PxTransform(PxVec3(-.5f*distance,0,0)));
-    const bool prismatic=(mode&8)!=0;
-    joint->setJointType(prismatic?PxArticulationJointType::ePRISMATIC:PxArticulationJointType::eREVOLUTE);
-    const auto axis=prismatic?PxArticulationAxis::eZ:PxArticulationAxis::eSWING1;
-    joint->setMotion(axis,PxArticulationMotion::eFREE);
-    joint->setJointVelocity(axis,.125f);
-    if(!w.scene->addArticulation(*w.tree)) return false;
-    if(!(mode&32)) w.tree->setRootLinearVelocity(PxVec3((mode&512)?.125f:0,0,.25f));
-    if(mode&16)
-    {
-        const PxVec3 location=(mode&64)?PxVec3(.25f,.25f,-.39453125f):
-                              (mode&256)?PxVec3(.625f,.125f,-.15234375f):PxVec3(3,0,0);
-        w.rigid=sdk.createRigidDynamic(PxTransform(location));
-        if(!w.rigid) return false;
-        auto* sphere=sdk.createShape(PxSphereGeometry(.125f),*w.contact,true);
-        if(!sphere) return false;
-        const bool attached=w.rigid->attachShape(*sphere);
-        sphere->release();
-        if(!attached) return false;
-        w.rigid->setMass(1.5f);
-        w.rigid->setMassSpaceInertiaTensor(PxVec3(.25f,.375f,.5f));
-        w.rigid->setLinearVelocity(PxVec3(0,0,.125f));
-        if(!w.scene->addActor(*w.rigid)) return false;
-    }
-    return true;
-}
-
 static PxDeformableElementFilter* makeMask(PxPhysics& sdk,PxDeformableSurface& cloth,PxRigidActor& rigid,PxU32 side)
 {
     PxDeformableElementFilterData d;
@@ -164,8 +29,30 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     w.scene=PxCreateVulkanScene(sdk,desc,ctx);
     w.surface=PxCreateVulkanDeformableSurface(sdk,ctx);
 #endif
-    Snapshot s;
-    if(!w.scene || !w.surface || !setup(sdk,w,s,mode) || !s.transfer(ctx,w,true)) return false;
+    Snapshot s,other;
+    if(!w.scene || !w.surface || !setup(sdk,w,s,mode) || !s.transfer(ctx,*w.surface,true)) return false;
+    if(mode&SecondSurface)
+    {
+#ifdef TEST_CUDA
+        w.other=sdk.createDeformableSurface(ctx);
+#else
+        w.other=PxCreateVulkanDeformableSurface(sdk,ctx);
+#endif
+        // Compare identical uploaded positions with and without the same
+        // translation baked into the mesh used to seed the initial bounds.
+#ifdef TEST_SURFACE_LINK_UPLOAD
+        if(!w.other || !setupPinnedSurface(sdk,*w.other,*w.scene,0,other.surface,6)) return false;
+        for(PxU32 i=0;i<3;++i)
+        {
+            other.surface[i].x+=1.5f;
+            other.surface[i+6].x+=1.5f;
+        }
+#else
+        if(!w.other || !setupPinnedSurface(sdk,*w.other,*w.scene,0,other.surface,6,1.5f)) return false;
+#endif
+        if(!other.transfer(ctx,*w.other,true)) return false;
+    }
+    const auto start=w.rigid?w.rigid->getGlobalPose():PxTransform(PxIdentity);
     auto* target=(mode&4)?w.child:w.root;
     if(mode&2048)
     {
@@ -176,26 +63,85 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             w.duplicate=makeMask(sdk,*w.surface,*target,1-(mode&1));
             if(!w.duplicate) return false;
         }
+#ifdef TEST_VULKAN_REBIND
+        w.scene->removeArticulation(*w.tree);
+        w.scene->removeActor(*w.surface);
+        if((mode&1) && !w.scene->addActor(*w.surface)) return false;
+        if(!w.scene->addArticulation(*w.tree)) return false;
+        w.tree->setRootLinearVelocity(PxVec3(0,0,.25f));
+        if(!(mode&1) && !w.scene->addActor(*w.surface)) return false;
+#endif
     }
     for(PxU32 frame=0;frame<16;++frame)
     {
         if(frame==1) PX_RELEASE(w.duplicate);
         if(frame==2) PX_RELEASE(w.mask);
+        if(mode&Kinematic)
+        {
+            const float offset=float(frame<8?frame+1:15-frame)*.001953125f;
+            w.rigid->setKinematicTarget(PxTransform(start.p+PxVec3(0,0,offset)));
+        }
         PxU32 status=0;
         if(!w.scene->simulate(1.f/64.f) || !w.scene->fetchResults(true,&status) || status ||
-           !s.transfer(ctx,w,false) || !s.report(w)) return false;
+           !s.transfer(ctx,*w.surface,false) || !s.report(*w.surface)) return false;
         if(!frame)
             std::printf("Mode %u first vz link %.9g surface %.9g\n",mode,target->getLinearVelocity().z,s.surface[3].z);
         if(!trace.compare(s.surface,9,frame,"surface") || !trace.compare(s.reports,2,frame,"reports") ||
            !compareLinkBodies(w,trace,frame)) return false;
+        if(w.other)
+        {
+            if(!other.transfer(ctx,*w.other,false) || !other.report(*w.other) ||
+               !trace.compare(other.surface,9,frame,"other") || !trace.compare(other.reports,2,frame,"other reports")) return false;
+            if(!frame) std::printf("Second surface first vz %.9g\n",other.surface[3].z);
+        }
+        if(w.tip)
+        {
+            const auto pose=w.tip->getGlobalPose();
+            const PxVec4 values[]={PxVec4(pose.p,0),PxVec4(pose.q.x,pose.q.y,pose.q.z,pose.q.w),
+                                   PxVec4(w.tip->getLinearVelocity(),0),PxVec4(w.tip->getAngularVelocity(),0)};
+            if(!trace.compare(values,4,frame,"tip")) return false;
+            if(!frame) std::printf("Third link first vz %.9g\n",w.tip->getLinearVelocity().z);
+        }
     }
+#ifdef TEST_VULKAN_REBIND
+    if(mode&2048)
+    {
+        w.mask=makeMask(sdk,*w.surface,*target,mode&1);
+        if(!w.mask) return false;
+        auto matches=[&](PxActor* body)
+        {
+            PxActor *a=nullptr,*b=nullptr;
+            w.mask->getActors(a,b);
+            return (mode&1?b:a)==w.surface && (mode&1?a:b)==body;
+        };
+        if(!matches(target)) return false;
+        if(mode&1)
+        {
+            PX_RELEASE(w.surface);
+            if(!matches(target)) return false;
+        }
+        PX_RELEASE(w.tree);
+        if(!matches(nullptr)) return false;
+        PX_RELEASE(w.surface);
+        if(!matches(nullptr)) return false;
+    }
+#endif
     return true;
 }
 }
 
 int main(int argc,char** argv)
 {
+#ifdef TEST_SURFACE_LINK_MULTI
+    const PxU32 modes[]={SharedVertex|130,SharedVertex|131,SharedVertex|2178,SharedVertex|2179,
+                         SharedVertex|2182,SharedVertex|2183,SecondSurface|2,SecondSurface|3,
+                         SecondSurface|10,SecondSurface|11,SecondSurface|2050,SecondSurface|2051,
+                         Kinematic|274,Kinematic|275,Kinematic|82,Kinematic|83,
+                         ThirdLink|DisableSelf|130,ThirdLink|DisableSelf|131,ThirdLink|130,ThirdLink|131};
+    return linkMain(argc,argv,"SurfaceLinkMulti",modes,run);
+#else
     const PxU32 modes[]={0,1,2,3,6,7,14,15,38,39,46,47,18,19,82,83,130,131,274,275,518,519,642,643,
                          1031,1039,2050,2051,2054,2055,2178,2179,2182,2183,6150,6151};
     return linkMain(argc,argv,"SurfaceLinkContact",modes,run);
+#endif
 }

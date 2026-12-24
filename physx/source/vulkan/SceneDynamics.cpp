@@ -1457,7 +1457,7 @@ bool SceneDynamics::solve()
                               pack(mGravity,step),mInvDt,cs,raw,&frame,mixed?articulations.iterations()->pass:nullptr,mixed)) return false;
         SceneParticles* shared=particles.mixed?&particles:nullptr;
         if(shared && !shared->beginFem(solver,buffers[ParticleLeaves],buffers[Status],mGravity,mDt,!pgs,
-                                      substeps,capacity,total,nullptr)) return false;
+                                      substeps,capacity,total,nullptr,trees?&articulations:nullptr)) return false;
         if(surfaces.hasDynamics())
         {
             SceneVolumes* mixedVolumes=volumes.hasFrame()?&volumes:nullptr;
@@ -1478,14 +1478,17 @@ bool SceneDynamics::solve()
     else if(trees && (surfaces.hasDynamics() || volumes.hasDynamics()))
     {
         vkCmdFillBuffer(solver.cmd,buffers[Status].handle,0,4,0);
+        SceneParticles* shared=particles.mixed?&particles:nullptr;
+        if(shared && !shared->beginFem(solver,buffers[ParticleLeaves],buffers[Status],mGravity,mDt,!pgs,
+                                      substeps,capacity,total,&sim,&articulations)) return false;
         SceneVolumes* mixedVolumes=volumes.hasFrame()?&volumes:nullptr;
         if(mixedVolumes && !mixedVolumes->collect(mIslandManager,ll,sdf)) return false;
         if(surfaces.hasDynamics())
         {
-            if(!surfaces.couple(solver,pos,vel,substeps,mixedVolumes,nullptr,false,&articulations,
+            if(!surfaces.couple(solver,pos,vel,substeps,mixedVolumes,shared,false,&articulations,
                                 &buffers[Status],capacity,frictionEveryIteration)) return false;
         }
-        else if(!volumes.couple(solver,pos,vel,substeps,nullptr,false,&articulations,&buffers[Status],
+        else if(!volumes.couple(solver,pos,vel,substeps,shared,false,&articulations,&buffers[Status],
                                 capacity,frictionEveryIteration)) return false;
     }
     else if(particles.hasLinks)

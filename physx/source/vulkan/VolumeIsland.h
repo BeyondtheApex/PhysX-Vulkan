@@ -16,7 +16,7 @@ class VolumeIsland final : public ComputePass, public PxUserAllocated
     SceneArticulations* trees=nullptr;
     ComputePass linkPass;
     void linkDispatch(PxU32 stage);
-    void dispatch(PxU32 stage);
+    void dispatch(PxU32 stage,bool particles=false);
 public:
     explicit VolumeIsland(Context& context):ComputePass(context),linkPass(context) {}
     ~VolumeIsland() { table.destroy(device); }
@@ -24,10 +24,11 @@ public:
                  const Buffer* prescribedStatus=nullptr,PxU32 capacity=0);
     const Buffer& buffer() const { return table; }
     PxU32 nodes() const { return p.capacity; }
+    bool hasLinks() const { return trees!=nullptr; }
     PxU32 slots() const { return p.slots; }
-    bool snapshot(bool clear=true);
-    void apply() { dispatch(2); }
-    void applyAnchors() { dispatch(3); }
+    bool snapshot(bool clear=true,bool sharedVelocity=false);
+    void apply(bool particles=false) { dispatch(2,particles); }
+    void applyAnchors(bool particles=false) { dispatch(3,particles); }
     bool refresh() { return snapshot(false); }
 };
 } }

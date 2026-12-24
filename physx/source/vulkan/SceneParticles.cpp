@@ -509,6 +509,16 @@ void SceneParticles::cancel()
     predicted=inFlight=false;
 }
 
+// Without a TgsFrame, supply the prescribed slots including slot zero
+// before the link setup appends its spatial responses.
+void SceneParticles::uploadPrescribed(VkCommandBuffer cmd,PxU32 nodes,PxU32 slots,PxU32 links)
+{
+    const VkBufferCopy prefix={0,0,4*ParticleConstraintBatch::bodyWords(nodes,slots,0)};
+    const PxU64 bytes=4*ParticleConstraintBatch::bodyWords(nodes,slots+links,links);
+    vkCmdCopyBuffer(cmd,prescribed.handle,table.handle,1,&prefix);
+    vkCmdFillBuffer(cmd,table.handle,prefix.size,bytes-prefix.size,0);
+}
+
 bool SceneParticles::couple(TgsBodies& owner,const Buffer& leaves,const Buffer& status,const PxVec3& gravity,
                             float dt,bool tgs,bool substeps,PxU32 nodes,PxU32 slots,SceneArticulations& scene,
                             const IG::IslandSim* standalone,bool friction)
@@ -516,13 +526,7 @@ bool SceneParticles::couple(TgsBodies& owner,const Buffer& leaves,const Buffer& 
     const PxU32 links=hasLinks?scene.linkCount():0;
     if(!predicted || (hasLinks && !links) || !bind(nodes,slots,standalone,links) || !configure(status,gravity,dt,tgs,substeps)) return false;
     for(auto* s:systems) s->volume->upload(owner.cmd);
-    if(standalone)
-    {
-        const VkBufferCopy prefix={0,0,4*ParticleConstraintBatch::bodyWords(nodes,slots,0)};
-        const PxU64 bytes=4*ParticleConstraintBatch::bodyWords(nodes,slots+links,links);
-        vkCmdCopyBuffer(owner.cmd,prescribed.handle,table.handle,1,&prefix);
-        vkCmdFillBuffer(owner.cmd,table.handle,prefix.size,bytes-prefix.size,0);
-    }
+    if(standalone) uploadPrescribed(owner.cmd,nodes,slots,links);
     if(!island.record(owner,leaves,entries.begin(),entries.size(),positions,velocities,substeps,
                       scene.iterations(),hasLinks?&scene:nullptr,standalone?&status:nullptr)) return false;
     inFlight=true;
@@ -531,9 +535,12 @@ bool SceneParticles::couple(TgsBodies& owner,const Buffer& leaves,const Buffer& 
 }
 
 bool SceneParticles::beginFem(TgsBodies& owner,const Buffer& leaves,const Buffer& status,const PxVec3& gravity,
-                              float dt,bool tgs,bool substeps,PxU32 nodes,PxU32 slots,const IG::IslandSim* sim)
+                              float dt,bool tgs,bool substeps,PxU32 nodes,PxU32 slots,const IG::IslandSim* sim,
+                              SceneArticulations* scene)
 {
-    if(stream || hasLinks || !bind(nodes,slots,sim) || !configure(status,gravity,dt,tgs,substeps)) return false;
+    const PxU32 links=hasLinks && scene?scene->linkCount():0;
+    if(stream || (hasLinks && !links) || !bind(nodes,slots,sim,links) ||
+       !configure(status,gravity,dt,tgs,substeps)) return false;
     stream=&owner;
     femStatus=&status;
     femLeaves=&leaves;
@@ -542,12 +549,13 @@ bool SceneParticles::beginFem(TgsBodies& owner,const Buffer& leaves,const Buffer
     if(!predicted || !fem.reserve(entries.size())) return false;
     const auto cmd=owner.cmd;
     if(contacts) for(auto* s:systems) s->volume->upload(cmd);
-    if(!sim && contacts)
+    if(contacts && (!sim || links))
     {
+        if(sim) uploadPrescribed(cmd,nodes,slots,links);
         // Let the outer FEM pass drive the rigid island. ParticleIsland
         // still owns the shared rigid snapshot and velocity reductions.
         if(!island.record(owner,leaves,entries.begin(),entries.size(),positions,velocities,substeps,
-                          nullptr,nullptr,nullptr,true)) return false;
+                          links?scene->iterations():nullptr,links?scene:nullptr,sim?&status:nullptr,true)) return false;
         inFlight=true;
     }
     else
@@ -579,9 +587,9 @@ bool SceneParticles::beginFem(TgsBodies& owner,const Buffer& leaves,const Buffer
     return true;
 }
 
-bool SceneParticles::projectFem(PxU32 iteration)
+bool SceneParticles::projectFem(PxU32 iteration,bool stageLinks)
 {
-    if(inFlight) return island.iterate(iteration);
+    if(inFlight) return island.iterate(iteration,stageLinks);
     if(prescribedLeader) prescribedLeader->resetBodySums(stream->cmd);
     for(auto& entry:entries)
         if(!entry.system.simulation.iterateConstraints(stream->cmd,iteration,true)) return false;
@@ -623,7 +631,12 @@ bool SceneParticles::completeFem(PxU32& error)
 
 bool SceneParticles::publishLinks(VkCommandBuffer cmd)
 {
-    return inFlight && hasLinks && island.publish() && post(cmd);
+    if(!inFlight || !hasLinks) return false;
+    if(!mixed) return island.publish() && post(cmd);
+    // Merge the tree error now. A mixed frame publishes particle views
+    // and fires callbacks once, after FEM reports pass validation.
+    island.linkDispatch(3);
+    return true;
 }
 
 bool SceneParticles::complete(bool submitted,const Buffer& leaves,PxU32& error)

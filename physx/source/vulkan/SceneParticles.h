@@ -35,8 +35,8 @@ struct SceneParticles
     ParticleSimulation* prescribedLeader=nullptr;
     bool mixed=false;
     bool beginFem(TgsBodies&,const Buffer&,const Buffer&,const PxVec3&,float,bool,bool,
-                  PxU32 nodes,PxU32 slots,const IG::IslandSim*);
-    bool projectFem(PxU32 iteration);
+                  PxU32 nodes,PxU32 slots,const IG::IslandSim*,SceneArticulations* scene=nullptr);
+    bool projectFem(PxU32 iteration,bool stageLinks=false);
     void applyFem();
     bool finishFem();
     bool validateFem(PxU32& error) const;
@@ -49,6 +49,7 @@ struct SceneParticles
     bool configure(const Buffer& status,const PxVec3&,float,bool,bool);
     bool begin(ComputePass&,const Buffer&);
     bool predict(ComputePass&,const Buffer&,const Buffer&,const PxVec3&,float,bool,bool);
+    void uploadPrescribed(VkCommandBuffer cmd,PxU32 nodes,PxU32 slots,PxU32 links);
     bool bind(PxU32 nodes,PxU32 slots,const IG::IslandSim* sim=nullptr,PxU32 links=0);
     bool couple(TgsBodies&,const Buffer&,const Buffer&,const PxVec3&,float,bool,bool,PxU32,PxU32,SceneArticulations&,const IG::IslandSim*,bool);
     bool publishLinks(VkCommandBuffer);

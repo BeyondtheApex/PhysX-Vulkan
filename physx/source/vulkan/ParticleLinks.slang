@@ -55,9 +55,9 @@ void applyImpulses(uint tree)
         // Apply anchors first and leave the contact count for the next pass.
         uint src=p.firstPatch+8*(p.patchCount+p.links)+2*(p.patchCount+i);
         uint4 first=impulses[src],second=impulses[src+1];
-        float4 lin=float4(asfloat(first.xyz),float(p.phase==3?second.w:first.w));
+        float4 lin=float4(asfloat(first.xyz),float((p.phase&3)==3?second.w:first.w));
         float3 ang=asfloat(second.xyz);
-        if(p.phase==3)
+        if((p.phase&3)==3)
         {
             impulses[src].xyz=0;
             impulses[src+1]=0;
@@ -70,9 +70,21 @@ void applyImpulses(uint tree)
         if(!all(isfinite(lin)) || !all(isfinite(ang)) || lin.w<0) { fail(8192); return; }
         if(lin.w!=0) changed=true;
         float scale=-1.f/max(1.f,lin.w);
-        spatial(traversalBase(i)+3,lin.xyz*scale,ang*scale);
+        Pair impulse=pairOf(lin.xyz*scale,ang*scale);
+#ifdef PX_VOLUME_LINKS
+        // Particle contacts and FEM rigid constraints accumulate in the
+        // same per-link scratch before the first FEM pushImpulse.
+        if(p.phase>=6)
+        {
+            impulse=addPair(readPair(traversalBase(i)+3),impulse);
+            if(any(impulse.top!=0) || any(impulse.bottom!=0)) changed=true;
+        }
+#endif
+        spatial(traversalBase(i)+3,impulse.top,impulse.bottom);
     }
-    if(!changed) return;
+    // Phase 5 only stages the per-link sums. Even an empty tree must
+    // overwrite the traversal range to prevent reuse of older impulses.
+    if(!changed || p.phase==5) return;
     for(uint index=t.y;index>0;--index)
     {
         uint i=root+index-1;
@@ -96,7 +108,7 @@ void main(uint3 tid:SV_DispatchThreadID)
 {
     uint i=tid.x+tid.y*p.rowSize;
 #ifdef PX_VOLUME_LINKS
-    if(i>=((p.phase==2 || p.phase==3)?p.trees:p.links)) return;
+    if(i>=(((p.phase&3)>=2)?p.trees:p.links)) return;
     if(sums[0]!=0) return;
 #else
     // The final descriptor aliases binding 2 to the one-word scene
@@ -106,7 +118,7 @@ void main(uint3 tid:SV_DispatchThreadID)
         if(i==0 && scratch[0].x!=0) InterlockedOr(sums[0],0x04000000u);
         return;
     }
-    if(i>=(p.phase==2?p.trees:p.links)) return;
+    if(i>=((p.phase==2 || p.phase==5)?p.trees:p.links)) return;
 #endif
     uint status;
     InterlockedOr(scratch[0].x,0,status);

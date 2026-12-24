@@ -3022,8 +3022,6 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 		{
 			// Reject incompatible bindings before mutating scratch, frame state or task dependencies.
 			syncMaterialEvents();
-			if(mArticulations.size() && mPBDParticleSystems.size() && (mDeformableSurfaces.size() || mDeformableVolumes.size()))
-				return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan FEM, articulation and particle coupling is not connected.");
 			const auto supportsLinkShapes=[this](const auto& supported)
 			{
 				for(PxU32 t=0;t<mArticulations.size();++t)

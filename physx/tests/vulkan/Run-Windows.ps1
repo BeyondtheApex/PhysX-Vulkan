@@ -225,6 +225,14 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DYNAMIC') SurfaceVolumeClient surface_volume_dynamic surface-volume-dynamic-v1.ref 84480
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceParticleClient surface_particle surface-particle-v1.ref 122880
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DYNAMIC') SurfaceParticleClient surface_particle_dynamic surface-particle-dynamic-v1.ref 155648
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags VolumeParticleLinkClient volume_particle_link volume-particle-link-v1.ref 133120
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceParticleLinkClient surface_particle_link surface-particle-link-v1.ref 179200
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_SURFACE_LINK_MULTI') SurfaceLinkContactClient surface_link_multi surface-link-multi-v1.ref 122368
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_SURFACE_LINK_MULTI' + '/DTEST_SURFACE_LINK_UPLOAD') SurfaceLinkContactClient surface_link_upload surface-link-upload-v1.ref 122368
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_VULKAN_REBIND') SurfaceLinkClient surface_link_rebind surface-link-v1.ref 60416 }
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags VolumeLinkFilterClient volume_link_filter volume-link-filter-v1.ref 154624
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_VULKAN_REBIND') VolumeLinkFilterClient volume_link_filter_rebind volume-link-filter-v1.ref 154624 }
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_VULKAN_REBIND') SurfaceLinkContactClient surface_link_contact_rebind surface-link-contact-v1.ref 181248 }
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248

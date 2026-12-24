@@ -718,7 +718,11 @@ bool SceneVolumes::beginIterations(VkCommandBuffer cmd,VolumeIsland* island)
 
 bool SceneVolumes::iterate(PxU32 i)
 {
-    if(driveParticles && !systems->projectFem(i)) return false;
+    // With cloth, the first propagation belongs to the cloth group
+    // during position iterations and to the volume during velocity iterations.
+    const bool clothStep=!driveParticles && systems && i<pos;
+    const bool staged=!clothStep && systems && systems->hasLinks && exchange && activeBridge->hasLinks();
+    if(driveParticles && !systems->projectFem(i,staged)) return false;
     for(auto* frame:frames)
     {
         if(i<pos && frame->time.positionIterations && !frame->pass.step()) return false;
@@ -728,7 +732,7 @@ bool SceneVolumes::iterate(PxU32 i)
             frame->anchors.dispatch(target,3);
         frame->anchors.dispatch(target,1);
     }
-    if(exchange && !activeBridge->snapshot()) return false;
+    if(exchange && !activeBridge->snapshot(true,clothStep || (systems && systems->hasLinks))) return false;
     if(!shapes.empty())
     {
         pairs->countRigid(target,bodies.begin(),bodies.size(),i>0 && i<=frames[0]->time.positionIterations,anchored);
@@ -736,13 +740,13 @@ bool SceneVolumes::iterate(PxU32 i)
     if(anchored) for(auto* frame:frames) frame->anchors.dispatch(target,2,i);
     if(anchorExchange)
     {
-        activeBridge->applyAnchors();
+        activeBridge->applyAnchors(staged);
         if(!shapes.empty() && !activeBridge->refresh()) return false;
     }
     if(!shapes.empty())
     {
         pairs->solveRigid(target,bodies.begin(),bodies.size(),anchored);
-        if(exchange) activeBridge->apply();
+        if(exchange) activeBridge->apply(staged && !anchorExchange);
     }
     for(auto* frame:frames)
     {

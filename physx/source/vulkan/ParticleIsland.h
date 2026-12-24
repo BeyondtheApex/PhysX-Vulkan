@@ -24,7 +24,8 @@ class ParticleIsland final : private IslandIterations
     void beforeInternal() override;
     void linkDispatch(PxU32 stage);
     void dispatch(PxU32 stage);
-    bool iterate(PxU32 index) override;
+    bool iterate(PxU32 index) override { return iterate(index,false); }
+    bool iterate(PxU32 index,bool stageLinks);
     bool finishIterations() override;
 public:
     explicit ParticleIsland(Context& ctx):pass(ctx),linkPass(ctx) {}

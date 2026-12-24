@@ -14,9 +14,11 @@ void visible(VkCommandBuffer target)
                          0,1,&b,0,nullptr,0,nullptr);
 }
 }
-void VolumeIsland::dispatch(PxU32 stage)
+void VolumeIsland::dispatch(PxU32 stage,bool particles)
 {
-    if(trees) linkDispatch(stage);
+    // Stages 6 and 7 merge pending particle impulses into the first
+    // rigid contact (2) or attachment (3) propagation, respectively.
+    if(trees) linkDispatch(stage+(particles?4:0));
     if(p.total==p.start) return;
     const PxU32 groups=(p.total+127)/128,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
     p.width=128*width;
@@ -34,7 +36,7 @@ void VolumeIsland::linkDispatch(PxU32 stage)
     params.phase=stage;
     params.firstPatch=p.capacity;
     params.patchCount=p.total;
-    const PxU32 n=(stage==2 || stage==3)?params.trees:params.links;
+    const PxU32 n=((stage&3)>=2)?params.trees:params.links;
     const PxU32 groups=(n+63)/64,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
     params.rowSize=width*64;
     visible(target);
@@ -44,9 +46,11 @@ void VolumeIsland::linkDispatch(PxU32 stage)
     visible(target);
 }
 
-bool VolumeIsland::snapshot(bool clear)
+bool VolumeIsland::snapshot(bool clear,bool sharedVelocity)
 {
-    if(trees && !trees->pass.recordOutputVelocity(target)) return false;
+    // Particle, cloth and volume solvers project against the same
+    // articulated velocity snapshot during a nonrigid iteration.
+    if(trees && !sharedVelocity && !trees->pass.recordOutputVelocity(target)) return false;
     dispatch(clear?1:4);
     return true;
 }

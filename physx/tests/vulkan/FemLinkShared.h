@@ -113,8 +113,8 @@ bool makeAttachmentTree(PxPhysics& sdk,World& w,PxU32 mode)
     return true;
 }
 
-template<class World,class Attach,class Simulate>
-bool exerciseAnchors(PxPhysics& sdk,World& w,PxActor* deformable,PxU32 mode,Attach attach,Simulate step)
+template<class World,class Deformable,class Attach,class Simulate>
+bool exerciseAnchors(PxPhysics& sdk,World& w,Deformable*& deformable,PxU32 mode,Attach attach,Simulate step)
 {
     auto* target=mode&4?w.child:w.root;
     if(mode&2)
@@ -125,9 +125,13 @@ bool exerciseAnchors(PxPhysics& sdk,World& w,PxActor* deformable,PxU32 mode,Atta
         w.anchor->getActors(x,y);
         if((mode&4?y:x)!=deformable || (mode&4?x:y)!=target) return false;
 #ifdef TEST_VULKAN_REBIND
-        // The live anchor must bind to the new island node and link ID.
+        // Reinsert both endpoints of a live anchor, in both possible
+        // orders. Compare the same 16 simulated frames with stock CUDA.
         w.scene->removeArticulation(*w.tree);
+        w.scene->removeActor(*deformable);
+        if((mode&1) && !w.scene->addActor(*deformable)) return false;
         if(!w.scene->addArticulation(*w.tree)) return false;
+        if(!(mode&1) && !w.scene->addActor(*deformable)) return false;
         if(!(mode&32)) w.tree->setRootLinearVelocity(PxVec3(0,.25f,0));
 #endif
     }
@@ -145,12 +149,33 @@ bool exerciseAnchors(PxPhysics& sdk,World& w,PxActor* deformable,PxU32 mode,Atta
 #ifdef TEST_VULKAN_REBIND
     if(mode&2)
     {
+        // Each surviving attachment must clear only its released endpoint.
         w.anchor=attach(sdk,w,target,(mode&8)!=0,(mode&4)!=0,0);
         if(!w.anchor) return false;
+        auto endpoints=[&](PxActor* body)
+        {
+            PxActor *x=nullptr,*y=nullptr;
+            w.anchor->getActors(x,y);
+            if((mode&4?y:x)!=deformable || (mode&4?x:y)!=body) return false;
+            if(w.second)
+            {
+                w.second->getActors(x,y);
+                if(x!=deformable || y!=w.rigid) return false;
+            }
+            return true;
+        };
+        if(mode&1)
+        {
+            PX_RELEASE(deformable);
+            if(!endpoints(target)) return false;
+        }
         PX_RELEASE(w.tree);
-        PxActor *x=nullptr,*y=nullptr;
-        w.anchor->getActors(x,y);
-        if((mode&4?y:x)!=deformable || (mode&4?x:y)!=nullptr) return false;
+        if(!endpoints(nullptr)) return false;
+        if(deformable)
+        {
+            PX_RELEASE(deformable);
+            if(!endpoints(nullptr)) return false;
+        }
     }
 #endif
     return true;

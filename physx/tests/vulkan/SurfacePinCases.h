@@ -18,7 +18,8 @@ static void setupPinnedSurfaceScene(PxSceneDesc& desc,PxU32 mode,PxU32 kind)
     desc.solverType=(mode&1)?PxSolverType::eTGS:PxSolverType::ePGS;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
 }
-static bool setupPinnedSurface(PxPhysics& sdk,PxDeformableSurface& actor,PxScene& scene,PxU32 mode,PxVec4* state,PxU32 kind)
+static bool setupPinnedSurface(PxPhysics& sdk,PxDeformableSurface& actor,PxScene& scene,PxU32 mode,PxVec4* state,PxU32 kind,
+                               float meshOffsetX=0.f)
 {
     const bool grid=usesSurfaceGrid(kind);
     const PxU32 n=grid?25u:3u;
@@ -33,6 +34,7 @@ static bool setupPinnedSurface(PxPhysics& sdk,PxDeformableSurface& actor,PxScene
             indices[w++]=i+1; indices[w++]=i+6; indices[w++]=i+5;
         }
     }
+    if(meshOffsetX!=0) for(PxU32 i=0;i<n;++i) points[i].x+=meshOffsetX;
     PxTriangleMeshDesc meshDesc;
     meshDesc.points.data=points;
     meshDesc.points.stride=sizeof(PxVec3);

@@ -101,15 +101,20 @@ bool makeVolume(PxPhysics& sdk,World& w,Snapshot& s,float friction)
     return true;
 }
 
-bool simulate(World& w,Context& ctx,Snapshot& s,Trace& trace,PxU32 frame,PxU32 mode)
+enum class ContactCheck { Rise, UniformFall, LocalImpact };
+bool simulate(World& w,Context& ctx,Snapshot& s,Trace& trace,PxU32 frame,PxU32 mode,ContactCheck check=ContactCheck::Rise)
 {
     PxU32 status=0;
     if(!w.scene->simulate(1.f/64.f) || !w.scene->fetchResults(true,&status) || status ||
        !s.transfer(ctx,w,false) || !s.report(w)) return false;
     if(!frame)
     {
-        std::printf("Mode %u first vy link %.9g volume %.9g\n",mode,((mode&4)?w.child:w.root)->getLinearVelocity().y,s.volume[4].y);
-        if((mode&2) && !(s.volume[4].y>0.f)) return false;
+        const float vy=s.volume[4].y;
+        std::printf("Mode %u first vy link %.9g volume %.9g\n",mode,((mode&4)?w.child:w.root)->getLinearVelocity().y,vy);
+        if((mode&2) && check==ContactCheck::Rise && !(vy>0.f)) return false;
+        const bool uniform=vy==s.volume[5].y && vy==s.volume[6].y && vy==s.volume[7].y;
+        if(check==ContactCheck::UniformFall && (!uniform || !(vy<0.f))) return false;
+        if(check==ContactCheck::LocalImpact && uniform) return false;
     }
     if(!trace.compare(s.volume,16,frame,"volume") || !trace.compare(s.reports,2,frame,"reports")) return false;
     return compareLinkBodies(w,trace,frame);

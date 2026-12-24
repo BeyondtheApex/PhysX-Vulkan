@@ -23,6 +23,18 @@ python -I Validate.py
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
 
+格式 96 加入 volume_link_filter 对照，并复用原版参考单独测试 volume_link_filter_rebind、surface_link_contact_rebind。过滤器覆盖动态刚体、根和子连杆、重复屏蔽、释放与重新加入。
+
+格式 95 加入 surface_link_upload 的 20 个模式。按原版分别记录预平移网格与同一位置通过数组上传的结果。另用 surface_link_rebind 检查移除两端、交换重插顺序与释放。
+
+格式 94 加入 surface_link_multi，包含共享布料顶点、多表面及运动学刚体。
+
+格式 93 加入 surface_particle_link，测试关节树、布料与粒子系统双向反馈。
+
+格式 92 加入 volume_particle_link，测试体积、粒子与连杆。原版普通模式用于正式判定，另见 VolumeParticleEventDiagnostic.md。
+
+格式 91 加入 aggregate，比较事件、角色状态、组内碰撞和环境编号。
+
 格式 90 要求体积与粒子溢出后同场重试，两种求解器的后续 16 帧与全新场景逐位比较。
 
 格式 89 加入 `surface_link_contact.exe` 和 `surface-link-contact-v1.ref`。布料与关节树连杆接触、元素过滤。

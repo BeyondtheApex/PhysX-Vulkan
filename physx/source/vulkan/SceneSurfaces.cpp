@@ -657,17 +657,18 @@ struct SceneSurfaces::Group : PxUserAllocated
         }
         // A rigid driver can touch several surfaces. Count all its active
         // constraints before computing any response from the shared snapshot.
-        if(island && !island->snapshot()) return false;
+        const bool staged=systems && systems->hasLinks && island && island->hasLinks();
+        if(island && !island->snapshot(true,staged)) return false;
         for(auto* f:frames) f->solver->simulation.countPins(cmd);
         bool applied=false;
         for(auto* f:frames) applied|=f->solver->simulation.solvePins(cmd);
         if(applied)
         {
-            island->applyAnchors();
-            if(!island->refresh()) return false;
+            island->applyAnchors(staged);
+            if(!island->snapshot(false,island->hasLinks())) return false;
         }
         for(auto* f:frames) f->solver->simulation.applyPins(cmd);
-        if(island) island->apply();
+        if(island) island->apply(staged && !applied);
         if(systems && !systems->fem.empty() && pool->particles.active())
         {
             surfaceSync(cmd);
@@ -836,10 +837,14 @@ bool SceneSurfaces::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,bo
 }
 bool SceneSurfaces::iterate(PxU32 index)
 {
-    // Match PxgCudaSolverCore and PxgTGSCudaSolverCore ordering. The volume
-    // snapshots the velocities after the surface has applied its impulses.
-    if(coupledParticles && !coupledParticles->projectFem(index)) return false;
-    if(index<positionIterations() &&
+    // Particle, cloth and volume share one articulation velocity snapshot.
+    // Cloth only runs on position iterations. The first active FEM pass
+    // propagates the accumulated particle and FEM impulses together.
+    const bool clothStep=index<positionIterations();
+    const bool staged=coupledParticles && coupledParticles->hasLinks && activeBridge && activeBridge->hasLinks() &&
+                      (clothStep || (coupledVolumes && coupledVolumes->exchangesRigid()));
+    if(coupledParticles && !coupledParticles->projectFem(index,staged)) return false;
+    if(clothStep &&
        !(group?group->step(target,index,activeBridge):frame->step(target,index,activeBridge))) return false;
     if(coupledVolumes && !group->solveVolumes(target,index,*coupledVolumes)) return false;
     if(coupledParticles) coupledParticles->applyFem();

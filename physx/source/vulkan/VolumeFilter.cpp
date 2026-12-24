@@ -16,6 +16,12 @@
 namespace physx { namespace vk {
 namespace {
 constexpr PxU32 wildcard=PX_MAX_NB_DEFORMABLE_VOLUME_TET;
+bool rigidEndpoint(const PxActor& actor)
+{
+    const auto type=actor.getConcreteType();
+    return type==PxConcreteType::eRIGID_STATIC || type==PxConcreteType::eRIGID_DYNAMIC ||
+           type==PxConcreteType::eARTICULATION_LINK;
+}
 bool invalid(const char* reason)
 {
     PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Vulkan element filter: %s",reason);
@@ -141,9 +147,7 @@ static PxDeformableElementFilter* createSurfaceFilter(const PxDeformableElementF
     const bool pair=other && other->getConcreteType()==PxConcreteType::eDEFORMABLE_SURFACE;
     auto* volume=other && other->getConcreteType()==PxConcreteType::eDEFORMABLE_VOLUME?
         static_cast<NpDeformableVolume*>(other):nullptr;
-    if(!other || (!pair && !volume && ((other->getConcreteType()!=PxConcreteType::eRIGID_STATIC &&
-       other->getConcreteType()!=PxConcreteType::eRIGID_DYNAMIC &&
-       other->getConcreteType()!=PxConcreteType::eARTICULATION_LINK) ||
+    if(!other || (!pair && !volume && (!rigidEndpoint(*other) ||
        data.groupElementCounts[1-side].count || data.groupElementIndices[1-side].count)))
     {
         invalid("Expected a surface, volume or rigid endpoint without rigid element indices.");
@@ -375,8 +379,7 @@ PxDeformableElementFilter* createVolumeFilter(const PxDeformableElementFilterDat
     PxU32 rigidSide=0;
     for(PxU32 i=0;i<2;++i)
     {
-        if(data.actor[i] && (data.actor[i]->getConcreteType()==PxConcreteType::eRIGID_STATIC ||
-                             data.actor[i]->getConcreteType()==PxConcreteType::eRIGID_DYNAMIC))
+        if(data.actor[i] && rigidEndpoint(*data.actor[i]))
         {
             if(rigid || data.groupElementCounts[i].count || data.groupElementIndices[i].count)
             {
@@ -446,9 +449,7 @@ PxDeformableElementFilter* createVolumeFilter(const PxDeformableElementFilterDat
 
 void orphanRigidFilters(PxRigidActor& endpoint)
 {
-    if(endpoint.getConcreteType()!=PxConcreteType::eRIGID_STATIC &&
-       endpoint.getConcreteType()!=PxConcreteType::eRIGID_DYNAMIC &&
-       endpoint.getConcreteType()!=PxConcreteType::eARTICULATION_LINK) return;
+    if(!rigidEndpoint(endpoint)) return;
     auto& actor=NpActor::getFromPxActor(endpoint);
     VolumeFilter* filter=nullptr;
     while(actor.getConnectors(NpConnectorType::eElementFilter,&filter,1))
@@ -495,6 +496,8 @@ bool markStaticFilters(NpDeformableVolume& actor,PxU32* faces)
 
 // Use the actor identity only on the host. A scene remove/reinsert can
 // replace its island node without changing its active element filters.
+// VolumeRigid::Shape::driverKey identifies each link separately, just
+// as the original PxNodeIndex includes the link ID as well as the tree.
 bool collectRigidFilters(NpDeformableVolume& actor,PxArray<RigidFilterPair>& list)
 {
     const auto& mesh=*static_cast<const Gu::BVTetrahedronMesh*>(actor.getCollisionMesh());
@@ -502,7 +505,7 @@ bool collectRigidFilters(NpDeformableVolume& actor,PxArray<RigidFilterPair>& lis
     const PxU32 count=mesh.getNbTetrahedrons();
     for(const auto* f:actor.vulkan().filters)
     {
-        if(!f->rigid || !f->bound || f->rigid->getConcreteType()!=PxConcreteType::eRIGID_DYNAMIC) continue;
+        if(!f->rigid || !f->bound || f->rigid->getConcreteType()==PxConcreteType::eRIGID_STATIC) continue;
         for(const auto& pair:f->pairs)
         {
             const PxU32 id=f->rigidSide?pair.first:pair.second;

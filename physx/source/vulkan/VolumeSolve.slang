@@ -110,7 +110,12 @@ void solve(uint at)
     float dn=max(-cn*mult,-old);
     float3 right=tangentAxis(n.xyz);
     float3 up=wedge(n.xyz,right);
-    float3 rt=wedge(arm,right),ru=wedge(arm,up);
+    // prepareFEMContacts uses PxComputeBasisVectors, which normalizes
+    // the second axis near Y. FEMCollision::initialize reconstructs it
+    // with a plain cross product for the linear velocity and impulse.
+    float3 preparedUp=up;
+    if(abs(n.y)>.9999f) preparedUp*=inverseLength(sqrt(sq(preparedUp)));
+    float3 rt=wedge(arm,right),ru=wedge(arm,preparedUp);
 #ifdef PX_VOLUME_DYNAMIC
     if(dynamic && !articulated)
     {
@@ -136,7 +141,7 @@ void solve(uint at)
             float2 rigidResponse=float2(sq(rt),sq(ru))+mass;
             if(articulated)
                 rigidResponse=float2(linkResponse(p.hull,p.mode,link,right,rt),
-                                     linkResponse(p.hull,p.mode,link,up,ru));
+                                     linkResponse(p.hull,p.mode,link,preparedUp,ru));
             float2 response=fma(refs.xx,rigidResponse,volumeTerm.xx);
             inverse=select(response>0,1.f/response,float2(0));
         }

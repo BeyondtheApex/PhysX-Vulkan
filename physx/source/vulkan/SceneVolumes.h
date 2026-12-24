@@ -57,6 +57,7 @@ public:
     void remove(NpDeformableVolume& actor);
     bool collect(IG::SimpleIslandManager&,PxsContext&,SceneSDF&);
     bool capture(NpScene&,PxDeformableVolume* const*,PxU32,bool tgs,bool substeps,float dt);
+    bool exchangesRigid() const { return exchange; }
     bool hasDynamics() const { return prepared && dynamic; }
     bool pending() const { return inFlight; }
     void iterations(PxU32& positions,PxU32& velocities) const

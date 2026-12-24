@@ -124,7 +124,7 @@ bool SurfaceSimulation::iterate(VkCommandBuffer cmd,const SurfaceTime& time,PxU3
     if(pins.attach(cmd))
     {
         island->applyAnchors();
-        if(!island->refresh()) return false;
+        if(!island->snapshot(false,island->hasLinks())) return false;
     }
     pins.apply(cmd);
     if(island) island->apply();
