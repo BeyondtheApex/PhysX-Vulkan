@@ -282,14 +282,26 @@ int main(int argc,char** argv)
                    std::fread(normal,sizeof(normal),1,file)!=1 || std::memcmp(before,normal,sizeof(before))) return 1;
             }
         }
-        const PxU32 source=(mode==16 || mode==17)?mode+2:mode;
-        if(std::fseek(file,long(source)*caseBytes,SEEK_SET)) return 1;
+        // Always compare the same trial against its unmodified CUDA trace.
+        if(std::fseek(file,long(mode)*caseBytes,SEEK_SET)) return 1;
 #endif
+        const PxU32 prior=results.over;
         ok=run(*sdk,*context,*cpu,file,mode,results,error);
+        if(results.over!=prior) std::printf("mode %u over=%u\n",mode,results.over-prior);
         if(!ok) std::printf("failed mode=%u\n",mode);
     }
 #ifndef TEST_CUDA
     ok=ok && std::fgetc(file)==EOF && !std::ferror(file);
+    // Separate semantic control. Pre-insertion and post-insertion disabling
+    // should remove the same contacts. Do not substitute this comparison
+    // for the two failed stock cases above.
+    Results disabled;
+    for(PxU32 i=0;ok && i<2;++i)
+        ok=!std::fseek(file,long(18+i)*caseBytes,SEEK_SET) &&
+           run(*sdk,*context,*cpu,file,16+i,disabled,error);
+    if(ok && disabled.checked==2*frames*words && !disabled.over)
+        std::printf("surface-particles disable control values=%u max=%.9g\n",disabled.checked,disabled.maximum);
+    else ok=false;
     Results retries;
     for(PxU32 i=0;ok && i<2;++i)
     {
