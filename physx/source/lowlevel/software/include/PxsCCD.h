@@ -479,6 +479,15 @@ public:
 	*/
 						void					updateCCDBegin();
 
+	// A prior pass hit something, but all shapes now move below the sweep
+	// threshold. No further updateCCD task will release their CCD records.
+	PX_FORCE_INLINE void finishStoppedSweep()
+	{
+		PX_ASSERT(miCCDPass && mSweepTotalHits && miCCDPass < mCCDMaxPasses);
+		mSweepTotalHits = 0;
+		updateCCDEnd();
+	}
+
 	/**
 	\brief Resets the CCD contact state in any contact managers that previously had a reported CCD touch. This must be called if CCD update is bypassed for a frame
 	*/

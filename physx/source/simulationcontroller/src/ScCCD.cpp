@@ -583,6 +583,13 @@ void Sc::Scene::ccdBroadPhase(PxBaseTask* continuation)
 		PX_PROFILE_STOP_CROSSTHREAD("Sim.ccdBroadPhaseComplete", mContextId);
 		mCCDContext->resetContactManagers();
 	}
+	else if(isUsingVulkanDynamics() && mCCDContext->getNumSweepHits())
+	{
+		// The next pass was cancelled before updateCCD could close the
+		// previous one. Detach mCCD before actors can leave the scene.
+		PX_ASSERT(!mNumFastMovingShapes);
+		mCCDContext->finishStoppedSweep();
+	}
 }
 
 void Sc::Scene::updateCCDSinglePass(PxBaseTask* continuation)

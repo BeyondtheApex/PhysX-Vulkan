@@ -110,6 +110,12 @@ def main():
         raise SystemExit("Unexpected volume_link_multi_hit reference size")
     if files["ref/surface-link-multi-hit-v1.ref"].stat().st_size != 38912:
         raise SystemExit("Unexpected surface_link_multi_hit reference size")
+    if files["ref/ccd-extended-v1.ref"].stat().st_size != 27648:
+        raise SystemExit("Unexpected ccd_extended reference size")
+    if files["ref/ccd-v1.ref"].stat().st_size != 29952:
+        raise SystemExit("Unexpected ccd reference size")
+    if files["ref/ccd-resident-v1.ref"].stat().st_size != 15360:
+        raise SystemExit("Unexpected ccd_resident reference size")
     devices = set()
     for program in REQUIRED_OUTPUT:
         if program == "compare":
@@ -226,7 +232,7 @@ def main():
                       ("volume-grid-stress-v1.ref", 7077888)):
         if files["ref/" + key].stat().st_size != size:
             raise SystemExit("Incomplete CUDA grid trace: " + key)
-    manifest = {"format": 99, "base": BASE, "candidate": candidate,
+    manifest = {"format": 102, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

@@ -2,6 +2,18 @@
 
 目标基线为 PhysX SDK 5.9.1 的 `4f5f47733d72bc0966af6b1e469eb76acbae7d69`。上游参考副本位于 `D:\physx\upstream\PhysX`，改动在 `D:\physx\engine` 的 `vulkan` 分支。范围覆盖原 CUDA 功能和既有接入语义。下面的验证记录只代表对应代码路径。
 
+## 公开场景增量与原版判定（验证格式 102）
+
+旧章节中的限制对应当时的构建。当前 [BroadPhase.slang](source/vulkan/BroadPhase.slang) 在 GPU 归并聚合体成员边界并展开候选对，覆盖成员变更和自碰。双求解器 8 组对原版 3,072 个分量逐位一致。独立 [统计接口与测量](tests/vulkan/ComputeProfile.zh-CN.md) 记录时间戳、显存和主机开销。混合场景已接入粒子、布料或体积及多关节树的双向作用、过滤和重新连接。粒子子连杆、表体接触和三方轨迹仍与原版有差异。验证脚本将原版差异与独立传播诊断分开记录，任一正式数值失败都会阻止通过。
+
+### 刚体连续碰撞
+
+[场景](source/physx/src/NpPhysics.cpp) 接受 eENABLE_CCD。Vulkan 运行粗筛、离散接触和动力学。和 CUDA 场景一样，扫掠、修改回调和多次命中由 SDK 的 ScCCD.cpp、PxsCCD.cpp 驱动。只请求扫掠的形状对不生成离散接触。上游 Sc::Scene::ccdBroadPhase 在前次命中、下次所有形状均低于速度阈值时直接结束，跳过 PxsCCDContext::updateCCDEnd。此时 mCCD 指针未解除，ScPipeline.cpp 中 finalizationPhase 也拿不到这次更新。Vulkan 仅在该提前停止分支调用 finishStoppedSweep，按零后续命中完成清理。
+
+[CcdClient.cpp](tests/vulkan/CcdClient.cpp) 以 1/64 秒步长令球从 x=-2、速度 384 撞半厚 0.0625 的墙。球半径 0.125，零恢复、无外力时应停在 -0.1875。原版模式 328、329 在后两帧回调仍给出 x=4 的扫掠终点。只将位姿或速度写回同值就不再重复。两次未改 CUDA 输出哈希相同。基础 26 组 7,488 项逐位一致，扩展 24 组 18/6,912 和状态 12 组 68/3,840 超 1e-6。Vulkan 确认停止后不再扫掠，并在每次碰撞后立即释放并重建刚体，PGS 和 TGS 各循环四次。单独保留原版差异，建议采用正确的停止语义，尚未豁免原版验收。
+
+独立诊断用原版 Ninja 构建的其余对象和原版 PhysXGpu.dll，仅在 ScCCD.cpp 对上述分支也调用 finishStoppedSweep，重新链接私有 PhysX_64.dll。三组 18,240 项与 Vulkan 逐位一致。本机脚本 out/triple/diag.py 及产物 out/triple/diag3 只供定位，不能作为验证包输入。
+
 ## 其他 Windows 显卡离线验证
 
 先在干净提交上运行下方完整 CUDA 对照和独立 Vulkan 构建，再在工作区根目录执行以下命令。打包脚本读取当前工作树版本与已有构建产物，不能仅凭 Git 提交号证明二进制来源。切换分支或修改测试后务必重建并更新参考文件。

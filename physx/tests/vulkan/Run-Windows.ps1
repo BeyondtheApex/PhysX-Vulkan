@@ -240,6 +240,9 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_VULKAN_REBIND') SurfaceLinkContactClient surface_link_contact_rebind surface-link-contact-v1.ref 181248 }
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_FEM_LINK_MULTI_HIT') VolumeLinkFilterClient volume_link_multi_hit volume-link-multi-hit-v1.ref 53248
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_FEM_LINK_MULTI_HIT') SurfaceLinkContactClient surface_link_multi_hit surface-link-multi-hit-v1.ref 38912
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CCD_EXTENDED') CcdClient ccd_extended ccd-extended-v1.ref 27648
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags CcdClient ccd ccd-v1.ref 29952
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CCD_RESIDENT') CcdClient ccd_resident ccd-resident-v1.ref 15360
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248

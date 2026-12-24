@@ -61,5 +61,5 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 int main(int argc,char** argv)
 {
     const PxU32 modes[]={0,1,2,3,6,7,14,15,30,31,46,47};
-    return linkMain(argc,argv,"VolumeLink",modes,run);
+    return sceneTraceMain(argc,argv,"VolumeLink",modes,run);
 }

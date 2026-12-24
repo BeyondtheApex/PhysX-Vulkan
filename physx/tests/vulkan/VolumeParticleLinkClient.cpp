@@ -59,5 +59,5 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 int main(int argc,char** argv)
 {
     const PxU32 modes[]={0,1,2,3,6,7,14,15,22,23,70,71,86,87,150,151};
-    return linkMain(argc,argv,"VolumeParticleLink",modes,run);
+    return sceneTraceMain(argc,argv,"VolumeParticleLink",modes,run);
 }

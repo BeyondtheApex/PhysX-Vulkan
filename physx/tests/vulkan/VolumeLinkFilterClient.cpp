@@ -111,7 +111,7 @@ int main(int argc,char** argv)
 {
 #ifdef TEST_FEM_LINK_MULTI_HIT
     const PxU32 modes[]={2,3,6,7,2|Root,3|Root,6|Child,7|Child};
-    return linkMain(argc,argv,"VolumeLinkMultiHit",modes,run);
+    return sceneTraceMain(argc,argv,"VolumeLinkMultiHit",modes,run);
 #else
     const PxU32 modes[]={
         2|Root,3|Root,6|Child,7|Child,6|Root,7|Root,
@@ -119,6 +119,6 @@ int main(int argc,char** argv)
         278|Dynamic,279|Dynamic,278|Child,279|Child,278|Child|Dynamic,279|Child|Dynamic,
         6|Child|Duplicate,7|Child|Duplicate,278|Child|Dynamic|Duplicate,279|Child|Dynamic|Duplicate
     };
-    return linkMain(argc,argv,"VolumeLinkFilter",modes,run);
+    return sceneTraceMain(argc,argv,"VolumeLinkFilter",modes,run);
 #endif
 }

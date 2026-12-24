@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include "FemLinkShared.h"
+#include "SceneTrace.h"
 
 namespace {
 PxFilterFlags notify(PxFilterObjectAttributes,PxFilterData,PxFilterObjectAttributes,PxFilterData,
@@ -118,5 +118,5 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 int main(int argc,char** argv)
 {
     const PxU32 modes[]={0,1,2,3,4,5,6,7};
-    return linkMain(argc,argv,"Aggregate",modes,run);
+    return sceneTraceMain(argc,argv,"Aggregate",modes,run);
 }

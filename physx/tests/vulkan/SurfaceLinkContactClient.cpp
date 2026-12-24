@@ -137,17 +137,17 @@ int main(int argc,char** argv)
 {
 #ifdef TEST_FEM_LINK_MULTI_HIT
     const PxU32 modes[]={2,3,6,7,2050,2051,2054,2055};
-    return linkMain(argc,argv,"SurfaceLinkMultiHit",modes,run);
+    return sceneTraceMain(argc,argv,"SurfaceLinkMultiHit",modes,run);
 #elif defined(TEST_SURFACE_LINK_MULTI)
     const PxU32 modes[]={SharedVertex|130,SharedVertex|131,SharedVertex|2178,SharedVertex|2179,
                          SharedVertex|2182,SharedVertex|2183,SecondSurface|2,SecondSurface|3,
                          SecondSurface|10,SecondSurface|11,SecondSurface|2050,SecondSurface|2051,
                          Kinematic|274,Kinematic|275,Kinematic|82,Kinematic|83,
                          ThirdLink|DisableSelf|130,ThirdLink|DisableSelf|131,ThirdLink|130,ThirdLink|131};
-    return linkMain(argc,argv,"SurfaceLinkMulti",modes,run);
+    return sceneTraceMain(argc,argv,"SurfaceLinkMulti",modes,run);
 #else
     const PxU32 modes[]={0,1,2,3,6,7,14,15,38,39,46,47,18,19,82,83,130,131,274,275,518,519,642,643,
                          1031,1039,2050,2051,2054,2055,2178,2179,2182,2183,6150,6151};
-    return linkMain(argc,argv,"SurfaceLinkContact",modes,run);
+    return sceneTraceMain(argc,argv,"SurfaceLinkContact",modes,run);
 #endif
 }

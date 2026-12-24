@@ -680,8 +680,16 @@ bool SceneDynamics::collide()
         }
         if(!(u.mFlags&PxcNpWorkUnitFlag::eDETECT_DISCRETE_CONTACT))
         {
-            fail("unsupported contact flags",u.mFlags);
-            return false;
+            if(!(u.mFlags&PxcNpWorkUnitFlag::eDETECT_CCD_CONTACTS))
+            {
+                fail("unsupported contact flags",u.mFlags);
+                return false;
+            }
+            // A sweep-only pair has no discrete manifold. As in the CUDA
+            // scene, Sc::Scene::updateCCDMultiPass owns its contact report.
+            firstSolver[i]=PX_MAX_U32;
+            bucket.outputs[i]={};
+            continue;
         }
         const bool flip=isSurface(u.getGeomType0());
         if(u.mFlags&PxcNpWorkUnitFlag::eMODIFIABLE_CONTACT) ++candidates;
