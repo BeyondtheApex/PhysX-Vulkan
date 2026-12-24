@@ -61,6 +61,7 @@ bool transfer(Direct& api,Trace& trace,PxU32 frame,bool spring,bool cable)
 
 bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trace)
 {
+    const bool driveMotion=bool(mode&32);
     World w;
     PxSceneDesc desc(sdk.getTolerancesScale());
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS|PxSceneFlag::eENABLE_BODY_ACCELERATIONS|PxSceneFlag::eDISABLE_SLEEPING;
@@ -79,7 +80,7 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     w.tree=sdk.createArticulationReducedCoordinate();
     if(!w.scene || !w.tree) return false;
     const bool fixed=bool(mode&2);
-    const bool tendon=mode>=8;
+    const bool tendon=!driveMotion && mode>=8;
     const bool cable=tendon && mode>=12;
     const bool spring=tendon && (mode<12 || mode>=16);
     w.tree->setArticulationFlag(PxArticulationFlag::eFIX_BASE,fixed);
@@ -94,9 +95,17 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
         link->setAngularDamping(0);
     }
     auto* joint=tip->getInboundJoint();
-    joint->setJointType(tendon?PxArticulationJointType::eREVOLUTE:PxArticulationJointType::ePRISMATIC);
-    joint->setMotion(tendon?PxArticulationAxis::eSWING2:PxArticulationAxis::eY,PxArticulationMotion::eFREE);
+    const bool revolute=driveMotion?bool(mode&8):tendon;
+    const auto axis=revolute?PxArticulationAxis::eSWING2:PxArticulationAxis::eY;
+    joint->setJointType(revolute?PxArticulationJointType::eREVOLUTE:PxArticulationJointType::ePRISMATIC);
+    joint->setMotion(axis,PxArticulationMotion::eFREE);
     joint->setParentPose(PxTransform(PxVec3(1,0,0)));
+    if(driveMotion)
+    {
+        joint->setDriveParams(axis,PxArticulationDrive(8,1,10));
+        joint->setDriveTarget(axis,.25f);
+        joint->setJointVelocity(axis,.5f);
+    }
     if(spring)
     {
         auto* f=w.tree->createFixedTendon();
@@ -137,8 +146,31 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
         if(counts.maxFixedTendons!=PxU32(spring) || counts.maxSpatialTendons!=PxU32(cable) ||
            (spring && counts.maxFixedTendonJoints!=2) || (cable && counts.maxSpatialTendonAttachments!=2)) return false;
     }
-    for(PxU32 frame=0;frame<5;++frame)
+    for(PxU32 frame=0;frame<(driveMotion?7u:5u);++frame)
     {
+        auto read=[&](auto type,PxU32 floats,const char* label)
+        {
+            Payload p={};
+            if(!api.invoke(p,type)) return false;
+            PxVec4 v[16];
+            std::memcpy(v,p.data,sizeof(v));
+            return trace.compare(v,(floats+3)/4,frame,label);
+        };
+        if(driveMotion)
+        {
+            // Let the solver carry the drive through every step, including
+            // a change of mass frame. No Direct writes or inverse dynamics.
+            if((mode&4) && frame==2)
+                tip->setCMassLocalPose(PxTransform(PxVec3(0,.125f,0),PxQuat(.5f,.5f,.5f,.5f)));
+            if((frame && !step()) || !read(Read::eJOINT_TARGET_POSITION,1,"tp") ||
+               !read(Read::eJOINT_TARGET_VELOCITY,1,"tv") || !read(Read::eJOINT_FORCE,1,"force") ||
+               !read(Read::eJOINT_POSITION,1,"pos") || !read(Read::eLINK_INCOMING_JOINT_FORCE,12,"incoming") ||
+               !read(Read::eROOT_GLOBAL_POSE,7,"root") || !read(Read::eLINK_GLOBAL_POSE,14,"links") ||
+               !read(Read::eJOINT_VELOCITY,1,"jv") || !read(Read::eJOINT_ACCELERATION,1,"ja") ||
+               !read(Read::eLINK_LINEAR_ACCELERATION,6,"la") || !read(Read::eLINK_LINEAR_VELOCITY,6,"lin") ||
+               !read(Read::eLINK_ANGULAR_VELOCITY,6,"ang")) return false;
+            continue;
+        }
         if(!tendon && frame==1)
         {
             if(mode&4) w.tree->setArticulationFlag(PxArticulationFlag::eFIX_BASE,fixed);
@@ -152,14 +184,6 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
         if(!tendon && frame==4) w.tree->setArticulationFlag(PxArticulationFlag::eFIX_BASE,fixed);
         if(frame>=3 && !step()) return false;
         if(tendon && !transfer(api,trace,frame,spring,cable)) return false;
-        auto read=[&](auto type,PxU32 floats,const char* label)
-        {
-            Payload p={};
-            if(!api.invoke(p,type)) return false;
-            PxVec4 v[16];
-            std::memcpy(v,p.data,sizeof(v));
-            return trace.compare(v,(floats+3)/4,frame,label);
-        };
         if(!read(Read::eROOT_GLOBAL_POSE,7,"root") || !read(Read::eLINK_GLOBAL_POSE,14,"links") ||
            !read(Op::eMASS_MATRICES,49,"M") ||
            !read(Op::eGRAVITY_COMPENSATION,7,"g") ||
@@ -175,6 +199,11 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 }
 int main(int argc,char** argv)
 {
+#ifdef TEST_ARTICULATION_DRIVE_MOTION
+    const PxU32 modes[]={32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47};
+    return sceneTraceMain(argc,argv,"Articulation drives",modes,run);
+#else
     const PxU32 modes[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19};
     return sceneTraceMain(argc,argv,"Articulation state",modes,run);
+#endif
 }
