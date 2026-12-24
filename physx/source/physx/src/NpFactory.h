@@ -233,6 +233,8 @@ public:
 				void									onActorRelease(PxActor*);
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 				void									trackVulkanActor(PxActor*);
+				void									trackVulkanFilter(PxDeformableElementFilter*);
+				void									untrackVulkanFilter(PxDeformableElementFilter*);
 #endif
 				void									onConstraintRelease(PxConstraint*);
 				void									onAggregateRelease(PxAggregate*);
@@ -264,6 +266,8 @@ private:
 				PxCoalescedHashSet<PxShape*>					mShapeTracking;
 #if PX_SUPPORT_GPU_PHYSX
 				PxHashSet<PxDeformableAttachment*>		mAttachmentTracking;
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 				PxHashSet<PxDeformableElementFilter*>	mElementFilterTracking;
 #endif
 #if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)

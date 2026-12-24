@@ -21,8 +21,22 @@ static bool testVolumeActor(PxPhysics& physics,PxVulkanContext& context,const ch
     auto* mat=physics.createDeformableVolumeMaterial(900,.25f,.1f);
     auto* replacement=physics.createDeformableVolumeMaterial(800,.3f,.2f);
     PxShape* shape=nullptr;
+    PxDeformableElementFilter* retained=nullptr;
+    PxDeformableElementFilter* temporary=nullptr;
     const auto run=[&](){
         if(!asset || !actor || !other || !mat || !replacement) return false;
+        // Create before attaching a mesh, with non-contiguous caller data.
+        // The SDK must retain the indices independently of these arrays.
+        PxU32 groups[]={2,99,1,99},one[]={1,99,1,99},ids[]={0,99,1,99,2,99};
+        PxDeformableElementFilterData descFilter;
+        descFilter.actor[0]=descFilter.actor[1]=actor;
+        descFilter.groupElementCounts[0]={groups,8,2};
+        descFilter.groupElementCounts[1]={one,8,2};
+        descFilter.groupElementIndices[0]={ids,8,3};
+        descFilter.groupElementIndices[1]={ids+2,8,2};
+        retained=physics.createDeformableElementFilter(descFilter);
+        if(!retained || retained->getConcreteType()!=PxConcreteType::eDEFORMABLE_ELEMENT_FILTER) return false;
+        ids[0]=PX_MAX_U32;
         const auto& fixed=static_cast<const PxDeformableVolume&>(*actor);
         VkDescriptorBufferInfo range={};
         if(actor->getShape() || actor->getSimulationMesh() || fixed.getCollisionMesh() || actor->getScene() ||
@@ -146,6 +160,16 @@ static bool testVolumeActor(PxPhysics& physics,PxVulkanContext& context,const ch
         if(PxGetVulkanVolumeStressBuffer(*actor,lastStress,singular)) return false;
         for(PxU32 step=0;step<8;++step)
         {
+            if(step==4)
+            {
+                descFilter.groupElementCounts[0]={one,8,2};
+                descFilter.groupElementCounts[1]={};
+                descFilter.groupElementIndices[0]={ids+2,8,2};
+                descFilter.groupElementIndices[1]={};
+                temporary=physics.createDeformableElementFilter(descFilter);
+                if(!temporary) return false;
+            }
+            if(step==6) PX_RELEASE(temporary);
             if(step==1 || step==4) actor->setDeformableBodyFlag(PxDeformableBodyFlag::eDISABLE_SELF_COLLISION,step==1);
             if(step==2) replacement->setPoissons(.5f);
             if(step==3) replacement->setPoissons(.3f);
@@ -181,13 +205,18 @@ static bool testVolumeActor(PxPhysics& physics,PxVulkanContext& context,const ch
     };
     const bool passed=run();
     if(expected) *expected=nullptr;
+    PX_RELEASE(temporary);
     PX_RELEASE(other);
+    PxActor *first=actor,*second=actor;
     PX_RELEASE(actor);
+    if(retained) retained->getActors(first,second);
+    PX_RELEASE(retained);
     PX_RELEASE(shape);
     PX_RELEASE(asset);
     PX_RELEASE(mat);
     PX_RELEASE(replacement);
-    if(!passed || physics.getNbShapes()!=shapes || physics.getNbDeformableVolumeMaterials()!=materials) return false;
+    if(!passed || first || second || physics.getNbShapes()!=shapes || physics.getNbDeformableVolumeMaterials()!=materials) return false;
+    std::puts("Public volume filter lifetime: strided groups, wildcard, live edits and actor release passed");
     std::puts("Public Vulkan volume: 16 dirty masks, four device views, child mesh and shape lifetime passed");
     return true;
 }

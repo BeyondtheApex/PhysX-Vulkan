@@ -164,7 +164,7 @@ void solve(uint raw,uint dst)
     float speed=inner(rel,normal);
     float3 tanDir=fma(-speed.xxx,normal,rel);
     float linear=sqrt(sq(tanDir));
-    if(linear>0) tanDir*=1.f/linear;
+    if(linear>0) tanDir*=inverseLength(linear);
     float projected=speed;
     if(p.tgs==0)
     {
@@ -183,7 +183,9 @@ void solve(uint raw,uint dst)
     if(!all(isfinite(accumulated)) || !isfinite(err)) { fail(0x400000); return; }
     if(dn!=0 || df!=0)
     {
-        float3 shift=fma(-normal,dn.xxx,tanDir*df);
+        // Round the normal contribution first. Fusing the opposite
+        // product changes the next iteration's tangential displacement.
+        precise float3 shift=fma(tanDir,df.xxx,-normal*dn);
         if(p.tgs!=0) shift*=p.bias;
         shift*=p.dt;
         contribute(a,wa,shift);

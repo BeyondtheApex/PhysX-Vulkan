@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 float inner(float3 a,float3 b) { return fma(a.z,b.z,fma(a.x,b.x,a.y*b.y)); }
 float sq(float3 v) { return inner(v,v); }
+// Keep sqrt rounded before taking its reciprocal, as in PxVec3::normalize.
+// Folding the two operations into rsqrt perturbs contact normals and friction.
+// A nonzero sqrt of an FP32 squared length is always above FLT_MIN.
+float inverseLength(float magnitude) { return 1.f/max(magnitude,1.17549435e-38f); }
 float3 wedge(float3 a,float3 b)
 {
     precise float3 sub=a.zxy*b.yzx;

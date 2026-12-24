@@ -78,7 +78,7 @@ bool query(float3 x,uint4 ids,uint base,uint mask,out Hit hit)
     {
         if(projection<=0) return false;
         hit.dist=sqrt(hit.dist);
-        if(hit.dist>0) v*=1.f/hit.dist;
+        if(hit.dist>0) v*=inverseLength(hit.dist);
         if(inner(hit.normal,v)>.707f) hit.normal=v;
     }
     return hit.dist<distanceLimit();

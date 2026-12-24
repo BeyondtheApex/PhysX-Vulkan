@@ -2,6 +2,7 @@
 #pragma once
 #include "SceneVolumeStress.h"
 #include "VolumeResponse.h"
+#include "VolumeFilter.h"
 #include "VolumeSelf.h"
 
 namespace physx { namespace vk {
@@ -14,6 +15,8 @@ class SceneVolumeContacts
     VolumeResponse::Push params={};
     Buffer data,model,contacts,upload;
     bool active=false,dirty=true;
+    PxU64 revision=0;
+    PxArray<VolumeFilterPair> pairs;
 
     // Static surface tags, simulation indices, friction and cooked remaps.
     // No simulation state is read back to construct the contact stream.
@@ -30,7 +33,10 @@ class SceneVolumeContacts
         if(!ids || !mesh.mGRB_tetraSurfaceHint || !aux.mCollisionSurfaceVertsHint ||
            !aux.mCollisionSurfaceVertToTetRemap || !ends || !entries || ends[c-1]!=params.entries ||
            !aux.matchesCollision(mesh)) return false;
-        if(!upload.handle && !upload.create(detect.ctx,4ull*(m+c)+model.size,true)) return false;
+        static_assert(sizeof(VolumeFilterPair)==8,"packed volume filter");
+        const PxU64 size=4ull*(m+c)+model.size+8ull*query.pairs;
+        if(upload.handle && upload.size!=size) upload.destroy(detect.device);
+        if(!upload.handle && !upload.create(detect.ctx,size,true)) return false;
         auto* dst=static_cast<PxU32*>(upload.mapped);
         for(PxU32 i=0;i<m;++i)
         {
@@ -64,6 +70,7 @@ class SceneVolumeContacts
             if(entries[i]>=t) return false;
             dst[i]=entries[i];
         }
+        if(query.pairs) std::memcpy(dst+params.entries,pairs.begin(),8ull*query.pairs);
         return true;
     }
 public:
@@ -81,10 +88,16 @@ public:
         active=!(core.bodyFlags&PxDeformableBodyFlag::eDISABLE_SELF_COLLISION) &&
                !(core.bodyFlags&PxDeformableBodyFlag::eKINEMATIC);
         if(!active) return true;
+        if(revision!=actor.vulkan().filterRevision)
+        {
+            if(!collectVolumeFilters(actor,pairs)) return false;
+            revision=actor.vulkan().filterRevision;
+            dirty=true;
+        }
         const auto& sim=*actor.getSimulationMesh();
         const auto& aux=*static_cast<const Gu::DeformableVolumeAuxData*>(actor.getDeformableVolumeAuxData());
         const float f=core.selfCollisionFilterDistance;
-        query={tree.vertexCount(),tree.tetCount(),tree.nodeCount(),tree.slotCount(),0,0,capacity,1,
+        query={tree.vertexCount(),tree.tetCount(),tree.nodeCount(),tree.slotCount(),pairs.size(),0,capacity,1,
                0,f*f,core.selfCollisionStressTolerance};
         params={sim.getNbVertices(),sim.getNbTetrahedrons(),query.vertices,query.tets,aux.mTetsRemapSize,
                 0,0,0,0,actor.getShape()->getRestOffset(),0,0};
@@ -92,6 +105,7 @@ public:
             return size<=detect.ctx.properties.limits.maxStorageBufferRange &&
                    (buffer.handle?buffer.size==size:buffer.create(detect.ctx,size,false));
         };
+        if(data.handle && data.size!=detect.inputBytes(query)) data.destroy(detect.device);
         if(!allocate(data,detect.inputBytes(query)) || !allocate(model,response.inputBytes(params)) ||
            !allocate(contacts,response.bufferBytes(params))) return false;
         return !dirty || stage(actor,materials,count);
@@ -112,6 +126,7 @@ public:
         {
             copy(upload,0,data,32*m,4*(m+c));
             copy(upload,4*(m+c),model,0,model.size);
+            if(query.pairs) copy(upload,4*(m+c)+model.size,data,36*m+8*c,8ull*query.pairs);
         }
         copy(next,32ull*params.n,data,0,16*m);
         copy(*rest,0,data,16*m,16*m);

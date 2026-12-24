@@ -242,14 +242,31 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
     };
     if(self)
     {
+        struct FilterOwner
+        {
+            PxDeformableElementFilter* first=nullptr;
+            PxDeformableElementFilter* duplicate=nullptr;
+            ~FilterOwner(){ PX_RELEASE(duplicate); PX_RELEASE(first); }
+        } filters;
+        if(mode>=40)
+        {
+            filters.first=createSelfFilter(sdk,*body.actor,(mode&4)!=0);
+            filters.duplicate=createSelfFilter(sdk,*body.actor,(mode&4)!=0);
+            if(!filters.first || !filters.duplicate || filters.first==filters.duplicate) return false;
+            PxActor *a=nullptr,*b=nullptr;
+            filters.first->getActors(a,b);
+            if(a!=body.actor || b!=body.actor) return false;
+        }
         for(PxU32 f=1;f<=info[5];++f)
         {
+            if(f==3) PX_RELEASE(filters.duplicate);
+            if(f==5) PX_RELEASE(filters.first);
             if(!stream.read(reinterpret_cast<char*>(truth.data()),truth.size()*4) || !publicFrame(f)) return false;
-            if(f==1)
+            if(f==1 || (mode>=40 && f==5))
             {
                 float speed=0;
                 for(PxU32 j=0;j<n;++j) speed=PxMax(speed,PxAbs(publicState[n+j].z));
-                if((speed>.001f)!=((mode&4)==0)) return false;
+                if((speed>.001f)!=(mode>=40?f==5:(mode&4)==0)) return false;
             }
         }
         std::printf("Volume public self mode %u max %.9g reports %.9g\n",mode,publicPeak,reportPeak);
@@ -384,6 +401,14 @@ static bool volumeCooked(PxPhysics& physics,vk::Context& ctx,const std::string& 
     for(auto* source:{&self,&selfReports})
         if(source->peek()!=std::char_traits<char>::eof() || source->bad()) return false;
     std::puts("Volume public self: 128 CUDA frames, 12288 dynamic components, 1024 reports and rest filtering passed");
+    std::ifstream filters(directory+"volume-filter-v1.ref",std::ios::binary);
+    std::ifstream filterReports(directory+"volume-filter-reports-v1.ref",std::ios::binary);
+    for(PxU32 mode=40;mode<=46;mode+=2)
+        if(!volumeCookedCase(physics,ctx,filters,filterReports,mode,table)) return false;
+    if(filters.tellg()!=67680 || filterReports.tellg()!=4096) return false;
+    for(auto* source:{&filters,&filterReports})
+        if(source->peek()!=std::char_traits<char>::eof() || source->bad()) return false;
+    std::puts("Volume filters: 128 CUDA frames, pairs, wildcard, duplicate and release passed");
     std::ifstream dense(directory+"volume-grid-v1.ref",std::ios::binary);
     std::ifstream gridReports(directory+"volume-grid-reports-v1.ref",std::ios::binary);
     std::ifstream tensors(directory+"volume-grid-stress-v1.ref",std::ios::binary);

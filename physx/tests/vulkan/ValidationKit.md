@@ -25,6 +25,8 @@ python -I Validate.py
 
 格式 29 新增 `volume-response-v1.ref`、`volume-self-v1.ref` 和 `volume-self-reports-v1.ref`。`Volume response` 核对 2,410 个 CUDA 自碰撞接触、映射、两类求解器各两轮冲量和顶点修正，检查容量不足和重试。`Volume public self` 对照指定静止过滤距离前后的 128 帧、12,288 个动态分量和 1,024 项报告。绝对误差上限为 `1e-5`。
 
+同一格式包含 `volume-filter-v1.ref` 和 `volume-filter-reports-v1.ref`。`Volume filters` 核对另外 128 帧。每组先过滤，再释放重复副本，最后移除剩余过滤器并恢复接触。`Public volume filter lifetime` 另测在挂接形状前创建、步幅为 8 字节的组、场景中编辑及先释放体积。
+
 要求 `Volume tree` 对照 `volume-tree-v1.ref`，16 位和 32 位索引各执行 12 帧，逐项核对 43 个打包节点、685 个子槽、根边界和两项推测式 CCD 距离。另测环、重复子节点、区间重叠、非法顶点及非有限坐标恢复。
 
 要求 `Volume grid` 对照 `volume-grid-v1.ref`、`volume-grid-reports-v1.ref` 和 `volume-grid-stress-v1.ref`。碰撞与仿真网格各 3,072 个四面体，PGS 和 TGS 共 64 帧，位置速度和碰撞顶点 559,872 个分量、512 项报告及 1,769,472 个张量分量，要求有限且绝对误差不超过 `1e-5`。

@@ -7,6 +7,7 @@ class NpDeformableVolume;
 namespace Sc { class Scene; }
 namespace vk {
 class VolumeElement;
+class VolumeFilter;
 struct VolumeActor
 {
     Context& ctx;
@@ -15,6 +16,8 @@ struct VolumeActor
     float contactDistance=0;
     PxBounds3 bounds=PxBounds3::empty();
     VolumeElement* element=nullptr;
+    VolumeFilter* filters=nullptr;
+    PxU64 filterRevision=0;
     VkDescriptorBufferInfo targets={},stress={};
     bool wakeDirty=true,singularStress=false;
     enum Transition { None, Wake, Sleep };

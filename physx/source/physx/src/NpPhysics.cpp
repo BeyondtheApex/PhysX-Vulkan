@@ -6,6 +6,7 @@
 #include "NpPhysics.h"
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "vulkan/BroadPhase.h"
+#include "vulkan/VolumeFilter.h"
 #include "BpBroadPhase.h"
 #endif
 
@@ -601,6 +602,8 @@ PxDeformableElementFilter* NpPhysics::createDeformableElementFilter(const PxDefo
 {
 #if PX_SUPPORT_GPU_PHYSX
 	return NpFactory::getInstance().createDeformableElementFilter(data);
+#elif defined(PX_SUPPORT_VULKAN_PHYSX)
+	return vk::createVolumeFilter(data);
 #else
 	PX_UNUSED(data);
 	return NULL;

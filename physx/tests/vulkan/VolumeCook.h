@@ -78,7 +78,7 @@ static inline PxDeformableVolumeMesh* cookSelfVolume(const PxCookingParams& para
 static inline void placeSelfVolume(PxDeformableVolume& body,PxU32 mode,PxVec4* pos,PxVec4* vel)
 {
     body.getShape()->setRestOffset(.0078125f);
-    if(mode&4) body.setSelfCollisionFilterDistance(4.f);
+    if(mode<40 && (mode&4)) body.setSelfCollisionFilterDistance(4.f);
     for(PxU32 i=0;i<body.getSimulationMesh()->getNbVertices();++i)
         if(pos[i].x>2.f)
         {
@@ -86,4 +86,28 @@ static inline void placeSelfVolume(PxDeformableVolume& body,PxU32 mode,PxVec4* p
             pos[i].z-=.00390625f;
             vel[i].x=.0625f;
         }
+}
+
+static inline PxDeformableElementFilter* createSelfFilter(PxPhysics& physics,PxDeformableVolume& body,bool wildcard)
+{
+    const auto& mesh=*body.getCollisionMesh();
+    if(mesh.getNbTetrahedrons()!=2) return nullptr;
+    const auto* ids=mesh.getTetrahedrons();
+    const PxU32 first=mesh.getTetrahedronMeshFlags().isSet(PxTetrahedronMeshFlag::e16_BIT_INDICES)?
+        *static_cast<const PxU16*>(ids):*static_cast<const PxU32*>(ids);
+    PxU32 tip=mesh.getVertices()[first].x>2?0u:1u;
+    PxU32 indices[]={tip,1-tip};
+    PxU32 counts[]={1,wildcard?0u:1u};
+    PxDeformableElementFilterData data;
+    for(PxU32 i=0;i<2;++i)
+    {
+        data.actor[i]=&body;
+        data.groupElementCounts[i].count=1;
+        data.groupElementCounts[i].stride=4;
+        data.groupElementCounts[i].data=counts+i;
+        data.groupElementIndices[i].count=counts[i];
+        data.groupElementIndices[i].stride=4;
+        data.groupElementIndices[i].data=indices+i;
+    }
+    return physics.createDeformableElementFilter(data);
 }

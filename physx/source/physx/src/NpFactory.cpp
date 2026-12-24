@@ -21,6 +21,9 @@
 #include "NpRigidDynamic.h"
 #include "NpArticulationTendon.h"
 #include "NpAggregate.h"
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "PxDeformableElementFilter.h"
+#endif
 
 #if PX_SUPPORT_GPU_PHYSX
 #include "NpPBDParticleSystem.h"
@@ -90,6 +93,8 @@ void NpFactory::release()
 
 #if PX_SUPPORT_GPU_PHYSX
 	releaseAll(mAttachmentTracking);
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	releaseAll(mElementFilterTracking);
 #endif
 #if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
@@ -152,6 +157,15 @@ void NpFactory::addShape(PxShape* shape, bool lock)
 }
 
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
+void NpFactory::trackVulkanFilter(PxDeformableElementFilter* filter)
+{
+	addToTracking(mElementFilterTracking, filter, mTrackingMutex, true);
+}
+void NpFactory::untrackVulkanFilter(PxDeformableElementFilter* filter)
+{
+	PxMutex::ScopedLock lock(mTrackingMutex);
+	mElementFilterTracking.erase(filter);
+}
 void NpFactory::trackVulkanActor(PxActor* actor)
 {
 	addToTracking(mActorTracking, actor, mTrackingMutex, true);

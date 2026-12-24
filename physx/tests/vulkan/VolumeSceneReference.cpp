@@ -88,8 +88,11 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     PxVec4* target=targets?PX_EXT_DEVICE_MEMORY_ALLOC(PxVec4,gpu,n):nullptr;
     if(targets && !target) return false;
     std::vector<PxVec4> original(pos,pos+n);
+    auto* filter=mode>=40?createSelfFilter(sdk,*body,(mode&4)!=0):nullptr;
+    if(mode>=40 && !filter) return false;
     for(PxU32 frame=0;frame<=frames;++frame)
     {
+        if(frame==5) PX_RELEASE(filter);
         if(targets && frame)
         {
             if(frame==1)
@@ -145,8 +148,9 @@ int main(int argc,char** argv)
     const bool extended=stress || ((argc==3 || argc==4) && std::strcmp(argv[2],"--extended")==0);
     const bool sleep=argc==3 && std::strcmp(argv[2],"--sleep")==0;
     const bool targets=argc==3 && std::strcmp(argv[2],"--targets")==0;
+    const bool filters=argc==4 && std::strcmp(argv[2],"--filters")==0;
     const bool self=argc==4 && std::strcmp(argv[2],"--self")==0;
-    if(argc!=2 && !self && !grid && !extended && !sleep && !targets) return 1;
+    if(argc!=2 && !filters && !self && !grid && !extended && !sleep && !targets) return 1;
     PxDefaultAllocator allocator;
     PxDefaultErrorCallback error;
     auto* foundation=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,error);
@@ -160,7 +164,11 @@ int main(int argc,char** argv)
     bool ok=physics && context && context->contextIsValid() && cpu && !fopen_s(&out,argv[1],"wb");
     FILE* reports=nullptr;
     if(argc==4 && fopen_s(&reports,argv[3],"wb")) ok=false;
-    if(self)
+    if(filters)
+    {
+        for(PxU32 i=40;ok && i<=46;i+=2) ok=run(*physics,*context,*cpu,i,out,reports,false,false,false);
+    }
+    else if(self)
     {
         for(PxU32 i=32;ok && i<=38;i+=2) ok=run(*physics,*context,*cpu,i,out,reports,false,false,false);
     }
