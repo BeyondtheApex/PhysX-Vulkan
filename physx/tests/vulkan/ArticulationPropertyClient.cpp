@@ -175,7 +175,14 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     if(!api.init(w.tree->getGPUIndex())) return false;
     for(PxU32 frame=0;frame<5;++frame)
     {
-#ifdef TEST_ARTICULATION_MASS_FRAME
+#ifdef TEST_ARTICULATION_JOINT_FRAME
+        // CPU frame edits become visible to Direct operations on upload.
+        if(frame==1)
+        {
+            if(mode&4) joint->setParentPose(PxTransform(PxVec3(1,0,.25f),PxQuat(.5f,.5f,.5f,.5f)));
+            else joint->setChildPose(PxTransform(PxVec3(0,.125f,0),PxQuat(.5f,.5f,.5f,.5f)));
+        }
+#elif defined(TEST_ARTICULATION_MASS_FRAME)
         // Bits 2 and 3 select the edited link and the joint type. The
         // final group changes both ends of a joint and edits one twice.
         if(frame==1)
@@ -204,7 +211,7 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 #endif
         if(frame==2)
         {
-#ifdef TEST_ARTICULATION_MASS_FRAME
+#if defined(TEST_ARTICULATION_MASS_FRAME) || defined(TEST_ARTICULATION_JOINT_FRAME)
             if(mode&16)
             {
                 Payload pose={{.5f,.5f,.5f,.5f,1,0,0}};
@@ -230,7 +237,7 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             std::memcpy(v,p.data,sizeof(v));
             return trace.compare(v,(floats+3)/4,frame,label);
         };
-#ifdef TEST_ARTICULATION_MASS_FRAME
+#if defined(TEST_ARTICULATION_MASS_FRAME) || defined(TEST_ARTICULATION_JOINT_FRAME)
         if(!read(Read::eROOT_GLOBAL_POSE,7,"root") || !read(Read::eLINK_GLOBAL_POSE,14,"links") ||
            !read(Read::eJOINT_ACCELERATION,1,"ja") || !read(Read::eLINK_LINEAR_ACCELERATION,6,"la")) return false;
 #endif
@@ -273,7 +280,12 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 }
 int main(int argc,char** argv)
 {
-#ifdef TEST_ARTICULATION_MASS_FRAME
+#ifdef TEST_ARTICULATION_JOINT_FRAME
+    const PxU32 modes[]={
+        0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,
+        32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47};
+    return sceneTraceMain(argc,argv,"Articulation joint frames",modes,run);
+#elif defined(TEST_ARTICULATION_MASS_FRAME)
     const PxU32 modes[]={
         0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,
         16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,

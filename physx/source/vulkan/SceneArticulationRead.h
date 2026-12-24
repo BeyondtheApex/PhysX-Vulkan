@@ -61,6 +61,7 @@ public:
     bool track(Sc::ArticulationSim&,bool added);
     void rememberMass(Sc::ArticulationSim&,const PxsBodyCore&);
     void rememberFrame(Sc::ArticulationSim&,const PxsBodyCore&);
+    void rememberJoint(Sc::ArticulationSim&,const PxsBodyCore&,const PxTransform&,const PxTransform&);
     void flushMass() { mass.flush(); frames.flush(); joints.flush(); ++generation; }
     void publish(Sc::ArticulationSim&,PxU32 slot);
     const PxArticulationGPUAPIMaxCounts& counts() const { return limits; }

@@ -7,7 +7,6 @@
 #include "ScArticulationCore.h"
 #include "ScBodySim.h"
 #include "DyArticulationTendon.h"
-#include "DyArticulationJointCore.h"
 #include "PxArticulationTendonData.h"
 #include <cstring>
 
@@ -84,21 +83,21 @@ void SceneArticulationRead::rememberMass(Sc::ArticulationSim& owner,const PxsBod
         mass.remember(&core,core.inverseMass,core.inverseInertia);
 }
 
-// setCMassLocalPose changes the link and both adjacent joint frames.
-// The device still sees their previous values until a successful upload.
+// A link's mass frame and its adjacent joint poses can change together
+// or independently. Preserve each until a successful scene upload.
 void SceneArticulationRead::rememberFrame(Sc::ArticulationSim& owner,const PxsBodyCore& core)
 {
     const PxU32 id=owner.getCore().getCore().gpuRemapIndex;
-    if(id>=objects.size() || objects[id].owner!=&owner || objects[id].inserted==generation || frames.find(&core)) return;
-    frames.remember(&core,{core.getBody2Actor(),core.body2World});
-    auto& d=owner.getArticulationData();
-    for(PxU32 j=1;j<d.getLinkCount();++j)
-    {
-        const auto& link=d.getLink(j);
-        if(link.bodyCore!=&core && d.getLink(link.parent).bodyCore!=&core) continue;
-        const auto& joint=*link.inboundJoint;
-        joints.remember(link.bodyCore,{joint.parentPose,joint.childPose});
-    }
+    if(id<objects.size() && objects[id].owner==&owner && objects[id].inserted!=generation)
+        frames.remember(&core,{core.getBody2Actor(),core.body2World});
+}
+
+void SceneArticulationRead::rememberJoint(Sc::ArticulationSim& owner,const PxsBodyCore& core,
+                                          const PxTransform& parent,const PxTransform& child)
+{
+    const PxU32 id=owner.getCore().getCore().gpuRemapIndex;
+    if(id<objects.size() && objects[id].owner==&owner && objects[id].inserted!=generation)
+        joints.remember(&core,{parent,child});
 }
 
 // A validated Direct pose changes the uploaded world frame immediately.

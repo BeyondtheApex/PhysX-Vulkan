@@ -308,6 +308,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SceneLifecycleClient scene_lifecycle scene-lifecycle-v1.ref 10880
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_VOLUME_SDF_MIRROR') VolumeSdfMirror volume_sdf_mirror volume-sdf-mirror-v1.ref 177280
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_ARTICULATION_MASS_FRAME') ArticulationPropertyClient articulation_mass_frames articulation-mass-frames-v1.ref 128000
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_ARTICULATION_JOINT_FRAME') ArticulationPropertyClient articulation_joint_frames articulation-joint-frames-v1.ref 64000
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248

@@ -9,8 +9,24 @@
 #include "ScArticulationJointSim.h"
 #include "ScBodyCore.h"
 #include "ScPhysics.h"
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+#include "ScBodySim.h"
+#include "ScScene.h"
+#include "vulkan/SceneDynamics.h"
+#endif
 
 using namespace physx;
+
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+static void preserveJointFrame(Sc::ArticulationJointSim* sim)
+{
+	if(!sim) return;
+	const auto& body=sim->getChild();
+	auto& scene=body.getScene();
+	if(scene.isUsingVulkanDynamics())
+		vk::preserveDirectJointFrame(*scene.getDynamicsContext(),body,sim->getCore().getParentPose(),sim->getCore().getChildPose());
+}
+#endif
 
 Sc::ArticulationJointCore::ArticulationJointCore(const PxTransform& parentFrame, const PxTransform& childFrame) :
 	mCore			(parentFrame, childFrame),
@@ -44,6 +60,9 @@ void Sc::ArticulationJointCore::setParentPose(const PxTransform& t)
 	// but we'd still check all the joints. The same is also true for the following functions.
 	if (!(mCore.parentPose == t))
 	{
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		preserveJointFrame(getSim());
+#endif
 		mCore.parentPose = t;
 
 		setDirty();
@@ -54,6 +73,9 @@ void Sc::ArticulationJointCore::setChildPose(const PxTransform& t)
 {
 	if (!(mCore.childPose == t))
 	{
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		preserveJointFrame(getSim());
+#endif
 		mCore.childPose = t;
 
 		setDirty();
