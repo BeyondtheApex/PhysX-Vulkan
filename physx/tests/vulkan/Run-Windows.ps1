@@ -342,6 +342,12 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_FEM_ANCHOR_SLEEP') FemSleep fem_anchor_sleep fem-anchor-sleep-v1.ref 98304
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_FEM_SLEEP') SurfaceParticleClient surface_particle_sleep surface-particle-sleep-v1.ref 30720
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DIFFUSE_ORDER') ParticleDiffuseContactClient particle_diffuse_order particle-diffuse-order-v1.ref 11520
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DEVICE_MOTION' + '/DTEST_ARTICULATION_SUBMIT_WRITE') ArticulationMatrixClient articulation_matrices_queued articulation-matrices-v1.ref 75264 }
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DEVICE_MOTION' + '/DTEST_ARTICULATION_SUBMIT_WRITE') ArticulationStateClient articulation_state_queued articulation-state-v1.ref 56960 }
+    if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_DEVICE_MOTION' + '/DTEST_ARTICULATION_SUBMIT_WRITE') ArticulationPropertyClient articulation_properties_queued articulation-properties-v1.ref 15360 }
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_FEM_DETACHED_SLEEP') FemSleep fem_detached_sleep fem-detached-sleep-v1.ref 63488
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags ParticleBoundaryClient particle_boundary particle-boundary-v1.ref 40960
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_FEM_LATE_SLEEP') FemSleep fem_late_sleep fem-late-sleep-v1.ref 37888
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248

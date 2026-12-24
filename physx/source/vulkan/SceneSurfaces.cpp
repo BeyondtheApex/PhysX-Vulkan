@@ -93,6 +93,10 @@ public:
         scene.updateContactDistance(id,offset);
         return true;
     }
+    bool restore()
+    {
+        return mShapeSim.isInBroadPhase() || update(actor.vulkan().bounds,actor.getShape()->getContactOffset());
+    }
     bool asleep()
     {
         auto& sim=getScene().getSimpleIslandManager()->getAccurateIslandSim();
@@ -159,7 +163,13 @@ struct SceneSurfaces::Frame : public PxUserAllocated
     PxU32 substeps=0,base=0;
     bool grouped=false,rebuilt=false,collide=false,gathered=false;
     bool active=true;
-    bool select(NpScene& scene)
+    bool isolated(NpScene& scene,SceneSurfaces& owner) const
+    {
+        return !owner.hasDynamics() && !scene.getNbActors(PxActorTypeFlag::eRIGID_DYNAMIC) &&
+               !(scene.getFilterCallback() && scene.getNbActors(PxActorTypeFlag::eRIGID_STATIC)) &&
+               scene.getNbDeformableSurfaces()==1 && !scene.getNbDeformableVolumes() && !scene.getNbPBDParticleSystems();
+    }
+    bool select(NpScene& scene,SceneSurfaces& owner)
     {
         // The GPU active list is captured before broad phase. An incoming
         // contact can wake the island now but integrates it next frame.
@@ -167,7 +177,9 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         active=state.wakeDirty || scene.getFlags().isSet(PxSceneFlag::eDISABLE_SLEEPING) || !state.sleeping();
         if(active && !previous) state.wakeDirty=true; // PxgSimulationController::activateCloth
         state.linkIndex=active?0u:PX_MAX_U32;
-        return active;
+        // A body that slept alone has no broad-phase entry. Restore its
+        // published root when a new partner appears, without integrating it.
+        return active || isolated(scene,owner) || state.element->restore();
     }
     float filter=0;
     float wake=0;
@@ -299,9 +311,7 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         disableSleep=scene.getFlags().isSet(PxSceneFlag::eDISABLE_SLEEPING);
         if(!iterations || !(dt>0) || !std::isfinite(dt)) return false;
         gathered=false;
-        if(!owner.hasDynamics() && !scene.getNbActors(PxActorTypeFlag::eRIGID_DYNAMIC) &&
-           !(filterOwner && scene.getNbActors(PxActorTypeFlag::eRIGID_STATIC)) &&
-           scene.getNbDeformableSurfaces()==1 && !scene.getNbDeformableVolumes() && !scene.getNbPBDParticleSystems())
+        if(isolated(scene,owner))
         {
             state.element->isolate();
             return true;
@@ -519,7 +529,8 @@ struct SceneSurfaces::Group : PxUserAllocated
         for(auto* f:members)
         {
             const bool previous=f->active;
-            if(f->select(scene))
+            if(!f->select(scene,owner)) return false;
+            if(f->active)
             {
                 f->base=vertices;
                 if(f->state.vertices>PX_MAX_U32-vertices) return false;
@@ -857,7 +868,8 @@ bool SceneSurfaces::capture(NpScene& scene,NpDeformableSurface& actor,bool tgs,f
             return reject("could not allocate surface simulation resources.");
         }
     }
-    return &frame->actor==&actor && (!frame->select(scene) || frame->prepare(scene,*this,tgs,dt));
+    return &frame->actor==&actor && frame->select(scene,*this) &&
+           (!frame->active || frame->prepare(scene,*this,tgs,dt));
 }
 bool SceneSurfaces::active() const
 {

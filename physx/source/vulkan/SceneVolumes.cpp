@@ -113,6 +113,11 @@ public:
         return true;
     }
     void isolate() { destroyLowLevelVolume(); }
+    bool restore()
+    {
+        const auto& state=actor.vulkan();
+        return mShapeSim.isInBroadPhase() || update(state.bounds,state.contactDistance);
+    }
     bool asleep()
     {
         auto& sim=getScene().getSimpleIslandManager()->getAccurateIslandSim();
@@ -506,7 +511,13 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
         if(active && state.batchIndex==PX_MAX_U32) state.wakeDirty=true;
         changed|=state.batchIndex!=index;
         state.batchIndex=index;
-        if(!active) continue;
+        if(!active)
+        {
+            // A formerly isolated volume still needs a broad-phase entry
+            // to be woken by an actor inserted while it was sleeping.
+            if(broad && !state.element->restore()) return false;
+            continue;
+        }
         frames.pushBack(member);
         if(!actor.vulkan().tetAttachments.empty()) hasTetPairs=broad=true;
         const PxU32 iterations=actor.getCore().getCore().solverIterationCounts;

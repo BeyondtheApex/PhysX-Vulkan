@@ -160,7 +160,8 @@ bool transfer(Context& context,PxDeformableSurface& actor,PxVec4* state,bool upl
 enum class Case { Alone, Static, Dynamic, Impact, DisableSleep, WithSurface, WithVolume, Scan, Initial,
                   MovePin, ReleasePin, RemoveRigid, ReleaseTetra };
 
-bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU32 mode,Case kind,PxU32 updates=0)
+bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU32 mode,Case kind,PxU32 updates=0,
+          bool detached=false)
 {
     PxSceneDesc desc(sdk.getTolerancesScale());
     desc.gravity=PxVec3(0.f);
@@ -168,16 +169,15 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
     out.mode=mode;
     out.scenario=PxU32(kind);
     out.updates=updates;
+    const bool late=kind==Case::Impact && (mode&4);
     const bool sweep=kind==Case::Scan || kind==Case::Initial;
     const bool moving=kind==Case::Dynamic || kind==Case::Impact || kind==Case::DisableSleep;
     const bool pin=kind>=Case::MovePin;
     const bool tetra=kind==Case::ReleaseTetra;
     const bool paired=kind==Case::WithSurface || kind==Case::WithVolume || tetra;
-    if(tetra) desc.filterShader=[](PxFilterObjectAttributes,PxFilterData,PxFilterObjectAttributes,PxFilterData,
-                                   PxPairFlags&,const void*,PxU32)->PxFilterFlags { return PxFilterFlag::eSUPPRESS; };
     Events events;
     desc.filterShader=PxDefaultSimulationFilterShader;
-    if(moving || kind==Case::Static || sweep)
+    if((moving && !(mode&8)) || kind==Case::Static || sweep)
     {
         desc.filterShader=[](PxFilterObjectAttributes,PxFilterData,PxFilterObjectAttributes,PxFilterData,
                              PxPairFlags& flags,const void*,PxU32)->PxFilterFlags {
@@ -290,7 +290,7 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
             if(!(mode&4))
             {
                 target.rigid=sdk.createRigidStatic(PxTransform(PxIdentity));
-                if(!target.rigid || !scene.addActor(*target.rigid)) return false;
+                if(!target.rigid || ((!detached || (mode&8)) && !scene.addActor(*target.rigid))) return false;
             }
             data.actor[1]=target.rigid;
             data.type[0]=Type::eVERTEX;
@@ -309,7 +309,7 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
         if(!mat) return false;
         auto* shape=sdk.createShape(PxSphereGeometry(.25f),*mat,true);
         mat->release();
-        const bool ok=target.rigid && shape && target.rigid->attachShape(*shape) && scene.addActor(*target.rigid);
+        const bool ok=target.rigid && shape && target.rigid->attachShape(*shape) && (late || scene.addActor(*target.rigid));
         PX_RELEASE(shape);
         if(!ok) return false;
         if(moving) static_cast<PxRigidDynamic*>(target.rigid)->setLinearVelocity(PxVec3(1,0,0));
@@ -327,11 +327,23 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
         {
             const PxVec3 at=volume?PxVec3(0,2,-.234375f):PxVec3(.25f,.25f,-.234375f);
             target.rigid->setGlobalPose(PxTransform(at));
+            if(late && !scene.addActor(*target.rigid)) return false;
         }
         if(!sweep && f==8) scene.setGravity(PxVec3(0,-9.8125f,0));
         if(!pin && !sweep && f==(kind==Case::Impact?15u:12u)) body.setWakeCounter(.4f);
         if(pin)
         {
+            if(detached)
+            {
+                // A dormant, unbound connector has no scene handle to remove.
+                if(f==1 && (mode&8))
+                {
+                    scene.removeActor(*target.rigid);
+                    body.setWakeCounter(1.f/64.f);
+                }
+                if(f==9 && !scene.addActor(*target.rigid)) return false;
+                if(f==12) body.setWakeCounter(.4f);
+            }
             if(f==7)
             {
                 if(kind==Case::MovePin) target.attachment->updatePose(PxTransform(PxVec3(.0078125f,0,0)));
@@ -352,7 +364,7 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
             const auto v=moving?driver->getLinearVelocity():PxVec3(0.f);
             const auto w=moving?driver->getAngularVelocity():PxVec3(0.f);
             const float data[]={x.p.x,x.p.y,x.p.z,x.q.x,x.q.y,x.q.z,x.q.w,v.x,v.y,v.z,w.x,w.y,w.z,
-                                float(moving && driver->isSleeping()),float(events.found),float(events.lost)};
+                                float(moving && (!late || f>=7) && driver->isSleeping()),float(events.found),float(events.lost)};
             if(!out.add(data,sizeof(data))) return false;
         }
     }
@@ -362,7 +374,16 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
 int run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file)
 {
     Recorder out{file};
-#ifdef TEST_FEM_ANCHOR_SLEEP
+#ifdef TEST_FEM_LATE_SLEEP
+    for(PxU32 mode:{4u,5u,6u,7u,12u,13u,14u,15u})
+        if(!test(sdk,context,cpu,out,mode,Case::Impact)) return 1;
+    if(out.index!=9472 || std::ftell(file)!=37888) return 1;
+#elif defined(TEST_FEM_DETACHED_SLEEP)
+    for(PxU32 mode:{0u,1u,2u,3u,8u,9u,10u,11u})
+        for(Case kind:{Case::MovePin,Case::ReleasePin})
+            if(!test(sdk,context,cpu,out,mode,kind,0,true)) return 1;
+    if(out.index!=15872 || std::ftell(file)!=63488) return 1;
+#elif defined(TEST_FEM_ANCHOR_SLEEP)
     for(PxU32 mode=0;mode<8;++mode)
     {
         for(Case kind:{Case::MovePin,Case::ReleasePin})
