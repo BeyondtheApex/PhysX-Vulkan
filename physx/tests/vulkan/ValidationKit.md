@@ -11,7 +11,7 @@ python -I Validate.py
 
 默认优先选择独显，并测试应用直接调用 `PxPhysics::createScene` 的隐式上下文路径。多显卡机器可通过 `vulkaninfo --summary` 查看枚举顺序，然后额外运行 `python -I Validate.py --device 1` 等命令。显式索引从 0 开始。指定设备时，独立场景上下文也在该卡上创建。找不到硬件时测试失败。
 
-每次运行创建独立的 `results-*` 目录。查看 `result.json` 中五个 GPU 进程的 GPU 名称、UUID、厂商、设备和驱动版本，及各步骤的退出码、校验标记和耗时。UUID 是硬件标识，分享日志时请考虑隐私。程序不上传数据。每项测试在退出后写出日志并核对内容，检查末尾换行和必要的完成记录。`missing_output` 非空即失败，即使程序返回零。保留 `bp.log`、`compare.log`、`resources.log`、`particles.log`、`particle_client.log` 和 `tgs.log` 以定位差异。单个进程超过 30 分钟计为失败。
+每次运行创建独立的 `results-*` 目录。查看 `result.json` 中各个 GPU 进程的 GPU 名称、UUID、厂商、设备和驱动版本，及各步骤的退出码、校验标记和耗时。UUID 是硬件标识，分享日志时请考虑隐私。程序不上传数据。每项测试在退出后写出日志并核对内容，检查末尾换行和必要的完成记录。`missing_output` 非空即失败，即使程序返回零。保留 `array_converter.log`、`bp.log`、`compare.log`、`resources.log`、`particles.log`、`particle_client.log` 和 `tgs.log` 以定位差异。单个进程超过 30 分钟计为失败。
 
 `bp.exe` 要求 `Public FEM shapes` 检查网格持有、17 次材料替换、面材质读取及引用释放。Vulkan 通用查询必须与专用接口返回同一对象。`Public FEM materials` 检查 257 个体积材料、257 个表面材料、两个 GPU 场景的更新和释放。另由 `particles.exe` 的 `FEM scene materials` 检查两场景的独立取值，使用更新后的体积材料驱动后续烘焙网格对照。另要求 `Public Vulkan volume` 检查设备数组、16 种掩码、独占挂接、错误 API 及父网格先释放后的子对象存活。`Public Vulkan volume scene` 覆盖 8 帧 TGS、自碰撞开关切换、材料替换与单独上传速度。
 
@@ -22,6 +22,8 @@ python -I Validate.py
 格式 29 包含 `volume-voxel-v1.ref`。要求 `Volume voxel` 检查五、六四面体单元的有序分区与共享顶点的 Jacobi 分区。PGS、TGS 各六轮，合计 900,936 个有限分量，绝对误差上限 `1e-5`。另测 30 次设备故障和恢复。
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
+
+格式 63 加入 `array_converter.exe` 和 `array-converter-v1.ref`。用原版 CUDA 公开工厂生成 1,606,776 字节，在应用创建的 Vulkan 设备上对照六组顶点及法线，逐位验证非正规数、NaN 载荷、边界和复用。旧包缺少该参考，不能完成本版验收。
 
 格式 61 新增共享设备检查。粒子客户端须报告应用设备的粒子缓冲区与队列生命周期通过。资源测试须报告七项拒绝检查、双上下文 129 次提交，以及实际 API、支持位、启用位和时间戳精度。设备支持位及启用位分别记录时间线信号量、同步 2、maintenance5、pushDescriptor（低四位）。
 

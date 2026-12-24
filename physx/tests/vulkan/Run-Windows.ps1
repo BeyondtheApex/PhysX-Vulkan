@@ -38,6 +38,24 @@ Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments 
 if ($env:VCToolsVersion -notlike "$Toolset*") { throw "Requested MSVC $Toolset not available" }
 $env:CL = '/utf-8'
 $env:VK_LAYER_VALIDATE_SYNC = '1'
+function Invoke-UtilityClient([string]$Backend, [string]$SdkRoot, [string]$BinaryDir,
+        [string[]]$Flags, [string]$SourceName, [string]$Program, [string]$Reference, [long]$Size) {
+    $build = "$OutputRoot/$Backend"
+    $cuda = $Backend -eq 'cuda'
+    if (!$cuda -and $VulkanOnly -and !$OfflineReference) { return }
+    $root = if ($OfflineReference) { $OfflineReference } else { "$OutputRoot/cuda" }
+    $file = Join-Path $root $Reference
+    $inputPath = if ($cuda) { "$file.$([guid]::NewGuid().ToString('N')).partial" } else { $file }
+    if (!$cuda -and (Get-Item -LiteralPath $file).Length -ne $Size) { throw "Invalid reference $file" }
+    cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG "/I$SdkRoot/include" @Flags "$PSScriptRoot/$SourceName.cpp" "/Fo$build/$Program.obj" "/Fe$BinaryDir/$Program.exe" /link "/LIBPATH:$BinaryDir" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib PhysXExtensions_static_64.lib
+    if ($LASTEXITCODE) { throw "$Backend $Program build failed" }
+    & "$BinaryDir/$Program.exe" $inputPath 2>&1 | Tee-Object -FilePath "$build/$Program.log"
+    if ($LASTEXITCODE -or (Get-Item -LiteralPath $inputPath).Length -ne $Size -or
+        (Select-String -Path "$build/$Program.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
+        throw "See $build/$Program.log"
+    }
+    if ($cuda) { [IO.File]::Move($inputPath, $file, $true) }
+}
 function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     $cuda = $Backend -eq 'cuda'
     $build = "$OutputRoot/$Backend"
@@ -61,6 +79,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
         if (!$cuda) {
             $dependencies = ninja -C $build -t deps
             if ($LASTEXITCODE -or !($dependencies -match 'vulkan[/\\]BroadPhase.inl') -or
+                !($dependencies -match 'vulkan[/\\]ArrayConverter.inl') -or
                 !($dependencies -match 'vulkan[/\\]ParticlePredict.inl') -or
                 !($dependencies -match 'vulkan[/\\]ParticleOrder.inl') -or
                 !($dependencies -match 'vulkan[/\\]ParticleNeighbors.inl') -or
@@ -178,6 +197,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     [string[]]$clientFlags = if ($cuda) { @('/DTEST_CUDA') } else { @('/DDISABLE_CUDA_PHYSX','/DPX_SUPPORT_VULKAN_PHYSX=1','/DPX_TEST_PARTICLE_CLIENT',"/I$PSScriptRoot","/I$env:VULKAN_SDK/Include","$env:VULKAN_SDK/Lib/vulkan-1.lib") }
     cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG "/I$sdk/include" @clientFlags "$PSScriptRoot/InstalledClient/main.cpp" "/Fo$build/particle_client.obj" "/Fe$bin/particle_client.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXExtensions_static_64.lib
     if ($LASTEXITCODE) { throw 'Particle client build failed' }
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags ArrayConverterClient array_converter array-converter-v1.ref 1606776
     # Avoid truncating or exclusively locking a trace used by offline replays.
     $runId = [Guid]::NewGuid().ToString('N')
     $bp = Join-Path $build "bp-$runId.partial"
