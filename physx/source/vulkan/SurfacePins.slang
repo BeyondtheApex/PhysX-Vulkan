@@ -553,9 +553,13 @@ void solve(uint i)
     {
         // The common island pass divides by the number of counted rows.
         precise float3 torque=fma(rt,inner(tangent,right).xxx,ru*inner(tangent,up));
+        // Round the mass-scaled velocity before multiplying by the
+        // reference count, as in FEMCollision::computeRigidChange.
+        precise float3 dv=fma(n.xyz,dn.xxx,tangent*df)*mass*refs;
+        precise float3 dw=fma(rn,dn.xxx,torque*df)*contactAngularScale(link,refs);
         result.row=sums;
-        result.linear=fma(n.xyz,dn.xxx,tangent*df)*mass*refs;
-        result.angular=fma(rn,dn.xxx,torque*df)*contactAngularScale(link,refs);
+        result.linear=dv;
+        result.angular=dw;
     }
 #endif
     [unroll] for(uint k=0;k<3;++k)
@@ -578,8 +582,16 @@ void main(uint3 id:SV_DispatchThreadID)
     solve(i,result);
     if(p.stage==7)
     {
-        if(p.slots<32) publish(result);
-        else reduceDeltas(id.x&127,result);
+        uint count=min(pins[0].x,p.slots);
+        if(count<=2) publish(result);
+        else
+        {
+            // The CUDA prefix scan combines the last two rows first in
+            // a short warp. Right-align the final range in the same tree.
+            uint lane=id.x&127u;
+            if(i>=(count&~31u)) lane=(lane&96u)|((lane-count)&31u);
+            reduceDeltas(lane,result);
+        }
     }
 #else
     if(i<id.x) return;

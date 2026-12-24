@@ -113,13 +113,16 @@ void main(uint3 tid:SV_DispatchThreadID)
 #endif
     float4 x=values[j],y=values[j+p.total];
     float scale=1.f/max(1.f,lin.w);
-#ifdef PX_VOLUME_ISLAND
-    // CUDA applies the already scaled impulse with a separate atomic add.
-    precise float3 v=x.xyz+lin.xyz*scale;
-    precise float3 w=float3(x.w,y.xy)+ang*scale;
-#else
     float3 v=fma(lin.xyz,scale.xxx,x.xyz);
     float3 w=fma(ang,scale.xxx,float3(x.w,y.xy));
+#ifdef PX_VOLUME_ISLAND
+    // FEM uses accumulateDeltaVRigidSecondLaunch. Only TGS angular X
+    // is scaled before adding to the packed linear vector's W lane.
+    if(p.pgs==0)
+    {
+        precise float wx=x.w+ang.x*scale;
+        w.x=wx;
+    }
 #endif
     if(!all(isfinite(v)) || !all(isfinite(w)))
     {
