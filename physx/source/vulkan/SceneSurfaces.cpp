@@ -623,6 +623,13 @@ struct SceneSurfaces::Group : PxUserAllocated
         // constraints before computing any response from the shared snapshot.
         if(island) island->snapshot();
         for(auto* f:frames) f->solver->simulation.countPins(cmd);
+        bool applied=false;
+        for(auto* f:frames) applied|=f->solver->simulation.solvePins(cmd);
+        if(applied)
+        {
+            island->applyAnchors();
+            island->refresh();
+        }
         for(auto* f:frames) f->solver->simulation.applyPins(cmd);
         if(island) island->apply();
         if(tgs || i+1==iterations)

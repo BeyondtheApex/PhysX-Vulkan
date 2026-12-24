@@ -115,7 +115,15 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 m
        !setupPinnedSurface(sdk,*world.actor,*world.scene,mode,state,1) ||
        !transfer(context,*world.actor,state,true)) return false;
     auto& body=*world.body;
+#ifdef TEST_DYNAMIC
+    body.setMass((mode&2)?.75f:2.f);
+    body.setMassSpaceInertiaTensor(PxVec3(.2f,.25f,.375f));
+    body.setLinearVelocity(PxVec3(.125f,.0625f,.125f));
+    body.setAngularVelocity(PxVec3(.25f,0,0));
+    body.setSolverIterationCounts(mode&4?6:4,mode&4?2:1);
+#else
     body.setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,true);
+#endif
     if(mode&8)
     {
         auto* material=sdk.createMaterial(.25f,.25f,0);
@@ -143,12 +151,14 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 m
             if(!world.scene->addActor(body)) return false;
         }
         if(frame==8 && (mode&64)) PX_RELEASE(world.pin);
+#ifndef TEST_DYNAMIC
         if(frame<9 || frame>12)
         {
             const auto h=float(frame+1)/1024.f;
             const PxQuat q(mode&32?h:0.f,PxVec3(0,0,1));
             body.setKinematicTarget(PxTransform(PxVec3(h,-.25f*h,.5f*h),q));
         }
+#endif
         if(!world.scene->simulate(1.f/64.f) || !world.scene->fetchResults(true) ||
            !transfer(context,*world.actor,state,false) ||
            !results.sample(file,mode,frame,state,world)) return false;
@@ -220,7 +230,12 @@ int main(int argc,char** argv)
     if(context) context->release();
     if(sdk) sdk->release();
     foundation->release();
-    std::printf("surface-kinematic-attachment values=%u over=%u max=%.9g\n",results.checked,results.over,results.maximum);
+#ifdef TEST_DYNAMIC
+    const char* label="dynamic";
+#else
+    const char* label="kinematic";
+#endif
+    std::printf("surface-%s-attachment values=%u over=%u max=%.9g\n",label,results.checked,results.over,results.maximum);
     if(!ok || results.checked!=118784) return 1;
     return results.over?2:0;
 }

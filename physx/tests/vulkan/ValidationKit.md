@@ -23,6 +23,8 @@ python -I Validate.py
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
 
+格式 75 加入 `surface_dynamic_attachment.exe` 和 `surface-dynamic-attachment-v1.ref`。动态刚体与布料顶点、三角形附件共享冲量和转动惯量，覆盖同时接触与重插。
+
 格式 74 加入 `surface_volume.exe` 和 `surface-volume-v2.ref`。四面体与布料三角形附件双向反馈，位置迭代预算按两者最大值、速度预算按体积取值。
 
 格式 73 加入 `surface_dynamic.exe` 和 `surface-dynamic-v1.ref`。布料与动态刚体共享 PGS/TGS 求解，新增休眠、轴锁、重插和双布料胶囊。场景总容量失败不得发布位姿。

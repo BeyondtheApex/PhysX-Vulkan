@@ -50,6 +50,7 @@ public:
     }
     void publish() { pins.publish(); collision.publish(); }
     void countPins(VkCommandBuffer cmd) { pins.count(cmd); }
+    bool solvePins(VkCommandBuffer cmd) { return pins.attach(cmd); }
     void applyPins(VkCommandBuffer cmd) { pins.apply(cmd); }
     VkBuffer rigidCounts() const { return pins.rigidCounts(); }
     bool begin(NpDeformableSurface&,VkCommandBuffer,const SurfaceTime&,PxU32 iterations,PxU32 updates,float filter,Buffer&,Buffer&,VolumeIsland* island=nullptr);

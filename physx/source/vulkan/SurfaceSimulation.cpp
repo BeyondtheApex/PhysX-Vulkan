@@ -90,6 +90,11 @@ bool SurfaceSimulation::iterate(VkCommandBuffer cmd,const SurfaceTime& time,PxU3
     if(!energy()) return false;
     if(island) island->snapshot();
     pins.count(cmd);
+    if(pins.attach(cmd))
+    {
+        island->applyAnchors();
+        island->refresh();
+    }
     pins.apply(cmd);
     if(island) island->apply();
     return (!tgs && i+1!=iterations) || dampStep();

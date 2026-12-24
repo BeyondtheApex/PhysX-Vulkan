@@ -46,7 +46,7 @@ class SurfacePins final : public ComputePass
     PxArray<float> coefficients;
     PxArray<PxU32> mask;
     PxU64 filterRevision=0;
-    bool dirty=true,maskDirty=true;
+    bool dirty=true,maskDirty=true,exchangePins=false;
     Buffer data,delta;
     void dispatch(VkCommandBuffer,PxU32 stage,PxU32 count);
 public:
@@ -62,6 +62,7 @@ public:
         if(cache && !cache->publish()) { PX_DELETE(cache); }
     }
     void count(VkCommandBuffer);
+    bool attach(VkCommandBuffer);
     void apply(VkCommandBuffer);
 };
 } }

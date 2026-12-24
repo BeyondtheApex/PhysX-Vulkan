@@ -21,6 +21,7 @@
 #include "PxMaterial.h"
 #include "foundation/PxInlineArray.h"
 #include "ScActorSim.h"
+#include "ScBodySim.h"
 #include "NpScene.h"
 #include "GuTriangleMesh.h"
 #include "geometry/PxTriangleMeshGeometry.h"
@@ -53,7 +54,7 @@ public:
     PxArray<Entry> entries;
     PxTransform pose=PxTransform(PxIdentity);
     NpDeformableSurface* actor=nullptr;
-    PxU32 side=0,driverId=0;
+    PxU32 side=0,driverId=0,edge=PX_MAX_U32;
     bool triangle=false,world=false,bound=false;
     PxTransform endpoint=PxTransform(PxIdentity);
     const NpRigidDynamic* driver() const
@@ -67,9 +68,21 @@ public:
         bound=scene && (world || (rigid && NpActor::getFromPxActor(*rigid).getNpScene()==scene));
         // The stock SDK binds static points in world space and moving
         // points in the mass frame. Rebind on insertion or updatePose.
-        if(bound && rigid) endpoint=driver()?driver()->getCore().getBody2Actor():rigid->getGlobalPose();
+        if(!bound || !rigid) return;
+        if(const auto* body=driver())
+        {
+            const auto& core=body->getCore();
+            endpoint=core.getBody2Actor();
+            if(edge==PX_MAX_U32 && core.getSim()) edge=actor->vulkan().connect(core.getInternalIslandNodeIndex());
+        }
+        else endpoint=rigid->getGlobalPose();
     }
-    void disconnect() override { bound=false; }
+    void disconnect() override
+    {
+        if(edge!=PX_MAX_U32) actor->vulkan().disconnect(edge);
+        edge=PX_MAX_U32;
+        bound=false;
+    }
     void getActors(PxActor*& a,PxActor*& b) const override
     {
         (side?b:a)=actor;
@@ -98,6 +111,7 @@ public:
     void release() override
     {
         if(!writable()) return;
+        disconnect();
         if(rigid) NpActor::getFromPxActor(*rigid).removeConnector(*rigid,NpConnectorType::eAttachment,this,
                                                                  "Missing surface attachment.");
         if(actor)
@@ -135,13 +149,12 @@ PxDeformableAttachment* createSurfacePin(const PxDeformableAttachmentData& d)
     const PxU32 side=d.actor[0] && d.actor[0]->getConcreteType()==PxConcreteType::eDEFORMABLE_SURFACE?0:1;
     auto* target=d.actor[1-side];
     const bool world=!target && d.type[1-side]==Type::eWORLD;
-    const bool moving=target && target->getConcreteType()==PxConcreteType::eRIGID_DYNAMIC &&
-                      (static_cast<NpRigidDynamic*>(target)->getCore().getFlags()&PxRigidBodyFlag::eKINEMATIC);
+    const bool moving=target && target->getConcreteType()==PxConcreteType::eRIGID_DYNAMIC;
     const bool rigid=target && d.type[1-side]==Type::eRIGID && (target->getConcreteType()==PxConcreteType::eRIGID_STATIC || moving);
     if(!d.actor[side] || d.actor[side]->getConcreteType()!=PxConcreteType::eDEFORMABLE_SURFACE || (!world && !rigid) ||
        (d.type[side]!=Type::eTRIANGLE && d.type[side]!=Type::eVERTEX))
     {
-        invalid("Expected a surface vertex or triangle and a world, static or kinematic endpoint.");
+        invalid("Expected a surface vertex or triangle and a world or rigid actor endpoint.");
         return nullptr;
     }
     auto* pin=PX_NEW(SurfacePin)();
@@ -176,7 +189,7 @@ void bindSurfacePins(NpDeformableSurface& actor,bool joined)
 void orphanSurfacePins(NpDeformableSurface& actor)
 {
     auto& pins=actor.vulkan().pins;
-    for(auto* pin:pins) pin->actor=nullptr;
+    for(auto* pin:pins) { pin->disconnect(); pin->actor=nullptr; }
     pins.clear();
 }
 
@@ -313,6 +326,11 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
                 entry.radius=g.radius;
                 entry.dimensions.x=g.halfHeight;
             }
+            if(body && (ball || capsule))
+            {
+                const PxVec3 local=shape->getLocalPose().p;
+                entry.dimensions=PxVec4(entry.dimensions.x,local.x,local.y,local.z);
+            }
             if(box) entry.dimensions=PxVec4(static_cast<const PxBoxGeometry&>(geometry).halfExtents,0.f);
             if(!(box?boxes:((ball || capsule)?roundShapes:planes)).pushBack(entry)) return false;
         }
@@ -391,6 +409,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
 {
     const auto& pins=actor.vulkan().pins;
     p.count=0;
+    exchangePins=false;
     PxU64 total=0;
     for(auto* pin:pins) if(pin->bound)
     {
@@ -398,9 +417,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
         // A body without contact shapes still drives its pins.
         if(const auto* body=pin->driver())
         {
-            if(!body->getCore().getSim()) return invalid("Kinematic pin target is outside simulation.");
-            if(!(body->getCore().getFlags()&PxRigidBodyFlag::eKINEMATIC))
-                return invalid("Dynamic surface attachments are unavailable.");
+            if(!body->getCore().getSim() || pin->edge==PX_MAX_U32) return invalid("Pin target is outside simulation.");
             const auto* it=drivers.find(body);
             if(it==drivers.end())
             {
@@ -418,7 +435,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     p.first=1+(time.n+3)/4+p.tris+(time.n+127)/128;
     struct Motion { PxVec3 center; PxU32 locks; PxVec4 linear; PxVec3 angular; PxU32 refs; PxVec4 dx,da; };
     static_assert(sizeof(Motion)==80,"Rigid motion layout");
-    bool dynamic=false;
+    bool dynamic=false,updateCenters=false;
     PxInlineArray<Motion,8> motions;
     for(const auto* body:drivers)
     {
@@ -439,6 +456,20 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
                     return invalid("Awake surface contact body has no rigid solver slot.");
                 motion.locks=0x80000000u|node;
                 dynamic=true;
+                const auto& previous=body->getCore().getSim()->getLowLevelBody().getLastCCDTransform();
+                if(!(previous==c.body2World))
+                {
+                    // Initial shape transforms come from ShapeSimBase. Once
+                    // integrated, round shape centers follow getAbsPose in
+                    // updateCacheAndBound.cuh. Dynamic velocities and deltas
+                    // live in the island table, leaving these lanes available.
+                    const auto& local=body->getCore().getBody2Actor();
+                    const auto& q=c.body2World.q;
+                    motion.linear=PxVec4(local.p,c.maxPenBias);
+                    motion.dx=PxVec4(q.x,q.y,q.z,q.w);
+                    motion.da=PxVec4(-local.q.x,-local.q.y,-local.q.z,local.q.w);
+                    updateCenters=true;
+                }
             }
         }
         if(!motions.pushBack(motion)) return false;
@@ -486,7 +517,9 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
         row.weights=e.w;
         if(pin->driverId)
         {
-            ++motions[pin->driverId-1].refs;
+            auto& motion=motions[pin->driverId-1];
+            ++motion.refs;
+            exchangePins|=(motion.locks&0x80000000u)!=0;
             const auto& q=pin->driver()->getCore().getCore().body2World.q;
             row.point=PxVec4(pin->endpoint.transformInv(pin->pose.transform(e.point)),0);
             row.prepared=PxVec4(q.x,q.y,q.z,q.w);
@@ -602,6 +635,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     }
     vkCmdFillBuffer(target,delta.handle,0,deltaBytes,0);
     if(p.count) dispatch(target,0,p.count);
+    if(updateCenters && !roundShapes.empty()) dispatch(target,9,roundShapes.size());
     if(p.planes || p.faceShapes)
     {
         if(p.boxes)
@@ -649,7 +683,8 @@ void SurfacePins::dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count)
     const bool indirect=stage==6 || stage==7;
     p.row=indirect?65535u*128:width*128;
     barrier(target);
-    ComputePass& pass=indirect && p.nodes?dynamicPass:*this;
+    const bool dynamic=(indirect && p.nodes) || (exchangePins && (stage==1 || stage==2));
+    ComputePass& pass=dynamic?dynamicPass:*this;
     pass.bind(target);
     vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
     if(indirect) vkCmdDispatchIndirect(target,data.handle,4);
@@ -663,10 +698,14 @@ void SurfacePins::count(VkCommandBuffer target)
     if(p.count) dispatch(target,1,p.count);
     if(p.planes || p.faceShapes) dispatch(target,6,1);
 }
+bool SurfacePins::attach(VkCommandBuffer target)
+{
+    if(p.count) dispatch(target,2,p.count);
+    return exchangePins;
+}
 void SurfacePins::apply(VkCommandBuffer target)
 {
     if(!p.count && !p.planes && !p.faceShapes) return;
-    if(p.count) dispatch(target,2,p.count);
     if(p.planes || p.faceShapes) dispatch(target,7,1);
     dispatch(target,3,p.n);
     if(p.tgs && p.drivers) dispatch(target,8,p.drivers);

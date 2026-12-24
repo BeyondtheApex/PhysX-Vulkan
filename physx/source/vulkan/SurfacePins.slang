@@ -2,6 +2,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // FEMClothExternalSolve.cu, cloth_rigidAttachmentPrepareLaunch and attachments.cuh
 #include "SurfaceRows.slangh"
+#ifdef PX_SURFACE_DYNAMIC
+#include "VolumeImpulse.slangh"
+bool lookupRigid(uint key,out uint body,out uint sums)
+{
+    body=sums=0;
+    if((key&0x80000000u)==0) return true;
+    uint node=key&0x7fffffffu;
+    if(node>=p.nodes) { fail(8192); return false; }
+    uint slot=rigidTable[node].x;
+    if(slot==0 || slot>=p.bodies) { fail(8192); return false; }
+    body=p.nodes+8*slot;
+    sums=p.nodes+8*p.bodies+2*slot;
+    return true;
+}
+#endif
 void accumulate(uint i,uint j,float v)
 {
     uint old;
@@ -26,8 +41,20 @@ void pin(uint i)
     uint at=p.stage==0?0:(p.tgs!=0?2*p.n:p.n);
     float4 a=state[at+ids.x],b=state[at+ids.y],c=state[at+ids.z];
     float3 inv=float3(a.w,b.w,c.w);
+    uint key=pins[base].w;
+    if(key>p.drivers) { fail(4096); return; }
+    uint driver=key!=0?motionBase()+5*(key-1):0;
+    uint body=0;
+#ifdef PX_SURFACE_DYNAMIC
+    uint sums=0;
+    if(driver!=0 && !lookupRigid(pins[driver].w,body,sums)) return;
+#endif
     if(p.stage==1)
     {
+#ifdef PX_SURFACE_DYNAMIC
+        // Count attachments across all surfaces independently of contacts.
+        if(body!=0) InterlockedAdd(rigidTable[sums+1].w,1);
+#endif
         [unroll] for(uint j=0;j<3;++j)
             if(w[j]>1.e-3f && inv[j]!=0) accumulate(ids[j],3,1.f);
         return;
@@ -35,9 +62,6 @@ void pin(uint i)
     precise float3 x=point(a.xyz,b.xyz,c.xyz,w);
     precise float3 q=w*w;
     float m=mass(q,inv);
-    uint key=pins[base].w;
-    if(key>p.drivers) { fail(4096); return; }
-    uint driver=key!=0?motionBase()+5*(key-1):0;
     if(p.stage==0)
     {
         float3 target=asfloat(pins[base+2].xyz);
@@ -59,30 +83,71 @@ void pin(uint i)
     float4 data=asfloat(pins[base+3]);
     float3 split=inv*asfloat(uint3(delta[ids.x].w,delta[ids.y].w,delta[ids.z].w));
     float weighted=mass(q,split);
-    if(data.w==0 || weighted==0) return;
+    if(body==0 && (data.w==0 || weighted==0)) return;
     float refs=float(driver!=0?pins[driver+2].w:p.refs);
-    precise float den=refs/data.w-fma(refs,m,-weighted);
+    float3 inverse=data.www;
     float rate=1.f/p.dt;
     float3 speed=0;
+    float3 rx=0,ry=0,rz=0;
+#ifdef PX_SURFACE_DYNAMIC
+    float invMass=0;
+#endif
     if(driver!=0)
     {
         float3 arm=asfloat(pins[base+2].xyz);
-        float3 rx=float3(0,arm.z,-arm.y);
-        float3 ry=float3(-arm.z,0,arm.x);
-        float3 rz=float3(arm.y,-arm.x,0);
-        float3 omega=asfloat(pins[driver+2].xyz);
-        speed=asfloat(pins[driver+1].xyz)+float3(inner(omega,rx),inner(omega,ry),inner(omega,rz));
+        rx=float3(0,arm.z,-arm.y);
+        ry=float3(-arm.z,0,arm.x);
+        rz=float3(arm.y,-arm.x,0);
+        float3 omega,v,dx,da;
+#ifdef PX_SURFACE_DYNAMIC
+        if(body!=0)
+        {
+            refs=float(rigidTable[sums+1].w);
+            invMass=asfloat(rigidTable[body].w);
+            if(invMass!=0)
+            {
+                rx=rotateResponse(body,rx);
+                ry=rotateResponse(body,ry);
+                rz=rotateResponse(body,rz);
+                precise float3 unit=float3(sq(rx),sq(ry),sq(rz))+invMass+m;
+                inverse=select(unit>0,1.f/unit,float3(0));
+            }
+            v=asfloat(rigidTable[body+4].xyz);
+            omega=asfloat(rigidTable[body+5].xyz);
+            dx=asfloat(rigidTable[body+6].xyz);
+            da=asfloat(rigidTable[body+7].xyz);
+        }
+        else
+#endif
+        {
+            v=asfloat(pins[driver+1].xyz);
+            omega=asfloat(pins[driver+2].xyz);
+            dx=asfloat(pins[driver+3].xyz);
+            da=asfloat(pins[driver+4].xyz);
+        }
+        speed=v+float3(inner(omega,rx),inner(omega,ry),inner(omega,rz));
         if(p.tgs!=0)
         {
-            float3 da=asfloat(pins[driver+4].xyz);
-            x-=asfloat(pins[driver+3].xyz);
+            x-=dx;
             x-=float3(inner(da,rx),inner(da,ry),inner(da,rz));
         }
     }
     precise float3 error=p.tgs!=0?fma(fma(-data.xyz,p.bias.xxx,x),rate.xxx,-speed):
                                     fma(-data.xyz*p.bias,rate.xxx,x)-speed;
-    precise float3 shift=-p.dt*(error*(1.f/den));
+    precise float3 den=refs/select(inverse>0,inverse,float3(1))-fma(refs,m,-weighted);
+    precise float3 impulse=select(inverse>0,error*(1.f/select(inverse>0,den,float3(1))),float3(0));
+    precise float3 shift=-p.dt*impulse;
     if(!all(isfinite(shift))) { fail(4096); return; }
+#ifdef PX_SURFACE_DYNAMIC
+    if(invMass!=0)
+    {
+        Delta result;
+        result.row=sums;
+        result.linear=impulse*invMass*refs;
+        result.angular=fma(rz,impulse.zzz,fma(rx,impulse.xxx,ry*impulse.y))*refs;
+        publish(result);
+    }
+#endif
     [unroll] for(uint j=0;j<3;++j)
     {
         float factor=split[j]*w[j];
@@ -191,6 +256,22 @@ float4 capsuleCandidate(float3 start,float3 end,float3 a,float3 b,float3 c)
 float3 axis(float4 q)
 {
     return float3(fma(q.x,2*q.x,fma(q.w,2*q.w,-1.f)),fma(q.z,2*q.w,2*q.y*q.x),fma(-q.y,2*q.w,2*q.z*q.x));
+}
+// Transform once per integrated sphere or capsule. Rounding an intermediate
+// actor pose changes the center, and in turn the normal and tangential impulse.
+void updateRoundCenter(uint i)
+{
+    if(i>=p.faceShapes-p.boxes-p.hulls-p.terrain) return;
+    uint at=shapeBase()+4*(p.planes+i);
+    uint key=pins[at+2].y>>2;
+    if(key==0) return;
+    if(key>p.drivers) { fail(8192); return; }
+    uint base=motionBase()+5*(key-1);
+    float4 q=asfloat(pins[base+3]);
+    if((pins[base].w&0x80000000u)==0 || all(q==0)) return;
+    float3 local=asfloat(pins[at+3].yzw)-asfloat(pins[base+1].xyz);
+    float3 arm=boxRotate(asfloat(pins[base+4]),local);
+    pins[at].xyz=asuint(boxRotate(q,arm)+asfloat(pins[base].xyz));
 }
 void roundContact(uint i)
 {
@@ -324,7 +405,6 @@ void advanceMotion(uint i)
     pins[base+4].xyz=asuint(fma(omega,p.dt.xxx,asfloat(pins[base+4].xyz)));
 }
 #ifdef PX_SURFACE_DYNAMIC
-#include "VolumeImpulse.slangh"
 void solve(uint i,out Delta result)
 {
     result=(Delta)0;
@@ -361,15 +441,9 @@ void solve(uint i)
             arm=asfloat(motion.xyz);
             clampPen=max(clampPen,asfloat(pins[base+1].w));
 #ifdef PX_SURFACE_DYNAMIC
-            uint key=pins[base].w;
-            if((key&0x80000000u)!=0)
+            if(!lookupRigid(pins[base].w,body,sums)) return;
+            if(body!=0)
             {
-                uint node=key&0x7fffffffu;
-                if(node>=p.nodes) { fail(8192); return; }
-                uint slot=rigidTable[node].x;
-                if(slot==0 || slot>=p.bodies) { fail(8192); return; }
-                body=p.nodes+8*slot;
-                sums=p.nodes+8*p.bodies+2*slot;
                 float4 center=asfloat(rigidTable[body]);
                 mass=center.w;
                 arm-=center.xyz;
@@ -477,6 +551,11 @@ void main(uint3 id:SV_DispatchThreadID)
 {
     uint i=id.x+p.row*id.y;
 #ifdef PX_SURFACE_DYNAMIC
+    if(p.stage<3)
+    {
+        if(i<p.count) pin(i);
+        return;
+    }
     Delta result;
     solve(i,result);
     if(p.stage==7)
@@ -497,6 +576,7 @@ void main(uint3 id:SV_DispatchThreadID)
         return;
     }
     if(p.stage==8) { advanceMotion(i); return; }
+    if(p.stage==9) { updateRoundCenter(i); return; }
     if(p.stage>=6) { solve(i); return; }
     if(p.stage<3)
     {
