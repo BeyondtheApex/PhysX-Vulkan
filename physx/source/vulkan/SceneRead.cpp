@@ -117,8 +117,12 @@ bool SceneReadSlot::snapshot(const NpScene& scene,const SceneBodies& bodies,cons
         }
         if(mask&2) { PxMemCopy(out,&lin,12); out+=3; }
         if(mask&4) { PxMemCopy(out,&ang,12); out+=3; }
-        if(mask&8) { PxMemCopy(out,&accels[i].mLinAccel,12); out+=3; }
-        if(mask&16) PxMemCopy(out,&accels[i].mAngAccel,12);
+        if(mask&24)
+        {
+            const auto* sample=accels[i].mVulkanSolverNode==PX_MAX_U32?bodies.directTransition(node):nullptr;
+            if(mask&8) { PxMemCopy(out,sample?&sample->linear:&accels[i].mLinAccel,12); out+=3; }
+            if(mask&16) PxMemCopy(out,sample?&sample->angular:&accels[i].mAngAccel,12);
+        }
     }
     return true;
 }

@@ -111,6 +111,7 @@ PxRefCounted* surfaceData(const PxGeometry& g)
     return static_cast<const PxTriangleMeshGeometry&>(g).triangleMesh;
 }
 void makeVisible(VkCommandBuffer cmd);
+PxsRigidBody& bodyAt(const IG::IslandSim&,PxU32 node);
 
 class SceneDynamics final : public Dy::Context,public PxsBatchNphase
 {
@@ -389,6 +390,7 @@ public:
     void retire(PxU32 node)
     {
         sceneBodies.discardMass(node);
+        sceneBodies.forgetTransition(node);
         if(sceneBodies.readKinematic(node)) sceneBodies.eraseKinematic(node,3);
         sceneBodies.retire(node);
     }
@@ -437,10 +439,10 @@ public:
                index<scene->getRigidDynamicsAccelerations().size())
             {
                 const auto& core=body.getBodyCore();
-                auto& a=scene->getRigidDynamicsAccelerations()[index];
-                a.mPrevLinVel=v && (v->mask&1)?v->linear:core.getLinearVelocity();
-                a.mPrevAngVel=v && (v->mask&2)?v->angular:core.getAngularVelocity();
-                body.clearInternalFlag(Sc::ActorSim::BF_RESET_ACCELERATION);
+                auto& table=sceneBodies.pendingTransitions();
+                if(!table.reserve(2*(table.size()+1))) fail("kinematic acceleration history");
+                else table[node]={v && (v->mask&1)?v->linear:core.getLinearVelocity(),
+                                  v && (v->mask&2)?v->angular:core.getAngularVelocity()};
             }
         }
         if(v) sceneBodies.eraseKinematic(node,mask);
@@ -508,6 +510,16 @@ public:
         if(!femOverflow && !hasBroadPhaseError(bp))
         {
             const auto& sim=mIslandManager.getAccurateIslandSim();
+            auto& transitions=sceneBodies.pendingTransitions();
+            for(auto it=transitions.getIterator();!it.done();++it)
+            {
+                const PxU32 node=it->first;
+                const auto& c=bodyAt(sim,node).getCore();
+                auto& value=it->second;
+                value.linear=(c.linearVelocity-value.linear)*mInvDt;
+                value.angular=(c.angularVelocity-value.angular)*mInvDt;
+            }
+            sceneBodies.publishTransitions();
             sceneBodies.flushTargets(sim.getActiveKinematics(),sim.getNbActiveKinematics());
             sceneBodies.flushMass(sim.getNbNodes());
             articulations.reader.publishProperties(gravity);

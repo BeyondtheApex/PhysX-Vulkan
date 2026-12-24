@@ -54,6 +54,27 @@ public:
         PxVec3 linear=PxVec3(0),angular=PxVec3(0);
         PxU32 mask=0,targetMask=0;
     };
+    // The CPU acceleration getter measures the first kinematic sample
+    // from the last SDK setter. Direct reads instead start at the last
+    // device velocity. Keep only switching actors, for one successful step.
+    struct Transition { PxVec3 linear,angular; };
+    using Transitions=PxHashMap<PxU32,Transition>;
+    Transitions& pendingTransitions() { return transitions[pending]; }
+    void publishTransitions()
+    {
+        pending^=1;
+        if(transitions[pending].size()) transitions[pending].clear();
+    }
+    void forgetTransition(PxU32 node)
+    {
+        for(auto& table:transitions) if(table.size()) table.erase(node);
+    }
+    const Transition* directTransition(PxU32 node) const
+    {
+        const auto& table=transitions[pending^1];
+        const auto* entry=table.size()?table.find(node):nullptr;
+        return entry?&entry->second:nullptr;
+    }
     bool reserveKinematics(PxU32 n)
     {
         // Reserve before dispatch, including space for hash load factor.
@@ -177,6 +198,8 @@ public:
     PxU32 uploadedRows() const { return rows; }
 private:
     PxHashMap<PxU32,KinematicVelocity> kinematic{0};
+    Transitions transitions[2]={{0},{0}};
+    PxU32 pending=0;
     DirectMass<PxU32> mass;
     PxHashMap<PxU32,MassFrame> frame{0};
     PxBitMap reused;
