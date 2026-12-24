@@ -60,8 +60,11 @@ float capHalfAngle(float x)
     float root=mad(estimate,mad(-estimate,.5*inv,.5),estimate);
     bool outer=abs(x)>.56;
     float angle=capAsin(outer ? root : x);
-    if(!outer) return .78539816339-.5*angle;
-    return x<0 ? 1.57079632679-angle : angle;
+    // Divide pi/2 into two float factors (product error below 7e-14).
+    // Scale one operand before the fused subtraction for the half-angle.
+    float complement=mad(outer ? 1.25329518318f : .62664759159f,1.25333309174f,
+                         outer ? -angle : -.5f*angle);
+    return x>.56f ? angle : complement;
 }
 void coreCap(inout CoreFace f,float x,float r,float3 refPoint)
 {

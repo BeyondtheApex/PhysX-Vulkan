@@ -67,7 +67,9 @@ void coreSlice(inout CorePolygon poly,float3 n,float offset)
         if(inside ? (d1< -coreClipEps && d0-d1>coreClipEps) :
                     (d1> -coreClipEps && d1-d0>coreClipEps))
         {
-            float3 hit=mad(b-a,d0/(d0-d1),a);
+            // Keep the plane crossing fraction rounded before interpolating.
+            precise float fraction=d0/(d0-d1);
+            float3 hit=mad(b-a,fraction,a);
             if(next.count>=12) { InterlockedOr(status[0],8u); return; }
             next.v[next.count++]=float4(hit,0);
         }
@@ -106,7 +108,8 @@ void coreCutFace(inout CorePolygon poly,CoreFace face,float3 direction,inout uin
 
 void coreQuad(CoreFace a,CoreFace b,float3 dir,float3 refPoint,inout CorePolygon poly)
 {
-    // PxComputeBasisVectors has a distinct pole convention.
+    // PxComputeBasisVectors normalizes one basis vector with a
+    // rounded length before taking its reciprocal.
     float3 x,y;
     if(abs(dir.y)<=.9999f)
     {
