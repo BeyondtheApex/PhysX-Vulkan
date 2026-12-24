@@ -415,10 +415,144 @@ bool test(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU
     return true;
 }
 
+#ifdef TEST_FEM_FILTER_LIFETIME
+// The simulation callback and shader-only paths must preserve killed pairs
+// until broad-phase separation or resetFiltering, including across sleep.
+enum class Edit { Kill, Suppress, Reset, Separate, Reinsert, Reuse, Initial, Late };
+
+PxFilterFlags editFilter(PxFilterObjectAttributes,PxFilterData a,PxFilterObjectAttributes,PxFilterData b,
+                         PxPairFlags& pairs,const void*,PxU32)
+{
+    pairs=PxPairFlag::eCONTACT_DEFAULT;
+    const PxU32 policy=a.word0|b.word0;
+    if(policy==1) return PxFilterFlag::eKILL;
+    if(policy==2) return PxFilterFlag::eSUPPRESS;
+    if((a.word1|b.word1)!=0) return PxFilterFlag::eNOTIFY;
+    return PxFilterFlag::eDEFAULT;
+}
+
+bool filterLifetime(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU32 mode,Edit edit)
+{
+    PxSceneDesc desc(sdk.getTolerancesScale());
+    desc.gravity=PxVec3(0.f);
+    desc.cpuDispatcher=&cpu;
+    Events events;
+    desc.filterShader=editFilter;
+    if(mode&2) desc.filterCallback=&events;
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.solverType=(mode&1)?PxSolverType::eTGS:PxSolverType::ePGS;
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+    struct Owner
+    {
+        PxScene* scene=nullptr;
+        PxDeformableSurface* cloth=nullptr;
+        PxRigidActor* rigid=nullptr;
+        PxShape* shape=nullptr;
+        ~Owner(){ PX_RELEASE(shape); PX_RELEASE(cloth); PX_RELEASE(rigid); PX_RELEASE(scene); }
+    } owner;
+#ifdef TEST_CUDA
+    desc.cudaContextManager=&context;
+    owner.scene=sdk.createScene(desc);
+    owner.cloth=sdk.createDeformableSurface(context);
+#else
+    owner.scene=PxCreateVulkanScene(sdk,desc,context);
+    owner.cloth=PxCreateVulkanDeformableSurface(sdk,context);
+#endif
+    const PxTransform overlap(PxVec3(.25f,.25f,-.234375f));
+    const PxTransform apart(PxVec3(.25f,.25f,-.734375f));
+    const bool filtered=edit<Edit::Initial;
+    const bool dynamic=(mode&4)==0;
+    const bool late=edit==Edit::Late;
+    auto* driver=dynamic?sdk.createRigidDynamic(overlap):nullptr;
+    owner.rigid=dynamic?static_cast<PxRigidActor*>(driver):sdk.createRigidStatic(overlap);
+    if(!owner.scene || !owner.cloth || !owner.rigid) return false;
+    auto& scene=*owner.scene;
+    auto& cloth=*owner.cloth;
+    auto& rigid=*owner.rigid;
+    PxVec4 state[9];
+    if(!setupPinnedSurface(sdk,cloth,scene,mode,state,1) || !transfer(context,cloth,state,true,3)) return false;
+    const float wake=1.f/64.f;
+    if(driver)
+    {
+        driver->setMass(.75f);
+        driver->setMassSpaceInertiaTensor(PxVec3(.25f,.375f,.5f));
+        driver->setSleepThreshold(.25f);
+        driver->setWakeCounter(wake);
+    }
+    auto* mat=sdk.createMaterial(.3f,.2f,0.f);
+    if(!mat) return false;
+    auto* shape=owner.shape=sdk.createShape(PxSphereGeometry(.25f),*mat,true);
+    mat->release();
+    if(!shape || !rigid.attachShape(*shape)) return false;
+    const PxU32 notify=(mode&2)?1u:0u;
+    shape->setSimulationFilterData(PxFilterData(filtered?(edit==Edit::Suppress?2:1):0,notify,0,0));
+    if(!late && !scene.addActor(rigid)) return false;
+    cloth.setSleepThreshold(.25f);
+    cloth.setSettlingThreshold(.25f);
+    cloth.setSettlingDamping(0.f);
+    cloth.setWakeCounter(wake);
+    out.mode=mode;
+    out.scenario=PxU32(edit);
+    out.updates=0;
+    for(PxU32 f=0;f<16;++f)
+    {
+        out.frame=f;
+        out.field=0;
+        if(f==7 && (filtered || late))
+        {
+            if(filtered) shape->setSimulationFilterData(PxFilterData(0,notify,0,0));
+            if(late && !scene.addActor(rigid)) return false;
+            cloth.setWakeCounter(.4f);
+            if(driver) driver->wakeUp();
+        }
+        if(f==9)
+        {
+            if(edit==Edit::Separate) rigid.setGlobalPose(apart);
+            if(edit==Edit::Reinsert) scene.removeActor(rigid);
+            if(edit==Edit::Reuse) rigid.detachShape(*shape);
+        }
+        if(f==11)
+        {
+            if(edit==Edit::Separate) rigid.setGlobalPose(overlap);
+            if(edit==Edit::Reset && !scene.resetFiltering(rigid)) return false;
+            if(edit==Edit::Reinsert && !scene.addActor(rigid)) return false;
+            if(edit==Edit::Reuse && !rigid.attachShape(*shape)) return false;
+        }
+        const bool live=driver && driver->getScene();
+        const float before[]={cloth.getWakeCounter(),float(cloth.isSleeping()),
+                              driver?driver->getWakeCounter():0.f,float(live && driver->isSleeping())};
+        if(!out.add(before,sizeof(before))) return false;
+        PxU32 status=0;
+        if(!scene.simulate(1.f/128.f) || !scene.fetchResults(true,&status) || status ||
+           !transfer(context,cloth,state,false,3)) return false;
+        for(PxU32 i=0;i<9;i+=3) if(!out.add(state+i,48)) return false;
+        const auto b=cloth.getWorldBounds(1.f);
+        const float extra[]={b.minimum.x,b.minimum.y,b.minimum.z,b.maximum.x,b.maximum.y,b.maximum.z,
+                             cloth.getWakeCounter(),float(cloth.isSleeping())};
+        if(!b.isValid() || b.isEmpty() || !out.add(extra,sizeof(extra))) return false;
+        const auto x=rigid.getGlobalPose();
+        const auto v=driver?driver->getLinearVelocity():PxVec3(0.f);
+        const auto w=driver?driver->getAngularVelocity():PxVec3(0.f);
+        const float data[]={x.p.x,x.p.y,x.p.z,x.q.x,x.q.y,x.q.z,x.q.w,v.x,v.y,v.z,w.x,w.y,w.z,
+                            driver?driver->getWakeCounter():0.f,float(live && driver->isSleeping())};
+        const float calls[]={float(events.found),float(events.lost)};
+        if(!out.add(data,sizeof(data)) || !out.add(calls,sizeof(calls))) return false;
+    }
+    return true;
+}
+#endif
+
+
 int run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file)
 {
     Recorder out{file};
-#ifdef TEST_FEM_TRANSITION_SELF
+#ifdef TEST_FEM_FILTER_LIFETIME
+    for(PxU32 mode=0;mode<8;++mode)
+        for(Edit edit:{Edit::Kill,Edit::Suppress,Edit::Reset,Edit::Separate,
+                       Edit::Reinsert,Edit::Reuse,Edit::Initial,Edit::Late})
+            if(!filterLifetime(sdk,context,cpu,out,mode,edit)) return 1;
+    if(out.index!=66560 || std::ftell(file)!=266240) return 1;
+#elif defined(TEST_FEM_TRANSITION_SELF)
     for(PxU32 mode:{1u,3u,5u,7u})
         for(PxU32 change=1;change<=3;++change)
             if(!test(sdk,context,cpu,out,mode|(change<<3),Case::SelfPair)) return 1;

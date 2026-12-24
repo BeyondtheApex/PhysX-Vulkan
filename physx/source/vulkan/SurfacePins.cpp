@@ -258,16 +258,14 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
                 if(!bodies.pushBack(link)) return false;
         }
     }
-    auto shader=scene.getFilterShader();
     auto& surface=*actor.getShape();
     for(auto* base:bodies)
     {
         const auto& rigid=static_cast<const PxRigidActor&>(*base);
         if(rigid.getActorFlags()&PxActorFlag::eDISABLE_SIMULATION) continue;
         const auto* body=rigid.getType()==PxActorType::eRIGID_STATIC?nullptr:&rigid;
-        PxFilterObjectAttributes attributes=body?PxU32(PxFilterObjectType::eRIGID_DYNAMIC):PxU32(PxFilterObjectType::eRIGID_STATIC);
-        if(rigid.getType()==PxActorType::eARTICULATION_LINK) attributes=PxFilterObjectType::eARTICULATION;
-        else if(body && (driverCore(body).getFlags()&PxRigidBodyFlag::eKINEMATIC)) attributes|=PxFilterObjectFlag::eKINEMATIC;
+        const Sc::ActorCore* core=getBodyCore(&rigid);
+        if(!core) core=&static_cast<const NpRigidStatic&>(rigid).getCore();
         PxU32 driver=0;
         const PxU32 count=rigid.getNbShapes();
         PxInlineArray<PxShape*,8> shapes;
@@ -284,23 +282,11 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
             const bool hull=geometry.getType()==PxGeometryType::eCONVEXMESH;
             const bool field=geometry.getType()==PxGeometryType::eHEIGHTFIELD;
             const bool triangles=geometry.getType()==PxGeometryType::eTRIANGLEMESH;
-            if((!convexCore && !field && !triangles && !hull && !box && !ball && !capsule && geometry.getType()!=PxGeometryType::ePLANE) || !shader) return false;
-            PxPairFlags flags;
-            if(scene.getFilterCallback())
-            {
-                const Sc::ActorCore* core=getBodyCore(&rigid);
-                if(!core) core=&static_cast<const NpRigidStatic&>(rigid).getCore();
-                flags=PxPairFlags(PxU16(femRigidFlags(actor.getCore(),*core,*shape)));
-                if(!flags) continue;
-            }
-            else
-            {
-                const auto result=shader(attributes,shape->getSimulationFilterData(),
-                                         PxFilterObjectType::eDEFORMABLE_SURFACE,surface.getSimulationFilterData(),flags,
-                                         scene.getFilterShaderData(),scene.getFilterShaderDataSize());
-                if((result & (PxFilterFlag::eKILL | PxFilterFlag::eSUPPRESS)) || !flags) continue;
-            }
-            if(!useFemContact(PxU32(flags))) continue;
+            if(!convexCore && !field && !triangles && !hull && !box && !ball && !capsule &&
+               geometry.getType()!=PxGeometryType::ePLANE) return false;
+            // Only live interactions may generate contacts. Re-running the
+            // filter shader here would resurrect an eKILL pair on data edits.
+            if(!useFemContact(femRigidFlags(actor.getCore(),*core,*shape))) continue;
             // Match Sc::ShapeSimBase::getAbsPoseAligned. Converting to actor
             // space first changes the contact point for offset mass frames.
             PX_ALIGN(16, PxTransform) t;

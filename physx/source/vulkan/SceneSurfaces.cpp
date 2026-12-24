@@ -165,8 +165,7 @@ struct SceneSurfaces::Frame : public PxUserAllocated
     bool active=true;
     bool isolated(NpScene& scene,SceneSurfaces& owner) const
     {
-        return !owner.hasDynamics() && !scene.getNbActors(PxActorTypeFlag::eRIGID_DYNAMIC) &&
-               !(scene.getFilterCallback() && scene.getNbActors(PxActorTypeFlag::eRIGID_STATIC)) &&
+        return !owner.hasDynamics() && !scene.getNbActors(PxActorTypeFlag::eRIGID_DYNAMIC|PxActorTypeFlag::eRIGID_STATIC) &&
                scene.getNbDeformableSurfaces()==1 && !scene.getNbDeformableVolumes() && !scene.getNbPBDParticleSystems();
     }
     bool select(NpScene& scene,SceneSurfaces& owner)
@@ -289,10 +288,9 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         collide=self;
         if(!plan(scene,shape,core.surfaceFlags.isSet(PxDeformableSurfaceFlag::eENABLE_FLATTENING),self))
             return reject("failed to build topology or resolve scene material bindings.");
-        // A filter callback depends on broad phase. In that case
-        // capture the permitted rigid shapes in begin(), after filtering.
+        // Killed and suppressed pairs have distinct lifetimes, even
+        // without callbacks. Capture once in begin(), after filtering.
         filterOwner=&owner;
-        if(!scene.getFilterCallback() && !captureRigid()) return false;
         if(!grouped && !solver->simulation.filters(actor,state.filterRevision,resetHistory)) return false;
         const bool every=tgs && scene.getFlags().isSet(PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS);
         const auto gravity=scene.getScScene().getGravity();

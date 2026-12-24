@@ -155,13 +155,42 @@ def check_transition(path):
     print("FEM registration transitions passed")
 
 
+def check_lifetime(path):
+    with path.open("rb") as src:
+        for mode in range(8):
+            dynamic = not mode & 4
+            notify = bool(mode & 2)
+            for case, first in enumerate((16, 7, 11, 11, 11, 11, 0, 7)):
+                rows = read(src, 65)
+                key = mode, case
+                if case != 6:
+                    require(rows[6][47] == 1, (key, "cloth never slept"))
+                for frame in range(first):
+                    require(rows[frame][6] == 0, (key, frame, "unexpected contact response"))
+                    require(rows[frame][63] == 0, (key, frame, "unexpected pair callback"))
+                if first == 16:
+                    continue
+                # The sphere overlaps the cloth from below. With gravity
+                # disabled the first Z motion must be opposite on both ends.
+                row = rows[first]
+                require(row[6] > 0, (key, first, "cloth did not separate"))
+                require(row[63] == int(notify), (key, first, "wrong pair callback count"))
+                require(row[50] < -.234375 if dynamic else row[50] == -.234375,
+                        (key, first, "incorrect rigid reaction"))
+        require(src.tell() == 266240 and not src.read(1), "wrong file size")
+    print("FEM contact filter lifetimes passed")
+
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path)
-    parser.add_argument("--suite", choices=("base", "anchor", "detached", "particles", "late", "transition"), default="base")
+    parser.add_argument("--suite", choices=("base", "anchor", "detached", "particles", "late", "transition", "lifetime"), default="base")
     args = parser.parse_args()
     if args.suite == "base":
         check(args.capture)
+    elif args.suite == "lifetime":
+        check_lifetime(args.capture)
     elif args.suite == "transition":
         check_transition(args.capture)
     elif args.suite == "late":
