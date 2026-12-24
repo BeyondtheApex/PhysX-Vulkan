@@ -81,7 +81,21 @@ void main(uint3 tid:SV_DispatchThreadID)
     uint a=14*p.resident+3*node;
     vectorField(p.linear,i,b,2,mask,src,valid);
     vectorField(p.angular,i,b+1,4,mask,src,valid);
-    vectorField(p.linAccel,i,a+1,8,mask,src,valid);
-    vectorField(p.angAccel,i,a+2,16,mask,src,valid);
+    if((mask&32)!=0)
+    {
+        float inverseDt=asfloat(packet[src++]);
+        for(uint k=0;k<2;++k) if((mask&(8u<<k))!=0)
+        {
+            float3 value=(load3(src)-asfloat(scene[b+k].xyz))*inverseDt;
+            src+=3;
+            if(p.stage!=0) store3((k==0?p.linAccel:p.angAccel)+3*i,value);
+            else if(!all(isfinite(value))) valid=false;
+        }
+    }
+    else
+    {
+        vectorField(p.linAccel,i,a+1,8,mask,src,valid);
+        vectorField(p.angAccel,i,a+2,16,mask,src,valid);
+    }
     if(!valid) InterlockedOr(packet[0],1u<<26);
 }

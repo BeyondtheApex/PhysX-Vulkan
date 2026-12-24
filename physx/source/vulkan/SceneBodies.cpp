@@ -22,6 +22,7 @@ SceneBodies::~SceneBodies()
     previous.destroy(exchange.device);
     resident.destroy(exchange.device);
     packet.destroy(exchange.device);
+    spare.destroy(exchange.device);
 }
 
 bool SceneBodies::init()
@@ -56,12 +57,21 @@ bool SceneBodies::grow(Buffer& dst,VkDeviceSize bytes,bool host)
     return true;
 }
 
-bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accelerations)
+bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accelerations,bool recoverable)
 {
-    if(!exchange.pipeline || !firstDynamic || firstDynamic>=total || total-1>nodes) return false;
+    if(!exchange.pipeline || !firstDynamic || firstDynamic>total || (firstDynamic==total && !deviceMotion()) || total-1>nodes) return false;
     const VkDeviceSize sceneBytes=FrameStream::bytes(nodes,total);
     if(sceneBytes>exchange.ctx.properties.limits.maxStorageBufferRange) return false;
     previous.destroy(exchange.device);
+    transactional=deviceMotion() && recoverable;
+    if(transactional)
+    {
+        checkpointCapacity=capacity;
+        if(!checkpoint.resize(known.size())) return false;
+        if(known.size()) PxMemCopy(checkpoint.begin(),known.begin(),known.size());
+        PxSwap(resident,spare);
+    }
+    else spare.destroy(exchange.device);
     retained=PxMin(capacity,nodes);
     previousSlots=capacity==nodes ? slots.size() : 0;
     capacity=nodes;
@@ -89,21 +99,72 @@ bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accele
     // the exchange, so place them after the overlapping input/output area.
     inactiveBase=PxU32(PxMax(uploadBytes,downloadBytes)/16);
     const PxU32 maxInactive=maxReports ? maxReports-activeCount : 0;
-    const VkDeviceSize packetBytes=(VkDeviceSize(inactiveBase)+(maxInactive+3)/4)*16;
+    seeds.clear();
+    if(inserted.size() && !seeds.reserve(inserted.size())) return false;
+    const VkDeviceSize packetBytes=(VkDeviceSize(inactiveBase)+(maxInactive+3)/4)*16+
+        VkDeviceSize(PxMin(inserted.size(),nodes-activeCount))*sizeof(TgsBodySim);
     if(!grow(resident,sceneBytes,false) || !grow(packet,packetBytes,true)) return false;
+    if(transactional)
+    {
+        // The old spare can be smaller than the new scene. Discard that
+        // allocation, then migrate from the last successful bank.
+        previous.destroy(exchange.device);
+        PxSwap(previous,spare);
+    }
     if(previous.handle) previousSlots=0;
     const Buffer* bindings[]={&resident,&packet};
     exchange.updateBindings(bindings,2);
     return true;
 }
 
+void SceneBodies::reject()
+{
+    // Called after the submission fence and before publishing any state.
+    // Normal scenes can rebuild from the SDK. Device motion must keep the
+    // last successful bank, including acceleration and unconsumed loads.
+    if(!transactional)
+    {
+        PX_ASSERT(!deviceMotion());
+        for(PxU32 i=start;i<slots.size();++i) retire(slots[i].node);
+        return;
+    }
+    PxSwap(resident,previous);
+    PxSwap(previous,spare);
+    capacity=checkpointCapacity;
+    known.swap(checkpoint);
+    for(PxU32 i=start;i<slots.size();++i)
+    {
+        const PxU32 node=slots[i].node;
+        if(hasBody(node)) known[node]|=Refresh;
+    }
+    slots.clear();
+    transactional=false;
+}
+
 void SceneBodies::retire(PxU32 node)
 {
     // Removal is independent of whether the actor participated in the last
     // solve. Node IDs and even the PxsRigidBody allocation can both be reused.
+    if(inserted.size()) inserted.erase(node);
     if(!hasBody(node)) return;
     known[node]=Empty;
     retired.pushBack(node);
+}
+
+// Newly inserted kinematics and inactive bodies have no dynamic slot.
+// Seed their device snapshot before allowing direct edits, even when no
+// dynamic actors were scheduled in the first step.
+bool SceneBodies::seed(PxU32 node,const TgsBodySim& body)
+{
+    if(!deviceMotion() || node>=capacity || known[node]!=Empty) return false;
+    const VkDeviceSize startByte=VkDeviceSize(inactiveBase)*16;
+    const VkDeviceSize src=startByte+VkDeviceSize(seeds.size())*sizeof(body);
+    if(src+sizeof(body)>packet.size) return false;
+    seeds.pushBack({src,VkDeviceSize(node)*sizeof(body),sizeof(body)});
+    mirror[node]=body;
+    PxMemCopy(static_cast<PxU8*>(packet.mapped)+src,&body,sizeof(body));
+    known[node]=Staged;
+    return true;
 }
 
 bool SceneBodies::stage(PxU32 slot,const TgsBodySim& body)
@@ -122,18 +183,22 @@ bool SceneBodies::stage(PxU32 slot,const TgsBodySim& body)
     // Device-owned motion is initialized once per node lifetime. Do
     // not upload stale SDK velocities when changing inverse mass or
     // penetration bias. Shared rows are merged by SceneBodies.slang.
-    const bool preserve=deviceMotion() && known[node]==Resident;
+    const bool reset=(known[node]&Kinematic)!=0;
+    const PxU32 changed=known[node]>>4;
+    const bool preserve=deviceMotion() && ((known[node]&Resident) || reset);
     for(PxU32 j=0;j<14;++j)
     {
-        if(preserve && (j==4 || j==5 || j==7 || j==8 || j>=12)) continue;
+        const bool replace=reset && (j<2 || j>=12) && !(changed&(1u<<(j<2?j:j-10)));
+        if(!replace && preserve && (j==4 || j==5 || j==7 || j==8 || j>=12)) continue;
         const PxU32 skip=preserve && j<2?12u:0u;
-        if(known[node] && !std::memcmp(shadow+16*j+skip,src+16*j+skip,16-skip)) continue;
+        if(!replace && known[node] && !(known[node]&Refresh) && !std::memcmp(shadow+16*j+skip,src+16*j+skip,16-skip)) continue;
         header.bodyFlags|=1u<<j;
         PxMemCopy(dst+16*(2*slots.size()+rows),src+16*j,16);
         PxMemCopy(shadow+16*j,src+16*j,16);
         ++rows;
     }
     if(preserve && header.bodyFlags) header.bodyFlags|=1u<<31;
+    if(reset) header.bodyFlags|=(~changed&3u)<<29;
     known[node]=Staged;
     ++staged;
     return true;
@@ -192,8 +257,13 @@ bool SceneBodies::upload(VkCommandBuffer target)
     exchange.bind(target);
     // Clear the old indices while the previous slot list is still intact.
     // A new layout needs a single full initialization of the inverse map.
-    dispatch(target,0,PxMax(retired.size(),previousSlots ? previousSlots-1 : capacity));
+    dispatch(target,0,PxMax(retired.size(),previousSlots>1 ? previousSlots-1 : capacity));
     order(target);
+    if(seeds.size())
+    {
+        vkCmdCopyBuffer(target,packet.handle,resident.handle,seeds.size(),seeds.begin());
+        order(target);
+    }
     dispatch(target,1,slots.size());
     order(target);
     return true;
@@ -234,7 +304,11 @@ void SceneBodies::publish()
         if(!(result.flags&retainAccelerations)) body.externalLinear=body.externalAngular={};
         known[node]=Resident;
     }
+    for(const auto& copy:seeds) known[PxU32(copy.dstOffset/sizeof(TgsBodySim))]=Resident;
+    if(inserted.size()) inserted.clear();
     retired.clear();
+    if(transactional) PxSwap(previous,spare);
+    transactional=false;
     previous.destroy(exchange.device);
 }
 

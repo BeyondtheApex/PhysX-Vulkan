@@ -5,13 +5,14 @@ struct Params
 {
     uint nodes,count,indices,base;
     uint pose,linear,angular,force,torque;
-    uint status,rowSize,stage,stride;
+    uint status,rowSize,stage,stride,deviceMotion;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<uint4> scene;
-[[vk::binding(1,0)]] StructuredBuffer<uint> indices;
+[[vk::binding(1,0)]] RWStructuredBuffer<uint> indices;
 [[vk::binding(2,0)]] RWStructuredBuffer<uint> data;
 [[vk::binding(3,0)]] RWStructuredBuffer<uint4> packet;
+
 
 float3 load3(uint i) { return asfloat(uint3(data[i],data[i+1],data[i+2])); }
 static const uint none=0xffffffffu;
@@ -28,6 +29,7 @@ void main(uint3 tid:SV_DispatchThreadID)
     {
         uint status=packet[0].x|(packet[0].y!=0 ? 1u<<27 : 0u);
         if(i==0 && p.status!=none) data[p.status]=status;
+        if(i==0 && p.deviceMotion!=0) { indices[0]=packet[0].x; indices[1]=packet[0].y; }
         if(status!=0) return;
         uint node=packet[dst+1].w;
         uint meta=1+p.nodes+p.stride*node;
@@ -43,12 +45,30 @@ void main(uint3 tid:SV_DispatchThreadID)
             packet[dst+2]=asuint(actor);
             packet[dst+3]=asuint(product(actor,local));
         }
+        if(p.deviceMotion!=0)
+        {
+            bool resident=(packet[meta].y&8)!=0;
+            indices[4*(1+i)]=resident ? packet[meta].x : 0;
+            if(!resident)
+                for(uint k=0;k<8;++k)
+                    for(uint c=0;c<4;++c) indices[4*(dst+k)+c]=packet[dst+k][c];
+        }
         if((packet[meta].y&1)==0) return;
         uint b=14*node;
         if(p.pose!=none)
         {
-            scene[b+7]=packet[dst];
-            scene[b+8]=uint4(packet[dst+1].xyz,0);
+            if((packet[meta].y&12)==12)
+            {
+                uint k=p.pose+i*7;
+                float4 actor=asfloat(packet[dst+2]);
+                scene[b+7]=asuint(product(actor,asfloat(scene[b+9])));
+                scene[b+8]=uint4(asuint(rotate(actor,asfloat(scene[b+10].xyz))+load3(k+4)),0);
+            }
+            else
+            {
+                scene[b+7]=packet[dst];
+                scene[b+8]=uint4(packet[dst+1].xyz,0);
+            }
         }
         if(p.linear!=none) scene[b]=uint4(packet[dst+4].xyz,scene[b].w);
         if(p.angular!=none) scene[b+1]=uint4(packet[dst+5].xyz,scene[b+1].w);
@@ -87,7 +107,11 @@ void main(uint3 tid:SV_DispatchThreadID)
         packet[dst+2]=packet[meta+1];
         packet[dst+3]=packet[meta+2];
     }
-    else if(p.torque!=none) world=asfloat(packet[meta+1]);
+    else if(p.torque!=none)
+    {
+        if((header.y&8)!=0) world=asfloat(scene[14*node+7]);
+        else world=asfloat(packet[meta+1]);
+    }
     packet[dst]=asuint(world);
     packet[dst+1]=uint4(asuint(pos),node);
     float3 lin=0,ang=0,force=0,torque=0;

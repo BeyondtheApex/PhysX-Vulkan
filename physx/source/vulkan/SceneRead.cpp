@@ -83,26 +83,33 @@ bool SceneReadSlot::snapshot(const NpScene& scene,const SceneBodies& bodies,cons
         if(!core.getSim()) continue;
         const PxU32 node=core.getInternalIslandNodeIndex().index();
         if(node>=p.nodes || words[1+node]) return false;
-        const auto* b=bodies.hasBody(node) ? &bodies.body(node) : nullptr;
+        if(bodies.deviceMotion() && bodies.hasBody(node) && !(core.getFlags()&PxRigidBodyFlag::eKINEMATIC))
+        {
+            words[1+node]=1;
+            continue;
+        }
+        const auto* b=!bodies.deviceMotion() && bodies.hasBody(node) ? &bodies.body(node) : nullptr;
         const auto& world=core.getBody2World();
         const auto& local=core.getBody2Actor();
         const auto* direct=bodies.readKinematic(node);
         const auto& lin=direct && (direct->mask&1)?direct->linear:core.getLinearVelocity();
         const auto& ang=direct && (direct->mask&2)?direct->angular:core.getAngularVelocity();
         PxU32 mask=0;
-        if(p.offsets[0]!=PX_MAX_U32 && (!b || std::memcmp(&world.q,&b->rotation,16) ||
+        if(!(bodies.deviceMotion() && bodies.hasBody(node)) && p.offsets[0]!=PX_MAX_U32 && (!b || std::memcmp(&world.q,&b->rotation,16) ||
            std::memcmp(&world.p,&b->position,12) || std::memcmp(&local.q,&b->actorRotation,16) ||
            std::memcmp(&local.p,&b->actorPositionImpulse,12))) mask|=1;
-        if(p.offsets[1]!=PX_MAX_U32 && (!b || std::memcmp(&lin,&b->linearMass,12))) mask|=2;
-        if(p.offsets[2]!=PX_MAX_U32 && (!b || std::memcmp(&ang,&b->angularClamp,12))) mask|=4;
+        if(p.offsets[1]!=PX_MAX_U32 && !(bodies.deviceMotion() && bodies.ownsVelocity(node,1)) && (!b || std::memcmp(&lin,&b->linearMass,12))) mask|=2;
+        if(p.offsets[2]!=PX_MAX_U32 && !(bodies.deviceMotion() && bodies.ownsVelocity(node,2)) && (!b || std::memcmp(&ang,&b->angularClamp,12))) mask|=4;
         if(wantAccel && (!reportsReady || accels[i].mVulkanSolverNode!=node || !bodies.activeReport(node)))
         {
             if(p.offsets[3]!=PX_MAX_U32) mask|=8;
             if(p.offsets[4]!=PX_MAX_U32) mask|=16;
         }
         if(!mask) { words[1+node]=1; continue; }
+        const auto* sample=accels.size()>i && accels[i].mVulkanSolverNode==PX_MAX_U32?bodies.directTransition(node):nullptr;
         PxU32 size=1+14*(mask&1);
         for(PxU32 bits=mask>>1;bits;bits&=bits-1) size+=3;
+        if((mask&24) && sample && sample->inverseDt) { mask|=32; ++size; }
         if(size>limit-used || !reserve(used+size,used)) return false;
         words=static_cast<PxU32*>(packet.mapped);
         words[1+node]=used;
@@ -119,9 +126,11 @@ bool SceneReadSlot::snapshot(const NpScene& scene,const SceneBodies& bodies,cons
         if(mask&4) { PxMemCopy(out,&ang,12); out+=3; }
         if(mask&24)
         {
-            const auto* sample=accels[i].mVulkanSolverNode==PX_MAX_U32?bodies.directTransition(node):nullptr;
-            if(mask&8) { PxMemCopy(out,sample?&sample->linear:&accels[i].mLinAccel,12); out+=3; }
-            if(mask&16) PxMemCopy(out,sample?&sample->angular:&accels[i].mAngAccel,12);
+            if(mask&32) PxMemCopy(out++,&sample->inverseDt,4);
+            const PxVec3 zero(0);
+            const bool resident=bodies.deviceMotion() && bodies.hasBody(node);
+            if(mask&8) { PxMemCopy(out,sample?&sample->linear:resident?&zero:&accels[i].mLinAccel,12); out+=3; }
+            if(mask&16) PxMemCopy(out,sample?&sample->angular:resident?&zero:&accels[i].mAngAccel,12);
         }
     }
     return true;

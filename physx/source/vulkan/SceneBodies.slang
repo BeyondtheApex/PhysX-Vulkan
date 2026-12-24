@@ -43,17 +43,30 @@ void main(uint3 tid:SV_DispatchThreadID)
         if(id<p.start) return;
         uint offset=header.w;
         bool preserve=(header.y&0x80000000u)!=0;
+        uint b=header.x*14;
+        bool editFrame=preserve && (header.y&0x600u)!=0;
+        uint4 oldQ=0,oldP=0;
+        if(editFrame) { oldQ=scene[b+9]; oldP=scene[b+10]; }
         for(uint mask=header.y&0x3fffu;mask!=0;mask&=mask-1)
         {
             uint row=firstbitlow(mask),dst=header.x*14+row;
             uint4 value=packet[offset++];
             if(preserve)
             {
-                if(row<2) value.xyz=scene[dst].xyz;
+                if(row<2 && (header.y&(1u<<(29+row)))==0) value.xyz=scene[dst].xyz;
                 if(row==6) value.y=scene[dst].y; // wake counter
                 if(row==11) value.y=(value.y&~31u)|(scene[dst].y&31u); // sleep flags
             }
             scene[dst]=value;
+        }
+        // A COM change is a change of coordinates, not an actor teleport.
+        if(editFrame && (any(oldQ!=scene[b+9]) || any(oldP.xyz!=scene[b+10].xyz)))
+        {
+            float4 world=asfloat(scene[b+7]),local=asfloat(oldQ);
+            float4 actor=product(world,float4(-local.xyz,local.w));
+            precise float3 origin=rotate(world,rotateInv(local,-asfloat(oldP.xyz)))+asfloat(scene[b+8].xyz);
+            scene[b+7]=asuint(product(actor,asfloat(scene[b+9])));
+            scene[b+8].xyz=asuint(rotate(actor,asfloat(scene[b+10].xyz))+origin);
         }
         return;
     }

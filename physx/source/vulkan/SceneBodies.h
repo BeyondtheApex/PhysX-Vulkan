@@ -15,11 +15,18 @@ namespace physx { namespace vk {
 class SceneBodies
 {
     ComputePass exchange;
-    Buffer resident,previous,packet;
+    Buffer resident,previous,packet,spare;
+    PxArray<PxU8> checkpoint;
+    PxU32 checkpointCapacity=0;
+    bool transactional=false;
     PxArray<TgsBodySim> mirror;
-    enum Ownership : PxU8 { Empty, Resident, Staged };
+    // Low bits track ownership and failed attribute uploads. In the
+    // kinematic state the high nibble tracks the two velocity and two
+    // acceleration components explicitly replaced since the transition.
+    enum Ownership : PxU8 { Empty, Resident, Kinematic, Staged=4, Refresh=8 };
     PxArray<PxU8> known;
     PxArray<PxU32> retired;
+    PxArray<VkBufferCopy> seeds;
     // Dense report owners, active first. Keep one frame of deactivation
     // IDs so a mostly sleeping scene never needs a full report-map clear.
     PxArray<PxU32> reportOwners,reportMap;
@@ -57,7 +64,7 @@ public:
     // The CPU acceleration getter measures the first kinematic sample
     // from the last SDK setter. Direct reads instead start at the last
     // device velocity. Keep only switching actors, for one successful step.
-    struct Transition { PxVec3 linear,angular; };
+    struct Transition { PxVec3 linear,angular; float inverseDt=0; };
     using Transitions=PxHashMap<PxU32,Transition>;
     Transitions& pendingTransitions() { return transitions[pending]; }
     void publishTransitions()
@@ -153,13 +160,23 @@ public:
         mass.discard(node);
         if(frame.size()) frame.erase(node);
     }
-    void registerBody(PxU32 node)
+    using NewBodies=PxHashMap<PxU32,bool>;
+    NewBodies::Iterator newBodies() { return inserted.getIterator(); }
+    bool needsSeeds() const { return inserted.size()!=0; }
+    bool seed(PxU32 node,const TgsBodySim& body);
+    bool ownsVelocity(PxU32 node,PxU32 field) const
     {
+        return hasBody(node) && (!(known[node]&Kinematic) || (known[node]&(field<<4)));
+    }
+    bool registerBody(PxU32 node)
+    {
+        if(deviceMotion() && !inserted.insert(node,true)) return false;
         // A fresh actor has no device state. Only reused node IDs need
         // a marker; initial population and appended IDs need no storage.
-        if(node>=uploadedNodes) return;
+        if(node>=uploadedNodes) return true;
         if(!reused.growAndSet(node)) mass.invalidate();
         else hasReused=true;
+        return true;
     }
     void flushMass(PxU32 nodes)
     {
@@ -176,8 +193,17 @@ public:
     bool init();
     // Each prepare follows the fence for the preceding use. The slot order
     // comes from RigidPartition::gather, which verifies unique node owners.
-    bool prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accelerations);
+    bool prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accelerations,bool recoverable=false);
+    void reject();
     void retire(PxU32 node);
+    void resetVelocity(PxU32 node)
+    {
+        if(deviceMotion() && hasBody(node)) known[node]=Kinematic;
+    }
+    void deviceWrite(PxU32 node,PxU32 fields)
+    {
+        if(known[node]&Kinematic) known[node]|=PxU8(fields<<4);
+    }
     TgsBodySlot* active() { return slots.begin(); }
     bool stage(PxU32 slot,const TgsBodySim& body);
     bool upload(VkCommandBuffer target);
@@ -201,6 +227,7 @@ public:
     PxU32 uploadedRows() const { return rows; }
 private:
     const Motion motion;
+    NewBodies inserted{0};
     PxHashMap<PxU32,KinematicVelocity> kinematic{0};
     Transitions transitions[2]={{0},{0}};
     PxU32 pending=0;

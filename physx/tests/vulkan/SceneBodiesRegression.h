@@ -177,6 +177,32 @@ static bool testSceneBodies(vk::Context& ctx)
     {
         if(step==2)
         {
+            // Twice overwrite a larger tentative bank and reject the
+            // frame. A read between attempts must see the old allocation.
+            const auto prior=device.scene().handle;
+            for(unsigned attempt=0;attempt<2;++attempt)
+            {
+                Body changed=host;
+                changed.linearMass.w=10.f;
+                if(!device.prepare(large,1,2,true,true)) return false;
+                device.active()[0].node=~0u;
+                device.active()[1].node=id;
+                if(!device.stage(1,changed) || !direct.begin() || !device.upload(direct.cmd)) return false;
+                vkCmdUpdateBuffer(direct.cmd,device.scene().handle,VkDeviceSize(id)*sizeof(Body),sizeof(Body),&changed);
+                if(!direct.finish()) return false;
+                device.reject();
+                if(device.scene().handle!=prior || !device.hasBody(id) || device.nodeCapacity()!=small) return false;
+            }
+            if(!device.prepare(small,1,2,true,true)) return false;
+            device.active()[0].node=~0u;
+            device.active()[1].node=id;
+            if(!device.stage(1,host) || device.uploadedRows()!=8 || !direct.begin() ||
+               !device.upload(direct.cmd)) return false;
+            const VkBufferCopy check={VkDeviceSize(id)*sizeof(Body),0,sizeof(Body)};
+            vkCmdCopyBuffer(direct.cmd,device.scene().handle,scratch.v.handle,1,&check);
+            if(!direct.finish() || std::memcmp(scratch.v.mapped,&solved,sizeof(Body))) return false;
+            device.publish();
+            std::puts("Device motion: two rejected migrations and retry passed");
             // A simultaneous SDK edit to a shared row must not overwrite
             // any of its three device-owned velocity components.
             host.linearMass.w=solved.linearMass.w=2.f;

@@ -48,16 +48,17 @@ struct Transaction
 SceneWrite::~SceneWrite()
 {
     packet.destroy(device);
+    provisional.destroy(device);
     dummy.destroy(device);
 }
 
 bool SceneWrite::init()
 {
-    static_assert(sizeof(Params)==52,"write parameters");
+    static_assert(sizeof(Params)==56,"write parameters");
     static const PxU32 code[]={
 #include "SceneWrite.inl"
     };
-    return create(code,sizeof(code),sizeof(Params),4);
+    return create(code,sizeof(code),sizeof(Params),4,&commitSet);
 }
 
 bool SceneWrite::prepare(NpScene& scene,SceneBodies& bodies,SceneShapes& shapes,const Params& p)
@@ -83,6 +84,7 @@ bool SceneWrite::prepare(NpScene& scene,SceneBodies& bodies,SceneShapes& shapes,
         dst[0]=i+1;
         dst[1]=PxU32(bodies.hasBody(node)) | (core.getFlags() & PxRigidBodyFlag::eKINEMATIC ? 2u : 0u);
         if(velocity && (dst[1]&2)) ++kinematic;
+        if(bodies.deviceMotion() && (dst[1]&1)!=0) dst[1]|=8;
         const auto* prior=singleLoad?bodies.priorMass(node):nullptr;
         const PxReal invMass=prior?prior->inverse:core.getInverseMass();
         PxMemCopy(dst+2,&invMass,4);
@@ -120,6 +122,19 @@ void SceneWrite::publish(NpScene& scene,SceneBodies& bodies,const Params& p)
     for(PxU32 i=0;i<p.count;++i)
     {
         const Result& r=results[i];
+        // Resident dynamics return only the owner of an edited pose.
+        // The ordinary pose/velocity/load result remains device-local.
+        if(bodies.deviceMotion())
+        {
+            const auto* owner=static_cast<const PxU32*>(packet.mapped)+4*(1+i);
+            if(owner[0])
+            {
+                auto& sim=*actors[owner[0]-1]->getCore().getSim();
+                bodies.deviceWrite(sim.getNodeIndex().index(),PxU32(lin)|(ang<<1)|(force<<2)|(torque<<3));
+                if(pose) publishWrittenShapes(scene.getScScene(),sim);
+                continue;
+            }
+        }
         auto& actor=*actors[r.actor];
         auto& core=actor.getCore();
         auto& sim=*core.getSim();
@@ -196,8 +211,17 @@ bool SceneWrite::submit(NpScene& scene,SceneBodies& bodies,SceneShapes& shapes,c
         dummy.destroy(device);
         return false;
     }
+    if(bodies.deviceMotion() && provisional.size<size)
+    {
+        provisional.destroy(device);
+        if(!provisional.create(ctx,PxMin(limit,size+size/2),false))
+        {
+            provisional.destroy(device);
+            return false;
+        }
+    }
     const PxU32 groups=(r.count+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
-    Params p={nodes,r.count,PxU32(r.indexOffset/4),PxU32(base),{},PX_MAX_U32,width*128,0,stride};
+    Params p={nodes,r.count,PxU32(r.indexOffset/4),PxU32(base),{},PX_MAX_U32,width*128,0,stride,PxU32(bodies.deviceMotion())};
     for(PxU32 i=0;i<5;++i) p.offsets[i]=r.offsets[i]==VK_WHOLE_SIZE ? PX_MAX_U32 : PxU32(r.offsets[i]/4);
     if(r.statusOffset!=VK_WHOLE_SIZE) p.status=PxU32(r.statusOffset/4);
     Transaction transaction{shapes};
@@ -207,17 +231,31 @@ bool SceneWrite::submit(NpScene& scene,SceneBodies& bodies,SceneShapes& shapes,c
     indices.size=r.indexBytes;
     data.handle=r.data;
     data.size=r.dataBytes;
-    const Buffer* streams[]={bodies.scene().handle ? &bodies.scene() : &dummy,&indices,&data,&packet};
+    const auto& scratch=bodies.deviceMotion()?provisional:packet;
+    if(bodies.deviceMotion())
+    {
+        const VkBufferCopy inputs={0,0,base*16};
+        order(cmd,all,VK_PIPELINE_STAGE_TRANSFER_BIT);
+        vkCmdCopyBuffer(cmd,packet.handle,scratch.handle,1,&inputs);
+    }
+    const Buffer* streams[]={bodies.scene().handle ? &bodies.scene() : &dummy,&indices,&data,&scratch};
     updateBindings(streams,4);
+    if(bodies.deviceMotion())
+    {
+        // The commit dispatch no longer consumes user indices. Reuse the
+        // binding for commit metadata within the four-buffer baseline.
+        streams[1]=&packet;
+        updateBindings(streams,4,commitSet);
+    }
     order(cmd,all,compute);
     for(;p.stage<2;++p.stage)
     {
         if(p.stage && pose)
         {
-            if(!shapes.record(cmd,packet,nodes,0,p.base,packet.handle)) return false;
+            if(!shapes.record(cmd,scratch,nodes,0,p.base,scratch.handle)) return false;
             order(cmd,all,compute);
         }
-        bind();
+        bind(cmd,p.stage && bodies.deviceMotion()?commitSet:set);
         vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
         vkCmdDispatch(cmd,width,height,1);
         order(cmd,compute,all);

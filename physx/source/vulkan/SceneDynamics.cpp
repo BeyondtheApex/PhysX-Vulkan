@@ -252,7 +252,9 @@ public:
         : Dy::Context(islands,allocator,allocator,low.getSimStats(),desc.maxBiasCoefficient,
                       desc.getTolerancesScale().length,id,desc.flags),
           ll(low),bp(broad),bounds(shapeBounds),np(sceneDevice(bp)),modify(np.ctx),thresholds(np.ctx),
-          mesh(np.ctx),geometryCache(np.ctx),meshQueries(np.ctx),meshForces(np.ctx),solver(np.ctx),sceneBodies(np.ctx),articulations(np.ctx),reader(np.ctx),
+          mesh(np.ctx),geometryCache(np.ctx),meshQueries(np.ctx),meshForces(np.ctx),solver(np.ctx),
+          sceneBodies(np.ctx,desc.flags&PxSceneFlag::eENABLE_DIRECT_GPU_API?SceneBodies::Motion::Device:SceneBodies::Motion::Mirror),
+          articulations(np.ctx,desc.flags&PxSceneFlag::eENABLE_DIRECT_GPU_API?SceneArticulations::Motion::Device:SceneArticulations::Motion::Mirror),reader(np.ctx),
           sceneShapes(np.ctx,shapeCache(bp)),writer(np.ctx),scenePoses(np.ctx),partition(islands,true),d6Reader(np.ctx),
           contactReader(np.ctx),sdf(np.ctx),sdfContacts(np.ctx),
           maxPartitions(desc.gpuMaxNumPartitions),staticWidth(desc.gpuMaxNumStaticPartitions),
@@ -385,7 +387,10 @@ public:
         return &context==&np.ctx && !hasBroadPhaseError(bp) && reader.wait() &&
                writer.submit(scene,sceneBodies,sceneShapes,request,mIslandManager.getAccurateIslandSim().getNbNodes());
     }
-    void registerBody(PxU32 node) { sceneBodies.registerBody(node); }
+    void registerBody(PxU32 node)
+    {
+        if(!sceneBodies.registerBody(node)) fail("Direct insertion");
+    }
     void queueDirectTarget(PxU32 node) { sceneBodies.queueTarget(node); }
     void retire(PxU32 node)
     {
@@ -432,6 +437,7 @@ public:
         // from the previous Direct sample, even if the body never woke.
         if(reset && body.isKinematic())
         {
+            sceneBodies.resetVelocity(node);
             auto& actor=*static_cast<NpRigidDynamic*>(body.getPxActor());
             auto* scene=actor.getNpScene();
             const PxU32 index=actor.getRigidActorArrayIndex();
@@ -516,6 +522,13 @@ public:
                 const PxU32 node=it->first;
                 const auto& c=bodyAt(sim,node).getCore();
                 auto& value=it->second;
+                if(sceneBodies.deviceMotion() && sceneBodies.hasBody(node))
+                {
+                    value.linear=c.linearVelocity;
+                    value.angular=c.angularVelocity;
+                    value.inverseDt=mInvDt;
+                    continue;
+                }
                 value.linear=(c.linearVelocity-value.linear)*mInvDt;
                 value.angular=(c.angularVelocity-value.angular)*mInvDt;
             }
@@ -1264,6 +1277,23 @@ bool SceneDynamics::solve()
     const PxU32 linkCount=linked.ids.size();
     const bool mixed=linkCount>linked.staticCount+linked.selfCount;
     const PxU32 trees=sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE);
+    auto seedBodies=[&]() {
+        for(auto it=sceneBodies.newBodies();!it.done();++it)
+        {
+            const PxU32 node=it->first;
+            if(sceneBodies.hasBody(node)) continue;
+            TgsBodySim current;
+            packBody(current,bodyAt(sim,node),PxsRigidBodyExternalAcceleration());
+            if(!sceneBodies.seed(node,current)) return false;
+        }
+        return true;
+    };
+    if(!n && sceneBodies.needsSeeds())
+    {
+        if(!reader.wait() || !sceneBodies.prepare(capacity,1,1,false) || !seedBodies() ||
+           !solver.begin() || !sceneBodies.upload(solver.cmd) || !solver.finish()) return false;
+        sceneBodies.publish();
+    }
     if(!n && entries) { fail("invalid rigid pool",linkCount); return false; }
     if(!n && !trees)
     {
@@ -1351,7 +1381,7 @@ bool SceneDynamics::solve()
     const bool solving=entries || linkCount;
     const PxU64 limit=np.ctx.properties.limits.maxStorageBufferRange;
     const PxU64 forceBytes=impulseBytes(modify.points,modify.owners.size());
-    if(!reader.wait() || (n ? !sceneBodies.prepare(capacity,start,total,reportAccelerations) : !prescribed.resize(total)) ||
+    if(!reader.wait() || (n ? !sceneBodies.prepare(capacity,start,total,reportAccelerations,surfaces.active() || volumes.hasFrame()) : !prescribed.resize(total)) ||
        sourceBytes>limit || !reserve(Source,sourceBytes,true) ||
        !reserve(Velocities,(output+3*PxU64(total))*16) || !reserve(Refs,spans*4) ||
        !reserve(Active,(PxU64(total)+p.articulations)*((p.slabs+31)/32)*4) || !reserve(Bodies,PxU64(total)*sizeof(TgsBodyData)) ||
@@ -1402,6 +1432,7 @@ bool SceneDynamics::solve()
         }
     }
     if(!pos) return false;
+    if(n && !seedBodies()) return false;
     TgsManifold* manifolds=reinterpret_cast<TgsManifold*>(frames+total);
     auto* points=reinterpret_cast<TgsPoint*>(manifolds+entries);
     auto* indices=reinterpret_cast<PxU32*>(points+pointCount);
@@ -1802,7 +1833,7 @@ bool SceneDynamics::solve()
         {
             // These staged slots were overwritten by a completed GPU frame
             // that cannot be published. Force full uploads after recovery.
-            for(PxU32 i=start;i<total;++i) sceneBodies.retire(slots[i].node);
+            if(n) sceneBodies.reject();
             if(error==SceneSurfaces::ContactOverflow) { femOverflow=true; return true; }
             fail("coupled surface solve",error);
             return false;
@@ -1816,7 +1847,7 @@ bool SceneDynamics::solve()
         {
             if(recoverVolumeOverflow())
             {
-                for(PxU32 i=start;i<total;++i) sceneBodies.retire(slots[i].node);
+                if(n) sceneBodies.reject();
                 return true;
             }
             fail("coupled volume solve",error);
@@ -1918,7 +1949,8 @@ bool SceneDynamics::solve()
     articulations.publish();
     if(n) sceneBodies.publish();
     reportsReady=n && reportAccelerations;
-    for(PxU32 i=start;i<total;++i) commitBody(bodyAt(sim,slots[i].node),sceneBodies.body(slots[i].node));
+    if(!sceneBodies.deviceMotion())
+        for(PxU32 i=start;i<total;++i) commitBody(bodyAt(sim,slots[i].node),sceneBodies.body(slots[i].node));
     return true;
 }
 }
