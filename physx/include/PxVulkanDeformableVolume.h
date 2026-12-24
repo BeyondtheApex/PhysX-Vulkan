@@ -20,6 +20,17 @@ PX_C_EXPORT PX_PHYSX_CORE_API PxVulkanContext* PxGetVulkanVolumeContext(PxDeform
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxGetVulkanVolumeBuffer(
     PxDeformableVolume& volume,PxDeformableVolumeDataFlag::Enum field,VkDescriptorBufferInfo& range);
 
+// Borrow the last published stress tensors after fetchResults, with
+// eCOMPUTE_STRESS_TENSOR enabled. Read-only packed PxMat33 values in
+// collision mesh GPU order, matching the SDK's collision stress kernel.
+// Complete external reads before simulate, removal or release. Requery
+// after every step. The view is unavailable before a successful result.
+// singular is true when a referenced material has Poisson ratio 0.5.
+// Such tensors contain NaNs and infinities as in the original kernel.
+// The separate collision coefficient remains finite.
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxGetVulkanVolumeStressBuffer(
+    PxDeformableVolume& volume,VkDescriptorBufferInfo& range,bool& singular);
+
 // Persistent borrowed target range on the actor's device. Supply exactly
 // one PxVec4 per simulation vertex, a 16-byte aligned offset and a buffer
 // with VK_BUFFER_USAGE_TRANSFER_SRC_BIT. Complete writes before simulate.

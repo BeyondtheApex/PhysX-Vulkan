@@ -184,6 +184,19 @@ PxVulkanContext* PxGetVulkanVolumeContext(PxDeformableVolume& volume)
     return &static_cast<NpDeformableVolume&>(volume).vulkan().ctx;
 }
 
+bool PxGetVulkanVolumeStressBuffer(PxDeformableVolume& volume,VkDescriptorBufferInfo& range,bool& singular)
+{
+    singular=false;
+    auto& actor=static_cast<NpDeformableVolume&>(volume);
+    NP_READ_CHECK(actor.getNpScene());
+    range={};
+    if(actor.isAPIWriteForbidden() || !actor.getNpScene() ||
+       !(actor.getCore().getCore().volumeFlags&PxDeformableVolumeFlag::eCOMPUTE_STRESS_TENSOR)) return false;
+    range=actor.vulkan().stress;
+    singular=range.buffer && actor.vulkan().singularStress;
+    return range.buffer!=VK_NULL_HANDLE;
+}
+
 bool PxGetVulkanVolumeBuffer(PxDeformableVolume& volume,Field::Enum field,VkDescriptorBufferInfo& range)
 {
     auto& actor=static_cast<NpDeformableVolume&>(volume);

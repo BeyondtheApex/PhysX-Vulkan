@@ -14,7 +14,7 @@ $env:Path = "$PWD\bin;$env:Path"
 & .\build\DeformableClient.exe
 ```
 
-`DeformableClient` 使用公开接口烘焙网格、创建独立的表面和体积形状、替换和读取材料，并验证两个 GPU 场景中的材料生命周期。`VolumeActorRegression.h` 演示了用 `PxCreateVulkanDeformableVolume` 创建可变形体、挂接碰撞及仿真网格、查询 `VkDescriptorBufferInfo` 和选择性读写四个数组。设备工作完成后才能分离网格。示例通过 `PxCreateVulkanScene` 创建 GPU 场景，调用 `addActor`，以空 CUDA 管理器调用原扩展的 `allocateAndInitializeHostMirror`，变换并更新质量后用默认流 `copyToDevice`。执行八帧 `simulate` 和 `fetchResults`，中途更换材料并单独上传速度。镜像由 `PxFreeVulkanVolumeHostMirror` 释放。当前场景只接通关闭自碰撞的单体弹性路径，多体及其他接触、应力和塑性仍受限。
+`DeformableClient` 使用公开接口烘焙网格、创建独立的表面和体积形状、替换和读取材料，并验证两个 GPU 场景中的材料生命周期。`VolumeActorRegression.h` 演示了用 `PxCreateVulkanDeformableVolume` 创建可变形体、挂接碰撞及仿真网格、查询 `VkDescriptorBufferInfo` 和选择性读写四个数组。设备工作完成后才能分离网格。示例通过 `PxCreateVulkanScene` 创建 GPU 场景，调用 `addActor`，以空 CUDA 管理器调用原扩展的 `allocateAndInitializeHostMirror`，变换并更新质量后用默认流 `copyToDevice`。执行八帧 `simulate` 和 `fetchResults`，中途更换材料并单独上传速度。镜像由 `PxFreeVulkanVolumeHostMirror` 释放。当前场景只接通关闭自碰撞的单体弹性路径，多体及其他接触、塑性仍受限。
 
 项目通过导入目标获取编译宏。使用默认错误回调需要链接 PhysXExtensions。四个运行时 DLL 在 bin 下，应用可以将它们放在可执行文件旁。
 
@@ -30,3 +30,5 @@ $env:Path = "$PWD\bin;$env:Path"
 - 其他已知差距及复现命令见对应提交的 physx/VULKAN.zh-CN.md。包含弥散势散度索引修正、SDF 零法线和部分 TGS 与多关节体对照差异。跨厂商结果待验证。
 
 需要运动学目标时，在同一设备上创建支持传输源的缓冲区，为每个仿真顶点提供一个 `PxVec4`，使用 16 字节对齐偏移和精确字节数构造 `VkDescriptorBufferInfo`。调用 `PxSetVulkanVolumeKinematicTargets(volume, context, &range)` 并设置原版运动学标志。每次 `simulate` 前完成目标写入，等待 `fetchResults` 结束再修改。缓冲区归应用所有，释放前用 `nullptr` 解绑。
+
+开启 `eCOMPUTE_STRESS_TENSOR` 后，在 `fetchResults` 成功后调用 `PxGetVulkanVolumeStressBuffer(volume, view, singular)`。按碰撞网格 GPU 顺序读取紧密排列的列主序 `PxMat33`，完成读取后再模拟、移除或释放。泊松比为 0.5 时 `singular` 为真，张量中含 NaN 或无穷，不能按有限值消费。

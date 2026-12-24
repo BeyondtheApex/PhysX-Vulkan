@@ -264,9 +264,11 @@ function New-VolumeSceneReference {
     [IO.File]::Move("$tmp.sleep","$build/volume-sleep-v2.ref",$true)
     [IO.File]::Move("$tmp.reports","$build/volume-reports-v1.ref",$true)
     [IO.File]::Move($tmp,$ref,$true)
+    python -I "$PSScriptRoot/VolumeStressDiagnostic.py" "$build" "$bin"
+    if($LASTEXITCODE){throw 'FEM CUDA scene stress diagnostic failed'}
 }
 
-function New-VolumeReference([ValidateSet("Motion","Elastic","Voxel")] [string]$kind) {
+function New-VolumeReference([ValidateSet("Motion","Elastic","Voxel","Stress")] [string]$kind) {
     $build="$OutputRoot/cuda"
     $unit=Get-Content "$build/compile_commands.json" -Raw | ConvertFrom-Json |
         Where-Object { $_.file -match '[/\\]softBodyGM\.cu$' } | Select-Object -First 1
@@ -283,6 +285,11 @@ function New-VolumeReference([ValidateSet("Motion","Elastic","Voxel")] [string]$
     & "$bin/$name.exe" $tmp
     if($LASTEXITCODE){throw 'CUDA volume driver failed'}
     [IO.File]::Move($tmp,"$build/${name}-v1.ref",$true)
+    if($kind -eq "Stress"){
+        & "$bin/$name.exe" $tmp --limit
+        if($LASTEXITCODE){throw 'CUDA volume stress endpoint failed'}
+        [IO.File]::Move($tmp,"$build/volume-limit-v1.ref",$true)
+    }
 }
 
 function New-ParticleConstraintReference {
@@ -371,6 +378,24 @@ function Invoke-ParticleRegression {
     $voxelRef=Join-Path (Split-Path -Parent $primitiveRef) 'volume-voxel-v1.ref'
     if(!(Test-Path -LiteralPath $voxelRef -PathType Leaf) -or (Get-Item $voxelRef).Length -ne 4512013) {
         throw "Missing or truncated CUDA voxel reference: $voxelRef"
+    }
+    $stressRef=Join-Path (Split-Path -Parent $primitiveRef) 'volume-stress-v1.ref'
+    if(!(Test-Path -LiteralPath $stressRef -PathType Leaf) -or (Get-Item $stressRef).Length -ne 1551358) {
+        throw "Missing or truncated CUDA volume stress reference: $stressRef"
+    }
+    $limitRef=Join-Path (Split-Path -Parent $primitiveRef) 'volume-limit-v1.ref'
+    if(!(Test-Path -LiteralPath $limitRef -PathType Leaf) -or (Get-Item $limitRef).Length -ne 1551358) {
+        throw "Missing or truncated CUDA volume stress endpoint reference: $limitRef"
+    }
+    $sceneStressRef=Join-Path (Split-Path -Parent $primitiveRef) 'volume-scene-stress-v1.ref'
+    if(!(Test-Path -LiteralPath $sceneStressRef -PathType Leaf) -or (Get-Item $sceneStressRef).Length -ne 110592) {
+        throw "Missing or truncated CUDA volume scene stress reference: $sceneStressRef"
+    }
+    $stress = spirv-dis "$build/vulkan/VolumeStress.spv"
+    if ($LASTEXITCODE -or !($stress -match 'OpAtomicOr') -or !($stress -match ' Fma ') -or
+        !($stress -match 'OpLoopMerge') -or !($stress -match 'NoContraction') -or
+        ($stress -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
+        throw 'Volume stress lost rotation iteration, validation or FP32 arithmetic'
     }
     $elastic = spirv-dis "$build/vulkan/VolumeElastic.spv"
     if ($LASTEXITCODE -or !($elastic -match 'OpControlBarrier') -or !($elastic -match ' Fma ') -or
@@ -475,7 +500,7 @@ function Invoke-ParticleRegression {
     }
     cl /nologo /c /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_SUPPORT_VULKAN_PHYSX=1 /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleBoxReference.cpp" "/Fo$build/particle-box.obj"
     if ($LASTEXITCODE) { throw 'Public particle scene build failed' }
-    $island = 'VolumeMotion','VolumePlan','VolumeStreams','DeformableMaterials','ParticleIsland','ScenePoses','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ArticulationInertia','SDFContacts','SDFTriangles','SDFQueue','SDFMeshes','SDFPatches' | ForEach-Object { "$objects/$_.cpp.obj" }
+    $island = 'VolumeStress','VolumeMotion','VolumePlan','VolumeStreams','DeformableMaterials','ParticleIsland','ScenePoses','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ArticulationInertia','SDFContacts','SDFTriangles','SDFQueue','SDFMeshes','SDFPatches' | ForEach-Object { "$objects/$_.cpp.obj" }
     cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$sdk/source/vulkan" "/I$sdk/source/lowlevelaabb/include" "/I$sdk/source/common/src" "/I$sdk/source/geomutils/src" "/I$sdk/source/geomutils/include" "/I$sdk/source/geomutils/src/mesh" "/I$sdk/source/geomutils/src/common" "/I$sdk/source/common/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link @island "$build/particle-box.obj" PhysXCooking_64.lib PhysXExtensions_static_64.lib "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/ParticlePredict.cpp.obj" "$objects/ParticleDensity.cpp.obj" "$objects/ParticleFrame.cpp.obj" "$objects/ParticleTransfer.cpp.obj" "$objects/ParticleSimulation.cpp.obj" "$objects/ParticleDiffuse.cpp.obj" "$objects/ParticlePrimitives.cpp.obj" "$objects/ParticleConstraints.cpp.obj" "$objects/ParticleBindings.cpp.obj" "$objects/ParticleParameters.cpp.obj" "$objects/ParticleBounds.cpp.obj" "$objects/ParticleMaterials.cpp.obj" "$objects/BroadPhase.cpp.obj" "$build/sdk_source_bin/CMakeFiles/LowLevelAABB.dir/__/__/lowlevelaabb/src/BpFiltering.cpp.obj" PhysX_64.lib PhysXCommon_64.lib "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan particle regression compilation failed' }
     & "$bin/particles.exe" $ParticleReference 2>&1 | Tee-Object -FilePath "$build/particles.log"
@@ -941,6 +966,7 @@ if (!$VulkanOnly) {
     New-VolumeReference Motion
     New-VolumeReference Elastic
     New-VolumeReference Voxel
+    New-VolumeReference Stress
     New-VolumeSceneReference
     New-ParticlePrimitiveReference
     New-ParticleConstraintReference

@@ -117,7 +117,13 @@ def main():
         raise SystemExit("Incomplete CUDA volume sleep trace")
     if files["ref/volume-targets-v1.ref"].stat().st_size != 426560:
         raise SystemExit("Incomplete CUDA volume targets trace")
-    manifest = {"format": 26, "base": BASE, "candidate": candidate,
+    if files["ref/volume-stress-v1.ref"].stat().st_size != 1551358:
+        raise SystemExit("Incomplete CUDA volume stress trace")
+    if files["ref/volume-limit-v1.ref"].stat().st_size != 1551358:
+        raise SystemExit("Incomplete CUDA volume stress endpoint trace")
+    if files["ref/volume-scene-stress-v1.ref"].stat().st_size != 110592:
+        raise SystemExit("Incomplete CUDA scene stress trace")
+    manifest = {"format": 27, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

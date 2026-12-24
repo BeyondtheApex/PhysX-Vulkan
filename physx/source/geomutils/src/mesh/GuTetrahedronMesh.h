@@ -152,6 +152,9 @@ namespace physx
 				return PxBounds3::centerExtents(mAABB.mCenter, mAABB.mExtents);
 			}
 
+			// Only a cooked collision mesh carries the GPU tetrahedron ordering.
+			virtual const void* getGpuTetrahedrons() const { return NULL; }
+
 			PxU32					mNbVertices;
 			PxVec3*					mVertices;
 			PxU32					mNbTetrahedrons;
@@ -177,6 +180,8 @@ namespace physx
 		{
 		public:
 			BVTetrahedronMesh(TetrahedronMeshData& mesh, DeformableVolumeCollisionData& d, MeshFactory* factory = NULL);
+
+			const void* getGpuTetrahedrons() const PX_OVERRIDE { return mGRB_tetraIndices; }
 
 			virtual ~BVTetrahedronMesh()
 			{

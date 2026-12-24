@@ -15,7 +15,7 @@ struct Hook : PxGpuLoadHook
 {
     const char* getPhysXGpuDllName() const override { return "PhysXGpu.dll"; }
 };
-bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU32 mode,FILE* out,FILE* reports,bool sleep,bool targets)
+bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU32 mode,FILE* out,FILE* reports,bool sleep,bool targets,bool stress)
 {
     const bool vox=(mode&1)!=0, tgs=(mode&2)!=0, strain=(mode&4)!=0;
     PxSceneDesc desc(sdk.getTolerancesScale());
@@ -66,6 +66,7 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
         for(PxU32 i=0;i<n;++i) vel[i].x=sleep?.015625f:(pos[i].y-2.f)*.75f;
     ExtVolume::copyToDevice(*body,PxDeformableVolumeDataFlag::eALL,pos,vel,vertices,rest);
     body->setDeformableBodyFlag(PxDeformableBodyFlag::eDISABLE_SELF_COLLISION,true);
+    if(stress) body->setDeformableVolumeFlag(PxDeformableVolumeFlag::eCOMPUTE_STRESS_TENSOR,true);
     body->setSolverIterationCounts(8,1);
     const PxU32 frames=sleep?96u:32u;
     const PxU32 header[]={mode,n,m,sim->getNbTetrahedrons(),coll->getNbTetrahedrons(),frames};
@@ -137,7 +138,8 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
 }
 int main(int argc,char** argv)
 {
-    const bool extended=(argc==3 || argc==4) && std::strcmp(argv[2],"--extended")==0;
+    const bool stress=argc==4 && std::strcmp(argv[2],"--stress")==0;
+    const bool extended=stress || ((argc==3 || argc==4) && std::strcmp(argv[2],"--extended")==0);
     const bool sleep=argc==3 && std::strcmp(argv[2],"--sleep")==0;
     const bool targets=argc==3 && std::strcmp(argv[2],"--targets")==0;
     if(argc!=2 && !extended && !sleep && !targets) return 1;
@@ -154,7 +156,7 @@ int main(int argc,char** argv)
     bool ok=physics && context && context->contextIsValid() && cpu && !fopen_s(&out,argv[1],"wb");
     FILE* reports=nullptr;
     if(argc==4 && fopen_s(&reports,argv[3],"wb")) ok=false;
-    for(PxU32 i=0;ok && i<(extended?24u:8u);++i) ok=run(*physics,*context,*cpu,i,out,sleep || targets?out:reports,sleep,targets);
+    for(PxU32 i=0;ok && i<(extended?24u:8u);++i) ok=run(*physics,*context,*cpu,i,out,sleep || targets?out:reports,sleep,targets,stress);
     if(reports && std::fclose(reports)) ok=false;
     if(out && std::fclose(out)) ok=false;
     if(cpu) cpu->release();

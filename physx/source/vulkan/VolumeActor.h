@@ -14,8 +14,8 @@ struct VolumeActor
     PxU32 gpuIndex=0xffffffffu;
     PxBounds3 bounds=PxBounds3::empty();
     VolumeElement* element=nullptr;
-    VkDescriptorBufferInfo targets={};
-    bool wakeDirty=true;
+    VkDescriptorBufferInfo targets={},stress={};
+    bool wakeDirty=true,singularStress=false;
     enum Transition { None, Wake, Sleep };
     Transition pending=None,completed=None;
     void endSimulation();

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& stream,std::istream& reports,PxU32 mode,
-                             const VolumeSceneMaterials& table,bool sleep=false,bool targets=false)
+                             const VolumeSceneMaterials& table,bool sleep=false,bool targets=false,std::istream* stress=nullptr)
 {
     PxU32 info[6];
     if(!stream.read(reinterpret_cast<char*>(info),24) || info[0]!=mode || info[5]!=(sleep?96u:32u)) return false;
@@ -147,11 +147,58 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
     std::vector<PxVec4> publicState(2*(n+m));
     auto* base=publicState.data();
     const PxVulkanVolumeHostData external={base,base+n,base+2*n,base+2*n+m,n,m};
-    float publicPeak=0.f,reportPeak=0.f;
+    float publicPeak=0.f,reportPeak=0.f,stressPeak=0.f;
+    const PxU32 tetCount=body.actor->getCollisionMesh()->getNbTetrahedrons();
+    struct TensorReadback
+    {
+        vk::ComputePass submit;
+        vk::Buffer data;
+        explicit TensorReadback(vk::Context& context):submit(context) {}
+        ~TensorReadback(){data.destroy(submit.device);}
+    } tensors(ctx);
+    std::vector<float> expected;
+    VkDescriptorBufferInfo tensor={};
+    bool singular=false;
+    if(stress)
+    {
+        body.actor->setDeformableVolumeFlag(PxDeformableVolumeFlag::eCOMPUTE_STRESS_TENSOR,true);
+        expected.resize(9*tetCount);
+        if(PxGetVulkanVolumeStressBuffer(*body.actor,tensor,singular) || tensor.buffer || !tensors.submit.createCommands() ||
+           !tensors.data.create(ctx,36ull*tetCount,true,false,true)) return false;
+    }
     const auto publicFrame=[&](PxU32 f){
         PxU32 status=0;
         if(!scene.scene->simulate(1.f/128.f) || !scene.scene->fetchResults(true,&status) || status ||
            !PxDownloadVulkanVolumeData(*body.actor,external,Field::eALL)) return false;
+        if(stress)
+        {
+            VkDescriptorBufferInfo view={};
+            if(!PxGetVulkanVolumeStressBuffer(*body.actor,view,singular) || singular || !view.buffer || view.offset ||
+               view.range!=tensors.data.size || (tensor.buffer && tensor.buffer!=view.buffer) ||
+               !stress->read(reinterpret_cast<char*>(expected.data()),view.range) || !tensors.submit.begin()) return false;
+            tensor=view;
+            const VkBufferCopy copy={view.offset,0,view.range};
+            VkMemoryBarrier barrier={};
+            barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            barrier.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
+            barrier.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+            vkCmdPipelineBarrier(tensors.submit.cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 0,1,&barrier,0,nullptr,0,nullptr);
+            vkCmdCopyBuffer(tensors.submit.cmd,view.buffer,tensors.data.handle,1,&copy);
+            if(!tensors.submit.finish()) return false;
+            const auto* result=static_cast<const float*>(tensors.data.mapped);
+            for(PxU32 j=0;j<expected.size();++j)
+            {
+                const float err=std::fabs(result[j]-expected[j]);
+                if(!std::isfinite(err) || err>1.e-5f)
+                {
+                    std::printf("Scene stress mode %u frame %u word %u got %.9g expected %.9g\n",mode,f,j,result[j],expected[j]);
+                    return false;
+                }
+                stressPeak=PxMax(stressPeak,err);
+            }
+        }
+        else if(PxGetVulkanVolumeStressBuffer(*body.actor,tensor,singular) || tensor.buffer) return false;
         const auto* actual=reinterpret_cast<const float*>(publicState.data());
         const auto bounds=body.actor->getWorldBounds(1.f);
         if(!bounds.isValid() || bounds.isEmpty()) return false;
@@ -281,6 +328,7 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
     if(mode%3==0)
     {
         scene.scene->removeActor(*body.actor);
+        if(PxGetVulkanVolumeStressBuffer(*body.actor,tensor,singular) || tensor.buffer) return false;
         if(body.actor->getScene() || scene.scene->getNbDeformableVolumes() ||
            !scene.scene->addActor(*body.actor)) return false;
         PX_RELEASE(scene.scene);
@@ -291,6 +339,7 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
         PX_RELEASE(body.actor);
         if(scene.scene->getNbDeformableVolumes()) return false;
     }
+    if(stress) std::printf("Volume scene stress mode %u tets %u max %.9g\n",mode,tetCount,stressPeak);
     std::printf("Volume public mode %u max %.9g reports %.9g\n",mode,publicPeak,reportPeak);
     std::printf("Volume cooked mode %u max x/v/c %.9g %.9g %.9g, outside %u %u %u\n",mode,peak[0],peak[1],peak[2],diff[0],diff[1],diff[2]);
     return !(diff[0] || diff[1] || diff[2]);
@@ -301,9 +350,12 @@ static bool volumeCooked(PxPhysics& physics,vk::Context& ctx,const std::string& 
     if(!table.run(physics,ctx)) return false;
     const std::string directory=path.substr(0,path.find_last_of("/\\")+1);
     std::ifstream stream(directory+"volume-v2.ref",std::ios::binary);
+    std::ifstream stress(directory+"volume-scene-stress-v1.ref",std::ios::binary);
     std::ifstream reports(directory+"volume-reports-v1.ref",std::ios::binary);
     for(PxU32 mode=0;mode<24;++mode)
-        if(!volumeCookedCase(physics,ctx,stream,reports,mode,table)) return false;
+        if(!volumeCookedCase(physics,ctx,stream,reports,mode,table,false,false,&stress)) return false;
+    if(stress.tellg()!=110592 || stress.peek()!=std::char_traits<char>::eof() || stress.bad()) return false;
+    std::puts("Volume scene stress: 768 frames, 27648 CUDA tensor components passed");
     if(reports.tellg()!=24576 || reports.peek()!=std::char_traits<char>::eof() || reports.bad()) return false;
     if(stream.tellg()!=3882432 || stream.peek()!=std::char_traits<char>::eof() || stream.bad()) return false;
     std::ifstream sleep(directory+"volume-sleep-v2.ref",std::ios::binary);

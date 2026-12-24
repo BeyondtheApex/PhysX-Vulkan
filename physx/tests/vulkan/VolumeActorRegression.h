@@ -145,8 +145,16 @@ static bool testVolumeActor(PxPhysics& physics,PxVulkanContext& context,const ch
         actor->setDeformableVolumeFlag(PxDeformableVolumeFlag::ePARTIALLY_KINEMATIC,false);
         actor->setActorFlag(PxActorFlag::eDISABLE_GRAVITY,false);
         actor->setSolverIterationCounts(8,1);
+        actor->setDeformableVolumeFlag(PxDeformableVolumeFlag::eCOMPUTE_STRESS_TENSOR,true);
+        VkDescriptorBufferInfo lastStress={};
+        bool singular=false;
+        if(PxGetVulkanVolumeStressBuffer(*actor,lastStress,singular)) return false;
         for(PxU32 step=0;step<8;++step)
         {
+            if(step==2) replacement->setPoissons(.5f);
+            if(step==3) replacement->setPoissons(.3f);
+            if(step==5 || step==6)
+                actor->setDeformableVolumeFlag(PxDeformableVolumeFlag::eCOMPUTE_STRESS_TENSOR,step==6);
             if(step==4)
             {
                 actor->getShape()->setDeformableVolumeMaterials(&mat,1);
@@ -159,6 +167,18 @@ static bool testVolumeActor(PxPhysics& physics,PxVulkanContext& context,const ch
                !PxDownloadVulkanVolumeData(*actor,out,F::eALL) || !actor->getWorldBounds().isValid() ||
                !(out.simPositionInvMass[0].y<world.p[0].y) || !(out.simVelocity[0].y<0) ||
                (step>=4 && !(out.simVelocity[0].x>0)) || std::memcmp(out.restPosition,world.r,16ull*m)) return false;
+            VkDescriptorBufferInfo current={};
+            if(PxGetVulkanVolumeStressBuffer(*actor,current,singular)!=(step!=5) || singular!=(step==2)) return false;
+            if(step==5)
+            {
+                if(current.buffer || current.range) return false;
+            }
+            else
+            {
+                if(!current.buffer || current.offset || current.range!=36ull*col->getNbTetrahedrons() ||
+                   (lastStress.buffer && lastStress.buffer!=current.buffer)) return false;
+                lastStress=current;
+            }
         }
         std::puts("Public Vulkan volume scene: 8 TGS steps, material replacement and velocity upload passed");
         return true;
