@@ -39,6 +39,11 @@ if ($env:VCToolsVersion -notlike "$Toolset*") { throw "Requested MSVC $Toolset n
 $env:CL = '/utf-8'
 $env:VK_LAYER_VALIDATE_SYNC = '1'
 $script:utilityMismatch=@()
+function Test-StockLog([string]$Label,[string]$Path) {
+    python -B "$PSScriptRoot/Validate.py" --stock-log $Label $Path
+    if ($LASTEXITCODE -eq 2) { $script:utilityMismatch+="stock-$Label" }
+    elseif ($LASTEXITCODE) { throw "Incomplete stock check in $Path" }
+}
 function Invoke-UtilityClient([string]$Backend, [string]$SdkRoot, [string]$BinaryDir,
         [string[]]$Flags, [string]$SourceName, [string]$Program, [string]$Reference, [long]$Size) {
     $build = "$OutputRoot/$Backend"
@@ -952,6 +957,7 @@ function Invoke-ParticleRegression {
     }
     # Finish the independent TGS checks before reporting trajectory errors.
     $script:femMismatch=$particleStatus -eq 7
+    Test-StockLog particles "$build/particles.log"
 }
 function New-TgsReference {
     $build = "$OutputRoot/cuda"
@@ -1361,6 +1367,7 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or (Select-String -Path "$build/tgs.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
         throw "See $build/tgs.log"
     }
+    Test-StockLog tgs "$build/tgs.log"
 }
 if (!$VulkanOnly) {
     $head = git -C "$Workspace/upstream/PhysX" rev-parse HEAD
@@ -1403,8 +1410,9 @@ if (!$VulkanOnly -or $OfflineReference) {
         } finally { $prefix.Dispose() }
         Write-Warning 'Legacy particle trace verified. No fluid reference available.'
     } else { Write-Warning 'Legacy offline input without public particle reference. Scene binary comparison unavailable.' }
-    python "$PSScriptRoot/CompareTraces.py" "$baseline/bp.trace" "$OutputRoot/vk/bp.trace" --scenes "$baseline/scene.trace" "$OutputRoot/vk/scene.trace"
+    python "$PSScriptRoot/CompareTraces.py" "$baseline/bp.trace" "$OutputRoot/vk/bp.trace" --scenes "$baseline/scene.trace" "$OutputRoot/vk/scene.trace" 2>&1 | Tee-Object -FilePath "$OutputRoot/vk/compare.log"
     if ($LASTEXITCODE) { throw 'Broadphase or scene traces differ' }
+    Test-StockLog compare "$OutputRoot/vk/compare.log"
 }
 if (!$VulkanOnly) {
     New-ParticleReference

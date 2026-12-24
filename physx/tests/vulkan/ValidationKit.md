@@ -23,6 +23,8 @@ python -I Validate.py
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
 
+格式 99 要求独立记录 stock_differences。重复事件、阈值标志、SDF 回调与镜像、连杆子树传播和粒子入场前禁用对照出现偏差时，保留诊断模式的结果并将整体验收判为失败。coupled_unequal 是原检查的逐值不等计数，不等同于超出某一绝对误差的项数。分量、事件、帧三种计数不可相加。Run-Windows.ps1 会在各项结束后打印相同统计，数值失败在最后汇总。
+
 格式 98 加入 `surface_link_multi_hit.exe` 和 `surface-link-multi-hit-v1.ref`。同一连杆双形状与布料接触。
 
 格式 97 加入 `volume_link_multi_hit.exe` 和 `volume-link-multi-hit-v1.ref`。同一连杆双形状与体积接触。

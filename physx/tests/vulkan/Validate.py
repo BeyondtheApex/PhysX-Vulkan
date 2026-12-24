@@ -246,8 +246,48 @@ def kinematic_results(text):
     return rows
 
 
+def stock_results(label, text):
+    """Independent controls never replace a failed stock comparison."""
+    counts = {}
+
+    def capture(pattern, keys, expected=1):
+        rows = re.findall(pattern, text, re.M)
+        if len(rows) != expected:
+            raise ValueError(f"{label}: expected {expected} records for {keys}, got {len(rows)}")
+        for row in rows:
+            for key, value in zip(keys, (row,) if isinstance(row, str) else row):
+                counts[key] = counts.get(key, 0) + int(value)
+
+    if label == "compare":
+        capture(r"^120 frames match, \d+ events, (\d+) repeated CUDA records, (\d+) repeated Vulkan records",
+                ("repeated_cuda_records", "repeated_vulkan_records"))
+        capture(r"^2630 threshold samples, (\d+) CUDA flag anomalies,", ("threshold_flags",), 2)
+        capture(r"^SDF callback in motion: (\d+)/271 ordered points above 2e-6,", ("sdf_callback_points",))
+        for name, frames, prefix in (("regular GPU", 22, "regular"), ("after CUDA zero normal", 14, "zero_normal"),
+                                     ("modified", 36, "modified")):
+            capture(rf"^SDF scene {name}: {frames} frames, (\d+) manifold count differences, (\d+) frames above 2e-6,",
+                    (prefix + "_manifolds", prefix + "_frames"))
+        capture(r"^SDF reflection: 32 pairs, (\d+) CUDA misses,", ("sdf_reflections",))
+    elif label == "particles":
+        for name, frames, prefix in (("standalone and impact", 512, "link"), ("bystander", 256, "bystander")):
+            capture(rf"^Particle links {name}: {frames} propagation diagnostic frames matched, max [^,]+, "
+                    r"stock CUDA differs in (\d+) frames \((\d+) components\)", (prefix + "_frames", prefix + "_components"))
+        capture(r"^Particle disable before insertion: (\d+)/128 above 1e-5 vs stock,", ("disable_before_add",))
+    elif label == "tgs":
+        capture(r"^Coupled raw SDK: (\d+)/1100488 differences, max [^,]+, (\d+) broken changes, \d+ pre-gap equal",
+                ("coupled_unequal", "coupled_broken"))
+    else:
+        raise ValueError(f"No stock comparison for {label}")
+    return counts
+
+
 def missing_output(label, text):
     missing = [marker for marker in REQUIRED_OUTPUT[label] if marker not in text]
+    if label in ("particles", "compare", "tgs"):
+        try:
+            stock_results(label, text)
+        except ValueError as exc:
+            missing.append(str(exc))
     if label in ("isosurface", "sparse_isosurface") and not isosurface_result(label, text):
         missing.append("all mesh frames, component and topology comparisons")
     if label == "surface_kinematic" and not kinematic_results(text):
@@ -363,7 +403,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 98 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 99 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     if data["sha256"]["ref/volume-anchor-v1.ref"] != data["sha256"]["ref/volume-anchor-retain-v1.ref"]:
         raise SystemExit("Recheck CUDA world tetrahedron release behavior")
@@ -466,6 +506,11 @@ def main():
         issues = len(re.findall(r"VUID-|SYNC-HAZARD|Validation Error", text, re.I))
         gpu = re.findall(r"^Regression GPU .+$", text, re.M)
         passed = status == 0 and not issues and not missing
+        if label in ("particles", "compare", "tgs") and not missing:
+            raw_counts = stock_results(label, text)
+            report.setdefault("stock_differences", {})[label] = raw_counts
+            if any(raw_counts.values()):
+                passed = False
         if label in ("isosurface", "sparse_isosurface"):
             comparison = isosurface_result(label, text)
             report[label + "_stock"] = comparison
@@ -518,4 +563,8 @@ def main():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--stock-log":
+        summary = stock_results(sys.argv[2], Path(sys.argv[3]).read_text(encoding="utf8", errors="replace"))
+        print(json.dumps(summary, sort_keys=True))
+        sys.exit(2 if any(summary.values()) else 0)
     sys.exit(main())

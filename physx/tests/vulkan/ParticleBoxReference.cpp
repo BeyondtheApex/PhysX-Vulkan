@@ -83,6 +83,11 @@ struct Trace
 {
     FILE* file;
     float peak=0;
+#ifndef TEST_CUDA
+    const float* disableStock=nullptr;
+    PxU32 disableSamples=0,disableAbove=0;
+    float disablePeak=0;
+#endif
     template<size_t N> bool sample(const float (&values)[N],PxU32 frame)
     {
         for(float v:values) if(!PxIsFinite(v)) return false;
@@ -94,6 +99,14 @@ struct Trace
         if(std::fread(ref,sizeof(ref),1,file)!=1) return false;
         for(PxU32 k=0;k<N;++k)
         {
+            if(disableStock)
+            {
+                if(disableSamples>=128) return false;
+                const float raw=PxAbs(disableStock[disableSamples++]-values[k]);
+                if(!PxIsFinite(raw)) return false;
+                disablePeak=PxMax(disablePeak,raw);
+                disableAbove+=PxU32(raw>1.e-5f);
+            }
             const float error=PxAbs(ref[k]-values[k]);
             if(!PxIsFinite(error) || error>1.e-5f)
             {
@@ -672,16 +685,18 @@ static bool suite(PxPhysics& physics,Context& context,PxCpuDispatcher& cpu,Trace
         for(PxU32 mode=0;mode<PxU32(Filter::none);++mode)
         {
 #ifndef TEST_CUDA
-            // CUDA 5.9.1 still collides when disabled before insertion. Verify
-            // its recorded behavior, then require both orders to disable on Vulkan.
+            // Compare every component to both stock insertion orders. Only
+            // the second comparison is the independent disable control.
+            float before[4*8*4];
             if(Filter(mode)==Filter::disableBeforeAdd)
             {
-                float before[4*8*4],normal[4*8*4];
+                float normal[4*8*4];
                 if(std::fread(before,sizeof(before),1,trace.file)!=1 ||
                    std::fseek(trace.file,long(bytes),SEEK_SET) ||
                    std::fread(normal,sizeof(normal),1,trace.file)!=1 ||
                    std::memcmp(before,normal,sizeof(normal)) ||
                    std::fseek(trace.file,long(bytes+PxU32(Filter::disableAfterAdd)*sizeof(before)),SEEK_SET)) return false;
+                trace.disableStock=before;
             }
 #endif
             for(int i=0;i<4;++i)
@@ -691,8 +706,13 @@ static bool suite(PxPhysics& physics,Context& context,PxCpuDispatcher& cpu,Trace
                     return false;
                 }
 #ifndef TEST_CUDA
-            if(Filter(mode)==Filter::disableBeforeAdd &&
-               std::fseek(trace.file,long(bytes+(mode+1)*4*8*4*sizeof(float)),SEEK_SET)) return false;
+            if(Filter(mode)==Filter::disableBeforeAdd)
+            {
+                trace.disableStock=nullptr;
+                if(trace.disableSamples!=128 || std::fseek(trace.file,long(bytes+(mode+1)*sizeof(before)),SEEK_SET)) return false;
+                std::printf("Particle disable before insertion: %u/128 above 1e-5 vs stock, max %.9g, disable control passed\n",
+                            trace.disableAbove,trace.disablePeak);
+            }
 #endif
         }
 #ifndef TEST_CUDA
