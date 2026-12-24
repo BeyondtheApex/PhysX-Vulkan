@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Both versions are resident so testing a transition never needs a CPU pair cache.
-struct Box { uint4 lo; uint4 hi; }; // lo.w = filter group, hi.w = inactive/unchanged/changed
+struct Box { uint4 lo; uint4 hi; }; // lo.w = filter group, hi.w = aggregate membership in bits 2..31 and inactive/unchanged/changed in bits 0..1
 struct History { Box previous; Box current; uint4 environments; };
-struct Delta { uint id; uint group; float distance; uint environment; float lx, ly, lz, hx, hy, hz; };
+struct Delta { uint id; uint group; float distance; uint environment; uint ownerKey; float lx, ly, lz, hx, hy, hz; };
 struct Params { uint pass, capacity, shifts, pairLimit, width, src, count, stride, envBits, fromShapes, hostCount; };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<uint> updates;
@@ -30,7 +30,7 @@ Box decode(Delta d)
     b.lo = uint4(encode(d.lx-d.distance,0,d.environment,false), encode(d.ly-d.distance,1,d.environment,false),
                  encode(d.lz-d.distance,2,d.environment,false), d.group);
     b.hi = uint4(encode(d.hx+d.distance,0,d.environment,true), encode(d.hy+d.distance,1,d.environment,true),
-                 encode(d.hz+d.distance,2,d.environment,true), d.group == 0xffffffffu ? 0u : 2u);
+                 encode(d.hz+d.distance,2,d.environment,true), d.group == 0xffffffffu ? 0u : ((d.ownerKey<<2)|2u));
     b.lo.xyz &= ~1u;
     b.hi.xyz |= 1u;
     return b;
@@ -60,6 +60,7 @@ bool touches(Box a, Box b)
 bool collides(Box a, Box b, uint envA, uint envB)
 {
     return a.hi.w != 0 && b.hi.w != 0 && a.lo.w != b.lo.w &&
+        ((a.hi.w&0x80000000u)==0 || (a.hi.w>>2)!=(b.hi.w>>2)) &&
         (envA == envB || envA == 0xffffffffu || envB == 0xffffffffu) && touches(a,b);
 }
 
@@ -94,6 +95,75 @@ void report(bool created, uint a, uint b)
     outputData[pos+1] = max(a,b);
 }
 
+// Each aggregate reserves its own bounds index. Gather each active
+// member once, including the old extent for lost-contact events.
+// Binding zero is scratch for passes 9, 10, 11 and grouped tree building.
+uint owner(uint tag) { return (tag>>2)&0x1fffffffu; }
+
+void resetMembers(uint i)
+{
+    uint base=8*i;
+    for(uint k=0;k<3;++k)
+    {
+        updates[base+k]=0xffffffffu;
+        updates[base+k+3]=0u;
+    }
+    updates[base+6]=0xffffffffu;
+    updates[base+7]=0xffffffffu;
+}
+
+void gatherMember(uint i)
+{
+    uint key=owner(state[i].current.hi.w);
+    if(key==0) return;
+    uint base=8*(key-1u);
+    Box b=envelope(i);
+    for(uint k=0;k<3;++k)
+    {
+        InterlockedMin(updates[base+k],b.lo[k]);
+        InterlockedMax(updates[base+k+3],b.hi[k]);
+    }
+    uint next;
+    InterlockedExchange(updates[base+6],i,next);
+    updates[i*8+7]=next;
+}
+
+Box leaf(uint i)
+{
+    Box b=envelope(i);
+    if(p.width!=0)
+    {
+        uint base=8*i;
+        if(updates[base+6]!=0xffffffffu)
+        {
+            for(uint k=0;k<3;++k)
+            {
+                b.lo[k]=updates[base+k];
+                b.hi[k]=updates[base+k+3];
+            }
+        }
+        else if(owner(b.hi.w)!=0)
+        {
+            // A member is reached through its owner, never as a second leaf.
+            b.lo.xyz=0xffffffffu;
+            b.hi.xyz=0;
+        }
+    }
+    return b;
+}
+
+void transition(uint id,History a,uint j)
+{
+    History b=state[j];
+    // Two changed leaves share one writer, independently of list order.
+    if((b.current.hi.w&3u)==1 || id<j)
+    {
+        bool was=collides(a.previous,b.previous,a.environments.x,b.environments.x);
+        bool now=collides(a.current,b.current,a.environments.y,b.environments.y);
+        if(was!=now) report(now,id,j);
+    }
+}
+
 void query(uint id)
 {
     History a = state[id];
@@ -110,13 +180,17 @@ void query(uint id)
                 continue;
             }
             uint j = other.lo.w;
-            History b = state[j];
-            // Changed/changed pairs have exactly one writer. Unchanged pairs need no work.
-            if (b.current.hi.w == 1 || id < j) {
-                bool was = collides(a.previous,b.previous,a.environments.x,b.environments.x);
-                bool now = collides(a.current,b.current,a.environments.y,b.environments.y);
-                if (was != now) report(now,id,j);
+            uint member=0xffffffffu;
+            if(p.pass==11) member=updates[8*j+6];
+            if(member!=0xffffffffu)
+            {
+                while(member!=0xffffffffu)
+                {
+                    transition(id,a,member);
+                    member=updates[8*member+7];
+                }
             }
+            else transition(id,a,j);
         }
         // Advance to the first unvisited right sibling, or exit above the root.
         while ((node & 1u) != 0) node >>= 1;
@@ -124,12 +198,12 @@ void query(uint id)
     }
 }
 
-// Ordinary scene packets grow from both ends. Ten-word entries at the
-// front include host bounds. Five-word entries at the back reference
+// Ordinary scene packets grow from both ends. Eleven-word entries at the
+// front include host bounds. Six-word entries at the back reference
 // the dense shape output, bound in place of the tree only in pass 0.
 uint deltaOffset(uint i)
 {
-    return i<p.hostCount ? i*10 : p.capacity*10-(i-p.hostCount+1)*5;
+    return i<p.hostCount ? i*11 : p.capacity*11-(i-p.hostCount+1)*6;
 }
 
 // Direct GPU shape updates use the registered leaf's filter metadata.
@@ -142,6 +216,7 @@ Delta loadDelta(uint i)
         d.id=i;
         d.group=state[i].previous.lo.w;
         d.environment=state[i].environments.x;
+        d.ownerKey=state[i].previous.hi.w>>2;
         d.distance=asfloat(state[i].environments.z);
         k=i*16+8;
     }
@@ -151,16 +226,17 @@ Delta loadDelta(uint i)
         d.group=updates[k+1];
         d.distance=asfloat(updates[k+2]);
         d.environment=updates[k+3];
+        d.ownerKey=updates[k+4];
         if(i>=p.hostCount)
         {
-            uint base=updates[k+4]*4;
+            uint base=updates[k+5]*4;
             float4 a=asfloat(tree[base+2]);
             float2 b=asfloat(tree[base+3].xy);
             d.lx=a.x; d.ly=a.y; d.lz=a.z;
             d.hx=a.w; d.hy=b.x; d.hz=b.y;
             return d;
         }
-        k+=4;
+        k+=5;
     }
     d.lx=asfloat(updates[k]); d.ly=asfloat(updates[k+1]); d.lz=asfloat(updates[k+2]);
     d.hx=asfloat(updates[k+3]); d.hy=asfloat(updates[k+4]); d.hz=asfloat(updates[k+5]);
@@ -203,6 +279,11 @@ void main(uint id : SV_DispatchThreadID)
             if(state[i].previous.hi.w==0) continue;
         }
         switch (p.pass) {
+        case 9: resetMembers(i); break;
+        case 10: gatherMember(i); break;
+        case 11:
+            if((state[i].current.hi.w&3u)==2) query(i);
+            break;
         case 0: {
             Delta d = loadDelta(i);
             state[d.id].current = decode(d);
@@ -211,13 +292,13 @@ void main(uint id : SV_DispatchThreadID)
             break;
         }
         case 1:
-            tree[i] = uint4(envelope(i).lo.x,i,0,0);
+            tree[i] = uint4(leaf(i).lo.x,i,0,0);
             break;
         case 2:
             mergeRuns(i);
             break;
         case 3: {
-            Box b = envelope(tree[p.src+i].y);
+            Box b = leaf(tree[p.src+i].y);
             tree[2*(p.capacity+i)] = b.lo;
             tree[2*(p.capacity+i)+1] = b.hi;
             break;
@@ -236,7 +317,7 @@ void main(uint id : SV_DispatchThreadID)
             uint handle = p.fromShapes!=0 ? i : updates[deltaOffset(i)];
             Box next = state[handle].previous;
             if (commit) next = state[handle].current;
-            next.hi.w = min(next.hi.w,1u);
+            if (next.hi.w!=0) next.hi.w=(next.hi.w & ~3u)|1u;
             state[handle].previous = next;
             state[handle].current = next;
             uint env = commit ? state[handle].environments.y : state[handle].environments.x;

@@ -92,7 +92,8 @@ public:
 		const PxBounds3* boxBounds, const Bp::FilterGroup::Enum* boxGroups, const PxReal* boxContactDistances, const PxU32* boxEnvIDs, PxU32 boxesCapacity,
 		const BpFilter& filter,
 		bool stateChanged,
-		bool gpuStateChanged
+		bool gpuStateChanged,
+		const PxU32* aggregateOwners = NULL
 	) :
 		mCreated		(created),
 		mCreatedSize	(createdSize),
@@ -104,6 +105,7 @@ public:
 		mBoxGroups		(boxGroups),
 		mBoxDistances	(boxContactDistances),
 		mBoxEnvIDs		(boxEnvIDs),
+		mOwners		(aggregateOwners),
 		mBoxesCapacity	(boxesCapacity),
 		mFilter			(filter),
 		mStateChanged	(stateChanged),
@@ -130,6 +132,7 @@ public:
 		mBoxGroups		(boxGroups),
 		mBoxDistances	(boxContactDistances),
 		mBoxEnvIDs		(NULL),
+		mOwners		(NULL),
 		mBoxesCapacity	(boxesCapacity),
 		mFilter			(filter),
 		mStateChanged	(stateChanged),
@@ -148,6 +151,7 @@ public:
 		mBoxGroups		(other.mBoxGroups),
 		mBoxDistances	(other.mBoxDistances),
 		mBoxEnvIDs		(other.mBoxEnvIDs),
+		mOwners		(other.mOwners),
 		mBoxesCapacity	(other.mBoxesCapacity),
 		mFilter			(other.mFilter),
 		mStateChanged	(other.mStateChanged),
@@ -170,6 +174,7 @@ public:
 	PX_FORCE_INLINE	const Bp::FilterGroup::Enum*	getGroups()				const { return mBoxGroups;			}
 	PX_FORCE_INLINE	const PxReal*					getContactDistance()	const { return mBoxDistances;		}
 	PX_FORCE_INLINE	const PxU32*					getEnvIDs()				const { return mBoxEnvIDs;			}
+	PX_FORCE_INLINE PxU32 getAggregateOwner(PxU32 id) const { return mOwners ? mOwners[id] : 0u; }
 	PX_FORCE_INLINE	PxU32							getCapacity()			const { return mBoxesCapacity;		}
 
 	PX_FORCE_INLINE	const BpFilter&					getFilter()				const { return mFilter;				}
@@ -197,6 +202,7 @@ private:
 	const Bp::FilterGroup::Enum*	mBoxGroups;
 	const PxReal*					mBoxDistances;
 	const PxU32*					mBoxEnvIDs;
+	const PxU32*					mOwners; // One-based aggregate bounds index with bit 29 set for no self collision.
 	const PxU32						mBoxesCapacity;
 
 	const BpFilter&					mFilter;

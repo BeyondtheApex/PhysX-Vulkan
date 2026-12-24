@@ -18,17 +18,17 @@ struct Delta
 {
     PxU32 id, group;
     float distance;
-    PxU32 environment;
+    PxU32 environment,ownerKey;
     PxBounds3 bounds;
 };
 struct ResidentDelta
 {
     PxU32 id,group;
     float distance;
-    PxU32 environment,index;
+    PxU32 environment,ownerKey,index;
 };
 struct Params { PxU32 pass, capacity, shifts, pairLimit, width, src, count, stride, envBits, fromShapes, hostCount; };
-static_assert(sizeof(Delta)==40 && sizeof(ResidentDelta)==20 && sizeof(Params)==44 &&
+static_assert(sizeof(Delta)==44 && sizeof(ResidentDelta)==24 && sizeof(Params)==44 &&
               sizeof(Bp::BroadPhasePair)==8, "SPIR-V layout mismatch");
 
 void sync(VkCommandBuffer cmd, VkPipelineStageFlags from, VkAccessFlags writes,
@@ -46,10 +46,10 @@ const VkPipelineStageFlags transfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
 
 class GpuBroadPhase final : public Bp::BroadPhase, private ComputePass
 {
-    Buffer input, history, tree, output;
-    VkDescriptorSet integratedSet=VK_NULL_HANDLE;
+    Buffer input, history, tree, output, members;
+    VkDescriptorSet alternates[2]={};
     PxArray<PxU32> groups; // API validation only. All overlap state lives on the device.
-    PxArray<PxU32> environments;
+    PxArray<PxU32> environments,owners;
     PxU32 capacity = 0, created = 0, deleted = 0;
     const PxU32 limit;
     const PxU32 shifts, envBits;
@@ -93,6 +93,7 @@ public:
     }
     ~GpuBroadPhase() override
     {
+        members.destroy(device);
         input.destroy(device);
         history.destroy(device);
         tree.destroy(device);
@@ -134,7 +135,7 @@ public:
 bool GpuBroadPhase::init()
 {
     if(!output.create(ctx, 16ull + 16ull*limit, true)) return false;
-    return ComputePass::create(shaderCode,sizeof(shaderCode),sizeof(Params),4,sceneOwned ? &integratedSet : nullptr);
+    return ComputePass::create(shaderCode,sizeof(shaderCode),sizeof(Params),4,sceneOwned ? alternates : nullptr,sceneOwned ? 2u : 0u);
 }
 
 bool GpuBroadPhase::grow(PxU32 requested)
@@ -161,7 +162,7 @@ bool GpuBroadPhase::grow(PxU32 requested)
         }
         vkCmdFillBuffer(cmd,next.handle,history.size,next.size-history.size,0);
         sync(cmd,transfer,VK_ACCESS_TRANSFER_WRITE_BIT,compute,accessRW);
-        ok = finish() && environments.resize(n,PX_INVALID_U32) && groups.resize(n,PX_INVALID_BP_FILTER_GROUP);
+        ok = finish() && owners.resize(n,0u) && environments.resize(n,PX_INVALID_U32) && groups.resize(n,PX_INVALID_BP_FILTER_GROUP);
     }
     if(!ok)
     {
@@ -197,8 +198,8 @@ void GpuBroadPhase::recordPasses(VkCommandBuffer target,PxU32 changes,bool rebas
         // Pass 0 does not need the tree. Reuse that binding to stay at
         // four storage descriptors, even for mixed CPU/device changes.
         const Buffer* buffers[]={&input,&history,&integrated.gpu,&output};
-        updateBindings(buffers,4,integratedSet);
-        bind(target,integratedSet);
+        updateBindings(buffers,4,alternates[0]);
+        bind(target,alternates[0]);
     }
     else bind(target);
     Params p = {0,capacity,shifts,limit,0,0,0,0,envBits,PxU32(fromShapes),changes-resident};
@@ -221,16 +222,32 @@ void GpuBroadPhase::recordPasses(VkCommandBuffer target,PxU32 changes,bool rebas
         dispatch(6,changes,0);
         return;
     }
-    dispatch(1,capacity,0);
+    // Reuse the staging binding for the transient membership lists and
+    // merged swept bounds. Keep the four-storage-buffer device baseline.
+    const bool grouped=members.handle!=VK_NULL_HANDLE;
+    if(grouped)
+    {
+        const Buffer* buffers[]={&members,&history,&tree,&output};
+        updateBindings(buffers,4,alternates[1]);
+        bind(target,alternates[1]);
+        dispatch(9,capacity,0);
+        dispatch(10,capacity,0);
+    }
+    dispatch(1,capacity,PxU32(grouped));
     for(PxU32 width=1; width<capacity; width*=2)
     {
         dispatch(2,capacity,width);
         p.src = capacity-p.src;
     }
-    dispatch(3,capacity,0);
+    dispatch(3,capacity,PxU32(grouped));
     for(PxU32 width=capacity/2; width; width/=2)
         dispatch(4,width,width);
-    dispatch(5,changes,0);
+    if(grouped)
+    {
+        dispatch(11,capacity,0);
+        bind(target);
+    }
+    else dispatch(5,changes,0);
     if(!deferred) dispatch(6,changes,0);
     if(fromShapes) dispatch(7,1,0);
     sync(target,compute,VK_ACCESS_SHADER_WRITE_BIT,VK_PIPELINE_STAGE_HOST_BIT,VK_ACCESS_HOST_READ_BIT);
@@ -328,6 +345,9 @@ Bp::BroadPhaseUpdateError::Enum GpuBroadPhase::validate(const Bp::BroadPhaseUpda
             if(!k && present) return E::eALREADY_ADDED;
             if(k && !present) return E::eNOT_IN_DATABASE;
             if(k==2) continue;
+            const PxU32 key=d.getAggregateOwner(id),index=key&0x1fffffffu;
+            if(key && (!sceneOwned || !index || index>d.getCapacity() || index-1==id || key>=0x40000000u))
+                return E::eINVALID_GROUP;
             if(d.getGroups()[id] == Bp::FilterGroup::eINVALID ||
                (k && PxU32(d.getGroups()[id]) != groups[id])) return E::eINVALID_GROUP;
             if(!d.getAABBs()[id].isValid()) return E::eINVALID_BOUNDS;
@@ -373,7 +393,8 @@ void GpuBroadPhase::update(PxcScratchAllocator*, const Bp::BroadPhaseUpdateData&
         return;
     }
     Delta* entries = static_cast<Delta*>(input.mapped);
-    auto* end=static_cast<ResidentDelta*>(input.mapped)+2*capacity;
+    auto* end=reinterpret_cast<ResidentDelta*>(entries+capacity);
+    bool grouped=members.handle!=VK_NULL_HANDLE;
     PxU32 hostCount=0,resident=0;
     for(PxU32 i=0; i<changes; ++i)
     {
@@ -383,19 +404,33 @@ void GpuBroadPhase::update(PxcScratchAllocator*, const Bp::BroadPhaseUpdateData&
                 : d.getUpdatedHandles()[i-d.getNumCreatedHandles()];
             const PxU32 index=integrated.match(id,d.getAABBs()[id]);
             const PxU32 group=PxU32(d.getGroups()[id]),env=d.getEnvIDs() ? d.getEnvIDs()[id] : PX_INVALID_U32;
+            const PxU32 ownerKey=d.getAggregateOwner(id);
+            grouped|=ownerKey!=0;
             const float distance=d.getContactDistance() ? d.getContactDistance()[id] : 0.f;
             if(index!=PX_MAX_U32)
             {
-                *--end={id,group,distance,env,index};
+                *--end={id,group,distance,env,ownerKey,index};
                 ++resident;
             }
-            else entries[hostCount++]={id,group,distance,env,d.getAABBs()[id]};
+            else entries[hostCount++]={id,group,distance,env,ownerKey,d.getAABBs()[id]};
         }
         else
         {
             const PxU32 id = d.getRemovedHandles()[i-d.getNumCreatedHandles()-d.getNumUpdatedHandles()];
-            entries[hostCount++] = {id,PX_INVALID_BP_FILTER_GROUP,0.0f,PX_INVALID_U32,PxBounds3(PxVec3(0.0f),PxVec3(0.0f))};
+            entries[hostCount++] = {id,PX_INVALID_BP_FILTER_GROUP,0.0f,PX_INVALID_U32,0u,PxBounds3(PxVec3(0.0f),PxVec3(0.0f))};
         }
+    }
+    if(grouped && members.size<32ull*capacity)
+    {
+        Buffer next;
+        if(!sceneOwned || !next.create(ctx,32ull*capacity,false))
+        {
+            failed=sceneOwned;
+            PxGetFoundation().error(PxErrorCode::eOUT_OF_MEMORY,PX_FL,"Unable to grow Vulkan aggregate storage");
+            return;
+        }
+        members.destroy(device);
+        members=next;
     }
     if(!execute(changes,false,resident)) { failed = true; return; }
     const PxU32* counters = static_cast<const PxU32*>(output.mapped);
@@ -412,12 +447,14 @@ void GpuBroadPhase::update(PxcScratchAllocator*, const Bp::BroadPhaseUpdateData&
     {
         const PxU32 id = d.getCreatedHandles()[i];
         groups[id] = PxU32(d.getGroups()[id]);
+        owners[id] = d.getAggregateOwner(id);
         environments[id] = d.getEnvIDs() ? d.getEnvIDs()[id] : PX_INVALID_U32;
     }
     if(d.getEnvIDs())
         for(PxU32 i=0; i<d.getNumUpdatedHandles(); ++i)
         {
             const PxU32 id = d.getUpdatedHandles()[i];
+            owners[id] = d.getAggregateOwner(id);
             environments[id] = d.getEnvIDs()[id];
         }
     for(PxU32 i=0; i<d.getNumRemovedHandles(); ++i)
@@ -437,7 +474,7 @@ void GpuBroadPhase::shiftOrigin(const PxVec3&, const PxBounds3* bounds, const Px
     PxU32 n = 0;
     for(PxU32 id=0; id<capacity; ++id)
         if(groups[id]!=PX_INVALID_BP_FILTER_GROUP)
-            entries[n++] = {id,groups[id],distances ? distances[id] : 0.0f,environments[id],bounds[id]};
+            entries[n++] = {id,groups[id],distances ? distances[id] : 0.0f,environments[id],owners[id],bounds[id]};
     if(n && !execute(n,true)) failed = true;
 }
 } // anonymous namespace

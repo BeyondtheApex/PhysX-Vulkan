@@ -2065,10 +2065,6 @@ bool NpScene::addAggregate(PxAggregate& aggregate)
 {
 	PX_PROFILE_ZONE("API.addAggregate", getContextId());
 	NP_WRITE_CHECK(this);
-#if defined(PX_SUPPORT_VULKAN_PHYSX)
-	if(getBroadPhaseType() == PxBroadPhaseType::eGPU && !mScene.isUsingGpuBp())
-		return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan aggregate expansion is not available. Refusing CPU substitution.");
-#endif
 
 	PX_CHECK_SCENE_API_WRITE_FORBIDDEN_AND_RETURN_VAL(this, "PxScene::addAggregate() not allowed while simulation is running. Call will be ignored.", false)
 
@@ -2090,7 +2086,7 @@ bool NpScene::addAggregate(PxAggregate& aggregate)
 	}
 #endif
 
-	if(mScene.isUsingGpuDynamicsOrBp() && np.getMaxNbShapesFast() == PX_MAX_U32)
+	if((mScene.isUsingGpuDynamicsOrBp() || getBroadPhaseType()==PxBroadPhaseType::eGPU) && np.getMaxNbShapesFast() == PX_MAX_U32)
 		return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "PxScene::addAggregate(): Aggregates cannot be added to GPU scene unless you provide a maxNbShapes!");
 
 	if(np.getNpScene())

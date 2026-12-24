@@ -125,6 +125,7 @@ static PX_FORCE_INLINE bool shouldPairBeDeleted(const PinnableArray<Bp::FilterGr
 						PersistentSelfCollisionPairs*	mSelfCollisionPairs;
 						PxBounds3						mBounds;
 						const BoundsIndex				mIndex;
+						PxU32							mEnvironmentID = PX_INVALID_U32;
 						PxU32							mDirtyIndex;	// PT: index in mDirtyAggregates
 						PxU32							mAllocatedSize;
 						PxU8							mFilterHint;
@@ -716,7 +717,22 @@ bool AABBManager::addBounds(BoundsIndex index, PxReal contactDistance, Bp::Filte
 	if(mBroadPhase.getType()==PxBroadPhaseType::eGPU)
 	{
 		if(index >= mEnvironmentIDs.size() && !mEnvironmentIDs.resize(index+1, PX_INVALID_U32)) return false;
+		if(index >= mAggregateOwners.size() && !mAggregateOwners.resize(index+1, 0u)) return false;
+		// The external GPU broad phase indexes individual shapes. Never put
+		// their enclosing aggregate into the CPU box pruning pipeline.
+		PxU32 ownerKey=0;
+		if(aggregateHandle!=PX_INVALID_U32)
+		{
+			if(aggregateHandle>=mAggregates.size()) return false;
+			const Aggregate* owner=getAggregateFromHandle(aggregateHandle);
+			envID=owner->mEnvironmentID;
+			// Bounds indices fit in 29 bits (80 bytes per history entry).
+			ownerKey=owner->mIndex+1u;
+			if(!PxGetAggregateSelfCollisionBit(owner->getFilterHint())) ownerKey|=1u<<29;
+			aggregateHandle=PX_INVALID_U32;
+		}
 		mEnvironmentIDs[index] = envID;
+		mAggregateOwners[index] = ownerKey;
 	}
 	else if(envID!=PX_INVALID_U32)
 	{
@@ -811,13 +827,14 @@ AggregateHandle AABBManager::createAggregate(BoundsIndex index, Bp::FilterGroup:
 {
 //	PX_ASSERT(checkID(index));
 
-	if(envID!=PX_INVALID_U32)
+	if(envID!=PX_INVALID_U32 && mBroadPhase.getType()!=PxBroadPhaseType::eGPU)
 	{
 		envID = PX_INVALID_U32;
 		PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER, PX_FL, "AABBManager::createAggregate - environment ID is not supported in CPU broadphases\n");
 	}
 
 	Aggregate* aggregate = PX_NEW(Aggregate)(index, filterHint);
+	aggregate->mEnvironmentID=envID;
 
 	AggregateHandle handle;
 	if(mFirstFreeAggregate==PX_INVALID_U32)
@@ -1180,7 +1197,7 @@ void AABBManager::updateBPSecondPass(PxcScratchAllocator* scratchAllocator, PxBa
 		mFilters,
 		// PT: TODO: this could also be removed now. The key to understanding the refactorings is that none of the two bools below are actualy used by the CPU versions.
 		mBoundsArray.hasChanged(),
-		false);
+		false, mAggregateOwners.begin());
 
 	PX_ASSERT(updateData.isValid(mContextID) == BroadPhaseUpdateError::eNO_ERROR);
 
