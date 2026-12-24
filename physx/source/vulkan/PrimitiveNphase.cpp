@@ -10,7 +10,7 @@ struct PrimitiveParams
     PxU32 rowSize,stage,bodyCapacity,remapOffset,previousPairs,pointLimit;
     PxU32 pcmPairs,oldPcmPairs,pcmScratch;
     float lengthScale;
-    PxU32 hullBase,hullRecords,hullPairs,hullJobs,polyPairs,averagePoint;
+    PxU32 hullBase,hullRecords,hullPairs,hullJobs,polyPairs,averagePoint,corePairs,coreJobs;
 };
 }
 bool PrimitiveNphase::init()
@@ -43,6 +43,7 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
     if(!target || !s.status.handle || s.status.size<s.statusBytes() || (!s.remap && s.previousPairs) ||
        (s.changes && (!s.changes->handle || s.changes->size<ContactChanges::bytes(s.pairs))) ||
        (s.pointLimit!=2 && s.pointLimit!=6) ||
+       (s.corePairs && (s.pointLimit!=6 || PxU64(s.corePairs)+s.pcmPairs>s.pairs)) ||
        s.polyPairs>s.hullPairs || s.hullPairs>s.pcmPairs || (s.hullPairs && !s.hullRecords) ||
        (s.pcmPairs && (s.pointLimit!=6 || s.pcmPairs>s.pairs || !(s.lengthScale>0) || !PxIsFinite(s.lengthScale))) ||
        (s.previousPcmPairs && (!s.pcmPairs || s.previousPcmPairs>oldPairs ||
@@ -80,16 +81,36 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
     bind(target);
     const PxU32 groups=(s.pairs+127)/128,rows=(groups+65534)/65535;
     const PxU32 width=(groups+rows-1)/rows;
+    const PxU32 hullJobs=PxU32(s.statusBytes()/4)-(s.hullPairs ? s.hullPairs+2 : 0);
     PrimitiveParams params={s.pairs,s.shapes,s.materials,s.transforms,width*128,0,s.bodyCapacity,
                             s.remap ? PxU32(bytes/16) : 0,s.previousPairs,s.pointLimit,
                             s.pcmPairs,s.previousPcmPairs,1+(s.remap ? s.pairs+(s.previousPairs+31)/32 : 0),
                             s.lengthScale,PxU32(hullBase/16),s.hullRecords,s.hullPairs,
-                            s.hullPairs ? PxU32(s.statusBytes()/4)-s.hullPairs-2 : 0,s.polyPairs,PxU32(s.averagePoint)};
+                            hullJobs,s.polyPairs,PxU32(s.averagePoint),s.corePairs,
+                            s.corePairs ? hullJobs-s.corePairs-1 : 0};
     dep.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
     for(;params.stage<2;++params.stage)
     {
         vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
         vkCmdDispatch(target,width,rows,1);
+        vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
+    }
+    if(s.corePairs)
+    {
+        // Allocate the EPA pipeline only for scenes which use core pairs.
+        // Ordinary primitive kernels need no EPA vertex or face storage.
+        static const PxU32 code[]={
+#include "CoreNphase.inl"
+        };
+        if(!cores.pipeline && !cores.create(code,sizeof(code),sizeof(PrimitiveParams),4)) return false;
+        cores.updateBindings(buffers,4);
+        cores.bind(target);
+        const PxU32 coreGroups=(s.corePairs+127)/128,coreRows=(coreGroups+65534)/65535;
+        const PxU32 coreWidth=(coreGroups+coreRows-1)/coreRows;
+        PrimitiveParams coreParams=params;
+        coreParams.rowSize=coreWidth*128;
+        vkCmdPushConstants(target,cores.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(coreParams),&coreParams);
+        vkCmdDispatch(target,coreWidth,coreRows,1);
         vkCmdPipelineBarrier(target,compute,compute,0,1,&dep,0,NULL,0,NULL);
     }
     if(s.pointLimit==6)

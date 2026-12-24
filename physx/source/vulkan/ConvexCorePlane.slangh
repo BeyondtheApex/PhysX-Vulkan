@@ -150,6 +150,7 @@ CoreFace coreFace(uint type,float3 size,float3 dir,float3 refPoint)
     }
     return f;
 }
+#ifndef CORE_TRIANGLE
 void corePlaneContacts(inout Patch h,Shape plane,Shape core,uint id,float contactDist)
 {
     float3 n=axis(plane.q);
@@ -180,3 +181,4 @@ void corePlaneContacts(inout Patch h,Shape plane,Shape core,uint id,float contac
         else output[6*p.pairs+4*id+i-2]=asuint(cp);
     }
 }
+#endif

@@ -1,0 +1,243 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Gu::FaceClipper operates in the translated frame of the GJK witnesses.
+// Both witnesses include their margins. The contact faces add their own
+// margins along the face normals, which may differ from the contact axis.
+static const float coreClipEps=1e-5f;
+float4 corePairPoint(float3 a,float3 b,float3 direction)
+{
+    return float4((a+b)*.5f,inner(direction,a-b));
+}
+
+// The source visits both endpoints of A, then those of B. Merge in
+// reverse order so equal-depth points retain the same owner and slot.
+uint coreParallelClip(CoreFace a,CoreFace b,float3 direction,inout float4 points[4])
+{
+    uint count=0;
+    [loop] for(uint i=0;i<4;i++)
+    {
+        float3 p=i<2?a.pts[i&1]:b.pts[i&1];
+        float3 u=i<2?b.pts[0]:a.pts[0];
+        float3 v=i<2?b.pts[1]:a.pts[1];
+        float3 d=v-u;
+        float t=inner(d,p-u);
+        if(t> -coreClipEps && inner(p-v,-d)> -coreClipEps)
+        {
+            float3 q=mad(d*t,1.f/sq(d),u);
+            points[count++]=i<2?corePairPoint(p,q,direction):corePairPoint(q,p,direction);
+        }
+    }
+    [loop] for(int j=int(count)-1;j>0;j--)
+        [loop] for(int k=j-1;k>=0;k--)
+            if(sq(points[j].xyz-points[k].xyz)<1e-6f)
+            {
+                if(points[j].w<points[k].w) points[k]=points[j];
+                count--;
+                points[j]=points[count];
+                break;
+            }
+    return count;
+}
+
+// Gu::ConvexCore limits every face (including reduced hulls) to four
+// points. At most eight half-spaces can add one vertex each to the quad.
+// Reserve a thirteenth slot for the midpoint of the two GJK witnesses.
+struct CorePolygon
+{
+    float4 v[13];
+    uint count;
+};
+
+void coreSlice(inout CorePolygon poly,float3 n,float offset)
+{
+    CorePolygon next;
+    next.count=0;
+    [loop] for(uint i=0;i<poly.count;i++)
+    {
+        float3 a=poly.v[i].xyz,b=poly.v[i+1==poly.count?0:i+1].xyz;
+        float d0=offset-inner(n,a),d1=offset-inner(n,b);
+        bool inside=d0> -coreClipEps;
+        if(inside)
+        {
+            if(next.count>=12) { InterlockedOr(status[0],8u); return; }
+            next.v[next.count++]=float4(a,0);
+        }
+        if(inside ? (d1< -coreClipEps && d0-d1>coreClipEps) :
+                    (d1> -coreClipEps && d1-d0>coreClipEps))
+        {
+            float3 hit=mad(b-a,d0/(d0-d1),a);
+            if(next.count>=12) { InterlockedOr(status[0],8u); return; }
+            next.v[next.count++]=float4(hit,0);
+        }
+    }
+    poly.count=next.count;
+    [loop] for(uint k=0;k<next.count;k++) poly.v[k]=next.v[k];
+}
+
+void coreCutFace(inout CorePolygon poly,CoreFace face,float3 direction,inout uint planes)
+{
+    if(face.count<3) return;
+    // Enumerate pairs, not successive vertices. Some support functions
+    // return opposite endpoints consecutively rather than in winding order.
+    [loop] for(uint i=0;i<face.count;i++)
+        [loop] for(uint j=i+1;j<face.count;j++)
+        {
+            if(planes>=8 || poly.count==0) return;
+            float3 start=face.pts[i];
+            float3 n=cross(face.pts[j]-start,direction);
+            float l2=sq(n);
+            if(l2<coreClipEps*coreClipEps) continue;
+            n*=1.f/sqrt(l2);
+            bool pos=false,neg=false;
+            [loop] for(uint k=0;k<face.count;k++)
+            {
+                if(k==i || k==j) continue;
+                if(inner(face.pts[k]-start,n)>coreClipEps) pos=true;
+                else neg=true;
+            }
+            if(pos && neg) continue;
+            if(pos) n=-n;
+            coreSlice(poly,n,inner(n,start));
+            planes++;
+        }
+}
+
+void coreQuad(CoreFace a,CoreFace b,float3 dir,float3 refPoint,inout CorePolygon poly)
+{
+    // PxComputeBasisVectors has a distinct pole convention.
+    float3 x,y;
+    if(abs(dir.y)<=.9999f)
+    {
+        x=float3(dir.z,0,-dir.x);
+        x*=1.f/sqrt(sq(x));
+        y=cross(dir,x);
+    }
+    else
+    {
+        x=float3(1,0,0);
+        y=float3(0,dir.z,-dir.y);
+        y*=1.f/sqrt(sq(y));
+    }
+    float2 lo=3.402823466e38f,hi=-lo;
+    [loop] for(uint i=0;i<a.count+b.count;i++)
+    {
+        float3 v;
+        if(i<a.count) v=a.pts[i];
+        else v=b.pts[i-a.count];
+        float2 q=float2(inner(x,v),inner(y,v));
+        lo=min(lo,q);
+        hi=max(hi,q);
+    }
+    float2 origin=float2(inner(x,refPoint),inner(y,refPoint));
+    lo-=origin;
+    hi-=origin;
+    [loop] for(uint j=0;j<4;j++)
+    {
+        float3 v=mad(x,j==1 || j==2?hi.x:lo.x,refPoint);
+        poly.v[j]=float4(mad(y,j>1?hi.y:lo.y,v),0);
+    }
+    poly.count=4;
+}
+
+// Keep the deepest point first. Distance ties, including the choice of
+// diagonal on a rectangle, affect solver row ordering.
+uint coreReduceClip(CorePolygon poly,float3 direction,inout float4 points[4])
+{
+    uint far=0;
+    float maxD=0;
+    points[0]=poly.v[0];
+    [loop] for(uint i=1;i<poly.count;i++)
+    {
+        float d=sq(poly.v[i].xyz-points[0].xyz);
+        if(d>maxD+coreEps) { maxD=d; far=i; }
+    }
+    if(far==0) return 1;
+    points[1]=poly.v[far];
+    float3 side=cross(direction,points[1].xyz-points[0].xyz);
+    float low=0,high=0;
+    uint left=0,right=0;
+    [loop] for(uint j=0;j<poly.count;j++)
+    {
+        float d=inner(side,poly.v[j].xyz-points[0].xyz);
+        if(d<low-coreEps) { low=d; left=j; }
+        if(d>high+coreEps) { high=d; right=j; }
+    }
+    uint count=2;
+    if(left!=0 && left!=far) points[count++]=poly.v[left];
+    if(right!=0 && right!=far && right!=left) points[count++]=poly.v[right];
+    return count;
+}
+
+#ifndef CORE_TRIANGLE
+#include "ConvexCoreHull.slangh"
+#endif
+
+CoreFace coreClipFace(Shape s,float3 dir,float3 witness)
+{
+    float4 inv=conjugate(s.q);
+    float3 localDir=coreRotate(inv,dir);
+    float margin=0;
+    CoreFace f;
+#ifdef CORE_TRIANGLE
+    if(s.mesh.x==6) return triangleFace(s,dir,witness);
+#else
+    if(s.type==5) f=coreHullFace(s,localDir);
+    else
+#endif
+    {
+        f=coreFace(s.mesh.x,s.size,localDir,coreRotate(inv,witness-s.pos));
+        margin=asfloat(s.mesh.y);
+    }
+    f.n=coreRotate(s.q,f.n);
+    [loop] for(uint i=0;i<f.count;i++)
+        f.pts[i]=mad(f.n,margin,coreRotate(s.q,f.pts[i])+s.pos);
+    return f;
+}
+
+uint coreClipFaces(CoreFace a,CoreFace b,float3 pointA,float3 pointB,float3 direction,out float4 points[4])
+{
+    points[0]=corePairPoint(pointA,pointB,direction);
+    points[1]=points[2]=points[3]=0;
+    if(a.count<2 || b.count<2) return 1;
+    if(a.count==2 && b.count==2)
+    {
+        float3 u=a.pts[1]-a.pts[0],v=b.pts[1]-b.pts[0];
+        if(sq(u)==0 || sq(v)==0 || abs(inner(cross(u,v),direction))>coreClipEps) return 1;
+        return coreParallelClip(a,b,direction,points);
+    }
+    CorePolygon poly;
+    if(a.count==2 || b.count==2)
+    {
+        poly.count=2;
+        [loop] for(uint i=0;i<2;i++) poly.v[i]=float4(a.count==2?a.pts[i]:b.pts[i],0);
+    }
+    else coreQuad(a,b,direction,points[0].xyz,poly);
+    uint planes=0;
+    coreCutFace(poly,a,direction,planes);
+    coreCutFace(poly,b,direction,planes);
+    poly.v[poly.count++]=points[0];
+    float offsetA=inner(a.n,a.pts[0]),offsetB=inner(b.n,b.pts[0]);
+    float denA=inner(direction,a.n),denB=inner(direction,b.n);
+    if(denA==0 || denB==0) return 1;
+    uint deepest=0;
+    [loop] for(uint j=0;j<poly.count;j++)
+    {
+        float3 v=poly.v[j].xyz;
+        float3 x=mad(direction*(offsetA-inner(a.n,v)),1.f/denA,v);
+        float3 y=mad(direction*(offsetB-inner(b.n,v)),1.f/denB,v);
+        poly.v[j]=corePairPoint(x,y,direction);
+        if(poly.v[j].w<poly.v[deepest].w) deepest=j;
+    }
+    float4 first=poly.v[0];
+    poly.v[0]=poly.v[deepest];
+    poly.v[deepest]=first;
+    return coreReduceClip(poly,direction,points);
+}
+
+uint coreClip(Shape a,Shape b,float3 pointA,float3 pointB,float3 axis,out float3 normal,out float4 points[4])
+{
+    normal=axis;
+    return coreClipFaces(coreClipFace(a,-axis,pointA),coreClipFace(b,axis,pointB),pointA,pointB,axis,points);
+}

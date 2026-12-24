@@ -785,7 +785,8 @@ bool SceneDynamics::collide()
         const PxU32 other=a==PxGeometryType::eCONVEXMESH ? b : a;
         if(other==PxGeometryType::eBOX || other==PxGeometryType::eCONVEXMESH)
             ++stream.polyPairs;
-        else if(other!=PxGeometryType::ePLANE && other!=PxGeometryType::eSPHERE && other!=PxGeometryType::eCAPSULE)
+        else if(other!=PxGeometryType::ePLANE && other!=PxGeometryType::eSPHERE && other!=PxGeometryType::eCAPSULE &&
+                other!=PxGeometryType::eCONVEXCORE)
         {
             fail("unsupported convex mesh pair",i);
             return false;
@@ -801,7 +802,7 @@ bool SceneDynamics::collide()
             }
             ++instances;
         }
-        ++stream.hullPairs;
+        if(other!=PxGeometryType::eCONVEXCORE) ++stream.hullPairs;
     }
     const PxU64 records=PxU64(hulls.size())+instances;
     const PxU64 inputBytes=bytes+records*sizeof(HullRecord);
@@ -825,7 +826,11 @@ bool SceneDynamics::collide()
         const PxcNpWorkUnit& u=cm.getWorkUnit();
         if(u.getGeomType0()==PxGeometryType::eBOX && u.getGeomType1()==PxGeometryType::eBOX) pointLimit=6;
         const PxU32 lo=PxMin(u.getGeomType0(),u.getGeomType1()),hi=PxMax(u.getGeomType0(),u.getGeomType1());
-        if(lo==PxGeometryType::ePLANE && hi==PxGeometryType::eCONVEXCORE) pointLimit=6;
+        if(hi==PxGeometryType::eCONVEXCORE || lo==PxGeometryType::eCONVEXCORE)
+        {
+            pointLimit=6;
+            if(lo!=PxGeometryType::ePLANE) ++stream.corePairs;
+        }
         if(hi==PxGeometryType::eBOX && (lo==PxGeometryType::ePLANE || lo==PxGeometryType::eCAPSULE))
         {
             ++stream.pcmPairs;

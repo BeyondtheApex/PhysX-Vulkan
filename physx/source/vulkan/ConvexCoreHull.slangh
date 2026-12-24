@@ -1,0 +1,101 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Gu::ConvexCore::ePOINTS consumes the cooked vertex order. It does not
+// use the hull's polygon planes. The caller validates the hull and keeps
+// shape.mesh.y as the scale-rotation index, with zero shape margin.
+float3 coreHullScale(float3 x,float3 size,float4 q)
+{
+    return coreRotate(conjugate(q),size*coreRotate(q,x));
+}
+float3 coreHullSupport(Shape s,float3 dir)
+{
+    uint base=p.hullBase+s.mesh.x;
+    uint count=data[base].x;
+    float4 q=asfloat(data[p.hullBase+s.mesh.y]);
+    float3 d=coreHullScale(dir,s.size,q);
+    if(sqrt(sq(d))<coreEps) return 0;
+    float best=-3.402823466e38f;
+    float3 point=0;
+    for(uint i=0;i<count;i++)
+    {
+        float3 v=asfloat(data[base+3+i].xyz);
+        float score=inner(d,v);
+        if(score>best) { best=score; point=v; }
+    }
+    return coreHullScale(point,s.size,q);
+}
+CoreFace coreHullFace(Shape s,float3 dir)
+{
+    CoreFace face=(CoreFace)0;
+    uint base=p.hullBase+s.mesh.x;
+    uint count=data[base].x;
+    float4 q=asfloat(data[p.hullBase+s.mesh.y]);
+    float3 best=-3.402823466e38f;
+    uint3 top=0;
+    for(uint i=0;i<count;i++)
+    {
+        float3 v=coreHullScale(asfloat(data[base+3+i].xyz),s.size,q);
+        float d=inner(dir,v);
+        uint id=i;
+        [unroll] for(uint j=0;j<3;j++)
+        {
+            if(d>best[j])
+            {
+                float old=best[j]; best[j]=d; d=old;
+                uint prior=top[j]; top[j]=id; id=prior;
+            }
+        }
+    }
+    // validHull requires four or more vertices. A projected edge is
+    // eligible when the normal of the top three vertices is too oblique.
+    // Re-evaluate the three winning indices outside the scan as in Gu.
+    // Keeping the scaled positions live across loop iterations can change
+    // rounding of the face normal and break exact depth ties.
+    float3 v0=coreHullScale(asfloat(data[base+3+top.x].xyz),s.size,q);
+    float3 e1=coreHullScale(asfloat(data[base+3+top.y].xyz),s.size,q)-v0;
+    float3 e2=coreHullScale(asfloat(data[base+3+top.z].xyz),s.size,q)-v0;
+    float3 n=coreUnit(cross(e1,e2));
+    float alignment=inner(dir,n);
+    if(alignment>.99f) face.n=n;
+    else if(alignment<-.99f) face.n=-n;
+    else
+    {
+        n=coreUnit(cross(cross(e1,dir),e1));
+        if(inner(dir,n)>.99f) face.n=n;
+        else
+        {
+            n=coreUnit(cross(cross(e2,dir),e2));
+            if(inner(dir,n)>.99f) face.n=n;
+            else return face;
+        }
+    }
+
+    // Preserve ePOINTS' strict projected-depth swaps, including the new
+    // point winning ties. Reduce after every insertion, not only at the end.
+    float level=inner(face.n,v0);
+    float4 current[4];
+    for(uint i=0;i<count;i++)
+    {
+        float3 v=coreHullScale(asfloat(data[base+3+i].xyz),s.size,q);
+        if(abs(inner(face.n,v)-level)>=1e-4f) continue;
+        CorePolygon poly;
+        poly.count=face.count+1;
+        float4 front=float4(v,0);
+        for(uint j=0;j<face.count;j++)
+        {
+            float4 next=current[j];
+            if(inner(front.xyz,dir)<inner(next.xyz,dir))
+            {
+                float4 tmp=front; front=next; next=tmp;
+            }
+            poly.v[j+1]=next;
+        }
+        poly.v[0]=front;
+        face.count=coreReduceClip(poly,dir,current);
+    }
+    if(face.count<2) face.count=0;
+    for(uint k=0;k<face.count;k++) face.pts[k]=current[k].xyz;
+    return face;
+}

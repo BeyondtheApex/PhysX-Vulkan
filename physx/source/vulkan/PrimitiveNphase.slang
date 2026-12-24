@@ -9,7 +9,7 @@ struct Params {
     uint pairs,shapes,materials,transforms,rowSize,stage,bodyCapacity,remapOffset,previousPairs,pointLimit;
     uint pcmPairs,oldPcmPairs,pcmScratch;
     float lengthScale;
-    uint hullBase,hullRecords,hullPairs,hullJobs,polyPairs,averagePoint;
+    uint hullBase,hullRecords,hullPairs,hullJobs,polyPairs,averagePoint,corePairs,coreJobs;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> data;
@@ -133,6 +133,9 @@ void addPoint(inout Patch h,float3 n,float3 pos,float separation)
     ++h.count;
 }
 #include "ConvexCorePlane.slangh"
+#ifdef CORE_NPHASE
+#include "ConvexCoreContacts.slangh"
+#endif
 void sphere(inout Patch h,Shape a,Shape b,float margin)
 {
     float r=a.size.x;
@@ -304,6 +307,17 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 void main(uint3 tid:SV_DispatchThreadID)
 {
     uint id=tid.x+p.rowSize*tid.y;
+#ifdef CORE_NPHASE
+    if(id>=p.corePairs) return;
+    uint invalid;
+    InterlockedOr(status[0],0u,invalid);
+    if(invalid!=0) return;
+    if(status[p.coreJobs]!=p.corePairs) {
+        InterlockedOr(status[0],2u);
+        return;
+    }
+    id=status[p.coreJobs+1+id];
+#endif
 #endif
     if(id>=p.pairs) return;
     uint4 pair=data[id];
@@ -311,7 +325,7 @@ void main(uint3 tid:SV_DispatchThreadID)
         InterlockedOr(status[0],1u);
         return;
     }
-#ifndef POLY_NPHASE
+#if !defined(CORE_NPHASE) && !defined(POLY_NPHASE)
     if(p.stage!=0) {
         if(status[0]!=0) return;
     }
@@ -368,8 +382,16 @@ void main(uint3 tid:SV_DispatchThreadID)
                     }
                 }
             }
+        } else if((lo==4 || hi==4) && lo!=1 && hi<=5) {
+            if(p.corePairs==0 || p.pointLimit!=6) error|=2;
+            else {
+                uint jobIndex;
+                InterlockedAdd(status[p.coreJobs],1u,jobIndex);
+                if(jobIndex>=p.corePairs) error|=2;
+                else status[p.coreJobs+1+jobIndex]=id;
+            }
         } else if(!((lo==0 && hi<=3) || (lo>=1 && hi==2) ||
-                    (((lo==3 && hi==3) || (lo==1 && hi==4)) && p.pointLimit==6))) error|=2;
+                    (((lo==3 && hi==3) || (hi==4 && lo==1)) && p.pointLimit==6))) error|=2;
         if(error!=0) InterlockedOr(status[0],error);
         return;
     }
@@ -380,7 +402,12 @@ void main(uint3 tid:SV_DispatchThreadID)
     bool planePair=min(a.type,b.type)==1 && (max(a.type,b.type)==3 || meshPair);
     bool capsuleBox=min(a.type,b.type)==2 && max(a.type,b.type)==3;
     uint cache=0;
-#ifdef POLY_NPHASE
+#ifdef CORE_NPHASE
+    if((a.type!=4 && b.type!=4) || a.type==1 || b.type==1) return;
+    // The SDK evaluates this bucket in contact manager order.
+    flip=false;
+    convexCoreContacts(h,a,b,id);
+#elif defined(POLY_NPHASE)
     cache=1+status[p.pcmScratch+1+id];
     polyContacts(h,flip ? b : a,flip ? a : b,id,cache-1,lane);
     if(lane!=0) return;
@@ -398,7 +425,8 @@ void main(uint3 tid:SV_DispatchThreadID)
     if(!boxPair) return;
     boxContacts(h,a,b,id);
 #else
-    if(boxPair || planePair || capsuleBox || meshPair) return;
+    if(boxPair || planePair || capsuleBox || meshPair ||
+       ((a.type==4 || b.type==4) && a.type!=1 && b.type!=1)) return;
     Shape x=flip ? b : a,y=flip ? a : b;
     float margin=x.distance+y.distance;
     if(x.type==0) sphere(h,x,y,margin);

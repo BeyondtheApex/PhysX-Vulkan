@@ -1,0 +1,368 @@
+// Copyright (c) 2001-2004 NovodeX AG. All rights reserved.
+// Copyright (c) 2004-2008 AGEIA Technologies, Inc. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+// Convex-core GJK and EPA use GuRefGjkEpa's support welding, search
+// limits and winding convention. Keep their storage private to a query.
+static const float coreInf=3.402823466e+38;
+static float3 coreVertices[64];
+static uint coreCounts[2];
+static float coreAccuracy[2];
+
+// The projection and face-distance reductions round the X product
+// first. One ulp here can exchange equally deep faces on opposite sides.
+float gjkDot(float3 a,float3 b)
+{
+    precise float x=a.x*b.x;
+    return mad(a.z,b.z,mad(a.y,b.y,x));
+}
+float3 gjkCross(float3 a,float3 b)
+{
+    precise float3 t=a.zxy*b.yzx;
+    return mad(a.yzx,b.zxy,-t);
+}
+float3 gjkNormalize(float3 d)
+{
+    precise float len=sqrt(sq(d));
+    return len>0 ? d*(1.f/max(len,1.17549435e-38)) : 0;
+}
+float3 gjkSupport(Shape s,float3 d)
+{
+#ifdef CORE_TRIANGLE
+    if(s.mesh.x==6) return triangleSupport(s,d);
+#endif
+#ifndef CORE_TRIANGLE
+    if(s.type==5) return coreHullSupport(s,d);
+#endif
+    return coreSupport(s.mesh.x,s.size,d);
+}
+float3 gjkInitialize(Shape s,uint side)
+{
+    float3 diam=0,center=0;
+    float4 q=s.q;
+    [unroll] for(uint i=0;i<3;i++)
+    {
+        float3 unit=0;
+        unit[i]=1;
+        diam[i]=gjkSupport(s,unit)[i]-gjkSupport(s,-unit)[i];
+        float3 base=-gjkCross(q.xyz,unit)*(2.f*q.w);
+        base[i]=mad(q.w,2.f*q.w,-1.f);
+        float3 d=mad(q.xyz,2.f*q[i],base);
+        float low=coreRotate(q,gjkSupport(s,-d))[i]+s.pos[i];
+        float high=coreRotate(q,gjkSupport(s,d))[i]+s.pos[i];
+        center[i]=(low+high)*.5f;
+    }
+    coreAccuracy[side]=max(max(diam.x,max(diam.y,diam.z))*.01f,coreEps);
+    coreCounts[side]=0;
+    return center;
+}
+uint gjkVertex(Shape s,float3 d,uint side)
+{
+    float3 v=coreRotate(s.q,gjkSupport(s,coreRotate(conjugate(s.q),d)))+s.pos;
+    float weld=coreAccuracy[side]*coreAccuracy[side];
+    uint begin=side*32,end=begin+coreCounts[side],best=begin;
+    float closest=coreInf;
+    for(uint j=end;j>begin;j--)
+    {
+        float dist=sq(coreVertices[j-1]-v);
+        if(dist<weld) return j-1;
+        if(dist<closest) { closest=dist; best=j-1; }
+    }
+    if(end==begin+32) return best;
+    coreVertices[end]=v;
+    coreCounts[side]++;
+    return end;
+}
+uint gjkPair(Shape a,Shape b,float3 d)
+{
+    uint ia=gjkVertex(a,d,0);
+    uint ib=gjkVertex(b,-d,1);
+    return ia|(ib<<8);
+}
+float3 gjkDelta(uint pair)
+{
+    return coreVertices[pair&255]-coreVertices[pair>>8];
+}
+struct GjkSimplex
+{
+    uint4 pairs;
+    uint count;
+    float4 weights;
+};
+void gjkPoint(inout GjkSimplex s,uint id)
+{
+    s.pairs.x=id;
+    s.weights.x=1;
+    s.count=1;
+}
+void gjkEdge(inout GjkSimplex s,uint i,uint j,float weight)
+{
+    s.pairs.xy=uint2(i,j);
+    precise float w=1-weight;
+    s.weights.xy=float2(weight,w);
+    s.count=2;
+}
+void gjkFace(inout GjkSimplex s,uint3 ids,float u,float v)
+{
+    s.pairs.xyz=ids;
+    // Round both barycentric coefficients before computing the residual.
+    // Contracting the final subtraction can change the next support feature.
+    precise float2 weights=float2(u,v);
+    precise float w=1-weights.x-weights.y;
+    s.weights.xyz=float3(weights,w);
+    s.count=3;
+}
+// Project the origin onto the triangle and return the signed subareas
+// opposite its first two vertices, plus the inverse squared area.
+float3 gjkAreas(float3 a,float3 b,float3 c,float3 n,bool last)
+{
+    float scale=1.f/sq(n);
+    precise float3 p=n*inner(n,last?c:a)*scale;
+    return float3(inner(n,gjkCross(b-p,c-p)),inner(n,gjkCross(c-p,a-p)),scale);
+}
+void gjkReduce(inout GjkSimplex s)
+{
+    s.weights=0;
+    uint4 ids=s.pairs;
+    if(s.count==1) { s.weights.x=1; return; }
+    float3 a=gjkDelta(ids.x),b=gjkDelta(ids.y);
+    if(s.count==2)
+    {
+        float u=gjkDot(a-b,-b);
+        if(u<=0) gjkPoint(s,ids.y);
+        else gjkEdge(s,ids.x,ids.y,u/sq(a-b));
+        return;
+    }
+    float3 c=gjkDelta(ids.z),abc=gjkCross(b-a,c-a);
+    if(s.count==3)
+    {
+        float u=gjkDot(a-c,-c),v=gjkDot(b-c,-c);
+        if(u<=0 && v<=0) { gjkPoint(s,ids.z); return; }
+        float3 area=gjkAreas(a,b,c,abc,false);
+        if(u>0 && area.y<=0) gjkEdge(s,ids.x,ids.z,u/sq(a-c));
+        else if(v>0 && area.x<=0) gjkEdge(s,ids.y,ids.z,v/sq(b-c));
+        else
+        {
+            gjkFace(s,ids.xyz,area.x*area.z,area.y*area.z);
+            if(inner(abc,a)>0)
+            {
+                s.pairs.xy=ids.yx;
+                s.weights.xy=s.weights.yx;
+            }
+        }
+        return;
+    }
+    float3 d=gjkDelta(ids.w);
+    float3 da=a-d,db=b-d,dc=c-d;
+    float3 projected=float3(inner(da,-d),inner(db,-d),inner(dc,-d));
+    if(all(projected<=0)) { gjkPoint(s,ids.w); return; }
+    float3 dab=gjkCross(da,db),dbc=gjkCross(db,dc),dca=gjkCross(dc,da);
+    float3 ab=gjkAreas(a,b,d,dab,true),bc=gjkAreas(b,c,d,dbc,true),ca=gjkAreas(c,a,d,dca,true);
+    if(projected.x>0 && ab.y<=0 && ca.x<=0) gjkEdge(s,ids.x,ids.w,projected.x/sq(da));
+    else if(projected.y>0 && bc.y<=0 && ab.x<=0) gjkEdge(s,ids.y,ids.w,projected.y/sq(db));
+    else if(projected.z>0 && ca.y<=0 && bc.x<=0) gjkEdge(s,ids.z,ids.w,projected.z/sq(dc));
+    else if(all(ab.xy>0) && inner(dab,d)<0 && inner(abc,dab)>0)
+        gjkFace(s,ids.xyw,ab.x*ab.z,ab.y*ab.z);
+    else if(all(bc.xy>0) && inner(dbc,d)<0 && inner(abc,dbc)>0)
+        gjkFace(s,ids.yzw,bc.x*bc.z,bc.y*bc.z);
+    else if(all(ca.xy>0) && inner(dca,d)<0 && inner(abc,dca)>0)
+    {
+        gjkFace(s,ids.xzw,ca.y*ca.z,ca.x*ca.z);
+        s.weights.yz=s.weights.zy;
+        s.pairs.yz=ids.wz;
+    }
+    // Inside the tetrahedron all weights remain zero and EPA takes over.
+}
+
+float gjkDistance(Shape a,Shape b,float3 initial,float eps,float limit,
+                  out float3 pa,out float3 pb,out float3 axis)
+{
+    pa=pb=axis=0;
+    GjkSimplex s=(GjkSimplex)0;
+    s.pairs=gjkPair(a,b,initial);
+    s.count=1;
+    float dist=coreInf;
+    for(uint step=1;step<=100;step++)
+    {
+        GjkSimplex next=s;
+        gjkReduce(next);
+        float3 best=0;
+        for(uint j=0;j<next.count;j++)
+            best=mad(gjkDelta(next.pairs[j]),next.weights[j],best);
+        precise float len=sqrt(gjkDot(best,best));
+        if(len<dist-coreEps)
+        {
+            s=next;
+            dist=len;
+            if(dist<eps) return 0;
+            // Keep the rounded magnitude shared with the progress test.
+            axis=best*(1.f/max(len,1.17549435e-38));
+        }
+        else s.count--;
+        uint pair=0;
+        float proj=coreInf;
+        if(step<100)
+        {
+            pair=gjkPair(a,b,-axis);
+            bool duplicate=false;
+            for(uint j=0;j<s.count;j++) duplicate=duplicate || pair==s.pairs[j];
+            if(!duplicate) proj=inner(gjkDelta(pair),axis);
+        }
+        if(proj>=dist-eps)
+        {
+            for(uint j=0;j<s.count;j++)
+            {
+                pa=mad(coreVertices[s.pairs[j]&255],s.weights[j],pa);
+                pb=mad(coreVertices[s.pairs[j]>>8],s.weights[j],pb);
+            }
+            return dist;
+        }
+        if(proj>limit || s.count>=4) return coreInf;
+        s.pairs[s.count++]=pair;
+    }
+    return coreInf;
+}
+
+// Triangulated convex surface. An EPA vertex is a pair of welded
+// support indices. Edges use one byte per endpoint, in winding order.
+static uint epaPairs[32];
+static uint epaTriangles[60];
+static float4 epaPlanes[60];
+static uint epaBoundary[90];
+
+uint3 epaIndices(uint id)
+{
+    uint tri=epaTriangles[id];
+    return uint3(tri&255,(tri>>8)&255,tri>>16);
+}
+bool epaPlane(uint i,uint j,uint k,uint at)
+{
+    float3 a=gjkDelta(epaPairs[i]),b=gjkDelta(epaPairs[j]),c=gjkDelta(epaPairs[k]);
+    float3 abc=gjkCross(b-a,c-a)+gjkCross(c-b,a-b)+gjkCross(a-c,b-c);
+    precise float len=sqrt(sq(abc));
+    if(len<coreEps) return false;
+    float3 n=abc*(1.f/max(len,1.17549435e-38));
+    epaPlanes[at]=float4(n,gjkDot(n,-a));
+    epaTriangles[at]=i|(j<<8)|(k<<16);
+    return true;
+}
+bool epaExtend(float3 v,uint index,float eps,inout uint faces)
+{
+    uint edges=0;
+    [loop] for(uint i=faces;i!=0;)
+    {
+        --i;
+        float4 p=epaPlanes[i];
+        if(inner(p.xyz,v)+p.w<=eps) continue;
+        uint3 f=epaIndices(i);
+        [loop] for(uint j=0;j<3;j++)
+        {
+            uint a=f[j],b=f[(j+1)%3];
+            bool add=true;
+            [loop] for(uint k=edges;k!=0;k--)
+            {
+                if(epaBoundary[k-1]==(b|(a<<8)))
+                {
+                    epaBoundary[k-1]=epaBoundary[--edges];
+                    add=false;
+                    break;
+                }
+            }
+            if(add)
+            {
+                if(edges==90) return false;
+                epaBoundary[edges++]=a|(b<<8);
+            }
+        }
+        --faces;
+        epaPlanes[i]=epaPlanes[faces];
+        epaTriangles[i]=epaTriangles[faces];
+    }
+    if(edges==0 || faces+edges>60) return false;
+    [loop] for(uint i=0;i<edges;i++)
+    {
+        uint edge=epaBoundary[i];
+        if(!epaPlane(edge&255,edge>>8,index,faces++)) return false;
+    }
+    return true;
+}
+
+float epaDistance(Shape a,Shape b,float3 dir,float eps,out float3 pa,out float3 pb,out float3 axis)
+{
+    coreCounts[0]=coreCounts[1]=0;
+    pa=pb=axis=0;
+    float3 right,up;
+    if(abs(dir.y)<=.9999f)
+    {
+        right=gjkNormalize(float3(dir.z,0,-dir.x));
+        up=gjkCross(dir,right);
+    }
+    else
+    {
+        right=float3(1,0,0);
+        up=gjkNormalize(float3(0,dir.z,-dir.y));
+    }
+    uint vertices=0;
+    [loop] for(uint j=0;j<6 && vertices<3;j++)
+    {
+        float3 d=j<2 ? dir : j<4 ? right : up;
+        uint pair=gjkPair(a,b,(j&1)!=0 ? -d : d);
+        bool duplicate=false;
+        [loop] for(uint k=0;k<vertices;k++) duplicate=duplicate || epaPairs[k]==pair;
+        if(!duplicate) epaPairs[vertices++]=pair;
+    }
+    if(vertices<3) return coreInf;
+    if(!epaPlane(0,1,2,0) || !epaPlane(1,0,2,1)) return coreInf;
+    uint faces=2;
+    float projection=-coreInf;
+    float4 best=0;
+    uint3 ids=0;
+    [loop] for(;;)
+    {
+        uint nearest=0;
+        [loop] for(uint j=1;j<faces;j++)
+            if(epaPlanes[j].w>epaPlanes[nearest].w) nearest=j;
+        float4 plane=epaPlanes[nearest];
+        if(vertices==32) break;
+        uint pair=gjkPair(a,b,plane.xyz);
+        float3 point=gjkDelta(pair);
+        float extent=gjkDot(point,-plane.xyz);
+        if(extent>projection || faces==2)
+        {
+            projection=max(extent,projection);
+            best=plane;
+            ids=epaIndices(nearest);
+        }
+        bool repeat=false;
+        [loop] for(uint j=0;j<vertices;j++) repeat=repeat || pair==epaPairs[j];
+        if(repeat || extent>=plane.w-eps) break;
+        epaPairs[vertices]=pair;
+        if(!epaExtend(point,vertices,eps,faces)) break;
+        vertices++;
+    }
+    ids=uint3(epaPairs[ids.x],epaPairs[ids.y],epaPairs[ids.z]);
+    float3 x=gjkDelta(ids.x),y=gjkDelta(ids.y),z=gjkDelta(ids.z);
+    float3 abc=gjkCross(y-x,z-x);
+    float scale=1.f/sq(abc);
+    float3 pt=abc*inner(abc,x)*scale;
+    float3 weights=float3(inner(abc,gjkCross(y-pt,z-pt)),inner(abc,gjkCross(z-pt,x-pt)),
+                          inner(abc,gjkCross(x-pt,y-pt)))*scale;
+    [loop] for(uint i=0;i<3;i++)
+    {
+        pa=mad(coreVertices[ids[i]&255],weights[i],pa);
+        pb=mad(coreVertices[ids[i]>>8],weights[i],pb);
+    }
+    axis=-best.xyz;
+    return best.w;
+}
+
+bool convexCoreDistance(Shape a,Shape b,float maxDist,out float3 pa,out float3 pb,out float3 axis)
+{
+    float3 centerA=gjkInitialize(a,0);
+    float3 delta=gjkInitialize(b,1)-centerA;
+    float3 dir=sqrt(sq(delta))<coreEps ? float3(1,0,0) : gjkNormalize(delta);
+    float eps=.01f*min(coreAccuracy[0],coreAccuracy[1]);
+    float dist=gjkDistance(a,b,dir,eps,maxDist,pa,pb,axis);
+    if(dist<coreEps) dist=epaDistance(a,b,dir,eps,pa,pb,axis);
+    return dist<=maxDist;
+}

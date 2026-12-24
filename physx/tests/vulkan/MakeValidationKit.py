@@ -132,6 +132,12 @@ def main():
         raise SystemExit("Unexpected mesh_field reference size")
     if files["ref/convex-core-plane-v1.ref"].stat().st_size != 65536:
         raise SystemExit("Unexpected convex_core_plane reference size")
+    if files["ref/convex-core-contact-v1.ref"].stat().st_size != 98304:
+        raise SystemExit("Unexpected convex_core_contact reference size")
+    if files["ref/convex-core-hull-v1.ref"].stat().st_size != 49152:
+        raise SystemExit("Unexpected convex_core_hull reference size")
+    if files["ref/convex-core-driven-v1.ref"].stat().st_size != 98304:
+        raise SystemExit("Unexpected convex_core_driven reference size")
     devices = set()
     for program in REQUIRED_OUTPUT:
         if program == "compare":
@@ -248,7 +254,7 @@ def main():
                       ("volume-grid-stress-v1.ref", 7077888)):
         if files["ref/" + key].stat().st_size != size:
             raise SystemExit("Incomplete CUDA grid trace: " + key)
-    manifest = {"format": 111, "base": BASE, "candidate": candidate,
+    manifest = {"format": 114, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

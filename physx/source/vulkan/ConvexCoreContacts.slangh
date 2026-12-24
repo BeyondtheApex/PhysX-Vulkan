@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "ConvexCoreClip.slangh"
+#include "ConvexCoreDistance.slangh"
+
+Shape asCore(Shape s,float3 offset)
+{
+    s.pos-=offset;
+    if(s.type==5) return s;
+    if(s.type==0)
+    {
+        s.mesh=uint2(0,asuint(s.size.x));
+        s.size=0;
+    }
+    else if(s.type==2)
+    {
+        s.mesh=uint2(1,asuint(s.size.y));
+        s.size.yz=0;
+    }
+    else if(s.type==3) s.mesh=uint2(2,0);
+    s.type=4;
+    return s;
+}
+void convexCoreContacts(inout Patch h,Shape shapeA,Shape shapeB,uint id)
+{
+    float3 offset=(shapeA.pos+shapeB.pos)*.5f;
+    Shape a=asCore(shapeA,offset),b=asCore(shapeB,offset);
+    float ma=a.type==5?0:asfloat(a.mesh.y),mb=b.type==5?0:asfloat(b.mesh.y);
+    float3 pa,pb,axis;
+    if(!convexCoreDistance(a,b,ma+mb+(a.distance+b.distance),pa,pb,axis)) return;
+    float4 points[4];
+    h.count=coreClip(a,b,mad(-axis,ma,pa),mad(axis,mb,pb),axis,h.normal,points);
+    for(uint j=0;j<h.count;j++)
+    {
+        float4 row=float4(points[j].xyz+offset,points[j].w);
+        if(!all(isfinite(row)) || !all(isfinite(h.normal))) InterlockedOr(status[0],8u);
+        if(j==0) h.first=row;
+        else if(j==1) h.second=row;
+        else output[6*p.pairs+4*id+j-2]=asuint(row);
+    }
+}
