@@ -110,8 +110,11 @@ void main(uint3 index:SV_DispatchThreadID)
     }
     float3 center=(v[0]+v[1]+v[2]+v[3])*.25f;
     float3 scale=p.extents,inv=1.f/scale;
-    float radius=span(center,v[0],v[1],v[2],v[3])/min(scale.x,min(scale.y,scale.z));
-    float limit=p.originDistance.w/min(abs(scale.x),min(abs(scale.y),abs(scale.z)));
+    // Bound the inverse transform by its largest singular value. The
+    // signs are still needed for point and inverse-transpose normal maps.
+    float least=min(abs(scale.x),min(abs(scale.y),abs(scale.z)));
+    float radius=span(center,v[0],v[1],v[2],v[3])/least;
+    float limit=p.originDistance.w/least;
     if(sdfDistance(field,scaleCore(center,inv))>=radius+limit) return;
     float3 x,dir;
     float sep;
