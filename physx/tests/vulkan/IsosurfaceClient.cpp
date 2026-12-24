@@ -337,7 +337,58 @@ bool cloud(PxPhysics& physics,Context& ctx,Trace& trace)
                     iso->getNumSubgridsInUse(),crossings,2*crossings-4);
         data.position[0].x=512.f*spacing*grid.subgridSizeX;
         if(!transfer(ctx,*buffer,data,true) || !sphere() || iso->getStatus()!=iso->eGRID_OVERFLOW) return false;
+        if(!iso->setSparseGridParams(original)) return false;
 #endif
+        // An isolated half-cell sphere crosses just the six axial edges.
+        // Vertex smoothing changes the radius of the resulting octahedron.
+        // Each vertex stays on its own axis and its normal remains axial,
+        // including when the center is far from the coordinate origin.
+        params=PxIsosurfaceParams();
+        params.particleCenterToIsosurfaceDistance=.5f*spacing;
+        const float offsets[]={0.f,.5f,.75f,1.25f,1.375f,-1.375f,-1.125f
+#ifdef TEST_SPARSE
+            ,12.5f,80.5f,-240.5f,300.5f
+#endif
+        };
+        float peak=0;
+        for(float offset:offsets)
+        {
+            const PxVec3 center(offset,-offset,offset);
+            data.position[0]=PxVec4(center,1);
+            if(!transfer(ctx,*buffer,data,true)) return false;
+            float previous[6]={};
+            for(PxU32 pass=0;pass<=4;++pass)
+            {
+                params.numMeshSmoothingPasses=pass;
+                params.numMeshNormalSmoothingPasses=1;
+                if(!iso->setIsosurfaceParams(params) || !sphere() || iso->getStatus() ||
+                   iso->getNumVertices()!=6 || iso->getNumTriangles()!=8) return false;
+                PxU32 seen=0;
+                for(PxU32 i=0;i<6;++i)
+                {
+                    const auto point=iso->getVerticesHost()[i];
+                    const auto normal=iso->getNormalsHost()[i];
+                    if(!point.isFinite() || !normal.isFinite() || point.w!=0.f || normal.w!=0.f) return false;
+                    const auto d=point.getXYZ()-center;
+                    PxU32 axis=PxAbs(d.x)>PxAbs(d.y)?0:1;
+                    if(PxAbs(d.z)>PxAbs(d[axis])) axis=2;
+                    const PxU32 key=2*axis+PxU32(d[axis]>0);
+                    if(seen&(1u<<key)) return false;
+                    seen|=1u<<key;
+                    const float radius=PxAbs(d[axis]);
+                    if(radius<=0.f || (pass && ((pass&1)?radius>=previous[key]:radius<=previous[key]))) return false;
+                    previous[key]=radius;
+                    for(PxU32 j=0;j<3;++j)
+                    {
+                        if(j!=axis && d[j]!=0.f) return false;
+                        const float target=j==axis?(d[axis]>0?1.f:-1.f):0.f;
+                        peak=PxMax(peak,PxAbs(normal[j]-target));
+                    }
+                }
+            }
+        }
+        std::printf("%s translated octahedra normal peak %.9g\n",label,peak);
+        if(peak>1e-6f) return false;
 #endif
         return true;
     };

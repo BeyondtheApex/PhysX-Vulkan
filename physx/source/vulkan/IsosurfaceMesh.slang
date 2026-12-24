@@ -91,6 +91,9 @@ void main(uint3 id:SV_DispatchThreadID)
     if(p.stage==5) { result[i]=source[i]; return; }
     float3 sum=float3(0.f);
     float total=0.f;
+    // Compensate both reductions, including at high-valence vertices.
+    precise float3 error=0;
+    precise float remainder=0;
     uint cursor=work[4+i];
     while(cursor!=0xffffffff)
     {
@@ -103,10 +106,19 @@ void main(uint3 id:SV_DispatchThreadID)
             float3 a=cursor==base?y:(cursor==base+1?z:x);
             float3 b=cursor==base?z:(cursor==base+1?x:y);
             float3 v=source[i].xyz;
-            float w=weight(a-v,b-v);
-            precise float3 contribution=w*(0.5f*(a+b));
-            sum+=contribution;
-            total+=w;
+            // Accumulate midpoint displacements. Adding the world
+            // origin at every corner magnifies translation roundoff.
+            float3 da=a-v,db=b-v;
+            float w=weight(da,db);
+            precise float3 contribution=w*(0.5f*(da+db));
+            precise float3 corrected=contribution-error;
+            precise float3 updated=sum+corrected;
+            error=(updated-sum)-corrected;
+            sum=updated;
+            precise float correctedWeight=w-remainder;
+            precise float updatedWeight=total+correctedWeight;
+            remainder=(updatedWeight-total)-correctedWeight;
+            total=updatedWeight;
         }
         else if(p.stage==3)
         {
@@ -121,10 +133,19 @@ void main(uint3 id:SV_DispatchThreadID)
         float3 v=source[i].xyz;
         if(total>0.f)
         {
-            float3 average=sum*(1.f/total);
-            float retained=1.f-p.blend;
-            v.x=fma(retained,v.x,p.blend*average.x);
-            v.yz=fma(p.blend.xx,average.yz,retained*v.yz);
+            float inv=1.f/total;
+            float3 average=fma(sum,inv.xxx,v);
+            // When an axis is stationary, blending two copies of its
+            // coordinate can still move it by an ulp. Apply the local
+            // displacement in one operation to preserve planar symmetry.
+            if(any(average==v)) v=fma(p.blend.xxx,sum*inv,v);
+            else
+            {
+                // Match the original blend's per-component FMA order.
+                float retained=1.f-p.blend;
+                v.x=fma(retained,v.x,p.blend*average.x);
+                v.yz=fma(p.blend.xx,average.yz,retained*v.yz);
+            }
         }
         result[i]=float4(v,0.f);
     }
