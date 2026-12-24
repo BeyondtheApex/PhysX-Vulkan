@@ -15,13 +15,15 @@ import time
 ROOT = Path(__file__).resolve().parent
 PROGRAMS = ("particle_client.exe", "bp.exe", "tgs.exe", "resources.exe", "particles.exe", "PhysX_64.dll", "PhysXCommon_64.dll",
             "PhysXFoundation_64.dll", "PhysXCooking_64.dll")
-REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "volume-motion-v1.ref", "volume-elastic-v1.ref", "volume-voxel-v1.ref", "volume-v2.ref", "volume-reports-v1.ref", "volume-sleep-v2.ref", "volume-targets-v1.ref", "volume-stress-v1.ref", "volume-scene-stress-v1.ref", "volume-limit-v1.ref", "volume-tree-v1.ref", "volume-grid-v1.ref", "volume-grid-reports-v1.ref", "volume-grid-stress-v1.ref")
+REFERENCES = ("particle-scene-v4.trace", "bp.trace", "scene.trace", "tgs.ref", "particles.ref", "particle-primitives.ref", "particle-constraints.ref", "particle-box-v2.ref", "particle-pair-modes-v4.ref", "particle-hulls-v1.ref", "particle-cores-v1.ref", "particle-meshes-v1.ref", "particle-sdf-v2.ref", "particle-links-stock-v1.ref", "particle-links-propagated-v1.ref", "volume-motion-v1.ref", "volume-elastic-v1.ref", "volume-voxel-v1.ref", "volume-v2.ref", "volume-reports-v1.ref", "volume-sleep-v2.ref", "volume-targets-v1.ref", "volume-stress-v1.ref", "volume-scene-stress-v1.ref", "volume-limit-v1.ref", "volume-tree-v1.ref", "volume-response-v1.ref", "volume-self-v1.ref", "volume-self-reports-v1.ref", "volume-grid-v1.ref", "volume-grid-reports-v1.ref", "volume-grid-stress-v1.ref")
 PARTICLE_CHECKS = ("Volume motion: 480 bodies, 22 CUDA snapshots, 11 device faults and rollback passed",
                    "Volume elastic: 12 CUDA iterations, 111456 components, 15 GPU faults and retry passed",
                    "Volume voxel: 24 CUDA iterations, 900936 components, 30 GPU faults and retry passed",
                    "FEM scene materials: independent volume and surface snapshots passed",
                    "Volume scene stress: 768 frames, 27648 CUDA tensor components passed",
                    "Volume grid: 64 frames, 559872 dynamic and 1769472 stress components passed",
+                   "Volume public self: 128 CUDA frames, 12288 dynamic components, 1024 reports and rest filtering passed",
+                   "Volume response: 2410 CUDA contacts, remap, PGS, TGS and capacity retry passed",
                    "Volume tree: 12 CUDA frames, 43 packed nodes, 685 slots, CCD margins and retry passed",
                    "Volume stress limit: 73872 classified CUDA tensor entries and 41040 finite components passed",
                    "Volume stress: 16 CUDA frames, 114912 components and four device faults passed",
@@ -177,7 +179,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 28 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 29 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     for name, expected in data["sha256"].items():
         if digest(ROOT / name) != expected:

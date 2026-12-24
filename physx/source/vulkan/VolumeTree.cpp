@@ -23,7 +23,7 @@ bool VolumeTree::build(PxU32 vertices,PxU32 tets,const void* indices,bool narrow
         if(!nodes[i].mNbNodes || nodes[i].mNbNodes>32) return false;
         edges+=nodes[i].mNbNodes;
     }
-    const PxU64 bytes=16ull*tets+12ull*count+4*edges;
+    const PxU64 bytes=16ull*tets+12ull*count+8*edges;
     if(bytes>limit || 32*(count+edges)>limit) return false;
     struct Pending
     {
@@ -87,6 +87,22 @@ bool VolumeTree::build(PxU32 vertices,PxU32 tets,const void* indices,bool narrow
         first=end;
     }
     if(total!=count) return false;
+    // Each slot also points to the next slot when its subtree can be
+    // skipped. Parents appear before children in the depth remap.
+    PxArray<PxU32> continuation;
+    if(!continuation.resize(count,PX_MAX_U32)) return false;
+    auto* skip=slots+edges;
+    for(PxU32 k=0;k<count;++k)
+    {
+        const PxU32 i=remap[k];
+        const auto& node=nodes[i];
+        for(PxU32 j=0;j<node.mNbNodes;++j)
+        {
+            const PxU32 slot=heads[2*i]+j;
+            skip[slot]=j+1<node.mNbNodes?slot+1:continuation[i];
+            if(!node.isLeaf(j)) continuation[node.getChildOffset(j)]=skip[slot];
+        }
+    }
     static const PxU32 code[]={
 #include "VolumeTree.inl"
     };

@@ -42,7 +42,8 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     params.buildGPUData=true;
     auto& insert=sdk.getPhysicsInsertionCallback();
     using ExtVolume=PxDeformableVolumeExt;
-    auto* asset=mode>=24?cookDenseVolume(params,insert):mode>=8?cookSix(params,surface,insert,vox?8:4,mode>=16):
+    const bool self=mode>=32;
+    auto* asset=self?cookSelfVolume(params,insert):mode>=24?cookDenseVolume(params,insert):mode>=8?cookSix(params,surface,insert,vox?8:4,mode>=16):
                     vox?ExtVolume::createDeformableVolumeMesh(params,surface,4,insert):
                     ExtVolume::createDeformableVolumeMeshNoVoxels(params,surface,insert);
     if(!asset) return false;
@@ -62,10 +63,11 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     ExtVolume::updateMass(*body,100.f,50.f,pos);
     const PxU32 n=sim->getNbVertices(),m=coll->getNbVertices();
     if(!n || !m) return false;
-    if(strain && !targets)
+    if(self) placeSelfVolume(*body,mode,pos,vel);
+    else if(strain && !targets)
         for(PxU32 i=0;i<n;++i) vel[i].x=sleep?.015625f:(pos[i].y-2.f)*.75f;
     ExtVolume::copyToDevice(*body,PxDeformableVolumeDataFlag::eALL,pos,vel,vertices,rest);
-    body->setDeformableBodyFlag(PxDeformableBodyFlag::eDISABLE_SELF_COLLISION,true);
+    body->setDeformableBodyFlag(PxDeformableBodyFlag::eDISABLE_SELF_COLLISION,!self);
     if(stress) body->setDeformableVolumeFlag(PxDeformableVolumeFlag::eCOMPUTE_STRESS_TENSOR,true);
     body->setSolverIterationCounts(8,1);
     const PxU32 frames=sleep?96u:32u;
@@ -143,7 +145,8 @@ int main(int argc,char** argv)
     const bool extended=stress || ((argc==3 || argc==4) && std::strcmp(argv[2],"--extended")==0);
     const bool sleep=argc==3 && std::strcmp(argv[2],"--sleep")==0;
     const bool targets=argc==3 && std::strcmp(argv[2],"--targets")==0;
-    if(argc!=2 && !grid && !extended && !sleep && !targets) return 1;
+    const bool self=argc==4 && std::strcmp(argv[2],"--self")==0;
+    if(argc!=2 && !self && !grid && !extended && !sleep && !targets) return 1;
     PxDefaultAllocator allocator;
     PxDefaultErrorCallback error;
     auto* foundation=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,error);
@@ -157,7 +160,11 @@ int main(int argc,char** argv)
     bool ok=physics && context && context->contextIsValid() && cpu && !fopen_s(&out,argv[1],"wb");
     FILE* reports=nullptr;
     if(argc==4 && fopen_s(&reports,argv[3],"wb")) ok=false;
-    if(grid)
+    if(self)
+    {
+        for(PxU32 i=32;ok && i<=38;i+=2) ok=run(*physics,*context,*cpu,i,out,reports,false,false,false);
+    }
+    else if(grid)
     {
         for(PxU32 i=28;ok && i<=30;i+=2) ok=run(*physics,*context,*cpu,i,out,reports,false,false,stress);
     }

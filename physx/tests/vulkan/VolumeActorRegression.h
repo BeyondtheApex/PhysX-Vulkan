@@ -136,12 +136,7 @@ static bool testVolumeActor(PxPhysics& physics,PxVulkanContext& context,const ch
         Ext::transform(*actor,PxTransform(PxVec3(0,2,0)),1.f,world.p,world.v,world.x,world.r);
         Ext::updateMass(*actor,100.f,50.f,world.p);
         Ext::copyToDevice(*actor,F::eALL,world.p,world.v,world.x,world.r);
-        if(expected)
-        {
-            *expected="self collision is not connected";
-            if(world.scene->simulate(1.f/128.f) || *expected) return false;
-        }
-        actor->setDeformableBodyFlag(PxDeformableBodyFlag::eDISABLE_SELF_COLLISION,true);
+        // Start with default self collision. Toggle it without rebuilding the actor.
         actor->setDeformableVolumeFlag(PxDeformableVolumeFlag::ePARTIALLY_KINEMATIC,false);
         actor->setActorFlag(PxActorFlag::eDISABLE_GRAVITY,false);
         actor->setSolverIterationCounts(8,1);
@@ -151,6 +146,7 @@ static bool testVolumeActor(PxPhysics& physics,PxVulkanContext& context,const ch
         if(PxGetVulkanVolumeStressBuffer(*actor,lastStress,singular)) return false;
         for(PxU32 step=0;step<8;++step)
         {
+            if(step==1 || step==4) actor->setDeformableBodyFlag(PxDeformableBodyFlag::eDISABLE_SELF_COLLISION,step==1);
             if(step==2) replacement->setPoissons(.5f);
             if(step==3) replacement->setPoissons(.3f);
             if(step==5 || step==6)

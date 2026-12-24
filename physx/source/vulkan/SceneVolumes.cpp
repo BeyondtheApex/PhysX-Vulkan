@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneVolumes.h"
-#include "SceneVolumeStress.h"
+#include "SceneVolumeContacts.h"
 #include "VolumeTree.h"
 #include "GuBV32.h"
 #include "NpDeformableVolume.h"
@@ -95,6 +95,7 @@ struct SceneVolumes::Frame : public PxUserAllocated
     VolumePlan plan;
     SceneVolumeStress stress;
     VolumeTree tree;
+    SceneVolumeContacts contacts;
     Buffer input,upload,state,next,work,report;
     PxInlineArray<VolumePlan::Material,4> cached;
     bool needsUpload=true;
@@ -103,7 +104,8 @@ struct SceneVolumes::Frame : public PxUserAllocated
     float wake=0;
     bool initialized=false,prepared=false,disableSleep=false;
 
-    explicit Frame(NpDeformableVolume& a):actor(a),pass(a.vulkan().ctx),stress(a.vulkan().ctx),tree(a.vulkan().ctx) {}
+    explicit Frame(NpDeformableVolume& a):actor(a),pass(a.vulkan().ctx),stress(a.vulkan().ctx),tree(a.vulkan().ctx),
+        contacts(a.vulkan().ctx) {}
     ~Frame()
     {
         actor.vulkan().stress={};
@@ -219,10 +221,11 @@ struct SceneVolumes::Frame : public PxUserAllocated
         if(!actor.vulkan().streams.gather(cmd,state,l,initialized?mask:PxU32(Field::eALL)) ||
            !pass.prepare(cmd,l,time,input,state,next,work,&schedule) ||
            !tree.refit(cmd,next,2*l.vertices,work,(flags&VolumeLayout::Speculative)!=0,actor.getShape()->getContactOffset()) ||
-           !stress.predict(cmd,l,next,work)) return false;
+           !stress.predict(cmd,l,next,work) ||
+           !contacts.record(pass,tree,stress,next,work,actor.vulkan().streams.get(Field::eREST_POSITION_INVMASS),time)) return false;
         for(PxU32 i=0;i<pos;++i)
-            if((tgs && !pass.step()) || !pass.solveElastic()) return false;
-        for(PxU32 i=0;i<vel;++i) if(!pass.solveElastic(true)) return false;
+            if((tgs && !pass.step()) || !pass.solveElastic() || !contacts.solve(pass,i==0)) return false;
+        for(PxU32 i=0;i<vel;++i) if(!pass.solveElastic(true) || !contacts.solve(pass,false)) return false;
         prepared=pass.finalize() && stress.evaluate(l) && pass.report(work,next,report);
         return prepared;
     }
@@ -233,6 +236,7 @@ struct SceneVolumes::Frame : public PxUserAllocated
         prepared=false;
         if(!pass.finish()) return false;
         tree.complete();
+        contacts.complete();
         if(upload.handle) upload.destroy(pass.device);
         const auto* raw=static_cast<const PxU32*>(report.mapped);
         error=raw[0];
@@ -277,8 +281,6 @@ bool SceneVolumes::capture(NpScene& scene,NpDeformableVolume& actor,bool tgs,boo
 {
     auto& state=actor.vulkan();
     const auto& core=actor.getCore().getCore();
-    if(!(core.bodyFlags&PxDeformableBodyFlag::eDISABLE_SELF_COLLISION))
-        return reject("self collision is not connected.");
     if(!frame && PxU32(core.dirtyFlags)!=PxU32(Field::eALL))
         return reject("initialize and mark all four device arrays before the first step.");
     if(frame && &frame->actor!=&actor) return reject("stale volume registration.");
@@ -308,6 +310,9 @@ bool SceneVolumes::capture(NpScene& scene,NpDeformableVolume& actor,bool tgs,boo
     else if(!frame->refresh(materials.begin(),count)) return reject("invalid material update.");
     if(!frame->stress.prepare(actor,materials.begin(),count,frame->needsUpload))
         return reject("cannot prepare stress output. Check GPU collision topology, material indices, memory and material parameters.");
+    if(!frame->contacts.prepare(actor,frame->tree,materials.begin(),count,frame->needsUpload,
+                                scene.getGpuDynamicsConfig().maxDeformableVolumeContacts))
+        return reject("cannot prepare self collision geometry, material bindings or contact buffers.");
     return frame->record(scene,tgs,substeps,dt) || reject("cannot record motion and elasticity dispatches.");
 }
 

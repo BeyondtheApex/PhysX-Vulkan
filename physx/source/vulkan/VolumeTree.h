@@ -28,6 +28,10 @@ public:
     void complete();
     const Buffer& boxes() const { return bounds; }
     const Buffer& topology() const { return input; }
+    PxU32 nodeCount() const { return p.nodes; }
+    PxU32 slotCount() const { return p.edges; }
+    PxU32 vertexCount() const { return p.vertices; }
+    PxU32 tetCount() const { return p.tets; }
     PxU32 depth() const { return ends.size(); }
 };
 } }

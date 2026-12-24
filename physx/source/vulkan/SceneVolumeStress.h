@@ -67,7 +67,9 @@ public:
     bool prepare(NpDeformableVolume& actor,const VolumePlan::Material* materials,PxU32 materialCount,bool changed)
     {
         dirty|=changed;
-        active=actor.getCore().getCore().volumeFlags.isSet(PxDeformableVolumeFlag::eCOMPUTE_STRESS_TENSOR);
+        const auto& core=actor.getCore().getCore();
+        active=core.volumeFlags.isSet(PxDeformableVolumeFlag::eCOMPUTE_STRESS_TENSOR) ||
+               !(core.bodyFlags&PxDeformableBodyFlag::eDISABLE_SELF_COLLISION);
         if(!active) return true;
         count=actor.getCollisionMesh()->getNbTetrahedrons();
         if(!count || (!input.handle && !input.create(pass.ctx,pass.inputBytes(count),false)) ||
@@ -91,6 +93,12 @@ public:
         }
         else vkCmdFillBuffer(cmd,candidate.handle,0,16ull*count,0);
         return pass.predict(cmd,count,l.collision,2*l.vertices,input,next,candidate,work);
+    }
+    void copyCoefficients(VkCommandBuffer cmd,const Buffer& dst,VkDeviceSize offset) const
+    {
+        const VkBufferCopy copy={36ull*count,offset,4ull*count};
+        if(initialized) vkCmdCopyBuffer(cmd,published.handle,dst.handle,1,&copy);
+        else vkCmdFillBuffer(cmd,dst.handle,offset,copy.size,0);
     }
     bool evaluate(const VolumeLayout& l) { return !active || pass.evaluate(2*l.vertices); }
     void publish(VkCommandBuffer cmd)

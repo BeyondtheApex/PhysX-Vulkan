@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+float inner(float3 a,float3 b) { return fma(a.z,b.z,fma(a.x,b.x,a.y*b.y)); }
+float sq(float3 v) { return inner(v,v); }
+float3 wedge(float3 a,float3 b)
+{
+    precise float3 sub=a.zxy*b.yzx;
+    return fma(a.yzx,b.zxy,-sub);
+}
+float3 nearest(float3 x,float3 a,float3 b,float3 c)
+{
+    float3 ab=b-a,ac=c-a;
+    float d1=inner(ab,x-a),d2=inner(ac,x-a);
+    if(d1<=0 && d2<=0) return a;
+    float d3=inner(ab,x-b),d4=inner(ac,x-b);
+    if(d3>=0 && d4<=d3) return b;
+    float vc=fma(d1,d4,-d3*d2);
+    if(vc<=0 && d1>=0 && d3<=0) return fma(ab,(d1/(d1-d3)).xxx,a);
+    float d5=inner(ab,x-c),d6=inner(ac,x-c);
+    if(d6>=0 && d5<=d6) return c;
+    float vb=fma(d5,d2,-d1*d6);
+    if(vb<=0 && d2>=0 && d6<=0) return fma(ac,(d2/(d2-d6)).xxx,a);
+    float va=fma(d3,d6,-d5*d4);
+    if(va<=0 && d4>=d3 && d5>=d6)
+        return fma(c-b,((d4-d3)/((d4-d3)+(d5-d6))).xxx,b);
+    float denom=1.f/(va+vb+vc);
+    return fma(ac,(vc*denom).xxx,fma(ab,(vb*denom).xxx,a));
+}

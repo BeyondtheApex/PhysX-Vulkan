@@ -2,6 +2,8 @@
 #include "VolumeMotion.h"
 #include "VolumeStress.h"
 #include "VolumeTree.h"
+#include "VolumeResponse.h"
+#include "VolumeSelf.h"
 #include "GuBV32.h"
 #include <limits>
 #include "PxPhysicsAPI.h"
@@ -68,6 +70,7 @@ struct Errors : PxErrorCallback
 #include "VolumeVoxelRegression.h"
 #include "VolumeStressRegression.h"
 #include "VolumeTreeRegression.h"
+#include "VolumeResponseRegression.h"
 #include "VolumeCook.h"
 #include "ParticleTransferRegression.h"
 #include "ParticleBoundsRegression.h"
@@ -553,6 +556,7 @@ int main(int argc,char** argv)
     auto* physics=PxCreatePhysics(PX_PHYSICS_VERSION,*foundation,PxTolerancesScale());
     const bool ok=physics && volumeMotion(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumeElastic(static_cast<vk::Context&>(*ctx),argv[1]) &&
+                  volumeSelf(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumeTree(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumeStress(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumeVoxel(static_cast<vk::Context&>(*ctx),argv[1]) &&

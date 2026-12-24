@@ -4,9 +4,13 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
 {
     PxU32 info[6];
     if(!stream.read(reinterpret_cast<char*>(info),24) || info[0]!=mode || info[5]!=(sleep?96u:32u)) return false;
-    const bool grid=mode>=24,six=!grid && mode>=8,duplicate=six && mode>=16;
+    const bool self=mode>=32,grid=!self && mode>=24,six=!self && !grid && mode>=8,duplicate=six && mode>=16;
     const bool fine=(mode&1)!=0,vox=six || fine,tgs=(mode&2)!=0;
-    if(grid)
+    if(self)
+    {
+        if(info[1]!=8 || info[2]!=8 || info[3]!=2 || info[4]!=2) return false;
+    }
+    else if(grid)
     {
         if(info[1]!=729 || info[2]!=729 || info[3]!=3072 || info[4]!=3072) return false;
     }
@@ -25,7 +29,7 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
     params.buildGPUData=true;
     auto& insert=sdk.getPhysicsInsertionCallback();
     using ExtVolume=PxDeformableVolumeExt;
-    auto* asset=grid?cookDenseVolume(params,insert):six?cookSix(params,surface,insert,fine?8:4,duplicate):
+    auto* asset=self?cookSelfVolume(params,insert):grid?cookDenseVolume(params,insert):six?cookSix(params,surface,insert,fine?8:4,duplicate):
                     vox?ExtVolume::createDeformableVolumeMesh(params,surface,4,insert):
                     ExtVolume::createDeformableVolumeMeshNoVoxels(params,surface,insert);
     if(!asset) return false;
@@ -84,10 +88,11 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
     if(!body.pos || !body.vel || !body.col || !body.rest) return false;
     ExtVolume::transform(*body.actor,PxTransform(PxVec3(0,2,0)),1.f,body.pos,body.vel,body.col,body.rest);
     ExtVolume::updateMass(*body.actor,100.f,50.f,body.pos);
-    if((mode&4) && !targets)
+    if(self) placeSelfVolume(*body.actor,mode,body.pos,body.vel);
+    else if((mode&4) && !targets)
         for(PxU32 i=0;i<n;++i) body.vel[i].x=sleep?.015625f:(body.pos[i].y-2.f)*.75f;
     ExtVolume::copyToDevice(*body.actor,PxDeformableVolumeDataFlag::eALL,body.pos,body.vel,body.col,body.rest);
-    body.actor->setDeformableBodyFlag(PxDeformableBodyFlag::eDISABLE_SELF_COLLISION,true);
+    body.actor->setDeformableBodyFlag(PxDeformableBodyFlag::eDISABLE_SELF_COLLISION,!self);
     body.actor->setSolverIterationCounts(8,1);
     const bool refreshed=baked.refresh(*table.scenes[0],ctx,*body.actor->getShape());
     if(!refreshed || baked.refresh(&invalid,1) || baked.refresh(nullptr,0)) return false;
@@ -235,6 +240,21 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
         }
         return true;
     };
+    if(self)
+    {
+        for(PxU32 f=1;f<=info[5];++f)
+        {
+            if(!stream.read(reinterpret_cast<char*>(truth.data()),truth.size()*4) || !publicFrame(f)) return false;
+            if(f==1)
+            {
+                float speed=0;
+                for(PxU32 j=0;j<n;++j) speed=PxMax(speed,PxAbs(publicState[n+j].z));
+                if((speed>.001f)!=((mode&4)==0)) return false;
+            }
+        }
+        std::printf("Volume public self mode %u max %.9g reports %.9g\n",mode,publicPeak,reportPeak);
+        return true;
+    }
     if(targets)
     {
         struct Input
@@ -353,6 +373,17 @@ static bool volumeCooked(PxPhysics& physics,vk::Context& ctx,const std::string& 
     VolumeSceneMaterials table;
     if(!table.run(physics,ctx)) return false;
     const std::string directory=path.substr(0,path.find_last_of("/\\")+1);
+    // Match the original SDK scene's dynamic friction after the independent
+    // material snapshot test changed it to 0.45.
+    table.volume->setDynamicFriction(.1f);
+    std::ifstream self(directory+"volume-self-v1.ref",std::ios::binary);
+    std::ifstream selfReports(directory+"volume-self-reports-v1.ref",std::ios::binary);
+    for(PxU32 mode=32;mode<=38;mode+=2)
+        if(!volumeCookedCase(physics,ctx,self,selfReports,mode,table)) return false;
+    if(self.tellg()!=67680 || selfReports.tellg()!=4096) return false;
+    for(auto* source:{&self,&selfReports})
+        if(source->peek()!=std::char_traits<char>::eof() || source->bad()) return false;
+    std::puts("Volume public self: 128 CUDA frames, 12288 dynamic components, 1024 reports and rest filtering passed");
     std::ifstream dense(directory+"volume-grid-v1.ref",std::ios::binary);
     std::ifstream gridReports(directory+"volume-grid-reports-v1.ref",std::ios::binary);
     std::ifstream tensors(directory+"volume-grid-stress-v1.ref",std::ios::binary);

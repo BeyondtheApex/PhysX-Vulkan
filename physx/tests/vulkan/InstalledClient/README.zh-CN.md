@@ -14,7 +14,7 @@ $env:Path = "$PWD\bin;$env:Path"
 & .\build\DeformableClient.exe
 ```
 
-`DeformableClient` 使用公开接口烘焙网格、创建独立的表面和体积形状、替换和读取材料，并验证两个 GPU 场景中的材料生命周期。`VolumeActorRegression.h` 演示了用 `PxCreateVulkanDeformableVolume` 创建可变形体、挂接碰撞及仿真网格、查询 `VkDescriptorBufferInfo` 和选择性读写四个数组。设备工作完成后才能分离网格。示例通过 `PxCreateVulkanScene` 创建 GPU 场景，调用 `addActor`，以空 CUDA 管理器调用原扩展的 `allocateAndInitializeHostMirror`，变换并更新质量后用默认流 `copyToDevice`。执行八帧 `simulate` 和 `fetchResults`，中途更换材料并单独上传速度。镜像由 `PxFreeVulkanVolumeHostMirror` 释放。当前场景只接通关闭自碰撞的单体弹性路径，多体及其他接触、塑性仍受限。
+`DeformableClient` 使用公开接口烘焙网格、创建独立的表面和体积形状、替换和读取材料，并验证两个 GPU 场景中的材料生命周期。`VolumeActorRegression.h` 演示了用 `PxCreateVulkanDeformableVolume` 创建可变形体、挂接碰撞及仿真网格、查询 `VkDescriptorBufferInfo` 和选择性读写四个数组。设备工作完成后才能分离网格。示例通过 `PxCreateVulkanScene` 创建 GPU 场景，调用 `addActor`，以空 CUDA 管理器调用原扩展的 `allocateAndInitializeHostMirror`，变换并更新质量后用默认流 `copyToDevice`。执行八帧 `simulate` 和 `fetchResults`，中途更换材料并单独上传速度。镜像由 `PxFreeVulkanVolumeHostMirror` 释放。示例使用默认自碰撞并在运行中关闭和重新开启。多体及其他接触、塑性仍受限。
 
 项目通过导入目标获取编译宏。使用默认错误回调需要链接 PhysXExtensions。四个运行时 DLL 在 bin 下，应用可以将它们放在可执行文件旁。
 

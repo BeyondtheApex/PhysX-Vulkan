@@ -56,3 +56,34 @@ static inline PxDeformableVolumeMesh* cookDenseVolume(const PxCookingParams& par
     PxDeformableVolumeSimulationDataDesc mapping;
     return PxCreateDeformableVolumeMesh(params,mesh,mesh,mapping,insert);
 }
+
+static inline PxDeformableVolumeMesh* cookSelfVolume(const PxCookingParams& params,PxInsertionCallback& insert)
+{
+    // Separated at rest. The tip approaches the z=0 face after positioning.
+    PxArray<PxVec3> vertices;
+    PxArray<PxU32> indices;
+    vertices.pushBack(PxVec3(0));
+    vertices.pushBack(PxVec3(1,0,0));
+    vertices.pushBack(PxVec3(0,1,0));
+    vertices.pushBack(PxVec3(0,0,1));
+    vertices.pushBack(PxVec3(3.25f,.25f,0));
+    vertices.pushBack(PxVec3(3.5f,.25f,-.5f));
+    vertices.pushBack(PxVec3(3.25f,0,-.5f));
+    vertices.pushBack(PxVec3(3.25f,.25f,-.5f));
+    for(PxU32 i=0;i<8;++i) indices.pushBack(i);
+    PxTetrahedronMeshDesc mesh(vertices,indices);
+    return PxCreateDeformableVolumeMesh(params,mesh,mesh,PxDeformableVolumeSimulationDataDesc(),insert);
+}
+
+static inline void placeSelfVolume(PxDeformableVolume& body,PxU32 mode,PxVec4* pos,PxVec4* vel)
+{
+    body.getShape()->setRestOffset(.0078125f);
+    if(mode&4) body.setSelfCollisionFilterDistance(4.f);
+    for(PxU32 i=0;i<body.getSimulationMesh()->getNbVertices();++i)
+        if(pos[i].x>2.f)
+        {
+            pos[i].x-=3.f;
+            pos[i].z-=.00390625f;
+            vel[i].x=.0625f;
+        }
+}
