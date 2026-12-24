@@ -13,7 +13,9 @@ float inner(float3 x,float3 y)
 float3 rotate(float4 q,float3 v)
 {
     v*=2.0;
-    return mad(q.xyz,inner(q.xyz,v),mad(v,mad(q.w,q.w,-0.5),cross(q.xyz,v)*q.w));
+    // Match the multiply/subtract rounding in the anchor frame rotation.
+    float3 c=mad(q.yzx,v.zxy,-q.zxy*v.yzx);
+    return mad(q.xyz,inner(q.xyz,v),mad(v,mad(q.w,q.w,-0.5),c*q.w));
 }
 float3 inverseRotate(float4 q,float3 v) { return rotate(float4(-q.xyz,q.w),v); }
 struct Anchors {
