@@ -1059,6 +1059,8 @@ CUDA 先按碰撞对排序再二分查找。Vulkan 按碰撞对建哈希表，�
 
 ## 方盒、凸网格与三角网格、高度场
 
+显式入口还可将 `desc.broadPhaseType` 设为 `eSAP`、`eMBP`、`eABP` 或 `ePABP`，由应用选择 SDK 宽相。MBP 需要注册区域。此时仍要求 PCM 和 GPU 动力学，窄相与求解继续使用所选 Vulkan 设备。选择 `eGPU` 时，初始化或运行失败都不会改用其他宽相。Direct 模式和粒子系统仍要求 `eGPU`。见[五种选择的公开回归](tests/vulkan/BroadPhaseSelectionClient.cpp)。
+
 [场景后端](source/vulkan/SceneDynamics.cpp) 用 SDK 的世界包围盒构造候选查询。方盒复用[固定拓扑](source/vulkan/BoxTopology.slangh)，烘制凸网格与基础形状窄相共用[凸包记录格式](source/vulkan/ConvexHull.h)。打包前检查面顶点范围、最小支撑点、边端点和邻接面。208 字节的查询携带缩放、缩放旋转及凸包记录偏移加一，零表示球或胶囊，最大无符号值表示方盒。持久接触边距使用缩放后的内部半尺寸最小分量的四分之一，受容差长度的 5% 限制。平移失效和投影断开阈值分别为边距的 20% 和 80%。
 
 [凸体接触生成](source/vulkan/PolyMesh.slang) 在候选写出后间接调度，每个三角形用一个 32 线程工作组，在凸体局部空间做分离轴测试、选面、投影和裁剪。组内共享数据和显式同步不要求硬件子组宽度为 32。按上游 `NUM_TMP_CONTACTS_PER_PAIR` 暂存 32 个点，超过五点时去重和归约。非均匀缩放下按逆转置变换面法线，单独控制乘加次序。延迟特征用原始首点判别，后续复用邻接筛选。包含凸体的批次按每候选五点分配，纯胶囊与球的混合批次仍为两点。[归并](source/vulkan/SphereMerge.slang) 按候选的有效点数计算包含当前项的前缀和，按点序查找所属三角形并成批归约，每对保留至多四个接触片，每片至多六点。
@@ -1117,6 +1119,8 @@ desc.solverType = PxSolverType::eTGS; // 也可选择 ePGS 或沿用默认值
 desc.flags |= PxSceneFlag::eENABLE_PCM | PxSceneFlag::eENABLE_GPU_DYNAMICS;
 PxScene* scene = physics.createScene(desc);
 ```
+
+显式入口还可将 `desc.broadPhaseType` 设为 `eSAP`、`eMBP`、`eABP` 或 `ePABP`，由应用选择 SDK 宽相。MBP 需要注册区域。此时仍要求 PCM 和 GPU 动力学，窄相与求解继续使用所选 Vulkan 设备。选择 `eGPU` 时，初始化或运行失败都不会改用其他宽相。Direct 模式和粒子系统仍要求 `eGPU`。见[五种选择的公开回归](tests/vulkan/BroadPhaseSelectionClient.cpp)。
 
 [场景后端](source/vulkan/SceneDynamics.cpp) 在原有的两个阶段收集接触管理器，合并后批量提交 GPU 窄相。登记表保留原始 SDK 索引和报告指针，跳过 CPU 碰撞任务及 CPU PCM 缓存分配。管理器输出原有的 8 字节填充保存上帧接触和摩擦缓存索引，随交换删除和刷新迁移。窄相输出驱动触碰事件、准确岛图和增量分区。场景使用所有活动刚体的位置与速度迭代次数各自的最大值，以及 SDK 的 GPU TGS 偏置规则。设备执行约束准备、求解、积分和睡眠检查，交还位姿、速度、睡眠状态、接触冲量和摩擦锚点。写回前保存上一帧位姿，避免岛休眠时恢复到初始位置。
 

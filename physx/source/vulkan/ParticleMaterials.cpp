@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ParticleMaterials.h"
-#include "BroadPhase.h"
+#include "SceneDynamics.h"
 #include "NpScene.h"
 #include "NpPBDMaterial.h"
-#include "BpAABBManagerBase.h"
+#include "Context.h"
 #include "PxsPBDMaterialCore.h"
 
 namespace physx { namespace vk {
@@ -21,9 +21,9 @@ bool ParticleMaterials::createPhase(PxPBDMaterial& material,PxParticlePhaseFlags
 
 bool ParticleMaterials::snapshot(PxScene& scene,Context& ctx,ParticleStep& step)
 {
-    const Sc::Scene& sc=static_cast<NpScene&>(scene).getScScene();
-    if(!high || !sc.isUsingVulkanDynamics() || !sc.getAABBManager() ||
-       &sceneDevice(*sc.getAABBManager()->getBroadPhase())!=&ctx) return false;
+    Sc::Scene& sc=static_cast<NpScene&>(scene).getScScene();
+    if(!high || !sc.isUsingVulkanDynamics() || !sc.getDynamicsContext() ||
+       &dynamicsDevice(*sc.getDynamicsContext())!=&ctx) return false;
     const PxsPBDMaterialManager& table=sc.getPBDMaterialManager();
     if(high>table.getMaxSize()) return false;
     for(PxU32 handle:handles)

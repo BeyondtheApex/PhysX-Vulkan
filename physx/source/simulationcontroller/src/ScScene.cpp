@@ -246,7 +246,7 @@ namespace
 			// Recoverable FEM overflow also skips rigid solver publication.
 			// On a body's first step its solver counter has never been written.
 			if(mScene->isUsingVulkanDynamics() &&
-			   (vk::hasBroadPhaseError(*mScene->getAABBManager()->getBroadPhase()) ||
+			   (vk::dynamicsFailed(*mScene->getDynamicsContext()) ||
 			    vk::femCapacityExceeded(*mScene->getDynamicsContext())))
 				return;
 #endif
@@ -579,7 +579,7 @@ static Bp::AABBManagerBase* createAABBManagerGPU(PxsKernelWranglerManager* kerne
 }
 #endif
 
-Sc::Scene::Scene(const PxSceneDesc& desc, PxU64 contextID, Bp::BroadPhase* externalBP) :
+Sc::Scene::Scene(const PxSceneDesc& desc, PxU64 contextID, Bp::BroadPhase* externalBP, PxVulkanContext* solverDevice) :
 	mContextId						(contextID),
 	mActiveBodies					("sceneActiveBodies"),
 	mActiveKinematicBodyCount		(0),
@@ -862,7 +862,7 @@ Sc::Scene::Scene(const PxSceneDesc& desc, PxU64 contextID, Bp::BroadPhase* exter
 
 	const bool useEnhancedDeterminism = mPublicFlags & PxSceneFlag::eENABLE_ENHANCED_DETERMINISM;
 
-	mUseVulkanDynamics = externalBP && (desc.flags & PxSceneFlag::eENABLE_GPU_DYNAMICS);
+	mUseVulkanDynamics = (externalBP || solverDevice) && (desc.flags & PxSceneFlag::eENABLE_GPU_DYNAMICS);
 	mSimpleIslandManager = PX_NEW(IG::SimpleIslandManager)(useEnhancedDeterminism, useGpuBroadphase || useGpuDynamics || mUseVulkanDynamics, contextID);
 	PX_ASSERT(mSimpleIslandManager);
 
@@ -875,7 +875,7 @@ Sc::Scene::Scene(const PxSceneDesc& desc, PxU64 contextID, Bp::BroadPhase* exter
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 		if(mUseVulkanDynamics)
 			mDynamicsContext = vk::createSceneDynamics(*mLLContext, *cpuNphaseImplementation, *mSimpleIslandManager,
-				*allocator, *externalBP, *mBoundsArray, desc, contextID);
+				*allocator, externalBP, solverDevice, *mBoundsArray, desc, contextID);
 		else
 #endif
 		if (desc.solverType == PxSolverType::ePGS)

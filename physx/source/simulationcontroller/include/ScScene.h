@@ -43,6 +43,7 @@ class IslandInsertionTask;
 
 namespace physx
 {
+class PxVulkanContext;
 	class NpShape;
 
 struct PxTriggerPair;
@@ -204,7 +205,7 @@ namespace Sc
 		PX_NOCOPY(Scene)
 
 	public:
-												Scene(const PxSceneDesc& desc, PxU64 contextID, Bp::BroadPhase* externalBP);
+												Scene(const PxSceneDesc& desc, PxU64 contextID, Bp::BroadPhase* externalBP, PxVulkanContext* solverDevice);
 												~Scene() {}	//use release() plz.
 
 					void						preAllocate(PxU32 nbStatics, PxU32 nbBodies, PxU32 nbStaticShapes, PxU32 nbDynamicShapes);

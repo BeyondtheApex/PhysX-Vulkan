@@ -36,6 +36,7 @@ namespace Dy { class Context; struct ArticulationJointCore; }
 namespace vk {
 struct RigidShapeResult;
 PxVulkanContext& dynamicsDevice(Dy::Context&);
+bool dynamicsFailed(const Dy::Context&);
 bool readDynamics(Dy::Context&,const NpScene&,PxVulkanContext&,const PxVulkanRigidRead&);
 bool addParticleVolume(Sc::Scene&,PxPBDParticleSystem&);
 bool supportsVolumeRigid(const PxGeometry&);
@@ -82,6 +83,6 @@ void registerBody(Dy::Context&,PxU32 node);
 // Valid between the solver fence and the next simulation step.
 void readBodyAcceleration(const Dy::Context&,PxU32 node,PxU32& lastNode,PxVec3& linear,PxVec3& angular);
 Dy::Context* createSceneDynamics(PxsContext&,PxvNphaseImplementationFallback&,IG::SimpleIslandManager&,
-                                 Cm::VirtualAllocatorCallback&,Bp::BroadPhase&,const Bp::BoundsArray&,const PxSceneDesc&,PxU64);
+                                 Cm::VirtualAllocatorCallback&,Bp::BroadPhase*,PxVulkanContext*,const Bp::BoundsArray&,const PxSceneDesc&,PxU64);
 }
 }

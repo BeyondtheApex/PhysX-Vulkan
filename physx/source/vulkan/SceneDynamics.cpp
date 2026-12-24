@@ -116,7 +116,11 @@ PxsRigidBody& bodyAt(const IG::IslandSim&,PxU32 node);
 class SceneDynamics final : public Dy::Context,public PxsBatchNphase
 {
     PxsContext& ll;
-    Bp::BroadPhase& bp;
+    // Null only for an explicitly selected SDK broad phase. Solver and
+    // narrow phase always use the retained Vulkan device in either case.
+    Bp::BroadPhase* bp;
+    SceneShapeCache localShapes;
+    mutable std::atomic<bool> localError{false};
     const Bp::BoundsArray& bounds;
     PrimitiveNphase np;
     ConvexHulls hulls;
@@ -219,10 +223,15 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
         b=tmp;
         return true;
     }
+    void markFailed() const
+    {
+        if(bp) failScene(*bp);
+        else localError=true;
+    }
     void fail(const char* phase,PxU32 status=0)
     {
-        if(hasBroadPhaseError(bp)) return;
-        failScene(bp);
+        if(failed()) return;
+        markFailed();
         PxGetFoundation().error(PxErrorCode::eINTERNAL_ERROR,PX_FL,
             "Vulkan scene failed at %s (status %u). Refusing CPU substitution.",phase,status);
     }
@@ -248,14 +257,14 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     bool solve();
 public:
     SceneDynamics(PxsContext& low,IG::SimpleIslandManager& islands,Cm::VirtualAllocatorCallback& allocator,
-                  Bp::BroadPhase& broad,const Bp::BoundsArray& shapeBounds,const PxSceneDesc& desc,PxU64 id)
+                  Bp::BroadPhase* broad,PxVulkanContext* solverDevice,const Bp::BoundsArray& shapeBounds,const PxSceneDesc& desc,PxU64 id)
         : Dy::Context(islands,allocator,allocator,low.getSimStats(),desc.maxBiasCoefficient,
                       desc.getTolerancesScale().length,id,desc.flags),
-          ll(low),bp(broad),bounds(shapeBounds),np(sceneDevice(bp)),modify(np.ctx),thresholds(np.ctx),
+          ll(low),bp(broad),bounds(shapeBounds),np(bp?sceneDevice(*bp):static_cast<vk::Context&>(*solverDevice)),modify(np.ctx),thresholds(np.ctx),
           mesh(np.ctx),geometryCache(np.ctx),meshQueries(np.ctx),meshForces(np.ctx),solver(np.ctx),
           sceneBodies(np.ctx,desc.flags&PxSceneFlag::eENABLE_DIRECT_GPU_API?SceneBodies::Motion::Device:SceneBodies::Motion::Mirror),
           articulations(np.ctx,desc.flags&PxSceneFlag::eENABLE_DIRECT_GPU_API?SceneArticulations::Motion::Device:SceneArticulations::Motion::Mirror),reader(np.ctx),
-          sceneShapes(np.ctx,shapeCache(bp)),writer(np.ctx),scenePoses(np.ctx),partition(islands,true),d6Reader(np.ctx),
+          sceneShapes(np.ctx,bp?shapeCache(*bp):localShapes),writer(np.ctx),scenePoses(np.ctx),partition(islands,true),d6Reader(np.ctx),
           contactReader(np.ctx),sdf(np.ctx),sdfContacts(np.ctx),
           maxPartitions(desc.gpuMaxNumPartitions),staticWidth(desc.gpuMaxNumStaticPartitions),
           substeps(desc.flags & PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS),
@@ -274,15 +283,17 @@ public:
         writer.wait();
         d6Reader.wait();
         contactReader.wait();
+        if(!bp) localShapes.destroy(np.device);
         for(PxU32 i=0;i<Count;++i) buffers[i].destroy(np.device);
     }
+    bool failed() const { return bp?hasBroadPhaseError(*bp):localError.load(); }
     void destroy() override { PX_DELETE_THIS; }
     void setSimulationController(PxsSimulationController* c) override { mSimulationController=c; }
     PxSolverType::Enum getSolverType() const override { return pgs ? PxSolverType::ePGS : PxSolverType::eTGS; }
     void mergeResults() override {}
     bool read(const NpScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& request)
     {
-        return &context==&np.ctx && !hasBroadPhaseError(bp) &&
+        return &context==&np.ctx && !failed() &&
                reader.submit(scene,sceneBodies,request,reportsReady,mIslandManager.getAccurateIslandSim().getNbNodes());
     }
     SceneParticles particles;
@@ -349,7 +360,7 @@ public:
     PxU32 indexOf(const PxsShapeCore& shape) const { return sdf.indexOf(shape); }
     bool querySDF(PxVulkanContext& context,const PxVulkanSDFQuery& request)
     {
-        return &context==&np.ctx && !hasBroadPhaseError(bp) && sdf.submit(request);
+        return &context==&np.ctx && !failed() && sdf.submit(request);
     }
     void trackTree(Sc::ArticulationSim& tree,bool added)
     {
@@ -358,7 +369,7 @@ public:
     const PxArticulationGPUAPIMaxCounts& treeLimits() const { return articulations.reader.counts(); }
     bool updateTrees(NpScene& scene,PxVulkanContext* context,const PxVulkanArticulationCompute* request,bool asynchronous)
     {
-        if((request && context!=&np.ctx) || hasBroadPhaseError(bp)) return false;
+        if((request && context!=&np.ctx) || failed()) return false;
         // A queued rigid pose publishes only at a safe point, before
         // the broad phase can consume its shape transforms and bounds.
         if(!request && !writer.wait()) return false;
@@ -372,13 +383,13 @@ public:
     }
     bool setTrees(PxVulkanContext& context,const PxVulkanArticulationWrite& request,PxReal wake,bool asynchronous)
     {
-        if(&context!=&np.ctx || hasBroadPhaseError(bp)) return false;
+        if(&context!=&np.ctx || failed()) return false;
         auto* slot=articulations.writer.acquire();
         return slot && slot->submit(articulations.reader,request,wake,asynchronous);
     }
     bool getTrees(PxVulkanContext& context,const PxVulkanArticulationRead& request)
     {
-        return &context==&np.ctx && !hasBroadPhaseError(bp) && articulations.reader.submit(articulations,request);
+        return &context==&np.ctx && !failed() && articulations.reader.submit(articulations,request);
     }
     void setD6(PxU32 id,bool live)
     {
@@ -386,17 +397,17 @@ public:
     }
     bool getContacts(PxVulkanContext& context,const PxVulkanContactRead& request)
     {
-        return &context==&np.ctx && !hasBroadPhaseError(bp) &&
+        return &context==&np.ctx && !failed() &&
                contactReader.submit(request,buffers[Reports],buffers[Impulses],modify.reports());
     }
     bool getD6(PxVulkanContext& context,const PxVulkanD6Read& request)
     {
-        return &context==&np.ctx && !hasBroadPhaseError(bp) &&
+        return &context==&np.ctx && !failed() &&
                d6Reader.submit(request,buffers[JointInput],buffers[Status],buffers[LinkJointInput],buffers[LinkInput]);
     }
     bool write(NpScene& scene,PxVulkanContext& context,const PxVulkanRigidWrite& request,bool asynchronous)
     {
-        if(&context!=&np.ctx || hasBroadPhaseError(bp) || (!asynchronous && (!reader.wait() || !writer.wait()))) return false;
+        if(&context!=&np.ctx || failed() || (!asynchronous && (!reader.wait() || !writer.wait()))) return false;
         auto* slot=writer.acquire();
         return slot && slot->submit(scene,sceneBodies,sceneShapes,request,
                                     mIslandManager.getAccurateIslandSim().getNbNodes(),asynchronous);
@@ -484,11 +495,11 @@ public:
     }
     const RigidShapeResult* integrated(PxU32 id) const
     {
-        if(femOverflow || hasBroadPhaseError(bp)) return nullptr;
+        if(femOverflow || failed()) return nullptr;
         const auto& cache=sceneShapes.output();
         const PxU32 index=cache.find(id);
         if(index!=PX_MAX_U32) return &cache.result(index);
-        failScene(bp);
+        markFailed();
         PxGetFoundation().error(PxErrorCode::eINTERNAL_ERROR,PX_FL,
             "Vulkan integration produced no shape result for element %u",id);
         return nullptr;
@@ -506,7 +517,7 @@ public:
     }
     void runNphase(PxsContactManagers& managers,PxU32 existingSize) override
     {
-        if(hasBroadPhaseError(bp)) return;
+        if(failed()) return;
         surfaceOnly=!ready && surfaces.active() && !surfaces.hasDynamics() && !managers.mContactManagerMapping.size();
         if(surfaceOnly) return;
         // Kinematics with rigid contacts need regular narrow phase. Reused
@@ -526,7 +537,7 @@ public:
                 PxU32,PxU32,PxReal dt,const PxVec3& gravity,Cm::PinnableBitMap&) override
     {
         updateScene(dt,gravity);
-        if(femOverflow && !hasBroadPhaseError(bp))
+        if(femOverflow && !failed())
         {
             contactReader.discardImpulses(buffers[Reports],buffers[Impulses],modify.reports());
             // In reverse so a reordered split list restores the first
@@ -541,7 +552,7 @@ public:
         kinematicInputs.clear();
         // A recoverable FEM overflow has no published state. The retry
         // must still see the previous device mass and inertia.
-        if(!femOverflow && !hasBroadPhaseError(bp))
+        if(!femOverflow && !failed())
         {
             const auto& sim=mIslandManager.getAccurateIslandSim();
             auto& transitions=sceneBodies.pendingTransitions();
@@ -570,7 +581,7 @@ public:
     {
         getForceChangedThresholdStream().clear();
         reportsReady=false;
-        if(hasBroadPhaseError(bp)) { particles.cancel(); return; }
+        if(failed()) { particles.cancel(); return; }
         volumeCompleted=false;
         surfaceCompleted=femOverflow=false;
         mDt=dt;
@@ -2003,6 +2014,11 @@ const RigidShapeResult* integratedShape(const Dy::Context& dynamics,PxU32 id)
     return static_cast<const SceneDynamics&>(dynamics).integrated(id);
 }
 
+bool dynamicsFailed(const Dy::Context& dynamics)
+{
+    return static_cast<const SceneDynamics&>(dynamics).failed();
+}
+
 PxVulkanContext& dynamicsDevice(Dy::Context& dynamics)
 {
     return static_cast<SceneDynamics&>(dynamics).deviceContext();
@@ -2208,9 +2224,9 @@ void readBodyAcceleration(const Dy::Context& dynamics,PxU32 node,PxU32& lastNode
 
 Dy::Context* createSceneDynamics(PxsContext& ll,PxvNphaseImplementationFallback& registry,
                                 IG::SimpleIslandManager& islands,Cm::VirtualAllocatorCallback& allocator,
-                                Bp::BroadPhase& bp,const Bp::BoundsArray& bounds,const PxSceneDesc& desc,PxU64 id)
+                                Bp::BroadPhase* bp,PxVulkanContext* solverDevice,const Bp::BoundsArray& bounds,const PxSceneDesc& desc,PxU64 id)
 {
-    SceneDynamics* scene=PX_NEW(SceneDynamics)(ll,islands,allocator,bp,bounds,desc,id);
+    SceneDynamics* scene=PX_NEW(SceneDynamics)(ll,islands,allocator,bp,solverDevice,bounds,desc,id);
     static_cast<PxsNphaseImplementationContext&>(registry).mBatch=scene;
     return scene;
 }

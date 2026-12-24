@@ -38,6 +38,9 @@ namespace physx
         PxFoundation& foundation, const PxVulkanContextDesc& desc = PxVulkanContextDesc());
 
     // Explicit context selection without adding fields to PxSceneDesc.
+    // With eENABLE_GPU_DYNAMICS the caller may select SAP, MBP, ABP or
+    // PABP explicitly. Only the broad phase then runs on the CPU. Direct
+    // mode requires eGPU. Device failure never selects a different backend.
     PX_C_EXPORT PX_PHYSX_CORE_API PxScene* PxCreateVulkanScene(
         PxPhysics& physics, const PxSceneDesc& desc, PxVulkanContext& context);
 

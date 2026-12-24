@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "DeformableMaterials.h"
-#include "BroadPhase.h"
+#include "SceneDynamics.h"
 #include "NpScene.h"
 #include "NpDeformableSurfaceMaterial.h"
 #include "NpDeformableVolumeMaterial.h"
-#include "BpAABBManagerBase.h"
+#include "Context.h"
 
 namespace physx { namespace vk {
 namespace {
 const Sc::Scene* resolve(PxScene& scene,Context& ctx)
 {
-    const Sc::Scene& sc=static_cast<NpScene&>(scene).getScScene();
-    if(!sc.isUsingVulkanDynamics() || !sc.getAABBManager() ||
-       &sceneDevice(*sc.getAABBManager()->getBroadPhase())!=&ctx) return nullptr;
+    Sc::Scene& sc=static_cast<NpScene&>(scene).getScScene();
+    if(!sc.isUsingVulkanDynamics() || !sc.getDynamicsContext() ||
+       &dynamicsDevice(*sc.getDynamicsContext())!=&ctx) return nullptr;
     return &sc;
 }
 

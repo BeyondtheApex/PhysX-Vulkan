@@ -7,7 +7,7 @@
 #include <cstring>
 
 namespace physx { namespace vk {
-// Owned by the broadphase. The dense results of the last solve stay on
+// Owned by the Vulkan broad phase or the dynamics context. Results stay on
 // the device until the next broadphase submission has finished. A host
 // copy is also needed for scene queries and the SDK transform cache.
 struct SceneShapeCache

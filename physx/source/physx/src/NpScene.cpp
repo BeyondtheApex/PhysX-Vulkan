@@ -119,7 +119,7 @@ static void SleepingStateChanged(PxRigidDynamic& actor, bool sleeping)
 }
 #endif
 
-NpScene::NpScene(const PxSceneDesc& desc, NpPhysics& physics, Bp::BroadPhase* externalBP) :
+NpScene::NpScene(const PxSceneDesc& desc, NpPhysics& physics, Bp::BroadPhase* externalBP, PxVulkanContext* solverDevice) :
 	mNpSQ					(desc,
 #if PX_SUPPORT_PVD
 		&mScenePvdClient,
@@ -156,7 +156,7 @@ NpScene::NpScene(const PxSceneDesc& desc, NpPhysics& physics, Bp::BroadPhase* ex
 	mBetweenFetchResults		(false),
 	mBuildFrozenActors			(false),
 	mCorruptedState				(false),
-	mScene						(desc, getContextId(), externalBP),
+	mScene						(desc, getContextId(), externalBP, solverDevice),
 #if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	mDirectGPUAPI				(NULL),
 #endif
@@ -1785,6 +1785,8 @@ PxU32 NpScene::getDeformableVolumes(PxDeformableVolume** userBuffer, PxU32 buffe
 bool NpScene::addParticleSystem(PxPBDParticleSystem& particleSystem)
 {
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(getBroadPhaseType() != PxBroadPhaseType::eGPU)
+		return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Particle systems require GPU broad phase.");
 	auto& actor = static_cast<NpPBDParticleSystem&>(particleSystem);
 	auto& state = actor.vulkan();
 	if(!mScene.isUsingVulkanDynamics() || &vk::dynamicsDevice(*mScene.getDynamicsContext()) != &state.bindings.context())
@@ -3301,7 +3303,11 @@ bool NpScene::fetchCollision(bool block)
 bool NpScene::checkVulkanFailure(PxU32* errorState)
 {
 	const Bp::BroadPhase* bp = mScene.getAABBManager()->getBroadPhase();
-	if(mScene.isUsingGpuBp() || bp->getType()!=PxBroadPhaseType::eGPU || !vk::hasBroadPhaseError(*bp))
+	if(mScene.isUsingVulkanDynamics())
+	{
+		if(!vk::dynamicsFailed(*mScene.getDynamicsContext())) return false;
+	}
+	else if(mScene.isUsingGpuBp() || bp->getType()!=PxBroadPhaseType::eGPU || !vk::hasBroadPhaseError(*bp))
 		return false;
 	if(errorState) *errorState = PxU32(PxErrorCode::eINTERNAL_ERROR);
 	mCorruptedState = true;

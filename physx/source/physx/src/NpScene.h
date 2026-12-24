@@ -43,6 +43,7 @@
 
 namespace physx
 {
+class PxVulkanContext;
 namespace Sc
 {
 	class Joint;
@@ -383,7 +384,7 @@ class NpScene : public NpSceneAccessor, public PxUserAllocated
 	//~PxSceneSQSystem
 
 	public:
-													NpScene(const PxSceneDesc& desc, NpPhysics&, Bp::BroadPhase* externalBP);
+													NpScene(const PxSceneDesc& desc, NpPhysics&, Bp::BroadPhase* externalBP, PxVulkanContext* solverDevice);
 													~NpScene();
 
 	PX_FORCE_INLINE	NpSceneQueries&					getNpSQ()											{ return mNpSQ;							}

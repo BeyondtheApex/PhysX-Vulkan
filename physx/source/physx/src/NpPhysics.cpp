@@ -365,7 +365,11 @@ PxScene* NpPhysics::createSceneInternal(const PxSceneDesc& desc, PxVulkanContext
 	Bp::BroadPhase* externalBP = NULL;
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 	const bool cudaScene = PX_SUPPORT_GPU_PHYSX && desc.cudaContextManager && !vulkan;
-	const bool vulkanRigid = desc.broadPhaseType == PxBroadPhaseType::eGPU &&
+	// The explicit context also supports an application-selected SDK
+	// broad phase. Never substitute one after an eGPU creation failure.
+	const bool sdkBroadPhase = vulkan && PxU32(desc.broadPhaseType)<PxU32(PxBroadPhaseType::eGPU) &&
+		(desc.flags & PxSceneFlag::eENABLE_GPU_DYNAMICS) && !(desc.flags & PxSceneFlag::eENABLE_DIRECT_GPU_API);
+	const bool vulkanRigid = (desc.broadPhaseType == PxBroadPhaseType::eGPU || sdkBroadPhase) &&
 		(desc.solverType == PxSolverType::eTGS || desc.solverType == PxSolverType::ePGS) &&
 		(desc.flags & PxSceneFlag::eENABLE_PCM);
 	if(!cudaScene && (((desc.flags & PxSceneFlag::eENABLE_GPU_DYNAMICS) && !vulkanRigid) ||
@@ -373,13 +377,13 @@ PxScene* NpPhysics::createSceneInternal(const PxSceneDesc& desc, PxVulkanContext
        desc.cudaContextManager))
 	{
 		mFoundation.error(PxErrorCode::eINVALID_OPERATION, PX_FL,
-			"Vulkan GPU dynamics requires eGPU, PCM and PGS or TGS. Direct mode requires GPU dynamics. "
+			"Vulkan GPU dynamics requires PCM and PGS or TGS. Direct mode requires GPU dynamics and GPU broad phase. "
             "CUDA interop is unavailable. Refusing CPU substitution.");
 		return NULL;
 	}
-	if(vulkan && desc.broadPhaseType != PxBroadPhaseType::eGPU)
+	if(vulkan && desc.broadPhaseType != PxBroadPhaseType::eGPU && (!sdkBroadPhase || !desc.isValid() || !desc.cpuDispatcher))
 	{
-		mFoundation.error(PxErrorCode::eINVALID_PARAMETER, PX_FL, "Vulkan broadphase requires eGPU");
+		mFoundation.error(PxErrorCode::eINVALID_PARAMETER, PX_FL, "Invalid explicit Vulkan broad phase selection");
 		return NULL;
 	}
 #else
@@ -418,7 +422,7 @@ PxScene* NpPhysics::createSceneInternal(const PxSceneDesc& desc, PxVulkanContext
 		if(!externalBP) return NULL;
 	}
 #endif
-	NpScene* npScene = PX_NEW (NpScene)(mutableDesc, *this, externalBP);
+	NpScene* npScene = PX_NEW (NpScene)(mutableDesc, *this, externalBP, vulkan);
 	if(!npScene)
 	{
 #if defined(PX_SUPPORT_VULKAN_PHYSX)

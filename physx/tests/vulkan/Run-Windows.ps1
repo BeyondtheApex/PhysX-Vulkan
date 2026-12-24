@@ -371,6 +371,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_BUFFER_PEER') ParticleBufferCallbackClient particle_buffer_peer particle-buffer-peer-v1.ref 11264
     if (!$cuda) { Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_PARTICLE_BUFFER_PEER' + '/DTEST_PARTICLE_BUFFER_CALLBACK_REJECT') ParticleBufferCallbackClient particle_buffer_peer_reject particle-buffer-peer-v1.ref 11264 }
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_FEM_FILTER_LIFETIME') FemSleep fem_filter_lifetime fem-filter-lifetime-v1.ref 266240
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags BroadPhaseSelectionClient broad_phase_selection broad-phase-selection-v1.ref 61440
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248
