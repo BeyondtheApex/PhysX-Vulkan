@@ -108,7 +108,7 @@ bool transfer(Context& context,PxDeformableSurface& actor,PxVec4* state,bool upl
 
 bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trace)
 {
-    const PxU32 kind=mode/4;
+    const PxU32 kind=(mode%32)/4;
     Filter cb;
     cb.policy=mode%4;
     PxSceneDesc desc(sdk.getTolerancesScale());
@@ -118,7 +118,7 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     desc.filterCallback=&cb;
     desc.gravity=PxVec3(0.f);
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
-    desc.solverType=PxSolverType::eTGS;
+    desc.solverType=(mode&32)?PxSolverType::ePGS:PxSolverType::eTGS;
     World w;
     struct Rigid
     {
@@ -158,6 +158,7 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
         c.actor=PxCreateVulkanDeformableSurface(sdk,ctx);
 #endif
         if(!c.actor || !setupPinnedSurface(sdk,*c.actor,*w.scene,0,c.state,6)) return false;
+        if(mode&64) c.actor->setNbCollisionPairUpdatesPerTimestep(1);
         if(i || volume) for(PxU32 j=0;j<3;++j)
         {
             c.state[j].x+=.25f;
@@ -217,6 +218,12 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 
 int main(int argc,char** argv)
 {
+#ifdef TEST_FEM_FILTER_UPDATES
+    // The same four callback policies on two surfaces in PGS and TGS,
+    // with adaptive updates and one forced pair refresh per step.
+    const PxU32 modes[]={8,9,10,11,40,41,42,43,72,73,74,75,104,105,106,107};
+#else
     const PxU32 modes[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23};
+#endif
     return sceneTraceMain(argc,argv,"FemFilterCallback",modes,run);
 }

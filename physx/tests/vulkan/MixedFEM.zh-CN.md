@@ -26,3 +26,21 @@ PxDeformableElementFilter.h 允许空 groupElementCounts 和逐组显式 0 表�
 SurfaceParticleClient 用 64 个场景检查接触和过滤，TEST_DYNAMIC 再加入动态球。后者的 Vulkan 分配器用 0xcd 填充新内存，可检出粒子形状误读反序列化标志的问题。SurfaceParticleMany 另测两个系统、每系统 512 个粒子，以及容量不足后在同一场景重试。首次发现动态球偶尔没有收到反馈时，粗筛表里保留了相交对，但粒子形状标志有时是 109 或 255，导致窄相直接跳过。新建形状时初始化基类，且只对三角网格读取布料标志。
 
 VolumeParticleClient 逐帧采集 16 帧。原版常规 PGS 对照仍失败。仅在隔离诊断中设置 CUDA_LAUNCH_BLOCKING=1，PGS 和 TGS 共 15360 个分量均与 Vulkan 逐位一致。PxgSoftBodyCore.cpp 中 PGS 的体积流等粒子输出，但粒子流可能在体积流读取结束前就更新排序位移，TGS 路径另有反向等待。该时序是可疑原因。同步诊断不能替代常规参考。TEST_PARTICLE_DISABLE 保留禁用时机对照。另可执行 volume_particle.exe --capacity，容量 1 时预期两次错误报告、双方公开数组不变，容量 3 时运行 3072 分量。容量 1 的两次试验还在溢出后保持原场景、原求解参数和全部活动粒子，只把两个粒子移出接触范围，连续 16 帧与相同位置开始的全新场景逐位比较。两种求解器共 3072 个分量以及全部相位相同。此为独立状态回滚检查，不计入原版精度通过数。
+
+## 持久过滤回调与体积重映射诊断
+
+FemFilterCallbackClient.cpp 以同一客户端构建 CUDA 和 Vulkan 两份程序。默认 24 组跟踪 pairFound、statusChange、pairLost、移除标志和双方运动，完整 6880 项。添加 TEST_FEM_FILTER_UPDATES 后单独覆盖两块布料的 PGS 与 TGS、自适应更新与每步一次强制更新。16 组共 4928 个分量，19712 字节，CUDA 参考 SHA256 为 93F89158FF4D99B163D99DCE3BE32CBCD6CA3BF7778F0C461A4C120745CA6A38。RTX 3070 Laptop 的全部结果逐位一致。配对状态改变时保留自适应更新的时间表，强制刷新历史会令先抑制后启用模式提前产生碰撞。
+
+在 MSVC x64 开发者终端使用独立空目录。参数依次为原版 CUDA Ninja 构建目录、TEST_CONTACTS 原版程序、全新输出目录。可选参数分别指向默认过滤回调程序和 TEST_MIXED_FILTER 程序。所有输入均采用官方 SDK 构建。下例中的程序名可按实际构建路径替换。
+
+```powershell
+python SurfaceVolumeDiagnostic.py D:/physx/out/cuda C:/stock/surface_volume_contacts.exe C:/diagnostics/mixed-01 --callbacks C:/stock/fem_filter_callback.exe --filters C:/stock/surface_volume_filter.exe
+C:/vk/surface_volume_contacts.exe C:/diagnostics/mixed-01/remap/contacts.ref
+C:/vk/surface_volume_contacts.exe C:/diagnostics/mixed-01/both/contacts.ref
+C:/vk/fem_filter_callback.exe C:/diagnostics/mixed-01/remap/callbacks.ref
+C:/vk/surface_volume_filter.exe C:/diagnostics/mixed-01/remap/filters.ref
+```
+
+remap 仅把 sbClothVertCollision 的第二组坐标换成最近点世界位置。both 另在首次 TGS 预积分后允许布料边界更新，复用 SurfaceLinkBoundsDiagnostic.py 的独立编译。上游 ScDeformableSurfaceSim 使用网格局部边界，FEMCloth.cu 的 cloth_preIntegrateLaunch 对 TGS 清掉 updateContactPairs，cloth_refitBoundLaunch 因此提前退出。模式 17 同时移动双方实际位置，原版直到第二步才触发过滤器。独立控制仅移动体积网格仍延迟，仅移动布料网格即可在首步触发。
+
+保留实际上传边界，布料外部法向按 sm86 先舍入 x 平方再融合 y 和 z。普通原版直接接触仍有 12291/25984 超差，过滤回调 406/6880 超差，元素过滤 3826/37120 超差。remap 下分别为 742、0、3826，直接接触超差集中在模式 17，元素过滤集中在空体积计数。both 的直接接触 25984 项 0 超差，峰值 2.98e-8。独立诊断不替代原版记录。

@@ -243,6 +243,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CCD_EXTENDED') CcdClient ccd_extended ccd-extended-v1.ref 27648
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags CcdClient ccd ccd-v1.ref 29952
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CCD_RESIDENT') CcdClient ccd_resident ccd-resident-v1.ref 15360
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_FEM_FILTER_UPDATES') FemFilterCallbackClient fem_filter_updates fem-filter-updates-v1.ref 19712
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags FemFilterCallbackClient fem_filter_callback fem-filter-callback-v1.ref 27520
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
