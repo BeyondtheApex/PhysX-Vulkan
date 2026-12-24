@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <PxPhysicsAPI.h>
+#include "RegressionAllocation.h"
+#include "RegressionDevice.h"
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
+using namespace physx;
+namespace {
+using Op=PxArticulationGPUAPIComputeType;
+constexpr PxU32 count=3,cols=7,words=count*(cols*cols+7*cols+6)+4;
+constexpr Op::Enum operations[]={Op::eDENSE_JACOBIANS,Op::eMASS_MATRICES,Op::eGRAVITY_COMPENSATION,
+    Op::eARTICULATION_COMS_WORLD_FRAME,Op::eARTICULATION_COMS_ROOT_FRAME,Op::eCENTROIDAL_MOMENTUM_MATRICES,
+    Op::eCENTROIDAL_MOMENTUM_MATRICES,Op::eMASS_MATRICES};
+constexpr PxU32 jobs=sizeof(operations)/sizeof(operations[0]);
+
+PxFilterFlags filter(PxFilterObjectAttributes,PxFilterData,PxFilterObjectAttributes,PxFilterData,
+                     PxPairFlags& flags,const void*,PxU32)
+{
+    flags=PxPairFlag::eCONTACT_DEFAULT;
+    return PxFilterFlags();
+}
+
+struct Fixture
+{
+    PxScene* scene=nullptr;
+    PxArticulationReducedCoordinate* trees[2]={};
+    RegressionAllocation host,ids,src,dst;
+    VkDevice device=VK_NULL_HANDLE;
+    VkSemaphore chain[jobs+1]={};
+    VkCommandPool pool=VK_NULL_HANDLE;
+    VkCommandBuffer producer=VK_NULL_HANDLE,consumer=VK_NULL_HANDLE;
+    VkFence end=VK_NULL_HANDLE;
+    VkSemaphore gate=VK_NULL_HANDLE;
+    ~Fixture()
+    {
+        if(device) vkDeviceWaitIdle(device);
+        for(auto& tree:trees) PX_RELEASE(tree);
+        PX_RELEASE(scene);
+        if(pool) vkDestroyCommandPool(device,pool,nullptr);
+        if(gate) vkDestroySemaphore(device,gate,nullptr);
+        if(end) vkDestroyFence(device,end,nullptr);
+        for(auto s:chain) if(s) vkDestroySemaphore(device,s,nullptr);
+    }
+
+    bool setup(PxPhysics& sdk,PxCpuDispatcher& cpu,PxVulkanContext& ctx)
+    {
+        const auto d=PxGetVulkanDevice(ctx);
+        device=d.device;
+        PxSceneDesc desc(sdk.getTolerancesScale());
+        desc.cpuDispatcher=&cpu;
+        desc.gravity=PxVec3(0,-2,0);
+        desc.filterShader=filter;
+        desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+        desc.broadPhaseType=PxBroadPhaseType::eGPU;
+        scene=PxCreateVulkanScene(sdk,desc,ctx);
+        if(!scene) return false;
+        for(PxU32 i=0;i<2;++i)
+        {
+            auto* tree=trees[i]=sdk.createArticulationReducedCoordinate();
+            if(!tree) return false;
+            tree->setArticulationFlag(PxArticulationFlag::eFIX_BASE,i==0);
+            auto* root=tree->createLink(nullptr,PxTransform(PxVec3(4.f*i,0,0)));
+            auto* link=root?tree->createLink(root,PxTransform(PxVec3(4.f*i+1,0,0))):nullptr;
+            if(!link) return false;
+            root->setMass(2);
+            link->setMass(2);
+            auto* joint=link->getInboundJoint();
+            joint->setJointType(PxArticulationJointType::ePRISMATIC);
+            joint->setMotion(PxArticulationAxis::eY,PxArticulationMotion::eFREE);
+            joint->setParentPose(PxTransform(PxVec3(1,0,0)));
+            if(!scene->addArticulation(*tree)) return false;
+        }
+        const VkDeviceSize bytes=4*words*jobs;
+        if(!host.init(d,16,true) || !ids.init(d,16,false) || !src.init(d,bytes,true) || !dst.init(d,bytes,false))
+            return false;
+        auto* it=static_cast<PxU32*>(host.mapped);
+        it[0]=it[2]=trees[0]->getGPUIndex();
+        it[1]=trees[1]->getGPUIndex();
+        it[3]=PX_MAX_U32;
+        VkSemaphoreCreateInfo si={};
+        si.sType=VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        for(auto& s:chain) if(vkCreateSemaphore(device,&si,nullptr,&s)!=VK_SUCCESS) return false;
+        if(PxGetVulkanDeviceCapabilities(ctx).enabledFeatures&PxVulkanDeviceFeature::eTIMELINE_SEMAPHORE)
+        {
+            VkSemaphoreTypeCreateInfo timeline={};
+            timeline.sType=VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
+            timeline.semaphoreType=VK_SEMAPHORE_TYPE_TIMELINE;
+            si.pNext=&timeline;
+            if(vkCreateSemaphore(device,&si,nullptr,&gate)!=VK_SUCCESS) return false;
+        }
+        else std::puts("Timeline semaphore unavailable, testing binary chain without delayed producer");
+        VkFenceCreateInfo fi={};
+        fi.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        VkCommandPoolCreateInfo pi={};
+        pi.sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        pi.queueFamilyIndex=d.queueFamily;
+        if(vkCreateFence(device,&fi,nullptr,&end)!=VK_SUCCESS ||
+           vkCreateCommandPool(device,&pi,nullptr,&pool)!=VK_SUCCESS) return false;
+        VkCommandBufferAllocateInfo ci={};
+        ci.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        ci.commandPool=pool;
+        ci.commandBufferCount=1;
+        ci.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        VkCommandBufferBeginInfo begin={};
+        begin.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        if(vkAllocateCommandBuffers(device,&ci,&producer)!=VK_SUCCESS ||
+           vkAllocateCommandBuffers(device,&ci,&consumer)!=VK_SUCCESS ||
+           vkBeginCommandBuffer(producer,&begin)!=VK_SUCCESS) return false;
+        VkBufferCopy copy={0,0,16};
+        vkCmdCopyBuffer(producer,host.buffer,ids.buffer,1,&copy);
+        copy.size=bytes;
+        vkCmdCopyBuffer(producer,src.buffer,dst.buffer,1,&copy);
+        VkMemoryBarrier ready={};
+        ready.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        ready.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+        ready.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(producer,VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0,1,&ready,0,nullptr,0,nullptr);
+        if(vkEndCommandBuffer(producer)!=VK_SUCCESS || vkBeginCommandBuffer(consumer,&begin)!=VK_SUCCESS) return false;
+        vkCmdCopyBuffer(consumer,dst.buffer,src.buffer,1,&copy);
+        return vkEndCommandBuffer(consumer)==VK_SUCCESS;
+    }
+
+    PxVulkanArticulationCompute request(PxU32 job,bool async) const
+    {
+        PxVulkanArticulationCompute r;
+        r.type=operations[job];
+        r.count=count;
+        r.indices=async?ids.buffer:host.buffer;
+        r.indexBytes=16;
+        r.indexOffset=job==jobs-1?4:0;
+        r.data=async?dst.buffer:src.buffer;
+        r.dataBytes=4*words*jobs;
+        r.statusOffset=4*words*job;
+        r.dataOffset=r.statusOffset+8;
+        if(async) { r.wait=chain[job]; r.signal=chain[job+1]; }
+        return r;
+    }
+
+    bool verify(PxVulkanContext& ctx,bool edited)
+    {
+        if(edited)
+        {
+            *static_cast<float*>(src.mapped)=.25f;
+            PxVulkanArticulationWrite w;
+            w.type=PxArticulationGPUAPIWriteType::eJOINT_POSITION;
+            w.count=1;
+            w.indices=host.buffer;
+            w.indexBytes=16;
+            w.data=src.buffer;
+            w.dataBytes=4;
+            if(!PxSetVulkanArticulationData(*scene,ctx,w) ||
+               PxSubmitVulkanArticulationData(*scene,ctx,request(0,true))) return false;
+            auto update=request(0,false);
+            update.type=Op::eUPDATE_KINEMATIC;
+            update.count=1;
+            if(!PxComputeVulkanArticulationData(*scene,ctx,update)) return false;
+        }
+        PxU32 expected[jobs][words],seed[jobs][words];
+        std::memset(seed,0xcd,sizeof(seed));
+        std::memcpy(src.mapped,seed,sizeof(seed));
+        for(PxU32 j=0;j<jobs;++j)
+        {
+            auto r=request(j,false);
+            if(r.type==Op::eCENTROIDAL_MOMENTUM_MATRICES)
+            {
+                auto* input=seed[j]+2;
+                std::memcpy(input,expected[1]+2,4*count*cols*cols);
+                std::memset(input+count*cols*cols,0,4*count*cols);
+                // Poison the floating tree's total mass in the penultimate job.
+                if(j==jobs-2) input[cols*cols+2*cols+2]=0x7fc00000u;
+                std::memcpy(static_cast<PxU32*>(src.mapped)+words*j,seed[j],4*words);
+            }
+            const PxU32 status=j==jobs-1?1u<<24:(j==jobs-2?1u<<26:0);
+            if(PxComputeVulkanArticulationData(*scene,ctx,r)!=(status==0)) return false;
+            std::memcpy(expected[j],static_cast<PxU32*>(src.mapped)+words*j,4*words);
+            if(expected[j][0]!=status) return false;
+            if(status && std::memcmp(expected[j]+1,seed[j]+1,4*(words-1))) return false;
+        }
+        // Analytic checks for the fixed prismatic axis, mass and gravity.
+        auto value=[&](PxU32 i,PxU32 k){
+            float x;
+            std::memcpy(&x,&expected[i][k+2],4);
+            return x;
+        };
+        if(value(0,1)!=1 || value(1,0)!=2 || value(2,0)!=4 || value(3,0)!=.5f ||
+           value(3,1)!=(edited?.125f:0.f) || value(3,3)!=4.5f || value(4,3)!=.5f) return false;
+        std::memcpy(src.mapped,seed,sizeof(seed));
+
+        // Hold the application's producer on a host timeline. The watchdog
+        // releases the queue if a regression blocks inside submission.
+        if(vkResetFences(device,1,&end)!=VK_SUCCESS) return false;
+        VkSubmitInfo info={};
+        info.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        info.commandBufferCount=1;
+        info.pCommandBuffers=&producer;
+        info.signalSemaphoreCount=1;
+        info.pSignalSemaphores=chain;
+        const bool delayed=gate && !edited;
+        const uint64_t target=1,unused=0;
+        VkPipelineStageFlags stage=VK_PIPELINE_STAGE_TRANSFER_BIT;
+        VkTimelineSemaphoreSubmitInfo timeline={};
+        if(delayed)
+        {
+            timeline.sType=VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+            timeline.waitSemaphoreValueCount=timeline.signalSemaphoreValueCount=1;
+            timeline.pWaitSemaphoreValues=&target;
+            timeline.pSignalSemaphoreValues=&unused;
+            info.pNext=&timeline;
+            info.waitSemaphoreCount=1;
+            info.pWaitSemaphores=&gate;
+            info.pWaitDstStageMask=&stage;
+        }
+        if(PxSubmitVulkan(ctx,info)!=VK_SUCCESS) return false;
+        std::mutex lock;
+        std::condition_variable wake;
+        bool done=false,early=false;
+        std::thread watchdog([&]{
+            if(!delayed) return;
+            std::unique_lock<std::mutex> held(lock);
+            early=!wake.wait_for(held,std::chrono::seconds(15),[&]{return done;});
+            VkSemaphoreSignalInfo signal={};
+            signal.sType=VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO;
+            signal.semaphore=gate;
+            signal.value=target;
+            if(vkSignalSemaphore(device,&signal)!=VK_SUCCESS) early=true;
+        });
+        bool ok=true;
+        auto reject=[&](const PxVulkanArticulationCompute& r){return !PxSubmitVulkanArticulationData(*scene,ctx,r);};
+        auto r=request(0,true);
+        r.signal=VK_NULL_HANDLE;
+        ok=reject(r);
+        r=request(0,true); r.type=Op::eUPDATE_KINEMATIC;
+        ok=ok && reject(r);
+        r.type=Op::eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION;
+        ok=ok && reject(r);
+        r=request(0,true); r.statusOffset=VK_WHOLE_SIZE;
+        ok=ok && reject(r);
+        PxU32 untouched=0;
+        r=request(0,true); r.completionStatus=&untouched;
+        ok=ok && reject(r) && !untouched;
+        r=request(0,true); r.signal=r.wait;
+        ok=ok && reject(r);
+        // No binary waits may depend on an unresolved timeline signal.
+        // Use the producer barrier for this round and join all signals
+        // once the timeline has advanced. The next round chains binaries.
+        for(PxU32 j=0;j<jobs && ok;++j)
+        {
+            r=request(j,true);
+            if(delayed) r.wait=VK_NULL_HANDLE;
+            ok=PxSubmitVulkanArticulationData(*scene,ctx,r);
+        }
+        {
+            std::lock_guard<std::mutex> held(lock);
+            done=true;
+        }
+        wake.notify_one();
+        watchdog.join();
+        if(!ok || early) return false;
+        VkPipelineStageFlags waits[jobs+1];
+        for(auto& mask:waits) mask=stage;
+        info.signalSemaphoreCount=0;
+        info.pNext=nullptr;
+        info.waitSemaphoreCount=delayed?jobs+1:1;
+        info.pWaitSemaphores=delayed?chain:chain+jobs;
+        info.pWaitDstStageMask=waits;
+        info.pCommandBuffers=&consumer;
+        if(PxSubmitVulkan(ctx,info,end)!=VK_SUCCESS ||
+           vkWaitForFences(device,1,&end,VK_TRUE,10000000000ull)!=VK_SUCCESS) return false;
+        if(delayed) std::puts("All submissions returned before the producer was released");
+        if(std::memcmp(src.mapped,expected,sizeof(expected))) return false;
+        std::printf("Articulation submit %s, %u jobs, %zu output bytes identical\n",
+                    edited?"after edit":"initial",jobs,sizeof(expected));
+        return true;
+    }
+};
+}
+
+int main(int argc,char** argv)
+{
+    if(!regressionDevice::parse(argc,argv,1)) return 1;
+    PxDefaultAllocator allocator;
+    PxDefaultErrorCallback errors;
+    auto* base=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,errors);
+    if(!base) return 1;
+    regressionDevice::config.enableValidation=true;
+    auto* ctx=PxCreateVulkanContext(*base,regressionDevice::config);
+    if(ctx) regressionDevice::report(*ctx);
+    auto* sdk=PxCreatePhysics(PX_PHYSICS_VERSION,*base,PxTolerancesScale());
+    auto* cpu=PxDefaultCpuDispatcherCreate(2);
+    bool ok=false;
+    if(ctx && sdk && cpu)
+    {
+        Fixture test;
+        ok=test.setup(*sdk,*cpu,*ctx) && test.verify(*ctx,false) && test.verify(*ctx,true);
+    }
+    PX_RELEASE(cpu);
+    PX_RELEASE(sdk);
+    PX_RELEASE(ctx);
+    base->release();
+    std::printf("Articulation submit %s\n",ok?"passed":"failed");
+    return ok?0:1;
+}

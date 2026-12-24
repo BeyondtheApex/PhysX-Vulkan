@@ -132,6 +132,21 @@ struct PxVulkanArticulationCompute
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxComputeVulkanArticulationData(
     PxScene& scene, PxVulkanContext& context, const PxVulkanArticulationCompute& request);
 
+// Asynchronous read-only counterpart for dense Jacobians, mass matrices,
+// gravity compensation, COMs and centroidal momentum. Submit between steps,
+// with exclusive scene access. Finish pending root or joint edits first
+// using eUPDATE_KINEMATIC or simulation. Updates and Coriolis compensation
+// publish link state and require PxComputeVulkanArticulationData.
+//
+// Requires a binary signal semaphore, a separate status word in data and
+// null completionStatus. An optional binary wait must already have a producer.
+// True means submitted. Keep all buffers and semaphores alive and refrain
+// from conflicting accesses until waiting for signal. Check status before
+// consuming data. A device validation error leaves the outputs unchanged.
+// False means no submission and neither semaphore is used.
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxSubmitVulkanArticulationData(
+    PxScene& scene, PxVulkanContext& context, const PxVulkanArticulationCompute& request);
+
 // Same queue, buffer lifetime and byte offset rules as PxVulkanRigidRead.
 // Use PxD6Joint::getGPUIndex() and PxD6JointGPUAPIReadType. Each selected
 // array is count world-space PxVec3 values, in application index order.

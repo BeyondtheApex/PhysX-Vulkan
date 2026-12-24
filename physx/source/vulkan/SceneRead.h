@@ -17,6 +17,7 @@ protected:
     ~SceneReadPass();
     bool reserve(PxU32 required,PxU32 keep);
     bool submitRead(VkSemaphore before,VkSemaphore after);
+    bool inFlight() const { return pending && vkGetFenceStatus(device,fence)==VK_NOT_READY; }
     bool submitAndWait(VkSemaphore before,VkSemaphore after) { return submitRead(before,after) && wait(); }
     bool finishRead(VkSemaphore before,VkSemaphore after);
 public:

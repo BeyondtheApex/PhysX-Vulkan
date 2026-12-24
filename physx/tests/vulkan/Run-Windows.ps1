@@ -245,6 +245,15 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_CCD_RESIDENT') CcdClient ccd_resident ccd-resident-v1.ref 15360
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_FEM_FILTER_UPDATES') FemFilterCallbackClient fem_filter_updates fem-filter-updates-v1.ref 19712
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags FemFilterCallbackClient fem_filter_callback fem-filter-callback-v1.ref 27520
+    if (!$cuda) {
+        cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG "/I$sdk/include" @clientFlags "$PSScriptRoot/ArticulationSubmitClient.cpp" "/Fo$build/articulation_submit.obj" "/Fe$bin/articulation_submit.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib PhysXExtensions_static_64.lib
+        if ($LASTEXITCODE) { throw 'Vulkan async articulation client build failed' }
+        & "$bin/articulation_submit.exe" 2>&1 | Tee-Object -FilePath "$build/articulation_submit.log"
+        if ($LASTEXITCODE -or !(Select-String -Path "$build/articulation_submit.log" -Pattern 'Articulation submit passed') -or
+            (Select-String -Path "$build/articulation_submit.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
+            throw "See $build/articulation_submit.log"
+        }
+    }
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags MeshPlaneClient mesh_plane mesh-plane-v1.ref 65280
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_MESH_PLANE_BATCH') MeshPlaneClient mesh_plane_batch mesh-plane-batch-v1.ref 26112
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_MESH_PLANE_BATCH' + '/DTEST_MESH_PLANE_CONTACTS') MeshPlaneClient mesh_plane_contacts mesh-plane-contacts-v1.ref 26112

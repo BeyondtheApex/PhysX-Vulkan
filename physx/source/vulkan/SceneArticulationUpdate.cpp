@@ -32,6 +32,7 @@ void updateBarrier(VkCommandBuffer cmd)
 
 SceneArticulationUpdate::~SceneArticulationUpdate()
 {
+    for(auto* slot:slots) PX_DELETE(slot);
     wait();
     matrices.destroy(device);
 }
@@ -162,6 +163,42 @@ void SceneArticulationUpdate::publish(NpScene& scene,SceneArticulationRead& regi
 
 bool SceneArticulationUpdate::submit(NpScene& scene,SceneArticulationRead& registry,SceneShapes& shapes,
                                      const PxVulkanArticulationCompute* request)
+{
+    return record(scene,registry,shapes,request,false);
+}
+
+bool SceneArticulationUpdate::enqueue(NpScene& scene,SceneArticulationRead& registry,SceneShapes& shapes,
+                                      const PxVulkanArticulationCompute& request)
+{
+    using Op=PxArticulationGPUAPIComputeType;
+    if(registry.needsUpdate || request.completionStatus || !request.signal ||
+       request.statusOffset==VK_WHOLE_SIZE || request.type==Op::eUPDATE_KINEMATIC ||
+       request.type==Op::eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION) return false;
+    // A previous submission can be waiting for work from the caller.
+    // Reclaim only completed slots and release surplus storage after bursts.
+    SceneArticulationUpdate* pass=nullptr;
+    for(PxU32 i=slots.size();i>0;--i)
+    {
+        auto* slot=slots[i-1];
+        if(slot->inFlight()) continue;
+        if(!pass) pass=slot;
+        else
+        {
+            slots.replaceWithLast(i-1);
+            PX_DELETE(slot);
+        }
+    }
+    if(!pass)
+    {
+        pass=PX_NEW(SceneArticulationUpdate)(ctx);
+        if(!pass) return false;
+        if(!slots.pushBack(pass)) { PX_DELETE(pass); return false; }
+    }
+    return pass->record(scene,registry,shapes,&request,true);
+}
+
+bool SceneArticulationUpdate::record(NpScene& scene,SceneArticulationRead& registry,SceneShapes& shapes,
+                                     const PxVulkanArticulationCompute* request,bool asynchronous)
 {
     if(!request && !registry.needsUpdate) return true;
     const PxU32 limit=ctx.properties.limits.maxStorageBufferRange;
@@ -300,6 +337,9 @@ bool SceneArticulationUpdate::submit(NpScene& scene,SceneArticulationRead& regis
         else vkCmdDispatch(cmd,p.operation?width:1,p.operation?height:1,1);
         updateBarrier(cmd);
     }
+    // The clean read-only path never records shape updates or publishes
+    // SDK state. Stage 2 owns the device status and all-or-nothing output.
+    if(asynchronous) return submitRead(before,after);
     if(!submitAndWait(before,after)) return false;
     tx.submitted=true;
     const auto* words=static_cast<const PxU32*>(packet.mapped);
@@ -321,4 +361,14 @@ bool physx::PxComputeVulkanArticulationData(PxScene& scene,PxVulkanContext& cont
     if(!sc.isUsingVulkanDynamics() || np.isAPIWriteForbidden() ||
        np.getSimulationStage()!=Sc::SimulationStage::eCOMPLETE) return false;
     return vk::updateArticulations(*sc.getDynamicsContext(),np,&context,&request);
+}
+
+bool physx::PxSubmitVulkanArticulationData(PxScene& scene,PxVulkanContext& context,const PxVulkanArticulationCompute& request)
+{
+    auto& np=static_cast<NpScene&>(scene);
+    NP_WRITE_CHECK(&np);
+    Sc::Scene& sc=np.getScScene();
+    if(!sc.isUsingVulkanDynamics() || np.isAPIWriteForbidden() ||
+       np.getSimulationStage()!=Sc::SimulationStage::eCOMPLETE) return false;
+    return vk::enqueueArticulationCompute(*sc.getDynamicsContext(),np,context,request);
 }

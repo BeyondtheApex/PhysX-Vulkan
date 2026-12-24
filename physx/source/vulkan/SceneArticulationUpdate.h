@@ -6,7 +6,7 @@ namespace physx { namespace vk {
 class SceneShapes;
 class SceneArticulationRead;
 
-class SceneArticulationUpdate final : public SceneReadPass
+class SceneArticulationUpdate final : public SceneReadPass, public PxUserAllocated
 {
     struct Params
     {
@@ -16,6 +16,10 @@ class SceneArticulationUpdate final : public SceneReadPass
         float gx,gy,gz;
     };
     Buffer matrices;
+    // Only the scene's primary pass owns slots. Each outstanding read
+    // retains its own snapshot, scratch, command buffer and descriptors.
+    PxArray<SceneArticulationUpdate*> slots;
+    bool record(NpScene&,SceneArticulationRead&,SceneShapes&,const PxVulkanArticulationCompute*,bool);
     bool init();
     bool pack(const SceneArticulationRead&,SceneShapes&,const Params&);
     void publish(NpScene&,SceneArticulationRead&,const Params&);
@@ -23,5 +27,6 @@ public:
     explicit SceneArticulationUpdate(Context& ctx) : SceneReadPass(ctx) {}
     ~SceneArticulationUpdate();
     bool submit(NpScene&,SceneArticulationRead&,SceneShapes&,const PxVulkanArticulationCompute*);
+    bool enqueue(NpScene&,SceneArticulationRead&,SceneShapes&,const PxVulkanArticulationCompute&);
 };
 } }

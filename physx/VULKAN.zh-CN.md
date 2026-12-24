@@ -22,6 +22,10 @@
 
 刚体三角网格与高度场沿用原版无接触语义，**不能用于让动态网格站在地形上**。官方 PxgNphaseImplementationContext.cpp 的 cndCaseMeshHeightfield 对刚体转交 PxcInvalidContactPair，返回无接触。CUDA 的 trimeshHeightfieldNarrowphase 没有接入此组合。Vulkan 记录无接触并保留过滤，不调用 CPU 窄相。[MeshFieldClient](tests/vulkan/MeshFieldClient.cpp) 以球体为正控，四组 1536 项逐位一致。布料与高度场另走形变表面路径。
 
+### 多关节体异步只读提交
+
+[PxSubmitVulkanArticulationData](include/PxVulkanDirectGPUAPI.h) 在场景两步之间持有独占访问时提交只读计算。支持稠密雅可比、质量矩阵、重力补偿、两种参考系质心及质心动量。每个未完成请求保留独立快照、暂存和命令资源。返回 true 表示已提交。等待二进制信号量再读独立状态字，状态正常后才能使用输出。跨队列的调用者仍需保证队列族所有权及对象存活。无有效信号或状态字、待传播编辑、主机回执、更新运动学及需发布状态的科氏项会拒绝。保留原有 PxComputeVulkanArticulationData 同步调用和 ABI。[独立程序](tests/vulkan/ArticulationSubmitClient.cpp) 校验编辑前后输出、失败原子性和生产者等待。数值对照为已有 Vulkan 阻塞接口和解析检查，尚需端到端跨设备计时。
+
 ## 其他 Windows 显卡离线验证
 
 先在干净提交上运行下方完整 CUDA 对照和独立 Vulkan 构建，再在工作区根目录执行以下命令。打包脚本读取当前工作树版本与已有构建产物，不能仅凭 Git 提交号证明二进制来源。切换分支或修改测试后务必重建并更新参考文件。
