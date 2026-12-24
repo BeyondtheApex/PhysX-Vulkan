@@ -154,7 +154,7 @@ void gjkReduce(inout GjkSimplex s)
     }
     float3 d=gjkDelta(ids.w);
     float3 da=a-d,db=b-d,dc=c-d;
-    float3 projected=float3(inner(da,-d),inner(db,-d),inner(dc,-d));
+    float3 projected=float3(gjkDot(da,-d),gjkDot(db,-d),gjkDot(dc,-d));
     if(all(projected<=0)) { gjkPoint(s,ids.w); return; }
     float3 dab=gjkCross(da,db),dbc=gjkCross(db,dc),dca=gjkCross(dc,da);
     float3 ab=gjkAreas(a,b,d,dab,true),bc=gjkAreas(b,c,d,dbc,true),ca=gjkAreas(c,a,d,dca,true);
@@ -181,7 +181,7 @@ float gjkDistance(Shape a,Shape b,float3 initial,float eps,float limit,
     GjkSimplex s=(GjkSimplex)0;
     s.pairs=gjkPair(a,b,initial);
     s.count=1;
-    float dist=coreInf;
+    float3 closest=0;
     for(uint step=1;step<=100;step++)
     {
         GjkSimplex next=s;
@@ -202,15 +202,20 @@ float gjkDistance(Shape a,Shape b,float3 initial,float eps,float limit,
 #else
         precise float len=sqrt(gjkDot(best,best));
 #endif
-        if(len<dist-coreEps)
+        // RefGjkEpa recomputes the old length on each iteration. Its
+        // stored vector rounds Y first, while the new sum rounds X first.
+        // A rejected candidate must reuse the recomputed length.
+        precise float previous=step==1 ? coreInf : sqrt(sq(closest));
+        float dist=previous;
+        if(len<previous-coreEps)
         {
             s=next;
+            closest=best;
             dist=len;
-            if(dist<eps) return 0;
-            // Keep the rounded magnitude shared with the progress test.
-            axis=best*(1.f/max(len,1.17549435e-38));
         }
         else s.count--;
+        if(dist<eps) return 0;
+        axis=closest*(1.f/max(dist,1.17549435e-38));
         uint pair=0;
         float proj=coreInf;
         if(step<100)
