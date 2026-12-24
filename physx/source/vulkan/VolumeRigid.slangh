@@ -103,6 +103,22 @@ bool loadRigidTet(uint face,out Tetra t)
 #else
     if((data[first]&(p.mode<4?0xc0000000u:0x40000000u))!=0) return false;
 #endif
+    uint motion=p.mode>>2;
+    if(motion!=0)
+    {
+        uint start=contacts[motion+1].w,count=contacts[motion+2].w;
+        uint lo=0,hi=count;
+        while(lo<hi)
+        {
+            uint mid=lo+(hi-lo)/2;
+            if(data[start+mid]<face) lo=mid+1;
+            else hi=mid;
+        }
+        if(lo<count)
+        {
+            if(data[start+lo]==face) return false;
+        }
+    }
     [unroll] for(uint j=0;j<4;++j)
     {
         uint id=data[first+j]&0x3fffffffu;

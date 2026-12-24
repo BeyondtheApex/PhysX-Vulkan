@@ -51,7 +51,7 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
     for(const auto& s:shapes)
     {
         active[s.kind]=true;
-        if(s.prescribed) ++moving;
+        if(s.driverKey) ++moving;
         if(s.kind==Sdf)
         {
             if(!s.fields || (atlas && atlas!=s.fields)) return false;
@@ -165,7 +165,7 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
     PxU64 cursor=start;
     for(const auto& s:shapes)
     {
-        if(!s.prescribed) continue;
+        if(!s.driverKey) continue;
         vkCmdUpdateBuffer(target,contacts.handle,cursor,sizeof(Motion),&s.motion);
         cursor+=sizeof(Motion);
     }
@@ -183,8 +183,8 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
         PxU32 motion=PxU32(start/16);
         for(const auto& s:shapes)
         {
-            const PxU32 mode=s.mode|(s.prescribed?motion<<2:0);
-            if(s.prescribed) motion+=5;
+            const PxU32 mode=s.mode|(s.driverKey?motion<<2:0);
+            if(s.driverKey) motion+=5;
             if(s.kind!=group) continue;
             if(s.kind==Sdf && s.fieldIndex>=atlas->fieldSlots()) return false;
             const PxU32 base=s.kind==Sdf?s.fieldIndex:s.kind==Terrain?cache.base(s.mesh):s.kind==Hull?PxU32(contactBytes/16)+offsets.find(s.mesh)->second:0;

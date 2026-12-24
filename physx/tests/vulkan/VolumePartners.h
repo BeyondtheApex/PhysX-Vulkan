@@ -76,7 +76,7 @@ static PxDeformableElementFilter* filterPartners(PxPhysics& sdk,PxDeformableVolu
     return sdk.createDeformableElementFilter(filter);
 }
 
-enum class VolumePartner { Volume,Plane,Sphere,Mixed,Filtered,Capsule,Box,Hull,HullPair,Mesh,Field,Interior,Sdf,SdfPair,Kinematic };
+enum class VolumePartner { Volume,Plane,Sphere,Mixed,Filtered,Capsule,Box,Hull,HullPair,Mesh,Field,Interior,Sdf,SdfPair,Kinematic,DriverFilter,DriverMask };
 
 struct VolumeCase
 {
@@ -101,6 +101,8 @@ static constexpr VolumeCase volumeCases[]={
     {"sdf","volume-sdf-v1.ref",64,true},
     {"sdfpair","volume-sdf-pair-v1.ref",16,true},
     {"kinematic","volume-kinematic-v1.ref",160,true},
+    {"driverfilter","volume-driver-filter-v1.ref",64,true},
+    {"drivermask","volume-driver-field-mask-v1.ref",4,true},
 };
 
 #include "CookPrism.h"
@@ -323,6 +325,24 @@ static PxRigidStatic* volumeGround(PxPhysics& sdk,PxScene& scene,PxU32 mode,Volu
     return ok?floor:nullptr;
 }
 
+// Each pair has one moving actor plus a static or independently moving
+// companion. Remove the filtered endpoint's peer when lifting the filter.
+static bool volumeCompanion(PxPhysics& sdk,PxScene& scene,PxU32 mode,PxRigidStatic*& floor,PxRigidDynamic*& peer)
+{
+    if(mode&2) peer=volumeDriver(sdk,scene,16);
+    else floor=volumeGround(sdk,scene,0,VolumePartner::Sphere);
+    return floor || peer;
+}
+static void moveDrivers(PxRigidDynamic*& driver,PxRigidStatic*& floor,PxRigidDynamic*& peer,PxU32 mode,PxU32 frame)
+{
+    if(frame==4)
+    {
+        if(mode&4) { PX_RELEASE(driver); }
+        else { PX_RELEASE(floor); PX_RELEASE(peer); }
+    }
+    if(driver) driveVolume(*driver,2,frame);
+    if(peer) driveVolume(*peer,4,frame);
+}
 static void initializeFloorBody(PxDeformableVolume& body,PxU32 mode,PxVec4* x,PxVec4* v,PxVec4* c,PxVec4* r)
 {
     using Ext=PxDeformableVolumeExt;
@@ -432,7 +452,7 @@ static bool volumeObstacles(PxPhysics& sdk,PxScene& scene,VolumePartner kind,PxU
     return first!=nullptr;
 }
 
-static PxDeformableElementFilter* filterRigid(PxPhysics& sdk,PxDeformableVolume& volume,PxRigidStatic& rigid,PxU32 mode)
+static PxDeformableElementFilter* filterRigid(PxPhysics& sdk,PxDeformableVolume& volume,PxRigidActor& rigid,PxU32 mode)
 {
     PxDeformableElementFilterData data;
     const PxU32 side=(mode>>2)&1;

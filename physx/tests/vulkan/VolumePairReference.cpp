@@ -52,8 +52,13 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     auto* scene=sdk.createScene(desc);
     if(!scene) return false;
     PxRigidStatic *floor=nullptr,*ball=nullptr;
-    const bool prescribed=kind==VolumePartner::Kinematic;
-    PxRigidDynamic* driver=prescribed?volumeDriver(sdk,*scene,mode):nullptr;
+    const bool mask=kind==VolumePartner::DriverMask;
+    if(mask) mode+=48;
+    const bool driverFilter=kind==VolumePartner::DriverFilter || mask;
+    const bool prescribed=kind==VolumePartner::Kinematic || driverFilter;
+    PxRigidDynamic* driver=prescribed?volumeDriver(sdk,*scene,driverFilter?(mode/8)*16:mode):nullptr;
+    PxRigidDynamic* peer=nullptr;
+    if(driverFilter && !volumeCompanion(sdk,*scene,mode,floor,peer)) return false;
     if(prescribed?!driver:!volumeObstacles(sdk,*scene,kind,mode,floor,ball)) return false;
     const PxU32 count=rigid?1:2;
     Partner actors[2]={};
@@ -70,6 +75,20 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
         else initializePartner(*a.body,i,mode,a.p,a.v,a.c,a.r);
     }
     PxDeformableElementFilter* filter=nullptr;
+    // The stock heightfield kernel has no element filter input. This
+    // separate capture disables only that shape for the same four steps.
+    PxShape* field=nullptr;
+    if(mask)
+    {
+        if(driver->getShapes(&field,1)!=1) return false;
+        field->setFlag(PxShapeFlag::eSIMULATION_SHAPE,false);
+    }
+    else if(driverFilter)
+    {
+        PxRigidActor* target=(mode&4)?(peer?static_cast<PxRigidActor*>(peer):floor):driver;
+        filter=filterRigid(sdk,*actors[0].body,*target,mode);
+        if(!filter) return false;
+    }
     if(filtered && !(filter=filterRigid(sdk,*actors[0].body,*floor,mode))) return false;
     if(!rigid && mode>=16 && !(filter=filterPartners(sdk,*actors[0].body,*actors[1].body,mode))) return false;
     for(PxU32 f=0;f<(dense?4u:32u);++f)
@@ -79,8 +98,10 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
             if(f==8) scene->removeActor(*ball);
             if(f==12 && !scene->addActor(*ball)) return false;
         }
-        if(driver) driveVolume(*driver,mode,f);
+        if(field && f==4) field->setFlag(PxShapeFlag::eSIMULATION_SHAPE,true);
         if(f==4) PX_RELEASE(filter);
+        if(driverFilter) moveDrivers(driver,floor,peer,mode,f);
+        else if(driver) driveVolume(*driver,mode,f);
         PxU32 status=0;
         if(!scene->simulate(1.f/128.f) || !scene->fetchResults(true,&status) || status) return false;
         for(PxU32 i=0;i<count;++i) if(!actors[i].write(gpu,out,dense?729:4)) return false;
@@ -97,6 +118,7 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
         a.body->release();
         a.asset->release();
     }
+    PX_RELEASE(peer);
     PX_RELEASE(driver);
     PX_RELEASE(floor);
     PX_RELEASE(ball);

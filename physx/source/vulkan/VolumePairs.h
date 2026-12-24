@@ -49,6 +49,7 @@ private:
     void distribute(VkCommandBuffer,Body*,PxU32);
     PxArray<VkDescriptorSet> sets;
     PxArray<VolumeFilterPair> filters;
+    PxArray<RigidFilterPair> rigidFilters;
     Buffer model,data,state,work,contacts,upload;
     VolumeResponse::Push p={};
     bool dirty=true;

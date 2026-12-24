@@ -260,6 +260,8 @@ $volumePartnerFiles = [ordered]@{
     sdf      = @("volume-sdf-v1.ref",589824)
     sdfpair  = @("volume-sdf-pair-v1.ref",147456)
     kinematic = @("volume-kinematic-v1.ref",1474560)
+    driverfilter = @("volume-driver-filter-v1.ref",589824)
+    drivermask = @("volume-driver-field-mask-v1.ref",36864)
 }
 
 function New-VolumeSceneReference {
@@ -1085,4 +1087,4 @@ if (!$VulkanOnly) {
 $script:volumeMismatch=$false
 if ($ParticleReference) { Invoke-ParticleRegression }
 if ($TgsReference) { Invoke-TgsRegression $TgsReference }
-if ($script:volumeMismatch) { throw "FEM mesh/heightfield/SDF CUDA trajectory mismatch. See $OutputRoot/vk/particles.log" }
+if ($script:volumeMismatch) { throw "FEM mesh/heightfield/SDF/element-filter CUDA trajectory mismatch. See $OutputRoot/vk/particles.log" }

@@ -7,7 +7,7 @@
 void advanceMotion(uint index)
 {
     uint base=p.begin+5*index;
-    uint locks=uint(asfloat(contacts[base].w));
+    uint locks=contacts[base].w;
     float3 v=asfloat(contacts[base+1].xyz),omega=asfloat(contacts[base+2].xyz);
     if((locks&1)!=0) v.x=0;
     if((locks&2)!=0) v.y=0;

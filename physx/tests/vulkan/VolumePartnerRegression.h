@@ -12,11 +12,13 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
     const PxU32 n=interior?729u:4u,words=16*n+8,frames=interior?4u:32u;
     std::vector<float> ref(words),data(words);
     const bool terrain=kind==VolumePartner::Mesh || kind==VolumePartner::Field;
-    const bool prescribed=kind==VolumePartner::Kinematic;
+    const bool driverFilter=kind==VolumePartner::DriverFilter;
+    const bool prescribed=kind==VolumePartner::Kinematic || driverFilter;
     const bool sdfPair=kind==VolumePartner::SdfPair;
-    std::ifstream material;
+    std::ifstream diagnosticTrace;
     float diagnostic[72]={};
-    if(sdfPair) material.open(path.substr(0,path.find_last_of("/\\")+1)+"volume-sdf-material-v1.ref",std::ios::binary);
+    if(driverFilter) diagnosticTrace.open(path.substr(0,path.find_last_of("/\\")+1)+"volume-driver-field-mask-v1.ref",std::ios::binary);
+    if(sdfPair) diagnosticTrace.open(path.substr(0,path.find_last_of("/\\")+1)+"volume-sdf-material-v1.ref",std::ios::binary);
     PxU32 outside=0,checked=0;
     float maximum=0;
     std::ifstream trace(path.substr(0,path.find_last_of("/\\")+1)+test.trace,std::ios::binary);
@@ -30,7 +32,7 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         desc.filterShader=PxDefaultSimulationFilterShader;
         // Instances with identical initial state touch the same rigid shape,
         // while the filter excludes volume-volume interaction.
-        const bool twin=rigid && !interior && !filtered && (!terrain || mode<16) &&
+        const bool twin=rigid && !driverFilter && !interior && !filtered && (!terrain || mode<16) &&
                         (mode%16<(prescribed?4u:2u));
         const PxU32 compared=rigid && !twin?1u:2u;
         if(third || twin)
@@ -47,7 +49,8 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         struct Owner { PxRigidStatic* body; ~Owner(){ PX_RELEASE(body); } };
         Owner floor{},ball{};
         struct Driver { PxRigidDynamic* body; ~Driver(){ PX_RELEASE(body); } } driver{
-            prescribed?volumeDriver(sdk,*scene.scene,mode):nullptr};
+            prescribed?volumeDriver(sdk,*scene.scene,driverFilter?(mode/8)*16:mode):nullptr},peer{};
+        if(driverFilter && !volumeCompanion(sdk,*scene.scene,mode,floor.body,peer.body)) return false;
         if(prescribed?!driver.body:!volumeObstacles(sdk,*scene.scene,kind,mode,floor.body,ball.body)) return false;
         struct Actor
         {
@@ -70,12 +73,19 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
             if(twin || (third && i!=1)) a.body->getShape()->setSimulationFilterData(PxFilterData(0,0,1,0));
         }
         struct Filter { PxDeformableElementFilter* object=nullptr; ~Filter(){ PX_RELEASE(object); } } filter,duplicate;
-        const auto ends=[&](PxDeformableVolume* v,PxRigidStatic* s) {
+        const auto ends=[&](PxDeformableVolume* v,PxRigidActor* s) {
             PxActor *x=nullptr,*y=nullptr;
             if(!filter.object) return false;
             filter.object->getActors(x,y);
             return (mode&4)?(x==s && y==v):(x==v && y==s);
         };
+        if(driverFilter)
+        {
+            PxRigidActor* target=(mode&4)?(peer.body?static_cast<PxRigidActor*>(peer.body):floor.body):driver.body;
+            filter.object=filterRigid(sdk,*actors[0].body,*target,mode);
+            duplicate.object=filterRigid(sdk,*actors[0].body,*target,mode^4);
+            if(!duplicate.object || !ends(actors[0].body,target)) return false;
+        }
         if(filtered)
         {
             filter.object=filterRigid(sdk,*actors[0].body,*floor.body,mode);
@@ -111,8 +121,23 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                 if(f==8) scene.scene->removeActor(*ball.body);
                 if(f==12 && !scene.scene->addActor(*ball.body)) return false;
             }
-            if(driver.body) driveVolume(*driver.body,mode,f);
             if(!third && f==4) PX_RELEASE(filter.object);
+            if(driverFilter)
+            {
+                if(f==1)
+                {
+                    PX_RELEASE(duplicate.object);
+                    // Reinsert the moving endpoint with its filter live.
+                    // Subsequent contact queries must not reuse a stale node.
+                    if(!(mode&4))
+                    {
+                        scene.scene->removeActor(*driver.body);
+                        if(!scene.scene->addActor(*driver.body)) return false;
+                    }
+                }
+                moveDrivers(driver.body,floor.body,peer.body,mode,f);
+            }
+            else if(driver.body) driveVolume(*driver.body,mode,f);
             if(third && f==3) scene.scene->removeActor(*actors[2].body);
             if(third && f==7 && !scene.scene->addActor(*actors[2].body)) return false;
             if(third && f==11)
@@ -140,7 +165,8 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                 if(!PxDownloadVulkanVolumeData(*a.body,view,PxDeformableVolumeDataFlag::eALL)) return false;
                 auto b=a.body->getWorldBounds(1.f);
                 if((!twin || !i) && !trace.read(reinterpret_cast<char*>(ref.data()),words*sizeof(float))) return false;
-                if(sdfPair && (!twin || !i) && !material.read(reinterpret_cast<char*>(diagnostic),sizeof(diagnostic))) return false;
+                const bool fieldMask=driverFilter && mode>=48 && mode<52;
+                if((sdfPair || fieldMask) && (!twin || !i) && !diagnosticTrace.read(reinterpret_cast<char*>(diagnostic),sizeof(diagnostic))) return false;
                 std::memcpy(data.data(),a.p,16*n);
                 std::memcpy(data.data()+4*n,a.v,16*n);
                 std::memcpy(data.data()+8*n,a.c,16*n);
@@ -158,24 +184,26 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                     // The stock SDF writer leaves the material index unset.
                     // Compare all components against both captures. A stock
                     // mismatch still fails the run after subsequent suites.
-                    if(sdfPair)
+                    // The heightfield kernel skips the filter lookup. Check
+                    // shape suppression separately for those four cases.
+                    if(sdfPair || fieldMask)
                     {
                         const float delta=PxAbs(data[j]-diagnostic[j]);
                         if(!PxIsFinite(delta) || delta>1.e-5f)
                         {
-                            std::printf("SDF material mismatch mode %u frame %u actor %u word %u got %.9g expected %.9g\n",
-                                        mode,f,i,j,data[j],diagnostic[j]);
+                            std::printf("%s diagnostic mismatch mode %u frame %u actor %u word %u got %.9g expected %.9g\n",
+                                        name,mode,f,i,j,data[j],diagnostic[j]);
                             return false;
                         }
                     }
-                    if((terrain || sdfPair) && i==0)
+                    if((terrain || sdfPair || driverFilter) && i==0)
                     {
                         ++checked;
                         maximum=PxMax(maximum,err);
                         if(err>1.e-5f) ++outside;
                     }
                     const bool invariant=(j<64 && (j>=48 || (j%4)==3)) || j>=70;
-                    if(!PxIsFinite(err) || (err>1.e-5f && ((!dense && !sdfPair) || invariant)))
+                    if(!PxIsFinite(err) || (err>1.e-5f && ((!dense && !sdfPair && !fieldMask) || invariant)))
                     {
                         std::printf("volume %s mismatch mode %u frame %u actor %u word %u got %.9g expected %.9g\n",name,mode,f,i,j,data[j],ref[j]);
                         return false;
@@ -183,6 +211,23 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                     peak=PxMax(peak,err);
                 }
             }
+        }
+        if(driverFilter && driver.body)
+        {
+            auto& volume=actors[0].body;
+            filter.object=filterRigid(sdk,*volume,*driver.body,mode);
+            if(!ends(volume,driver.body)) return false;
+            scene.scene->removeActor(*driver.body);
+            if(!scene.scene->addActor(*driver.body)) return false;
+            if(mode&1)
+            {
+                PX_RELEASE(driver.body);
+                if(!ends(volume,nullptr)) return false;
+            }
+            PX_RELEASE(volume);
+            if(!ends(nullptr,driver.body)) return false;
+            PX_RELEASE(driver.body);
+            if(!ends(nullptr,nullptr)) return false;
         }
         if(filtered)
         {
@@ -215,17 +260,22 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         std::puts("Volume interior: 3072 tetrahedra, 40 CUDA frames, 466880 components passed");
         return true;
     }
-    if(prescribed)
+    if(prescribed && !driverFilter)
     {
         std::puts("Volume kinematic: 5120 CUDA frames, 368640 components, 8 geometries, rotation, locks and settling passed");
         return true;
     }
-    if(terrain || sdfPair)
+    if(terrain || sdfPair || driverFilter)
     {
-        if(checked!=(sdfPair?36864u:110592u)) return false;
-        if(sdfPair)
+        if(checked!=(driverFilter?147456u:sdfPair?36864u:110592u)) return false;
+        if(driverFilter)
         {
-            if(material.tellg()!=bytes || material.peek()!=std::char_traits<char>::eof() || material.bad()) return false;
+            if(diagnosticTrace.tellg()!=36864 || diagnosticTrace.peek()!=std::char_traits<char>::eof() || diagnosticTrace.bad()) return false;
+            std::puts("Volume driver filters: 1920 CUDA frames, 128 shape mask diagnostic frames and actor release passed");
+        }
+        else if(sdfPair)
+        {
+            if(diagnosticTrace.tellg()!=bytes || diagnosticTrace.peek()!=std::char_traits<char>::eof() || diagnosticTrace.bad()) return false;
             std::puts("Volume SDF instances: 512 CUDA material diagnostic frames, 36864 components passed");
         }
         else std::printf("Volume %s sparse: 512 CUDA frames, 36864 components passed\n",name);

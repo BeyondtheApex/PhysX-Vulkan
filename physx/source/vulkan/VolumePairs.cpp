@@ -3,6 +3,7 @@
 #include "NpDeformableVolume.h"
 #include "GuTetrahedronMesh.h"
 #include <cstring>
+#include <algorithm>
 #include <initializer_list>
 
 namespace physx { namespace vk {
@@ -46,7 +47,9 @@ bool VolumePairs::stage(Body* bodies,PxU32 count)
     auto* list=ends+p.collisionTets;
     auto* bases=list+p.entries;
     auto* faces=bases+p.collisionTets;
-    auto* owners=faces+4*p.collisionTets;
+    auto* rigidMasks=faces+4*p.collisionTets;
+    for(PxU32 i=0;i<rigidFilters.size();++i) rigidMasks[i]=rigidFilters[i].face;
+    auto* owners=rigidMasks+rigidFilters.size();
     auto* masks=count==1?nullptr:owners+p.m;
     PxU32 cursor=0;
     for(PxU32 k=0;k<count;++k)
@@ -183,15 +186,32 @@ bool VolumePairs::prepare(VkCommandBuffer target,Body* bodies,PxU32 count,const 
         for(PxU32 k=0;k<count;++k)
             if(!collectVolumeFilters(*bodies[k].actor,filters,p.collisionTets)) return false;
         if(!sortVolumeFilters(filters)) return false;
+        rigidFilters.clear();
+        for(PxU32 k=0;k<count;++k)
+            if(!collectRigidFilters(*bodies[k].actor,rigidFilters)) return false;
+        if(!rigidFilters.empty())
+        {
+            std::sort(rigidFilters.begin(),rigidFilters.end());
+            auto* end=std::unique(rigidFilters.begin(),rigidFilters.end(),[](RigidFilterPair a,RigidFilterPair b) {
+                return a.actor==b.actor && a.face==b.face;
+            });
+            if(!rigidFilters.resize(PxU32(end-rigidFilters.begin()))) return false;
+        }
     }
+    const PxU64 maskBase=response.inputBytes(p)+16*c;
+    if(!allocate(model,maskBase+4ull*rigidFilters.size())) return false;
     for(auto& s:shapes)
     {
         if(s.body>=count) return false;
         const auto& b=bodies[s.body];
         s.begin=b.faceBase;
         s.count=b.faces;
+        if(!s.driverKey || rigidFilters.empty()) continue;
+        auto* first=std::lower_bound(rigidFilters.begin(),rigidFilters.end(),RigidFilterPair{s.driverKey,0});
+        auto* last=std::upper_bound(first,rigidFilters.end(),RigidFilterPair{s.driverKey,PX_MAX_U32});
+        s.motion.filterStart=PxU32(maskBase/4+(first-rigidFilters.begin()));
+        s.motion.filterCount=PxU32(last-first);
     }
-    if(!allocate(model,response.inputBytes(p)+16*c)) return false;
     // One volume already has exactly the state and work layout used by
     // the rigid solver. Keep every iteration in the actor's own buffers.
     if(count==1)

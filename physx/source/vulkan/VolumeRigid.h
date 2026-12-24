@@ -11,7 +11,16 @@ class VolumeRigid final : public ComputePass
 {
 public:
     enum Kind : PxU32 { Plane,Sphere,Capsule,Box,Hull,Terrain,Sdf,Count };
-    struct Motion { PxVec4 center,linear,angular,linearDelta,angularDelta; };
+    struct Motion
+    {
+        PxVec3 center;
+        PxU32 locks;
+        PxVec3 linear;
+        PxU32 filterStart;
+        PxVec3 angular;
+        PxU32 filterCount;
+        PxVec4 linearDelta,angularDelta;
+    };
     struct Shape
     {
         PxVec4 originDistance,rotation;
@@ -23,7 +32,7 @@ public:
         PxRefCounted* mesh;
         SceneSDF* fields;
         PxU32 fieldIndex,begin,count;
-        bool prescribed;
+        size_t driverKey;
         Motion motion;
     };
     explicit VolumeRigid(Context& context):ComputePass(context),solver(context),spheres(context),capsules(context),boxes(context),hulls(context),
