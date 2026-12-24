@@ -34,6 +34,29 @@ void BodySim::removeFromSpeculativeCCDMap()
 {
 	if(mNodeIndex.isValid())
 	{
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		// An explicit flag change removes the last inflated distance as
+		// well as the scheduling bit. Deactivation is a separate path and
+		// must not publish edits from a sleeping task.
+		if(mScene.isUsingVulkanDynamics() && !(getBodyCore().getFlags() & PxRigidBodyFlag::eENABLE_SPECULATIVE_CCD))
+		{
+			for(PxU32 i=0; i<getNbElements(); ++i)
+			{
+				ShapeSim& shape = *static_cast<ShapeSim*>(getElements()[i]);
+				mScene.updateContactDistance(shape.getElementID(), shape.getContactOffset());
+				shape.onContactOffsetChange();
+			}
+			// All links of a tree share the same island bit.
+			if(isArticulationLink() && getArticulation())
+			{
+				const PxU32 count = getArticulation()->getNbBodies();
+				BodySim* const* links = getArticulation()->getBodies();
+				for(PxU32 i=0; i<count; ++i)
+					if(links[i]->isActive() && (links[i]->getBodyCore().getFlags() & PxRigidBodyFlag::eENABLE_SPECULATIVE_CCD))
+						return;
+			}
+		}
+#endif
 		if(isArticulationLink())
 			mScene.resetSpeculativeCCDArticulationLink(mNodeIndex.index());
 		else

@@ -3,7 +3,7 @@
 
 namespace {
 #ifndef TEST_CUDA
-PxVec4 observed[76][3][2];
+PxVec4 observed[668][3][2];
 #endif
 
 // Bit 0 selects TGS, bit 1 speculative CCD and bit 2 body sweep CCD.
@@ -16,8 +16,12 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
     Actors a;
     const bool direct=(mode&8)!=0,seeded=(mode&16)!=0;
     const bool spin=(mode&32)!=0,tree=(mode&64)!=0;
+    const bool edit=(mode&128)!=0,sleep=(mode&256)!=0,substeps=(mode&512)!=0;
+    const bool transition=edit && !seeded && !tree;
+    const float speedX=substeps?256.f:128.f;
     PxSceneDesc desc(sdk.getTolerancesScale());
     desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS|PxSceneFlag::eDISABLE_SLEEPING;
+    if(sleep) desc.flags.clear(PxSceneFlag::eDISABLE_SLEEPING);
     if(direct) desc.flags|=PxSceneFlag::eENABLE_DIRECT_GPU_API;
     desc.broadPhaseType=PxBroadPhaseType::eGPU;
     desc.solverType=mode&1?PxSolverType::eTGS:PxSolverType::ePGS;
@@ -76,11 +80,45 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
         if(mode&2) tip->setRigidBodyFlag(PxRigidBodyFlag::eENABLE_SPECULATIVE_CCD,true);
         if(!w.scene->addArticulation(*w.tree)) return false;
     }
-    if(mode&2) a.rigid->setRigidBodyFlag(PxRigidBodyFlag::eENABLE_SPECULATIVE_CCD,true);
+    if(transition) a.rigid->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,true);
+    if((mode&2) || (seeded && edit)) a.rigid->setRigidBodyFlag(PxRigidBodyFlag::eENABLE_SPECULATIVE_CCD,true);
     if(mode&4) a.rigid->setRigidBodyFlag(PxRigidBodyFlag::eENABLE_CCD,true);
-    if(seeded) a.rigid->setLinearVelocity(PxVec3(128,0,0));
-    auto step=[&](){return w.scene->simulate(1.f/64.f) && w.scene->fetchResults(true);};
-    if(!w.scene->addActor(*a.rigid) || !step() || !w.scene->addActor(*wall)) return false;
+    if(substeps) a.rigid->setSolverIterationCounts(8,2);
+    if(seeded) a.rigid->setLinearVelocity(PxVec3(speedX,0,0));
+    auto step=[&](){return w.scene->simulate(substeps?1.f/128.f:1.f/64.f) && w.scene->fetchResults(true);};
+    if(!w.scene->addActor(*a.rigid) || !step()) return false;
+    if(transition)
+    {
+        // The first dynamic step receives just one velocity channel.
+        // Exercise both linear-only and angular-only device ownership.
+        a.rigid->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,false);
+        a.rigid->wakeUp();
+    }
+    if(sleep)
+    {
+        a.rigid->putToSleep();
+        if(!step() || !a.rigid->isSleeping()) return false;
+    }
+    if(seeded && edit)
+    {
+        // Disable after the previous step inflated the contact distance.
+        a.rigid->setRigidBodyFlag(PxRigidBodyFlag::eENABLE_SPECULATIVE_CCD,false);
+        if(mode&2) a.rigid->setRigidBodyFlag(PxRigidBodyFlag::eENABLE_SPECULATIVE_CCD,true);
+    }
+    if(tree && edit)
+    {
+        // The tip stays enabled while a different link changes its flag.
+        auto& root=tip->getInboundJoint()->getParentArticulationLink();
+        root.setRigidBodyFlag(PxRigidBodyFlag::eENABLE_SPECULATIVE_CCD,true);
+        root.setRigidBodyFlag(PxRigidBodyFlag::eENABLE_SPECULATIVE_CCD,false);
+    }
+    if(sleep)
+    {
+        a.rigid->wakeUp();
+        a.rigid->setLinearVelocity(PxVec3(speedX,0,0));
+        if(a.rigid->isSleeping()) return false;
+    }
+    if(!w.scene->addActor(*wall)) return false;
     Direct rigid(*w.scene,gpu),link(*w.scene,gpu);
     if(direct && !rigid.init(a.rigid->getGPUIndex())) return false;
     if(!seeded)
@@ -154,9 +192,20 @@ bool run(PxPhysics& sdk,Context& gpu,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
 }
 int main(int argc,char** argv)
 {
+#ifdef TEST_SPECULATIVE_LIFETIME
+    // Bit 7 changes flags, bit 8 sleeps and wakes a non-Direct actor,
+    // bit 9 halves the time step and raises the solver iteration count.
+    const PxU32 modes[]={2,3,10,11,34,35,42,43,130,131,138,139,162,163,170,171,
+                         16,17,18,19,24,25,26,27,66,67,74,75,
+                         144,145,146,147,152,153,154,155,194,195,202,203,
+                         272,273,274,275,400,401,402,403,
+                         528,529,530,531,536,537,538,539,656,657,658,659,664,665,666,667};
+    const int result=sceneTraceMain(argc,argv,"Speculative lifetime",modes,run);
+#else
     const PxU32 modes[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,
                          32,33,34,35,38,39,40,41,42,43,46,47,64,65,66,67,72,73,74,75};
     const int result=sceneTraceMain(argc,argv,"Direct speculative CCD",modes,run);
+#endif
 #ifndef TEST_CUDA
     if(result==1) return result;
     for(PxU32 mode:modes)
@@ -165,7 +214,17 @@ int main(int argc,char** argv)
             std::fprintf(stderr,"Speculative CCD controls differ between modes %u and %u\n",mode,mode-8);
             return 1;
         }
+#ifdef TEST_SPECULATIVE_LIFETIME
+    for(PxU32 mode:modes)
+        if((mode&128) && std::memcmp(observed[mode],observed[mode-128],sizeof(observed[mode])))
+        {
+            std::fprintf(stderr,"Speculative lifecycle differs between modes %u and %u\n",mode,mode-128);
+            return 1;
+        }
+    std::puts("Speculative CCD matched all 32 lifecycle controls");
+#else
     std::puts("Speculative CCD matched all 26 ordinary GPU controls");
+#endif
 #endif
     return result;
 }
