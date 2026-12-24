@@ -606,7 +606,7 @@ void NpFactory::releaseMaterialToPool(NpMaterial& material)
 
 ///////////////////////////////////////////////////////////////////////////////
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 
 ///////////////////////////////////////////////////////////////////////////////
 
@@ -637,9 +637,6 @@ PxDeformableSurfaceMaterial* NpFactory::createDeformableSurfaceMaterial(PxReal y
 	}
 	return npMaterial;
 }
-#endif
-
-#if PX_SUPPORT_GPU_PHYSX
 void NpFactory::releaseDeformableSurfaceMaterialToPool(PxDeformableSurfaceMaterial& material_)
 {
     NpDeformableSurfaceMaterial& material = static_cast<NpDeformableSurfaceMaterial&>(material_);
@@ -647,13 +644,10 @@ void NpFactory::releaseDeformableSurfaceMaterialToPool(PxDeformableSurfaceMateri
     PxMutex::ScopedLock lock(mDeformableSurfaceMaterialPoolLock);
     mDeformableSurfaceMaterialPool.destroy(&material);
 }
-#endif
 ///////////////////////////////////////////////////////////////////////////////
 
-#if PX_SUPPORT_GPU_PHYSX
 PxDeformableVolumeMaterial* NpFactory::createDeformableVolumeMaterial(PxReal youngs, PxReal poissons, PxReal dynamicFriction, PxReal elasticityDamping)
 {
-#if PX_SUPPORT_GPU_PHYSX
 	PX_CHECK_AND_RETURN_NULL(youngs >= 0.0f, "createDeformableVolumeMaterial: youngs must be >= 0.");
 	PX_CHECK_AND_RETURN_NULL(poissons >= 0.0f && poissons < 0.5f, "createDeformableVolumeMaterial: poissons must be in range[0.f, 0.5f).");
 	PX_CHECK_AND_RETURN_NULL(dynamicFriction >= 0.0f, "createDeformableVolumeMaterial: dynamicFriction must be >= 0.");
@@ -675,34 +669,18 @@ PxDeformableVolumeMaterial* NpFactory::createDeformableVolumeMaterial(PxReal you
 	}
 	return npMaterial;
 
-#else
-	PX_UNUSED(youngs);
-	PX_UNUSED(poissons);
-	PX_UNUSED(dynamicFriction);
-	PX_UNUSED(thickness);
-	PX_UNUSED(bendingStiffness);
-	PX_UNUSED(damping);
-	PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION, PX_FL, "PxDeformableVolumeMaterial is not supported on this platform.");
-	return NULL;
-#endif
 }
 
 void NpFactory::releaseDeformableVolumeMaterialToPool(PxDeformableVolumeMaterial& material_)
 {
-#if PX_SUPPORT_GPU_PHYSX
 	NpDeformableVolumeMaterial& material = static_cast<NpDeformableVolumeMaterial&>(material_);
 	PX_ASSERT(material.getBaseFlags() & PxBaseFlag::eOWNS_MEMORY);
-	PxMutex::ScopedLock lock(mDeformableVolumePoolLock);
+	PxMutex::ScopedLock lock(mDeformableVolumeMaterialPoolLock);
 	mDeformableVolumeMaterialPool.destroy(&material);
-#else
-	PX_UNUSED(material_);
-#endif
 }
 
 ///////////////////////////////////////////////////////////////////////////////
 
-#endif
-#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 PxPBDMaterial* NpFactory::createPBDMaterial(PxReal friction, PxReal damping, PxReal adhesion, PxReal viscosity, PxReal vorticityConfinement, 
 	PxReal surfaceTension, PxReal cohesion, PxReal lift, PxReal drag, PxReal cflCoefficient, PxReal gravityScale)
 {

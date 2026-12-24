@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& stream,PxU32 mode)
+static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& stream,PxU32 mode,
+                             const VolumeSceneMaterials& table)
 {
     PxU32 info[6];
     if(!stream.read(reinterpret_cast<char*>(info),24) || info[0]!=mode || info[5]!=32) return false;
@@ -28,7 +29,7 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
     struct Owner { PxDeformableVolumeMesh* mesh; ~Owner(){ if(mesh) mesh->release(); } } owner{asset};
     vk::VolumePlan baked;
     using Material=vk::VolumePlan::Material;
-    Material material={200000,.3f,0,0};
+    const Material& material=table.initial;
     PxQuat rotation(PxIdentity);
     const auto limit=ctx.properties.limits.maxStorageBufferRange;
     if(!baked.build(*asset,&material,1,rotation,limit)) return false;
@@ -43,6 +44,7 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
     // Release the cooked mesh before staging the input.
     owner.mesh->release();
     owner.mesh=nullptr;
+    if(!baked.refresh(&table.latest,1) || baked.refresh(&invalid,1) || baked.refresh(nullptr,0)) return false;
     VolumeChecks check(ctx);
     check.time={0,-9.8125f,0,1.f/128.f,tgs?2.f*std::sqrt(.125f):1.f,.4f,tgs?8u:0u,false};
     auto& pass=check.pass;
@@ -89,10 +91,12 @@ static bool volumeCookedCase(PxPhysics& sdk,vk::Context& ctx,std::istream& strea
 }
 static bool volumeCooked(PxPhysics& physics,vk::Context& ctx,const std::string& path)
 {
+    VolumeSceneMaterials table;
+    if(!table.run(physics,ctx)) return false;
     const std::string directory=path.substr(0,path.find_last_of("/\\")+1);
     std::ifstream stream(directory+"volume-v2.ref",std::ios::binary);
     for(PxU32 mode=0;mode<24;++mode)
-        if(!volumeCookedCase(physics,ctx,stream,mode)) return false;
+        if(!volumeCookedCase(physics,ctx,stream,mode,table)) return false;
     if(stream.tellg()!=3882432 || stream.peek()!=std::char_traits<char>::eof() || stream.bad()) return false;
     std::puts("Volume cooked: 768 direct and voxel frames, 925696 CUDA scene components passed");
     return true;

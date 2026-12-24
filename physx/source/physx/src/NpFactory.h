@@ -64,10 +64,10 @@ class NpParticleAndDiffuseBuffer;
 class NpDeformableAttachment;
 class NpDeformableElementFilter;
 
-class NpDeformableSurfaceMaterial;
-class NpDeformableVolumeMaterial;
 #endif
 #if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
+class NpDeformableSurfaceMaterial;
+class NpDeformableVolumeMaterial;
 class NpPBDMaterial;
 #endif
 
@@ -218,7 +218,7 @@ public:
 				PxMaterial*								createMaterial(PxReal staticFriction, PxReal dynamicFriction, PxReal restitution);
 				void									releaseMaterialToPool(NpMaterial& material);
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 
 				PxDeformableSurfaceMaterial*			createDeformableSurfaceMaterial(PxReal youngs, PxReal poissons, PxReal dynamicFriction, PxReal thickness, PxReal bendingStiffness, PxReal elasticityDamping, PxReal bendingDamping);
 				void									releaseDeformableSurfaceMaterialToPool(PxDeformableSurfaceMaterial& material);
@@ -226,8 +226,6 @@ public:
 				PxDeformableVolumeMaterial*				createDeformableVolumeMaterial(PxReal youngs, PxReal poissons, PxReal dynamicFriction, PxReal elasticityDamping);
 				void									releaseDeformableVolumeMaterialToPool(PxDeformableVolumeMaterial& material);
 
-#endif
-#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 				PxPBDMaterial*							createPBDMaterial(PxReal friction, PxReal damping, PxReal adhesion, PxReal viscosity, PxReal vorticityConfinement, PxReal surfaceTension, PxReal cohesion, PxReal lift, PxReal drag, PxReal cflCoefficient, PxReal gravityScale);
 				void									releasePBDMaterialToPool(PxPBDMaterial& material);
 #endif
@@ -323,14 +321,14 @@ private:
 				PxPool2<NpParticleAndDiffuseBuffer, 1024> mParticleAndDiffuseBufferPool;
 				PxMutex									mParticleAndDiffuseBufferPoolLock;
 
+#endif
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 				PxPool2<NpDeformableSurfaceMaterial, 1024>	mDeformableSurfaceMaterialPool;
 				PxMutex										mDeformableSurfaceMaterialPoolLock;
 
 				PxPool2<NpDeformableVolumeMaterial, 1024>	mDeformableVolumeMaterialPool;
 				PxMutex										mDeformableVolumeMaterialPoolLock;
 
-#endif
-#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 				PxPool2<NpPBDMaterial, 1024>			mPBDMaterialPool;
 				PxMutex									mPBDMaterialPoolLock;
 #endif

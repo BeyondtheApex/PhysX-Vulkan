@@ -61,7 +61,6 @@ struct Errors : PxErrorCallback
 #include "VolumeElasticRegression.h"
 #include "VolumeVoxelRegression.h"
 #include "VolumeCook.h"
-#include "VolumeCookedRegression.h"
 #include "ParticleTransferRegression.h"
 #include "ParticleBoundsRegression.h"
 #include "ParticlePrimitiveRegression.h"
@@ -70,6 +69,8 @@ struct Errors : PxErrorCallback
 #include "ParticleSharedBodyRegression.h"
 #include "ParticleBroadPhaseRegression.h"
 #include "ParticleSceneMaterialRegression.h"
+#include "VolumeSceneMaterials.h"
+#include "VolumeCookedRegression.h"
 #include "ParticleDiffuseRegression.h"
 #include "ParticleActorRegression.h"
 

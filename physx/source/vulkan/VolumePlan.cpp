@@ -4,6 +4,35 @@
 #include <cstring>
 
 namespace physx { namespace vk {
+namespace {
+bool validElastic(const VolumePlan::Material& mat)
+{
+    return PxIsFinite(mat.young) && PxIsFinite(mat.poisson) && PxIsFinite(mat.damping) &&
+           mat.young>=0 && mat.poisson>=0 && mat.poisson<=.5f && mat.damping>=0 && mat.model<=1;
+}
+
+void writeElastic(PxU32* item,PxU32 arity,const VolumePlan::Material& mat)
+{
+    const float values[]={mat.young,mat.poisson,mat.damping,float(mat.model)};
+    std::memcpy(item+(arity==1?20:12),values,16);
+}
+}
+
+bool VolumePlan::refresh(const Material* materials,PxU32 count)
+{
+    if(!materials || materialSlots.empty()) return false;
+    for(PxU16 slot:materialSlots)
+        if(slot>=count || !validElastic(materials[slot])) return false;
+    const PxU32 arity=plan.arity;
+    auto* item=words.begin()+geometry.inputBytes()/4+4;
+    for(PxU16 slot:materialSlots)
+    {
+        writeElastic(item,arity,materials[slot]);
+        item+=arity==1?24:16+12*arity;
+    }
+    return true;
+}
+
 bool VolumePlan::build(const PxDeformableVolumeMesh& asset,const Material* materials,PxU32 count,
                        const PxQuat& rotation,PxU64 maxBufferBytes)
 {
@@ -48,14 +77,14 @@ bool VolumePlan::build(const PxDeformableVolumeMesh& asset,const Material* mater
         // Preserve the SDK's first occurrence order and global maximum
         // valence, including the corner carrying the orientation bit.
         PxArray<PxU32> adjacency;
-        adjacency.resize(n,0u);
+        if(!adjacency.resize(n,0u)) return false;
         for(PxU32 i=schedule.ends[7];i<cells;++i)
         for(PxU32 j=0;j<8;++j)
         {
             PxU32 vertex=pull[4*(i+(j/4)*cells)+j%4];
             if(!j) vertex&=0x7fffffffu;
             if(vertex>=n) return false;
-            if(adjacency[vertex]==0) jacobi.pushBack(vertex);
+            if(adjacency[vertex]==0 && !jacobi.pushBack(vertex)) return false;
             maxCount=PxMax(maxCount,++adjacency[vertex]);
         }
         l.jacobi=jacobi.size();
@@ -63,7 +92,7 @@ bool VolumePlan::build(const PxDeformableVolumeMesh& asset,const Material* mater
     const PxU64 bytes=schedule.inputBytes(l);
     if(bytes>limit || schedule.workBytes(l)>limit) return false;
     PxArray<PxU32> packed;
-    packed.resize(PxU32(bytes/4),0u);
+    if(!packed.resize(PxU32(bytes/4),0u)) return false;
     auto* data=packed.begin();
     const float scale=PxMax(.2f,1.f/float(maxCount));
     std::memcpy(data+7,&scale,sizeof(scale));
@@ -85,6 +114,8 @@ bool VolumePlan::build(const PxDeformableVolumeMesh& asset,const Material* mater
     if(l.jacobi) std::memcpy(remap+8*m,jacobi.begin(),4*l.jacobi);
     auto* seed=data+l.inputBytes()/4;
     std::memcpy(seed,&rotation,16);
+    PxArray<PxU16> slots;
+    if(!slots.resize(cells)) return false;
     const PxU16* ids=sim->getMaterials();
     for(PxU32 i=0;i<cells;++i)
     {
@@ -93,14 +124,12 @@ bool VolumePlan::build(const PxDeformableVolumeMesh& asset,const Material* mater
         // PxgSoftBody stores per-tet materials transposed, but its
         // hexahedron kernel selects the first entry for the whole cell.
         const PxU32 index=ids?ids[id]:0;
-        if(index>=count) return false;
-        const Material& mat=materials[index];
-        if(!PxIsFinite(mat.young) || !PxIsFinite(mat.poisson) || !PxIsFinite(mat.damping) ||
-           mat.young<0 || mat.poisson<0 || mat.poisson>.5f || mat.damping<0 || mat.model>1) return false;
-        const float values[]={mat.young,mat.poisson,mat.damping,float(mat.model)};
+        if(index>=count || !validElastic(materials[index])) return false;
+        slots[i]=PxU16(index);
         const PxU32 stride=arity==1?24:16+12*arity;
         auto* item=seed+4+stride*i;
         item[0]=id;
+        writeElastic(item,arity,materials[index]);
         if(arity==1)
         {
             for(PxU32 k=0;k<4;++k)
@@ -110,7 +139,6 @@ bool VolumePlan::build(const PxDeformableVolumeMesh& asset,const Material* mater
                 else if(src!=tet[4*id+k]) return false;
             }
             std::memcpy(item+4,aux->mGMRemapOutputCP+4*i,16);
-            std::memcpy(item+20,values,16);
         }
         else
         {
@@ -118,7 +146,6 @@ bool VolumePlan::build(const PxDeformableVolumeMesh& asset,const Material* mater
             std::memcpy(item+4,pull+4*i,16);
             std::memcpy(item+8,pull+4*(i+cells),16);
             item[4]&=0x7fffffffu;
-            std::memcpy(item+12,values,16);
         }
         auto* columns=item+(arity==1?8:16);
         for(PxU32 h=0;h<arity;++h)
@@ -126,6 +153,7 @@ bool VolumePlan::build(const PxDeformableVolumeMesh& asset,const Material* mater
             std::memcpy(columns+12*h+4*k,&aux->mGridModelTetraRestPoses[id+h][k],12);
     }
     if(arity==1) std::memcpy(seed+4+24*t,aux->mGMAccumulatedCopiesCP,4*n);
+    materialSlots.swap(slots);
     words.swap(packed);
     geometry=l;
     plan=schedule;

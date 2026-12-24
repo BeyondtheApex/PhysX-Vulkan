@@ -684,6 +684,7 @@ static bool testManagerChurn(PxPhysics& physics,DeviceContext& context,ChurnCase
     return ok;
 }
 
+#include "DeformableMaterialRegression.h"
 #include "ParticleMaterialRegression.h"
 #include "ParticleBufferRegression.h"
 
@@ -935,6 +936,7 @@ int main(int argc,char** argv)
     manager->release();
     ParticleReleaseCheck particleReleases;
     ok &= particleReleases.start(*physics,*context);
+    ok &= testDeformableMaterials(*physics,*context);
     ok &= testPBDMaterials(*physics,*context);
 #ifndef TEST_CUDA
     ok &= testVulkanParticleBuffers(*physics,*context,errors);

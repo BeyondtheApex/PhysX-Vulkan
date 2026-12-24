@@ -18,7 +18,7 @@
 #if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	#include "NpPBDMaterial.h"
 #endif
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	#include "NpDeformableVolumeMaterial.h"
 	#include "NpDeformableSurfaceMaterial.h"
 #endif
@@ -226,18 +226,16 @@ public:
 				bool		sendMaterialTable(NpScene&);
 
 				NpMaterialManager<NpMaterial>&				getMaterialManager()	{	return mMasterMaterialManager;	}
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 				NpMaterialManager<NpDeformableSurfaceMaterial>&	getDeformableSurfaceMaterialManager()	{ return mMasterDeformableSurfaceMaterialManager; }
 				NpMaterialManager<NpDeformableVolumeMaterial>&	getDeformableVolumeMaterialManager()	{ return mMasterDeformableVolumeMaterialManager; }
-#endif
-#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 				NpMaterialManager<NpPBDMaterial>&				getPBDMaterialManager()					{ return mMasterPBDMaterialManager; }
 #endif
 				NpMaterial*						addMaterial(NpMaterial* np);
 				void							removeMaterialFromTable(NpMaterial&);
 				void							updateMaterial(NpMaterial&);
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 				NpDeformableSurfaceMaterial*	addMaterial(NpDeformableSurfaceMaterial* np);
 				void							removeMaterialFromTable(NpDeformableSurfaceMaterial&);
 				void							updateMaterial(NpDeformableSurfaceMaterial&);
@@ -246,8 +244,6 @@ public:
 				void							removeMaterialFromTable(NpDeformableVolumeMaterial&);
 				void							updateMaterial(NpDeformableVolumeMaterial&);
 
-#endif
-#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 				NpPBDMaterial*					addMaterial(NpPBDMaterial* np);
 				void							removeMaterialFromTable(NpPBDMaterial&);
 				void							updateMaterial(NpPBDMaterial&);
@@ -271,11 +267,9 @@ private:
 
 				Sc::Physics										mPhysics;
 				NpMaterialManager<NpMaterial>					mMasterMaterialManager;
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 				NpMaterialManager<NpDeformableSurfaceMaterial>	mMasterDeformableSurfaceMaterialManager;
 				NpMaterialManager<NpDeformableVolumeMaterial>	mMasterDeformableVolumeMaterialManager;
-#endif
-#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 				NpMaterialManager<NpPBDMaterial>				mMasterPBDMaterialManager;
 #endif
 				NpPhysicsInsertionCallback	mObjectInsertion;
@@ -348,7 +342,7 @@ public:
 	}
 };
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 template <> class NpMaterialAccessor<NpDeformableSurfaceMaterial>
 {
 public:
@@ -367,8 +361,6 @@ public:
 	}
 };
 
-#endif
-#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 template <> class NpMaterialAccessor<NpPBDMaterial>
 {
 public:

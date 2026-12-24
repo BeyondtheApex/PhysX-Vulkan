@@ -175,11 +175,9 @@ NpPhysics::~NpPhysics()
 	//mMasterMaterialTable.clear();
 
 	mMasterMaterialManager.releaseMaterials();
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	mMasterDeformableSurfaceMaterialManager.releaseMaterials();
 	mMasterDeformableVolumeMaterialManager.releaseMaterials();
-#endif
-#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	mMasterPBDMaterialManager.releaseMaterials();
 #endif
 
@@ -781,11 +779,9 @@ bool NpPhysics::sendMaterialTable(NpScene& scene)
 
 	::sendMaterialTable(scene, mMasterMaterialManager);
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	::sendMaterialTable(scene, mMasterDeformableSurfaceMaterialManager);
 	::sendMaterialTable(scene, mMasterDeformableVolumeMaterialManager);
-#endif
-#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	::sendMaterialTable(scene, mMasterPBDMaterialManager);
 #endif
 
@@ -818,7 +814,7 @@ IMPLEMENT_INTERNAL_MATERIAL_FUNCTIONS(NpMaterial, mMasterMaterialManager, "PxPhy
 // PT: all the virtual functions that are unconditionally defined in the API / virtual interface cannot be compiled away entirely.
 // But the internal functions like addXXXX() can.
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 PxDeformableSurfaceMaterial* NpPhysics::createDeformableSurfaceMaterial(PxReal youngs, PxReal poissons, PxReal dynamicFriction, PxReal thickness, 
 	PxReal bendingStiffness, PxReal elasticityDamping, PxReal bendingDamping)
 {
@@ -846,7 +842,7 @@ PxU32 NpPhysics::getDeformableSurfaceMaterials(PxDeformableSurfaceMaterial**, Px
 
 ///////////////////////////////////////////////////////////////////////////////
 
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 	PxDeformableVolumeMaterial* NpPhysics::createDeformableVolumeMaterial(PxReal youngs, PxReal poissons, PxReal dynamicFriction, PxReal elasticityDamping)
 	{
 		PxDeformableVolumeMaterial* m = NpFactory::getInstance().createDeformableVolumeMaterial(youngs, poissons, dynamicFriction, elasticityDamping);

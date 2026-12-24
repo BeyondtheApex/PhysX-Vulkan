@@ -80,10 +80,10 @@ class NpPhysics;
 class NpDeformableSurface;
 class NpDeformableVolume;
 class NpPBDParticleSystem;
-class NpDeformableSurfaceMaterial;
-class NpDeformableVolumeMaterial;
 #endif
 #if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
+class NpDeformableSurfaceMaterial;
+class NpDeformableVolumeMaterial;
 class NpPBDMaterial;
 #endif
 
@@ -409,7 +409,7 @@ class NpScene : public NpSceneAccessor, public PxUserAllocated
 					void							addMaterial(const NpMaterial& mat);
 					void							updateMaterial(const NpMaterial& mat);
 					void							removeMaterial(const NpMaterial& mat);
-#if PX_SUPPORT_GPU_PHYSX
+#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 					void							addMaterial(const NpDeformableSurfaceMaterial& mat);
 					void							updateMaterial(const NpDeformableSurfaceMaterial& mat);
 					void							removeMaterial(const NpDeformableSurfaceMaterial& mat);
@@ -418,8 +418,6 @@ class NpScene : public NpSceneAccessor, public PxUserAllocated
 					void							updateMaterial(const NpDeformableVolumeMaterial& mat);
 					void							removeMaterial(const NpDeformableVolumeMaterial& mat);
 
-#endif
-#if PX_SUPPORT_GPU_PHYSX || defined(PX_SUPPORT_VULKAN_PHYSX)
 					void							addMaterial(const NpPBDMaterial& mat);
 					void							updateMaterial(const NpPBDMaterial& mat);
 					void							removeMaterial(const NpPBDMaterial& mat);

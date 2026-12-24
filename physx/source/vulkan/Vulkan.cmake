@@ -196,7 +196,7 @@ px_compile_compute(ParticleSDFContacts -emit-spirv-via-glsl -capability GLSL_400
 px_compile_compute(ParticleCoreDepth -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(VolumeElastic -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(VolumeMotion -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
-target_sources(PhysX PRIVATE "${_vk_src}/VolumeMotion.cpp" "${_vk_src}/VolumePlan.cpp")
+target_sources(PhysX PRIVATE "${_vk_src}/VolumeMotion.cpp" "${_vk_src}/VolumePlan.cpp" "${_vk_src}/DeformableMaterials.cpp")
 px_compile_compute(ParticleIsland -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(ParticleLinks -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 target_sources(PhysX PRIVATE "${_vk_src}/ParticleIsland.cpp")
