@@ -8,7 +8,7 @@ struct Push
     float dt;
     float4 originDistance,rotation;
     float friction,bias,rest,radius;
-    float halfHeight;
+    float4 extents;
 };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint> data;

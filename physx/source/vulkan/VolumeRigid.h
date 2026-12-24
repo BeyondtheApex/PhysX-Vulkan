@@ -8,14 +8,17 @@ namespace physx { namespace vk {
 class VolumeRigid final : public ComputePass
 {
 public:
+    enum Kind : PxU32 { Plane,Sphere,Capsule,Box,Count };
     struct Shape
     {
         PxVec4 originDistance,rotation;
         PxU32 body,mode;
-        float friction,bias,rest,radius,halfHeight;
+        Kind kind;
+        float friction,bias,rest,radius;
+        PxVec4 extents;
         PxU32 begin,count;
     };
-    explicit VolumeRigid(Context& context):ComputePass(context),spheres(context),capsules(context) {}
+    explicit VolumeRigid(Context& context):ComputePass(context),spheres(context),capsules(context),boxes(context) {}
     ~VolumeRigid() { contacts.destroy(device); }
     bool prepare(VkCommandBuffer,const Buffer&,const Buffer&,const Buffer&,const VolumeResponse::Push&,
                  const PxArray<Shape>&,PxU32 capacity);
@@ -28,10 +31,11 @@ private:
         PxU32 begin,count,mode;
         float dt;
         PxVec4 originDistance,rotation;
-        float friction,bias,rest,radius,halfHeight;
+        float friction,bias,rest,radius;
+        PxVec4 extents;
     } args={};
-    ComputePass spheres,capsules;
+    ComputePass spheres,capsules,boxes;
     Buffer contacts;
-    void dispatch(VkCommandBuffer,PxU32 stage,PxU32 count);
+    void dispatch(VkCommandBuffer,PxU32 stage,PxU32 count,Kind kind=Plane);
 };
 } }

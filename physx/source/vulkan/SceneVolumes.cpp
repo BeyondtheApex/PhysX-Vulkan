@@ -453,25 +453,43 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll)
                 else
                 {
                     const auto& geometry=other.getCore().getGeometry();
-                    const bool sphere=geometry.getType()==PxGeometryType::eSPHERE;
-                    const bool capsule=geometry.getType()==PxGeometryType::eCAPSULE;
-                    if(!other.getActor().isStaticRigid() || (!sphere && !capsule && geometry.getType()!=PxGeometryType::ePLANE))
-                        return reject("unsupported rigid shape in deformable volume pair.");
+                    if(!other.getActor().isStaticRigid()) return reject("unsupported dynamic rigid in deformable volume pair.");
+                    VolumeRigid::Kind kind;
+                    float radius=0;
+                    PxVec4 extents(PxZero);
+                    switch(geometry.getType())
+                    {
+                        case PxGeometryType::ePLANE: kind=VolumeRigid::Plane; break;
+                        case PxGeometryType::eSPHERE:
+                            kind=VolumeRigid::Sphere;
+                            radius=static_cast<const PxSphereGeometry&>(geometry).radius;
+                            break;
+                        case PxGeometryType::eCAPSULE:
+                        {
+                            kind=VolumeRigid::Capsule;
+                            const auto& capsule=static_cast<const PxCapsuleGeometry&>(geometry);
+                            radius=capsule.radius;
+                            extents.x=capsule.halfHeight;
+                            break;
+                        }
+                        case PxGeometryType::eBOX:
+                            kind=VolumeRigid::Box;
+                            extents=PxVec4(static_cast<const PxBoxGeometry&>(geometry).halfExtents,0);
+                            break;
+                        default: return reject("unsupported rigid shape in deformable volume pair.");
+                    }
                     const auto& pose=ll.getTransformCache().getTransformCache(other.getElementID()).transform;
                     const auto* indices=other.getCore().getMaterialIndices();
                     auto& materials=*ll.getMaterialManager();
                     if(!pose.isValid() || !indices || indices[0]>=materials.getMaxSize()) return false;
                     const auto& m=*materials.getMaterial(indices[0]);
                     auto& v=*bodies[a].actor;
-                    const float radius=sphere?static_cast<const PxSphereGeometry&>(geometry).radius:
-                                       capsule?static_cast<const PxCapsuleGeometry&>(geometry).radius:0;
-                    const float halfHeight=capsule?static_cast<const PxCapsuleGeometry&>(geometry).halfHeight:0;
                     const float rest=v.getShape()->getRestOffset()+other.getRestOffset();
                     const float dist=bodies[a].distance+other.getContactOffset();
                     const auto& q=pose.q;
                     if(!PxIsFinite(rest) || !PxIsFinite(dist) || !shapes.pushBack(VolumeRigid::Shape{
                         PxVec4(pose.p,dist),PxVec4(q.x,q.y,q.z,q.w),
-                        a,m.fricCombineMode,m.dynamicFriction,v.getCore().getMaxPenetrationBias(),rest,radius,halfHeight,0,0}))
+                        a,m.fricCombineMode,kind,m.dynamicFriction,v.getCore().getMaxPenetrationBias(),rest,radius,extents,0,0}))
                         return false;
                 }
             }

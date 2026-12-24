@@ -173,6 +173,11 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         std::puts("Volume mixed contacts: 768 CUDA frames, 110592 components, two volumes, plane and sphere passed");
         return true;
     }
+    if(kind==VolumePartner::Box)
+    {
+        std::puts("Volume boxes: 1536 CUDA frames, 110592 components, rotated faces and penetrating boxes passed");
+        return true;
+    }
     if(kind==VolumePartner::Capsule)
     {
         std::puts("Volume capsules: 1536 CUDA frames, 110592 components, tilted axes and penetrating cores passed");
@@ -253,7 +258,7 @@ static bool volumeGuard(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
         {
             auto* mat=sdk.createMaterial(.3f,.2f,0.f);
             if(!mat) return false;
-            auto* shape=sdk.createShape(PxBoxGeometry(1,1,1),*mat,true);
+            auto* shape=sdk.createShape(PxBoxGeometry(1,1,1),*mat,true,PxShapeFlag::eTRIGGER_SHAPE);
             mat->release();
             if(!shape || !t.floor->attachShape(*shape)) return false;
             errors.expected="Unsupported Vulkan static geometry";
