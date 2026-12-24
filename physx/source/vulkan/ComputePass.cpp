@@ -104,7 +104,7 @@ bool ComputePass::build(const PxU32* shaderCode,size_t bytes,PxU32 paramsSize,Px
     ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     ci.stage.module = module;
     ci.stage.pName = "main";
-    VkResult rc = vkCreateComputePipelines(device,VK_NULL_HANDLE,1,&ci,NULL,&pipeline);
+    VkResult rc = vkCreateComputePipelines(device,ctx.pipelineCache,1,&ci,NULL,&pipeline);
     vkDestroyShaderModule(device,module,NULL);
     return checkedOutput(rc,pipeline,"create compute pipeline");
 }

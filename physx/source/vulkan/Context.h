@@ -64,6 +64,10 @@ public:
     VkPhysicalDeviceProperties properties = {};
     VkPhysicalDeviceMemoryProperties memory = {};
     VkDevice device = VK_NULL_HANDLE;
+    // One driver-managed cache per context. Default flags provide internal
+    // synchronization when unrelated scenes compile pipelines concurrently.
+    VkPipelineCache pipelineCache = VK_NULL_HANDLE;
+    bool createPipelineCache();
     VkQueue queue = VK_NULL_HANDLE;
     PxU32 family = 0;
 

@@ -34,6 +34,7 @@ template<typename... Args> VkResult poison(Args... args)
 }
 #define FAIL_OUTPUT(fn,...) (fault::hit() ? fault::poison(__VA_ARGS__) : fn(__VA_ARGS__))
 #define vkCreateInstance(...) FAIL_OUTPUT(vkCreateInstance,__VA_ARGS__)
+#define vkCreatePipelineCache(...) FAIL_OUTPUT(vkCreatePipelineCache,__VA_ARGS__)
 #define vkCreateDevice(...) FAIL_OUTPUT(vkCreateDevice,__VA_ARGS__)
 #define vkCreateBuffer(...) FAIL_OUTPUT(vkCreateBuffer,__VA_ARGS__)
 #define vkAllocateMemory(...) FAIL_OUTPUT(vkAllocateMemory,__VA_ARGS__)
@@ -190,7 +191,7 @@ int main(int argc,char** argv)
     if(!foundation) return 1;
     auto& config=regressionDevice::config;
     config.enableValidation=true;
-    for(int i=1;i<=2;++i)
+    for(int i=1;i<=3;++i)
     {
         fault::countdown=i;
         if(PxCreateVulkanContext(*foundation,config) || fault::pending || fault::countdown) return 2;
@@ -202,7 +203,7 @@ int main(int argc,char** argv)
         exercise(static_cast<vk::Context&>(*ctx)) && exerciseVolume(static_cast<vk::Context&>(*ctx));
     ctx->release();
     foundation->release();
-    if(!ok || errors.failed || fault::injected!=32) return 4;
-    std::puts("Vulkan resource recovery: 32 injected failures, 31 verified GPU dispatches, 6 volume round trips");
+    if(!ok || errors.failed || fault::injected!=34) return 4;
+    std::puts("Vulkan resource recovery: 34 injected failures, 31 verified GPU dispatches, 6 volume round trips");
     return 0;
 }

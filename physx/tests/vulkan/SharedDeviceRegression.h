@@ -146,6 +146,13 @@ bool checkDevice(PxFoundation& foundation,vk::Context& original,Errors& errors)
         if(invalid.ctx || errors.reject || owner.refs!=1) return false;
     }
     {
+        // A cache allocation failure must release the owner's reference
+        // without tearing down the borrowed device or reporting bad input.
+        fault::countdown=1;
+        Client failed{PxCreateVulkanContextFromDevice(foundation,desc)};
+        if(failed.ctx || fault::pending || fault::countdown || owner.refs!=1) return false;
+    }
+    {
         Client full{PxCreateVulkanContextFromDevice(foundation,desc)};
         desc.instanceApiVersion=VK_API_VERSION_1_2;
         desc.enabledFeatures=0;

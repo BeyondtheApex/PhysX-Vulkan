@@ -82,8 +82,17 @@ bool Context::init(const PxVulkanExternalDeviceDesc& desc)
     return true;
 }
 
+bool Context::createPipelineCache()
+{
+    VkPipelineCacheCreateInfo info={};
+    info.sType=VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+    return checkedOutput(vkCreatePipelineCache(device,&info,nullptr,&pipelineCache),
+                         pipelineCache,"create compute pipeline cache");
+}
+
 Context::~Context()
 {
+    if(pipelineCache) vkDestroyPipelineCache(device,pipelineCache,nullptr);
     // Each submitting owner waits on its own fence before dropping its reference.
     if(owner)
     {
@@ -323,7 +332,8 @@ physx::PxVulkanContext* physx::PxCreateVulkanContext(PxFoundation& foundation, c
 {
     if(&foundation != PxIsFoundationValid()) return NULL;
     vk::Context* ctx = PX_NEW(vk::Context)();
-    if(!ctx->init(desc))
+    if(!ctx) return nullptr;
+    if(!ctx->init(desc) || !ctx->createPipelineCache())
     {
         ctx->release();
         return NULL;
@@ -349,7 +359,12 @@ physx::PxVulkanContext* physx::PxCreateVulkanContextFromDevice(PxFoundation& fou
     if(&foundation!=PxIsFoundationValid()) return nullptr;
     vk::Context* ctx=PX_NEW(vk::Context)();
     if(!ctx) return nullptr;
-    if(ctx->init(desc)) return ctx;
+    if(ctx->init(desc))
+    {
+        if(ctx->createPipelineCache()) return ctx;
+        ctx->release();
+        return nullptr;
+    }
     ctx->release();
     foundation.error(PxErrorCode::eINVALID_PARAMETER,PX_FL,
         "Invalid external Vulkan device, compute queue family, owner, API version or enabled features");
