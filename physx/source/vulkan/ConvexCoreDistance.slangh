@@ -49,12 +49,14 @@ float3 gjkInitialize(Shape s,uint side)
         base[i]=mad(q.w,2.f*q.w,-1.f);
         float3 d=mad(q.xyz,2.f*q[i],base);
 #ifdef CORE_FIELD_QUERY
-        float low=coreTransform(q,gjkSupport(s,-d),s.pos)[i];
-        float high=coreTransform(q,gjkSupport(s,d),s.pos)[i];
-#else
+        // MSVC groups the two squared quaternion terms before subtracting
+        // one in PxQuat::getInvBasisVector. This fixes the initial direction
+        // for asymmetric supports, especially a rotated cone.
+        precise float diagonal=q.w*(2.f*q.w)+q[i]*(2.f*q[i])-1.f;
+        d[i]=diagonal;
+#endif
         float low=coreRotate(q,gjkSupport(s,-d))[i]+s.pos[i];
         float high=coreRotate(q,gjkSupport(s,d))[i]+s.pos[i];
-#endif
         center[i]=(low+high)*.5f;
     }
     coreAccuracy[side]=max(max(diam.x,max(diam.y,diam.z))*.01f,coreEps);

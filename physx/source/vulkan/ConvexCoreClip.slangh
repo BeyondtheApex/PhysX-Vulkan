@@ -8,7 +8,14 @@
 static const float coreClipEps=1e-5f;
 float4 corePairPoint(float3 a,float3 b,float3 direction)
 {
+#ifdef CORE_FIELD_QUERY
+    // Round the two projected positions before taking their difference.
+    precise float3 delta=a-b;
+    precise float depth=inner(direction,delta);
+    return float4((a+b)*.5f,depth);
+#else
     return float4((a+b)*.5f,inner(direction,a-b));
+#endif
 }
 
 // The source visits both endpoints of A, then those of B. Merge in
@@ -57,7 +64,11 @@ void coreSlice(inout CorePolygon poly,float3 n,float offset)
     [loop] for(uint i=0;i<poly.count;i++)
     {
         float3 a=poly.v[i].xyz,b=poly.v[i+1==poly.count?0:i+1].xyz;
+#ifdef CORE_FIELD_QUERY
+        precise float d0=fieldSliceDistance(n,a,offset),d1=fieldSliceDistance(n,b,offset);
+#else
         precise float d0=offset-inner(n,a),d1=offset-inner(n,b);
+#endif
         bool inside=d0> -coreClipEps;
         if(inside)
         {
@@ -195,7 +206,11 @@ CoreFace coreClipFace(Shape s,float3 dir,float3 witness)
     }
     f.n=coreRotate(s.q,f.n);
     [loop] for(uint i=0;i<f.count;i++)
+#ifdef CORE_FIELD_QUERY
+        f.pts[i]=fieldContactTransform(s.q,f.pts[i],s.pos,f.n*margin);
+#else
         f.pts[i]=mad(f.n,margin,coreTransform(s.q,f.pts[i],s.pos));
+#endif
     return f;
 }
 

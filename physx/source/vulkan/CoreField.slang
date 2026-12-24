@@ -38,14 +38,25 @@ float fieldInvLength(float a)
     return coreReciprocal(max(len,1.17549435e-38));
 }
 // MSVC /fp:fast groups translation with the cross product in supportIndex.
-float3 coreTransform(float4 q,float3 v,float3 p)
+// contactFace adds the margin offset to the axial projection first.
+float3 fieldContactTransform(float4 q,float3 v,float3 p,float3 offset)
 {
     precise float3 d=2*v;
     precise float dot2=q.x*d.x+q.y*d.y+q.z*d.z;
-    precise float3 axial=d*(q.w*q.w-.5)+q.xyz*dot2;
+    precise float3 axial=d*(q.w*q.w-.5)+(q.xyz*dot2+offset);
     precise float3 translated=(q.yzx*d.zxy-q.zxy*d.yzx)*q.w+p;
     precise float3 result=axial+translated;
     return result;
+}
+float3 coreTransform(float4 q,float3 v,float3 p)
+{
+    return fieldContactTransform(q,v,p,0);
+}
+// MSVC reduces the plane dot product as two pairs.
+float fieldSliceDistance(float3 n,float3 a,float offset)
+{
+    precise float d=(offset-n.z*a.z)-(n.x*a.x+n.y*a.y);
+    return d;
 }
 #define CORE_FIELD_QUERY
 #define mad fieldMad
