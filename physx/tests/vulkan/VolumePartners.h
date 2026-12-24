@@ -68,16 +68,26 @@ static PxDeformableElementFilter* filterPartners(PxPhysics& sdk,PxDeformableVolu
     return sdk.createDeformableElementFilter(filter);
 }
 
-static PxRigidStatic* volumeGround(PxPhysics& sdk,PxScene& scene,PxU32 mode)
+enum class VolumePartner { Volume,Plane,Sphere,Mixed };
+
+static PxRigidStatic* volumeGround(PxPhysics& sdk,PxScene& scene,PxU32 mode,VolumePartner kind=VolumePartner::Plane)
 {
     auto* floor=sdk.createRigidStatic(PxTransform(PxIdentity));
     auto* mat=sdk.createMaterial(.4f,(mode&4)?.3f:.075f,0);
     if(!mat || !floor) return nullptr;
     if(mode>=16) mat->setFrictionCombineMode(PxCombineMode::Enum((mode>>1)&3));
-    auto* shape=sdk.createShape(PxPlaneGeometry(),*mat,true);
+    const bool sphere=kind==VolumePartner::Sphere;
+    auto* shape=sphere?sdk.createShape(PxSphereGeometry(mode>=32?.0625f:.25f),*mat,true):
+                       sdk.createShape(PxPlaneGeometry(),*mat,true);
     mat->release();
     if(!shape) return nullptr;
-    if(mode>=16) shape->setLocalPose(PxTransform(PxVec3(.001953125f,0,0),PxQuat(-.375f,PxVec3(0,1,0))));
+    if(sphere)
+    {
+        const PxVec3 center=mode>=32?PxVec3(.03125f,2.125f,.125f):
+                            mode>=16?PxVec3(-.21875f,2.25f,-.09375f):PxVec3(-.25f,2.25f,.25f);
+        shape->setLocalPose(PxTransform(center));
+    }
+    else if(mode>=16) shape->setLocalPose(PxTransform(PxVec3(.001953125f,0,0),PxQuat(-.375f,PxVec3(0,1,0))));
     shape->setRestOffset(.00390625f);
     const bool ok=floor->attachShape(*shape) && scene.addActor(*floor);
     shape->release();
@@ -87,7 +97,7 @@ static PxRigidStatic* volumeGround(PxPhysics& sdk,PxScene& scene,PxU32 mode)
 static void initializeFloorBody(PxDeformableVolume& body,PxU32 mode,PxVec4* x,PxVec4* v,PxVec4* c,PxVec4* r)
 {
     using Ext=PxDeformableVolumeExt;
-    Ext::transform(body,PxTransform(PxVec3((mode&2)?.125f:.00390625f,2,0)),1.f,x,v,c,r);
+    Ext::transform(body,PxTransform(PxVec3((mode&2) && mode<32?.125f:.00390625f,2,0)),1.f,x,v,c,r);
     Ext::updateMass(body,100.f,50.f,x);
     for(PxU32 i=0;i<4;++i) v[i]=PxVec4(0,(mode&8)?.75f:.0625f,0,v[i].w);
     Ext::copyToDevice(body,PxDeformableVolumeDataFlag::eALL,x,v,c,r);

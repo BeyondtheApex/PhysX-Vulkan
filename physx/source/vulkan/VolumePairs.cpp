@@ -187,7 +187,7 @@ bool VolumePairs::prepare(VkCommandBuffer target,Body* bodies,PxU32 count,const 
         if(s.body>=count) return false;
         const auto& b=bodies[s.body];
         s.begin=b.faceBase;
-        s.count=4*b.faces;
+        s.count=s.radius>0?b.faces:4*b.faces;
     }
     if(!allocate(model,response.inputBytes(p)+16*c)) return false;
     // One volume already has exactly the state and work layout used by

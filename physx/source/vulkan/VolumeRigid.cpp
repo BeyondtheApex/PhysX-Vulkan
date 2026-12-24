@@ -7,8 +7,9 @@ void VolumeRigid::dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count)
     const PxU32 groups=(count+127)/128,rows=(groups+65534)/65535,width=(groups+rows-1)/rows;
     args.stage=stage;
     args.row=width*128;
-    bind(target);
-    vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(args),&args);
+    auto& pass=(stage==0 && args.radius>0)?spheres:static_cast<ComputePass&>(*this);
+    pass.bind(target);
+    vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(args),&args);
     vkCmdDispatch(target,width,rows,1);
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -22,7 +23,12 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
                           const VolumeResponse::Push& p,const PxArray<Shape>& shapes,PxU32 capacity)
 {
     PxU64 potential=0;
-    for(const auto& s:shapes) potential+=s.count;
+    bool hasSpheres=false;
+    for(const auto& s:shapes)
+    {
+        hasSpheres|=s.radius>0;
+        potential+=s.count;
+    }
     if(!potential || !capacity) return false;
     const PxU32 slots=PxU32(PxMin(PxU64(capacity),potential));
     const PxU64 bytes=16+64ull*slots;
@@ -38,9 +44,17 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
 #include "VolumeRigid.inl"
     };
     if(!pipeline && !create(code,sizeof(code),sizeof(args),4)) return false;
-    static_assert(sizeof(Push)==92,"VolumeRigid push layout");
+    static_assert(sizeof(Push)==96,"VolumeRigid push layout");
     const Buffer* buffers[]={&model,&state,&work,&contacts};
     updateBindings(buffers,4);
+    if(hasSpheres)
+    {
+        static const PxU32 sphereCode[]={
+#include "VolumeSphere.inl"
+        };
+        if(!spheres.pipeline && !spheres.create(sphereCode,sizeof(sphereCode),sizeof(args),4)) return false;
+        spheres.updateBindings(buffers,4);
+    }
     vkCmdFillBuffer(target,contacts.handle,0,16,0);
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -51,7 +65,7 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
     for(const auto& s:shapes)
     {
         args={p.n,p.tets,p.m,p.collisionTets,p.entries,0,0,slots,s.begin,s.count,s.mode,p.dt,
-              s.originDistance,s.rotation,s.friction,s.bias,s.rest};
+              s.originDistance,s.rotation,s.friction,s.bias,s.rest,s.radius};
         dispatch(target,0,s.count);
     }
     return true;

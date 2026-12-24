@@ -451,7 +451,9 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll)
                 }
                 else
                 {
-                    if(!other.getActor().isStaticRigid() || other.getCore().getGeometry().getType()!=PxGeometryType::ePLANE)
+                    const auto& geometry=other.getCore().getGeometry();
+                    const bool sphere=geometry.getType()==PxGeometryType::eSPHERE;
+                    if(!other.getActor().isStaticRigid() || (!sphere && geometry.getType()!=PxGeometryType::ePLANE))
                         return reject("unsupported rigid shape in deformable volume pair.");
                     const auto& pose=ll.getTransformCache().getTransformCache(other.getElementID()).transform;
                     const auto* indices=other.getCore().getMaterialIndices();
@@ -459,12 +461,13 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll)
                     if(!pose.isValid() || !indices || indices[0]>=materials.getMaxSize()) return false;
                     const auto& m=*materials.getMaterial(indices[0]);
                     auto& v=*bodies[a].actor;
+                    const float radius=sphere?static_cast<const PxSphereGeometry&>(geometry).radius:0;
                     const float rest=v.getShape()->getRestOffset()+other.getRestOffset();
                     const float dist=bodies[a].distance+other.getContactOffset();
                     const auto& q=pose.q;
                     if(!PxIsFinite(rest) || !PxIsFinite(dist) || !shapes.pushBack(VolumeRigid::Shape{
                         PxVec4(pose.p,dist),PxVec4(q.x,q.y,q.z,q.w),
-                        a,m.fricCombineMode,m.dynamicFriction,v.getCore().getMaxPenetrationBias(),rest,0,0}))
+                        a,m.fricCombineMode,m.dynamicFriction,v.getCore().getMaxPenetrationBias(),rest,radius,0,0}))
                         return false;
                 }
             }

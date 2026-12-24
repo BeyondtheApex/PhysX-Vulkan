@@ -2998,7 +2998,8 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 						const auto& shape = *shapes.getShapes()[i];
 						const PxShapeFlags flags = shape.getFlagsFast();
 						if((flags & PxShapeFlag::eTRIGGER_SHAPE) ||
-						   ((flags & PxShapeFlag::eSIMULATION_SHAPE) && shape.getGeometry().getType()!=PxGeometryType::ePLANE))
+						   ((flags & PxShapeFlag::eSIMULATION_SHAPE) && shape.getGeometry().getType()!=PxGeometryType::ePLANE &&
+						    shape.getGeometry().getType()!=PxGeometryType::eSPHERE))
 							return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported Vulkan static geometry for deformable volumes.");
 					}
 				}

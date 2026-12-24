@@ -12,10 +12,10 @@ public:
     {
         PxVec4 originDistance,rotation;
         PxU32 body,mode;
-        float friction,bias,rest;
+        float friction,bias,rest,radius;
         PxU32 begin,count;
     };
-    explicit VolumeRigid(Context& context):ComputePass(context) {}
+    explicit VolumeRigid(Context& context):ComputePass(context),spheres(context) {}
     ~VolumeRigid() { contacts.destroy(device); }
     bool prepare(VkCommandBuffer,const Buffer&,const Buffer&,const Buffer&,const VolumeResponse::Push&,
                  const PxArray<Shape>&,PxU32 capacity);
@@ -28,8 +28,9 @@ private:
         PxU32 begin,count,mode;
         float dt;
         PxVec4 originDistance,rotation;
-        float friction,bias,rest;
+        float friction,bias,rest,radius;
     } args={};
+    ComputePass spheres;
     Buffer contacts;
     void dispatch(VkCommandBuffer,PxU32 stage,PxU32 count);
 };

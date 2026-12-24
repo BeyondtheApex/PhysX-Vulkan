@@ -1,20 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& path,bool plane=false)
+static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& path,VolumePartner kind=VolumePartner::Volume)
 {
-    std::ifstream trace(path.substr(0,path.find_last_of("/\\")+1)+(plane?"volume-floor-v1.ref":"volume-pair-v2.ref"),std::ios::binary);
-    for(PxU32 mode=0;mode<(plane?32u:24u);++mode)
+    const bool sphere=kind==VolumePartner::Sphere,mixed=kind==VolumePartner::Mixed;
+    const bool rigid=sphere || kind==VolumePartner::Plane;
+    const char* name=mixed?"mixed":sphere?"sphere":rigid?"plane":"pair";
+    const char* refName=mixed?"volume-blend-v1.ref":sphere?"volume-sphere-v1.ref":
+                        rigid?"volume-floor-v1.ref":"volume-pair-v2.ref";
+    std::ifstream trace(path.substr(0,path.find_last_of("/\\")+1)+refName,std::ios::binary);
+    for(PxU32 mode=0;mode<(sphere?36u:rigid?32u:24u);++mode)
     {
         ParticleSceneMaterials::Dispatcher dispatcher;
         PxSceneDesc desc(sdk.getTolerancesScale());
-        desc.gravity=plane?PxVec3(-9.8125f,0,0):PxVec3(0,-9.8125f,0);
+        desc.gravity=rigid?PxVec3(-9.8125f,0,0):PxVec3(0,-9.8125f,0);
         desc.cpuDispatcher=&dispatcher;
-        const bool third=!plane && mode<2;
+        const bool third=!rigid && !mixed && mode<2;
         desc.filterShader=PxDefaultSimulationFilterShader;
-        // Instances with identical initial state touch the same plane,
+        // Instances with identical initial state touch the same rigid shape,
         // while the filter excludes volume-volume interaction.
-        const bool twin=plane && (mode%16)<2;
-        const PxU32 compared=plane && !twin?1u:2u;
+        const bool twin=rigid && (mode%16)<2;
+        const PxU32 compared=rigid && !twin?1u:2u;
         if(third || twin)
             desc.filterShader=[](PxFilterObjectAttributes,PxFilterData a,PxFilterObjectAttributes,PxFilterData b,
                                  PxPairFlags& flags,const void*,PxU32)->PxFilterFlags {
@@ -26,8 +31,11 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         desc.broadPhaseType=PxBroadPhaseType::eGPU;
         struct SceneOwner { PxScene* scene; ~SceneOwner(){ PX_RELEASE(scene); } } scene{PxCreateVulkanScene(sdk,desc,ctx)};
         if(!scene.scene) return false;
-        struct Owner { PxRigidStatic* body; ~Owner(){ PX_RELEASE(body); } } floor{plane?volumeGround(sdk,*scene.scene,mode):nullptr};
-        if(plane && !floor.body) return false;
+        struct Owner { PxRigidStatic* body; ~Owner(){ PX_RELEASE(body); } };
+        Owner floor{mixed?volumeGround(sdk,*scene.scene,mode&15,VolumePartner::Plane):
+                    rigid?volumeGround(sdk,*scene.scene,mode,kind):nullptr};
+        Owner ball{mixed?volumeGround(sdk,*scene.scene,mode&15,VolumePartner::Sphere):nullptr};
+        if(((mixed || rigid) && !floor.body) || (mixed && !ball.body)) return false;
         struct Actor
         {
             PxDeformableVolume* body=nullptr;
@@ -39,15 +47,15 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         {
             auto& a=actors[i];
             a.body=PxCreateVulkanDeformableVolume(sdk,ctx);
-            if(!a.body || !attachPartner(sdk,*scene.scene,*a.body,plane?0:i%2,mode,a.asset)) return false;
+            if(!a.body || !attachPartner(sdk,*scene.scene,*a.body,rigid?0:i%2,mode,a.asset)) return false;
             PxDeformableVolumeExt::allocateAndInitializeHostMirror(*a.body,nullptr,a.p,a.v,a.c,a.r);
             if(!a.p || !a.v || !a.c || !a.r) return false;
-            if(plane) initializeFloorBody(*a.body,mode,a.p,a.v,a.c,a.r);
+            if(rigid) initializeFloorBody(*a.body,mode,a.p,a.v,a.c,a.r);
             else initializePartner(*a.body,i%2,mode,a.p,a.v,a.c,a.r);
             if(twin || (third && i!=1)) a.body->getShape()->setSimulationFilterData(PxFilterData(0,0,1,0));
         }
         struct Filter { PxDeformableElementFilter* object=nullptr; ~Filter(){ PX_RELEASE(object); } } filter;
-        if(!plane && mode>=16)
+        if(!rigid && mode>=16)
         {
             filter.object=filterPartners(sdk,*actors[0].body,*actors[1].body,mode);
             if(!filter.object) return false;
@@ -107,17 +115,27 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                     const float err=PxAbs(data[j]-ref[j]);
                     if(!PxIsFinite(err) || err>1.e-5f)
                     {
-                        std::printf("volume %s mismatch mode %u frame %u actor %u word %u got %.9g expected %.9g\n",plane?"plane":"pair",mode,f,i,j,data[j],ref[j]);
+                        std::printf("volume %s mismatch mode %u frame %u actor %u word %u got %.9g expected %.9g\n",name,mode,f,i,j,data[j],ref[j]);
                         return false;
                     }
                     peak=PxMax(peak,err);
                 }
             }
         }
-        std::printf("Volume %s mode %u max %.9g\n",plane?"plane":"pair",mode,peak);
+        std::printf("Volume %s mode %u max %.9g\n",name,mode,peak);
     }
-    if(trace.tellg()!=(plane?294912:442368) || trace.peek()!=std::char_traits<char>::eof() || trace.bad()) return false;
-    if(plane)
+    if(trace.tellg()!=(sphere?331776:rigid?294912:442368) || trace.peek()!=std::char_traits<char>::eof() || trace.bad()) return false;
+    if(mixed)
+    {
+        std::puts("Volume mixed contacts: 768 CUDA frames, 110592 components, two volumes, plane and sphere passed");
+        return true;
+    }
+    if(sphere)
+    {
+        std::puts("Volume spheres: 1152 CUDA frames, 82944 components, face, edge and interior contacts passed");
+        return true;
+    }
+    if(rigid)
     {
         std::puts("Volume planes: 1024 CUDA frames, 73728 components, rotated planes and four friction modes passed");
         return true;

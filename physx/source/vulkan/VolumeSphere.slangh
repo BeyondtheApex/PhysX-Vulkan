@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: Apache-2.0
+// A sphere's core is one point. Its Minkowski difference with a
+// tetrahedron is a tetrahedron, so all boundary faces fit in registers.
+float3 orderedCross(float3 a,float3 b) { return wedge(a,b); }
+#include "SDFGjk.slangh"
+struct Tetra { float3 v[4]; };
+
+float3 supportVertex(Tetra t,float3 dir)
+{
+    float3 v=t.v[0];
+    float dist=inner(dir,v);
+    [unroll] for(uint i=1;i<4;++i)
+    {
+        float d=inner(dir,t.v[i]);
+        if(d>dist) { dist=d; v=t.v[i]; }
+    }
+    return v;
+}
+
+float3 pointWitness(Simplex s,float3 point,float3 center)
+{
+    if(s.size==1) return center;
+    if(s.size==2)
+    {
+        float3 d=s.b-s.a;
+        float v=-inner(s.a,d)/sq(d);
+        return fma(center,(1.f-v).xxx,center*v);
+    }
+    float3 n=wedge(s.b-s.a,s.c-s.a);
+    float3 an=abs(n);
+    uint axis=an.x>=max(an.y,an.z)?0:an.y>=an.z?1:2;
+    float mult=1.f/n[axis];
+    float u=wedge(s.b-point,s.c-point)[axis]*mult;
+    float v=wedge(s.c-point,s.a-point)[axis]*mult;
+    precise float w=1.f-u-v;
+    return fma(center,w.xxx,fma(center,u.xxx,center*v));
+}
+
+bool sphereBoundary(Tetra t,float3 center,float limit,out float3 dir,out float3 witness,out float sep)
+{
+    dir=0;
+    witness=0;
+    float best=3.402823466e38f;
+    bool inside=true;
+    float3 nearestPoint=0;
+    float sd=-3.402823466e38f;
+    [unroll] for(uint i=0;i<4;++i)
+    {
+        float3 a=t.v[i],b=t.v[(i+1)%4],c=t.v[(i+2)%4],d=t.v[(i+3)%4];
+        float3 n=wedge(b-a,c-a);
+        if(inner(n,d-a)>0) n=-n;
+        if(sq(n)>0)
+        {
+            n*=inverseLength(sqrt(sq(n)));
+            float h=inner(n,center-a);
+            if(h>sd) { sd=h; dir=-n; }
+            inside=inside && h<=0;
+        }
+        closest(center,a,b,c,best,nearestPoint);
+    }
+    if(inside && sd>-3.402823466e38f)
+        witness=fma(dir,sd.xxx,center);
+    else
+    {
+        witness=nearestPoint;
+        if(best<=0) { fail(0x800000); sep=0; return false; }
+        dir=(witness-center)*inverseLength(sqrt(best));
+    }
+    sep=projection(witness-center,dir);
+    return sep<=limit;
+}
+
+// All four supporting vertices of a point minus a tetrahedron are
+// available as soon as GJK has an enclosing simplex. EPA can choose the
+// nearest face without a general purpose adjacency heap.
+bool sphereSimplex(Simplex s,float3 apex,float height,float3 center,bool retry,
+                   out float3 normal,out float3 witness,out float sep)
+{
+    float3 base[3]={s.a,s.b,s.c};
+    float scale=rsqrt(projection(s.normal,s.normal));
+    float lower=height*scale;
+    normal=s.normal*scale;
+    Simplex face=s;
+    [unroll] for(uint i=0;i<3;++i)
+    {
+        uint j=(i+1)%3;
+        float3 e0=apex-base[i],e1=apex-base[j];
+        float3 n=wedge(projection(e1,e1)<projection(e0,e0)?e1:e0,base[j]-base[i]);
+        float mult=rsqrt(projection(n,n));
+        float h=projection(n,apex)*mult;
+        if(h<lower)
+        {
+            lower=h;
+            normal=n*mult;
+            face.a=apex;
+            face.b=base[j];
+            face.c=base[i];
+        }
+    }
+    // PhysX keeps the original signed plane distance on a face whose
+    // winding was flipped. A repeated support vertex triggers its second
+    // search from the Y axis. Preserve that search's final signed result.
+    float3 point=normal*lower;
+    float3 a=pointWitness(face,point,center);
+    witness=a-point;
+    sep=projection(witness-a,normal);
+    return lower>=0 || retry;
+}
+
+bool sphereQuery(Tetra t,float3 center,float limit,out float3 normal,out float3 witness,out float sep)
+{
+    float3 point=center-(t.v[0]+t.v[1]+t.v[2]+t.v[3])*.25f;
+    if(sq(point)==0) point=float3(1,0,0);
+    [loop] for(uint attempt=0;attempt<2;++attempt)
+    {
+        float height=0;
+        bool restart=false;
+        float upper=3.402823466e38f,lower=-upper,cm=sqrt(projection(point,point));
+        const float ratio=1.f-.000225f;
+        Simplex s=(Simplex)0;
+        normal=0;
+        witness=0;
+        sep=0;
+        Simplex previous=s;
+        float3 previousPoint=point;
+        bool restore=false;
+        // An ordered simplex on four vertices has 4 point, 12 edge and
+        // 24 triangle permutations. Continue until convergence or degeneracy.
+        [loop] for(;;)
+        {
+            float3 d=point/cm;
+            float3 v=center-supportVertex(t,d);
+            float bound=projection(d,v);
+            if(!isfinite(bound)) { fail(0x800000); return false; }
+            if(bound>lower)
+            {
+                normal=-d;
+                lower=bound;
+                if(lower>limit) return false;
+                if(lower>=upper*ratio) break;
+            }
+            Simplex next=s;
+            float3 q;
+            if(!extendSimplex(next,v,q)) break;
+            if(next.size==4)
+            {
+                if(sphereSimplex(s,v,height,center,attempt!=0,normal,witness,sep)) return true;
+                restart=true;
+                break;
+            }
+            if(next.size==3)
+            {
+                float3 a=v-s.a,b=v-s.b;
+                height=s.size==2?projection(wedge(s.b-s.a,projection(b,b)<projection(a,a)?b:a),v):
+                                 projection(next.normal,v);
+            }
+            cm=sqrt(projection(q,q));
+            if(!isfinite(cm)) { fail(0x800000); return false; }
+            if(cm>=upper && next.size<=s.size) break;
+            restore=cm>=upper;
+            if(restore) { previous=s; previousPoint=point; }
+            else upper=cm;
+            s=next;
+            point=q;
+            if(upper==0 || lower>=upper*ratio) break;
+        }
+        if(restart) { point=float3(0,1,0); continue; }
+        if(restore) { s=previous; point=previousPoint; }
+        if(upper>0 && s.size>0)
+        {
+            float3 dir=-point*rsqrt(sq(point));
+            if(inner(dir,normal)>=.999f)
+            {
+                float3 a=pointWitness(s,point,center);
+                witness=fma(dir,upper.xxx,a);
+                sep=projection(witness-a,normal);
+                return true;
+            }
+        }
+        break;
+    }
+    return sphereBoundary(t,center,limit,normal,witness,sep);
+}
