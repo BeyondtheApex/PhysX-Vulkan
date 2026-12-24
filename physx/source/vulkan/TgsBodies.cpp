@@ -324,7 +324,7 @@ void TgsBodies::propagate(bool velocityIteration)
 }
 
 bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityIterations, bool substepForces,
-                                   const ArticulationIterations* articulations,ParticleIterations* particles)
+                                   const ArticulationIterations* articulations,IslandIterations* particles)
 {
     if((!hasContacts && !hasFrame) || !positionIterations || (hasFrame && bool(frame.params.substepForces)!=substepForces))
     {

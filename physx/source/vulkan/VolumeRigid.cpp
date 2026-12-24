@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "VolumeRigid.h"
+#include "VolumeIsland.h"
 #include "SceneSDF.h"
 #include "convex/GuConvexMesh.h"
 #include "geometry/PxHeightField.h"
@@ -27,7 +28,7 @@ void VolumeRigid::dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count,Kind k
     args.stage=kind==Terrain?cache.size():kind==Sdf?PxU32(atlas->fields().size/4):stage;
     args.row=dynamic?65535u*128:width*widthPerGroup;
     ComputePass* passes[Count]={this,&spheres,&capsules,&boxes,&hulls,&terrain,&fieldsPass};
-    auto& pass=stage==1 || stage==2 || stage==5?solver:*passes[kind];
+    auto& pass=stage==1 || stage==2 || stage==5?(coupled?dynamicSolver:solver):*passes[kind];
     pass.bind(target);
     vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(args),&args);
     if(dynamic) vkCmdDispatchIndirect(target,contacts.handle,4);
@@ -41,8 +42,9 @@ void VolumeRigid::dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count,Kind k
 }
 
 bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffer& state,const Buffer& work,
-                          const VolumeResponse::Push& p,const PxArray<Shape>& shapes,PxU32 capacity)
+                          const VolumeResponse::Push& p,const PxArray<Shape>& shapes,PxU32 capacity,VolumeIsland* island)
 {
+    coupled=island!=nullptr;
     cache.begin();
     atlas=nullptr;
     PxCoalescedHashMap<PxRefCounted*,PxU32> offsets(0);
@@ -51,7 +53,11 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
     for(const auto& s:shapes)
     {
         active[s.kind]=true;
-        if(s.driverKey) ++moving;
+        if(s.driverKey)
+        {
+            if(!island && (s.motion.locks&0x80000000u)) return false;
+            ++moving;
+        }
         if(s.kind==Sdf)
         {
             if(!s.fields || (atlas && atlas!=s.fields)) return false;
@@ -79,7 +85,7 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
     if(!potential || !capacity) return false;
     const PxU32 slots=PxU32(PxMin(PxU64(capacity),potential));
     const PxU64 contactBytes=16+64ull*slots;
-    static_assert(sizeof(Motion)==80,"Kinematic motion layout");
+    static_assert(sizeof(Motion)==80,"Rigid motion layout");
     const PxU64 start=contactBytes+16*hullRecords;
     const PxU64 bytes=start+moving*sizeof(Motion);
     if(bytes>ctx.properties.limits.maxStorageBufferRange) return false;
@@ -100,8 +106,20 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
     static const PxU32 solveCode[]={
 #include "VolumeSolve.inl"
     };
-    if(!solver.pipeline && !solver.create(solveCode,sizeof(solveCode),sizeof(args),4)) return false;
-    solver.updateBindings(buffers,4);
+    if(island)
+    {
+        static const PxU32 dynamicCode[]={
+#include "VolumeDynamic.inl"
+        };
+        if(!dynamicSolver.pipeline && !dynamicSolver.create(dynamicCode,sizeof(dynamicCode),sizeof(args),4)) return false;
+        const Buffer* dynamicBindings[]={&model,&island->buffer(),&work,&contacts};
+        dynamicSolver.updateBindings(dynamicBindings,4);
+    }
+    else
+    {
+        if(!solver.pipeline && !solver.create(solveCode,sizeof(solveCode),sizeof(args),4)) return false;
+        solver.updateBindings(buffers,4);
+    }
     static const PxU32 sphereCode[]={
 #include "VolumeSphere.inl"
     };
@@ -201,6 +219,11 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
     }
     args.begin=PxU32(start/16);
     args.count=PxU32(moving);
+    if(island)
+    {
+        args.hull=island->nodes();
+        args.mode=island->slots();
+    }
     return true;
 }
 

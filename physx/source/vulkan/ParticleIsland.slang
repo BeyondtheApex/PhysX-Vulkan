@@ -40,8 +40,12 @@ void main(uint3 tid:SV_DispatchThreadID)
                 float3 invRoot=select(root==0,float3(0),1.f/max(root,1.17549435e-38f));
                 Tensor mass=inertia(values[j+1],invRoot);
                 float3 omega=values[j+3].xyz;
+#ifdef PX_VOLUME_ISLAND
+                float3 initial=transform(mass.x,mass.y,mass.z,omega);
+#else
                 precise float3 xTerm=mass.x*omega.x;
                 float3 initial=mad(mass.z,omega.z,mad(mass.y,omega.y,xTerm));
+#endif
                 table[a+4].w=asuint(initial.x);
                 table[a+5].w=asuint(initial.y);
                 table[a+6].w=asuint(initial.z);
@@ -53,6 +57,11 @@ void main(uint3 tid:SV_DispatchThreadID)
     if(p.stage==1)
     {
         if(i==0 || status[0]!=0) return;
+#ifdef PX_VOLUME_ISLAND
+        uint sums=p.capacity+8*p.total+2*i;
+        table[sums]=0;
+        table[sums+1]=0;
+#endif
         float4 x=values[j],y=values[j+p.total],z=values[j+2*p.total];
         float3 linear=x.xyz,angular=float3(x.w,y.xy);
         if(p.pgs!=0)
@@ -70,13 +79,27 @@ void main(uint3 tid:SV_DispatchThreadID)
         return;
     }
     if(i<p.start) return;
+#ifdef PX_VOLUME_ISLAND
+    uint sums=p.capacity+8*p.total+2*i;
+    uint4 summed=table[sums];
+    if(summed.w==0) return;
+    float4 lin=float4(asfloat(summed.xyz),float(summed.w));
+    float3 ang=asfloat(table[sums+1].xyz);
+#else
     float4 lin=asfloat(inputData[2*i]);
     if(lin.w==0) return;
     float3 ang=asfloat(inputData[2*i+1].xyz);
+#endif
     float4 x=values[j],y=values[j+p.total];
     float scale=1.f/max(1.f,lin.w);
+#ifdef PX_VOLUME_ISLAND
+    // CUDA applies the already scaled impulse with a separate atomic add.
+    precise float3 v=x.xyz+lin.xyz*scale;
+    precise float3 w=float3(x.w,y.xy)+ang*scale;
+#else
     float3 v=fma(lin.xyz,scale.xxx,x.xyz);
     float3 w=fma(ang,scale.xxx,float3(x.w,y.xy));
+#endif
     if(!all(isfinite(v)) || !all(isfinite(w)))
     {
         uint old;

@@ -66,6 +66,7 @@ struct Errors : PxErrorCallback
 #include "ParticleDensityRegression.h"
 #include "ParticleFrameRegression.h"
 #include "VolumeMotionRegression.h"
+#include "VolumeImpulseRegression.h"
 #include "VolumeElasticRegression.h"
 #include "VolumeVoxelRegression.h"
 #include "VolumeStressRegression.h"
@@ -559,6 +560,7 @@ int main(int argc,char** argv)
     auto* physics=PxCreatePhysics(PX_PHYSICS_VERSION,*foundation,PxTolerancesScale());
     PxU32 trajectoryDifferences=0;
     const bool ok=physics && volumeTexture::FilterPass(static_cast<vk::Context&>(*ctx)).compare(argv[1]) &&
+                  VolumeImpulseChecks(static_cast<vk::Context&>(*ctx)).check() &&
                   volumeMotion(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumeElastic(static_cast<vk::Context&>(*ctx),argv[1]) &&
                   volumeSelf(static_cast<vk::Context&>(*ctx),argv[1]) &&
@@ -577,6 +579,8 @@ int main(int argc,char** argv)
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Interior) &&
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Sdf) &&
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Kinematic) &&
+                  volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Dynamic) &&
+                  volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Compound) &&
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::DriverFilter,&trajectoryDifferences) &&
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::SdfPair,&trajectoryDifferences) &&
                   volumePartners(*physics,static_cast<vk::Context&>(*ctx),argv[1],VolumePartner::Mesh,&trajectoryDifferences) &&

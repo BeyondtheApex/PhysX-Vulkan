@@ -7,19 +7,20 @@ namespace physx { namespace vk {
 struct ArticulationIterations;
 class ArticulationInertia;
 // Between dynamic averaging and static constraints, before propagation.
-// finish runs before the sparse scene commit so particle faults can veto it.
-struct ParticleIterations
+// finish runs before the sparse scene commit so coupled solver faults can veto it.
+struct IslandIterations
 {
     virtual void beforeInternal()=0;
     virtual bool iterate(PxU32 index)=0;
     virtual bool finishIterations()=0;
 protected:
-    ~ParticleIterations()=default;
+    ~IslandIterations()=default;
 };
 class TgsBodies final : public ComputePass
 {
     friend class ArticulationInertia;
     friend class ParticleIsland;
+    friend class VolumeIsland;
     struct IslandBuffers
     {
         Buffer scene,frames,bodies,velocities,status;
@@ -127,7 +128,7 @@ public:
     // forces disabled, frame.gather integrates external forces. Without a
     // FrameStream, the incoming velocities must already include frame forces.
     bool solveContactIsland(PxU32 positionIterations, PxU32 velocityIterations, bool substepForces,
-                            const ArticulationIterations* articulations=nullptr,ParticleIterations* particles=nullptr);
+                            const ArticulationIterations* articulations=nullptr,IslandIterations* particles=nullptr);
     void accelerate() { dispatch(Accelerate); }
     void reduce(bool deferStatic=false);
     void propagate(bool velocityIteration);

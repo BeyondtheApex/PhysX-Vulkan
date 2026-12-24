@@ -17,6 +17,12 @@ public:
     static PxU64 inputBytes(const Push& p) { return 20ull*p.tets+4ull*((p.slots?2ull:1ull)*p.collisionTets+p.entries); }
     static PxU64 bufferBytes(const Push& p) { return 16+112ull*(p.slots?p.slots:p.m); }
     bool prepare(VkCommandBuffer,const Buffer&,const Buffer&,const Buffer&,const Buffer&,const Push&);
+    void resume(VkCommandBuffer commands,float step,float bias)
+    {
+        command=commands;
+        params.dt=step;
+        params.bias=bias;
+    }
     bool solve(bool first);
 private:
     VkCommandBuffer command=VK_NULL_HANDLE;

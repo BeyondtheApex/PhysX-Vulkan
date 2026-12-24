@@ -140,7 +140,7 @@ void VolumePairs::gather(VkCommandBuffer target,Body* bodies,PxU32 count,bool in
 }
 
 bool VolumePairs::prepare(VkCommandBuffer target,Body* bodies,PxU32 count,const PxArray<Edge>& edges,
-                          PxU32 capacity,const VolumeTime& time,PxArray<VolumeRigid::Shape>& shapes,PxU32 rigidCapacity)
+                          PxU32 capacity,const VolumeTime& time,PxArray<VolumeRigid::Shape>& shapes,PxU32 rigidCapacity,VolumeIsland* island)
 {
     if(!count || !bodies || (edges.empty() && shapes.empty())) return false;
     PxU64 n=0,t=0,m=0,c=0,entries=0,potential=0;
@@ -221,7 +221,7 @@ bool VolumePairs::prepare(VkCommandBuffer target,Body* bodies,PxU32 count,const 
             if(!stage(bodies,count)) return false;
             copy(target,upload,0,model,0,model.size);
         }
-        return rigid.prepare(target,model,*bodies[0].next,*bodies[0].work,p,shapes,rigidCapacity);
+        return rigid.prepare(target,model,*bodies[0].next,*bodies[0].work,p,shapes,rigidCapacity,island);
     }
     if(!allocate(data,20*m+4*c+8ull*filters.size()) ||
        !allocate(state,32*n+16*m) || !allocate(work,16+32*n) ||
@@ -269,7 +269,7 @@ bool VolumePairs::prepare(VkCommandBuffer target,Body* bodies,PxU32 count,const 
             barrier(target);
         }
     }
-    if(!shapes.empty() && !rigid.prepare(target,model,state,work,p,shapes,rigidCapacity)) return false;
+    if(!shapes.empty() && !rigid.prepare(target,model,state,work,p,shapes,rigidCapacity,island)) return false;
     return edges.empty() || response.prepare(target,model,state,work,contacts,p);
 }
 

@@ -9,7 +9,9 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
     const bool filtered=kind==VolumePartner::Filtered,rigid=test.single;
     const char* name=test.flag;
     const bool interior=kind==VolumePartner::Interior;
-    const PxU32 n=interior?729u:4u,words=16*n+8,frames=interior?4u:32u;
+    const bool compound=kind==VolumePartner::Compound;
+    const bool dynamic=kind==VolumePartner::Dynamic || compound;
+    const PxU32 n=interior?729u:4u,words=dynamic?88:16*n+8,frames=interior?4u:32u;
     std::vector<float> ref(words),data(words);
     const bool terrain=kind==VolumePartner::Mesh || kind==VolumePartner::Field;
     const bool driverFilter=kind==VolumePartner::DriverFilter;
@@ -32,7 +34,7 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         desc.filterShader=PxDefaultSimulationFilterShader;
         // Instances with identical initial state touch the same rigid shape,
         // while the filter excludes volume-volume interaction.
-        const bool twin=rigid && !driverFilter && !interior && !filtered && (!terrain || mode<16) &&
+        const bool twin=rigid && !dynamic && !driverFilter && !interior && !filtered && (!terrain || mode<16) &&
                         (mode%16<(prescribed?4u:2u));
         const PxU32 compared=rigid && !twin?1u:2u;
         if(third || twin)
@@ -49,9 +51,9 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         struct Owner { PxRigidStatic* body; ~Owner(){ PX_RELEASE(body); } };
         Owner floor{},ball{};
         struct Driver { PxRigidDynamic* body; ~Driver(){ PX_RELEASE(body); } } driver{
-            prescribed?volumeDriver(sdk,*scene.scene,driverFilter?(mode/8)*16:mode):nullptr},peer{};
+            dynamic?volumeDynamic(sdk,*scene.scene,mode,compound):prescribed?volumeDriver(sdk,*scene.scene,driverFilter?(mode/8)*16:mode):nullptr},peer{};
         if(driverFilter && !volumeCompanion(sdk,*scene.scene,mode,floor.body,peer.body)) return false;
-        if(prescribed?!driver.body:!volumeObstacles(sdk,*scene.scene,kind,mode,floor.body,ball.body)) return false;
+        if((prescribed || dynamic)?!driver.body:!volumeObstacles(sdk,*scene.scene,kind,mode,floor.body,ball.body)) return false;
         struct Actor
         {
             PxDeformableVolume* body=nullptr;
@@ -63,12 +65,12 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         {
             auto& a=actors[i];
             a.body=PxCreateVulkanDeformableVolume(sdk,ctx);
-            if(!a.body || !attachPartner(sdk,*scene.scene,*a.body,rigid?0:i%2,(interior || prescribed)?mode%2:mode,a.asset,interior)) return false;
+            if(!a.body || !attachPartner(sdk,*scene.scene,*a.body,rigid?0:i%2,(interior || prescribed || dynamic)?mode%2:mode,a.asset,interior)) return false;
             if(prescribed && mode>=128) a.body->setSolverIterationCounts(5,2);
             PxDeformableVolumeExt::allocateAndInitializeHostMirror(*a.body,nullptr,a.p,a.v,a.c,a.r);
             if(!a.p || !a.v || !a.c || !a.r) return false;
             if(interior) initializePartner(*a.body,0,0,a.p,a.v,a.c,a.r);
-            else if(rigid) initializeFloorBody(*a.body,(filtered || prescribed)?mode&1:mode,a.p,a.v,a.c,a.r);
+            else if(rigid) initializeFloorBody(*a.body,(filtered || prescribed || dynamic)?mode&1:mode,a.p,a.v,a.c,a.r);
             else initializePartner(*a.body,i%2,mode,a.p,a.v,a.c,a.r);
             if(twin || (third && i!=1)) a.body->getShape()->setSimulationFilterData(PxFilterData(0,0,1,0));
         }
@@ -79,6 +81,13 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
             filter.object->getActors(x,y);
             return (mode&4)?(x==s && y==v):(x==v && y==s);
         };
+        const bool masked=compound && mode>=80;
+        if(masked)
+        {
+            filter.object=filterRigid(sdk,*actors[0].body,*driver.body,mode);
+            duplicate.object=filterRigid(sdk,*actors[0].body,*driver.body,mode^4);
+            if(!duplicate.object || !ends(actors[0].body,driver.body)) return false;
+        }
         if(driverFilter)
         {
             PxRigidActor* target=(mode&4)?(peer.body?static_cast<PxRigidActor*>(peer.body):floor.body):driver.body;
@@ -110,6 +119,12 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
         float peak=0;
         for(PxU32 f=0;f<frames;++f)
         {
+            if(masked && f==1)
+            {
+                PX_RELEASE(duplicate.object);
+                scene.scene->removeActor(*driver.body);
+                if(!scene.scene->addActor(*driver.body)) return false;
+            }
             if(filtered)
             {
                 if(f==1) PX_RELEASE(duplicate.object);
@@ -137,7 +152,7 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                 }
                 moveDrivers(driver.body,floor.body,peer.body,mode,f);
             }
-            else if(driver.body) driveVolume(*driver.body,mode,f);
+            else if(prescribed && driver.body) driveVolume(*driver.body,mode,f);
             if(third && f==3) scene.scene->removeActor(*actors[2].body);
             if(third && f==7 && !scene.scene->addActor(*actors[2].body)) return false;
             if(third && f==11)
@@ -174,6 +189,7 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                 std::memcpy(data.data()+16*n,&b,24);
                 data[16*n+6]=a.body->getWakeCounter();
                 data[16*n+7]=a.body->isSleeping()?1.f:0.f;
+                if(dynamic) dynamicState(*driver.body,data.data()+72);
                 for(PxU32 j=0;j<words;++j)
                 {
                     const float err=PxAbs(data[j]-ref[j]);
@@ -212,7 +228,7 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
                 }
             }
         }
-        if(driverFilter && driver.body)
+        if((driverFilter || masked) && driver.body)
         {
             auto& volume=actors[0].body;
             filter.object=filterRigid(sdk,*volume,*driver.body,mode);
@@ -258,6 +274,16 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
     if(interior)
     {
         std::puts("Volume interior: 3072 tetrahedra, 40 CUDA frames, 466880 components passed");
+        return true;
+    }
+    if(compound)
+    {
+        std::puts("Volume compound: 5120 CUDA frames, 450560 components, two shapes, filters and reinsertion passed");
+        return true;
+    }
+    if(dynamic)
+    {
+        std::puts("Volume dynamic: 4096 CUDA frames, 360448 components, two-way impulses, sleep and active iteration counts passed");
         return true;
     }
     if(prescribed && !driverFilter)
@@ -337,9 +363,9 @@ static bool volumePartners(PxPhysics& sdk,vk::Context& ctx,const std::string& pa
 
 static bool volumeGuard(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
 {
-    for(PxU32 mode=0;mode<16;++mode)
+    for(PxU32 mode=0;mode<20;++mode)
     {
-        const bool overflow=(mode&2)!=0;
+        const bool overflow=(mode&2)!=0,dynamic=mode>=16;
         const VolumePartner kind=mode>=12?VolumePartner::SdfPair:mode>=8?VolumePartner::Field:mode>=4?VolumePartner::Mesh:VolumePartner::Plane;
         const PxU32 capacity=mode>=12?2u:mode>=8?34u:mode>=4?4u:3u;
         ParticleSceneMaterials::Dispatcher dispatcher;
@@ -355,6 +381,7 @@ static bool volumeGuard(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
         {
             PxScene* scene=nullptr;
             PxRigidStatic *floor=nullptr,*second=nullptr;
+            PxRigidDynamic* driver=nullptr;
             PxDeformableVolumeMesh* asset=nullptr;
             PxDeformableVolume* body=nullptr;
             PxVec4 *p=nullptr,*v=nullptr,*c=nullptr,*r=nullptr;
@@ -364,19 +391,28 @@ static bool volumeGuard(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
                 PX_RELEASE(body);
                 PX_RELEASE(asset);
                 PX_RELEASE(second);
+                PX_RELEASE(driver);
                 PX_RELEASE(floor);
                 PX_RELEASE(scene);
             }
         } t;
         t.scene=PxCreateVulkanScene(sdk,desc,ctx);
         if(!t.scene) return false;
-        if(mode>=12)
+        float before[16]={};
+        if(dynamic)
+        {
+            t.driver=volumeDynamic(sdk,*t.scene,4+(mode&1),true);
+            if(!t.driver) return false;
+            t.driver->setWakeCounter(.875f);
+            dynamicState(*t.driver,before);
+        }
+        else if(mode>=12)
         {
             if(!volumeObstacles(sdk,*t.scene,kind,mode&1,t.floor,t.second)) return false;
         }
         else t.floor=volumeGround(sdk,*t.scene,mode>=8?32:mode>=4?16:0,kind);
         t.body=PxCreateVulkanDeformableVolume(sdk,ctx);
-        if(!t.body || !t.floor || !attachPartner(sdk,*t.scene,*t.body,0,mode,t.asset)) return false;
+        if(!t.body || (!dynamic && !t.floor) || !attachPartner(sdk,*t.scene,*t.body,0,mode,t.asset)) return false;
         PxDeformableVolumeExt::allocateAndInitializeHostMirror(*t.body,nullptr,t.p,t.v,t.c,t.r);
         if(!t.p || !t.v || !t.c || !t.r) return false;
         initializeFloorBody(*t.body,mode&1,t.p,t.v,t.c,t.r);
@@ -393,12 +429,12 @@ static bool volumeGuard(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
             // A completed fetch can report a failed step. The error code
             // and callback must agree, and the published arrays stay intact.
             errors.expectedCode=PxErrorCode::eINTERNAL_ERROR;
-            errors.expected="deformable volume solve (status 16777216)";
+            errors.expected=dynamic?"coupled volume solve (status 16777216)":"deformable volume solve (status 16777216)";
             if(!t.scene->simulate(1.f/128.f) || !t.scene->fetchResults(true,&status) ||
                status!=PxErrorCode::eINTERNAL_ERROR || errors.expected || errors.failed) return false;
             errors.expectedCode=PxErrorCode::eINVALID_OPERATION;
         }
-        else
+        else if(!dynamic)
         {
             auto* mat=sdk.createMaterial(.3f,.2f,0.f);
             if(!mat) return false;
@@ -415,10 +451,10 @@ static bool volumeGuard(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
                 if(!driver.body || !driver.body->attachShape(*shape)) return false;
                 driver.body->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,true);
                 if(!t.scene->addActor(*driver.body)) return false;
-                errors.expected="Unsupported Vulkan kinematic geometry";
+                errors.expected="Unsupported Vulkan rigid geometry";
                 if(t.scene->simulate(1.f/128.f) || errors.expected || errors.failed) return false;
                 driver.body->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,false);
-                errors.expected="Vulkan mixed volume coupling";
+                errors.expected="Unsupported Vulkan rigid geometry";
                 if(t.scene->simulate(1.f/128.f) || errors.expected || errors.failed) return false;
             }
             shape->release();
@@ -427,7 +463,18 @@ static bool volumeGuard(PxPhysics& sdk,vk::Context& ctx,Errors& errors)
            std::memcmp(initial,t.p,64) || std::memcmp(initial+4,t.v,64) ||
            std::memcmp(initial+8,t.c,64) || std::memcmp(initial+12,t.r,64)) return false;
         if(!overflow && (!t.scene->simulate(1.f/128.f) || !t.scene->fetchResults(true,&status) || status)) return false;
+        if(dynamic)
+        {
+            float after[16];
+            dynamicState(*t.driver,after);
+            if(overflow)
+            {
+                if(std::memcmp(before,after,sizeof(before))) return false;
+            }
+            else if(!PxIsFinite(after[7]) || !(after[7]<0) || !(after[13]<before[13])) return false;
+        }
     }
+    std::puts("Volume dynamic capacity: two contacts, exact fit and overflow without partial publication passed");
     std::puts("Volume SDF capacity: 2 contacts, exact fit, overflow and publication passed");
     std::puts("Volume mesh and field capacity: 4 and 34 contacts, exact fit, overflow and publication passed");
     std::puts("Volume plane capacity: exact fit, overflow, publication and reversible preflight passed");

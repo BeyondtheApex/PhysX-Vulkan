@@ -109,6 +109,7 @@ public:
     // TGS position iterations follow step(). Subsequent velocity
     // iterations solve again at the substep dt without advancing time.
     bool solveElastic(bool velocityIteration=false);
+    bool resume(VkCommandBuffer commands,const VolumeTime& time);
     bool step();
     bool applyExternal();
     bool applyDeformation();

@@ -8,6 +8,7 @@
 #include "geometry/PxHeightFieldGeometry.h"
 #include "NpDeformableVolume.h"
 #include "NpScene.h"
+#include "NpRigidDynamic.h"
 #include "NpShape.h"
 #include "ScGpuActorSim.h"
 #include "ScShapeInteraction.h"
@@ -149,7 +150,7 @@ struct SceneVolumes::Frame : public PxUserAllocated
     bool needsUpload=true;
     PxU64 filterRevision=0;
     VolumeTime time={};
-    PxU32 pos=0,vel=0,mask=0;
+    PxU32 mask=0;
     float wake=0;
     bool initialized=false,disableSleep=false;
 
@@ -198,11 +199,9 @@ struct SceneVolumes::Frame : public PxUserAllocated
         return true;
     }
 
-    bool record(VkCommandBuffer cmd,NpScene& scene,bool tgs,bool forces,float dt,PxU32 positions,PxU32 velocities)
+    bool record(VkCommandBuffer cmd,NpScene& scene,bool tgs,bool forces,float dt,PxU32 pos)
     {
         const auto& core=actor.getCore().getCore();
-        pos=positions;
-        vel=velocities;
         if(!pos) return false;
         const auto gravity=scene.getScScene().getGravity();
         Dy::BiasCoefficientCollection bias;
@@ -347,6 +346,7 @@ struct SceneVolumes::Frame : public PxUserAllocated
 
 SceneVolumes::~SceneVolumes()
 {
+    PX_DELETE(bridge);
     PX_DELETE(pairs);
     for(auto* frame:frames) PX_DELETE(frame);
 }
@@ -415,6 +415,14 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
     shapes.clear();
     broad=count>1 || scene.getNbActors(PxActorTypeFlag::eRIGID_STATIC|PxActorTypeFlag::eRIGID_DYNAMIC)!=0;
     pos=vel=0;
+    dynamic=exchange=false;
+    for(const auto* actor:scene.getVulkanDynamics())
+    {
+        const auto& core=actor->getCore();
+        if((core.getActorFlags()&PxActorFlag::eDISABLE_SIMULATION) || (core.getFlags()&PxRigidBodyFlag::eKINEMATIC)) continue;
+        dynamic=true;
+        break;
+    }
     if(!count || !actors) return false;
     for(PxU32 i=0;i<count;++i)
     {
@@ -437,7 +445,7 @@ bool SceneVolumes::capture(NpScene& scene,PxDeformableVolume* const* actors,PxU3
     {
         auto& f=*frames[i];
         f.actor.vulkan().batchIndex=i;
-        if(!f.record(stream.cmd,scene,tgs,substeps,dt,pos,vel)) return reject("volume prediction failed.");
+        if(!f.record(stream.cmd,scene,tgs,substeps,dt,pos)) return reject("volume prediction failed.");
         if(broad) f.readPrediction(stream.cmd);
     }
     if(broad)
@@ -489,13 +497,19 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll,Scene
                         const auto id=other.getActor().getNodeIndex();
                         if(id.index()>=islandSim.getNbNodes() || other.getActor().getActorType()!=PxActorType::eRIGID_DYNAMIC) return false;
                         const auto* body=static_cast<PxsRigidBody*>(islandSim.getObject(id,IG::Node::eRIGID_BODY_TYPE));
-                        if(!body || !(body->getCore().mFlags&PxRigidBodyFlag::eKINEMATIC)) return false;
+                        if(!body) return false;
                         driverKey=reinterpret_cast<size_t>(other.getActor().getPxActor());
                         if(!driverKey) return false;
                         const auto& c=body->getCore();
                         bias=PxMax(bias,c.maxPenBias);
                         motion.center=c.body2World.p;
-                        motion.locks=PxU32(c.lockFlags);
+                        if(c.mFlags&PxRigidBodyFlag::eKINEMATIC) motion.locks=PxU32(c.lockFlags);
+                        else
+                        {
+                            if(!dynamic || id.index()>=0x80000000u || !islandSim.getNode(id).isActive()) return false;
+                            exchange=true;
+                            motion.locks=0x80000000u|id.index();
+                        }
                         motion.linear=c.linearVelocity;
                         motion.angular=c.angularVelocity;
                     }
@@ -581,38 +595,89 @@ bool SceneVolumes::collect(IG::SimpleIslandManager& manager,PxsContext& ll,Scene
     return true;
 }
 
+bool SceneVolumes::beginIterations(VkCommandBuffer cmd,VolumeIsland* island)
+{
+    target=cmd;
+    if(!shapes.empty() || !edges.empty())
+    {
+        if(!pairs) pairs=PX_NEW(VolumePairs)(frames[0]->pass.ctx);
+        if(!pairs || !pairs->prepare(cmd,bodies.begin(),bodies.size(),edges,capacity,frames[0]->time,shapes,rigidCapacity,island)) return false;
+    }
+    return true;
+}
+
+bool SceneVolumes::iterate(PxU32 i)
+{
+    for(auto* frame:frames)
+    {
+        if(i<pos && frame->time.positionIterations && !frame->pass.step()) return false;
+        if(!frame->pass.solveElastic(i>=pos)) return false;
+    }
+    if(!shapes.empty())
+    {
+        if(exchange) bridge->snapshot();
+        pairs->solveRigid(target,bodies.begin(),bodies.size(),i>0 && i<=frames[0]->time.positionIterations);
+        if(exchange) bridge->apply();
+        for(auto* frame:frames) if(!frame->pass.applyExternal()) return false;
+    }
+    for(auto* frame:frames) if(!frame->contacts.solve(i==0)) return false;
+    if(!edges.empty() && !pairs->solve(target,bodies.begin(),bodies.size(),i==0)) return false;
+    for(auto* frame:frames)
+        if((!edges.empty() || frame->contacts.enabled()) && !frame->pass.applyExternal()) return false;
+    return true;
+}
+
+bool SceneVolumes::finishIterations()
+{
+    for(auto* frame:frames) if(!frame->finalize()) return false;
+    if((!shapes.empty() || !edges.empty()) && frames.size()>1) pairs->report(target,frames[0]->report);
+    return true;
+}
+
+bool SceneVolumes::couple(TgsBodies& solver,PxU32 positions,PxU32 velocities,bool forces)
+{
+    if(!broad || !prepared || inFlight || pos>positions || vel>velocities || positions>255 || velocities>255) return false;
+    // Prediction and contact mapping use the whole frame. Only now do
+    // we know which rigid bodies woke up during island generation.
+    pos=positions;
+    vel=velocities;
+    Dy::BiasCoefficientCollection bias;
+    const bool tgs=frames[0]->time.positionIterations!=0;
+    bias.set(true,tgs,pos);
+    if(exchange)
+    {
+        if(!bridge) bridge=PX_NEW(VolumeIsland)(solver.ctx);
+        if(!bridge || !bridge->prepare(solver)) return false;
+    }
+    for(auto* frame:frames)
+    {
+        auto& time=frame->time;
+        time.positionIterations=tgs?pos:0;
+        time.velocityScale=tgs?bias.particlesAndDeformables:1.f;
+        if(!frame->pass.resume(solver.cmd,time)) return false;
+        frame->stress.resume(solver.cmd);
+        frame->contacts.resume(solver.cmd,time);
+    }
+    if(!beginIterations(solver.cmd,exchange?bridge:nullptr)) return false;
+    inFlight=true;
+    return solver.solveContactIsland(pos,vel,forces,nullptr,this);
+}
+
 bool SceneVolumes::run(PxU32& error)
 {
     if(!prepared) return true;
     prepared=false;
     auto& stream=frames[0]->pass;
     const bool rigid=!shapes.empty(),coupled=rigid || !edges.empty();
-    if(broad && !stream.begin()) return false;
-    if(coupled)
+    if(!inFlight)
     {
-        if(!pairs) pairs=PX_NEW(VolumePairs)(stream.ctx);
-        if(!pairs || !pairs->prepare(stream.cmd,bodies.begin(),bodies.size(),edges,capacity,frames[0]->time,shapes,rigidCapacity)) return false;
+        if(exchange || (broad && !stream.begin())) return false;
+        if(!beginIterations(stream.cmd,nullptr)) return false;
+        for(PxU32 i=0;i<pos+vel;++i)
+            if(!iterate(i)) return false;
+        if(!finishIterations() || !stream.finish()) return false;
     }
-    for(PxU32 i=0;i<pos+vel;++i)
-    {
-        for(auto* frame:frames)
-        {
-            if(i<pos && frame->time.positionIterations && !frame->pass.step()) return false;
-            if(!frame->pass.solveElastic(i>=pos)) return false;
-        }
-        if(rigid)
-        {
-            pairs->solveRigid(stream.cmd,bodies.begin(),bodies.size(),i>0 && i<=frames[0]->time.positionIterations);
-            for(auto* frame:frames) if(!frame->pass.applyExternal()) return false;
-        }
-        for(auto* frame:frames) if(!frame->contacts.solve(i==0)) return false;
-        if(!edges.empty() && !pairs->solve(stream.cmd,bodies.begin(),bodies.size(),i==0)) return false;
-        for(auto* frame:frames)
-            if((!edges.empty() || frame->contacts.enabled()) && !frame->pass.applyExternal()) return false;
-    }
-    for(auto* frame:frames) if(!frame->finalize()) return false;
-    if(coupled && frames.size()>1) pairs->report(stream.cmd,frames[0]->report);
-    if(!stream.finish()) return false;
+    inFlight=false;
     if(pairs && !pairs->completeRigid(rigid)) return false;
     if(coupled)
     {

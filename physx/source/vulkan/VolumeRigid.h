@@ -7,6 +7,7 @@
 
 namespace physx { namespace vk {
 class SceneSDF;
+class VolumeIsland;
 class VolumeRigid final : public ComputePass
 {
 public:
@@ -14,7 +15,7 @@ public:
     struct Motion
     {
         PxVec3 center;
-        PxU32 locks;
+        PxU32 locks; // bit 31 selects a dynamic solver node in the lower 31 bits
         PxVec3 linear;
         PxU32 filterStart;
         PxVec3 angular;
@@ -35,11 +36,11 @@ public:
         size_t driverKey;
         Motion motion;
     };
-    explicit VolumeRigid(Context& context):ComputePass(context),solver(context),spheres(context),capsules(context),boxes(context),hulls(context),
+    explicit VolumeRigid(Context& context):ComputePass(context),solver(context),dynamicSolver(context),spheres(context),capsules(context),boxes(context),hulls(context),
         terrain(context),fieldsPass(context),cache(context) {}
     ~VolumeRigid() { contacts.destroy(device); }
     bool prepare(VkCommandBuffer,const Buffer&,const Buffer&,const Buffer&,const VolumeResponse::Push&,
-                 const PxArray<Shape>&,PxU32 capacity);
+                 const PxArray<Shape>&,PxU32 capacity,VolumeIsland*);
     void solve(VkCommandBuffer,bool advance);
     bool complete(bool used);
 private:
@@ -55,7 +56,8 @@ private:
         PxU32 hull;
         PxVec4 scaleRotation;
     } args={};
-    ComputePass solver,spheres,capsules,boxes,hulls,terrain,fieldsPass;
+    bool coupled=false;
+    ComputePass solver,dynamicSolver,spheres,capsules,boxes,hulls,terrain,fieldsPass;
     SceneMeshes cache;
     SceneSDF* atlas=nullptr;
     bool indirect=false,terrainActive=false;

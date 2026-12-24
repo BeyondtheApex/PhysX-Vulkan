@@ -19,6 +19,7 @@ public:
     static PxU64 outputBytes(PxU32 count) { return 56ull*count; }
     bool predict(VkCommandBuffer,PxU32 count,PxU32 vertices,PxU32 offset,
                  const Buffer& input,const Buffer& state,const Buffer& candidate,const Buffer& status);
+    void resume(VkCommandBuffer commands) { recording=commands; }
     bool evaluate(PxU32 offset);
 };
 } }

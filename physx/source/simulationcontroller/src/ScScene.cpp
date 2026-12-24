@@ -6,6 +6,7 @@
 #include "ScScene.h"
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "vulkan/SceneDynamics.h"
+#include "vulkan/BroadPhase.h"
 #endif
 #include "BpBroadPhase.h"
 #include "ScConstraintCore.h"
@@ -239,6 +240,12 @@ namespace
 	
 		virtual void updateScBodyAndShapeSim(PxBaseTask* continuation)	PX_OVERRIDE
 		{
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+			// A failed Vulkan step has no validated body output. Scheduling
+			// post-integration would publish a stale solverWakeCounter.
+			if(mScene->isUsingVulkanDynamics() && vk::hasBroadPhaseError(*mScene->getAABBManager()->getBroadPhase()))
+				return;
+#endif
 			PxsContext* contextLL = mScene->getLowLevelContext();
 			IG::SimpleIslandManager* islandManager = mScene->getSimpleIslandManager();
 			Dy::Context* dynamicContext = mScene->getDynamicsContext();

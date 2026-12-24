@@ -134,6 +134,7 @@ def main():
                       ("volume-hull-pair-v1.ref", 147456),
                       ("volume-mesh-v1.ref", 442368), ("volume-field-v1.ref", 442368),
                       ("volume-kinematic-v1.ref", 1474560),
+                      ("volume-dynamic-v1.ref", 1441792), ("volume-compound-v1.ref", 1802240),
                       ("volume-driver-filter-v1.ref", 589824), ("volume-driver-field-mask-v1.ref", 36864),
                       ("volume-interior-v1.ref", 1867520), ("volume-sdf-v1.ref", 589824),
                       ("volume-sdf-pair-v1.ref", 147456), ("volume-sdf-material-v1.ref", 147456),
@@ -144,7 +145,7 @@ def main():
                       ("volume-grid-stress-v1.ref", 7077888)):
         if files["ref/" + key].stat().st_size != size:
             raise SystemExit("Incomplete CUDA grid trace: " + key)
-    manifest = {"format": 41, "base": BASE, "candidate": candidate,
+    manifest = {"format": 42, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

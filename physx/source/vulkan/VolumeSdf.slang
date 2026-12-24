@@ -7,6 +7,18 @@
 #include "VolumeTransform.slangh"
 #include "SDF.slangh"
 
+// PxTransform::getInverse rotates the translation with rotateInv,
+// then applies the conjugate quaternion to each world vertex. Keep
+// the two cross products in their respective contraction orders.
+float3 inverseVertex(float4 q,float3 world)
+{
+    float3 v=2.f*world;
+    precise float w2=fma(q.w,q.w,-.5f);
+    precise float3 term=wedge(v,q.xyz)*q.w;
+    precise float3 base=fma(v,w2.xxx,term);
+    return fma(q.xyz,inner(q.xyz,v).xxx,base);
+}
+
 float3 unit(float3 v)
 {
     float length2=sq(v);
@@ -94,7 +106,7 @@ void main(uint3 index:SV_DispatchThreadID)
     [unroll] for(uint j=0;j<4;++j)
     {
         float3 world=t.v[j];
-        v[j]=rotateCore(p.rotation,2.f*world,true)+shift;
+        v[j]=inverseVertex(p.rotation,world)+shift;
     }
     float3 center=(v[0]+v[1]+v[2]+v[3])*.25f;
     float3 scale=p.extents,inv=1.f/scale;

@@ -7,7 +7,7 @@ namespace physx { namespace vk {
 class SceneArticulations;
 // Drive the same PGS/TGS frame as rigid contacts and joints. The caller
 // owns the upload and fence, as for ParticleBatch. The table is scratch.
-class ParticleIsland final : private ParticleIterations
+class ParticleIsland final : private IslandIterations
 {
     friend struct SceneParticles;
     ComputePass pass;

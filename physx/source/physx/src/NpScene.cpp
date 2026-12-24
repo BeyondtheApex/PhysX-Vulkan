@@ -3008,10 +3008,8 @@ bool NpScene::simulateOrCollide(PxReal elapsedTime, PxBaseTask* completionTask, 
 				{
 					if(actor->getCore().getActorFlags() & PxActorFlag::eDISABLE_SIMULATION)
 						continue;
-					if(!(actor->getCore().getFlags() & PxRigidBodyFlag::eKINEMATIC))
-						return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Vulkan mixed volume coupling is not connected.");
 					if(!supportsShapes(actor))
-						return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported Vulkan kinematic geometry for deformable volumes.");
+						return outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "Unsupported Vulkan rigid geometry for deformable volumes.");
 				}
 				if(!vk::captureVolume(*mScene.getDynamicsContext(),*this,mDeformableVolumes.getEntries(),
                                       mDeformableVolumes.size(),elapsedTime)) return false;

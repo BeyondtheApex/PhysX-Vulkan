@@ -100,6 +100,7 @@ public:
         if(initialized) vkCmdCopyBuffer(cmd,published.handle,dst.handle,1,&copy);
         else vkCmdFillBuffer(cmd,dst.handle,offset,copy.size,0);
     }
+    void resume(VkCommandBuffer cmd) { if(active) pass.resume(cmd); }
     bool evaluate(const VolumeLayout& l) { return !active || pass.evaluate(2*l.vertices); }
     void publish(VkCommandBuffer cmd)
     {

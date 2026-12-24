@@ -172,7 +172,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     const bool substeps,pgs,frictionEveryIteration;
     const bool reportAccelerations;
     bool reportsReady=false;
-    bool ready=false,volumeOnly=false;
+    bool ready=false,volumeOnly=false,volumeCompleted=false;
     enum Index { Input,PoseUpload,Poses,Contacts,Changes,Reports,NpStatus,Source,Velocities,Refs,
                  Active,Bodies,Status,Rows,Cache,OldCache,Impulses,ThresholdWork,ThresholdPacket,
                  MeshMaterials,MeshScratch,MeshReadback,MeshOutput,OldMesh,MeshChanges,
@@ -346,7 +346,7 @@ public:
         if(hasBroadPhaseError(bp)) return;
         // Kinematics with rigid contacts need regular narrow phase. Reused
         // rigid scenes still have to drain their normal contact state.
-        volumeOnly=!ready && volumes.hasFrame() && !particles.systems.size() && !managers.mContactManagerMapping.size();
+        volumeOnly=!ready && volumes.hasFrame() && !volumes.hasDynamics() && !particles.systems.size() && !managers.mContactManagerMapping.size();
         if(volumeOnly) return;
         if(!ready)
         {
@@ -363,6 +363,7 @@ public:
         getForceChangedThresholdStream().clear();
         reportsReady=false;
         if(hasBroadPhaseError(bp)) { particles.cancel(); return; }
+        volumeCompleted=false;
         mDt=dt;
         mInvDt=1.f/dt;
         mGravity=gravity;
@@ -380,7 +381,7 @@ public:
         }
         else if(!ready || !solve()) { particles.cancel(); fail("rigid island"); return; }
         PxU32 volumeError=0;
-        if((volumes.hasFrame() && !volumes.collect(mIslandManager,ll,sdf)) || !volumes.run(volumeError)) { particles.cancel(); fail("deformable volume solve",volumeError); return; }
+        if(!volumeCompleted && ((volumes.hasFrame() && !volumes.collect(mIslandManager,ll,sdf)) || !volumes.run(volumeError))) { particles.cancel(); fail("deformable volume solve",volumeError); return; }
         if(particles.systems.size() && (!particles.contacts || particles.predicted))
         {
             PxU32 error=0;
@@ -977,6 +978,7 @@ bool SceneDynamics::solve()
     // CUDA shares the largest iteration counts across all active objects.
     PxU32& pos=particles.positions;
     PxU32& vel=particles.velocities;
+    volumes.iterations(pos,vel);
     if(sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE))
     {
         const auto* nodes=sim.getActiveNodes(IG::Node::eRIGID_BODY_TYPE);
@@ -1370,7 +1372,11 @@ bool SceneDynamics::solve()
     {
         if(!solver.initialize(p,buffers[Velocities],buffers[Refs],buffers[Active],buffers[Bodies],buffers[Status],
                               pack(mGravity,step),mInvDt,cs,raw,&frame,mixed?articulations.iterations()->pass:nullptr,mixed)) return false;
-        if(particles.contacts)
+        if(volumes.hasDynamics())
+        {
+            if(!volumes.collect(mIslandManager,ll,sdf) || !volumes.couple(solver,pos,vel,substeps)) return false;
+        }
+        else if(particles.contacts)
         {
             if(!particles.couple(solver,buffers[ParticleLeaves],buffers[Status],mGravity,mDt,!pgs,substeps,
                                  capacity,total,articulations,nullptr,frictionEveryIteration)) return false;
@@ -1449,6 +1455,12 @@ bool SceneDynamics::solve()
     if(!articulations.validate()) { fail("articulation",articulations.status()); return false; }
     for(PxU32 lane:linked.jointLanes)
         if(!SceneJoints::valid(linkRecords+lane*(sizeof(TgsFrictionCache)/4),0,lane)) return false;
+    if(volumes.pending())
+    {
+        PxU32 error=0;
+        if(!volumes.run(error)) { fail("coupled volume solve",error); return false; }
+        volumeCompleted=true;
+    }
     if(const PxU32 error=sceneShapes.publish()) { fail("integrated shape validation",error); return false; }
     // The device assigns padded lane IDs. Keep the cache itself on device,
     // and use the returned permutation for next frame's history references.

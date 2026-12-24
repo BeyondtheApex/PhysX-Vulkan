@@ -52,26 +52,28 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
     auto* scene=sdk.createScene(desc);
     if(!scene) return false;
     PxRigidStatic *floor=nullptr,*ball=nullptr;
+    const bool compound=kind==VolumePartner::Compound;
+    const bool dynamic=kind==VolumePartner::Dynamic || compound;
     const bool mask=kind==VolumePartner::DriverMask;
     if(mask) mode+=48;
     const bool driverFilter=kind==VolumePartner::DriverFilter || mask;
     const bool prescribed=kind==VolumePartner::Kinematic || driverFilter;
-    PxRigidDynamic* driver=prescribed?volumeDriver(sdk,*scene,driverFilter?(mode/8)*16:mode):nullptr;
+    PxRigidDynamic* driver=dynamic?volumeDynamic(sdk,*scene,mode,compound):prescribed?volumeDriver(sdk,*scene,driverFilter?(mode/8)*16:mode):nullptr;
     PxRigidDynamic* peer=nullptr;
     if(driverFilter && !volumeCompanion(sdk,*scene,mode,floor,peer)) return false;
-    if(prescribed?!driver:!volumeObstacles(sdk,*scene,kind,mode,floor,ball)) return false;
+    if((prescribed || dynamic)?!driver:!volumeObstacles(sdk,*scene,kind,mode,floor,ball)) return false;
     const PxU32 count=rigid?1:2;
     Partner actors[2]={};
     for(PxU32 i=0;i<count;++i)
     {
         auto& a=actors[i];
         a.body=sdk.createDeformableVolume(gpu);
-        if(!a.body || !attachPartner(sdk,*scene,*a.body,i,(dense || prescribed)?mode%2:mode,a.asset,dense)) return false;
+        if(!a.body || !attachPartner(sdk,*scene,*a.body,i,(dense || prescribed || dynamic)?mode%2:mode,a.asset,dense)) return false;
         if(prescribed && mode>=128) a.body->setSolverIterationCounts(5,2);
         PxDeformableVolumeExt::allocateAndInitializeHostMirror(*a.body,&gpu,a.p,a.v,a.c,a.r);
         if(!a.p || !a.v || !a.c || !a.r) return false;
         if(dense) initializePartner(*a.body,0,0,a.p,a.v,a.c,a.r);
-        else if(rigid) initializeFloorBody(*a.body,(filtered || prescribed)?mode&1:mode,a.p,a.v,a.c,a.r);
+        else if(rigid) initializeFloorBody(*a.body,(filtered || prescribed || dynamic)?mode&1:mode,a.p,a.v,a.c,a.r);
         else initializePartner(*a.body,i,mode,a.p,a.v,a.c,a.r);
     }
     PxDeformableElementFilter* filter=nullptr;
@@ -89,6 +91,7 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
         filter=filterRigid(sdk,*actors[0].body,*target,mode);
         if(!filter) return false;
     }
+    if(compound && mode>=80 && !(filter=filterRigid(sdk,*actors[0].body,*driver,mode))) return false;
     if(filtered && !(filter=filterRigid(sdk,*actors[0].body,*floor,mode))) return false;
     if(!rigid && mode>=16 && !(filter=filterPartners(sdk,*actors[0].body,*actors[1].body,mode))) return false;
     for(PxU32 f=0;f<(dense?4u:32u);++f)
@@ -101,10 +104,17 @@ bool run(PxPhysics& sdk,PxCudaContextManager& gpu,PxCpuDispatcher& dispatch,PxU3
         if(field && f==4) field->setFlag(PxShapeFlag::eSIMULATION_SHAPE,true);
         if(f==4) PX_RELEASE(filter);
         if(driverFilter) moveDrivers(driver,floor,peer,mode,f);
-        else if(driver) driveVolume(*driver,mode,f);
+        else if(prescribed && driver) driveVolume(*driver,mode,f);
         PxU32 status=0;
         if(!scene->simulate(1.f/128.f) || !scene->fetchResults(true,&status) || status) return false;
         for(PxU32 i=0;i<count;++i) if(!actors[i].write(gpu,out,dense?729:4)) return false;
+        if(dynamic)
+        {
+            float state[16];
+            dynamicState(*driver,state);
+            for(float value:state) if(!PxIsFinite(value)) return false;
+            if(std::fwrite(state,sizeof(state),1,out)!=1) return false;
+        }
         if(rigid) continue;
         if(!f || (mode>=16 && f==4)) std::printf("mode %u target %.8g tip %.8g\n",mode,actors[0].v[0].z,actors[1].v[0].z);
     }

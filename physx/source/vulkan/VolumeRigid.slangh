@@ -14,7 +14,11 @@ struct Push
 };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint> data;
+#ifdef PX_VOLUME_DYNAMIC
+[[vk::binding(1,0)]] RWStructuredBuffer<uint4> state;
+#else
 [[vk::binding(1,0)]] StructuredBuffer<uint4> state;
+#endif
 [[vk::binding(3,0)]] RWStructuredBuffer<uint4> contacts;
 #ifdef PX_VOLUME_TERRAIN
 #ifdef PX_VOLUME_SDF
@@ -76,7 +80,7 @@ void mapRigid(uint at,uint face,float3 x,float3 normal,float dist,float rest,flo
     contacts[at+2]=asuint(float4(normal,pen));
     // Use the remaining accumulator lanes for the world-space moment arm.
     float3 arm=0;
-    if(motion!=0) arm=x-asfloat(contacts[motion].xyz);
+    if(motion!=0) arm=(contacts[motion].w&0x80000000u)!=0?x:x-asfloat(contacts[motion].xyz);
     contacts[at+3]=uint4(0,asuint(arm));
 }
 

@@ -138,6 +138,12 @@ public:
         return detect.detect(cmd,tree,data,contacts,query) && response.prepare(cmd,model,next,work,contacts,params);
     }
     bool enabled() const { return active; }
+    void resume(VkCommandBuffer cmd,const VolumeTime& time)
+    {
+        if(!active) return;
+        const float step=time.dt/float(time.positionIterations?time.positionIterations:1);
+        response.resume(cmd,step,time.velocityScale/step);
+    }
     bool solve(bool first) { return !active || response.solve(first); }
     void report(VkCommandBuffer cmd,Buffer& dst) const
     {

@@ -152,6 +152,18 @@ bool VolumeMotion::prepare(VkCommandBuffer commands,const VolumeLayout& l,const 
     return embed();
 }
 
+bool VolumeMotion::resume(VkCommandBuffer commands,const VolumeTime& time)
+{
+    if(!commands || !target || ready || advanced || time.dt!=p.dt || time.positionIterations>255 ||
+       (time.positionIterations!=0)!=((p.flags&1)!=0)) return false;
+    target=commands;
+    remaining=time.positionIterations;
+    p.step=p.dt/float(remaining?remaining:1);
+    p.velocityScale=time.velocityScale;
+    ep.invStep=1.f/p.step;
+    return p.step>0 && std::isfinite(ep.invStep);
+}
+
 bool VolumeMotion::step()
 {
     if(!target || !remaining || ready) return false;

@@ -76,7 +76,7 @@ static PxDeformableElementFilter* filterPartners(PxPhysics& sdk,PxDeformableVolu
     return sdk.createDeformableElementFilter(filter);
 }
 
-enum class VolumePartner { Volume,Plane,Sphere,Mixed,Filtered,Capsule,Box,Hull,HullPair,Mesh,Field,Interior,Sdf,SdfPair,Kinematic,DriverFilter,DriverMask };
+enum class VolumePartner { Volume,Plane,Sphere,Mixed,Filtered,Capsule,Box,Hull,HullPair,Mesh,Field,Interior,Sdf,SdfPair,Kinematic,DriverFilter,DriverMask,Dynamic,Compound };
 
 struct VolumeCase
 {
@@ -103,6 +103,8 @@ static constexpr VolumeCase volumeCases[]={
     {"kinematic","volume-kinematic-v1.ref",160,true},
     {"driverfilter","volume-driver-filter-v1.ref",64,true},
     {"drivermask","volume-driver-field-mask-v1.ref",4,true},
+    {"dynamic","volume-dynamic-v1.ref",128,true},
+    {"compound","volume-compound-v1.ref",160,true},
 };
 
 #include "CookPrism.h"
@@ -271,6 +273,59 @@ static PxShape* volumeObstacleShape(PxPhysics& sdk,PxU32 mode,VolumePartner kind
     else if(!terrain && !sdf && mode>=16) shape->setLocalPose(PxTransform(PxVec3(.001953125f,0,0),PxQuat(-.375f,PxVec3(0,1,0))));
     shape->setRestOffset(.00390625f);
     return shape;
+}
+
+static PxRigidDynamic* volumeDynamic(PxPhysics& sdk,PxScene& scene,PxU32 mode,bool compound)
+{
+    if(compound) mode%=80;
+    const VolumePartner kinds[]={VolumePartner::Sphere,VolumePartner::Capsule,VolumePartner::Box,
+                                 VolumePartner::Hull,VolumePartner::Sdf};
+    // Five geometries, then contact wakeup and two remote groups.
+    // The remote body's iteration counts matter only while it is active.
+    const PxU32 geometry=mode<80?mode/16:mode<96?0:((mode-96)>>1)%5;
+    auto* shape=volumeObstacleShape(sdk,0,kinds[geometry]);
+    if(!shape) return nullptr;
+    const PxU32 variant=(mode>>1)&7;
+    auto* body=sdk.createRigidDynamic(PxTransform(PxIdentity));
+    if(body)
+    {
+        body->setMass(variant==1?1.f:8.f);
+        body->setMassSpaceInertiaTensor(variant==0?PxVec3(0):PxVec3(.75f,1.25f,1.5f));
+        if(variant>=2)
+            body->setCMassLocalPose(PxTransform(PxVec3(-.125f,2.25f,.125f),
+                variant>=4?PxQuat(.25f,PxVec3(0,0,1)):PxQuat(PxIdentity)));
+        body->setActorFlag(PxActorFlag::eDISABLE_GRAVITY,variant!=3);
+        if(variant>=3) body->setLinearVelocity(PxVec3(.125f,-.125f,.0625f));
+        if(variant>=4) body->setAngularVelocity(PxVec3(.125f,.25f,-.5f));
+        if(variant==5) body->setRigidDynamicLockFlags(PxRigidDynamicLockFlag::eLOCK_LINEAR_Z|PxRigidDynamicLockFlag::eLOCK_ANGULAR_X);
+        if(variant==6) body->setMaxDepenetrationVelocity(.0625f);
+        if(variant==7) body->setSolverIterationCounts(10,2);
+        PxShape* second=nullptr;
+        if(compound)
+        {
+            second=volumeObstacleShape(sdk,0,VolumePartner::Sphere);
+            if(second) second->setLocalPose(PxTransform(PxVec3(-.25f,2.5f,.125f)));
+        }
+        if(!body->attachShape(*shape) || (compound && (!second || !body->attachShape(*second))) ||
+           !scene.addActor(*body)) PX_RELEASE(body);
+        PX_RELEASE(second);
+    }
+    shape->release();
+    if(body && mode>=96)
+    {
+        body->setGlobalPose(PxTransform(PxVec3(32,0,0)));
+        body->setSolverIterationCounts(16,4);
+    }
+    if(body && mode>=80 && mode<112) body->putToSleep();
+    return body;
+}
+static void dynamicState(const PxRigidDynamic& body,float* dst)
+{
+    const auto pose=body.getGlobalPose();
+    const auto v=body.getLinearVelocity(),w=body.getAngularVelocity();
+    const float values[]={pose.p.x,pose.p.y,pose.p.z,pose.q.x,pose.q.y,pose.q.z,pose.q.w,
+        v.x,v.y,v.z,w.x,w.y,w.z,body.getWakeCounter(),body.isSleeping()?1.f:0.f,body.getMass()};
+    std::memcpy(dst,values,sizeof(values));
 }
 
 static PxRigidDynamic* volumeDriver(PxPhysics& sdk,PxScene& scene,PxU32 mode)

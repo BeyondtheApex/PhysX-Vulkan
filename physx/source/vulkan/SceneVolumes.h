@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "VolumePairs.h"
+#include "VolumeIsland.h"
 
 namespace physx {
 class NpDeformableVolume;
@@ -12,7 +13,7 @@ namespace vk {
 
 // A volume owns its public arrays. The scene owns the persistent rotations,
 // deformation work space and submission resources while the body is active.
-class SceneVolumes
+class SceneVolumes : private IslandIterations
 {
     struct Frame;
     PxArray<Frame*> frames;
@@ -21,7 +22,13 @@ class SceneVolumes
     PxArray<VolumeRigid::Shape> shapes;
     VolumePairs* pairs=nullptr;
     PxU32 pos=0,vel=0,capacity=0;
-    bool prepared=false,broad=false;
+    bool prepared=false,broad=false,dynamic=false,inFlight=false,exchange=false;
+    VolumeIsland* bridge=nullptr;
+    VkCommandBuffer target=VK_NULL_HANDLE;
+    bool beginIterations(VkCommandBuffer,VolumeIsland*);
+    void beforeInternal() override {}
+    bool iterate(PxU32) override;
+    bool finishIterations() override;
     PxU32 rigidCapacity=0;
     bool attach(NpScene&,NpDeformableVolume&);
 public:
@@ -33,6 +40,13 @@ public:
     void remove(NpDeformableVolume& actor);
     bool collect(IG::SimpleIslandManager&,PxsContext&,SceneSDF&);
     bool capture(NpScene&,PxDeformableVolume* const*,PxU32,bool tgs,bool substeps,float dt);
+    bool hasDynamics() const { return prepared && dynamic; }
+    bool pending() const { return inFlight; }
+    void iterations(PxU32& positions,PxU32& velocities) const
+    {
+        if(hasDynamics()) { positions=PxMax(positions,pos); velocities=PxMax(velocities,vel); }
+    }
+    bool couple(TgsBodies&,PxU32 positions,PxU32 velocities,bool forces);
     bool run(PxU32& error);
 };
 } }

@@ -341,7 +341,7 @@ bool SceneArticulations::recordBegin(VkCommandBuffer cmd)
     return deferred || pass.recordScene(cmd);
 }
 
-bool SceneArticulations::recordStandalone(VkCommandBuffer cmd,PxU32 pos,PxU32 vel,bool frictionEveryIteration,ParticleIterations* particles)
+bool SceneArticulations::recordStandalone(VkCommandBuffer cmd,PxU32 pos,PxU32 vel,bool frictionEveryIteration,IslandIterations* particles)
 {
     if(owners.empty()) return true;
     float elapsed=0;
