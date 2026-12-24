@@ -182,15 +182,77 @@ def check_lifetime(path):
 
 
 
+def check_driver(path):
+    peak = 0
+    with path.open("rb") as src:
+        for mode in range(4):
+            for edit in range(8):
+                rows = read(src, 63)
+                key = mode, edit
+                require(all(row[47] == row[62] == 1 for row in rows[3:7]), (key, "island did not sleep"))
+                require(rows[7][47] == 0, (key, "cloth did not wake"))
+                if edit in (1, 7):
+                    require(all(row[6] == row[50] == 0 for row in rows), (key, "unexpected Z motion"))
+                elif edit in (0, 6):
+                    require(rows[7][6] > 0, (key, "direct cloth wake delayed"))
+                else:
+                    require(rows[7][6] == 0 and rows[8][6] > 0, (key, "unexpected active-list timing"))
+                if edit == 0:
+                    require(rows[7][50] < 0, (key, "missing attachment reaction"))
+                if edit == 5:
+                    # Prescribed kinematic targets supply external momentum.
+                    continue
+                for f, row in enumerate(rows[7:], 7):
+                    target = .75 * .125 if edit == 2 else 0
+                    pz = sum(row[k] for k in (18, 22, 26)) + .75 * row[57]
+                    peak = max(peak, abs(pz - target))
+                    require(abs(pz - target) <= 1e-5, (key, f, "unbalanced Z momentum"))
+        require(src.tell() == 129024 and not src.read(1), "wrong file size")
+    print("Dynamic attachment sleep and Z reactions passed, maximum momentum error", peak)
+
+
+def check_stretch(path):
+    strain = []
+    first_peak = peak = 0
+    with path.open("rb") as src:
+        for mode in range(16):
+            rows = read(src, 63)
+            row = rows[7]
+            sign = 1 if mode & 8 else -1
+            require(rows[6][47] == rows[6][62] == 1, (mode, "island did not sleep"))
+            require(row[4] * sign > 0 and (row[48] + 1/512) * sign < 0, (mode, "wrong reaction"))
+            length = sum((row[4+i] - row[8+i]) ** 2 for i in range(3)) ** .5
+            require((length - 1) * sign < 0, (mode, "wrong axial strain"))
+            strain.append(abs(length - 1))
+            if mode & 4:
+                require(strain[mode] < strain[mode-4], (mode, "stiffer material strained more"))
+            for f, sample in enumerate(rows[7:], 7):
+                # Unit mass at each cloth vertex, rigid mass 3/4, no X force.
+                dx = abs(sample[4] + sample[8] + sample[12] - 1 + .75 * (sample[48] + 1/512))
+                peak = max(peak, dx)
+                if f == 7:
+                    first_peak = max(first_peak, dx)
+                    require(dx <= 1e-5, (mode, "unbalanced initial displacement"))
+        require(src.tell() == 64512 and not src.read(1), "wrong file size")
+    print("Stretch direction and stiffness passed, mass-weighted X residual at first step", first_peak,
+          "maximum over entire trajectory", peak)
+
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path)
-    parser.add_argument("--suite", choices=("base", "anchor", "detached", "particles", "late", "transition", "lifetime"), default="base")
+    parser.add_argument("--suite", choices=("base", "anchor", "detached", "particles", "late", "transition", "lifetime",
+                                              "driver", "stretch"), default="base")
     args = parser.parse_args()
     if args.suite == "base":
         check(args.capture)
     elif args.suite == "lifetime":
         check_lifetime(args.capture)
+    elif args.suite == "driver":
+        check_driver(args.capture)
+    elif args.suite == "stretch":
+        check_stretch(args.capture)
     elif args.suite == "transition":
         check_transition(args.capture)
     elif args.suite == "late":

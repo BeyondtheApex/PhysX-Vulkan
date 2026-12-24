@@ -23,6 +23,14 @@ python -I Validate.py
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
 
+格式 204 加入 `fem_driver_every.exe` 和 `fem-every-v1.ref`。同一动态附件在 TGS 中启用每轮施力，核对网格与刚体动量变化。
+
+格式 203 加入 `fem_driver_stretch.exe` 和 `fem-driver-stretch-v1.ref`。动态附件拉伸与压缩，核对两种刚度、位移和速度。
+
+格式 202 加入 `fem_driver_shape.exe` 和 `fem-driver-shape-v1.ref`。刚体增加远离布料的球形状，核对休眠时间与反力。
+
+格式 201 加入 `fem_driver_sleep.exe` 和 `fem-driver-sleep-v1.ref`。无形状刚体附件休眠与八类运行时修改。原版差异及逐体标志控制见 FemDriverDiagnostic.zh-CN.md。
+
 格式 200 加入粒子回调注册保护。Vulkan 专项检查两种预测路径中对回调和缓冲区的非法修改、CUDA 回调拒绝和现有原生回调保留。无需原版参考。
 
 格式 199 加入 `broad_phase_selection.exe` 和 `broad-phase-selection-v1.ref`。显式 Vulkan 动力学搭配 SAP、MBP、ABP、PABP、GPU 宽相，覆盖球盒、两种求解器、移除重插和接触通知，逐帧核对设备读取的线速度与角速度。

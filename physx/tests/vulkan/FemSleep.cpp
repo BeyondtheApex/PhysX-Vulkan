@@ -543,6 +543,126 @@ bool filterLifetime(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorde
 #endif
 
 
+#if defined(TEST_FEM_DRIVER_SLEEP) || defined(TEST_FEM_DRIVER_SHAPE) || defined(TEST_FEM_DRIVER_STRETCH)
+// An exactly satisfied anchor starts with both actors at rest. Allow the
+// island time to sleep before changing either endpoint through public APIs.
+enum class DriverEdit { MovePin, Release, Velocity, BodyPose, MassPose, Kinematic, ClothWake, Retarget };
+
+bool driverSleep(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,Recorder& out,PxU32 mode,DriverEdit edit)
+{
+    PxSceneDesc desc(sdk.getTolerancesScale());
+    desc.gravity=PxVec3(0.f);
+    desc.cpuDispatcher=&cpu;
+    desc.filterShader=PxDefaultSimulationFilterShader;
+    desc.flags|=PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.solverType=(mode&1)?PxSolverType::eTGS:PxSolverType::ePGS;
+    desc.broadPhaseType=PxBroadPhaseType::eGPU;
+#if defined(TEST_FEM_DRIVER_STRETCH) && defined(TEST_FEM_DRIVER_EVERY)
+    if(mode&1) desc.flags|=PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS;
+#endif
+    struct Owner
+    {
+        PxScene* scene=nullptr;
+        PxDeformableSurface* cloth=nullptr;
+        PxRigidDynamic* rigid=nullptr;
+        PxDeformableAttachment* pin=nullptr;
+        ~Owner(){ PX_RELEASE(pin); PX_RELEASE(cloth); PX_RELEASE(rigid); PX_RELEASE(scene); }
+    } owner;
+#ifdef TEST_CUDA
+    desc.cudaContextManager=&context;
+    owner.scene=sdk.createScene(desc);
+    owner.cloth=sdk.createDeformableSurface(context);
+#else
+    owner.scene=PxCreateVulkanScene(sdk,desc,context);
+    owner.cloth=PxCreateVulkanDeformableSurface(sdk,context);
+#endif
+    const PxTransform start(PxVec3(-.001953125f,0,0));
+    owner.rigid=sdk.createRigidDynamic(start);
+    if(!owner.scene || !owner.cloth || !owner.rigid) return false;
+    auto& scene=*owner.scene;
+    auto& cloth=*owner.cloth;
+    auto& rigid=*owner.rigid;
+    PxVec4 state[9];
+    if(!setupPinnedSurface(sdk,cloth,scene,mode&3,state,1) || !transfer(context,cloth,state,true,3)) return false;
+    rigid.setMass(.75f);
+    rigid.setMassSpaceInertiaTensor(PxVec3(.25f,.375f,.5f));
+    rigid.setSleepThreshold(.25f);
+    rigid.setWakeCounter(1.f/64.f);
+#if defined(TEST_FEM_DRIVER_SHAPE) || defined(TEST_FEM_DRIVER_STRETCH)
+    // Its mass properties and all forces are identical to the shapeless case.
+    auto* material=sdk.createMaterial(0.f,0.f,0.f);
+    auto* shape=material?PxRigidActorExt::createExclusiveShape(rigid,PxSphereGeometry(.125f),*material):nullptr;
+    PX_RELEASE(material);
+    if(!shape) return false;
+    shape->setLocalPose(PxTransform(PxVec3(0,0,2)));
+#endif
+    if(!scene.addActor(rigid)) return false;
+    owner.pin=anchorSurface(sdk,cloth,mode&3,&rigid);
+    if(!owner.pin) return false;
+    cloth.setSleepThreshold(.25f);
+    cloth.setSettlingThreshold(.25f);
+    cloth.setSettlingDamping(0.f);
+    cloth.setWakeCounter(1.f/64.f);
+    out.mode=mode;
+    out.scenario=PxU32(edit);
+    out.updates=0;
+    const PxTransform bump(PxVec3(0,0,.0078125f));
+#ifdef TEST_FEM_DRIVER_STRETCH
+    const PxTransform target(PxVec3(.001953125f+((mode&8)?.0625f:-.0625f),0,0));
+#else
+    const PxTransform target(PxVec3(.001953125f,0,.0078125f));
+#endif
+    for(PxU32 f=0;f<16;++f)
+    {
+        out.frame=f;
+        out.field=0;
+        if(f==7)
+        {
+#ifdef TEST_FEM_DRIVER_STRETCH
+            PxDeformableSurfaceMaterial* membrane=nullptr;
+            if(cloth.getShape()->getDeformableSurfaceMaterials(&membrane,1)!=1 || !membrane) return false;
+            membrane->setYoungsModulus((mode&4)?4096.f:256.f);
+#endif
+            switch(edit)
+            {
+                case DriverEdit::MovePin: owner.pin->updatePose(target); break;
+                case DriverEdit::Release: PX_RELEASE(owner.pin); break;
+                case DriverEdit::Velocity: rigid.setLinearVelocity(PxVec3(0,0,.125f)); break;
+                case DriverEdit::BodyPose: rigid.setGlobalPose(start*bump); break;
+                case DriverEdit::MassPose: rigid.setCMassLocalPose(bump); rigid.wakeUp(); break;
+                case DriverEdit::Kinematic:
+                    rigid.setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,true);
+                    rigid.setKinematicTarget(start*bump);
+                    break;
+                case DriverEdit::ClothWake: rigid.setGlobalPose(start*bump,false); cloth.setWakeCounter(.4f); break;
+                case DriverEdit::Retarget: rigid.setCMassLocalPose(bump); owner.pin->updatePose(PxTransform(-start.p)); break;
+            }
+        }
+        if(f==10 && edit==DriverEdit::Kinematic)
+        {
+            rigid.setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC,false);
+            rigid.setLinearVelocity(PxVec3(0,0,-.125f));
+        }
+        const float before[]={cloth.getWakeCounter(),float(cloth.isSleeping()),rigid.getWakeCounter(),float(rigid.isSleeping())};
+        if(!out.add(before,sizeof(before))) return false;
+        PxU32 status=0;
+        if(!scene.simulate(1.f/128.f) || !scene.fetchResults(true,&status) || status ||
+           !transfer(context,cloth,state,false,3)) return false;
+        for(PxU32 i=0;i<9;i+=3) if(!out.add(state+i,48)) return false;
+        const auto b=cloth.getWorldBounds(1.f);
+        const float extra[]={b.minimum.x,b.minimum.y,b.minimum.z,b.maximum.x,b.maximum.y,b.maximum.z,
+                             cloth.getWakeCounter(),float(cloth.isSleeping())};
+        if(!b.isValid() || b.isEmpty() || !out.add(extra,sizeof(extra))) return false;
+        const auto x=rigid.getGlobalPose();
+        const auto v=rigid.getLinearVelocity(),w=rigid.getAngularVelocity();
+        const float data[]={x.p.x,x.p.y,x.p.z,x.q.x,x.q.y,x.q.z,x.q.w,v.x,v.y,v.z,w.x,w.y,w.z,
+                            rigid.getWakeCounter(),float(rigid.isSleeping())};
+        if(!out.add(data,sizeof(data))) return false;
+    }
+    return true;
+}
+#endif
+
 int run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file)
 {
     Recorder out{file};
@@ -552,6 +672,16 @@ int run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file)
                        Edit::Reinsert,Edit::Reuse,Edit::Initial,Edit::Late})
             if(!filterLifetime(sdk,context,cpu,out,mode,edit)) return 1;
     if(out.index!=66560 || std::ftell(file)!=266240) return 1;
+#elif defined(TEST_FEM_DRIVER_STRETCH)
+    for(PxU32 mode=0;mode<16;++mode)
+        if(!driverSleep(sdk,context,cpu,out,mode,DriverEdit::MovePin)) return 1;
+    if(out.index!=16128 || std::ftell(file)!=64512) return 1;
+#elif defined(TEST_FEM_DRIVER_SLEEP) || defined(TEST_FEM_DRIVER_SHAPE)
+    for(PxU32 mode=0;mode<4;++mode)
+        for(DriverEdit edit:{DriverEdit::MovePin,DriverEdit::Release,DriverEdit::Velocity,DriverEdit::BodyPose,
+                             DriverEdit::MassPose,DriverEdit::Kinematic,DriverEdit::ClothWake,DriverEdit::Retarget})
+            if(!driverSleep(sdk,context,cpu,out,mode,edit)) return 1;
+    if(out.index!=32256 || std::ftell(file)!=129024) return 1;
 #elif defined(TEST_FEM_TRANSITION_SELF)
     for(PxU32 mode:{1u,3u,5u,7u})
         for(PxU32 change=1;change<=3;++change)

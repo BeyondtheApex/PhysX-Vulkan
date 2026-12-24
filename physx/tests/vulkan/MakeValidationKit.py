@@ -294,6 +294,14 @@ def main():
         raise SystemExit("Unexpected fem_filter_lifetime reference size")
     if files["ref/broad-phase-selection-v1.ref"].stat().st_size != 61440:
         raise SystemExit("Unexpected broad_phase_selection reference size")
+    if files["ref/fem-driver-sleep-v1.ref"].stat().st_size != 129024:
+        raise SystemExit("Unexpected fem_driver_sleep reference size")
+    if files["ref/fem-driver-shape-v1.ref"].stat().st_size != 129024:
+        raise SystemExit("Unexpected fem_driver_shape reference size")
+    if files["ref/fem-driver-stretch-v1.ref"].stat().st_size != 64512:
+        raise SystemExit("Unexpected fem_driver_stretch reference size")
+    if files["ref/fem-every-v1.ref"].stat().st_size != 64512:
+        raise SystemExit("Unexpected fem_driver_every reference size")
     devices = set()
     for program in REQUIRED_OUTPUT:
         if program == "compare":
@@ -410,7 +418,7 @@ def main():
                       ("volume-grid-stress-v1.ref", 7077888)):
         if files["ref/" + key].stat().st_size != size:
             raise SystemExit("Incomplete CUDA grid trace: " + key)
-    manifest = {"format": 200, "base": BASE, "candidate": candidate,
+    manifest = {"format": 204, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):
