@@ -1852,6 +1852,12 @@ RTX 3070 Laptop 上的验证覆盖以下范围。
 
 六批八帧中，原始 CUDA 与独立重放累计有 2,538 个坐标不同，均位于截断前的关节区间或截断后的写入区间。测试要求两侧各槽均与完整索引的对照相符，并拒绝区间外任何差异。这里验证的是原始 CUDA 的索引问题和所选修复，仍需真实场景和独立物理量验证。
 
+## 计算工具与布料接入
+
+Windows 客户端应链接与场景相同的 PhysX 库，使用同一 PxVulkanContext。原 CUDA 工厂和 CUstream 不会自动切换。新建各工具的方式、资源归属和使用时序见 [外部客户端说明](tests/vulkan/InstalledClient/README.zh-CN.md)。纯 Vulkan 构建无需 nvcc，随 SDK 安装的 PxVulkan 开头的公开头提供工厂声明。
+
+布料可与平面、球、胶囊、盒、GPU 凸包、三角网格、高度场和 SDF 的静态或运动学形状一起模拟。运动学刚体使用 PxRigidDynamic 的 eKINEMATIC 标志和 setKinematicTarget。当前没有双向刚体反馈。网格及距离场轨迹存在原版差异，特别是 [高度场入场顺序和负样本](tests/vulkan/SurfaceKinematic.md)、[SDF 面内几何](tests/vulkan/SurfaceSdfDiagnostic.zh-CN.md)。场景中多个布料共用 maxDeformableSurfaceContacts 上限。溢出时保留上一份发布状态，减少重叠或调整场景配置后再模拟。CUDA 原始轨迹与独立修正诊断分开保存。
+
 ## 仍需持续解决
 
 1. 粗筛当前按容量重排并重建树，提交后等待专用 fence。需要测量不同活跃率和密度，推进增量更新、异步执行、设备内结果消费、容量分页、聚合体和设备端有序报告，处理上游高层管理器的重试语义。

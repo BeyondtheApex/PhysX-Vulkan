@@ -47,3 +47,17 @@ $env:Path = "$PWD\bin;$env:Path"
 需要运动学目标时，在同一设备上创建支持传输源的缓冲区，为每个仿真顶点提供一个 `PxVec4`，使用 16 字节对齐偏移和精确字节数构造 `VkDescriptorBufferInfo`。调用 `PxSetVulkanVolumeKinematicTargets(volume, context, &range)` 并设置原版运动学标志。每次 `simulate` 前完成目标写入，等待 `fetchResults` 结束再修改。缓冲区归应用所有，释放前用 `nullptr` 解绑。
 
 开启 `eCOMPUTE_STRESS_TENSOR` 后，在 `fetchResults` 成功后调用 `PxGetVulkanVolumeStressBuffer(volume, view, singular)`。按碰撞网格 GPU 顺序读取紧密排列的列主序 `PxMat33`，完成读取后再模拟、移除或释放。泊松比为 0.5 时 `singular` 为真，张量中含 NaN 或无穷，不能按有限值消费。
+
+## 将 CUDA 工具迁移到 Vulkan
+
+下列工厂使用 PxVulkanContext。应用在同一逻辑设备上分配缓冲区。命令录制类工具都需要在渲染通道外录制。应用负责外部生产者和消费者之间的同步、队列提交及跨队列所有权转移，直到 GPU 完成才能改写绑定、重用或销毁资源。绑定计算管线和描述符集后，应用应重新绑定渲染器自己的计算状态。
+
+| 原功能 | Vulkan 入口和用法 | 可编译的迁移示例 |
+|---|---|---|
+| 数组交错 | 在 PxVulkanArrayConverter.h 调用 PxCreateVulkanArrayConverter。输入为两组 PxVec4，输出为逐顶点紧密排列的位置和法线 PxVec3。VkDescriptorBufferInfo 指定实际范围，偏移按 4 字节对齐，输出不得和输入重叠。调用 interleaveGpuBuffers 录制命令。 | [ArrayConverterClient](../ArrayConverterClient.cpp) |
+| 邻域和平滑 | PxVulkanSmoothing.h 的 PxCreateVulkanParticleNeighborhoodProvider 先录制 buildNeighborhood。PxCreateVulkanSmoothedPositionGenerator 可直接消费点云邻域或注册到粒子系统回调。 | [SmoothingClient](../SmoothingClient.cpp) |
+| 各向异性 | 在 PxVulkanAnisotropy.h 调用 PxCreateVulkanAnisotropyGenerator，指定三个结果数组。和平滑一样可选 setResultBufferHost 或 setResultBufferDevice。场景回调读回需等 fetchResults，独立录制需等命令完成。 | [AnisotropyClient](../AnisotropyClient.cpp) |
+| 表面及体积蒙皮 | PxVulkanDeformableSkinning.h 提供 PxCreateVulkanDeformableSkinning。网格和嵌入缓冲区按描述设置，可在同一命令缓冲中先算引导法线再求表面嵌入。GPU 完成后用 getStatus 逐操作检查，无效的索引或非有限值将使结果不可用。 | [DeformableSkinningClient](../DeformableSkinningClient.cpp) |
+| 构建距离场 | PxVulkanSDFBuilder.h 提供 PxCreateVulkanSDFBuilder。可直接构建或填入 PxSDFDesc 的 sdfBuilder。输入输出均为主机数组，调用同步完成，CUDA 流参数必须为空。 | [SDFBuilderRegression](../SDFBuilderRegression.cpp) |
+
+这些工具的原版测试和 Vulkan 测试共用各自的场景源码。使用 Run-Windows.ps1 编译两套程序，离线机器可指定 -OfflineReference。原始设备地址、CUDA 流或其他设备的句柄不能直接传入这些 Vulkan 接口。
