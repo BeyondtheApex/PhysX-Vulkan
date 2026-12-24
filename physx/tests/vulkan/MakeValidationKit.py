@@ -282,6 +282,10 @@ def main():
         raise SystemExit("Unexpected fem_transition_sleep reference size")
     if files["ref/fem-transition-self-v1.ref"].stat().st_size != 101120:
         raise SystemExit("Unexpected fem_transition_self reference size")
+    if files["ref/direct-ccd-v1.ref"].stat().st_size != 2880:
+        raise SystemExit("Unexpected direct_ccd reference size")
+    if files["ref/direct-ccd-lifetime-v1.ref"].stat().st_size != 3456:
+        raise SystemExit("Unexpected direct_ccd_lifetime reference size")
     devices = set()
     for program in REQUIRED_OUTPUT:
         if program == "compare":
@@ -398,7 +402,7 @@ def main():
                       ("volume-grid-stress-v1.ref", 7077888)):
         if files["ref/" + key].stat().st_size != size:
             raise SystemExit("Incomplete CUDA grid trace: " + key)
-    manifest = {"format": 192, "base": BASE, "candidate": candidate,
+    manifest = {"format": 194, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):
