@@ -2,11 +2,18 @@
 
 目标基线为 PhysX SDK 5.9.1 的 `4f5f47733d72bc0966af6b1e469eb76acbae7d69`。上游参考副本位于 `D:\physx\upstream\PhysX`，改动在 `D:\physx\engine` 的 `vulkan` 分支。范围覆盖原 CUDA 功能和既有接入语义。下面的验证记录只代表对应代码路径。
 
-## 凸核接触与设备资源（验证格式 121）
+## 公开场景和诊断（验证格式 132）
 
-应用可直接创建六种 `PxConvexCoreGeometry`，使用已有的 `PxCreateVulkanScene`、形状材料、接触事件和刚体读回。平面直接生成接触面，其余刚体图元与凸包使用 [GJK 和 EPA](source/vulkan/ConvexCoreDistance.slangh)。窄相验证阶段只收集非平面的凸核接触对，保留每个接触管理器的原始索引。三角网格通过 [CoreMesh](source/vulkan/CoreMesh.slang) 遍历 BV32，与 SDF 共享压紧后的接触索引，按官方上限保留 16 个接触面，每面最多 4 点。布料通过 [SurfaceCore](source/vulkan/SurfaceCore.slang) 按三角形查询双面接触，按刚体端见证点计算重心和力臂。静态、动态、移出与重入以及带球和盒的复合形状已有实机用例。
+应用用 `PxCreateVulkanScene` 创建场景，沿用 `PxConvexCoreGeometry`、形状材料、接触修改和刚体回调。刚体图元与凸包使用 [GJK 和 EPA](source/vulkan/ConvexCoreDistance.slangh)，平面直接生成接触面。设备任务列表保留每个接触管理器的索引。[CoreMesh](source/vulkan/CoreMesh.slang) 遍历 BV32，[CoreField](source/vulkan/CoreField.slang) 并行查询高度场。两者与 SDF 共享压紧后的接触索引，每个凸核管理器按官方上限保留 16 个面，每面最多 4 点。官方对高度场使用 Gu 标量路径，Vulkan 在 GPU 上保留其支撑方向与裁剪顺序。布料由 [SurfaceCore](source/vulkan/SurfaceCore.slang) 查双面三角形，体积由 [VolumeCore](source/vulkan/VolumeCore.slang) 查四面体。两者都支持静态和动态刚体及元素过滤。
 
-RTX 3070 Laptop 的平面、指定位姿、混合 160 对、网格纯接触与混合、32 个三角形的复合布料场景已通过各自原版对照。自由运动、凸包和网格的动力学仍有差异，单三角形布料的两组 TGS 圆柱仍超差。更大规模、凸核对高度场和其他形变体、跨厂商精度与性能仍需验证。验证程序逐项检查原始参考，保留失败退出码。
+RTX 3070 Laptop 上，普通凸核、平面、网格及平坦高度场的公开用例与固定 SDK 逐位一致。起伏和负高程斜面峰值 9.714e-7。六类单三角布料及掩码各 46080 项逐位一致，多三角复合形状峰值 3.58e-7。体积普通和深穿透各 15360 项通过。以下仍计原版失败。
+
+- 体积元素过滤后，官方凸核对四面体的查询仍发出约束，原始轨迹与未过滤逐位一致。Vulkan 遵循元素过滤 API，首帧动态刚体只有自由落体增量。当前有 8983 项超差。应用应避免依赖原版漏滤产生的反力。
+- 高度场混合场景 10 项超差来自 SDF 滑动时的接触数。官方采样在零距离处丢失非零梯度，并且零法线的种子面可重复入选。独立 [诊断](tests/vulkan/RigidSdfDiagnostic.py) 分别用 `--trace-zero`、`--consume-seed` 和 `--normal` 隔离这两步。仅保留梯度方向的控制与 Vulkan 12928 项逐位一致。直接 SDF 查询另有 8462 条原始记录逐行一致。
+- 配对标志由实际形状交互决定。双检测均关闭的刚体配对仍可重新过滤。FEM 需要离散检测且未请求修改，单独关闭求解标志仍可产生形变约束。刚体与 FEM 96 模式逐位一致。表体和体积粒子耦合仍有差异。触发器沿用 SDK 事件通道，与 FEM 共存的 24 模式逐位一致。四面体缺少 Gu 触发器重叠查询，应用应在过滤器中排除这类配对。布料触发器遵循 SDK 的形状几何查询语义。
+- 入场前禁用粒子刚体碰撞时，原版仍注册宽相包围盒。独立 [注册实验](tests/vulkan/ParticleRegistrationDiagnostic.md) 说明与入场后禁用的差异。Vulkan 两种顺序都遵循该标志。
+
+后续章节为各历史构建的测量。已接入的组合和最新结果以上述用例及 [离线验证说明](tests/vulkan/ValidationKit.md) 为准，保留所有原版参考和失败状态。跨厂商精度、性能及大规模稳定性仍需验证。
 
 每个 Vulkan 上下文持有一个驱动管理的 `VkPipelineCache`。同一设备上借用的多个上下文各自拥有缓存，最后一个上下文引用释放时先销毁缓存，再释放设备所有者。不会把外部设备交给后端销毁。缓存仅在当前进程使用，默认由驱动同步。故障注入覆盖自建和借用设备上的缓存分配失败。时间戳统计只反映已提交的 GPU 工作，测量首次编译和重复创建需要另计主机时间。
 
