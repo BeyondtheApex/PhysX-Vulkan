@@ -516,11 +516,20 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
         // already have contributed to this sorted particle.
         float rho=asfloat(state[p.n+i]);
         if(!isfinite(rho)) { fail(INVALID); return; }
-        for(uint k=begin;k<end;++k)
+        // CUDA initializes static density from one-way terrain rows
+        // before it accumulates ordinary rigid contacts. Rounding can
+        // otherwise depend on the order in which actors were inserted.
+        bool split=p.scene!=0 && (p.meshes!=0 || p.fields!=0) && end-begin>1;
+        [loop] for(uint pass=0;pass<(split?2:1);++pass)
         {
-            float dist=max(0.0f,asfloat(dst[p.base+8*k+3])+p.offset);
-            float w=fma(-dist,p.invRadius,1.0f);
-            rho=fma(p.spiky1,w*w,rho);
+            for(uint k=begin;k<end;++k)
+            {
+                uint row=p.base+8*k;
+                if(split && ((dst[row+7]==0xfffffffeu)!=(pass==0))) continue;
+                float dist=max(0.0f,asfloat(dst[row+3])+p.offset);
+                float w=fma(-dist,p.invRadius,1.0f);
+                rho=fma(p.spiky1,w*w,rho);
+            }
         }
         if(!isfinite(rho)) { fail(INVALID); return; }
         state[p.n+i]=asuint(min(rho,p.ceiling));
