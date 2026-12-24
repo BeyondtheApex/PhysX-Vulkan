@@ -238,7 +238,7 @@ function New-ParticleBoxReference {
     [IO.File]::Move($pending,"$build/particle-box-v2.ref",$true)
     [IO.File]::Move($pairs,"$build/particle-pair-modes-v4.ref",$true)
     [IO.File]::Move($hulls,"$build/particle-hulls-v1.ref",$true)
-    [IO.File]::Move($fields,"$build/particle-sdf-v1.ref",$true)
+    [IO.File]::Move($fields,"$build/particle-sdf-v2.ref",$true)
     [IO.File]::Move($surfaces,"$build/particle-meshes-v1.ref",$true)
     [IO.File]::Move($cores,"$build/particle-cores-v1.ref",$true)
 }
@@ -306,7 +306,7 @@ function Invoke-ParticleRegression {
     $boxRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-box-v2.ref'
     $filterRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-pair-modes-v4.ref'
     $hullRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-hulls-v1.ref'
-    $fieldRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-sdf-v1.ref'
+    $fieldRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-sdf-v2.ref'
     if(!(Test-Path -LiteralPath $fieldRef -PathType Leaf)) { throw "Missing CUDA particle SDF reference: $fieldRef" }
     $meshRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-meshes-v1.ref'
     if(!(Test-Path -LiteralPath $meshRef -PathType Leaf)) { throw "Missing CUDA particle mesh reference: $meshRef" }

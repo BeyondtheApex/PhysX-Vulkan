@@ -9,7 +9,7 @@
 float3 fieldUnit(float3 v)
 {
     float m=lengthSq(v);
-    return m>0.f?v*(1.f/sqrt(m)):float3(0);
+    return m>0.f?v*rsqrt(m):float3(0);
 }
 float4 fieldVertex(SdfField field,float3 v,float tolerance)
 {
@@ -21,7 +21,12 @@ float4 fieldVertex(SdfField field,float3 v,float tolerance)
     if(lengthSq(gradient)==0.f) gradient=float3(.5448762f,.672269f,.398825f);
     // Match doVertexSDFCollision and PxSdfSampleWithGrad, including
     // re-normalization and extrapolation outside the support.
-    gradient=fieldUnit(gradient);
+    // PxVec3::normalize rounds the length first, getNormalized uses
+    // a reciprocal square root. Prevent contraction across the first
+    // division. Every nonzero FP32 squared length has sqrt > 1e-30.
+    precise float m=lengthSq(gradient);
+    precise float mag=sqrt(m);
+    gradient=gradient*(1.f/max(mag,1.e-30f));
     float3 dir=fieldUnit(fma(fieldUnit(gradient),abs(dist).xxx,diff));
     return float4(dir,dist+inner(dir,diff));
 }
@@ -53,7 +58,7 @@ bool fieldContact(SdfField field,Shape s,float4 q,float3 start,float3 predicted,
             if(v.w>=tolerance && initial.w>=tolerance) return false;
             // The predicted normal determines the correction for both samples.
             float m=lengthSq(v.xyz);
-            if(m>0.f) factor=1.f/sqrt(m);
+            if(m>0.f) factor=rsqrt(m);
             v*=factor;
             initial*=factor;
             if(initial.w<contact) { hit=float4(initial.xyz,initial.w-rest); return true; }
