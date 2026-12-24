@@ -23,6 +23,8 @@ python -I Validate.py
 
 格式 29 的 `volume-v2.ref` 要求 `Volume cooked` 跑完 24 组共 768 帧。模式 0 至 7 使用直接四面体网格和五四面体体素，8 至 15 使用两种分辨率的六四面体体素，16 至 23 再复制最后一个体素两次，触发第九分区的 Jacobi 共享顶点更新。`Volume initialization` 通过 Vulkan 公开对象、烘焙网格与扩展库生成初值，释放父网格后对照原版 29,408 个初始分量。后续分别走内部调度和公开 `PxScene::simulate/fetchResults`。比较 925,696 个位置、速度和碰撞网格分量，绝对误差上限 `1e-5`。另检查 `Volume streams` 的 24 次设备端故障回滚、网格独立拆装和 15,360 个静止状态原始字。静止状态仅要求字节保真，不计入求解对照。公开场景另要求 `Volume public scenes` 通过 `volume-reports-v1.ref` 记录的 6,144 项边界、唤醒计时和睡眠标志，还要检查移除重加及两种释放顺序。
 
+格式 142 加入 `particle_terrain_motion.exe` 和 `particle-terrain-motion-v1.ref`。80 个模式的动态 SDF 线角反馈、运动学网格及高度场、过滤切换、多粒子短区间和扫描分组。
+
 格式 141 加入 `articulation_properties.exe` 和 `articulation-properties-v1.ref`。关节体根和子链的质量、惯量编辑，覆盖设备读写、同步和异步计算、移除重入。
 
 格式 140 加入 `direct_kinematic_loads.exe` 和 `direct-kinematic-loads-v1.ref`。逐通道施力与施加力矩，含运动学切换、延迟上传的质量和转动惯量、睡眠、重用和回滚。

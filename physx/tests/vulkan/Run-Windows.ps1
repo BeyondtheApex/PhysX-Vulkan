@@ -290,6 +290,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_SPARSE' + '/DTEST_SPARSE_CAPACITY') IsosurfaceClient sparse_capacity sparse-capacity-v1.ref 332664
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_KINEMATIC_LOADS') KinematicDirectClient direct_kinematic_loads direct-kinematic-loads-v1.ref 276480
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags ArticulationPropertyClient articulation_properties articulation-properties-v1.ref 15360
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags ParticleTerrainMotionClient particle_terrain_motion particle-terrain-motion-v1.ref 659456
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248

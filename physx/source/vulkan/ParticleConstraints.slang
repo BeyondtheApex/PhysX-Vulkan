@@ -438,15 +438,69 @@ void reduceBody(uint slot)
     }
     else if(slot!=0)
     {
-        precise float3 dl=0;
-        precise float3 da=0;
-        for(uint k=begin;k<end;++k)
+        // rigidDeltaAccum.cu computes each segment's inclusive prefix
+        // with offsets 1, 2, 4, 8, 16. Read back from its final lane
+        // to reproduce that tree without a device subgroup assumption.
+        uint base=permutation(p.pass-1);
+        for(uint block=begin;block<end;)
         {
-            uint r=4+40*rows[permutation(p.pass-1)+k];
-            if(node!=none && (node!=rows[r+22] || tag!=rows[r+23])) { fail(); return; }
-            node=rows[r+22];
-            tag=rows[r+23];
-            addResponse(lin,ang,dl,da,loadRow(r+32),loadRow(r+36).xyz);
+            uint blockEnd=min(end,(block|511u)+1),stop=blockEnd;
+            precise float4 tail=0,prior=0,pair=0;
+            precise float3 spin=0,priorSpin=0,pairSpin=0;
+            uint group=0;
+            while(stop>block)
+            {
+                uint start=max(block,(stop-1)&~31u);
+                float4 sums[5];
+                float3 torques[5];
+                precise float4 l=0;
+                precise float3 w=0;
+                for(uint k=stop;k>start;--k)
+                {
+                    uint r=4+40*rows[base+k-1];
+                    if(node!=none && (node!=rows[r+22] || tag!=rows[r+23])) { fail(); return; }
+                    node=rows[r+22];
+                    tag=rows[r+23];
+                    l=loadRow(r+32);
+                    w=loadRow(r+36).xyz;
+                    uint used=stop-k;
+                    if(used==0 && k==start+1) break;
+                    [unroll] for(uint bit=0;bit<5;++bit)
+                    {
+                        if((used&(1u<<bit))!=0)
+                        {
+                            l+=sums[bit];
+                            w+=torques[bit];
+                        }
+                        else if(k>start+1)
+                        {
+                            sums[bit]=l;
+                            torques[bit]=w;
+                            break;
+                        }
+                    }
+                }
+                // Up to four earlier 32-row groups precede the last
+                // group in a short interval. Sum the two pairs first.
+                if(group==0) { tail=l; spin=w; }
+                else
+                {
+                    pair+=l;
+                    pairSpin+=w;
+                    if((group&1)==0 || start==block)
+                    {
+                        prior+=pair;
+                        priorSpin+=pairSpin;
+                        pair=0;
+                        pairSpin=0;
+                    }
+                }
+                ++group;
+                stop=start;
+            }
+            lin+=tail+prior;
+            ang+=spin+priorSpin;
+            block=blockEnd;
         }
     }
     if(!all(isfinite(lin)) || !all(isfinite(ang))) { fail(); return; }

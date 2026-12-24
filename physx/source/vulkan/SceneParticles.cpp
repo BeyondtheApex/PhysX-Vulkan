@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneParticles.h"
+#include "foundation/PxSort.h"
 #include "ConvexHull.h"
 #include "SceneMeshes.h"
 #include "SceneSDF.h"
@@ -132,11 +133,31 @@ public:
         {
             auto* descriptors=reinterpret_cast<ParticleHull*>(dst+count);
             if(nh) PxMemCopy(descriptors,instances.begin(),sizeof(*descriptors)*nh);
+            // Broad-phase reinsertion can reverse the order of existing
+            // terrain shapes. Preserve the per-particle contact budget and
+            // summation order by geometry pass, then by stable element ID.
+            if(nm>1) PxSort(surfaces.begin(),nm,[&](const Surface& x,const Surface& y) {
+                const auto& a=candidates[x.instance.shapeIndex];
+                const auto& b=candidates[y.instance.shapeIndex];
+                return a.geometry!=b.geometry?a.geometry<b.geometry:a.shape<b.shape;
+            });
+            PxU32 slot=0;
             for(PxU32 m=0;m<nm;++m)
             {
                 ParticleHull instance=surfaces[m].instance;
                 instance.offset=cache.base(surfaces[m].mesh);
                 if(instance.offset>=cache.size()) return false;
+                if(nm>1)
+                {
+                    // Leave the primitive and SDF slots untouched. Both
+                    // directions of the surface descriptor map must agree.
+                    while(slot<count && candidates[slot].geometry!=PxGeometryType::eTRIANGLEMESH &&
+                          candidates[slot].geometry!=PxGeometryType::eHEIGHTFIELD) ++slot;
+                    if(slot==count) return false;
+                    dst[slot]=candidates[instance.shapeIndex];
+                    dst[slot].linkData=m;
+                    instance.shapeIndex=slot++;
+                }
                 descriptors[nh+m]=instance;
             }
             if(nf) PxMemCopy(descriptors+nh+nm,fields.begin(),sizeof(*descriptors)*nf);

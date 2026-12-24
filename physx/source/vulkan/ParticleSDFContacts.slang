@@ -6,6 +6,12 @@
 #include "ParticlePrimitives.slang"
 #include "SDF.slangh"
 
+// The extrapolated CUDA separation rounds X before fusing Y and Z.
+float fieldProjection(float3 a,float3 b)
+{
+    precise float x=a.x*b.x;
+    return fma(a.z,b.z,fma(a.y,b.y,x));
+}
 float3 fieldUnit(float3 v)
 {
     float m=lengthSq(v);
@@ -68,7 +74,9 @@ bool fieldContact(SdfField field,Shape s,float4 q,float3 start,float3 predicted,
                 return true;
             }
             if(p.scale==0.f || v.w>=0.f) return false;
-            float3 d=fieldUnit(pos-prev);
+            // Subtract the two rounded local positions before normalization.
+            precise float3 motion=pos-prev;
+            float3 d=fieldUnit(motion);
             float denom=inner(v.xyz,d);
             if(denom==0.f || !isfinite(initial.w)) return false;
             pt=fma(d,(-max(0.f,initial.w-rest)/denom).xxx,prev);
@@ -81,7 +89,7 @@ bool fieldContact(SdfField field,Shape s,float4 q,float3 start,float3 predicted,
         {
             v*=factor;
             if(v.w>=contact) return false;
-            hit=float4(v.xyz,(v.w-rest)+inner(v.xyz,prev-pt));
+            hit=float4(v.xyz,(v.w-rest)+fieldProjection(v.xyz,prev-pt));
             return true;
         }
     }
