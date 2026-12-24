@@ -10,6 +10,7 @@ class ArticulationInertia;
 // finish runs before the sparse scene commit so particle faults can veto it.
 struct ParticleIterations
 {
+    virtual void beforeInternal()=0;
     virtual bool iterate(PxU32 index)=0;
     virtual bool finishIterations()=0;
 protected:

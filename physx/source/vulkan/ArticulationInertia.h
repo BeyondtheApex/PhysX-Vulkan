@@ -8,6 +8,7 @@ class TgsBodies;
 class ArticulationInertia final : public ComputePass
 {
     friend class TgsBodies;
+    friend class ParticleIsland;
     struct Params
     {
         articulation::Vec gravityDt;
@@ -294,13 +295,22 @@ struct ArticulationIterations
         if(substeps && !velocity && !pass->recordSubstepForces(target)) return false;
         return !split || pass->recordIteration(target,{elapsed,bias,articulation::BeforeContacts,velocity});
     }
-    bool afterContacts(VkCommandBuffer target,float elapsed,bool velocity,bool lastPosition,bool friction=true) const
+    bool solveInternal(VkCommandBuffer target,float elapsed,bool velocity,bool friction) const
     {
         const auto order=split?articulation::AfterContacts:articulation::Combined;
-        if(!pass->recordIteration(target,{elapsed,bias,order,velocity},friction)) return false;
+        return pass->recordIteration(target,{elapsed,bias,order,velocity},friction);
+    }
+    // Particle contacts sample the post-constraint velocities, then
+    // contribute deferred impulses before the step or velocity save.
+    bool advance(VkCommandBuffer target,bool velocity,bool lastPosition) const
+    {
         if(velocity) return true;
         if(tgs) return pass->recordStep(target);
         return !lastPosition || pass->recordSaveVelocity(target);
+    }
+    bool afterContacts(VkCommandBuffer target,float elapsed,bool velocity,bool lastPosition,bool friction=true) const
+    {
+        return solveInternal(target,elapsed,velocity,friction) && advance(target,velocity,lastPosition);
     }
 };
 } }

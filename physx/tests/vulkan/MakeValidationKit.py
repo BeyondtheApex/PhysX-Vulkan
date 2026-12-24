@@ -94,7 +94,10 @@ def main():
     with fields.open("rb") as f:
         if fields.stat().st_size != 213269 or f.read(21) != b"PhysX-4f5f4773/SDF/2\0":
             raise SystemExit("Unexpected particle SDF reference format")
-    manifest = {"format": 17, "base": BASE, "candidate": candidate,
+    for kind in ("stock", "propagated"):
+        if files[f"ref/particle-links-{kind}-v1.ref"].stat().st_size != 94208:
+            raise SystemExit(f"Incomplete {kind} link trace")
+    manifest = {"format": 18, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):

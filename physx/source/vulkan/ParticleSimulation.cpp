@@ -224,7 +224,7 @@ bool ParticleSimulation::beginConstraints(VkCommandBuffer cmd,const ParticleBody
             return false;
     }
     const ParticlePredict::Neighborhood neighbors={contacts,prepared.maxNeighbors,prepared.solidRestOffset,hasRest};
-    if(prepared.constraints && (!prepared.primitives || prepared.constraints->links ||
+    if(prepared.constraints && (!prepared.primitives || (prepared.constraints->links && (!shared || shared->staged.handle)) ||
        !constraints.prepare(cmd,*prepared.primitives,*prepared.constraints,g,transfers[next].count(),
            prepared.iterations,prepared.shapeRestOffset,ordered,metadata[next],state[next],work,fluid,
            shared,sceneStatus.handle?&sceneStatus:&fluid,last))) return false;

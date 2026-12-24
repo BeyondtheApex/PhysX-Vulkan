@@ -8,6 +8,7 @@ namespace vk {
 class SceneArticulations;
 class SceneArticulationRead final : public SceneReadPass
 {
+    friend class SceneArticulations;
     friend class SceneArticulationWrite;
     friend class SceneArticulationUpdate;
     struct Entry
@@ -16,6 +17,9 @@ class SceneArticulationRead final : public SceneReadPass
         PxU32 slot=PX_MAX_U32;
         bool published=false;
         PxU32 kinematic=0;
+        // Offsets into the last validated download. Only a sleeping
+        // transition whose island stayed active can resume these values.
+        PxU64 resumeLinks=0,resumeJoints=0;
     };
     PxArray<Entry> objects;
     bool needsUpdate=false;

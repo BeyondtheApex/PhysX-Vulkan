@@ -32,7 +32,7 @@ bool ParticleConstraints::prepare(VkCommandBuffer target,const ParticlePrimitive
        PxU64(g.materials)*g.materialStride+1+n+g.groups>metadata.size/4) return false;
     const bool scratch=shared && !shared->staged.handle;
     if(scratch && last) return false;
-    if(shared && (!status || status->size<4 || batch.links ||
+    if(shared && (!status || status->size<4 || (batch.links && !scratch) ||
        (!scratch && shared->staged.size<4*batch.bodyWords(batch.nodes,batch.slots,0)) ||
        shared->sums.size<4*shared->sumWords(batch.slots))) return false;
     const auto& bodies=shared && !scratch?shared->staged:batch.bodies;

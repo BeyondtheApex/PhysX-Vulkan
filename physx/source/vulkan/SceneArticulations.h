@@ -11,10 +11,12 @@ namespace IG { class IslandSim; }
 namespace Sc { class ArticulationSim; }
 namespace vk {
 class SceneShapes;
+struct ParticleIterations;
 
 class SceneArticulations
 {
     friend class SceneArticulationRead;
+    friend class ParticleIsland;
     ArticulationInertia pass;
     PxArray<Sc::ArticulationSim*> owners;
     enum Slot { Trees, Links, Motion, Joints, State, Scratch, External, Work, Upload, Download, Count };
@@ -42,7 +44,7 @@ public:
                      articulation::LinkContact* properties) const;
     void thresholdSlots(TgsBodySlot* slots) const;
     bool configure(ArticulationInertia::ContactSetup* contacts=nullptr);
-    bool recordStandalone(VkCommandBuffer cmd,PxU32 pos,PxU32 vel,bool frictionEveryIteration);
+    bool recordStandalone(VkCommandBuffer cmd,PxU32 pos,PxU32 vel,bool frictionEveryIteration,ParticleIterations* particles=nullptr);
     const Buffer& state() const { return buffers[State]; }
     const ArticulationIterations* iterations() const { return owners.empty()?nullptr:&schedule; }
     bool recordBegin(VkCommandBuffer cmd);

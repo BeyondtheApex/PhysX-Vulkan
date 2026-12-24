@@ -406,7 +406,7 @@ void reduceBody(uint slot)
     precise float4 lin=0;
     precise float3 ang=0;
     uint node=none,tag=0;
-    if(p.applyVelocity!=0 && p.links!=0) { fail(); return; }
+    if(p.applyVelocity!=0 && p.applyVelocity!=accumulateShared && p.links!=0) { fail(); return; }
     // Shared solver tables see all systems at the same velocity.
     // Carry the raw sum (including its weight) in submission order.
     uint offset=8*slot;
@@ -415,6 +415,13 @@ void reduceBody(uint slot)
         lin=particle(offset);
         ang=particle(offset+4).xyz;
         node=~state[offset+7];
+        if(node!=none && slot>=p.slots-p.links)
+        {
+            // The shared sum stores the node only. Recover its local link
+            // index from the immutable contiguous slot range.
+            if(node>=p.nodes || slot<table[4*node]) { fail(); return; }
+            tag=((slot-table[4*node])<<1)|1u;
+        }
     }
     if(slot!=0 && end-begin>=128)
     {

@@ -351,6 +351,8 @@ bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityItera
             solveContacts();
             reduce(true);
         }
+        if(particles) particles->beforeInternal();
+        if(articulations && !articulations->solveInternal(cmd,time,velocity,friction)) return false;
         if(particles && !particles->iterate(iteration++)) return false;
         if(hasContacts) contacts.solveStatic(cmd);
         return true;
@@ -362,7 +364,7 @@ bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityItera
         if(articulations && !articulations->beforeContacts(cmd,elapsed,false)) return false;
         const bool friction=!params.pgs || frictionEveryIteration || positionIterations-i<=3;
         if(!solve(elapsed,false,friction)) return false;
-        if(articulations && !articulations->afterContacts(cmd,elapsed,false,i+1==positionIterations,friction)) return false;
+        if(articulations && !articulations->advance(cmd,false,i+1==positionIterations)) return false;
         propagate(false);
         if(!params.pgs) elapsed += params.gravityDt.w;
     }
@@ -372,7 +374,7 @@ bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityItera
     {
         if(articulations && !articulations->beforeContacts(cmd,elapsed,true)) return false;
         if(!solve(elapsed,true,true)) return false;
-        if(articulations && !articulations->afterContacts(cmd,elapsed,true,false)) return false;
+        if(articulations && !articulations->advance(cmd,true,false)) return false;
         propagate(true);
     }
     if(coupled) mergeStage(Sync,1);

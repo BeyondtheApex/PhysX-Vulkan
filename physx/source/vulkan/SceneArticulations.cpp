@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneArticulations.h"
+#include "TgsBodies.h"
 #include "SceneShapes.h"
 #include "ScArticulationSim.h"
 #include "ScArticulationCore.h"
@@ -74,6 +75,16 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
         auto& data=owner.getArticulationData();
         const auto& core=owner.getCore().getCore();
         const auto flags=core.flags;
+        if(core.gpuRemapIndex>=reader.objects.size()) return false;
+        const auto& entry=reader.objects[core.gpuRemapIndex];
+        if(entry.owner!=&owner) return false;
+        using Dirty=Dy::ArticulationDirtyFlag;
+        const bool resume=entry.resumeLinks && core.wakeCounter==0 &&
+            !(owner.mGPUDirtyFlags&(Dirty::eDIRTY_ROOT_VELOCITIES|Dirty::eDIRTY_VELOCITIES|
+                                    Dirty::eDIRTY_POSITIONS|Dirty::eDIRTY_ROOT_TRANSFORM));
+        const auto* last=static_cast<const PxU8*>(buffers[Download].mapped);
+        const auto* saved=resume?reinterpret_cast<const a::PublishedLink*>(last+entry.resumeLinks):nullptr;
+        const auto* previousJoint=resume?reinterpret_cast<const a::Vec*>(last+entry.resumeJoints):nullptr;
         const a::Tree tree={index,data.getLinkCount(),cursor,data.getDofs()};
         trees[t]=tree;
         if(mimics)
@@ -141,10 +152,13 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
             if(c.mFlags&PxRigidBodyFlag::eRETAIN_ACCELERATIONS) l.flags|=a::RetainAcceleration;
             l.cfmScale=l.fixedBase?0.f:c.cfmScale*invScale;
             l.position=vec(c.body2World.p);
+            // The fourth lane carries the island node, never a world coordinate.
+            const PxU32 node=body.getNodeIndex().index();
+            PxMemCopy(&l.position.w,&node,sizeof(node));
             l.rotation=quat(c.body2World.q);
             l.inverseInertiaMass=vec(c.inverseInertia,c.inverseMass);
-            l.angular=vec(c.angularVelocity);
-            l.linear=vec(c.linearVelocity);
+            l.angular=vec(saved?xyz(saved[i].angularClamp):c.angularVelocity);
+            l.linear=vec(saved?xyz(saved[i].linearInvMass):c.linearVelocity);
             l.dampingLimits={c.linearDamping,c.angularDamping,c.maxLinearVelocitySq,c.maxAngularVelocitySq};
             l.externalLinear=vec(ext.linear);
             l.externalAngular=vec(ext.angular);
@@ -176,7 +190,7 @@ bool SceneArticulations::pack(SceneShapes& shapes,float invScale,const PxU64* of
                 const auto& fr=j.frictionParams[axis];
                 const auto& lim=j.limits[axis];
                 const float force=data.getJointForces()[id];
-                motion[cursor]={{0,0,0,data.getJointVelocities()[id]},{0,0,0,j.maxJointVelocity[axis]},
+                motion[cursor]={{0,0,0,previousJoint?previousJoint[id].y:data.getJointVelocities()[id]},{0,0,0,j.maxJointVelocity[axis]},
                                 {j.armature[axis],force,force,0}};
                 controls[cursor]={axis,PxU32(j.motion[axis]),PxU32(drive.driveType),
                     (flags&PxArticulationFlag::eDRIVE_LIMITS_ARE_FORCES)?1u:0u,
@@ -200,7 +214,11 @@ bool SceneArticulations::prepare(SceneShapes& shapes,const IG::IslandSim& sim,co
     if(!reader.nextFrame()) return false;
     owners.clear();
     const PxU32 count=sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE);
-    if(!count) return true;
+    if(!count)
+    {
+        for(auto& entry:reader.objects) entry.resumeLinks=0;
+        return true;
+    }
     const auto* nodes=sim.getActiveNodes(IG::Node::eARTICULATION_TYPE);
     if(!owners.reserve(count)) return false;
     for(PxU32 i=0;i<count;++i)
@@ -250,7 +268,10 @@ bool SceneArticulations::prepare(SceneShapes& shapes,const IG::IslandSim& sim,co
         total+=sizes[i];
         if(!reserve(Slot(i),i==State?2*bank:sizes[i])) return false;
     }
-    if(!reserve(Upload,total) || !reserve(Download,16+bank+jointBytes) || !pack(shapes,1.f/scale,offsets)) return false;
+    // pack() may still read velocities from the preceding GPU result.
+    if(!reserve(Upload,total) || !pack(shapes,1.f/scale,offsets)) return false;
+    for(auto& entry:reader.objects) entry.resumeLinks=0;
+    if(!reserve(Download,16+bank+jointBytes)) return false;
     shapes.endLinks(buffers[State],count,links);
     step=tgs?dt/float(pos):dt;
     gravityDt=vec(gravity,dt);
@@ -320,7 +341,7 @@ bool SceneArticulations::recordBegin(VkCommandBuffer cmd)
     return deferred || pass.recordScene(cmd);
 }
 
-bool SceneArticulations::recordStandalone(VkCommandBuffer cmd,PxU32 pos,PxU32 vel,bool frictionEveryIteration)
+bool SceneArticulations::recordStandalone(VkCommandBuffer cmd,PxU32 pos,PxU32 vel,bool frictionEveryIteration,ParticleIterations* particles)
 {
     if(owners.empty()) return true;
     float elapsed=0;
@@ -331,9 +352,13 @@ bool SceneArticulations::recordStandalone(VkCommandBuffer cmd,PxU32 pos,PxU32 ve
         if(!schedule.beforeContacts(cmd,elapsed,velocity)) return false;
         if(betweenTrees && (!pass.recordOutputVelocity(cmd) ||
            !pass.recordCoupledContacts(cmd,elapsed,velocity,friction))) return false;
-        if(!schedule.afterContacts(cmd,elapsed,velocity,i+1==pos,friction)) return false;
+        if(particles) particles->beforeInternal();
+        if(!schedule.solveInternal(cmd,elapsed,velocity,friction)) return false;
+        if(particles && !particles->iterate(i)) return false;
+        if(!schedule.advance(cmd,velocity,i+1==pos)) return false;
         if(schedule.tgs && !velocity) elapsed+=step;
     }
+    if(particles && !particles->finishIterations()) return false;
     return !hasContacts || pass.recordContactReports(cmd);
 }
 
@@ -378,6 +403,18 @@ void SceneArticulations::publish()
         data.setDt(dt);
         data.setDataDirty(true);
         owner->getCore().setWakeCounterInternal(states->wake);
+        owner->clearGPUDirtyFlags();
+        const bool deactivate=(states->flags&PxsRigidBody::eDEACTIVATE_THIS_FRAME)!=0;
+        if(deactivate)
+        {
+            // Sc already advances island sleep readiness on the following frame.
+            // PxgPostSolveArticulationTask zeros only the SDK copy. An
+            // active neighbour may prevent the island going to sleep.
+            auto& entry=reader.objects[owner->getCore().getCore().gpuRemapIndex];
+            const auto* base=static_cast<const PxU8*>(buffers[Download].mapped);
+            entry.resumeLinks=PxU64(reinterpret_cast<const PxU8*>(bodies)-base);
+            entry.resumeJoints=PxU64(reinterpret_cast<const PxU8*>(joint)-base);
+        }
         ++states;
         for(PxU32 i=0;i<data.getLinkCount();++i,++bodies)
         {
@@ -386,8 +423,8 @@ void SceneArticulations::publish()
             auto& c=rigid.getCore();
             const auto q=bodies->rotation;
             c.body2World=PxTransform(xyz(bodies->position),PxQuat(q.x,q.y,q.z,q.w));
-            c.angularVelocity=xyz(bodies->angularClamp);
-            c.linearVelocity=xyz(bodies->linearInvMass);
+            c.angularVelocity=deactivate?PxVec3(PxZero):xyz(bodies->angularClamp);
+            c.linearVelocity=deactivate?PxVec3(PxZero):xyz(bodies->linearInvMass);
             c.wakeCounter=c.solverWakeCounter=bodies->sleepLinearWake.w;
             rigid.mSleepLinVelAcc=xyz(bodies->sleepLinearWake);
             rigid.mSleepAngVelAcc=xyz(bodies->sleepAngular);
@@ -398,7 +435,7 @@ void SceneArticulations::publish()
         for(PxU32 j=0;j<data.getDofs();++j,++joint)
         {
             data.getJointAccelerations()[j]=joint->x;
-            data.getJointVelocities()[j]=data.getJointNewVelocities()[j]=joint->y;
+            data.getJointVelocities()[j]=data.getJointNewVelocities()[j]=deactivate?0.f:joint->y;
             data.getJointPositions()[j]=joint->w;
         }
     }

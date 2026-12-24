@@ -13,13 +13,14 @@ namespace vk {
 void detachVolume(PxPBDParticleSystem&);
 class SceneMeshes;
 class SceneSDF;
+class SceneArticulations;
 struct SceneParticles
 {
     PxArray<ParticleActor*> systems;
     Context& ctx;
     SceneMeshes& cache;
     SceneSDF& sdf;
-    bool needsAtlas=false;
+    bool needsAtlas=false,hasLinks=false;
     ParticleBatch batch;
     ParticleIsland island;
     Buffer table,prescribed;
@@ -32,8 +33,9 @@ struct SceneParticles
     bool configure(const Buffer& status,const PxVec3&,float,bool,bool);
     bool begin(ComputePass&,const Buffer&);
     bool predict(ComputePass&,const Buffer&,const Buffer&,const PxVec3&,float,bool,bool);
-    bool bind(PxU32 nodes,PxU32 slots,const IG::IslandSim* sim=nullptr);
-    bool couple(TgsBodies&,const Buffer&,const Buffer&,const PxVec3&,float,bool,bool,PxU32,PxU32,const ArticulationIterations*);
+    bool bind(PxU32 nodes,PxU32 slots,const IG::IslandSim* sim=nullptr,PxU32 links=0);
+    bool couple(TgsBodies&,const Buffer&,const Buffer&,const PxVec3&,float,bool,bool,PxU32,PxU32,SceneArticulations&,const IG::IslandSim*,bool);
+    bool publishLinks(VkCommandBuffer);
     bool post(VkCommandBuffer);
     bool complete(bool,const Buffer&,PxU32&);
     void cancel();

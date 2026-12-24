@@ -178,6 +178,7 @@ void SceneArticulationWrite::publish(SceneArticulationRead& registry,const Param
                 }
             }
         }
+        if(t==0 || t==1 || (t>=5 && t<=7)) registry.objects[id].resumeLinks=0;
         if(t==0 || t==5) registry.objects[id].kinematic|=1;
         if(t==1 || t==6 || t==7) registry.objects[id].kinematic|=2;
         if(registry.objects[id].kinematic) registry.needsUpdate=true;

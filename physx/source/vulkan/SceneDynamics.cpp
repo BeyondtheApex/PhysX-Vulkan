@@ -1347,12 +1347,20 @@ bool SceneDynamics::solve()
         if(particles.contacts)
         {
             if(!particles.couple(solver,buffers[ParticleLeaves],buffers[Status],mGravity,mDt,!pgs,substeps,
-                                 capacity,total,articulations.iterations())) return false;
+                                 capacity,total,articulations,nullptr,frictionEveryIteration)) return false;
         }
         else if(!solver.solveContactIsland(pos,vel,substeps,articulations.iterations())) return false;
     }
+    else if(particles.hasLinks)
+    {
+        // There is no TgsFrame in a scene with only links and prescribed bodies.
+        vkCmdFillBuffer(solver.cmd,buffers[Status].handle,0,4,0);
+        if(!particles.couple(solver,buffers[ParticleLeaves],buffers[Status],mGravity,mDt,!pgs,substeps,
+                             capacity,total,articulations,&sim,frictionEveryIteration)) return false;
+    }
     else if(!articulations.recordStandalone(solver.cmd,pos,vel,frictionEveryIteration)) return false;
     if(!articulations.recordEnd(solver.cmd)) return false;
+    if(particles.hasLinks && !particles.publishLinks(solver.cmd)) return false;
     if(solving && forceBytes)
     {
         makeVisible(solver.cmd);

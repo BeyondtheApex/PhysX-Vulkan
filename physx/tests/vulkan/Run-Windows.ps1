@@ -227,6 +227,8 @@ function New-ParticleBoxReference {
     $sdk="$Workspace/upstream/PhysX/physx"
     cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG /DTEST_CUDA "/I$sdk/include" "$PSScriptRoot/ParticleBoxReference.cpp" "/Fo$build/particle-box.obj" "/Fe$bin/particle-box.exe" /link "/LIBPATH:$bin" PhysXCooking_64.lib PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXExtensions_static_64.lib
     if($LASTEXITCODE){throw 'Particle box CUDA client build failed'}
+    python -I "$PSScriptRoot/ParticleLinkDiagnostic.py" "$build" "$bin"
+    if($LASTEXITCODE){throw 'CUDA particle articulation references failed'}
     $pending=Join-Path $build ("box-" + [Guid]::NewGuid().ToString('N') + ".partial")
     $pairs="$pending.pairs"
     $hulls="$pending.hulls"
@@ -306,6 +308,15 @@ function Invoke-ParticleRegression {
     $boxRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-box-v2.ref'
     $filterRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-pair-modes-v4.ref'
     $hullRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-hulls-v1.ref'
+    foreach($kind in 'stock','propagated') {
+        $path=Join-Path (Split-Path -Parent $primitiveRef) "particle-links-$kind-v1.ref"
+        if((Get-Item -LiteralPath $path).Length -ne 94208){throw "Invalid CUDA particle link reference $path"}
+    }
+    $linkCode=spirv-dis "$build/vulkan/ParticleLinks.spv"
+    if($LASTEXITCODE -or !($linkCode -match 'OpAtomicOr') -or !($linkCode -match 'OpLoopMerge') -or
+       ($linkCode -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
+        throw 'Particle link response lost FP32, traversal or error publication'
+    }
     $fieldRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-sdf-v2.ref'
     if(!(Test-Path -LiteralPath $fieldRef -PathType Leaf)) { throw "Missing CUDA particle SDF reference: $fieldRef" }
     $meshRef=Join-Path (Split-Path -Parent $primitiveRef) 'particle-meshes-v1.ref'

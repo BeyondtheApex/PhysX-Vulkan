@@ -44,7 +44,9 @@ struct Request { uint4 ids; float4 linear0,angular0,linear1,angular1; };
 [[vk::binding(0,0)]] StructuredBuffer<Tree> trees;
 #endif
 [[vk::binding(1,0)]] StructuredBuffer<Link> links;
-#ifdef ARTICULATION_CONTACT_SOLVE
+#ifdef ARTICULATION_PARTICLES
+[[vk::binding(2,0)]] RWStructuredBuffer<uint> sums;
+#elif defined(ARTICULATION_CONTACT_SOLVE)
 [[vk::binding(2,0)]] RWByteAddressBuffer slots;
 #elif defined(ARTICULATION_CONTACT_PREP)
 [[vk::binding(2,0)]] StructuredBuffer<uint4> rawJoint;

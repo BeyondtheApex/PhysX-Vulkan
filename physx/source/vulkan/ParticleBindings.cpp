@@ -258,7 +258,7 @@ static bool planBodyGroups(const ParticleBatch::Entry* entries,PxU32 count,const
             if(list->atlas) uses.pushBack(Use{list->atlas,atlas});
         }
         if(!step.constraints) continue;
-        if(!step.primitives || step.constraints->links) return false;
+        if(!step.primitives) return false;
         uses.pushBack(Use{&step.constraints->bodies,table});
         uses.pushBack(Use{&step.constraints->rows,unique});
     }
@@ -287,6 +287,7 @@ bool ParticleBatch::constrain(VkCommandBuffer cmd,const Entry* entries,PxU32 cou
     {
         const auto& step=entries[coupled[first]].step;
         const auto& bodies=*step.constraints;
+        if(bodies.links) return false;
         PxU32 end=first+1;
         for(;end<coupled.size();++end)
         {

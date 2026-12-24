@@ -12,6 +12,7 @@
 #include <geometry/PxConvexCoreGeometry.h>
 #include "SDFCook.h"
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 using namespace physx;
@@ -105,6 +106,8 @@ struct Trace
 #endif
     }
 };
+
+#include "ParticleLinkSeries.h"
 
 static PxShape* createCore(PxPhysics& sdk,PxMaterial& material,PxU32 variant,unsigned mode)
 {
@@ -753,7 +756,8 @@ bool compareScenes(PxPhysics& physics,Context& context,const char* box,const cha
 #ifdef TEST_CUDA
 int main(int argc,char** argv)
 {
-    if(argc!=7) return 1;
+    const bool links=argc==3 && std::strcmp(argv[1],"--links")==0;
+    if(!links && argc!=7) return 1;
     PxDefaultAllocator allocator;
     PxDefaultErrorCallback errors;
     auto* foundation=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,errors);
@@ -765,8 +769,10 @@ int main(int argc,char** argv)
     } module;
     PxSetPhysXGpuLoadHook(&module);
     auto* context=PxCreateCudaContextManager(*foundation,PxCudaContextManagerDesc());
-    const bool ok=physics && context && compareScenes(*physics,*context,argv[1],argv[2],argv[3],argv[4],argv[5],argv[6]);
-    if(ok) std::puts("Particle box CUDA: 112 public scene frames and 704 filter/lifecycle/primitive frames and 896 hull frames and 3360 core frames and 960 mesh frames and 640 heightfield frames and 3136 SDF suite frames");
+    auto* cpu=links?PxDefaultCpuDispatcherCreate(2):nullptr;
+    const bool ok=physics && context && (links?(cpu && linkSuite(*physics,*context,*cpu,argv[2],nullptr,false)):compareScenes(*physics,*context,argv[1],argv[2],argv[3],argv[4],argv[5],argv[6]));
+    if(cpu) cpu->release();
+    if(ok && !links) std::puts("Particle box CUDA: 112 public scene frames and 704 filter/lifecycle/primitive frames and 896 hull frames and 3360 core frames and 960 mesh frames and 640 heightfield frames and 3136 SDF suite frames");
     if(context) context->release();
     if(physics) physics->release();
     foundation->release();
@@ -777,7 +783,14 @@ int main(int argc,char** argv)
 bool particlePublicScenes(PxPhysics& physics,PxVulkanContext& context,const char* path)
 {
     const std::string file(path),folder=file.substr(0,file.find_last_of("/\\")+1);
-    return compareScenes(physics,context,(folder+"particle-box-v2.ref").c_str(),
+    auto* cpu=PxDefaultCpuDispatcherCreate(2);
+    if(!cpu) return false;
+    bool ok=true;
+    for(bool mixed:{false,true})
+        if(!linkSuite(physics,context,*cpu,(folder+"particle-links-propagated-v1.ref").c_str(),
+                      (folder+"particle-links-stock-v1.ref").c_str(),mixed)) { ok=false; break; }
+    cpu->release();
+    return ok && compareScenes(physics,context,(folder+"particle-box-v2.ref").c_str(),
                          (folder+"particle-pair-modes-v4.ref").c_str(),(folder+"particle-hulls-v1.ref").c_str(),
                          (folder+"particle-cores-v1.ref").c_str(),(folder+"particle-meshes-v1.ref").c_str(),
                          (folder+"particle-sdf-v2.ref").c_str());

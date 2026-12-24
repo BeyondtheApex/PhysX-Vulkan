@@ -131,7 +131,7 @@ Pair readPair(uint i) { return pairOf(read3(i),read3(i+1)); }
 #if !defined(ARTICULATION_PUBLISH) && !defined(ARTICULATION_CONTACT_SOLVE)
 Pair axis(uint j)
 {
-#ifndef ARTICULATION_CONTACT_PREP
+#if !defined(ARTICULATION_CONTACT_PREP) && !defined(ARTICULATION_PARTICLES)
     if(p.local==0) return pairOf(motion[j].angularSpeed.xyz,motion[j].linear.xyz);
 #endif
     return readPair(worldBase(j));
