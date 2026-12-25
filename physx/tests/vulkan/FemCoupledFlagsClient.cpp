@@ -89,6 +89,11 @@ struct Point
     }
     bool sample(Context& gpu,PxU32 frame,Trace& trace)
     {
+#ifdef TEST_CUDA
+        // fetchResults may return before the particle stream is complete.
+        // The Vulkan download below already waits for its submission.
+        system->getScene()->fetchResultsParticleSystem();
+#endif
         return single::transfer(gpu,*buffer,data,false) &&
                trace.compare(data.position,1,frame,"particle position") &&
                trace.compare(data.velocity,1,frame,"particle velocity");
