@@ -315,7 +315,11 @@ def main():
         log = args.build / f"{program}.log"
         text = log.read_text(encoding="utf-8", errors="replace")
         gpu = re.findall(r"^Regression GPU .+$", text, re.M)
-        binary = "volume_particle" if program == "volume_particle_capacity" else program
+        # The three volume retry cases run their trajectory executables
+        # with --capacity. sparse_capacity has its own executable.
+        binary = program.removesuffix("_capacity") if program in (
+            "volume_particle_capacity", "volume_particle_multitet_capacity", "volume_particle_ring_capacity"
+        ) else program
         if (log.stat().st_mtime_ns < files[f"bin/{binary}.exe"].stat().st_mtime_ns or
                 len(gpu) != 1 or missing_output(program, text) or
                 re.search(r"VUID-|SYNC-HAZARD|Validation Error", text, re.I)):
