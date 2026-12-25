@@ -209,7 +209,7 @@ struct Fixture
             r.signal=VK_NULL_HANDLE;
             ok=reject(r);
             r=request(0,true); r.type=Op::eUPDATE_KINEMATIC;
-            ok=ok && reject(r);
+            ok=ok && reject(r) && !PxSubmitVulkanArticulationUpdateAndCompute(*scene,ctx,r);
             r.type=Op::eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION;
             ok=ok && reject(r);
             r=request(0,true); r.statusOffset=VK_WHOLE_SIZE;
@@ -724,7 +724,7 @@ struct Fixture
         return true;
     }
 
-    bool propagation(PxPhysics& sdk,PxVulkanContext& ctx)
+    bool propagation(PxPhysics& sdk,PxVulkanContext& ctx,bool combined=false)
     {
         poseMaterial=sdk.createMaterial(0,0,0);
         if(!poseMaterial) return false;
@@ -772,6 +772,8 @@ struct Fixture
             std::memcpy(data+3,&free,4);
             std::memcpy(data+5*words+2,&replacement,4);
             if(poisoned) data[5*words+3]=0x7fc00000u;
+            const PxU32 total=2+cols*cols+2*cols+2;
+            if(combined) data[words+total]=0x7fc00000u;
             if(!submitBatch(ctx,round!=1,round+1,[&](bool delayed) {
                 for(PxU32 j=0;j<jobs;++j)
                 {
@@ -814,7 +816,16 @@ struct Fixture
                     {
                         if(j==1) { q.count=3; q.indexOffset=poisoned?4:0; }
                         if(j==3) { q.count=1; q.indexOffset=4; }
-                        if(!PxSubmitVulkanArticulationData(*scene,ctx,q)) return false;
+                        if(combined)
+                        {
+                            // Invalid centroidal input after successful tree
+                            // selection must roll back implicit propagation.
+                            q.type=j==1?Op::eCENTROIDAL_MOMENTUM_MATRICES:j==3?
+                                Op::eARTICULATION_COMS_WORLD_FRAME:Op::eMASS_MATRICES;
+                            if(j==6) q.count=3;
+                            if(!PxSubmitVulkanArticulationUpdateAndCompute(*scene,ctx,q)) return false;
+                        }
+                        else if(!PxSubmitVulkanArticulationData(*scene,ctx,q)) return false;
                     }
                 }
                 if(!round) tips[0]->setLocalPose(PxTransform(0,.125f,0));
@@ -828,11 +839,16 @@ struct Fixture
             },round==3)) return false;
             for(PxU32 j=0;j<jobs;++j)
             {
-                const PxU32 error=j==1?(poisoned?1u<<24:1u<<25):j==5 && poisoned?1u<<26:0;
+                const PxU32 error=j==1?(poisoned?1u<<24:combined?1u<<26:1u<<25):j==5 && poisoned?1u<<26:0;
                 const auto* row=data+j*words;
                 if(row[0]!=error || row[1]!=0xcdcdcdcdu) return false;
-                if(j!=2 && j!=4 && j!=7) continue;
                 auto get=[&](PxU32 n) { float x; std::memcpy(&x,row+2+n,4); return x; };
+                if(combined && j==1)
+                    for(PxU32 k=2;k<words;++k) if(row[k]!=(k==total?0x7fc00000u:0xcdcdcdcdu)) return false;
+                if(combined && j==3 && (get(0)!=4.5f || get(1)!=start(4*words+21)+.5f*free || get(2)!=0))
+                    return false;
+                if(combined && j==6 && (get(0)!=2 || get(cols*cols)!=4 || get(2*cols*cols)!=2)) return false;
+                if(j!=2 && j!=4 && j!=7) continue;
                 // Duplicate/absent selection must not publish either tree.
                 // The next command propagates only the floating tree, the
                 // final one consumes the last successful fixed-base write.
@@ -862,7 +878,8 @@ struct Fixture
                 oldFree=start(26)-start(19);
                 if(oldFree!=0) return false;
             }
-            std::printf("Resident propagation round %u passed with ordered writes and atomic validation\n",round);
+            std::printf("Resident %s round %u passed with ordered writes and atomic validation\n",
+                        combined?"compute":"propagation",round);
         }
         return true;
     }
@@ -1286,6 +1303,8 @@ int main(int argc,char** argv)
         ok=ok && direct.setup(*sdk,*cpu,*ctx,true) && direct.writes(*ctx);
         Fixture motion;
         ok=ok && motion.setup(*sdk,*cpu,*ctx,true) && motion.propagation(*sdk,*ctx);
+        Fixture compute;
+        ok=ok && compute.setup(*sdk,*cpu,*ctx,true) && compute.propagation(*sdk,*ctx,true);
         Fixture bias;
         ok=ok && bias.setup(*sdk,*cpu,*ctx,true,true) && bias.coriolis(*ctx);
         Fixture rigid;

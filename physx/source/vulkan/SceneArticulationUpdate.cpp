@@ -256,7 +256,7 @@ bool SceneArticulationWrite::propagate(NpScene& scene,SceneArticulationRead& reg
                                         const PxVulkanArticulationCompute& r)
 {
     if(!registry.state || !registry.state->handle || r.completionStatus || !r.signal ||
-       r.statusOffset==VK_WHOLE_SIZE || r.type!=PxArticulationGPUAPIComputeType::eUPDATE_KINEMATIC) return false;
+       r.statusOffset==VK_WHOLE_SIZE) return false;
     if(!propagation) propagation=PX_NEW(Propagation)(ctx);
     if(!propagation) return false;
     auto& q=*propagation;
@@ -575,12 +575,26 @@ bool physx::PxComputeVulkanArticulationData(PxScene& scene,PxVulkanContext& cont
     return vk::updateArticulations(*sc.getDynamicsContext(),np,&context,&request);
 }
 
-bool physx::PxSubmitVulkanArticulationData(PxScene& scene,PxVulkanContext& context,const PxVulkanArticulationCompute& request)
+namespace physx {
+static bool submitArticulationCompute(PxScene& scene,PxVulkanContext& context,const PxVulkanArticulationCompute& request,
+                                      bool propagate)
 {
     auto& np=static_cast<NpScene&>(scene);
     NP_WRITE_CHECK(&np);
     Sc::Scene& sc=np.getScScene();
     if(!sc.isUsingVulkanDynamics() || np.isAPIWriteForbidden() ||
        !np.vulkanAccessReady()) return false;
-    return vk::enqueueArticulationCompute(*sc.getDynamicsContext(),np,context,request);
+    return vk::enqueueArticulationCompute(*sc.getDynamicsContext(),np,context,request,propagate);
+}
+
+bool PxSubmitVulkanArticulationData(PxScene& scene,PxVulkanContext& context,const PxVulkanArticulationCompute& request)
+{
+    return submitArticulationCompute(scene,context,request,false);
+}
+
+bool PxSubmitVulkanArticulationUpdateAndCompute(PxScene& scene,PxVulkanContext& context,
+                                               const PxVulkanArticulationCompute& request)
+{
+    return submitArticulationCompute(scene,context,request,true);
+}
 }

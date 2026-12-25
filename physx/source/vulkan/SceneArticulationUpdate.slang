@@ -255,7 +255,7 @@ void transferState(uint i)
         {
             // Consume the exact result of all earlier committed commands
             // on this queue, including writes whose producer is delayed.
-            if(p.operation==0 && p.automatic==0) packet[header].w=workspace[4*(r+10)+3];
+            if(p.automatic==0) packet[header].w=workspace[4*(r+10)+3];
             return;
         }
         uint4 joint=packet[src];

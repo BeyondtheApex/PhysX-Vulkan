@@ -370,13 +370,14 @@ public:
         if(!articulations.reader.track(tree,added)) fail("articulation identity table");
     }
     const PxArticulationGPUAPIMaxCounts& treeLimits() const { return articulations.reader.counts(); }
-    bool updateTrees(NpScene& scene,PxVulkanContext* context,const PxVulkanArticulationCompute* request,bool asynchronous)
+    bool updateTrees(NpScene& scene,PxVulkanContext* context,const PxVulkanArticulationCompute* request,
+                     bool asynchronous,bool propagate=false)
     {
         if((request && context!=&np.ctx) || failed()) return false;
         // A queued rigid pose publishes only at a safe point, before
         // the broad phase can consume its shape transforms and bounds.
         if(!request && !writer.wait()) return false;
-        if(asynchronous && request && request->type==PxArticulationGPUAPIComputeType::eUPDATE_KINEMATIC)
+        if(asynchronous && request && (propagate || request->type==PxArticulationGPUAPIComputeType::eUPDATE_KINEMATIC))
         {
             auto* slot=articulations.writer.acquire();
             return slot && slot->propagate(scene,articulations.reader,sceneShapes,*request);
@@ -2177,9 +2178,9 @@ bool updateArticulations(Dy::Context& dynamics,NpScene& scene,PxVulkanContext* c
 }
 
 bool enqueueArticulationCompute(Dy::Context& dynamics,NpScene& scene,PxVulkanContext& context,
-                                const PxVulkanArticulationCompute& request)
+                                const PxVulkanArticulationCompute& request,bool propagate)
 {
-    return static_cast<SceneDynamics&>(dynamics).updateTrees(scene,&context,&request,true);
+    return static_cast<SceneDynamics&>(dynamics).updateTrees(scene,&context,&request,true,propagate);
 }
 
 bool writeArticulations(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanArticulationWrite& request,

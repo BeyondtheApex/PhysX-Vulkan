@@ -1,6 +1,6 @@
 # Vulkan Direct 设备模式
 
-格式 177。适用于 Vulkan 动力学场景。此功能仍在开发，尚未达到全量 CUDA 对照和跨厂验收条件。
+格式 207。适用于 Vulkan 动力学场景。此功能仍在开发，尚未达到全量 CUDA 对照和跨厂验收条件。
 
 ## 接入
 
@@ -23,7 +23,7 @@
 
 ## 异步命令
 
-Direct 预热后，使用 PxSubmitVulkanArticulationWrite 提交关节位置和速度、根位姿和线角速度、关节力、驱动速度与位置、连杆力与力矩及四类肌腱数据。新树需要先完成一次仿真。必须提供独立状态字、二进制完成信号，completionStatus 置空。返回 false 表示未提交。返回 true 时等信号后读取状态，非零整批拒绝。提交之间同队列有序，模拟及销毁回收在途资源。姿态和速度需要显式 eUPDATE_KINEMATIC 或下一步模拟传播到子连杆。异步计算遇到未处理完的运动编辑会返回 false。
+Direct 预热后，使用 PxSubmitVulkanArticulationWrite 提交关节位置和速度、根位姿和线角速度、关节力、驱动速度与位置、连杆力与力矩及四类肌腱数据。新树需要先完成一次仿真。必须提供独立状态字、二进制完成信号，completionStatus 置空。返回 false 表示未提交。返回 true 时等信号后读取状态，非零整批拒绝。提交之间同队列有序，模拟及销毁回收在途资源。姿态和速度需要显式 eUPDATE_KINEMATIC 或下一步模拟传播到子连杆。PxSubmitVulkanArticulationData 可排队提交 eUPDATE_KINEMATIC。用同一入口提交其他计算时，应先完成运动编辑。需要紧接写入提交计算时用 PxSubmitVulkanArticulationUpdateAndCompute，在同一事务中更新选中树并计算。设备读取按队列顺序可见，内部形状与边界最迟在下次仿真前发布。参见 [事件链](ArticulationEventClient.cpp)。
 
 刚体用 PxSubmitVulkanRigidDynamicWrite，支持已驻留动态和运动学刚体的位姿、线速度、角速度、力、力矩，信号、状态字及调用时机同上。刚插入且未完成一次模拟的对象会令整批以位 24 拒绝。新对象在首次成功求解前请用 PxSetVulkanRigidDynamicData。异步位姿以提交时的形状计算包围盒。信号完成后设备状态可读，主机内部形状缓存最迟在下一次模拟的宽相之前发布。每个在途位姿请求有独立形状缓冲，期间移除和修改的形状会使相应旧结果失效。切换至运动学后，只保留切换后成功写入的相应通道。每个在途请求占用独立描述符、命令缓冲、节点表和临时设备存储。提交方应按帧限制在途数量，避免显存峰值随队列深度增长。
 

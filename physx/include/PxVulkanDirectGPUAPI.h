@@ -185,6 +185,17 @@ PX_C_EXPORT PX_PHYSX_CORE_API bool PxComputeVulkanArticulationData(
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxSubmitVulkanArticulationData(
     PxScene& scene, PxVulkanContext& context, const PxVulkanArticulationCompute& request);
 
+// Direct scenes only. Submit a computation with implicit propagation of
+// earlier root and joint writes to the selected trees. This matches the
+// CUDA computeArticulationData event path. Use the same buffer, status,
+// semaphore and lifetime rules as PxSubmitVulkanArticulationData.
+// Propagation and computation commit together. Failure preserves both
+// the pending edits and the caller's result range. The selection must
+// reference resident trees. An explicit eUPDATE_KINEMATIC still rejects
+// repeated IDs. Other operations allow them and propagate once per tree.
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxSubmitVulkanArticulationUpdateAndCompute(
+    PxScene& scene, PxVulkanContext& context, const PxVulkanArticulationCompute& request);
+
 // Same queue, buffer lifetime and byte offset rules as PxVulkanRigidRead.
 // Use PxD6Joint::getGPUIndex() and PxD6JointGPUAPIReadType. Each selected
 // array is count world-space PxVec3 values, in application index order.
