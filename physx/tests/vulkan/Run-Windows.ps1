@@ -391,6 +391,8 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_FEM_DRIVER_STRETCH') FemSleep fem_driver_stretch fem-driver-stretch-v1.ref 64512
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_FEM_DRIVER_STRETCH' + '/DTEST_FEM_DRIVER_EVERY') FemSleep fem_driver_every fem-every-v1.ref 64512
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags ArticulationEventClient articulation_events articulation-events-v1.ref 36864
+    Invoke-UtilityClient $Backend $sdk $bin $clientFlags ParticleBroadPhaseClient particle_broad_phase particle-broad-phase-v1.ref 5760
+    Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_SDK_BROAD_PHASE') VolumeLinkContactClient volume_sdk_broad_phase volume-sdk-broad-phase-v1.ref 76800
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags AggregateClient aggregate aggregate-v1.ref 12288
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkClient surface_link surface-link-v1.ref 60416
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags SurfaceLinkContactClient surface_link_contact surface-link-contact-v1.ref 181248

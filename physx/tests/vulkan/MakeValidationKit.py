@@ -304,6 +304,10 @@ def main():
         raise SystemExit("Unexpected fem_driver_every reference size")
     if files["ref/articulation-events-v1.ref"].stat().st_size != 36864:
         raise SystemExit("Unexpected articulation_events reference size")
+    if files["ref/particle-broad-phase-v1.ref"].stat().st_size != 5760:
+        raise SystemExit("Unexpected particle_broad_phase reference size")
+    if files["ref/volume-sdk-broad-phase-v1.ref"].stat().st_size != 76800:
+        raise SystemExit("Unexpected volume_sdk_broad_phase reference size")
     devices = set()
     for program in REQUIRED_OUTPUT:
         if program == "compare":
@@ -420,7 +424,7 @@ def main():
                       ("volume-grid-stress-v1.ref", 7077888)):
         if files["ref/" + key].stat().st_size != size:
             raise SystemExit("Incomplete CUDA grid trace: " + key)
-    manifest = {"format": 207, "base": BASE, "candidate": candidate,
+    manifest = {"format": 209, "base": BASE, "candidate": candidate,
                 "sha256": {k: digest(v) for k, v in sorted(files.items())}}
     with zipfile.ZipFile(args.archive, "x", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for name, path in sorted(files.items()):
