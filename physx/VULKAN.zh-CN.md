@@ -1112,6 +1112,16 @@ CUDA 对照通过上游 `cudaGJKEPA.cu.obj` 的两阶段变化收集内核产生
 
 两个求解器完成并发布后，活动类型各通知一次。回调可记录 GPU 复制或蒙皮读取，SDK 在两次回调间插入屏障，共用一次提交，等待完成后才允许取结果。应用需保持缓冲区、描述符和回调存活至 fetchResults 返回。容量失败没有发布，回调不会执行。未注册时无额外提交。
 
+## 公开场景统计
+
+在 fetchResults 后调用 getSimulationStatistics。gpuDynamicsMemoryConfigStatistics 的 rigidContactCount、rigidPatchCount 统计修改回调之前生成的刚体接触点和接触片。foundLostPairs 统计 GPU 宽相新增数与丢失数中较大的一项。particleContacts 统计各系统主粒子与刚体接触的合计数，不包括弥散投影。以上值为已完成阶段的场景生命周期峰值，不能用于估算超限回滚所需的额外空间。每个参与刚体碰撞的粒子系统借现有提交多读回 4 字节，不增加等待。
+
+5.9.1 在没有活动刚体接触管理器的帧可能把刚体两项置零。BroadPhaseSelectionClient 中移除地板后和向上施力后均可观察到这一行为。Vulkan 与 PxSimulationStatistics.h 的生命周期峰值约定一致。需要每帧接触数的应用应使用接触报告，不应把峰值作为当前接触数。
+
+CUDA 的分区堆、临时池及碰撞栈不能换算为相同用途的 Vulkan 内存量。gpuMemHeap 系列、对外状态内存、tempBufferCapacity 和 collisionStackSize 当前返回 0。CUDA 专用的聚合体候选池与持久对池在 Vulkan 中没有同类分配。成员通过索引表直接展开，foundLostAggregatePairs 和 totalAggregatePairs 为 0。容量评估使用 foundLostPairs 及每个宽相槽位 32 字节的分组临时数据。这些不可比字段的零值不代表实际消耗为零。
+
+deformableSurfaceContacts 取刚体行、粒子、体积与布料顶点面和边边独立接触池需求的最大值。自碰和布料间接触在原有的间接派发准备阶段保留跨子步峰值。deformableVolumeContacts 与旧名 softbodyContacts 相同，分别核算自碰与体积间合计、刚体、粒子，取最大值。统计复用原来等待的完成报告，额外记录的计数不会增加队列提交。能到达验证阶段的粒子与可变形体接触超限仍报告实际需求，提交前检查失败不能据此推算完整需求。
+
 ## 公开场景的 Vulkan 刚体动力学
 
 PGS 已实测原有的 `physics.createScene(desc)` 和显式 Vulkan 上下文入口。两种方式均让双球落地并休眠。显式入口还覆盖环境 ID 打包和 `collide / fetchCollision / advance` 分步执行，每组 150 帧。

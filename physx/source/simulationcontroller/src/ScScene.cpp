@@ -2196,6 +2196,14 @@ void Sc::Scene::getStats(PxSimulationStatistics& s) const
 	s.nbKinematicBodies = mNbRigidKinematic;
 	s.nbArticulations = mArticulations.size(); 
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX) && PX_ENABLE_SIM_STATS
+	if(isUsingVulkanDynamics())
+		vk::dynamicsDemand(*mDynamicsContext, s.gpuDynamicsMemoryConfigStatistics);
+	const Bp::BroadPhase* bp = mAABBManager->getBroadPhase();
+	if(!isUsingGpuBp() && bp->getType()==PxBroadPhaseType::eGPU)
+		s.gpuDynamicsMemoryConfigStatistics.foundLostPairs = vk::broadPhasePairDemand(*bp);
+#endif
+
 	s.nbAggregates = mAABBManager->getNbActiveAggregates();
 	for(PxU32 i=0; i<PxGeometryType::eGEOMETRY_COUNT; i++)
 		s.nbShapes[i] = mNbGeometries[i];
@@ -2238,6 +2246,7 @@ void Sc::Scene::getStats(PxSimulationStatistics& s) const
 		s.gpuMemHeapSimulationDeformableVolume = 0;
 		s.gpuMemHeapParticles = 0;
 		s.gpuMemHeapDeformableSurfaces = 0;
+		s.gpuMemHeapDeformableVolumes = 0;
 		s.gpuMemHeapOther = 0;
 	}
 }

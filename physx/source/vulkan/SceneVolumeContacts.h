@@ -138,6 +138,7 @@ public:
         return detect.detect(cmd,tree,data,contacts,query) && response.prepare(cmd,model,next,work,contacts,params);
     }
     bool enabled() const { return active; }
+    const Buffer& contactStream() const { return contacts; }
     void resume(VkCommandBuffer cmd,const VolumeTime& time)
     {
         if(!active) return;

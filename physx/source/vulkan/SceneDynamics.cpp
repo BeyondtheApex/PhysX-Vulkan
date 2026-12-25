@@ -299,6 +299,9 @@ public:
         return &context==&np.ctx && !failed() &&
                reader.submit(scene,sceneBodies,request,reportsReady,mIslandManager.getAccurateIslandSim().getNbNodes());
     }
+    // PxvSimStats is reset at beginUpdate. The public demand counters
+    // instead describe the entire lifetime of this scene.
+    PxU32 peakPoints=0,peakPatches=0;
     SceneParticles particles;
     SceneVolumes volumes;
     SceneSurfaces surfaces;
@@ -1171,6 +1174,20 @@ bool SceneDynamics::collide(PxU32 existingSize)
            buffers[Reports].size,NULL,0,bucket.outputs,n,pointLimit,primitives.slots.begin()) || !bindMeshes() ||
        !sdfContacts.bind(bucket.outputs,sdfPairs.slots.begin(),static_cast<PxU8*>(buffers[Reports].mapped)+sdfBase))
         return false;
+#if PX_ENABLE_SIM_STATS
+    // Count the generated streams before the application's modify callback.
+    // Mesh header.active counts pairs, each of which can own several patches.
+    PxU32 generatedPoints=header.points+sdfContacts.points();
+    PxU32 generatedPatches=header.active+sdfContacts.patches();
+    for(PxU32 slot:meshes.slots)
+    {
+        const auto& out=bucket.outputs[slot];
+        generatedPoints+=out.nbContacts;
+        generatedPatches+=out.nbPatches;
+    }
+    peakPoints=PxMax(peakPoints,generatedPoints);
+    peakPatches=PxMax(peakPatches,generatedPatches);
+#endif
     if(!modify.run(ll,bucket,buffers[Reports],candidates,
                    sdfContacts.meshes.hasEdits() ? &sdfContacts.stream : nullptr,
                    sdfBase+64ull*sdfContacts.patches())) { fail("contact modification"); return false; }
@@ -2049,6 +2066,16 @@ void updateContactDistances(Dy::Context& dynamics,Sc::Scene& scene,const PxBitMa
 const RigidShapeResult* integratedShape(const Dy::Context& dynamics,PxU32 id)
 {
     return static_cast<const SceneDynamics&>(dynamics).integrated(id);
+}
+
+void dynamicsDemand(const Dy::Context& dynamics,PxGpuDynamicsMemoryConfigStatistics& stats)
+{
+    const auto& scene=static_cast<const SceneDynamics&>(dynamics);
+    stats.rigidContactCount=scene.peakPoints;
+    stats.rigidPatchCount=scene.peakPatches;
+    stats.particleContacts=scene.particles.peakContacts;
+    stats.deformableSurfaceContacts=scene.surfaces.peakContacts;
+    stats.deformableVolumeContacts=stats.softbodyContacts=scene.volumes.contactPeak();
 }
 
 bool dynamicsFailed(const Dy::Context& dynamics)

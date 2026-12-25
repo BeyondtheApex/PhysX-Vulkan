@@ -786,6 +786,16 @@ bool SceneParticles::complete(bool submitted,const Buffer& leaves,PxU32& error)
         if(submitted) for(auto* s:systems) s->previous={};
         return false;
     }
+#if PX_ENABLE_SIM_STATS
+    PxU64 total=0;
+    for(const auto& entry:entries)
+    {
+        const auto& sim=entry.system.simulation;
+        if(sim.prepared.views && sim.prepared.primitives)
+            total+=static_cast<const PxU32*>(sim.readback.mapped)[2];
+    }
+    peakContacts=PxMax(peakContacts,PxU32(PxMin<PxU64>(total,PX_MAX_U32)));
+#endif
     // Only the published shape bounds cross the host boundary for PxActor.
     const auto* words=static_cast<const PxU32*>(leaves.mapped);
     for(auto* s:systems)

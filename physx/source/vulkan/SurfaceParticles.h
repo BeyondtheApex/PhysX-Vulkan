@@ -24,6 +24,7 @@ public:
     ~SurfaceParticles() { arena.destroy(device); upload.destroy(device); }
     bool prepare(VkCommandBuffer,const SurfaceLinks::Body*,PxU32 count,PxU32 vertices,float dt,
                  Buffer& state,Buffer& control,const ParticleFem*,PxU32 systems);
+    VkBuffer counters() const { return arena.handle; }
     bool active() const { return !batches.empty(); }
     bool solve(VkCommandBuffer,PxU32 iteration);
 };

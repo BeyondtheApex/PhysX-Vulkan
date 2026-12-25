@@ -40,6 +40,7 @@ public:
     bool prepare(VkCommandBuffer,const SurfaceLinks::Body*,PxU32 count,PxU32 n,float step,Buffer&,Buffer&,
                  const VolumePairs::Body*,PxU32 volumes,const PxArray<SurfaceVolumePair>&,PxU32 capacity);
     void project(VkCommandBuffer);
+    PxU32 contactCount() const { return static_cast<const PxU32*>(report.mapped)[1]; }
     bool validate(PxU32&) const;
 };
 } }

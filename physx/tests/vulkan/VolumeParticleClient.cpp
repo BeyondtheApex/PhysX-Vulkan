@@ -253,6 +253,14 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
                              !std::memcmp(data.phase,result.phase,sizeof(data.phase));
         std::printf("Mode %u overflow status=%x unchanged=%u\n",mode,status,unsigned(unchanged));
         if(!unchanged) return false;
+#ifndef TEST_CUDA
+        PxSimulationStatistics stats;
+        w.scene->getSimulationStatistics(stats);
+        const auto& demand=stats.gpuDynamicsMemoryConfigStatistics;
+        std::printf("Volume demand %u, capacity %u\n",demand.deformableVolumeContacts,limit);
+        if(demand.deformableVolumeContacts<=limit || demand.softbodyContacts!=demand.deformableVolumeContacts)
+            return false;
+#endif
     }
     if(reference)
     {

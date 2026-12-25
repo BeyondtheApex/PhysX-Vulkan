@@ -56,6 +56,7 @@ struct SceneParticles
     bool post(VkCommandBuffer);
     bool complete(bool,const Buffer&,PxU32&);
     void cancel();
+    PxU32 peakContacts=0;
     PxU32 positions=0,velocities=0;
     // Snapshot after syncMaterialEvents, before starting any worker tasks.
     bool capture(NpScene&,PxPBDParticleSystem* const*,PxU32,bool rigid);

@@ -195,7 +195,7 @@ struct SceneSurfaces::Frame : public PxUserAllocated
     {
         return 96ull*state.vertices<=state.ctx.properties.limits.maxStorageBufferRange &&
                pass.createCommands() && work.create(state.ctx,96ull*state.vertices,false) &&
-               report.create(state.ctx,56,true,false,true) && control.create(state.ctx,92ull+8ull*state.vertices,false,true);
+               report.create(state.ctx,64,true,false,true) && control.create(state.ctx,92ull+8ull*state.vertices,false,true);
     }
     bool plan(NpScene& scene,PxShape& shape,bool flatten,bool self)
     {
@@ -401,6 +401,13 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         if(!solver->simulation.integrator().finalize()) return false;
         const VkBufferCopy copy={0,0,56};
         vkCmdCopyBuffer(cmd,control.handle,report.handle,1,&copy);
+#if PX_ENABLE_SIM_STATS
+        solver->simulation.copyPeak(cmd,report.handle,56);
+        const auto rigid=solver->simulation.rigidCounts();
+        const VkBufferCopy rows={0,60,4};
+        if(rigid) vkCmdCopyBuffer(cmd,rigid,report.handle,1,&rows);
+        else vkCmdFillBuffer(cmd,report.handle,60,4,0);
+#endif
         return true;
     }
     bool complete(PxU32& error)
@@ -525,7 +532,7 @@ struct SceneSurfaces::Group : PxUserAllocated
         Context& ctx=pass.ctx;
         if(!target.work.create(ctx,96ull*vertices,false) ||
            !target.control.create(ctx,68ull+12ull*vertices+48ull*frames.size()+4ull*blocked.size(),false,true) ||
-           !target.report.create(ctx,4,true,false,true) || !pass.begin() ||
+           !target.report.create(ctx,16,true,false,true) || !pass.begin() ||
            !target.collision.build(pass.cmd,vertices,topology,capacity,target.control)) return false;
         for(PxU32 i=0;i<frames.size();++i)
         {
@@ -802,7 +809,15 @@ struct SceneSurfaces::Group : PxUserAllocated
             const VkBufferCopy r={0,0,56};
             vkCmdCopyBuffer(cmd,f->control.handle,f->report.handle,1,&r);
         }
-        const VkBufferCopy errorCopy={0,0,4};
+#if PX_ENABLE_SIM_STATS
+        // Group control[1] already sums the rigid rows across all cloth actors.
+        pool->collision.copyPeak(cmd,pool->report.handle,8);
+        const VkBufferCopy particles={4,12,4};
+        if(systems && !systems->fem.empty() && pool->particles.active())
+            vkCmdCopyBuffer(cmd,pool->particles.counters(),pool->report.handle,1,&particles);
+        else vkCmdFillBuffer(cmd,pool->report.handle,12,4,0);
+#endif
+        const VkBufferCopy errorCopy={0,0,8};
         vkCmdCopyBuffer(cmd,control.handle,pool->report.handle,1,&errorCopy);
         return true;
     }
@@ -999,6 +1014,21 @@ bool SceneSurfaces::run(PxU32& error,SceneVolumes* volumes)
         if(!(group?group->finish(cmd):frame->finish(cmd)) || !pass.finish()) return false;
     }
     target=VK_NULL_HANDLE;
+#if PX_ENABLE_SIM_STATS
+    // Read only after the shared fence, before overflow discards the pool.
+    // Independent limits share a configuration value, so use max, not sum.
+    if(group)
+    {
+        const auto* demand=static_cast<const PxU32*>(group->pool->report.mapped);
+        peakContacts=PxMax(peakContacts,PxMax(demand[1],PxMax(demand[2],demand[3])));
+        if(volumes) peakContacts=PxMax(peakContacts,volumes->surfaceContactCount());
+    }
+    else
+    {
+        const auto* demand=static_cast<const PxU32*>(frame->report.mapped);
+        peakContacts=PxMax(peakContacts,PxMax(demand[14],demand[15]));
+    }
+#endif
     const bool ok=group?group->complete(error,volumes):frame->complete(error);
     if(ok && recorded) atlas.publishAtlas();
     if(!ok && error==SceneSurfaces::ContactOverflow)

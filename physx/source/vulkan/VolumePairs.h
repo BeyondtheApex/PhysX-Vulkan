@@ -32,7 +32,7 @@ public:
     void countRigid(VkCommandBuffer,Body*,PxU32,bool advance,bool anchors);
     void solveRigid(VkCommandBuffer,Body*,PxU32,bool anchors);
     bool solve(VkCommandBuffer,Body* bodies,PxU32 count,bool first);
-    void report(VkCommandBuffer cmd,Buffer& dest) const;
+    void report(VkCommandBuffer cmd,Buffer& dest,bool multi,bool cross,bool rigidUsed) const;
     bool completeRigid(bool used) { return rigid.complete(used); }
     void complete();
     void invalidate() { dirty=true; }

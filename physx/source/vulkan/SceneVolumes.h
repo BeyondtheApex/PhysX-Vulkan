@@ -49,6 +49,7 @@ class SceneVolumes : private IslandIterations
     PxU32 rigidCapacity=0;
     bool attach(NpScene&,NpDeformableVolume&);
     bool overflow=false;
+    PxU32 peakContacts=0;
 public:
     SceneVolumes()=default;
     SceneVolumes(const SceneVolumes&)=delete;
@@ -70,6 +71,7 @@ public:
                 SceneArticulations* links=nullptr,const Buffer* prescribedStatus=nullptr,PxU32 nodes=0,
                 bool frictionEveryIteration=false);
     bool run(PxU32& error);
+    PxU32 contactPeak() const { return peakContacts; }
     bool contactOverflow() const { return overflow; }
     // The surface pool owns the command stream in a mixed island.
     PxU32 positionIterations() const { return pos; }
@@ -77,6 +79,10 @@ public:
     bool configureRigidIterations(PxU32 positions,PxU32 velocities);
     bool beginSurface(VkCommandBuffer,VolumeIsland*,const SurfaceLinks::Body*,PxU32 count,PxU32 vertices,float dt,Buffer&,Buffer&,SceneParticles* particles);
     bool linked() const;
+    PxU32 surfaceContactCount() const
+    {
+        return hasSurfaceContacts() && surfaceContacts ? surfaceContacts->contactCount() : 0;
+    }
     bool hasSurfaceContacts() const { return !surfacePairs.empty(); }
     bool solveSurface(PxU32 i);
     bool finishSurface() { return finishIterations(); }

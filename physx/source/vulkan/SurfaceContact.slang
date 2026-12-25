@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // FEMClothExternalSolve.cu, deformableCollision.cuh
 #include "SurfaceDistance.slangh"
-struct Push { uint n,base,capacity,edge,stage,row; float dt; };
+struct Push { uint n,base,capacity,edge,stage,row; float dt; uint peak; };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<float4> state;
 // Global vertex ids. The high bits of x and y mark invalid and colliding pairs.
@@ -176,6 +176,9 @@ void main(uint3 id:SV_DispatchThreadID)
     if(p.stage==0)
     {
         if(id.x!=0) return;
+        // One invocation per VT/EE indirect launch. Preserve demand across
+        // TGS refreshes, including a count that exceeds the allocated slots.
+        if(p.peak!=0) delta[p.peak]=max(delta[p.peak],count);
         if(count>p.capacity) { fail(128); count=0; }
         uint groups=(count+127)/128,rows=max(1u,(groups+65534)/65535);
         status[14]=(groups+rows-1)/rows;

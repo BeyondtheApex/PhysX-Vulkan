@@ -22,7 +22,7 @@ bool SurfaceContact::init()
     return pipeline || create(code,sizeof(code),sizeof(p),4);
 }
 bool SurfaceContact::prepare(VkCommandBuffer commands,PxU32 n,float dt,Buffer& state,
-                             Buffer& pairs,Buffer& delta,Buffer& status)
+                             Buffer& pairs,Buffer& delta,Buffer& status,bool trackPeak)
 {
     if(!commands || !pipeline || !status.indirect || !n || !(dt>0) || !std::isfinite(dt) || !std::isfinite(1.f/dt) ||
        state.size<64ull*n || pairs.size<16 || delta.size<scratch(n,0) || status.size<68ull+8ull*n)
@@ -37,12 +37,15 @@ bool SurfaceContact::prepare(VkCommandBuffer commands,PxU32 n,float dt,Buffer& s
     const PxU32 groups=(n+127)/128,rows=(groups+65534)/65535;
     slots=PxU32(pairs.size/16);
     workspace=PxU32((delta.size-scratch(n,0))/24);
+    const PxU64 peak=scratch(n,workspace);
+    if(trackPeak && delta.size<peak+4) return false;
     target=commands;
-    p={n,0,0,0,0,128*((groups+rows-1)/rows),dt};
+    p={n,0,0,0,0,128*((groups+rows-1)/rows),dt,trackPeak?PxU32(peak/4):0};
     indirect=status.handle;
     updateBindings(bindings,4);
     barrier(target);
     vkCmdFillBuffer(target,delta.handle,0,scratch(n,0),0);
+    if(trackPeak) vkCmdFillBuffer(target,delta.handle,peak,4,0);
     return true;
 }
 void SurfaceContact::dispatch(PxU32 stage)

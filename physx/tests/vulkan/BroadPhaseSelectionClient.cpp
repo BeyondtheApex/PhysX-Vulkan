@@ -90,6 +90,14 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
        !PxRigidActorExt::createExclusiveShape(*w.body,*shape,*w.material)) return false;
     w.body->setLinearVelocity(PxVec3(.125f,-2,0));
     if(!w.scene->addActor(*w.floor) || !w.scene->addActor(*w.body)) return false;
+#ifndef TEST_CUDA
+    PxSimulationStatistics stats;
+    stats.gpuMemHeapDeformableVolumes=1;
+    const auto& peak=stats.gpuDynamicsMemoryConfigStatistics;
+    w.scene->getSimulationStatistics(stats);
+    if(stats.gpuMemHeapDeformableVolumes || peak.rigidContactCount || peak.rigidPatchCount || peak.foundLostPairs)
+        return false;
+#endif
     for(PxU32 f=0;f<32;++f)
     {
         if(f==12) w.scene->removeActor(*w.floor);
@@ -102,6 +110,14 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,PxU32 mode,Trace& trac
             PxVec4(w.body->getLinearVelocity(),float(w.found)),PxVec4(w.body->getAngularVelocity(),float(w.lost)),
             PxVec4(w.body->getLinearAcceleration(),float(w.body->isSleeping())),PxVec4(w.body->getAngularAcceleration(),0)};
 #ifndef TEST_CUDA
+        // The statistics API specifies scene lifetime maxima. Exercise
+        // contact removal and reinsertion without changing the CUDA trace.
+        const auto previous=peak;
+        w.scene->getSimulationStatistics(stats);
+        if(previous.rigidContactCount>peak.rigidContactCount || previous.rigidPatchCount>peak.rigidPatchCount ||
+           previous.foundLostPairs>peak.foundLostPairs) return false;
+        if(f==31 && (peak.rigidContactCount!=((mode&2)?4u:1u) || peak.rigidPatchCount!=1 ||
+           peak.foundLostPairs!=PxU32(desc.broadPhaseType==BP::eGPU))) return false;
         const PxU32 id=w.body->getGPUIndex();
         std::memcpy(ids.mapped,&id,sizeof(id));
         if(!PxGetVulkanRigidDynamicData(*w.scene,ctx,r) ||

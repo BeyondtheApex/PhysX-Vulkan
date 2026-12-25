@@ -34,6 +34,7 @@ public:
     ~VolumeParticles();
     bool prepare(VkCommandBuffer,const VolumePairs::Body*,PxU32 count,const VolumeTime&,const ParticleFem*,PxU32 systems);
     bool active() const { return !batches.empty(); }
+    const Buffer& contactStream() const { return rows; }
     bool solve(VkCommandBuffer,PxU32 iteration);
 };
 } }

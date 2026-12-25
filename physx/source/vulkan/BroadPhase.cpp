@@ -54,11 +54,13 @@ class GpuBroadPhase final : public Bp::BroadPhase, private ComputePass
     const PxU32 limit;
     const PxU32 shifts, envBits;
     const bool sceneOwned;
+    PxU32 peakPairs=0;
     void publishPairs(const PxU32* counts)
     {
         created=counts[0];
         deleted=counts[1];
         if(!sceneOwned) return;
+        peakPairs=PxMax(peakPairs,PxMax(created,deleted));
         // PxgAABBManager consumes actor pairs after PxgCudaBroadPhaseSap's
         // host ReportMore sort. Atomic append order changes island edge
         // allocation and thus the solver order for simultaneous contacts.
@@ -101,6 +103,7 @@ public:
         integrated.destroy(device);
     }
     bool init();
+    PxU32 pairDemand() const { return peakPairs; }
     bool hasFailed() const { return failed; }
     Context& context() { return ctx; }
     void fail() { failed=true; }
@@ -498,6 +501,11 @@ bool finishShapeQueries(Bp::BroadPhase& bp,VkCommandBuffer cmd)
 void discardShapeQueries(Bp::BroadPhase& bp,VkCommandBuffer cmd)
 {
     static_cast<GpuBroadPhase&>(bp).discardShapes(cmd);
+}
+
+PxU32 broadPhasePairDemand(const Bp::BroadPhase& bp)
+{
+    return static_cast<const GpuBroadPhase&>(bp).pairDemand();
 }
 
 bool hasBroadPhaseError(const Bp::BroadPhase& bp)

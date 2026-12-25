@@ -273,9 +273,17 @@ bool VolumePairs::prepare(VkCommandBuffer target,Body* bodies,PxU32 count,const 
     return edges.empty() || response.prepare(target,model,state,work,contacts,p);
 }
 
-void VolumePairs::report(VkCommandBuffer target,Buffer& dst) const
+void VolumePairs::report(VkCommandBuffer target,Buffer& dst,bool multi,bool cross,bool rigidUsed) const
 {
-    copy(target,work,0,dst,64,16);
+    // Only work[0] is the shared status. One volume uses its own work buffer.
+    if(multi) copy(target,work,0,dst,64,4);
+#if PX_ENABLE_SIM_STATS
+    if(cross) copy(target,contacts,4,dst,68,4);
+    if(rigidUsed) copy(target,rigid.contactStream(),0,dst,72,4);
+#else
+    PX_UNUSED(cross);
+    PX_UNUSED(rigidUsed);
+#endif
 }
 
 bool VolumePairs::solve(VkCommandBuffer target,Body* bodies,PxU32 count,bool first)

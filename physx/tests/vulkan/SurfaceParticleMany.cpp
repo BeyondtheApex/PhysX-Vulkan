@@ -607,6 +607,14 @@ bool run(PxPhysics& sdk,Context& context,PxCpuDispatcher& cpu,FILE* file,PxU32 t
 #endif
         if(!world.scene->simulate(1.f/64.f) || !world.scene->fetchResults(true,&status)) return false;
         if(status!=PxU32(PxErrorCode::eINTERNAL_ERROR) || errors.expected || errors.failed) return false;
+        PxSimulationStatistics demand;
+        world.scene->getSimulationStatistics(demand);
+        const PxU32 required=demand.gpuDynamicsMemoryConfigStatistics.deformableSurfaceContacts;
+        if(required<=desc.gpuDynamicsConfig.maxDeformableSurfaceContacts)
+        {
+            std::printf("Surface overflow trial %u reported only %u contacts\n",trial,required);
+            return false;
+        }
         world.scene->fetchResultsParticleSystem();
 #ifndef TEST_PARTICLE_ROUTING
         if(probe && (!bodies.check(*world.scene,context,false) || !loads.check(*world.scene,context,false) ||

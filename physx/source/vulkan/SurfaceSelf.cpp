@@ -40,7 +40,7 @@ bool SurfaceSelf::build(VkCommandBuffer commands,PxU32 n,const SurfaceTopology& 
     const auto limit=ctx.properties.limits.maxStorageBufferRange;
     if(bytes>limit || 32ull*capacity>limit || 96ull*n>limit || !create(code,sizeof(code),sizeof(p),4) || !response.init() ||
        !tree.create(ctx,bytes,false) ||
-       !delta.create(ctx,SurfaceContact::scratch(n,scratchSlots),false) || !upload.create(ctx,indices+8ull*n,true)) return false;
+       !delta.create(ctx,SurfaceContact::scratch(n,scratchSlots)+4,false) || !upload.create(ctx,indices+8ull*n,true)) return false;
     std::memcpy(upload.mapped,data.damping.begin(),size_t(indices));
     std::memcpy(static_cast<PxU8*>(upload.mapped)+indices,data.contact.begin(),8ull*n);
     const VkBufferCopy faces={0,0,indices},material={indices,68,8ull*n};
@@ -90,7 +90,7 @@ bool SurfaceSelf::filters(const Body* bodies,PxU32 count,bool& reset)
 bool SurfaceSelf::prepare(VkCommandBuffer commands,Buffer& state,Buffer& control,float dt,float offset,float filter)
 {
     if(!enabled() || state.size<96ull*p.n || !(offset>=0) || !std::isfinite(2*offset) ||
-       !std::isfinite(filter*filter) || !response.prepare(commands,p.n,dt,state,pairs,delta,control)) return false;
+       !std::isfinite(filter*filter) || !response.prepare(commands,p.n,dt,state,pairs,delta,control,true)) return false;
     if(dirty && p.filters)
     {
         sync(commands);

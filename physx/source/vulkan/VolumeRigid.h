@@ -46,6 +46,7 @@ public:
     void countReferences(VkCommandBuffer,bool advance);
     void solve(VkCommandBuffer);
     bool complete(bool used);
+    const Buffer& contactStream() const { return contacts; }
 private:
     struct Push
     {

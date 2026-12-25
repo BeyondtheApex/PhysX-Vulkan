@@ -12,6 +12,7 @@ namespace vk {
     void failScene(Bp::BroadPhase&);
     Bp::BroadPhase* createBroadPhase(const PxBroadPhaseDesc&, PxVulkanContext&);
     Bp::BroadPhase* createSceneBroadPhase(const PxSceneDesc&, PxVulkanContext&);
+    PxU32 broadPhasePairDemand(const Bp::BroadPhase&);
     bool hasBroadPhaseError(const Bp::BroadPhase&);
 }
 }

@@ -138,7 +138,7 @@ bool ParticleSimulation::prepare(VkCommandBuffer cmd,const ParticleStep& step,co
        !ensure(work,4+27*n) || !ensure(ordered,20*n+2*cells,false,step.views?&retiredOrdered:nullptr) ||
        !ensure(contacts,3*slots+n,false,step.views?&retiredContacts:nullptr) ||
        !ensure(volumes[next],ParticleBounds::words(g.capacity,diffuse?diffuse->capacity:0)) ||
-       !ensure(fluid,scratch) || !ensure(readback,step.views?2u:1u,true)) return false;
+       !ensure(fluid,scratch) || !ensure(readback,step.views?3u:1u,true)) return false;
 
     ParticleTransfer& transfer=transfers[next];
     if(!transfer.gather(cmd,g,flat,meta,leaf?leaf->status:fluid,slices,num,committed(),beginInput?&work:nullptr))
@@ -324,6 +324,15 @@ bool ParticleSimulation::publish(VkCommandBuffer cmd)
     // User writes are gated on-device. Keep the diffuse warning separate from sticky failure.
     const VkBufferCopy result={0,0,4};
     vkCmdCopyBuffer(cmd,sceneStatus.handle?sceneStatus.handle:fluid.handle,readback.handle,1,&result);
+#if PX_ENABLE_SIM_STATS
+    if(prepared.views && prepared.primitives)
+    {
+        // Primary rigid contact CSR total. Diffuse projection has its own
+        // independent budget and must not inflate maxParticleContacts.
+        const VkBufferCopy total={4,8,4};
+        vkCmdCopyBuffer(cmd,prepared.primitives->contacts.handle,readback.handle,1,&total);
+    }
+#endif
     if(prepared.views && prepared.diffusePrimitives)
     {
         const VkBufferCopy warning={12,4,4};

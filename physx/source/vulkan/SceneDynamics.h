@@ -14,6 +14,7 @@ class NpDeformableSurface;
 class PxDeformableVolume;
 class PxPBDParticleSystem;
 class PxVulkanContext;
+struct PxGpuDynamicsMemoryConfigStatistics;
 struct PxVulkanRigidRead;
 struct PxVulkanD6Read;
 struct PxVulkanArticulationRead;
@@ -37,6 +38,7 @@ namespace vk {
 struct RigidShapeResult;
 PxVulkanContext& dynamicsDevice(Dy::Context&);
 bool dynamicsFailed(const Dy::Context&);
+void dynamicsDemand(const Dy::Context&,PxGpuDynamicsMemoryConfigStatistics&);
 bool readDynamics(Dy::Context&,const NpScene&,PxVulkanContext&,const PxVulkanRigidRead&);
 bool addParticleVolume(Sc::Scene&,PxPBDParticleSystem&);
 bool supportsVolumeRigid(const PxGeometry&);

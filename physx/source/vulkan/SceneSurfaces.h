@@ -29,6 +29,7 @@ class SceneSurfaces final : public IslandIterations
     Group* group=nullptr;
     Frame* frame=nullptr;
 public:
+    PxU32 peakContacts=0;
     static constexpr PxU32 ContactOverflow=0x4000u; // SurfacePins.slang
     explicit SceneSurfaces(SceneSDF& fields):atlas(fields) {}
     SceneSDF& atlas;

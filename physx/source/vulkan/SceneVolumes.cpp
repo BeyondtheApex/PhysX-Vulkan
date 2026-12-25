@@ -829,7 +829,23 @@ bool SceneVolumes::finishIterations()
     if(driveParticles && !systems->finishFem()) return false;
     activeBridge=nullptr;
     for(auto* frame:frames) if(!frame->finalize()) return false;
-    if((!shapes.empty() || !edges.empty()) && frames.size()>1) pairs->report(target,frames[0]->report);
+    // The existing 80-byte report ends in four words: shared status,
+    // cross-volume (or isolated self), rigid and particle contact counts.
+    auto& report=frames[0]->report;
+    if(!shapes.empty() || !edges.empty())
+        pairs->report(target,report,frames.size()>1,!edges.empty(),!shapes.empty());
+#if PX_ENABLE_SIM_STATS
+    if(!broad && frames[0]->contacts.enabled())
+    {
+        const VkBufferCopy self={4,68,4};
+        vkCmdCopyBuffer(target,frames[0]->contacts.contactStream().handle,report.handle,1,&self);
+    }
+    if(systems && !systems->fem.empty() && particleContacts->active())
+    {
+        const VkBufferCopy particles={4,76,4};
+        vkCmdCopyBuffer(target,particleContacts->contactStream().handle,report.handle,1,&particles);
+    }
+#endif
     return true;
 }
 
@@ -957,6 +973,18 @@ bool SceneVolumes::run(PxU32& error)
 bool SceneVolumes::validate(PxU32& error)
 {
     const bool rigid=!shapes.empty(),coupled=rigid || !edges.empty();
+#if PX_ENABLE_SIM_STATS
+    // CUDA uses three independent pools. Self and cross-volume contacts
+    // share one pool. Cloth-volume contacts and attachments are separate.
+    const auto* demand=static_cast<const PxU32*>(frames[0]->report.mapped)+16;
+    // Broad-phase prediction consumed one slot per self contact.
+    PxU32 volume=broad ? rigidCapacity-capacity : 0;
+    if(!edges.empty() || (!broad && frames[0]->contacts.enabled())) volume+=demand[1];
+    peakContacts=PxMax(peakContacts,volume);
+    if(rigid) peakContacts=PxMax(peakContacts,demand[2]);
+    if(systems && !systems->fem.empty() && particleContacts->active())
+        peakContacts=PxMax(peakContacts,demand[3]);
+#endif
     if(hasTetPairs) tetPairs->complete();
     if(pairs && !pairs->completeRigid(rigid)) return false;
     if(coupled)

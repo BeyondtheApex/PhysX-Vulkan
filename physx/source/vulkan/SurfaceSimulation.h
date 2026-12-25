@@ -53,6 +53,10 @@ public:
     void countPins(VkCommandBuffer cmd) { pins.count(cmd); }
     bool solvePins(VkCommandBuffer cmd) { return pins.attach(cmd); }
     void applyPins(VkCommandBuffer cmd) { pins.apply(cmd); }
+    void copyPeak(VkCommandBuffer cmd,VkBuffer report,VkDeviceSize offset) const
+    {
+        collision.copyPeak(cmd,report,offset);
+    }
     VkBuffer rigidCounts() const { return pins.rigidCounts(); }
     bool begin(NpDeformableSurface&,VkCommandBuffer,const SurfaceTime&,PxU32 iterations,PxU32 updates,float filter,Buffer&,Buffer&,VolumeIsland* island=nullptr);
     bool energy();
