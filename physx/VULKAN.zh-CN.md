@@ -1106,6 +1106,12 @@ CUDA 对照通过上游 `cudaGJKEPA.cu.obj` 的两阶段变化收集内核产生
 
 关节和刚体接触共用动态分区位掩码。激活时先分配关节，再分配接触。世界 B 关节使用单独的静态序号表。世界 A 和运动学端点保留原始关节方向，固定端不占用动态分区位、不激活并行速度组、不写速度。测试覆盖同一对刚体上的关节和接触冲突、无效更新回滚、休眠、唤醒、静态移除后尾项补位和接触句柄复用为关节。公开场景复用相同的关节索引表，移除时同步修正尾项反向索引。含连杆端点的外部关节由扩展分区收集。
 
+## 布料与体积求解后回调
+
+应用将 PxSceneDesc 的两项 CUDA 回调保留为空，在创建 Vulkan 动力学场景后、第一次 simulate 前，通过 [PxVulkanDevice.h](include/PxVulkanDevice.h) 的 `PxSetVulkanSurfacePostSolveCallback` 与 `PxSetVulkanVolumePostSolveCallback` 分别注册借用对象。传 nullptr 单独注销。场景运行中禁止修改。旧 CUevent 注册会报告错误。先取得演员缓冲区范围，回调只记录命令，不能重入场景。示例见 [FemPostSolveClient.cpp](tests/vulkan/FemPostSolveClient.cpp)。
+
+两个求解器完成并发布后，活动类型各通知一次。回调可记录 GPU 复制或蒙皮读取，SDK 在两次回调间插入屏障，共用一次提交，等待完成后才允许取结果。应用需保持缓冲区、描述符和回调存活至 fetchResults 返回。容量失败没有发布，回调不会执行。未注册时无额外提交。
+
 ## 公开场景的 Vulkan 刚体动力学
 
 PGS 已实测原有的 `physics.createScene(desc)` 和显式 Vulkan 上下文入口。两种方式均让双球落地并休眠。显式入口还覆盖环境 ID 打包和 `collide / fetchCollision / advance` 分步执行，每组 150 帧。

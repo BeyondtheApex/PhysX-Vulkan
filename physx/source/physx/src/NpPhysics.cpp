@@ -365,6 +365,13 @@ PxScene* NpPhysics::createSceneInternal(const PxSceneDesc& desc, PxVulkanContext
 	Bp::BroadPhase* externalBP = NULL;
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 	const bool cudaScene = PX_SUPPORT_GPU_PHYSX && desc.cudaContextManager && !vulkan;
+	if(!cudaScene && (desc.flags & PxSceneFlag::eENABLE_GPU_DYNAMICS) &&
+	   (desc.deformableSurfacePostSolveCallback || desc.deformableVolumePostSolveCallback))
+	{
+		mFoundation.error(PxErrorCode::eINVALID_OPERATION, PX_FL,
+			"CUDA post-solve events cannot run on Vulkan. Register a Vulkan post-solve callback after scene creation.");
+		return NULL;
+	}
 	// The explicit context also supports an application-selected SDK
 	// broad phase. Never substitute one after an eGPU creation failure.
 	const bool sdkBroadPhase = vulkan && PxU32(desc.broadPhaseType)<PxU32(PxBroadPhaseType::eGPU) &&

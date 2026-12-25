@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneDynamics.h"
+#include "PxVulkanDevice.h"
 #include "ConvexCoreShape.h"
 #include "PxsVulkanContactCount.h"
 #include "SceneBodies.h"
@@ -123,6 +124,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     mutable std::atomic<bool> localError{false};
     const Bp::BoundsArray& bounds;
     PrimitiveNphase np;
+    ComputePass postSolve;
     ConvexHulls hulls;
     MeshMidphase mesh;
     SceneMeshes geometryCache;
@@ -260,7 +262,7 @@ public:
                   Bp::BroadPhase* broad,PxVulkanContext* solverDevice,const Bp::BoundsArray& shapeBounds,const PxSceneDesc& desc,PxU64 id)
         : Dy::Context(islands,allocator,allocator,low.getSimStats(),desc.maxBiasCoefficient,
                       desc.getTolerancesScale().length,id,desc.flags),
-          ll(low),bp(broad),bounds(shapeBounds),np(bp?sceneDevice(*bp):static_cast<vk::Context&>(*solverDevice)),modify(np.ctx),thresholds(np.ctx),
+          ll(low),bp(broad),bounds(shapeBounds),np(bp?sceneDevice(*bp):static_cast<vk::Context&>(*solverDevice)),postSolve(np.ctx),modify(np.ctx),thresholds(np.ctx),
           mesh(np.ctx),geometryCache(np.ctx),meshQueries(np.ctx),meshForces(np.ctx),solver(np.ctx),
           sceneBodies(np.ctx,desc.flags&PxSceneFlag::eENABLE_DIRECT_GPU_API?SceneBodies::Motion::Device:SceneBodies::Motion::Mirror),
           articulations(np.ctx,desc.flags&PxSceneFlag::eENABLE_DIRECT_GPU_API?SceneArticulations::Motion::Device:SceneArticulations::Motion::Mirror),reader(np.ctx),
@@ -541,9 +543,34 @@ public:
                 managers.mContactManagerMapping.size()};
         if(!collide(existingSize)) fail("discrete narrow phase");
     }
+    PxVulkanPostSolveCallback* surfaceCallback=nullptr;
+    PxVulkanPostSolveCallback* volumeCallback=nullptr;
+    bool notifyPostSolve(bool surface,bool volume)
+    {
+        // Both solvers have committed and validated the actor buffers. A
+        // single optional submission covers both types in a mixed scene.
+        if(!surface && !volume) return true;
+        if((!postSolve.pool && !postSolve.createCommands()) || !postSolve.begin()) return false;
+        const auto cmd=postSolve.cmd;
+        auto synchronize=[cmd]()
+        {
+            VkMemoryBarrier barrier={};
+            barrier.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            barrier.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
+            barrier.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT|VK_ACCESS_HOST_READ_BIT;
+            vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT|VK_PIPELINE_STAGE_HOST_BIT,0,1,&barrier,0,nullptr,0,nullptr);
+        };
+        synchronize();
+        if(surface) { surfaceCallback->onPostSolve(cmd); synchronize(); }
+        if(volume) { volumeCallback->onPostSolve(cmd); synchronize(); }
+        return postSolve.finish();
+    }
     void update(Cm::FlushPool&,PxBaseTask*,PxBaseTask*,PxBaseTask*,PxvNphaseImplementationContext*,
                 PxU32,PxU32,PxReal dt,const PxVec3& gravity,Cm::PinnableBitMap&) override
     {
+        const bool notifySurface=surfaceCallback && surfaces.active();
+        const bool notifyVolume=volumeCallback && volumes.hasFrame();
         updateScene(dt,gravity);
         if(femOverflow && !failed())
         {
@@ -583,6 +610,7 @@ public:
             sceneBodies.flushTargets(sim.getActiveKinematics(),sim.getNbActiveKinematics());
             sceneBodies.flushMass(sim.getNbNodes());
             articulations.reader.publishProperties(gravity);
+            if(!notifyPostSolve(notifySurface,notifyVolume)) fail("deformable post-solve commands");
         }
     }
     void updateScene(PxReal dt,const PxVec3& gravity)
@@ -2239,3 +2267,28 @@ Dy::Context* createSceneDynamics(PxsContext& ll,PxvNphaseImplementationFallback&
     return scene;
 }
 } }
+
+namespace physx {
+static bool setPostSolve(PxScene& scene,PxVulkanPostSolveCallback* callback,bool surface)
+{
+    auto& np=static_cast<NpScene&>(scene);
+    if(np.isAPIWriteForbidden() || np.getSimulationStage()!=Sc::SimulationStage::eCOMPLETE) return false;
+    NP_WRITE_CHECK(&np);
+    auto& sc=np.getScScene();
+    if(!sc.isUsingVulkanDynamics()) return false;
+    auto& dynamics=static_cast<vk::SceneDynamics&>(*sc.getDynamicsContext());
+    if(surface) dynamics.surfaceCallback=callback;
+    else dynamics.volumeCallback=callback;
+    return true;
+}
+
+bool PxSetVulkanSurfacePostSolveCallback(PxScene& scene,PxVulkanPostSolveCallback* callback)
+{
+    return setPostSolve(scene,callback,true);
+}
+
+bool PxSetVulkanVolumePostSolveCallback(PxScene& scene,PxVulkanPostSolveCallback* callback)
+{
+    return setPostSolve(scene,callback,false);
+}
+}

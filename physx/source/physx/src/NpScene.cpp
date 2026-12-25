@@ -4033,11 +4033,27 @@ PxPvdSceneClient* NpScene::getScenePvdClient()
 
 void NpScene::setDeformableSurfaceGpuPostSolveCallback(PxPostSolveCallback* postSolveCallback)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(mScene.isUsingVulkanDynamics())
+	{
+		if(postSolveCallback)
+			outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "CUDA post-solve events cannot run on Vulkan. Use PxSetVulkanSurfacePostSolveCallback.");
+		return;
+	}
+#endif
 	mScene.setDeformableSurfaceGpuPostSolveCallback(postSolveCallback);
 }
 
 void NpScene::setDeformableVolumeGpuPostSolveCallback(PxPostSolveCallback* postSolveCallback)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(mScene.isUsingVulkanDynamics())
+	{
+		if(postSolveCallback)
+			outputError<PxErrorCode::eINVALID_OPERATION>(__LINE__, "CUDA post-solve events cannot run on Vulkan. Use PxSetVulkanVolumePostSolveCallback.");
+		return;
+	}
+#endif
 	mScene.setDeformableVolumeGpuPostSolveCallback(postSolveCallback);
 }
 

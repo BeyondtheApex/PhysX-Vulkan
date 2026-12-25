@@ -21,6 +21,26 @@ PX_C_EXPORT PX_PHYSX_CORE_API PxVulkanDevice PxGetVulkanDevice(PxVulkanContext& 
 // Null for other backends. Borrowed for the lifetime of the scene. Acquire
 // a reference before retaining the device or any resource beyond that point.
 PX_C_EXPORT PX_PHYSX_CORE_API PxVulkanContext* PxGetVulkanSceneContext(PxScene& scene);
+// Register under exclusive scene access before simulate or after fetchResults.
+// The callback is borrowed until replaced, cleared (nullptr), or scene release.
+// One notification per successful step with active actors of the selected
+// type. Failed solves and capacity retries do not publish incomplete results.
+// Cache actor buffer ranges between steps. On a simulation worker, record
+// compute or transfer commands that only read the solved actor data. Do not
+// call scene APIs, throw, submit or end cmd. Insert barriers between your
+// own commands. The SDK synchronizes entry and exit and waits for completion
+// before fetchResults returns. Keep referenced resources alive until then.
+class PxVulkanPostSolveCallback
+{
+public:
+    virtual void onPostSolve(VkCommandBuffer cmd) = 0;
+    virtual ~PxVulkanPostSolveCallback() {}
+};
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxSetVulkanSurfacePostSolveCallback(
+    PxScene& scene, PxVulkanPostSolveCallback* callback);
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxSetVulkanVolumePostSolveCallback(
+    PxScene& scene, PxVulkanPostSolveCallback* callback);
+
 // Serialized with internal submissions. The application retains ownership
 // of command buffers, synchronization objects and resources through completion.
 PX_C_EXPORT PX_PHYSX_CORE_API VkResult PxSubmitVulkan(PxVulkanContext& context,

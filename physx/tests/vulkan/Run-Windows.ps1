@@ -247,6 +247,13 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
     Invoke-UtilityClient $Backend $sdk $bin ($clientFlags + '/DTEST_FEM_FILTER_UPDATES') FemFilterCallbackClient fem_filter_updates fem-filter-updates-v1.ref 19712
     Invoke-UtilityClient $Backend $sdk $bin $clientFlags FemFilterCallbackClient fem_filter_callback fem-filter-callback-v1.ref 27520
     if (!$cuda) {
+        cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG "/I$sdk/include" @clientFlags "$PSScriptRoot/FemPostSolveClient.cpp" "/Fo$build/fem_post_solve.obj" "/Fe$bin/fem_post_solve.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib PhysXExtensions_static_64.lib
+        if ($LASTEXITCODE) { throw 'Vulkan fem_post_solve client build failed' }
+        & "$bin/fem_post_solve.exe" 2>&1 | Tee-Object -FilePath "$build/fem_post_solve.log"
+        if ($LASTEXITCODE -or !(Select-String -Path "$build/fem_post_solve.log" -Pattern 'FEM post-solve callbacks passed') -or
+            (Select-String -Path "$build/fem_post_solve.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error')) {
+            throw "See $build/fem_post_solve.log"
+        }
         cl /nologo /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG "/I$sdk/include" @clientFlags "$PSScriptRoot/ArticulationSubmitClient.cpp" "/Fo$build/articulation_submit.obj" "/Fe$bin/articulation_submit.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib PhysXExtensions_static_64.lib
         if ($LASTEXITCODE) { throw 'Vulkan async articulation client build failed' }
         & "$bin/articulation_submit.exe" 2>&1 | Tee-Object -FilePath "$build/articulation_submit.log"
