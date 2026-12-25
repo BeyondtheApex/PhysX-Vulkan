@@ -162,8 +162,14 @@ struct PxVulkanArticulationCompute
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxComputeVulkanArticulationData(
     PxScene& scene, PxVulkanContext& context, const PxVulkanArticulationCompute& request);
 
-// Submit between steps with exclusive scene access. Finish pending root
-// or joint edits first using synchronous eUPDATE_KINEMATIC or simulation.
+// Submit between steps with exclusive scene access. In Direct scenes,
+// eUPDATE_KINEMATIC can follow queued writes without waiting on the host.
+// At least one tree must have resident state from a successful simulation.
+// A selection containing a new or removed ID fails as a whole with bit 24.
+// Repeated IDs fail with bit 25. Dirty edits remain pending on failure.
+// Subsequent device reads observe committed link state in queue order.
+// Host shape and bounds publication may wait until the next simulation.
+// Finish pending root or joint edits before submitting other computations.
 // Dense Jacobians, mass matrices, gravity compensation, COMs and centroidal
 // momentum are read-only. Coriolis compensation also commits recomputed
 // link velocities. It requires eENABLE_DIRECT_GPU_API and a successful

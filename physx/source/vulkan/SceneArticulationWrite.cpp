@@ -47,7 +47,7 @@ bool SceneArticulationWrite::prepare(const SceneArticulationRead& registry,const
         const bool nested=t==11 || t==13;
         const auto& entry=registry.objects[id];
         const bool deviceOnly=registry.state && entry.published;
-        const PxU64 meta=t==5?7:t==8?n:t==9?7ull*n:nested?2ull*n:deviceOnly && t>=10?n:0;
+        const PxU64 meta=deviceOnly && t<2?1:t==5?7:t==8?n:t==9?7ull*n:nested?2ull*n:deviceOnly && t>=10?n:0;
         const PxU32 h=used;
         const PxU64 head=3+meta;
         if(head>limit-used || !reserve(used+PxU32(head),used)) return false;
@@ -63,6 +63,7 @@ bool SceneArticulationWrite::prepare(const SceneArticulationRead& registry,const
         {
             // Bit 31 distinguishes device rows from packet word offsets.
             words[h+2]=0x80000000u | (entry.deviceBase+(t<5?12*d.getLinkCount():0));
+            if(t<2) aux[0]=entry.deviceBase;
             payload=0;
         }
         if(deviceOnly && t>=10)
@@ -139,6 +140,13 @@ bool SceneArticulationWrite::wait()
 {
     if(!SceneReadPass::wait()) return false;
     if(!deferred) return true;
+    if(!dirty)
+    {
+        if(!retirePropagation()) return false;
+        --deferred->pendingMotion;
+        deferred=nullptr;
+        return true;
+    }
     const auto* words=static_cast<const PxU32*>(packet.mapped);
     if(!words[0])
     {

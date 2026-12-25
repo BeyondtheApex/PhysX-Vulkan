@@ -4,6 +4,7 @@
 
 namespace physx { namespace vk {
 class SceneArticulationRead;
+class SceneShapes;
 
 class SceneArticulationWrite final : public SceneReadPass
 {
@@ -15,11 +16,19 @@ class SceneArticulationWrite final : public SceneReadPass
     };
     bool init();
     SceneArticulationRead* deferred=nullptr;
+    struct Propagation;
+    Propagation* propagation=nullptr;
+    bool retirePropagation();
     PxU32 capacity=0,dirty=0;
     bool prepare(const SceneArticulationRead&,const Params&,bool asynchronous);
     void publish(SceneArticulationRead&,const Params&,PxReal wake);
 public:
     explicit SceneArticulationWrite(Context& ctx) : SceneReadPass(ctx) {}
+    ~SceneArticulationWrite();
+    bool busy() const;
+    void invalidate(PxU32 id);
+    void abandon();
+    bool propagate(NpScene&,SceneArticulationRead&,SceneShapes&,const PxVulkanArticulationCompute&);
     bool wait();
     bool submit(SceneArticulationRead&,const PxVulkanArticulationWrite&,PxReal wake,bool asynchronous);
 };

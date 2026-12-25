@@ -241,7 +241,7 @@ void transferState(uint i)
     if(i>=p.trees-1) return;
     uint4 route=packet[1+i];
     if(route.y==0) return;
-    uint4 head=packet[p.trees+route.w];
+    uint header=p.trees+route.w;
     uint r=route.y-1,dst=p.output+8*i,src=p.input+8*i;
     if(p.stage==3)
     {
@@ -251,7 +251,13 @@ void transferState(uint i)
         packet[dst+3]=stateAt(r);
         packet[dst+4]=stateAt(r+4);
         packet[dst+5]=stateAt(r+5);
-        if(i==head.x) return;
+        if(route.z==0)
+        {
+            // Consume the exact result of all earlier committed commands
+            // on this queue, including writes whose producer is delayed.
+            if(p.operation==0 && p.automatic==0) packet[header].w=workspace[4*(r+10)+3];
+            return;
+        }
         uint4 joint=packet[src];
         for(uint k=0;k<joint.y;++k)
         {
@@ -261,7 +267,9 @@ void transferState(uint i)
         }
         return;
     }
+    uint4 head=packet[header];
     if(any(packet[0].xyz!=0) || head.z==0 || (head.w==0 && p.operation!=3)) return;
+    if(i==head.x && head.w!=0) workspace[4*(r+10)+3]=0;
     if(route.x!=0)
     {
         storeVector(r+2,packet[dst+1]);

@@ -187,6 +187,10 @@ REQUIRED_OUTPUT = {
                             "Articulation command round 1, 8 jobs in queue order",
                             "Articulation command round 2, 8 jobs in queue order",
                             "Articulation edit commands and independent propagation passed",
+                            "Resident propagation round 0 passed with ordered writes and atomic validation",
+                            "Resident propagation round 1 passed with ordered writes and atomic validation",
+                            "Resident propagation round 2 passed with ordered writes and atomic validation",
+                            "Resident propagation round 3 passed with ordered writes and atomic validation",
                             "Rigid command round 0, 8 jobs in queue order",
                             "Rigid command round 1, 8 jobs in queue order",
                             "Rigid command round 2, 8 jobs in queue order",
@@ -571,7 +575,7 @@ def particle_difference(reference, candidate):
 
 def verify():
     data = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    if data["base"] != BASE or data["format"] != 204 or set(data["sha256"]) != FILES:
+    if data["base"] != BASE or data["format"] != 205 or set(data["sha256"]) != FILES:
         raise SystemExit("Unexpected SDK revision or incomplete manifest")
     if data["sha256"]["ref/volume-anchor-v1.ref"] != data["sha256"]["ref/volume-anchor-retain-v1.ref"]:
         raise SystemExit("Recheck CUDA world tetrahedron release behavior")

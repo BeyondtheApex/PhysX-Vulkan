@@ -96,6 +96,9 @@ void main(uint3 tid:SV_DispatchThreadID)
     else if(t<5)
     {
         uint at=base+2*j;
+        // Exactly one invocation per committed tree. A later queued
+        // kinematic update can consume this mask without a host fence.
+        if(t<2 && j==0) bank[packet[h+3]+10].w|=1u<<t;
         if(t==0) bank[at].w=result[0];
         if(t==1) bank[at].y=result[0];
         if(t==2) bank[at+1].x=result[0];
@@ -104,11 +107,13 @@ void main(uint3 tid:SV_DispatchThreadID)
     }
     else if(t==5)
     {
+        bank[base+10].w|=1u;
         bank[base+3]=uint4(result[0],result[1],result[2],result[3]);
         bank[base+2].xyz=uint3(result[4],result[5],result[6]);
     }
     else if(t<10)
     {
+        if(t<8) bank[base+10].w|=2u;
         uint row=t==6?5:t==7?4:t==8?10:11;
         bank[base+12*j+row].xyz=uint3(result[0],result[1],result[2]);
     }

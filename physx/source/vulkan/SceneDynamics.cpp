@@ -279,6 +279,7 @@ public:
     ~SceneDynamics() override
     {
         writer.visit([](SceneWrite& pass){ pass.abandon(); });
+        articulations.writer.visit([](SceneArticulationWrite& pass){ pass.abandon(); });
         reader.wait();
         writer.wait();
         d6Reader.wait();
@@ -373,6 +374,11 @@ public:
         // A queued rigid pose publishes only at a safe point, before
         // the broad phase can consume its shape transforms and bounds.
         if(!request && !writer.wait()) return false;
+        if(asynchronous && request && request->type==PxArticulationGPUAPIComputeType::eUPDATE_KINEMATIC)
+        {
+            auto* slot=articulations.writer.acquire();
+            return slot && slot->propagate(scene,articulations.reader,sceneShapes,*request);
+        }
         // Simulation and synchronous computations consume the exact dirty
         // selection. An asynchronous read may never wait for its producer.
         if(articulations.reader.hasPendingMotion() && !articulations.writer.wait(!asynchronous)) return false;
@@ -384,6 +390,7 @@ public:
     bool setTrees(PxVulkanContext& context,const PxVulkanArticulationWrite& request,PxReal wake,bool asynchronous)
     {
         if(&context!=&np.ctx || failed()) return false;
+        if(!asynchronous && articulations.reader.hasPendingMotion() && !articulations.writer.wait()) return false;
         auto* slot=articulations.writer.acquire();
         return slot && slot->submit(articulations.reader,request,wake,asynchronous);
     }
@@ -482,6 +489,7 @@ public:
     {
         sceneShapes.invalidate(id);
         writer.visit([id](SceneWrite& pass){ pass.invalidate(id); });
+        articulations.writer.visit([id](SceneArticulationWrite& pass){ pass.invalidate(id); });
     }
     bool editedShape(const Sc::BodySim& body)
     {

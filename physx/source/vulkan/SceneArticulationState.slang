@@ -93,7 +93,9 @@ void main(uint3 tid:SV_DispatchThreadID)
     bank[r+1]=state[s+1];
     for(uint j=0;j<8;++j) bank[r+2+j]=state[src+j];
     bool retain=(bodies[b+1].x&4u)!=0;
-    bank[r+10]=retain?bodies[b+9]:uint4(0);
+    // The root's force padding holds pose/velocity propagation bits
+    // between simulations. A successful step consumes both.
+    bank[r+10]=retain?uint4(bodies[b+9].xyz,0):uint4(0);
     bank[r+11]=retain?bodies[b+10]:uint4(0);
     for(uint k=0;k<count;++k)
     {

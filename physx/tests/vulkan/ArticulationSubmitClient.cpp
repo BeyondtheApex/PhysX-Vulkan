@@ -724,6 +724,149 @@ struct Fixture
         return true;
     }
 
+    bool propagation(PxPhysics& sdk,PxVulkanContext& ctx)
+    {
+        poseMaterial=sdk.createMaterial(0,0,0);
+        if(!poseMaterial) return false;
+        PxShape* tips[2]={};
+        for(PxU32 i=0;i<2;++i)
+        {
+            PxArticulationLink* links[2]={};
+            if(trees[i]->getLinks(links,2)!=2) return false;
+            tips[i]=PxRigidActorExt::createExclusiveShape(*links[1],PxSphereGeometry(.125f),*poseMaterial);
+            if(!tips[i]) return false;
+        }
+        auto update=request(0,true);
+        update.type=Op::eUPDATE_KINEMATIC;
+        auto reject=[&](){return !PxSubmitVulkanArticulationData(*scene,ctx,update);};
+        if(!reject() || !scene->simulate(1.f/64.f) || !scene->fetchResults(true)) return false;
+        PxU32 sentinel=123;
+        update.completionStatus=&sentinel;
+        if(!reject() || sentinel!=123) return false;
+        update.completionStatus=nullptr;
+        update.signal=update.wait;
+        if(!reject()) return false;
+        update.signal=VK_NULL_HANDLE;
+        if(!reject()) return false;
+        update.signal=chain[1];
+        update.statusOffset=VK_WHOLE_SIZE;
+        if(!reject()) return false;
+        auto* data=static_cast<PxU32*>(src.mapped);
+        PxVulkanArticulationRead initial;
+        initial.type=PxArticulationGPUAPIReadType::eLINK_GLOBAL_POSE;
+        initial.indices=host.buffer;
+        initial.indexBytes=8;
+        initial.count=2;
+        initial.data=src.buffer;
+        initial.dataBytes=4*words;
+        if(!PxGetVulkanArticulationData(*scene,ctx,initial)) return false;
+        auto start=[&](PxU32 n){ float x; std::memcpy(&x,data+n,4); return x; };
+        float oldFixed=start(12),oldFree=start(26)-start(19);
+        for(PxU32 round=0;round<4;++round)
+        {
+            std::memset(data,0xcd,4*words*jobs);
+            const float fixed=.125f+.25f*round,free=.25f+.25f*round;
+            const bool poisoned=round==1;
+            const float replacement=-fixed,finalPosition=poisoned?fixed:replacement;
+            std::memcpy(data+2,&fixed,4);
+            std::memcpy(data+3,&free,4);
+            std::memcpy(data+5*words+2,&replacement,4);
+            if(poisoned) data[5*words+3]=0x7fc00000u;
+            if(!submitBatch(ctx,round!=1,round+1,[&](bool delayed) {
+                for(PxU32 j=0;j<jobs;++j)
+                {
+                    auto q=request(j,true);
+                    q.type=Op::eUPDATE_KINEMATIC;
+                    q.count=2;
+                    q.indexOffset=0;
+                    if(delayed) q.wait=VK_NULL_HANDLE;
+                    if(j==0 || j==5)
+                    {
+                        PxVulkanArticulationWrite w;
+                        w.type=PxArticulationGPUAPIWriteType::eJOINT_POSITION;
+                        w.indices=q.indices;
+                        w.indexBytes=q.indexBytes;
+                        w.count=j==5 && !poisoned?1:2;
+                        w.data=q.data;
+                        w.dataBytes=q.dataBytes;
+                        w.dataOffset=q.dataOffset;
+                        w.statusOffset=q.statusOffset;
+                        w.wait=q.wait;
+                        w.signal=q.signal;
+                        if(!PxSubmitVulkanArticulationWrite(*scene,ctx,w)) return false;
+                    }
+                    else if(j==2 || j==4 || j==7)
+                    {
+                        PxVulkanArticulationRead r;
+                        r.type=PxArticulationGPUAPIReadType::eLINK_GLOBAL_POSE;
+                        r.indices=q.indices;
+                        r.indexBytes=q.indexBytes;
+                        r.count=2;
+                        r.data=q.data;
+                        r.dataBytes=q.dataBytes;
+                        r.dataOffset=q.dataOffset;
+                        r.statusOffset=q.statusOffset;
+                        r.wait=q.wait;
+                        r.signal=q.signal;
+                        if(!PxGetVulkanArticulationData(*scene,ctx,r)) return false;
+                    }
+                    else
+                    {
+                        if(j==1) { q.count=3; q.indexOffset=poisoned?4:0; }
+                        if(j==3) { q.count=1; q.indexOffset=4; }
+                        if(!PxSubmitVulkanArticulationData(*scene,ctx,q)) return false;
+                    }
+                }
+                if(!round) tips[0]->setLocalPose(PxTransform(0,.125f,0));
+                if(round==2)
+                {
+                    const PxU32 id=trees[1]->getGPUIndex();
+                    scene->removeArticulation(*trees[1]);
+                    if(!scene->addArticulation(*trees[1]) || trees[1]->getGPUIndex()!=id) return false;
+                }
+                return true;
+            },round==3)) return false;
+            for(PxU32 j=0;j<jobs;++j)
+            {
+                const PxU32 error=j==1?(poisoned?1u<<24:1u<<25):j==5 && poisoned?1u<<26:0;
+                const auto* row=data+j*words;
+                if(row[0]!=error || row[1]!=0xcdcdcdcdu) return false;
+                if(j!=2 && j!=4 && j!=7) continue;
+                auto get=[&](PxU32 n) { float x; std::memcpy(&x,row+2+n,4); return x; };
+                // Duplicate/absent selection must not publish either tree.
+                // The next command propagates only the floating tree, the
+                // final one consumes the last successful fixed-base write.
+                if(get(12)!=(j==7?finalPosition:oldFixed)) return false;
+                if(get(26)-get(19)!=(j==2?oldFree:free)) return false;
+            }
+            oldFixed=finalPosition;
+            oldFree=free;
+            if(round==2)
+            {
+                // The already issued reads still saw the old owner. A new
+                // selection cannot address its replacement until upload.
+                auto check=request(0,false);
+                check.type=Op::eUPDATE_KINEMATIC;
+                check.count=2;
+                check.signal=chain[0];
+                initial.wait=chain[0];
+                initial.dataOffset=8;
+                if(!PxSubmitVulkanArticulationData(*scene,ctx,check) ||
+                   !PxGetVulkanArticulationData(*scene,ctx,initial) || data[0]!=(1u<<24) ||
+                   start(14)!=oldFixed || start(28)-start(21)!=0) return false;
+                initial.wait=VK_NULL_HANDLE;
+                initial.dataOffset=0;
+                if(!scene->simulate(1.f/64.f) || !scene->fetchResults(true) ||
+                   !PxGetVulkanArticulationData(*scene,ctx,initial)) return false;
+                oldFixed=start(12);
+                oldFree=start(26)-start(19);
+                if(oldFree!=0) return false;
+            }
+            std::printf("Resident propagation round %u passed with ordered writes and atomic validation\n",round);
+        }
+        return true;
+    }
+
     bool coriolis(PxVulkanContext& ctx)
     {
         using Write=PxArticulationGPUAPIWriteType;
@@ -1141,6 +1284,8 @@ int main(int argc,char** argv)
            test.linkReads(*ctx) && test.sdfReads(*sdk,*ctx);
         Fixture direct;
         ok=ok && direct.setup(*sdk,*cpu,*ctx,true) && direct.writes(*ctx);
+        Fixture motion;
+        ok=ok && motion.setup(*sdk,*cpu,*ctx,true) && motion.propagation(*sdk,*ctx);
         Fixture bias;
         ok=ok && bias.setup(*sdk,*cpu,*ctx,true,true) && bias.coriolis(*ctx);
         Fixture rigid;

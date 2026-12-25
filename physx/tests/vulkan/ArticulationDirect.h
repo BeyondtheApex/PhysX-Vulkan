@@ -136,6 +136,17 @@ template<PxU32 Width> struct DirectAPI
         {
             if(!PxGetVulkanArticulationData(scene,ctx,r)) return false;
         }
+#ifdef TEST_ARTICULATION_SUBMIT_UPDATE
+        else if(type==Op::eUPDATE_KINEMATIC)
+        {
+            r.statusOffset=sizeof(Block)-4;
+            r.signal=signal;
+            static_cast<PxU32*>(buf.mapped)[Width-1]=PX_MAX_U32;
+            Block expected=p;
+            expected.data[Width-1]=0;
+            if(!PxSubmitVulkanArticulationData(scene,ctx,r) || !consume(expected)) return false;
+        }
+#endif
         else if(!PxComputeVulkanArticulationData(scene,ctx,r) ||
                 (type!=Op::eUPDATE_KINEMATIC &&
                  (type!=Op::eCORIOLIS_AND_CENTRIFUGAL_COMPENSATION ||

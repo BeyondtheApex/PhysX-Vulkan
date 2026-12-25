@@ -4,11 +4,13 @@
 #include "NpArticulationLink.h"
 #include "SceneArticulationRead.h"
 #include "SceneArticulationUpdate.h"
+#include "SceneArticulationWrite.h"
 #include "SceneDynamics.h"
 #include "SceneShapes.h"
 #include "ScArticulationSim.h"
 #include "ScArticulationCore.h"
 #include "ScBodySim.h"
+#include "ScShapeSim.h"
 #include "DyArticulationJointCore.h"
 
 namespace physx { namespace vk {
@@ -17,7 +19,8 @@ struct UpdateTransaction
 {
     SceneShapes& shapes;
     bool submitted=false;
-    ~UpdateTransaction() { shapes.finishWrite(submitted,false); }
+    bool deferred=false;
+    ~UpdateTransaction() { if(!deferred) shapes.finishWrite(submitted,false); }
 };
 void updateBarrier(VkCommandBuffer cmd)
 {
@@ -55,7 +58,7 @@ bool SceneArticulationUpdate::init()
 
 // Match the SceneShapes direct-write layout. Each link is also a
 // transaction slot, claimed only if its tree is selected on device.
-bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneShapes& shapes,const Params& p)
+bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneShapes& shapes,const Params& p,bool queued)
 {
     if(p.operation && !registry.mass.valid()) return false;
     if((!p.automatic || registry.state) && (!registry.frames.valid() || !registry.joints.valid())) return false;
@@ -65,7 +68,7 @@ bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneSh
     for(PxU32 id=0;id<p.capacity;++id)
     {
         const auto& e=registry.objects[id];
-        if(!e.owner || (p.automatic && !e.kinematic)) continue;
+        if(!e.owner || (p.automatic && !e.kinematic) || (queued && !e.published)) continue;
         auto& d=e.owner->getArticulationData();
         const PxU32 n=d.getLinkCount();
         auto* head=words+4*(p.trees+id);
@@ -81,13 +84,16 @@ bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneSh
             const auto& local=frame?frame->local:c.getBody2Actor();
             const auto& world=frame?frame->world:c.body2World;
             const PxU32 i=first+j;
-            if(e.kinematic && !shapes.collect(e.owner->getBodies()[j]->getLowLevelBody(),i)) return false;
+            if((e.kinematic || (queued && registry.hasPendingMotion())) &&
+               !shapes.collect(e.owner->getBodies()[j]->getLowLevelBody(),i)) return false;
             auto* out=words+4*(p.output+8*i);
             if(deviceOnly)
             {
                 auto* route=words+4*(1+i);
                 route[1]=1+e.deviceBase+12*j;
-                route[2]=e.deviceBase+12*n;
+                // Root has no inbound joint. Its zero route lets the
+                // gather stage write the header without racing readers.
+                route[2]=j?e.deviceBase+12*n:0;
                 route[3]=id;
             }
             else
@@ -147,7 +153,8 @@ bool SceneArticulationUpdate::pack(const SceneArticulationRead& registry,SceneSh
     return first==p.trees-1;
 }
 
-void SceneArticulationUpdate::publish(NpScene& scene,SceneArticulationRead& registry,const Params& p)
+void SceneArticulationUpdate::publish(NpScene& scene,SceneArticulationRead& registry,const Params& p,
+                                      const SceneShapeCache* snapshot)
 {
     const auto* words=static_cast<const PxU32*>(packet.mapped);
     registry.needsUpdate=false;
@@ -155,7 +162,7 @@ void SceneArticulationUpdate::publish(NpScene& scene,SceneArticulationRead& regi
     {
         auto& e=registry.objects[id];
         const auto* head=words+4*(p.trees+id);
-        if(!head[2] || (!head[3] && p.operation!=3))
+        if(!head[2] || (!head[3] && p.operation!=3) || (snapshot && !e.published))
         {
             if(e.kinematic) registry.needsUpdate=true;
             continue;
@@ -181,7 +188,16 @@ void SceneArticulationUpdate::publish(NpScene& scene,SceneArticulationRead& regi
                 }
                 auto& actor=*static_cast<NpArticulationLink*>(sim.getPxActor());
                 actor.getShapeManager().markActorForSQUpdate(scene.getSQAPI(),actor);
-                publishWrittenShapes(scene.getScScene(),sim);
+                if(!snapshot) publishWrittenShapes(scene.getScScene(),sim);
+                else for(PxU32 k=0;k<sim.getNbElements();++k)
+                {
+                    // Retired or edited elements have lost their cache entry.
+                    // Never clear their dirty bit using the old transform.
+                    const auto& shape=*static_cast<const Sc::ShapeSim*>(sim.getElements()[k]);
+                    const PxU32 index=snapshot->find(shape.getElementID());
+                    if(index!=PX_MAX_U32 && snapshot->result(index).updated)
+                        publishWrittenShape(scene.getScScene(),shape,snapshot->result(index));
+                }
             }
             if(!p.automatic && !deviceOnly)
             {
@@ -198,6 +214,81 @@ void SceneArticulationUpdate::publish(NpScene& scene,SceneArticulationRead& regi
         if(!p.automatic && head[3] && d.getDofs()) PxMemZero(d.getJointAccelerations(),4*d.getDofs());
         d.setDataDirty(true);
     }
+}
+
+// A propagation shares the ordered write queue. Its private shape packet
+// survives until the fence. It owns no SDK actor, link or shape pointers.
+struct SceneArticulationWrite::Propagation : PxUserAllocated
+{
+    SceneShapeCache cache;
+    SceneShapes shapes;
+    SceneArticulationUpdate pass;
+    SceneArticulationUpdate::Params params={};
+    NpScene* scene=nullptr;
+    SceneShapes* destination=nullptr;
+    explicit Propagation(Context& context) : shapes(context,cache),pass(context) {}
+};
+
+SceneArticulationWrite::~SceneArticulationWrite()
+{
+    abandon();
+    wait();
+    if(propagation) propagation->cache.destroy(device);
+    PX_DELETE(propagation);
+}
+
+bool SceneArticulationWrite::busy() const
+{
+    return SceneReadPass::busy() || (propagation && propagation->pass.busy());
+}
+
+void SceneArticulationWrite::abandon()
+{
+    if(propagation) propagation->scene=nullptr;
+}
+
+void SceneArticulationWrite::invalidate(PxU32 id)
+{
+    if(propagation) propagation->shapes.invalidate(id);
+}
+
+bool SceneArticulationWrite::propagate(NpScene& scene,SceneArticulationRead& registry,SceneShapes& destination,
+                                        const PxVulkanArticulationCompute& r)
+{
+    if(!registry.state || !registry.state->handle || r.completionStatus || !r.signal ||
+       r.statusOffset==VK_WHOLE_SIZE || r.type!=PxArticulationGPUAPIComputeType::eUPDATE_KINEMATIC) return false;
+    if(!propagation) propagation=PX_NEW(Propagation)(ctx);
+    if(!propagation) return false;
+    auto& q=*propagation;
+    // A reused slot may contain a displaced scene cache. The new
+    // transaction must never inherit results from that snapshot.
+    q.cache.published=false;
+    if(!q.pass.record(scene,registry,q.shapes,&r,true,&q.params)) return false;
+    q.scene=&scene;
+    q.destination=&destination;
+    deferred=&registry;
+    dirty=0;
+    ++registry.pendingMotion;
+    return true;
+}
+
+bool SceneArticulationWrite::retirePropagation()
+{
+    auto& q=*propagation;
+    if(!q.pass.wait()) return false;
+    auto* scene=q.scene;
+    q.scene=nullptr;
+    const auto* status=static_cast<const PxU32*>(q.pass.packet.mapped);
+    const bool success=scene && !status[0] && !status[1] && !status[2];
+    q.shapes.finishWrite(true,success);
+    if(success)
+    {
+        const bool haveResults=q.cache.published;
+        if(haveResults) q.destination->exchangeOutput(q.cache);
+        const auto& snapshot=haveResults?q.destination->output():q.cache;
+        q.pass.publish(*scene,*deferred,q.params,&snapshot);
+    }
+    return true;
 }
 
 bool SceneArticulationUpdate::submit(NpScene& scene,SceneArticulationRead& registry,SceneShapes& shapes,
@@ -240,7 +331,7 @@ bool SceneArticulationUpdate::enqueue(NpScene& scene,SceneArticulationRead& regi
 }
 
 bool SceneArticulationUpdate::record(NpScene& scene,SceneArticulationRead& registry,SceneShapes& shapes,
-                                     const PxVulkanArticulationCompute* request,bool asynchronous)
+                                     const PxVulkanArticulationCompute* request,bool asynchronous,Params* queued)
 {
     if(!request && !registry.needsUpdate) return true;
     const PxU32 limit=ctx.properties.limits.maxStorageBufferRange;
@@ -314,11 +405,12 @@ bool SceneArticulationUpdate::record(NpScene& scene,SceneArticulationRead& regis
     else p.count=p.capacity;
     PxU64 links=0;
     for(const auto& e:registry.objects)
-        if(e.owner && (!p.automatic || e.kinematic))
+        if(e.owner && (!p.automatic || e.kinematic) && (!queued || e.published))
         {
             if(asynchronous && p.operation==3 && !e.published) return false;
             links+=e.owner->getNbBodies();
         }
+    if(queued && !links) return false;
     if(!request && !links) { registry.needsUpdate=false; return true; }
     const PxU64 rows=1+17*links+p.capacity+(p.operation && !columns?p.count:0);
     if(rows>limit/16 || !wait() || (!pipeline && !init()) || !reserve(PxU32(rows*4),0)) return false;
@@ -343,7 +435,8 @@ bool SceneArticulationUpdate::record(NpScene& scene,SceneArticulationRead& regis
     }
     else p.results=p.input+8*PxU32(links);
     UpdateTransaction tx{shapes};
-    if(registry.needsUpdate) shapes.beginWrite();
+    const bool motion=registry.needsUpdate || queued;
+    if(motion) shapes.beginWrite();
     const bool deviceState=registry.state && registry.state->handle && links;
     const VkDeviceSize packetBytes=16*rows;
     if(deviceState && localPacket.size<packetBytes)
@@ -357,7 +450,7 @@ bool SceneArticulationUpdate::record(NpScene& scene,SceneArticulationRead& regis
         localPacket.destroy(device);
         localPacket=next;
     }
-    if(!pack(registry,shapes,p) || !begin()) return false;
+    if(!pack(registry,shapes,p,queued!=nullptr) || !begin()) return false;
     const auto& work=deviceState?localPacket:packet;
     const Buffer* bindings[]={indices.handle?&indices:&work,data.handle?&data:&work,&work,
                              matrices.handle?&matrices:&work};
@@ -391,7 +484,7 @@ bool SceneArticulationUpdate::record(NpScene& scene,SceneArticulationRead& regis
     vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
     vkCmdDispatch(cmd,width,height,1);
     updateBarrier(cmd);
-    if(registry.needsUpdate)
+    if(motion)
     {
         if(!shapes.record(cmd,work,PxU32(links),0,p.output,work.handle)) return false;
         updateBarrier(cmd);
@@ -424,9 +517,9 @@ bool SceneArticulationUpdate::record(NpScene& scene,SceneArticulationRead& regis
     // Stage 4 checks the same transaction status as stage 2. Queue order
     // exposes the committed velocities to dependent reads, without copying
     // claims or link motion to the host for a clean, resident request.
-    const bool publishState=registry.needsUpdate || p.operation==3;
+    const bool publishState=motion || p.operation==3;
     if(deviceState && publishState) transfer(4);
-    if(asynchronous) return submitRead(before,after);
+    if(asynchronous && !queued) return submitRead(before,after);
     if(deviceState)
     {
         // Download transaction status and per-tree claims, never the
@@ -442,7 +535,7 @@ bool SceneArticulationUpdate::record(NpScene& scene,SceneArticulationRead& regis
         {
             copyRows(p.trees,p.capacity);
             const PxU32* words=static_cast<const PxU32*>(packet.mapped);
-            for(PxU32 id=0;id<p.capacity;++id)
+            for(PxU32 id=0;!queued && id<p.capacity;++id)
             {
                 const auto& e=registry.objects[id];
                 if(!e.owner || e.published || (p.automatic && !e.kinematic)) continue;
@@ -452,6 +545,12 @@ bool SceneArticulationUpdate::record(NpScene& scene,SceneArticulationRead& regis
             }
         }
         updateBarrier(cmd);
+    }
+    if(queued)
+    {
+        *queued=p;
+        tx.deferred=submitRead(before,after);
+        return tx.deferred;
     }
     if(!submitAndWait(before,after)) return false;
     tx.submitted=true;

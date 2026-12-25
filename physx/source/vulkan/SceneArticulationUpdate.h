@@ -4,10 +4,12 @@
 
 namespace physx { namespace vk {
 class SceneShapes;
+struct SceneShapeCache;
 class SceneArticulationRead;
 
 class SceneArticulationUpdate final : public SceneReadPass, public PxUserAllocated
 {
+    friend class SceneArticulationWrite;
     struct Params
     {
         PxU32 count,capacity,indices,status;
@@ -20,10 +22,10 @@ class SceneArticulationUpdate final : public SceneReadPass, public PxUserAllocat
     // Only the scene's primary pass owns slots. Each outstanding read
     // retains its own snapshot, scratch, command buffer and descriptors.
     PxArray<SceneArticulationUpdate*> slots;
-    bool record(NpScene&,SceneArticulationRead&,SceneShapes&,const PxVulkanArticulationCompute*,bool);
+    bool record(NpScene&,SceneArticulationRead&,SceneShapes&,const PxVulkanArticulationCompute*,bool,Params* queued=nullptr);
     bool init();
-    bool pack(const SceneArticulationRead&,SceneShapes&,const Params&);
-    void publish(NpScene&,SceneArticulationRead&,const Params&);
+    bool pack(const SceneArticulationRead&,SceneShapes&,const Params&,bool queued);
+    void publish(NpScene&,SceneArticulationRead&,const Params&,const SceneShapeCache* snapshot=nullptr);
 public:
     explicit SceneArticulationUpdate(Context& ctx) : SceneReadPass(ctx) {}
     ~SceneArticulationUpdate();
