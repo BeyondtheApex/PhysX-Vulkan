@@ -21,6 +21,10 @@ class SceneBodies
     PxArray<PxU8> checkpoint;
     PxU32 checkpointCapacity=0;
     bool transactional=false;
+    // Only in Direct mode. Both copies of a published header survive
+    // until the next prepare, since there is no result download.
+    PxU32 publishedHeaders=0;
+    bool compareHeaders=false;
     PxArray<TgsBodySim> mirror;
     // Low bits track ownership and failed attribute uploads. In the
     // kinematic state the first queued write initializes a component

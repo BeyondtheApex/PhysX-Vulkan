@@ -64,6 +64,8 @@ bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accele
     if(!exchange.pipeline || !firstDynamic || firstDynamic>total || (firstDynamic==total && !deviceMotion()) || total-1>nodes) return false;
     const VkDeviceSize sceneBytes=FrameStream::bytes(nodes,total);
     if(sceneBytes>exchange.ctx.properties.limits.maxStorageBufferRange) return false;
+    compareHeaders=deviceMotion() && total>=4096 && publishedHeaders==total;
+    publishedHeaders=0;
     previous.destroy(exchange.device);
     transactional=deviceMotion() && recoverable;
     if(transactional)
@@ -105,6 +107,7 @@ bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accele
     if(inserted.size() && !seeds.reserve(inserted.size())) return false;
     const VkDeviceSize scratchBytes=(VkDeviceSize(inactiveBase)+(maxInactive+3)/4)*16;
     const VkDeviceSize packetBytes=scratchBytes+VkDeviceSize(PxMin(inserted.size(),nodes-activeCount))*sizeof(TgsBodySim);
+    if(packetBytes>packet.size || scratchBytes>scratch.size) compareHeaders=false;
     if(!grow(resident,sceneBytes,false) || !grow(packet,packetBytes,true) || !grow(scratch,scratchBytes,false)) return false;
     if(transactional)
     {
@@ -240,7 +243,15 @@ void SceneBodies::dispatch(VkCommandBuffer target,PxU32 stageIndex,PxU32 count,f
 bool SceneBodies::upload(VkCommandBuffer target)
 {
     if(!target || !capacity || staged!=slots.size()-start) return false;
-    PxMemCopy(packet.mapped,slots.begin(),size_t(slots.size())*sizeof(TgsBodySlot));
+    // With an identical slot count every staged row, seed or retirement
+    // is beyond the header. Compare the complete header, including node
+    // order, thresholds and island counts. The private device scratch
+    // is read-only between uploads in Direct mode. Always execute both
+    // exchange passes to rebuild the inverse index and apply any edits.
+    const size_t headerBytes=size_t(slots.size())*sizeof(TgsBodySlot);
+    const bool reuse=compareHeaders && !reportAccelerations && !rows && !retired.size() &&
+                     std::memcmp(packet.mapped,slots.begin(),headerBytes)==0;
+    if(!reuse) PxMemCopy(packet.mapped,slots.begin(),headerBytes);
     if(retired.size())
     {
         auto* tail=static_cast<PxU8*>(packet.mapped)+16*(2*slots.size()+rows);
@@ -280,7 +291,7 @@ bool SceneBodies::upload(VkCommandBuffer target)
         const VkDeviceSize offset=VkDeviceSize(inactiveBase)*16;
         regions[count++]={offset,offset,VkDeviceSize(reportCount-staged)*sizeof(PxU32)};
     }
-    vkCmdCopyBuffer(target,packet.handle,scratch.handle,count,regions);
+    if(!reuse) vkCmdCopyBuffer(target,packet.handle,scratch.handle,count,regions);
     const VkDeviceSize prefix=VkDeviceSize(retained)*sizeof(TgsBodySim);
     if(previous.handle && prefix)
     {
@@ -319,6 +330,7 @@ void SceneBodies::download(VkCommandBuffer target,float dt)
 
 void SceneBodies::finishPublish()
 {
+    publishedHeaders=deviceMotion()?slots.size():0;
     for(const auto& copy:seeds) known[PxU32(copy.dstOffset/sizeof(TgsBodySim))]=Resident;
     if(inserted.size()) inserted.clear();
     retired.clear();
