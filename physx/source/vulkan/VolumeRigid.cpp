@@ -11,6 +11,7 @@ namespace physx { namespace vk {
 // Only used to choose the dispatch dimensions. Both terrain paths pass
 // the geometry cache size to the shader in args.stage.
 static constexpr PxU32 heightFieldStage=6;
+static constexpr PxU32 deferredPlaneStage=7;
 
 bool VolumeRigid::complete(bool used)
 {
@@ -57,9 +58,11 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
     PxCoalescedHashMap<PxRefCounted*,PxU32> offsets(0);
     PxU64 potential=0,hullRecords=0,moving=0;
     bool active[Count]={};
+    bool onlyPlanes=true;
     for(const auto& s:shapes)
     {
         active[s.kind]=true;
+        onlyPlanes&=s.kind==Plane;
         if(s.driverKey)
         {
             if(!island && (s.motion.locks&0x80000000u)) return false;
@@ -155,7 +158,11 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
        !bind(Hull,hulls,hullCode,sizeof(hullCode)) ||
        !bind(Core,cores,coreCode,sizeof(coreCode))) return false;
     terrainActive=active[Terrain];
-    indirect=terrainActive || active[Sdf];
+    // Keep each shape's own ordered contact generation. For many static
+    // plane tests the expensive barycentric searches can run together
+    // over the live tickets, using the existing terrain mapping path.
+    const bool deferred=onlyPlanes && !coupled && !moving && shapes.size()>1 && slots>=4096;
+    indirect=terrainActive || active[Sdf] || deferred;
     if(!cache.prepare()) return false;
     if(terrainActive)
     {
@@ -220,7 +227,7 @@ bool VolumeRigid::prepare(VkCommandBuffer target,const Buffer& model,const Buffe
             args={p.n,p.tets,p.m,p.collisionTets,p.entries,0,0,slots,s.begin,s.count,mode,p.dt,
                   s.originDistance,s.rotation,s.friction,s.bias,s.rest,s.radius,s.extents,base,s.scaleRotation};
             const bool field=s.kind==Terrain && s.mesh->is<PxHeightField>();
-            dispatch(target,field?heightFieldStage:0,s.count,s.kind);
+            dispatch(target,field?heightFieldStage:(deferred?deferredPlaneStage:0),s.count,s.kind);
         }
     }
     if(indirect)

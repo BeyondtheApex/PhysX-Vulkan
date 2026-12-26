@@ -27,6 +27,11 @@ struct Push
 [[vk::binding(2,0)]] StructuredBuffer<uint4> geometry;
 #endif
 void fail(uint reason) { InterlockedOr(contacts[0].y,reason); }
+#else
+[[vk::binding(2,0)]] RWStructuredBuffer<uint4> work;
+#include "VolumeMapping.slangh"
+#endif
+
 void storeRawContact(uint ticket,uint face,float3 x,float3 normal,float sep)
 {
     if(ticket>=p.slots) { fail(0x1000000); return; }
@@ -43,10 +48,7 @@ void rawContact(uint face,float3 x,float3 normal,float sep)
     InterlockedAdd(contacts[0].x,1,ticket);
     storeRawContact(ticket,face,x,normal,sep);
 }
-#else
-[[vk::binding(2,0)]] RWStructuredBuffer<uint4> work;
-#include "VolumeMapping.slangh"
-
+#ifndef PX_VOLUME_TERRAIN
 float4 delta(uint i) { return asfloat(work[1+i]); }
 float3 displacement(uint4 ids,float4 weights)
 {

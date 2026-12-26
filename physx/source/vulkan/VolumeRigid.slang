@@ -14,14 +14,17 @@ void planeVertex(uint face,float3 x)
     if(!isfinite(dist)) { fail(0x800000); return; }
     if(dist>p.originDistance.w) return;
     float3 normal=-float3(fma(q.x,2*q.x,fma(q.w,2*q.w,-1.f)),fma(q.z,2*q.w,2*q.y*q.x),fma(-q.y,2*q.w,2*q.z*q.x));
-    writeContact(face,x,normal,dist);
+    // Keep the same atomic ticket, capacity check and per-face vertex
+    // order. Stage 3 later maps each ticket in place, without reordering.
+    if(p.stage==7) rawContact(face,x,normal,dist);
+    else writeContact(face,x,normal,dist);
 }
 
 [numthreads(128,1,1)]
 void main(uint3 index:SV_DispatchThreadID)
 {
     uint i=index.x+index.y*p.row;
-    if(p.stage==0)
+    if(p.stage==0 || p.stage==7)
     {
         uint face=p.begin+i;
         Tetra t;
