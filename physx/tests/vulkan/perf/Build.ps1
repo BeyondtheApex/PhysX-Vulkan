@@ -4,6 +4,9 @@ param([Parameter(Mandatory)][string]$Build,[Parameter(Mandatory)][string]$Output
       [switch]$Cuda,[string]$Client='*Bench',[string]$Sdk,[switch]$Animation)
 $ErrorActionPreference='Stop'
 $tests=Split-Path $PSScriptRoot
+# The private frozen-actor accessor requires the matching Vulkan SDK source.
+$mixedCcd=$Client -eq 'MixedCcd'
+if($mixedCcd -and $Cuda){throw 'MixedCcd is a Vulkan-only diagnostic'}
 if(!$Sdk) {
     $Sdk=if($Cuda){"$tests/../../../../upstream/PhysX/physx"}else{"$tests/../.."}
 }
@@ -13,10 +16,12 @@ New-Item -ItemType Directory -Force -Path $Output | Out-Null
 [string[]]$flags=if($Cuda){'/DTEST_CUDA'}else{
     '/DDISABLE_CUDA_PHYSX','/DPX_SUPPORT_VULKAN_PHYSX=1',"/I$env:VULKAN_SDK/Include","$env:VULKAN_SDK/Lib/vulkan-1.lib"
 }
+if($mixedCcd){$flags+="/I$Sdk/source/physx/src"}
 $libs='PhysX_64','PhysXFoundation_64','PhysXCommon_64','PhysXCooking_64'
 foreach($lib in $libs){Copy-Item -LiteralPath "$bin/$lib.dll" -Destination $Output}
 if($Cuda){Copy-Item -LiteralPath "$bin/PhysXGpu.dll" -Destination $Output}
 $sources=Get-ChildItem $PSScriptRoot -Filter "$Client.cpp"
+if(!$mixedCcd){$sources=$sources | Where-Object BaseName -ne MixedCcd}
 if(!$Animation -and $Client -ne 'AnimationBench'){
     $sources=$sources | Where-Object BaseName -ne AnimationBench
 }
@@ -28,6 +33,14 @@ foreach($src in $sources){
     if($src.BaseName -eq 'AnimationBench'){
         & "$PSScriptRoot/BuildAnimation.ps1" -Output $Output -ShaderOnly -Cuda:$Cuda
     }
+}
+if($mixedCcd){
+    Copy-Item -LiteralPath "$PSScriptRoot/MixedCcd.py" -Destination $Output
+    $manifest=[ordered]@{}
+    foreach($file in @('MixedCcd.exe','MixedCcd.py')+@($libs | ForEach-Object {"$_.dll"})){
+        $manifest[$file]=(Get-FileHash -Algorithm SHA256 -LiteralPath "$Output/$file").Hash.ToLowerInvariant()
+    }
+    $manifest | ConvertTo-Json | Set-Content -LiteralPath "$Output/MixedCcd.sha256.json" -Encoding ascii
 }
 if($Client -eq '*Bench'){
     if($Cuda){
