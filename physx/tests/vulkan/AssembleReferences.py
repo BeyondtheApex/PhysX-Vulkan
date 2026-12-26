@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Copy an exact, unambiguous set of original CUDA captures to a new directory."""
+"""Copy an exact, unambiguous set of CUDA captures and separate diagnostic controls to a new directory."""
 import argparse
 import csv
 from pathlib import Path
@@ -13,12 +13,12 @@ def main():
     parser.add_argument("source", type=Path, nargs="+")
     args = parser.parse_args()
     if not all(folder.is_dir() for folder in args.source):
-        raise SystemExit("Every input must be a directory of original CUDA results")
+        raise SystemExit("Every input must be a directory of reference inputs")
     entries = []
     for name in sorted(REFERENCES):
         candidates = [folder / name for folder in args.source if (folder / name).is_file()]
         if not candidates:
-            raise SystemExit(f"Missing original reference {name}")
+            raise SystemExit(f"Missing reference input {name}")
         path = candidates[0]
         signature = digest(path)
         if not path.stat().st_size or any(digest(other) != signature for other in candidates[1:]):
