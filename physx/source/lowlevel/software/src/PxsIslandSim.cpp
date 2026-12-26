@@ -1898,6 +1898,38 @@ void IslandSim::processLostEdges(const PxArray<PxNodeIndex>& destroyedNodes, boo
 	//If we get here, we have a list of active islands. From this, we need to iterate over all active islands and establish if that island
 	//can, in fact, go to sleep. In order to become deactivated, all nodes in the island must be ready for sleeping...
 
+#if defined(DISABLE_CUDA_PHYSX)
+	// With many small islands, one sequential pass over the node flags is
+	// cheaper than clearing/rebuilding mIslandAwake and chasing every root.
+	// Check the actual flags: even a no-sleep scene may have explicit sleep
+	// requests. Keep the original ordering for any possible deactivation.
+	if(allowDeactivation && mActiveKinematicNodes.empty() && mActiveIslands.size() >= 4096 &&
+	   mActiveIslands.size() >= mNodes.size()/2 && mActiveNodes[Node::eRIGID_BODY_TYPE].size() == mNodes.size())
+	{
+		bool anyReady = false;
+		for(PxU32 i = 0; i < mNodes.size(); ++i)
+		{
+			if(mNodes[i].isReadyForSleeping())
+			{
+				anyReady = true;
+				break;
+			}
+		}
+		if(!anyReady)
+		{
+#if PX_ENABLE_ASSERTS
+			for(PxU32 i = 0; i < mActiveIslands.size(); ++i)
+			{
+				PX_ASSERT(mIslandAwake.test(mActiveIslands[i]));
+				PX_ASSERT(mIslands[mActiveIslands[i]].mRootNode.index() != PX_INVALID_NODE);
+			}
+#endif
+			// All active islands already have their awake bit set. No active
+			// kinematic needs processing, and no nonempty island can sleep.
+			allowDeactivation = false;
+		}
+	}
+#endif
 	if (allowDeactivation)
 	{
 		PX_PROFILE_ZONE("Basic.deactivation", mContextId);
