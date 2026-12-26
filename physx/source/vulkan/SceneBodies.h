@@ -48,12 +48,15 @@ class SceneBodies
         PxU32 previousSlots;
         float invDt;
     };
+    bool pendingMotion=false;
+public:
     struct Result
     {
         TgsVector linearMass,angularClamp,sleepLinearFreeze,sleepAngularScale,rotation,position;
         float wake;
         PxU32 flags,pad[2];
     };
+private:
     VkDeviceSize resultsEnd() const;
     void finishPublish();
     bool grow(Buffer&,VkDeviceSize bytes,bool host);
@@ -233,12 +236,67 @@ public:
     }
     bool upload(VkCommandBuffer target,bool retainedSlots=false);
     void download(VkCommandBuffer target,float dt);
+private:
+    TgsBodySim& updateMotion(PxU32 i,PxU32 node)
+    {
+        auto& body=mirror[node];
+        const auto& result=static_cast<const Result*>(packet.mapped)[i-start];
+        body.linearMass=result.linearMass;
+        body.angularClamp=result.angularClamp;
+        body.sleepLinearFreeze=result.sleepLinearFreeze;
+        body.sleepAngularScale=result.sleepAngularScale;
+        body.rotation=result.rotation;
+        body.position=result.position;
+        body.thresholds.y=result.wake;
+        body.flags=result.flags;
+        constexpr PxU32 retainAccelerations=1u<<8;
+        if(!(result.flags&retainAccelerations)) body.externalLinear=body.externalAngular={};
+        return body;
+    }
+
+public:
+    // The completed download packet is already a complete copy of the
+    // changing motion fields. Keep it until a consumer needs the expanded
+    // CPU shadow or another validated solve replaces the very same rows.
+    void restoreMotion()
+    {
+        if(!pendingMotion) return;
+        PX_ASSERT(!deviceMotion() && start==1);
+        for(PxU32 i=start;i<slots.size();++i)
+        {
+            const PxU32 node=slots[i].node;
+            if(known[node]!=Resident) continue; // retired before reuse
+            updateMotion(i,node).flags&=~30u;
+        }
+        pendingMotion=false;
+    }
+    // Reordered, invalidated or retired slots require expansion.
+    template<class Matches> void replaceMotion(PxU32 count,Matches matches)
+    {
+        if(!pendingMotion || count!=slots.size()-1) return;
+        for(PxU32 i=0;i<count;++i)
+        {
+            const PxU32 node=slots[i+1].node;
+            if(!matches(i,node) || !canStageUnchanged(node)) return;
+        }
+        pendingMotion=false;
+    }
+    template<class Commit> void publishMotion(PxU32 first,PxU32 end,Commit commit)
+    {
+        PX_ASSERT(!deviceMotion() && !kinematic.size() && start==1 && first>=1 && end<=slots.size());
+        const auto* results=static_cast<const Result*>(packet.mapped);
+        for(PxU32 i=first;i<end;++i)
+        {
+            const PxU32 node=slots[i].node;
+            known[node]=Resident;
+            commit(i,node,results[i-1]);
+        }
+    }
     // Publish each ordinary SDK body while its mirror rows are hot.
     // Called only after the entire submission has passed validation.
     template<bool serial,class Commit> void publishRange(PxU32 first,PxU32 end,Commit commit)
     {
         PX_ASSERT(first>=start && end<=slots.size() && (serial || !kinematic.size()));
-        const auto* results=static_cast<const Result*>(packet.mapped);
         for(PxU32 i=first;i<end;++i)
         {
             const PxU32 node=slots[i].node;
@@ -248,18 +306,7 @@ public:
                 known[node]=Resident;
                 continue;
             }
-            auto& body=mirror[node];
-            const auto& result=results[i-start];
-            body.linearMass=result.linearMass;
-            body.angularClamp=result.angularClamp;
-            body.sleepLinearFreeze=result.sleepLinearFreeze;
-            body.sleepAngularScale=result.sleepAngularScale;
-            body.rotation=result.rotation;
-            body.position=result.position;
-            body.thresholds.y=result.wake;
-            body.flags=result.flags;
-            constexpr PxU32 retainAccelerations=1u<<8;
-            if(!(result.flags&retainAccelerations)) body.externalLinear=body.externalAngular={};
+            auto& body=updateMotion(i,node);
             known[node]=Resident;
             commit(i,node,body);
             // The SDK receives the frame flags above and consumes them in
@@ -269,7 +316,7 @@ public:
             body.flags&=~30u;
         }
     }
-    void finishRanges() { finishPublish(); }
+    void finishRanges(bool compact=false) { finishPublish(); pendingMotion=compact; }
     template<class Commit> void publish(Commit commit)
     {
         publishRange<true>(start,slots.size(),commit);

@@ -63,6 +63,7 @@ bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accele
                           bool* provisional)
 {
     if(!exchange.pipeline || !firstDynamic || firstDynamic>total || (firstDynamic==total && !deviceMotion()) || total-1>nodes) return false;
+    restoreMotion(); // before changing the slot table, packet or ownership
     const VkDeviceSize sceneBytes=FrameStream::bytes(nodes,total);
     if(sceneBytes>exchange.ctx.properties.limits.maxStorageBufferRange) return false;
     compareHeaders=deviceMotion() && total>=4096 && publishedHeaders==total;

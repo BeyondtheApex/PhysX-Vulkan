@@ -325,6 +325,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     std::atomic<bool> bodySamplesValid{false};
     PxU32 bodyBlock=0;
     bool commitPending=false;
+    bool compactMotion=false;
     bool singleShapeRows=false;
     void sampleRange(PxU32 first,PxU32 end);
     void commitRange(PxU32 first,PxU32 end);
@@ -392,8 +393,9 @@ public:
     void mergeResults() override {}
     bool read(const NpScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& request)
     {
-        return &context==&np.ctx && !failed() &&
-               reader.submit(scene,sceneBodies,request,reportsReady,mIslandManager.getAccurateIslandSim().getNbNodes());
+        if(&context!=&np.ctx || failed()) return false;
+        sceneBodies.restoreMotion();
+        return reader.submit(scene,sceneBodies,request,reportsReady,mIslandManager.getAccurateIslandSim().getNbNodes());
     }
     // PxvSimStats is reset at beginUpdate. The public demand counters
     // instead describe the entire lifetime of this scene.
@@ -521,6 +523,7 @@ public:
     bool write(NpScene& scene,PxVulkanContext& context,const PxVulkanRigidWrite& request,bool asynchronous)
     {
         if(&context!=&np.ctx || failed() || (!asynchronous && (!reader.wait() || !writer.wait()))) return false;
+        sceneBodies.restoreMotion();
         // Even a force-only write can mutate a shared row independently
         // of the SDK's ordinary property setters. Wait before resampling.
         if(stableMirror) invalidateBodySamples();
@@ -1583,7 +1586,8 @@ void packBody(TgsBodySim& dst,const PxsRigidBody& b,const PxsRigidBodyExternalAc
     dst.externalAngular=pack(ext.angularAcceleration);
 }
 
-void commitBody(PxsRigidBody& b,const TgsBodySim& src)
+template<typename Motion>
+void commitMotion(PxsRigidBody& b,const Motion& src,float wake)
 {
     // Sc::Scene::afterIntegration restores this pose on island deactivation.
     b.saveLastCCDTransform();
@@ -1597,9 +1601,14 @@ void commitBody(PxsRigidBody& b,const TgsBodySim& src)
     b.mSleepAngVelAcc=unpack(src.sleepAngularScale);
     b.mFreezeCount=src.sleepLinearFreeze.w;
     b.mAccelScale=src.sleepAngularScale.w;
-    c.solverWakeCounter=src.thresholds.y;
+    c.solverWakeCounter=wake;
     b.mInternalFlags=PxU16((b.mInternalFlags&~PxsRigidBody::eSLEEPING_FLAGS)|
                           (src.flags&PxsRigidBody::eSLEEPING_FLAGS));
+}
+
+void commitBody(PxsRigidBody& b,const TgsBodySim& src)
+{
+    commitMotion(b,src,src.thresholds.y);
 }
 
 void makeVisible(VkCommandBuffer cmd)
@@ -1664,6 +1673,14 @@ void SceneDynamics::commitRange(PxU32 first,PxU32 end)
 {
     const auto& sim=mIslandManager.getAccurateIslandSim();
     const auto* slots=sceneBodies.active();
+    if(compactMotion)
+    {
+        sceneBodies.publishMotion(1+first,1+end,[&](PxU32 i,PxU32 node,const SceneBodies::Result& body) {
+            prefetchBody(sim,slots,i,1+end,false);
+            commitMotion(bodyAt(sim,node),body,body.wake);
+        });
+        return;
+    }
     sceneBodies.publishRange<false>(1+first,1+end,[&](PxU32 i,PxU32 node,const TgsBodySim& body) {
         prefetchBody(sim,slots,i,1+end,false);
         commitBody(bodyAt(sim,node),body);
@@ -1738,6 +1755,7 @@ bool SceneDynamics::schedule(PxLightCpuTask& postPartitioning,PxBaseTask& postSo
         next->removeReference();
     else
     {
+        sceneBodies.restoreMotion(); // sampleRange compares the full expanded record
         bodySamplesValid.store(reusable,std::memory_order_relaxed);
         launchRanges(next,false);
     }
@@ -1753,6 +1771,8 @@ void SceneDynamics::solveSampled(PxBaseTask* continuation)
         finishSampled(continuation);
         return;
     }
+    compactMotion=stableMirror && singleShapeRows && !reportAccelerations &&
+                  bodySamplesValid.load(std::memory_order_relaxed);
     using FinishTask=Cm::DelegateTask<SceneDynamics,&SceneDynamics::finishSampled>;
     auto* done=PX_PLACEMENT_NEW(ll.getTaskPool().allocate(sizeof(FinishTask)),FinishTask)(getContextId(),this,"Vk.finishBodies");
     done->setContinuation(continuation);
@@ -1761,7 +1781,7 @@ void SceneDynamics::solveSampled(PxBaseTask* continuation)
 
 void SceneDynamics::finishSampled(PxBaseTask*)
 {
-    if(commitPending) sceneBodies.finishRanges();
+    if(commitPending) sceneBodies.finishRanges(compactMotion);
     else if(stableMirror) invalidateBodySamples();
     bodyBlock=0;
     commitPending=false;
@@ -1949,6 +1969,17 @@ bool SceneDynamics::solve()
     const PxU64 manifoldBytesFull=PxU64(entries)*sizeof(TgsManifold);
     const PxU64 inputManifoldBytes=packed ? PxU64(entries)*sizeof(Route) : manifoldBytesFull;
     const PxU64 laneBytes=PxU64(indexCount)*sizeof(PxU32);
+    if(bodyBlock && stableMirror && start==1 &&
+       n==bodySamples.size() && bodySamplesValid.load(std::memory_order_relaxed))
+    {
+        // RigidPartition::gather uses exactly this active sequence. Prove
+        // that each slot can take stageUnchanged before replacing the old
+        // packet. Any mismatch leaves restoreMotion() armed for prepare().
+        const auto* active=sim.getActiveNodes(IG::Node::eRIGID_BODY_TYPE);
+        sceneBodies.replaceMotion(n,[&](PxU32 i,PxU32 node) {
+            return active[i].index()==node && bodySamples[i].node==node;
+        });
+    }
     bool retainedSlots=false;
     if(!reader.wait() || !writer.wait() ||
        (n ? !sceneBodies.prepare(capacity,start,total,reportAccelerations,surfaces.active() || volumes.hasFrame(),
