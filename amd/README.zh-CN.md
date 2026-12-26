@@ -4,6 +4,8 @@
 
 ## 离线准备
 
+推荐先按[整套迁移](Transport.zh-CN.md)一次收齐源码、分支标签和六个附件。只需要预编译验证和计时也可手工获取下列四个附件。
+
 从可信发布页下载同一版本的四个文件，放在同一目录，保留原名和压缩格式。
 
 * PhysX-Vulkan-89cc79b-candidate-sdk.zip
@@ -68,8 +70,16 @@ python -IB amd/CompareLogs.py --logs results/check --out results/preview-lines.j
 python -IB amd/CompareLogs.py --logs D:\rebuild01\run\vk --out D:\rebuild01\local-lines.json
 ```
 
-工具在结果中另存实际 GPU 行，按测试比较其余输出。源文件绝对路径只保留 physx 子树，标号从第一行非设备信息算起。first 保留首次差异，first_non_timing 仅略过 Vulkan case 的毫秒数和 Dense particle contacts 的微秒采样，保留所有数值误差、计数和失败记录。各程序在本机输出的完整日志及原始退出码仍须保留，结果中含设备信息，公开分享前请检查。
+工具在结果中另存实际 GPU 行，按测试比较其余输出。源文件绝对路径只保留 physx 子树，标号从第一行非设备信息算起。first 保留首次差异，first_non_timing 仅略过 Vulkan case 的毫秒数、Dense particle contacts 的微秒采样和 Articulation device local / timeline 的 mean 微秒数，保留所有数值误差、计数和失败记录。各程序在本机输出的完整日志及原始退出码仍须保留，结果中含设备信息，公开分享前请检查。
 
 * 退出 0 表示所有预期日志均在且未检出非计时差异。原版已有严格失败，因此日志相同也不能证明验收通过。
 * 退出 1 表示非计时文本有变化。请结合原始验证结果和数据定位差异。
 * 退出 2 表示文件缺失、设备不一致或其他输入错误。中途读取未写完的日志会产生误报。
+
+## 多 GPU 与回传检查
+
+inventory 确认独显后，记录 actual_gpu 中 uuid= 后的 32 位十六进制值。RunAMD.py 与 MeasureBuild.py 的 GPU 模式均可追加 `--expect-uuid` 和该值。该选项与 `--require-amd` 可同时使用。设备索引由本机 Vulkan 枚举决定，不能把另一台电脑的索引或 UUID 复制过来。更换驱动、重启或改变设备配置后，请再次核对。
+
+回传后执行 `python -IB amd/VerifyResult.py D:\amd01.zip`。该命令只读结果包，不执行其中的程序。它检查清单、文件摘要、设备标识和相应模式的日志覆盖。证据完整时保留原始返回码，包括 10 和 11。缺项、损坏、采集中断或旧版重建缺失原始证据时返回 2，请检查 JSON 中的 original_exit、missing_evidence 和原始 summary.json。校验包内摘要只能发现内容不一致，不能验证数据来源或把失败改判为通过。额外场景的 Offline54.py 使用独立的记录格式。
+
+MeasureBuild.py 回传会包含原生回归的 179 份日志。执行过指定设备重放时，也会保留那一轮的日志。新版本 Rebuild.ps1 会同时记录重放报告和原始日志的 SHA-256。旧版重建缺少重放摘要时只能核查现有内容及设备，不能证明日志自生成以来未变。传送前请检查日志中可能存在的本地路径和设备信息。

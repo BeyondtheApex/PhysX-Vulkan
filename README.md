@@ -4,6 +4,8 @@
 >
 > **Development branch**　Rebuild locally to test this code. The release binaries and the preview results below still refer to 89cc79b. See the [per-run measurements](data/Development.json).
 
+[一次打包源码、回退标签和六个数据附件 / Prepare an offline source and data bundle](amd/Transport.zh-CN.md)
+
 [中文](#中文) · [English](#english) · [Preview downloads](https://github.com/BeyondtheApex/PhysX-Vulkan/releases/tag/vulkan-89cc79b-preview) · [Benchmarks](data/Timing20.zh-CN.md) · [AMD guide](amd/README.zh-CN.md)
 
 ## 中文

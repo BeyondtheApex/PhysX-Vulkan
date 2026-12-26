@@ -10,11 +10,13 @@ import sys
 HERE=Path(__file__).resolve().parent
 GPU='Regression GPU '
 SOURCE=re.compile(r'(^|[ \t])(?:[A-Za-z]:[\\/]|\\\\)[^:\r\n]*?[\\/]physx[\\/]source[\\/]',re.I)
-CLOCK=re.compile(r'^Vulkan case \d+ .+? ([0-9.]+) ms$')
+CLOCK=re.compile(r'^Vulkan case \d+ .+? (\d+(?:\.\d+)?) ms$')
+ART=re.compile(r'^Articulation (?:device local|timeline (?:PGS|TGS)): \d+ trees, \d+ links, \d+ axes, \d+ repeats, mean \d+(?:\.\d+)? us$')
 DENSE=re.compile(r'^(Dense particle contacts: \d+ rows, median )(\d+(?:\.\d+)?)( us per GPU solve, range )(\d+(?:\.\d+)?)\.\.(\d+(?:\.\d+)?) us$')
 
 def without_clock(s):
     if CLOCK.fullmatch(s):return s.rsplit(' ',2)[0]+' <time> ms'
+    if ART.fullmatch(s):return s.rsplit(' ',2)[0]+' <time> us'
     return DENSE.sub(r'\1<time>\3<time>..<time> us',s)
 
 def normalize(lines):
@@ -73,6 +75,9 @@ def main():
         found=[s[len(GPU):] for s in lines if s.startswith(GPU)]
         if len(found)!=int(name!='compare') or not lines or any('\ufffd' in s for s in lines):
             info['invalid'].append(name)
+        if any(not re.fullmatch(r'vendor=[0-9a-f]{4,8} device=[0-9a-f]{4,8} driver=[0-9a-f]{8} '
+                                r'api=[0-9a-f]{8} uuid=[0-9a-f]{32} name=.+',s) for s in found):
+            if name not in info['invalid']:info['invalid'].append(name)
         devices.update(found)
         record=compare(normalize(row['lines']),normalize(lines))
         record.update(sha256=hashlib.sha256(raw).hexdigest(),original_sha256=row['original_sha256'])
