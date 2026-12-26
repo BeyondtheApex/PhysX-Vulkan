@@ -1,0 +1,38 @@
+{
+  "m210": {
+    "raw_exit": 7,
+    "sha256": "09a242044de31351cfc31227f8afa573b804bd9ac217dc203d342f8357146770",
+    "matches_preview": true,
+    "over": 13917,
+    "dll_sha256": {
+      "PhysXCommon_64.dll": "6647403ed05f726fa48c80bdbb8e6c4cd2c4e2112b4fd85fad07c3b508a6d133",
+      "PhysXCooking_64.dll": "71c856ec843009cc8e9434ce60cd80ff8d519c229e52f7a4b59fba6c3156c927",
+      "PhysXFoundation_64.dll": "3ff42003ce9b75c2f59664dbf835d8a354d890808d51482dc18970ffa03a2ffb",
+      "PhysX_64.dll": "126437b914df3ef30b1250a2dc9f78d8ae06d4053eac5daf2ea2ad7b72c0960d"
+    }
+  },
+  "candidate": {
+    "raw_exit": 7,
+    "sha256": "09a242044de31351cfc31227f8afa573b804bd9ac217dc203d342f8357146770",
+    "matches_preview": true,
+    "over": 13917,
+    "dll_sha256": {
+      "PhysXCommon_64.dll": "92cb2dc52091b208d6f79df153ad11dbd6bfae699182fa5f2ce14e0d36316846",
+      "PhysXCooking_64.dll": "794765aadc477d63625a58feadbae38003f1ea7cbfd68f8635e174da31517405",
+      "PhysXFoundation_64.dll": "cd6ef58c7a6c694eb2dbcf34607a599fdc5b07609edab174915dcb080cdb9ade",
+      "PhysX_64.dll": "8e2736446d8a48d6aed7081fb72920a302fe4831e4233f76f20de891ce6df653"
+    }
+  },
+  "union69": {
+    "raw_exit": 7,
+    "sha256": "09a242044de31351cfc31227f8afa573b804bd9ac217dc203d342f8357146770",
+    "matches_preview": true,
+    "over": 13917,
+    "dll_sha256": {
+      "PhysXCommon_64.dll": "c877f2c37cc27216843c777842750c5de00e94fb064108f00291dacf6cde7237",
+      "PhysXCooking_64.dll": "5c140945f314a7fb02281bfc80056add7873700fa12c5de729d62b9f51812bf9",
+      "PhysXFoundation_64.dll": "7f7f2513143351eabc4223c8543a48e0cb599c304b82673b48cbe74f13b1a141",
+      "PhysX_64.dll": "67eaa6317e67cb5032283400a0b2ce07bca50f115a7bd3660d404e3fab7d991f"
+    }
+  }
+}
