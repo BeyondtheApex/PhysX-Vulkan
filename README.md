@@ -16,7 +16,7 @@ A community port of NVIDIA PhysX SDK 5.9.1 to Vulkan Compute. It covers rigid-bo
 
 **89cc79b is a preview.** [Strict comparisons with CUDA](amd/RTX3070.json) still fail in several areas, including isosurfaces and multiphysics coupling. The performance target requires the upper bound of the paired 95% confidence interval for Vulkan/CUDA frame time to be at most 1.10. On an RTX 3070 Laptop, 12 of 20 cases met this target, seven missed it and one was inconclusive. Hardware validation on AMD Radeon RX 9070 XT and Intel GPUs is pending.
 
-For an offline run, take the main source tree and all four [release assets](https://github.com/BeyondtheApex/PhysX-Vulkan/releases/tag/vulkan-89cc79b-preview) below to the target PC. The validation package includes the CUDA reference data. AMD users can run the checks without CUDA, an NVIDIA GPU or rebuilding the references.
+For an offline run, take the main source tree and the four required [release assets](https://github.com/BeyondtheApex/PhysX-Vulkan/releases/tag/vulkan-89cc79b-preview) below to the target PC. The validation package includes the CUDA reference data. AMD users can run the checks without CUDA, an NVIDIA GPU or rebuilding the references.
 
 ## Offline
 
@@ -41,6 +41,32 @@ python -IB amd/RunAMD.py --assets assets --mode performance --out results/time  
 检查 `summary.json` 和日志，保留同名 ZIP。实测速度请比较同机交替采样的 M210 与候选，历史 CUDA 数字只供参考。计时期间关闭其他 GPU 工作负载和强制验证层。
 
 Inspect `summary.json` and the logs, and retain the result ZIP. Compare alternating M210 and candidate runs on the same device. Historical CUDA timings provide context only. Keep other GPU workloads and forced validation layers off during timing.
+
+### 另外 19 个场景 / Optional holdouts
+
+可在联网电脑上运行下列命令一次下载全部六个文件，随后把源码和 assets 一同复制到目标电脑。也可从预发布页手动下载。附加包覆盖接触变化、不同货架排列、剪切流、颗粒和单、双 SDF。包内有测试源码、历史数据和两套 Vulkan 运行库。下载后请对照[独立校验值](data/HOLDOUTS.sha256)。
+
+On a connected machine, download all six files using GitHub CLI or the release page. Copy the source and assets to the offline PC. The extra archive includes client sources, historical results and two Vulkan runtimes for 19 additional workloads.
+
+```powershell
+gh release download vulkan-89cc79b-preview -R BeyondtheApex/PhysX-Vulkan -D assets
+```
+
+在离线电脑的仓库根目录执行。请使用新的目录。 / Run offline from the source root using fresh directories.
+
+```powershell
+$zip = 'assets/PhysX-Vulkan-89cc79b-candidate-holdouts.zip'
+if ((Get-FileHash $zip).Hash -ne ((Get-Content data/HOLDOUTS.sha256) -split ' ')[0]) { throw 'SHA-256 mismatch' }
+if (Test-Path holdouts) { throw 'Use a fresh destination' }
+Expand-Archive -LiteralPath $zip -DestinationPath holdouts -ErrorAction Stop
+python -IB holdouts/Offline54.py --verify-only
+if ($LASTEXITCODE) { throw 'Verification failed' }
+python -IB holdouts/Offline54.py --device 0 --validation --quick --out results/extra-01
+```
+
+去掉 `--quick` 可跑全部场景。请检查结果中 `requires_review` 和 `differences`。快速测试只检查执行链路。RTX 3070 Laptop 首次快速复测有 5 项与历史 CUDA 的状态摘要不同，需保留这些记录。
+
+Omit `--quick` for the full set. Check `requires_review` and `differences` even after a successful run. The RTX 3070 Laptop smoke test recorded five state differences against historical CUDA. Keep the result ZIP for analysis.
 
 ## Build without CUDA
 
