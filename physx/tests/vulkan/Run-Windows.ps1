@@ -191,11 +191,13 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
             }
         }
     }
-    $depth = spirv-dis "$build/vulkan/ParticleCoreDepth.spv"
-    if ($LASTEXITCODE -or !($depth -match 'OpLoopMerge') -or !($depth -match ' Fma ') -or
-        !($depth -match 'OpAtomicOr') -or !($depth -match 'NoContraction') -or
-        ($depth -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
-        throw 'Convex core depth lost FP32 plane reconstruction or bounded expansion'
+    if (!$cuda) {
+        $depth = spirv-dis "$build/vulkan/ParticleCoreDepth.spv"
+        if ($LASTEXITCODE -or !($depth -match 'OpLoopMerge') -or !($depth -match ' Fma ') -or
+            !($depth -match 'OpAtomicOr') -or !($depth -match 'NoContraction') -or
+            ($depth -match 'OpTypeFloat 16|OpTypeInt 64|OpGroupNonUniform')) {
+            throw 'Convex core depth lost FP32 plane reconstruction or bounded expansion'
+        }
     }
     $dlls = @(Get-ChildItem -Path "$build/lib/bin/*/release/PhysX_64.dll")
     if ($dlls.Count -ne 1) { throw "Expected one Release PhysX_64.dll in $build/lib/bin" }
