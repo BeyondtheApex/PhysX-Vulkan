@@ -114,17 +114,19 @@ namespace
 		Context*					mDynamicsContext;
 		const UpdateCachedParams	mParams;
 		Sc::Scene&					mScene;
+		const bool mMirrorShapes;
 	
 	public:
 
-		ScAfterIntegrationTask(const PxNodeIndex* const indices, PxU32 numBodies, PxsContext* context, Context* dynamicsContext, PxsTransformCache& cache, Sc::Scene& scene) :
+		ScAfterIntegrationTask(const PxNodeIndex* const indices, PxU32 numBodies, PxsContext* context, Context* dynamicsContext, PxsTransformCache& cache, Sc::Scene& scene, bool mirrorShapes=false) :
 			Cm::Task		(scene.getContextId()),
 			mIndices		(indices),
 			mNumBodies		(numBodies),
 			mContext		(context),
 			mDynamicsContext(dynamicsContext),
 			mParams			(cache, scene.getBoundsArray()),
-			mScene			(scene)
+			mScene			(scene),
+			mMirrorShapes	(mirrorShapes)
 		{
 		}
 
@@ -189,7 +191,7 @@ namespace
 				PxsRigidBody& llBody = bodySim->getLowLevelBody();
 
 				const PxIntBool isFrozen = bodySim->isFrozen();
-				if(!isFrozen)
+				if(!isFrozen && !mMirrorShapes)
 				{
 					nbBpUpdates++;
 
@@ -336,6 +338,7 @@ namespace
 			const PxU32 rigidBodyOffset = Sc::BodySim::getRigidBodyOffset();
 
 			const bool deviceMotion = usesVulkanDeviceMotion(*mScene);
+			bool mirrorShapes = false;
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 			// These are ordinary bools. Mark once before dispatch for both
 			// Vulkan modes, including frozen-only ranges. Individual changed
@@ -344,7 +347,7 @@ namespace
 			{
 				cache.setChangedState();
 				mScene->getBoundsArray().setChangedState();
-				if(deviceMotion && !(mScene->getFlags() & PxSceneFlag::eENABLE_CCD))
+				if((deviceMotion || numBodies >= 4096) && !(mScene->getFlags() & PxSceneFlag::eENABLE_CCD))
 				{
 					const vk::DirectShapeRows rows = vk::directShapeRows(*dynamicContext, numBodies);
 					if(rows.ids)
@@ -356,14 +359,16 @@ namespace
 								ScDirectShapeTask(*mScene, rows, cache, i, PxMin(i+block, numBodies)));
 							startTask(task, continuation);
 						}
-						return;
+						if(deviceMotion) return;
+						// Only the shape walk is complete. Keep wake and event processing on the body tasks.
+						mirrorShapes = true;
 					}
 				}
 			}
 #endif
 
 			// PT: TASK-CREATION TAG
-			if(!gUseNewTaskAllocationScheme && !deviceMotion)
+			if(!gUseNewTaskAllocationScheme && !deviceMotion && !mirrorShapes)
 			{
 				PxU32 nbShapes = 0;
 				PxU32 startIdx = 0;
@@ -404,7 +409,7 @@ namespace
 					nbPerTask = numBodies;
 
 				// PT: we need to respect that limit even with a single thread, because of hardcoded buffer limits in ScAfterIntegrationTask.
-				if(nbPerTask>MaxBodiesPerTask)
+				if(mirrorShapes || nbPerTask>MaxBodiesPerTask)
 					nbPerTask = MaxBodiesPerTask;
 
 				PxU32 start = 0;
@@ -413,7 +418,7 @@ namespace
 					const PxU32 nb = numBodies < nbPerTask ? numBodies : nbPerTask;
 
 					ScAfterIntegrationTask* task = PX_PLACEMENT_NEW(flushPool.allocate(sizeof(ScAfterIntegrationTask)), ScAfterIntegrationTask(nodeIndices+start, nb, 
-						contextLL, dynamicContext, cache, *mScene));
+						contextLL, dynamicContext, cache, *mScene, mirrorShapes));
 
 					start += nb;
 					numBodies -= nb;
@@ -2551,6 +2556,10 @@ void Sc::Scene::unregisterShapeFromNphase(const ShapeCore& shape, const PxU32 tr
 
 void Sc::Scene::notifyNphaseOnUpdateShapeMaterial(const ShapeCore& shapeCore)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(isUsingVulkanDynamics())
+		vk::invalidatePrimitiveOrder(*getDynamicsContext());
+#endif
 	mLLContext->getNphaseImplementationContext()->updateShapeMaterial(shapeCore);
 }
 

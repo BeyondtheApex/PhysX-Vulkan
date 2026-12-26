@@ -6,6 +6,7 @@
 #include "ScBodySim.h"
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 #include "vulkan/SceneDynamics.h"
+#include <cstring>
 #endif
 #include "ScShapeSim.h"
 #include "ScArticulationSim.h"
@@ -518,6 +519,7 @@ void BodySim::internalWakeUpBase(PxReal wakeCounterValue)	//this one can only in
 	{
 		PX_ASSERT(wakeCounterValue > 0.0f);
 		getBodyCore().setWakeCounterFromSim(wakeCounterValue);
+		getBodyCore().invalidateBodySamples();
 
 		//we need to update the gpu body sim because we reset the wake counter for the body core
 		mScene.gpu_updateBodySim(*this);
@@ -741,7 +743,21 @@ bool BodySim::updateForces(PxReal dt, PxsRigidBody** updatedBodySims, PxU32* upd
 				}
 			}
 			else
+			{
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+				// Retained, explicitly cleared loads still visit this branch
+				// on subsequent steps. Compare the applied result, including
+				// possible zero-sign changes. Never skip the integration.
+				const PxVec3 priorLinear=getBodyCore().getLinearVelocity();
+				const PxVec3 priorAngular=getBodyCore().getAngularVelocity();
+#endif
 				getBodyCore().updateVelocities(linVelDt, angVelDt);
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+				if(std::memcmp(&priorLinear,&getBodyCore().getLinearVelocity(),sizeof(PxVec3)) ||
+				   std::memcmp(&priorAngular,&getBodyCore().getAngularVelocity(),sizeof(PxVec3)))
+					getBodyCore().invalidateBodySamples();
+#endif
+			}
 		}
 
 		forceChangeApplied = true;

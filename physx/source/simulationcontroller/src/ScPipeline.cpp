@@ -2699,6 +2699,7 @@ void Sc::Scene::afterIntegration(PxBaseTask* continuation)
 				bodyCore.wakeCounter = 0.0f;
 				bodyCore.linearVelocity = PxVec3(0.0f);
 				bodyCore.angularVelocity = PxVec3(0.0f);
+				bodySim->getBodyCore().invalidateBodySamples();
 
 				rigid->clearAllFrameFlags();
 			}

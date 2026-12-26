@@ -159,11 +159,9 @@ bool SceneShapes::describe(PxU32 id,PxU32 node,const PxsShapeCore& shape)
 
 PxU32 SceneShapes::singleElement(const PxsRigidBody& rigid)
 {
-    const auto& body=*reinterpret_cast<const Sc::BodySim*>(reinterpret_cast<const PxU8*>(&rigid)-Sc::BodySim::getRigidBodyOffset());
-    if(body.getNbElements()!=1) return PX_MAX_U32;
-    const auto& shape=*static_cast<const Sc::ShapeSim*>(body.getElements()[0]);
-    if(!(shape.getFlags() & PxU32(PxShapeFlag::eSIMULATION_SHAPE|PxShapeFlag::eTRIGGER_SHAPE|PxShapeFlag::eSCENE_QUERY_SHAPE))) return PX_MAX_U32;
-    return shape.getElementID();
+    // Bulk publication marks each ID in BP. Query-only, off-BP and
+    // frozen shapes always use collect() and the original SDK walk.
+    return directSingleElement(rigid);
 }
 
 PxU32 SceneShapes::directSingleElement(const PxsRigidBody& rigid)

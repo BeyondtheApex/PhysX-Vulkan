@@ -28,6 +28,8 @@ public:
     explicit ScenePoses(Context& ctx) : gather(ctx) {}
     void begin();
     bool collect(const SceneShapeCache& cache,PxU32 id,const PxTransform& pose,float distance);
+    // Raw range and ordinal, valid only after successful collect().
+    PxU32 rangeIndex(PxU32 id) const { return indices[id]; }
     PxU32 transform(PxU32 id) const
     {
         const PxU32 entry=indices[id];

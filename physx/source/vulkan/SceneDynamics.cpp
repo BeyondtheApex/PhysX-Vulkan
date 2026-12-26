@@ -179,6 +179,30 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     SceneShapes sceneShapes;
     SceneReadQueue<SceneWrite> writer;
     ScenePoses scenePoses;
+    // A retained simple-primitive input is immutable until the next upload.
+    // Never retain manager pointers; SDK pool addresses can be reused.
+    struct PrimitiveOrder
+    {
+        struct Key
+        {
+            PxU32 first,second,range0,range1;
+            bool matches(const Key& k) const
+            {
+                return first==k.first && second==k.second && range0==k.range0 && range1==k.range1;
+            }
+        };
+        PxArray<Key> keys;
+        PxArray<PxU8> used;
+        PxU32 pairs=0,host=0,shapes=0,points=0,pcm=0;
+        std::atomic<bool> dirty{true};
+        static Key key(const PxcNpWorkUnit& u,const ScenePoses& poses)
+        {
+            // collect() bounds IDs to 30 bits. Only types 0..3 are eligible.
+            return {(u.mTransformCache0<<2)|PxU32(u.getGeomType0()),
+                    (u.mTransformCache1<<2)|PxU32(u.getGeomType1()),
+                    poses.rangeIndex(u.mTransformCache0),poses.rangeIndex(u.mTransformCache1)};
+        }
+    } primitiveOrder;
     RigidPartition partition;
     SceneJoints joints,linkJoints;
     SceneD6Read d6Reader;
@@ -197,6 +221,9 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     const PxU32 maxPartitions,staticWidth;
     const bool substeps,pgs,frictionEveryIteration;
     const bool reportAccelerations;
+    // Ordinary CPU mirrors, with no post-solver CCD corrections, sleep
+    // rollback or frozen-body transitions. These scene flags are immutable.
+    const bool stableMirror;
     bool reportsReady=false;
     bool ready=false,surfaceOnly=false,volumeOnly=false,volumeCompleted=false;
     enum Index { Input,NpDeviceInput,NpDeviceStatus,DeviceChanges,DeviceReports,PoseUpload,Poses,Contacts,
@@ -272,13 +299,14 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
         float reportThreshold;
     };
     PxArray<BodySample> bodySamples;
-    // Only Direct motion can retain a host snapshot: ordinary SDK bodies
-    // receive solver results every frame. Invalidate the whole snapshot on
-    // an SDK property/shape edit, insertion, removal or exceptional path.
-    std::atomic<bool> directSamplesValid{false};
+    // Samples cache shape/iteration metadata, never lagged ordinary motion.
+    // Ordinary reuse requires the committed SDK state to match mirror and
+    // device after transient flags have been consumed by ScAfterIntegration.
+    // All three copies are published every frame. Any edit forces resampling.
+    std::atomic<bool> bodySamplesValid{false};
     PxU32 bodyBlock=0;
     bool commitPending=false;
-    bool singleDirectRows=false;
+    bool singleShapeRows=false;
     void sampleRange(PxU32 first,PxU32 end);
     void commitRange(PxU32 first,PxU32 end);
     void launchRanges(PxBaseTask* continuation,bool commit);
@@ -301,6 +329,8 @@ public:
           pgs(desc.solverType==PxSolverType::ePGS),
           frictionEveryIteration(desc.flags & PxSceneFlag::eENABLE_FRICTION_EVERY_ITERATION),
           reportAccelerations(desc.flags & PxSceneFlag::eENABLE_BODY_ACCELERATIONS),
+          stableMirror((desc.flags&PxSceneFlag::eDISABLE_SLEEPING) &&
+              !(desc.flags&(PxSceneFlag::eENABLE_DIRECT_GPU_API|PxSceneFlag::eENABLE_CCD|PxSceneFlag::eENABLE_STABILIZATION))),
           particles(np.ctx,geometryCache,sdf,desc.gpuDynamicsConfig.maxParticleContacts),surfaces(sdf)
     {
         mMaxSolverConstraintSize=0;
@@ -449,6 +479,9 @@ public:
     bool write(NpScene& scene,PxVulkanContext& context,const PxVulkanRigidWrite& request,bool asynchronous)
     {
         if(&context!=&np.ctx || failed() || (!asynchronous && (!reader.wait() || !writer.wait()))) return false;
+        // Even a force-only write can mutate a shared row independently
+        // of the SDK's ordinary property setters. Wait before resampling.
+        if(stableMirror) invalidateBodySamples();
         auto* slot=writer.acquire();
         return slot && slot->submit(scene,sceneBodies,sceneShapes,request,
                                     mIslandManager.getAccurateIslandSim().getNbNodes(),asynchronous);
@@ -458,7 +491,7 @@ public:
         invalidateBodySamples();
         if(!sceneBodies.registerBody(node)) fail("Direct insertion");
     }
-    void invalidateBodySamples() { directSamplesValid.store(false,std::memory_order_relaxed); }
+    void invalidateBodySamples() { bodySamplesValid.store(false,std::memory_order_relaxed); }
     void queueDirectTarget(PxU32 node) { sceneBodies.queueTarget(node); }
     void retire(PxU32 node)
     {
@@ -522,8 +555,10 @@ public:
         }
         if(v) sceneBodies.eraseKinematic(node,mask);
     }
+    void invalidatePrimitiveOrder() { primitiveOrder.dirty.store(true,std::memory_order_relaxed); }
     void invalidate(PxU32 id)
     {
+        invalidatePrimitiveOrder();
         invalidateBodySamples();
         sceneShapes.invalidate(id);
         writer.visit([id](SceneWrite& pass){ pass.invalidate(id); });
@@ -542,9 +577,19 @@ public:
     DirectShapeRows directRows(PxU32 count) const
     {
         const auto& cache=sceneShapes.output();
-        if(!singleDirectRows || !directSamplesValid.load(std::memory_order_relaxed) ||
+        if(!singleShapeRows || !bodySamplesValid.load(std::memory_order_relaxed) ||
            !count || count!=bodySamples.size() || count!=cache.active.size() ||
            !cache.published || femOverflow || failed()) return {};
+        // Ordinary SDK publication runs after lost-contact processing.
+        // A count alone does not establish that the same nodes survived.
+        if(!sceneBodies.deviceMotion())
+        {
+            const auto& sim=mIslandManager.getAccurateIslandSim();
+            if(!stableMirror || sim.getNbActiveNodes(IG::Node::eRIGID_BODY_TYPE)!=count) return {};
+            const auto* active=sim.getActiveNodes(IG::Node::eRIGID_BODY_TYPE);
+            for(PxU32 i=0;i<count;++i)
+                if(active[i].index()!=bodySamples[i].node || bodySamples[i].shape!=cache.active[i]) return {};
+        }
         return {cache.active.begin(),&cache.result(0)};
     }
     const RigidShapeResult* integrated(PxU32 id) const
@@ -666,7 +711,7 @@ public:
     {
         getForceChangedThresholdStream().clear();
         reportsReady=false;
-        singleDirectRows=false;
+        singleShapeRows=false;
         if(failed()) { particles.cancel(); return; }
         volumeCompleted=false;
         surfaceCompleted=femOverflow=false;
@@ -964,6 +1009,15 @@ bool SceneDynamics::bindMeshes()
 
 bool SceneDynamics::collide(PxU32 existingSize)
 {
+
+    auto& order=primitiveOrder;
+    const bool clean=!order.dirty.exchange(false,std::memory_order_relaxed);
+    bool simple=bucket.count>=4096;
+    bool retained=simple && clean && order.pairs==bucket.count && previousPairs==bucket.count &&
+                  previousPcmPairs==order.pcm && existingSize==bucket.count;
+    // Every early return invalidates the retained block. A notification
+    // arriving after the exchange remains pending even if publication succeeds.
+    order.pairs=0;
     if(!contactReader.nextFrame(bucket.count)) return false;
     coreMeshSlots.clear();
     if(!primitives.reset(bucket.count) || !meshes.reset(bucket.count) || !sdfPairs.reset(bucket.count) ||
@@ -1038,6 +1092,17 @@ bool SceneDynamics::collide(PxU32 existingSize)
                 if(!scenePoses.collect(sceneShapes.output(),id,pose,ll.getContactDistances()[id])) return false;
                 if(scenePoses.count()!=before && (side ? u.getGeomType1() : u.getGeomType0())==PxGeometryType::eCONVEXMESH)
                     ++instances;
+            }
+            if(simple)
+            {
+                simple=u.getGeomType0()<=PxGeometryType::eBOX && u.getGeomType1()<=PxGeometryType::eBOX;
+                if(retained)
+                {
+                    // Swap removal, resetFiltering, a refreshed manager and
+                    // CCD can change the table without changing its length.
+                    retained=simple && History::read(bucket.outputs[i]).contact==i+1 &&
+                             order.keys[i].matches(PrimitiveOrder::key(u,scenePoses));
+                }
             }
             continue;
         }
@@ -1131,6 +1196,17 @@ bool SceneDynamics::collide(PxU32 existingSize)
     stream.hullRecords=PxU32(records);
     stream.pcmPairs=stream.hullPairs;
     stream.transforms=scenePoses.count();
+    const PxU32 hostShapes=stream.shapes-scenePoses.residentCount();
+    bool cacheable=simple && n==bucket.count && !candidates && !records && materials!=0;
+    retained=retained && cacheable && hostShapes==order.host && stream.shapes==order.shapes &&
+             materials==order.used.size() && buffers[Input].mapped && buffers[Input].size>=inputBytes &&
+             buffers[NpDeviceInput].handle && buffers[NpDeviceInput].size>=inputBytes;
+    if(cacheable && !retained)
+    {
+        if(order.keys.size()<n && !order.keys.resize(n+n/2)) cacheable=false;
+        if(cacheable && !order.used.resize(materials)) cacheable=false;
+        if(cacheable) PxMemZero(order.used.begin(),materials);
+    }
     if(!reserve(Input,inputBytes,true) || !reserve(NpDeviceInput,inputBytes) || !reserve(Poses,scenePoses.bytes()) || !reserve(PoseUpload,scenePoses.uploadBytes(),true) ||
        !reserve(Changes,ContactChanges::dataBytes(n),true) || !reserve(DeviceChanges,ContactChanges::bytes(n))) return false;
     pointLimit=stream.pcmPairs || meshes.size() || sdfPairs.size() ? 6 : 2;
@@ -1140,11 +1216,36 @@ bool SceneDynamics::collide(PxU32 existingSize)
     PrimitivePair* pairs=static_cast<PrimitivePair*>(buffers[Input].mapped);
     PrimitiveShape* shapes=reinterpret_cast<PrimitiveShape*>(pairs+n);
     PrimitiveMaterial* mats=reinterpret_cast<PrimitiveMaterial*>(shapes+stream.shapes);
+    const auto materialAt=[&](PxU32 idx)
+    {
+        const PxsMaterialCore& m=*ll.getMaterialManager()->getMaterial(idx);
+        return PrimitiveMaterial{m.dynamicFriction,m.staticFriction,m.restitution,m.damping,
+            PxU32(m.flags),m.fricCombineMode,m.restCombineMode,m.dampingCombineMode};
+    };
+    bool copyMaterials=false;
+    if(retained)
+    {
+        // Exact identity permits the existing in-place history mode.
+        // Every ID was validated against its own previous slot, so neither
+        // a new seed nor a duplicate old slot can be present.
+        stream.remap=false;
+        stream.previousPairs=0;
+        stream.pcmPairs=order.pcm;
+        pointLimit=order.points;
+        // Shared material properties can change without a shape edit.
+        // The host mirror is coherent and survives with the device copy.
+        for(PxU32 idx=0;idx<materials;++idx) if(order.used[idx])
+        {
+            const PrimitiveMaterial current=materialAt(idx);
+            if(std::memcmp(&current,mats+idx,sizeof(current))==0) continue;
+            mats[idx]=current;
+            copyMaterials=true;
+        }
+    }
     // collect() numbers first encounters consecutively within each range.
-    const PxU32 hostShapes=stream.shapes-scenePoses.residentCount();
     PxU32 nextHost=0,nextDevice=hostShapes,lastMaterial=PX_MAX_U32;
     PrimitiveRemap* remap=reinterpret_cast<PrimitiveRemap*>(mats+materials);
-    for(PxU32 i=0;i<n;++i)
+    if(!retained) for(PxU32 i=0;i<n;++i)
     {
         if(i+12<n) PxPrefetchLine(&primitives.managers[i+12]->getWorkUnit());
         if(i+6<n)
@@ -1169,6 +1270,7 @@ bool SceneDynamics::collide(PxU32 existingSize)
         }
         const PxU32 a=scenePoses.transform(u.mTransformCache0),b=scenePoses.transform(u.mTransformCache1);
         pairs[i]={a,b,a,b};
+        if(cacheable) order.keys[i]=PrimitiveOrder::key(u,scenePoses);
         for(PxU32 j=0;j<2;++j)
         {
             const PxU32 idx=j ? b : a;
@@ -1183,16 +1285,15 @@ bool SceneDynamics::collide(PxU32 existingSize)
                                geometry,rotation++))) return false;
             if(core.mMaterialIndex==lastMaterial) continue;
             lastMaterial=core.mMaterialIndex;
-            const PxsMaterialCore& m=*ll.getMaterialManager()->getMaterial(core.mMaterialIndex);
-            mats[core.mMaterialIndex]={m.dynamicFriction,m.staticFriction,m.restitution,m.damping,
-                PxU32(m.flags),m.fricCombineMode,m.restCombineMode,m.dampingCombineMode};
+            if(cacheable) order.used[lastMaterial]=1;
+            mats[lastMaterial]=materialAt(lastMaterial);
         }
         const PxsContactManagerOutput& out=bucket.outputs[primitives.slots[i]];
         const History h=History::read(out);
         const bool keep=h.contact && !(h.contact&meshTag);
         remap[i]={keep ? h.contact-1 : PX_MAX_U32,keep ? 0 : seed(cm,out)};
     }
-    if(nextHost!=hostShapes || nextDevice!=stream.shapes || rotation!=records) return false;
+    if(!retained && (nextHost!=hostShapes || nextDevice!=stream.shapes || rotation!=records)) return false;
     stream.pointLimit=pointLimit;
     stream.averagePoint=ll.getCreateAveragePoint();
     stream.previousPcmPairs=stream.pcmPairs ? previousPcmPairs : 0;
@@ -1210,9 +1311,11 @@ bool SceneDynamics::collide(PxU32 existingSize)
     if(buffers[Contacts].size<contactBytes)
         PxSwap(old,buffers[Contacts]);
     bool ok=reserve(Contacts,contactBytes) && np.begin();
-    if(ok && inputBytes)
+    if(ok && inputBytes && (!retained || copyMaterials))
     {
-        const VkBufferCopy inputCopy={0,0,inputBytes};
+        const VkDeviceSize offset=retained ? VkDeviceSize(n)*sizeof(PrimitivePair)+
+            VkDeviceSize(stream.shapes)*sizeof(PrimitiveShape) : 0;
+        const VkBufferCopy inputCopy={offset,offset,retained ? VkDeviceSize(materials)*sizeof(PrimitiveMaterial) : inputBytes};
         vkCmdCopyBuffer(np.cmd,buffers[Input].handle,buffers[NpDeviceInput].handle,1,&inputCopy);
     }
     if(ok && old.handle && previousPairs)
@@ -1353,6 +1456,14 @@ bool SceneDynamics::collide(PxU32 existingSize)
 #endif
     }
     ll.putNpThreadContext(thread);
+    if(ok && cacheable)
+    {
+        order.host=hostShapes;
+        order.shapes=stream.shapes;
+        order.points=pointLimit;
+        order.pcm=stream.pcmPairs;
+        order.pairs=n;
+    }
     previousPairs=n;
     previousPcmPairs=stream.pcmPairs;
     return ok;
@@ -1556,11 +1667,17 @@ bool SceneDynamics::schedule(PxLightCpuTask& postPartitioning,PxBaseTask& postSo
     // The atomic only coalesces invalidations. Read it after all earlier
     // submissions have published their updates. The gather below still
     // checks each node's slot and current ownership on every frame.
-    if(sceneBodies.deviceMotion() && sameSize && directSamplesValid.load(std::memory_order_relaxed))
+    // Force rows may be retained, cleared, or reset on consecutive
+    // frames. Demand a full sample both with external acceleration and
+    // on the first frame without it. Inline CPU impulses invalidate at
+    // BodySim::updateForces, before the solver task is released.
+    const bool reusable=sceneBodies.deviceMotion() ||
+                        (stableMirror && !mRigidExternalAccelerations.hasAccelerations());
+    if(reusable && sameSize && bodySamplesValid.load(std::memory_order_relaxed))
         next->removeReference();
     else
     {
-        if(sceneBodies.deviceMotion()) directSamplesValid.store(true,std::memory_order_relaxed);
+        bodySamplesValid.store(reusable,std::memory_order_relaxed);
         launchRanges(next,false);
     }
     return true;
@@ -1584,6 +1701,7 @@ void SceneDynamics::solveSampled(PxBaseTask* continuation)
 void SceneDynamics::finishSampled(PxBaseTask*)
 {
     if(commitPending) sceneBodies.finishRanges();
+    else if(stableMirror) invalidateBodySamples();
     bodyBlock=0;
     commitPending=false;
     finishUpdate(mGravity,false,false);
@@ -1774,7 +1892,9 @@ bool SceneDynamics::solve()
        !reserve(Active,(PxU64(total)+p.articulations)*((p.slabs+31)/32)*4) || !reserve(Bodies,PxU64(total)*sizeof(TgsBodyData)) ||
        (solving && (forceOffset+forceBytes>limit || !reserve(Cache,forceOffset+forceBytes)))) return false;
     const FrameStream frame={sceneBodies.scene(),buffers[Source],capacity,mDt,substeps,mEnableStabilization,true,
-                             reportAccelerations,pgs,frictionEveryIteration,nullptr,true};
+                             reportAccelerations,pgs,frictionEveryIteration,nullptr,true,
+                             pgs && !entries && !trees && !mixed && !particles.systems.size() &&
+                             !surfaces.active() && !volumes.hasFrame() && start==1 && !base && n>=4096};
     TgsBodySlot* slots=n?sceneBodies.active():prescribed.begin();
     if(retainedSlots)
     {
@@ -1785,7 +1905,7 @@ bool SceneDynamics::solve()
         const auto* inverse=partition.solverIndices();
         PxU32 positionMax=pos,velocityMax=vel;
         retainedSlots=partition.nodeCount()==capacity && partition.mappedCount()==n &&
-                      directSamplesValid.load(std::memory_order_relaxed);
+                      bodySamplesValid.load(std::memory_order_relaxed);
         for(PxU32 i=1;retainedSlots && i<total;++i)
         {
             const PxNodeIndex id=active[i-1];
@@ -1818,7 +1938,7 @@ bool SceneDynamics::solve()
     // schedule() excludes kinematics, links and coupled systems. Each
     // successful collectSingle appends one unique, owner-checked ID in
     // active slot order. A single exceptional slot disables bulk publish.
-    bool allSingle=bodyBlock && sceneBodies.deviceMotion();
+    bool allSingle=bodyBlock && (sceneBodies.deviceMotion() || stableMirror);
     for(PxU32 i=retainedSlots ? total : 1;i<total;++i)
     {
         const PxU32 node=slots[i].node;
@@ -1885,6 +2005,10 @@ bool SceneDynamics::solve()
                 if(v->mask&2) current.angularClamp=pack(v->angular,current.angularClamp.w);
             }
             if(!sceneBodies.stage(i,current) || !sceneShapes.collect(b,node)) return false;
+            // A changed/reordered slot passed full staging, not the
+            // shortcut. Record its verified metadata for the next solve.
+            if(bodyBlock && stableMirror)
+                bodySamples[i-1]={node,SceneShapes::singleElement(b),c.solverIterationCounts,c.contactReportThreshold};
         }
     }
     if(!pos) return false;
@@ -2441,7 +2565,7 @@ bool SceneDynamics::solve()
         prefetchBody(sim,slots,i,total,false);
         commitBody(bodyAt(sim,node),body);
     });
-    singleDirectRows=allSingle;
+    singleShapeRows=allSingle;
     reportsReady=n && reportAccelerations;
     return true;
 }
@@ -2460,6 +2584,11 @@ DirectShapeRows directShapeRows(const Dy::Context& dynamics,PxU32 count)
 void invalidateShape(Dy::Context& dynamics,PxU32 id)
 {
     static_cast<SceneDynamics&>(dynamics).invalidate(id);
+}
+
+void invalidatePrimitiveOrder(Dy::Context& dynamics)
+{
+    static_cast<SceneDynamics&>(dynamics).invalidatePrimitiveOrder();
 }
 
 bool editedShape(Dy::Context& dynamics,const Sc::BodySim& body)

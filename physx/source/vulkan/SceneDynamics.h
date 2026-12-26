@@ -88,6 +88,7 @@ struct DirectShapeRows
 DirectShapeRows directShapeRows(const Dy::Context&,PxU32 count);
 void publishWrittenShapes(Sc::Scene&,const Sc::BodySim&);
 void publishWrittenShape(Sc::Scene&,const Sc::ShapeSim&,const RigidShapeResult&);
+void invalidatePrimitiveOrder(Dy::Context& dynamics);
 void invalidateShape(Dy::Context& dynamics,PxU32 id);
 bool editedShape(Dy::Context&,const Sc::BodySim&);
 void updateContactDistances(Dy::Context&,Sc::Scene&,const PxBitMap&,const PxBitMap&,float dt);

@@ -90,6 +90,7 @@ void Sc::BodyCore::restoreDynamicData()
 void Sc::BodyCore::setBody2World(const PxTransform& p)
 {
 	mCore.body2World = p;
+	invalidateBodySamples();
 	PX_ASSERT(p.p.isFinite());
 	PX_ASSERT(p.q.isFinite());
 
@@ -521,6 +522,7 @@ PxNodeIndex Sc::BodyCore::getInternalIslandNodeIndex() const
 void Sc::BodyCore::setWakeCounter(PxReal wakeCounter, bool forceWakeUp)
 {
 	mCore.wakeCounter = wakeCounter;
+	invalidateBodySamples();
 	BodySim* sim = getSim();
 	if(sim)
 	{
@@ -570,6 +572,7 @@ void Sc::BodyCore::putToSleep()
 void Sc::BodyCore::onOriginShift(const PxVec3& shift)
 {
 	mCore.body2World.p -= shift;
+	invalidateBodySamples();
 
 	BodySim* b = getSim();
 	if(b)
