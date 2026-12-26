@@ -3,7 +3,7 @@
 struct Box { uint4 lo; uint4 hi; }; // lo.w = filter group, hi.w = aggregate membership in bits 2..31 and inactive/unchanged/changed in bits 0..1
 struct History { Box previous; Box current; uint4 environments; };
 struct Delta { uint id; uint group; float distance; uint environment; uint ownerKey; float lx, ly, lz, hx, hy, hz; };
-struct Params { uint pass, capacity, shifts, pairLimit, width, src, count, stride, envBits, fromShapes, hostCount; };
+struct Params { uint pass, capacity, shifts, pairLimit, width, src, count, stride, envBits, fromShapes, hostCount, denseFirst; };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<uint> updates;
 [[vk::binding(1,0)]] RWStructuredBuffer<History> state;
@@ -211,6 +211,22 @@ Delta loadDelta(uint i)
 {
     uint k=deltaOffset(i);
     Delta d;
+    if(p.denseFirst!=0xffffffffu)
+    {
+        // Pass zero sees the scene shape buffer in place of the tree.
+        // Its live ID array follows the array of 64-byte results.
+        d.id=tree[4*p.count+i/4][i%4];
+        uint row=d.id-p.denseFirst;
+        d.distance=asfloat(updates[row]);
+        d.environment=updates[p.count+row];
+        d.group=state[d.id].previous.lo.w;
+        d.ownerKey=0;
+        float4 a=asfloat(tree[4*i+2]);
+        float2 b=asfloat(tree[4*i+3].xy);
+        d.lx=a.x; d.ly=a.y; d.lz=a.z;
+        d.hx=a.w; d.hy=b.x; d.hz=b.y;
+        return d;
+    }
     if(p.fromShapes!=0)
     {
         d.id=i;
@@ -310,11 +326,11 @@ void main(uint id : SV_DispatchThreadID)
             break;
         }
         case 5:
-            query(p.fromShapes!=0 ? i : updates[deltaOffset(i)]);
+            query(p.denseFirst!=0xffffffffu ? p.denseFirst+i : p.fromShapes!=0 ? i : updates[deltaOffset(i)]);
             break;
         case 6: {
             // Overflow rolls back every changed leaf. No partial frame becomes visible.
-            uint handle = p.fromShapes!=0 ? i : updates[deltaOffset(i)];
+            uint handle = p.denseFirst!=0xffffffffu ? p.denseFirst+i : p.fromShapes!=0 ? i : updates[deltaOffset(i)];
             Box next = state[handle].previous;
             if (commit) next = state[handle].current;
             if (next.hi.w!=0) next.hi.w=(next.hi.w & ~3u)|1u;
