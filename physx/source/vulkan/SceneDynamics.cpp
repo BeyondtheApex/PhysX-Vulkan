@@ -1591,8 +1591,11 @@ bool SceneDynamics::solve()
 {
     if(!bodyBlock) invalidateBodySamples();
     if(!d6Reader.nextFrame()) return false;
-    sceneShapes.begin();
     const IG::IslandSim& sim=mIslandManager.getAccurateIslandSim();
+    // schedule() waits for pending Direct writes and excludes active links.
+    // Here the old list can be retained until the first nonmatching slot.
+    bool retainedIds=sceneShapes.begin(bodyBlock && sceneBodies.deviceMotion() &&
+        !sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE) ? bodySamples.size() : 0);
     for(PxU32 t=IG::Node::eARTICULATION_TYPE+1;t<IG::Node::eTYPE_COUNT;++t)
         if(t!=IG::Node::ePARTICLESYSTEM_TYPE && t!=IG::Node::eDEFORMABLE_VOLUME_TYPE &&
            !(surfaces.registered() && t==IG::Node::eDEFORMABLE_SURFACE_TYPE) && sim.getNbActiveNodes(IG::Node::NodeType(t))) { fail("unsupported node",t); return false; }
@@ -1791,12 +1794,23 @@ bool SceneDynamics::solve()
                 pos=PxMax(pos,sample.iterations&255u);
                 vel=PxMax(vel,sample.iterations>>8);
                 if(!sceneBodies.stageUnchanged(i)) return false;
+                if(retainedIds)
+                {
+                    if(sceneShapes.sameSingle(i-1,sample.shape,node)) continue;
+                    sceneShapes.keepPrefix(i-1);
+                    retainedIds=false;
+                }
                 if(!sceneShapes.collectSingle(sample.shape,node))
                 {
                     allSingle=false;
                     if(!sceneShapes.collect(bodyAt(sim,node),node)) return false;
                 }
                 continue;
+            }
+            if(retainedIds)
+            {
+                sceneShapes.keepPrefix(i-1);
+                retainedIds=false;
             }
             allSingle=false;
             // New slot, reset or previous edit. Repack now and resample
@@ -2236,7 +2250,7 @@ bool SceneDynamics::solve()
     if(n)
     {
         sceneBodies.download(solver.cmd,mDt);
-        if(!sceneShapes.record(solver.cmd,frame.scene,capacity,start,total)) return false;
+        if(!sceneShapes.record(solver.cmd,frame.scene,capacity,start,total,VK_NULL_HANDLE,retainedIds)) return false;
     }
     else if(!sceneShapes.record(solver.cmd,articulations.state(),0,0,0)) return false;
     // A standalone tree uses its own validation storage.

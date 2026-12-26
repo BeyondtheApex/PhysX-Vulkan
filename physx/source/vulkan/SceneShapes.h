@@ -47,7 +47,20 @@ public:
     bool refresh(Sc::Scene&,const SceneBodies&,const SceneArticulationRead&);
     bool contactDistances(Sc::Scene&,const SceneBodies&,const SceneArticulationRead&,const IG::IslandSim&,
                           const PxBitMap& rigid,const PxBitMap& links,float dt);
-    void begin();
+    // A matching previous device packet is provisional until every
+    // slot's identity and live owner have been checked by the solver.
+    bool begin(PxU32 directCount=0);
+    PX_FORCE_INLINE bool sameSingle(PxU32 slot,PxU32 id,PxU32 node) const
+    {
+        return slot<cache.active.size() && cache.active[slot]==id &&
+               id<cache.indices.size() && cache.indices[id]==slot &&
+               id<owners.size() && owners[id].node==node;
+    }
+    void keepPrefix(PxU32 count)
+    {
+        PX_ASSERT(count<=cache.active.size());
+        cache.active.forceSize_Unsafe(count);
+    }
     // Collect link shapes first. Their dense link indices have a separate
     // namespace from the rigid island nodes used in the second dispatch.
     static constexpr PxU32 linkTag=0x80000000u;
@@ -70,7 +83,7 @@ public:
     bool collect(const PxsRigidBody& rigid,PxU32 node);
     bool collectSingle(PxU32 id,PxU32 node);
     bool record(VkCommandBuffer target,const Buffer& scene,PxU32 capacity,PxU32 firstDynamic,PxU32 total,
-                VkBuffer writeStatus=VK_NULL_HANDLE);
+                VkBuffer writeStatus=VK_NULL_HANDLE,bool retainedIds=false);
     PxU32 publish();
     const SceneShapeCache& output() const { return cache; }
 };

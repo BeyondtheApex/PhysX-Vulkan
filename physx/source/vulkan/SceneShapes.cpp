@@ -97,15 +97,17 @@ void SceneShapes::invalidate(PxU32 id)
     owners[id]=Owner();
 }
 
-void SceneShapes::begin()
+bool SceneShapes::begin(PxU32 directCount)
 {
     linkState=nullptr;
     linkShapes=trees=links=0;
+    const bool retain=directCount && !writing && cache.published && directCount==cache.active.size();
     cache.published=false;
-    cache.active.clear();
+    if(!retain) cache.active.clear();
     descriptors.clear();
     edited.clear();
     newHulls.clear();
+    return retain;
 }
 
 bool SceneShapes::describe(PxU32 id,PxU32 node,const PxsShapeCore& shape)
@@ -428,7 +430,7 @@ bool SceneShapes::init()
 }
 
 bool SceneShapes::record(VkCommandBuffer target,const Buffer& scene,PxU32 capacity,PxU32 firstDynamic,PxU32 total,
-                         VkBuffer writeStatus)
+                         VkBuffer writeStatus,bool retainedIds)
 {
     if(writing!=(writeStatus!=VK_NULL_HANDLE || firstDynamic==PX_MAX_U32)) return false;
     const PxU32 count=cache.active.size();
@@ -440,6 +442,10 @@ bool SceneShapes::record(VkCommandBuffer target,const Buffer& scene,PxU32 capaci
     VkDeviceSize uploadBytes=idBytes+descriptorBytes;
     for(const auto* hull:newHulls) uploadBytes+=VkDeviceSize(hull->getNbVertices())*sizeof(TgsVector);
     const VkDeviceSize maxShapes=pass.ctx.properties.limits.maxStorageBufferRange/sizeof(RigidShape);
+    // Results overwrite [0,outputBytes), never the following ID list.
+    // If an allocation or write bank changed, upload the verified IDs.
+    retainedIds=retainedIds && !writing && !linkShapes && !edited.size() &&
+                cache.gpu.handle && cache.gpu.size>=outputBytes+idBytes+16;
     if(!grow(cache.gpu,outputBytes+idBytes+16) ||
        !grow(cache.host,PxMax(outputBytes+16,uploadBytes),nullptr,true) ||
        !grow(shapes,PxMin<VkDeviceSize>(owners.size(),maxShapes)*sizeof(RigidShape),&previousShapes) ||
@@ -448,7 +454,7 @@ bool SceneShapes::record(VkCommandBuffer target,const Buffer& scene,PxU32 capaci
 
     // All uploads precede the dense readback into this same host buffer.
     auto* bytes=static_cast<PxU8*>(cache.host.mapped);
-    PxMemCopy(bytes,cache.active.begin(),size_t(count)*4);
+    if(!retainedIds) PxMemCopy(bytes,cache.active.begin(),size_t(count)*4);
     order(target);
     if(previousShapes.handle || previousPoints.handle)
     {
@@ -511,7 +517,7 @@ bool SceneShapes::record(VkCommandBuffer target,const Buffer& scene,PxU32 capaci
         }
     }
     const VkBufferCopy ids={0,outputBytes,VkDeviceSize(count)*4};
-    vkCmdCopyBuffer(target,cache.host.handle,cache.gpu.handle,1,&ids);
+    if(!retainedIds) vkCmdCopyBuffer(target,cache.host.handle,cache.gpu.handle,1,&ids);
     vkCmdFillBuffer(target,cache.gpu.handle,outputBytes+idBytes,16,0);
     order(target);
     auto dispatch=[&](const Buffer& input,PxU32 first,PxU32 end,VkDescriptorSet set)
