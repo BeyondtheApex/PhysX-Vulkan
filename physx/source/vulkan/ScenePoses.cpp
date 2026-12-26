@@ -4,6 +4,7 @@
 namespace physx { namespace vk {
 void ScenePoses::begin()
 {
+    reuseReferences=false;
     for(PxU32 id:used) indices[id]=PX_MAX_U32;
     used.clear();
     host.clear();
@@ -58,7 +59,10 @@ bool ScenePoses::record(VkCommandBuffer target,const SceneShapeCache& cache,cons
             };
             if(!gather.create(code,sizeof(code),sizeof(Params),3)) return false;
         }
-        PxMemCopy(packet+hostBytes,resident.begin(),size_t(uploadBytes()-hostBytes));
+        // On a full refresh hostBytes, the resident source indices and
+        // every distance bit match the preceding completed submission.
+        // The unchanged upload size keeps this dedicated buffer alive.
+        if(!reuseReferences) PxMemCopy(packet+hostBytes,resident.begin(),size_t(uploadBytes()-hostBytes));
         const Buffer* streams[]={&cache.gpu,&upload,&poses};
         gather.updateBindings(streams,3);
         gather.bind(target);

@@ -22,7 +22,7 @@ PxU32 ContactEvents::initialState(const PxsContactManager& manager,PxI32 touchin
 
 bool ContactEvents::bindReports(const ContactChangeHeader& header,PxU64 bytes,PxU8* reports,PxU64 reportBytes,
                                PxReal* forces,PxU32 forceCount,PxsContactManagerOutput* outputs,PxU32 pairs,PxU32 pointLimit,
-                               const PxU32* outputSlots,bool deviceChecked)
+                               const PxU32* outputSlots,bool deviceChecked,PxU64 denseImpulseBytes)
 {
     static_assert(offsetof(PxsContactManagerOutput,prevPatches)==offsetof(PxsContactManagerOutput,allflagsStart)+3,
                   "packed manager state");
@@ -33,6 +33,11 @@ bool ContactEvents::bindReports(const ContactChangeHeader& header,PxU64 bytes,Px
        header.active>pairs || header.points<header.active || (pointLimit!=2 && pointLimit!=6) || header.points>PxU64(header.active)*pointLimit ||
        (pairs && (!reports || !outputs || (size_t(reports)&15))) ||
        reportBytes<ContactChanges::reportBytes(pairs,pointLimit) || (forces && forceCount<header.points)) return false;
+    // Optional dense registration derives every offset from the same
+    // checked map as the SDK pointers. A single contiguous impulse region
+    // holds forceCount floats followed by one friction record per slot.
+    if(denseImpulseBytes && (!deviceChecked || outputSlots || header.active!=pairs ||
+       !forces || (size_t(forces)&3) || (PxU64(forceCount)+13ull*pairs)*4>denseImpulseBytes)) return false;
     const PxU8* base=reinterpret_cast<const PxU8*>(&header);
     const ActiveContact* active=reinterpret_cast<const ActiveContact*>(base+ContactChanges::activeOffset(pairs));
     const ContactLocation* map=reinterpret_cast<const ContactLocation*>(base+ContactChanges::locationOffset(pairs));
@@ -67,6 +72,7 @@ bool ContactEvents::bindReports(const ContactChangeHeader& header,PxU64 bytes,Px
         out.contactPatches=m.count ? reports+m.patch*sizeof(PxContactPatch) : NULL;
         out.contactPoints=m.count ? reports+pairs*sizeof(PxContactPatch)+m.firstPoint*sizeof(PxContact) : NULL;
         out.contactForces=forces && m.count ? forces+m.firstPoint : NULL;
+        if(denseImpulseBytes) out.frictionPatches=reinterpret_cast<PxU8*>(forces+forceCount+13*i);
     }
     return true;
 }

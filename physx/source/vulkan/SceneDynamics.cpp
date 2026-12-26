@@ -41,6 +41,8 @@
 #include "PxsContactManager.h"
 #include "PxsMaterialManager.h"
 #include "PxvGeometry.h"
+#include "PxvGlobals.h"
+#include "PxContactModifyCallback.h"
 #include "DyContext.h"
 #include "CmTask.h"
 #include "CmFlushPool.h"
@@ -1063,6 +1065,9 @@ bool SceneDynamics::collide(PxU32 existingSize)
     // Every early return invalidates the retained block. A notification
     // arriving after the exchange remains pending even if publication succeeds.
     order.pairs=0;
+    // Provisional only. Current eligibility and offsets are checked again
+    // after the fence. Only the previous device-only class warrants this work.
+    bool owners=retained && deviceContacts;
     if(!contactReader.nextFrame(bucket.count)) return false;
     deviceForceWord=PX_MAX_U32;
     deviceContacts=false;
@@ -1073,12 +1078,75 @@ bool SceneDynamics::collide(PxU32 existingSize)
     // Collect poses in manager order during classification. Convex hull
     // metadata needs a second visit only when a mesh instance was seen.
     hulls.clear();
-    scenePoses.begin();
     PxU64 instances=0;
     bool hasHulls=false;
     const PxU32 poseLimit=PxMin(bounds.size(),ll.getTransformCache().getTotalSize());
     PxU32 candidates=0,combinedFlags=0;
-    for(PxU32 i=0;i<bucket.count;i++)
+    if(retained)
+    {
+        ScenePoses::Cursor cursor;
+        auto& transforms=ll.getTransformCache();
+        const float* distances=ll.getContactDistances();
+        const auto& cache=sceneShapes.output();
+        for(PxU32 i=0;i<bucket.count;++i)
+        {
+            if(i+8<bucket.count) PxPrefetchLine(&bucket.managers[i+8]->getWorkUnit());
+            auto* cm=bucket.managers[i];
+            const auto& u=cm->getWorkUnit();
+            const auto& k=order.keys[i];
+            const PxU32 a=u.mTransformCache0,b=u.mTransformCache1;
+            if(!(u.mFlags&PxcNpWorkUnitFlag::eDETECT_DISCRETE_CONTACT) ||
+               (u.mFlags&PxcNpWorkUnitFlag::eMODIFIABLE_CONTACT) ||
+               a>=poseLimit || b>=poseLimit || a!=(k.first>>2) || b!=(k.second>>2) ||
+               PxU32(u.getGeomType0())!=(k.first&3u) || PxU32(u.getGeomType1())!=(k.second&3u) ||
+               History::read(bucket.outputs[i]).contact!=i+1 ||
+               !scenePoses.refreshOne(cursor,cache,transforms,distances,a,k.range0) ||
+               !scenePoses.refreshOne(cursor,cache,transforms,distances,b,k.range1))
+            {
+                retained=false;
+                break;
+            }
+            if(owners)
+            {
+                // The ordinary capture path uses these exact graph
+                // endpoints for linked non-articulation managers.
+                // Keep every core lookup on its original slow path.
+                using Flags=PxcNpWorkUnitFlag;
+                const auto& ends=mIslandManager.getAccurateIslandSim().mCpuData.mEdgeNodeIndices;
+                const PxU32 edge=u.mEdgeIndex;
+                owners=!(u.mFlags&(Flags::eARTICULATION_BODY0|Flags::eARTICULATION_BODY1)) &&
+                       PxU64(edge)*2+1<ends.size() && mIslandManager.getContactManager(edge)==cm;
+                if(owners)
+                {
+                    const bool d0=(u.mFlags&Flags::eDYNAMIC_BODY0)!=0,d1=(u.mFlags&Flags::eDYNAMIC_BODY1)!=0;
+                    const PxNodeIndex nodeA=d0 ? ends[2*edge] : PxNodeIndex();
+                    const PxNodeIndex nodeB=d1 ? ends[2*edge+1] : PxNodeIndex();
+                    owners=(!d0 || nodeA.isValid()) && (!d1 || nodeB.isValid());
+                    if(owners)
+                    {
+                        PxContactModifyPair pair;
+                        gPxvOffsetTable.fillPairPointers(pair,u.getShapeCore0(),u.getShapeCore1(),
+                                                       u.mRigidCore0,u.mRigidCore1,d0,d1);
+                        contactReader.stageOwner(i,u.mTransformCache0,u.mTransformCache1,nodeA.getInd(),nodeB.getInd(),
+                                                 PxU64(size_t(pair.actor[0])),PxU64(size_t(pair.actor[1])));
+                    }
+                }
+            }
+            firstSolver[i]=i;
+            primitives.add(i,cm);
+            combinedFlags|=u.mFlags;
+        }
+        retained=retained && scenePoses.finishRefresh(cursor);
+        if(!retained)
+        {
+            // The provisional branch never publishes, issues callbacks
+            // or updates history. Discard the prefix and classify afresh.
+            combinedFlags=0;
+            if(!primitives.reset(bucket.count)) return false;
+        }
+    }
+    if(!retained) scenePoses.begin();
+    if(!retained) for(PxU32 i=0;i<bucket.count;i++)
     {
         if(i+8<bucket.count) PxPrefetchLine(&bucket.managers[i+8]->getWorkUnit());
         PxsContactManager* cm=bucket.managers[i];
@@ -1141,17 +1209,7 @@ bool SceneDynamics::collide(PxU32 existingSize)
                 if(scenePoses.count()!=before && (side ? u.getGeomType1() : u.getGeomType0())==PxGeometryType::eCONVEXMESH)
                     ++instances;
             }
-            if(simple)
-            {
-                simple=u.getGeomType0()<=PxGeometryType::eBOX && u.getGeomType1()<=PxGeometryType::eBOX;
-                if(retained)
-                {
-                    // Swap removal, resetFiltering, a refreshed manager and
-                    // CCD can change the table without changing its length.
-                    retained=simple && History::read(bucket.outputs[i]).contact==i+1 &&
-                             order.keys[i].matches(PrimitiveOrder::key(u,scenePoses));
-                }
-            }
+            if(simple) simple=u.getGeomType0()<=PxGeometryType::eBOX && u.getGeomType1()<=PxGeometryType::eBOX;
             continue;
         }
         if(u.getGeomType0()==PxGeometryType::eTRIANGLEMESH && u.getGeomType1()==PxGeometryType::eTRIANGLEMESH)
@@ -1434,8 +1492,18 @@ bool SceneDynamics::collide(PxU32 existingSize)
     if(meshes.size()) packets[packetCount++]={static_cast<ContactChangeHeader*>(buffers[MeshChanges].mapped),
         buffers[MeshChanges].size,meshes.managers.begin(),meshes.size(),NULL,24};
     if(sdfPairs.size()) packets[packetCount++]=sdfContacts.packet(sdfPairs.managers.begin());
+    // Full, ordered primitive bucket only. No callbacks, filtering, CCD,
+    // mixed transactions or modified patches can replace the owner/offset
+    // mapping between classification and capture. Do not grow the impulse
+    // allocation until the normal point in the transaction.
+    const auto& impulse=buffers[Impulses];
+    const bool dense=owners && retained && deviceContacts && header.active==n &&
+        impulse.mapped && impulse.handle && impulse.size>=impulseBytes(0,0) &&
+        solverSlots()==n && PxU64(n)*pointLimit==forceSlots();
     if(!ContactEvents::bindReports(header,packets[0].bytes,static_cast<PxU8*>(buffers[Reports].mapped),
-           buffers[Reports].size,NULL,0,bucket.outputs,n,pointLimit,primitives.slots.begin(),deviceContacts) || !bindMeshes() ||
+           buffers[Reports].size,dense ? static_cast<PxReal*>(impulse.mapped) : nullptr,dense ? forceSlots() : 0,
+           bucket.outputs,n,pointLimit,dense ? nullptr : primitives.slots.begin(),deviceContacts,
+           dense ? impulse.size : 0) || !bindMeshes() ||
        !sdfContacts.bind(bucket.outputs,sdfPairs.slots.begin(),static_cast<PxU8*>(buffers[Reports].mapped)+sdfBase))
         return false;
 #if PX_ENABLE_SIM_STATS
@@ -1482,7 +1550,24 @@ bool SceneDynamics::collide(PxU32 existingSize)
         }
     }
     thread->mMaxPatches=0;
-    for(PxU32 i=0;i<bucket.count;++i)
+    if(dense)
+    {
+        // bindReports proved one patch for every manager. History.contact
+        // was checked against i+1 during classification; no empty patch
+        // can clear friction history. Keep those exact words untouched.
+        PX_ASSERT(!candidates && !modify.points && !modify.owners.size() && forceCount==forceSlots());
+        contactReader.commitDense(locations,forceCount);
+        thread->mMaxPatches=1;
+#if PX_ENABLE_SIM_STATS
+        for(PxU32 i=0;i<n;++i)
+        {
+            const PxU32 a=order.keys[i].first&3u,b=order.keys[i].second&3u;
+            ++thread->mDiscreteContactPairs[PxMin(a,b)][PxMax(a,b)];
+        }
+        thread->mNbDiscreteContactPairsWithContacts+=n;
+#endif
+    }
+    else for(PxU32 i=0;i<bucket.count;++i)
     {
         PxsContactManagerOutput& out=bucket.outputs[i];
         const PxU32 slot=firstSolver[i];

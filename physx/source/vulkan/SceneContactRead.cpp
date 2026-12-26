@@ -33,9 +33,31 @@ void barrier(VkCommandBuffer cmd,VkPipelineStageFlags before,VkPipelineStageFlag
 bool SceneContactRead::nextFrame(PxU32 count)
 {
     if(!wait()) return false;
+    dense=nullptr;
     ++revision;
     hasModified=false;
     return jobs.resize(count);
+}
+
+// All slots contain one patch. bindReports checked the compact prefix,
+// payload and force extents before publishing the corresponding pointers.
+// Only a Direct read or a rejected solve needs explicit per-job offsets.
+void SceneContactRead::expandDense()
+{
+    if(!dense) return;
+    const PxU32 pairs=jobs.size();
+    for(PxU32 i=0;i<pairs;++i)
+    {
+        auto& j=jobs[i];
+        const auto& m=dense[i];
+        j.patches=16*m.patch;
+        j.points=16*pairs+4*m.firstPoint;
+        j.forces=m.firstPoint;
+        j.friction=frictionBase+13*i;
+        j.counts=m.count|(1u<<16);
+        j.flags=0;
+    }
+    dense=nullptr;
 }
 
 // Capture addresses while the narrow phase binds its host mirrors. Manager
@@ -105,6 +127,7 @@ bool SceneContactRead::capture(IG::SimpleIslandManager& islands,const PartitionB
 // offsets because manager removal can permute the live output table.
 void SceneContactRead::discardImpulses(const Buffer& reports,const Buffer& impulses,const Buffer& modified)
 {
+    expandDense();
     for(const Job& j:jobs)
     {
         const PxU32 contacts=j.counts&0xffffu,patches=j.counts>>16;
@@ -129,6 +152,7 @@ bool SceneContactRead::submit(const PxVulkanContactRead& r,const Buffer& reports
        r.dataBytes-r.byteOffset<16 || (r.signal && r.signal==r.wait)) return false;
     const PxU32 count=jobs.size(),groups=PxMax(1u,(count+127)/128);
     if(4+16*PxU64(count)+2*groups>limit/4) return false;
+    expandDense();
     auto* pass=queue.acquire();
     return pass && pass->record(*this,r,reports,impulses,modified,impulseWord);
 }
