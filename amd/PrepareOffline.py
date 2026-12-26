@@ -68,7 +68,8 @@ def collect(folder, assets, development):
     bundle = folder / "PhysX-Vulkan.bundle"
     refs = ["refs/" + key for key in [*FIXED, "heads/main"]]
     if development:
-        refs.append("refs/heads/dev-residency")
+        refs.extend("refs/heads/" + branch for branch in
+                    ("dev-residency", "exp-sparse-contacts", "exp-particle-vector"))
     with tempfile.TemporaryDirectory() as tmp:
         git(tmp, "init", "--bare", "--quiet")
         git(tmp, "symbolic-ref", "HEAD", "refs/heads/main")
@@ -103,6 +104,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True, help="new directory")
     parser.add_argument("--assets", type=Path, help="reuse six downloaded assets instead of gh")
-    parser.add_argument("--development", action="store_true", help="also fetch dev-residency")
+    parser.add_argument("--development", action="store_true", help="also fetch integration and two experiment branches")
     args = parser.parse_args()
     collect(args.out.resolve(), args.assets, args.development)
