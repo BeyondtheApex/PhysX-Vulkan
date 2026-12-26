@@ -2,9 +2,11 @@
 """Regression checks for chronological submit/wait trace statistics."""
 import json
 import sqlite3
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from Trace import api_dump, trace_sqlite
 
 
