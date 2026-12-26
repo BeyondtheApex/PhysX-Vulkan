@@ -22,10 +22,13 @@ PxU32 ContactEvents::initialState(const PxsContactManager& manager,PxI32 touchin
 
 bool ContactEvents::bindReports(const ContactChangeHeader& header,PxU64 bytes,PxU8* reports,PxU64 reportBytes,
                                PxReal* forces,PxU32 forceCount,PxsContactManagerOutput* outputs,PxU32 pairs,PxU32 pointLimit,
-                               const PxU32* outputSlots)
+                               const PxU32* outputSlots,bool deviceChecked)
 {
     static_assert(offsetof(PxsContactManagerOutput,prevPatches)==offsetof(PxsContactManagerOutput,allflagsStart)+3,
                   "packed manager state");
+    // A missing completion cookie or any device mismatch rejects the
+    // entire packet before publishing a single output pointer.
+    if(deviceChecked && (bytes<sizeof(header) || header.reserved0 || header.reserved1!=0x564b4350u)) return false;
     if(bytes<ContactChanges::dataBytes(pairs) || header.status || header.pairs!=pairs ||
        header.active>pairs || header.points<header.active || (pointLimit!=2 && pointLimit!=6) || header.points>PxU64(header.active)*pointLimit ||
        (pairs && (!reports || !outputs || (size_t(reports)&15))) ||
@@ -49,8 +52,8 @@ bool ContactEvents::bindReports(const ContactChangeHeader& header,PxU64 bytes,Px
         }
         if(m.count>pointLimit || m.patch!=patch || patch>=header.active || m.firstPoint!=point ||
            active[patch].slot!=i || active[patch].firstPoint!=point ||
-           m.count>header.points-point || patches[patch].nbContacts!=m.count ||
-           patches[patch].startContactIndex || patches[patch].internalFlags) return false;
+           m.count>header.points-point || (!deviceChecked && (patches[patch].nbContacts!=m.count ||
+           patches[patch].startContactIndex || patches[patch].internalFlags))) return false;
         ++patch;
         point+=m.count;
     }

@@ -9,7 +9,7 @@ bool ContactChanges::init()
 {
     static_assert(sizeof(PxContactPatch)==64 && sizeof(PxContact)==16 &&
                   offsetof(PxContactPatch,normal)==16 && offsetof(PxContactPatch,dynamicFriction)==32 &&
-                  offsetof(PxContactPatch,startContactIndex)==44 && offsetof(PxContactPatch,internalFlags)==48 &&
+                  offsetof(PxContactPatch,startContactIndex)==44 && offsetof(PxContactPatch,nbContacts)==46 && offsetof(PxContactPatch,internalFlags)==48 &&
                   offsetof(PxContactPatch,materialIndex0)==50 && offsetof(PxContactPatch,materialIndex1)==52,
                   "contact report layout");
     static const PxU32 code[] = {
@@ -48,6 +48,9 @@ void ContactChanges::record(VkCommandBuffer target,const PrimitiveStream& s)
     params.emitReports=PxU32(s.reports!=NULL);
     params.reserved=0;
     scan(target);
+    // Use the scatter barrier to inspect the final bytes, not the input
+    // used to construct them. No further writes to reports in this batch.
+    if(s.verifyDeviceReports && s.reports) dispatch(target,3,s.pairs,0,0);
 }
 
 void ContactChanges::record(VkCommandBuffer target,const MeshStream& s)

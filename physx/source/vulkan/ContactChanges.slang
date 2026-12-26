@@ -76,6 +76,24 @@ void main(uint3 tid:SV_DispatchThreadID,uint lane:SV_GroupIndex)
         }
         return;
     }
+    if(p.stage==3) {
+        // SDK offsets 44 (startContactIndex), 46 (nbContacts), 48
+        // (internalFlags). The host still checks every compact offset and
+        // count, including active slot identity and exact total lengths.
+        if(i==0) packet[7]=0x564b4350u;
+        if(i>=p.pairs) return;
+        uint4 loc=readSum(8+6*p.pairs+4*i);
+        if(loc.w==0) return;
+        if(loc.x>=p.pairs || loc.x>=packet[4]) {
+            InterlockedOr(packet[6],1u);
+            return;
+        }
+        uint a=reports[4*loc.x+2].w;
+        uint b=reports[4*loc.x+3].x;
+        if(((a|b)&65535u)!=0 || ((a>>16)&255u)!=loc.w)
+            InterlockedOr(packet[6],2u);
+        return;
+    }
     uint4 value=0;
     if(i<p.count) {
         if(p.level==0) {

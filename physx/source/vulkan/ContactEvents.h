@@ -38,7 +38,7 @@ public:
     // forces points to the start of this bucket's span, or NULL before solve.
     static bool bindReports(const ContactChangeHeader& header,PxU64 bytes,PxU8* reports,PxU64 reportBytes,
                             PxReal* forces,PxU32 forceCount,PxsContactManagerOutput* outputs,PxU32 pairs,PxU32 pointLimit=2,
-                            const PxU32* outputSlots=NULL);
+                            const PxU32* outputSlots=NULL,bool deviceChecked=false);
     // Validate the complete set before updating any work units. Submit
     // existing and new buckets in PhysX order. On failure ignore this batch.
     bool publish(const ContactBucket* buckets,PxU32 size,PxBitMap& changed);

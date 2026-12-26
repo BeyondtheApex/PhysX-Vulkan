@@ -1363,6 +1363,7 @@ bool SceneDynamics::collide(PxU32 existingSize)
 #if PX_SUPPORT_PVD || PX_SUPPORT_OMNI_PVD
     deviceContacts=false;
 #endif
+    stream.verifyDeviceReports=deviceContacts;
     if(!reserve(DeviceReports,primBytes)) return false;
     const PxU64 contactBytes=stream.contactBytes();
     Buffer old;
@@ -1406,12 +1407,11 @@ bool SceneDynamics::collide(PxU32 existingSize)
         // Leave intermediate scan levels and validation atomics on the GPU.
         // Host event publication consumes only the change packet and status.
         makeVisible(np.cmd);
-        if(primBytes)
+        // Preserve the logical offsets in both buffers. Only the CPU
+        // consumers need the SDK patch and point payload after validation.
+        if(primBytes && !deviceContacts)
         {
-            // Preserve the complete patch validation in bindReports().
-            // The point area remains reserved for the same checked offsets
-            // as DeviceReports, but is only consumed by the GPU in this mode.
-            const VkBufferCopy reportsCopy={0,0,deviceContacts?PxU64(n)*sizeof(PxContactPatch):primBytes};
+            const VkBufferCopy reportsCopy={0,0,primBytes};
             vkCmdCopyBuffer(np.cmd,buffers[DeviceReports].handle,buffers[Reports].handle,1,&reportsCopy);
         }
         const VkBufferCopy errorWord={0,0,4},eventsCopy={0,0,ContactChanges::dataBytes(n)};
@@ -1432,7 +1432,7 @@ bool SceneDynamics::collide(PxU32 existingSize)
         buffers[MeshChanges].size,meshes.managers.begin(),meshes.size(),NULL,24};
     if(sdfPairs.size()) packets[packetCount++]=sdfContacts.packet(sdfPairs.managers.begin());
     if(!ContactEvents::bindReports(header,packets[0].bytes,static_cast<PxU8*>(buffers[Reports].mapped),
-           buffers[Reports].size,NULL,0,bucket.outputs,n,pointLimit,primitives.slots.begin()) || !bindMeshes() ||
+           buffers[Reports].size,NULL,0,bucket.outputs,n,pointLimit,primitives.slots.begin(),deviceContacts) || !bindMeshes() ||
        !sdfContacts.bind(bucket.outputs,sdfPairs.slots.begin(),static_cast<PxU8*>(buffers[Reports].mapped)+sdfBase))
         return false;
 #if PX_ENABLE_SIM_STATS
