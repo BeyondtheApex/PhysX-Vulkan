@@ -42,7 +42,7 @@ def source_kit(args,out,ref,info):
         report=read(args.verified/'summary.json')
         require(report['steps']['verify-performance']['exit']==0 and report['archives'][name]==expected,
                 'no verified performance kit')
-        perf=args.verified/'runtime/performance'
+        perf=args.verified.resolve()/'runtime/performance'
         info['input']='previously extracted; manifest and files rechecked'
     # The pinned manifest authenticates a previously extracted kit even if
     # its summary or other files have since been replaced.
@@ -66,9 +66,25 @@ def rebuild(root,out,ref,info):
     require(len(doc['native_devices'])==1 and set(doc['native_logs'])==set(ref['steps']),'native coverage')
     require(doc['references_verified']==264 and doc['reference_manifest']==
             fingerprint(read(HERE.parent/'data/references.json')),'rebuild used different references')
-    for key,row in doc['native_logs'].items():
-        require(not row['missing_output'] and not row['validation_markers'] and
-                digest(root/'run/vk'/(key+'.log'))==row['sha256'],'regression log changed '+key)
+    def preserve(folder,section,rows,hashes,claimed):
+        copy=out/'strict'/section
+        copy.mkdir(parents=True)
+        seen=set()
+        require(set(rows)==set(ref['steps']) and (hashes is None or set(hashes)==set(rows)),'incomplete '+section+' logs')
+        for label,row in rows.items():
+            require(re.fullmatch(r'\w+',label),'invalid step')
+            src=folder/(label+'.log')
+            dst=copy/src.name
+            shutil.copyfile(src,dst)
+            if hashes is not None:require(digest(dst)==hashes[label],'changed '+section+' log '+label)
+            if section=='replay':
+                require(row['exit'] in ((0,7) if label=='particles' else (0,2)) and
+                        (not row['passed'] or row['exit']==0),'unexpected replay exit '+label)
+            seen.update(amd.regression_devices(dst,label,row))
+        require(len(seen)==1 and sorted(seen)==claimed,'mixed or changed '+section+' GPU')
+        return sorted(seen)
+    native_hashes={key:row['sha256'] for key,row in doc['native_logs'].items()}
+    preserve(root/'run/vk','native',doc['native_logs'],native_hashes,doc['native_devices'])
     strict=info['strict']=dict(exit=doc['exit'],native_devices=doc['native_devices'],
                               native_mismatch_warnings=doc['native_mismatch_warnings'],exits={})
     replay=doc.get('requested_replay_device') is not None
@@ -79,6 +95,8 @@ def rebuild(root,out,ref,info):
         rc=int((root/(key+'.exit.txt')).read_text('ascii'))
         require(record['exit']==rc and digest(root/(key+'.log'))==record['sha256'],'rebuild evidence changed '+key)
         strict['exits'][key]=rc
+        shutil.copyfile(root/(key+'.log'),out/'strict'/(key+'.log'))
+        shutil.copyfile(root/(key+'.exit.txt'),out/'strict'/(key+'.exit.txt'))
     require(doc['exit']==(strict['exits']['run'] or strict['exits'].get('device',0)),'inconsistent rebuild exit')
     binary,=list((root/'run/vk/lib/bin').glob('*/release/PhysX_64.dll'))
     folder=binary.parent
@@ -92,7 +110,17 @@ def rebuild(root,out,ref,info):
         require(all(manifest['sha256']['bin/'+k]==v for k,v in hashes.items()),'replay DLLs differ from build')
         result=root/doc['device_result']
         require(result.resolve().is_relative_to((root/'local').resolve()),'invalid replay result path')
+        require(strict['exits']['verify-local']==0 and strict['exits']['device'] in (0,1),'replay failed to complete')
+        bound='device_result_sha256' in doc or 'device_log_sha256' in doc
+        strict['replay_hashes_recorded']=bound
+        if bound:
+            require(digest(result)==doc['device_result_sha256'] and bool(doc['device_log_sha256']),'changed replay result')
+        else:
+            print('Older rebuild: replay logs lack original hashes; checking identities and contents only.',flush=True)
         raw=read(result)
+        require(raw['base']==ref['base'] and raw['package']==digest(root/'local/manifest.json') and
+                raw['regression_passed']==all(row['passed'] for row in raw['steps'].values()),'inconsistent replay report')
+        preserve(result.parent,'replay',raw['steps'],doc.get('device_log_sha256'),doc['device_gpus'])
         require(raw['candidate']==doc['local_candidate'] and raw['same_device'] and
                 raw['requested_device']==doc['requested_replay_device'] and set(raw['steps'])==set(ref['steps']) and
                 raw['regression_passed']==doc['device_regression_passed']==(strict['exits']['device']==0),
@@ -145,7 +173,8 @@ def inspect(folder,cases,rounds,warm,frames,device,base,local,info,ref):
     table={}
     for r in data['runs']:
         require(r['passed'] and r['exit']==0 and digest(folder/r['log'])==r['sha256'],r['log'])
-        require(r['device'].strip()==info['actual_gpu'],'GPU changed')
+        require(r['device'].strip()==info['actual_gpu'] and
+                r['cmd'][-2:]==['--device',str(device)],'GPU changed')
         case=f"{r['scene']}:{r['count']}:{r['solver']}"
         k=(case,r['backend'],r['round'])
         require(case in cases and k not in table,'unexpected measurement')
@@ -175,9 +204,12 @@ def main():
     parser.add_argument('--out',type=Path,required=True)
     parser.add_argument('--device',type=int,default=0)
     parser.add_argument('--require-amd',action='store_true')
+    parser.add_argument('--expect-uuid',type=str.lower,help='require the 32 hex digits from a prior inventory')
     parser.add_argument('--mode',choices=['verify','quick','full'],default='quick')
     parser.add_argument('--base',choices=['89cc79b','m210'],default='89cc79b')
     args=parser.parse_args()
+    if args.expect_uuid is not None and (args.mode=='verify' or not re.fullmatch('[0-9a-f]{32}',args.expect_uuid)):
+        parser.error('use --expect-uuid with a GPU mode and 32 hexadecimal digits')
     out=args.out.resolve()
     archive=Path(str(out)+'.zip')
     if out.exists() or archive.exists() or any(out.is_relative_to(p.resolve())
@@ -189,6 +221,7 @@ def main():
     info=dict(mode=args.mode,requested_device=args.device,require_amd=args.require_amd,release_build=False,
               requested_control=args.base,platform=platform.platform(),errors=[],commands={},timing={},
               tools={p.name:digest(p) for p in (Path(__file__),HERE/'RunAMD.py',amd.REFERENCE)})
+    info['expected_uuid']=args.expect_uuid
     env={k:v for k,v in os.environ.items() if not k.upper().startswith(
         ('CUDA','VK_LAYER_','VK_LOADER_LAYERS_','VK_INSTANCE_LAYERS'))}
     win=Path(env.get('SystemRoot',r'C:\Windows'))
@@ -221,10 +254,8 @@ def main():
             execute('probe','Run.py',*common,'--out',out/'probe','--cases','stack:1000',
                     '--rounds',1,'--warmup',0,'--frames',1,'--backends',base)
             probe=read(out/'probe/result.json')
-            row,=probe['runs']
-            require(probe['passed'] and row['passed'] and row['backend']==base,'probe failed')
-            device=info['actual_gpu']=row['device'].strip()
-            if args.require_amd:require(device.startswith('vendor=1002 '),'selected device is not AMD')
+            info['actual_gpu']=probe['runs'][0].get('device')
+            device=amd.probe_identity(probe,base,args)
             previous=info['strict'].get('replay_devices',info['strict']['native_devices'])
             info['same_device_as_strict']=previous==['Regression GPU '+device]
             print(device,flush=True)

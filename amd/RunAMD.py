@@ -37,6 +37,33 @@ def digest(path):
             h.update(chunk)
     return h.hexdigest()
 
+def gpu_uuid(device):
+    match=re.fullmatch(r'vendor=[0-9a-f]{4,8} device=[0-9a-f]{4,8} driver=[0-9a-f]{8} '
+                       r'api=[0-9a-f]{8} uuid=([0-9a-f]{32}) name=.+',device)
+    require(match is not None,'malformed Regression GPU identity')
+    return match[1]
+
+def probe_identity(doc,backend,args):
+    row,=doc['runs']
+    require(doc['passed'] and row['passed'] and row['exit']==0 and row['backend']==backend and
+            doc['settings']['device']==args.device and row['cmd'][-2:]==['--device',str(args.device)],
+            'wrong or incomplete device probe')
+    device=row['device'].strip()
+    uuid=gpu_uuid(device)
+    if args.require_amd:require(device.startswith('vendor=1002 '),'selected GPU is not AMD')
+    if args.expect_uuid:require(uuid==args.expect_uuid,'selected GPU differs from expected UUID')
+    return device
+
+def regression_devices(path,label,row):
+    text=path.read_text('utf-8-sig',errors='replace')
+    found=[s.rstrip() for s in text.splitlines() if s.startswith('Regression GPU ')]
+    require(text and '\ufffd' not in text and len(found)==int(label!='compare') and
+            found==[s.strip() for s in row['devices']], 'inconsistent GPU log '+label)
+    require(not row['validation_markers'] and not row['missing_output'] and
+            not re.search(r'VUID-|SYNC-HAZARD|Validation Error',text,re.I), 'incomplete or invalid log '+label)
+    for line in found:gpu_uuid(line.removeprefix('Regression GPU '))
+    return found
+
 def reserved(part):
     if hasattr(os.path, 'isreserved'):
         return os.path.isreserved(part)
@@ -117,9 +144,10 @@ def assets(folder,output,ref,info):
         shutil.copyfile(perf/name,output/('archive-'+name))
     return kits
 
-def strict_delta(root,rc,ref,device):
+def strict_delta(root,rc,ref,device,requested=None):
     doc=read(root/'result.json')
     require(doc['candidate']==ref['candidate'] and doc['base']==ref['base'],'validation revision')
+    if requested is not None:require(doc['requested_device']==requested,'wrong validation index')
     old=set(ref['mismatches'])|set(ref['stock'])
     steps=doc['steps']
     failed={k for k,v in steps.items() if not v['passed']}
@@ -129,7 +157,10 @@ def strict_delta(root,rc,ref,device):
         require(re.fullmatch(r'\w+',label),'invalid step')
         path=root/(label+'.log')
         allowed=(0,7) if label=='particles' else (0,2)
-        gpus=[v.strip() for v in row['devices']]
+        try:gpus=regression_devices(path,label,row)
+        except (OSError,ValueError) as exc:
+            problem[label]=dict(row,evidence_error=str(exc))
+            continue
         if (not path.is_file() or row['exit'] not in allowed or row['validation_markers'] or row['missing_output']
                 or gpus!=([] if label=='compare' else ['Regression GPU '+device])):
             problem[label]=row
@@ -184,15 +215,18 @@ def groups(ref,perf,quick):
     require(sum(map(len,planned.values()))==(2 if quick else 20),'missing reference cases')
     return planned
 
-def timing(path,cases,warm,frames,rounds,device,ref):
+def timing(path,cases,warm,frames,rounds,device,ref,requested=None):
     doc=read(path/'result.json')
     require(doc['passed'] and len(doc['runs'])==len(cases)*rounds*2,'incomplete Run.py results')
     settings=doc['settings']
     require(settings['mode']=='time' and settings['warmup']==warm and settings['frames']==frames and
             settings['rounds']==rounds and settings['cases']==cases,'timing settings changed')
+    require(settings['backends']==['m210','candidate'] and
+            (requested is None or settings['device']==requested),'wrong measurement schedule or device')
     pairs={}
     for row in doc['runs']:
-        require(row['device'].strip()==device,'unexpected physical device')
+        require(row['device'].strip()==device and (requested is None or
+                row['cmd'][-2:]==['--device',str(requested)]),'unexpected physical device')
         require(row['passed'] and row['exit']==0 and digest(path/row['log'])==row['sha256'],row['log'])
         name=f"{row['scene']}:{row['count']}:{row['solver']}"
         key=(name,row['backend'],row['round'])
@@ -220,8 +254,11 @@ def main():
     p.add_argument('--mode',choices=('verify','inventory','quick','validation','performance','full'),default='inventory')
     p.add_argument('--device',type=int,default=0)
     p.add_argument('--require-amd',action='store_true')
+    p.add_argument('--expect-uuid',type=str.lower,help='require the 32 hex digits from a prior inventory')
     p.add_argument('--out',required=True,type=Path)
     args=p.parse_args()
+    if args.expect_uuid is not None and (args.mode=='verify' or not re.fullmatch('[0-9a-f]{32}',args.expect_uuid)):
+        p.error('use --expect-uuid with a GPU mode and 32 hexadecimal digits')
     out=args.out.resolve()
     archive=Path(str(out)+'.zip')
     if out.exists() or archive.exists() or not 0<=args.device<0xffffffff:
@@ -230,6 +267,7 @@ def main():
     status=out/'summary.json'
     info=dict(mode=args.mode,requested_device=args.device,require_amd=args.require_amd,platform=platform.platform(),
               python=sys.version,archives={},steps={},errors=[],timing={},validation=None)
+    info['expected_uuid']=args.expect_uuid
     env={k:v for k,v in os.environ.items() if not k.upper().startswith(
         ('CUDA','VK_INSTANCE_LAYERS','VK_LAYER_','VK_LOADER_LAYERS_'))}
     system=Path(os.environ.get('SystemRoot',r'C:\Windows'))
@@ -262,18 +300,16 @@ def main():
             rc=execute('inventory',runner,'--root',perf,'--out',probe,'--backends','candidate',
                        '--cases','stack:1000','--warmup',0,'--frames',1,'--rounds',1,*choice)
             doc=read(probe/'result.json')
-            row,=doc['runs']
-            require(rc==0 and doc['passed'] and row['passed'],'device probe failed')
-            device=row['device'].strip()
-            info['actual_gpu']=device
+            require(rc==0,'device probe failed')
+            info['actual_gpu']=doc['runs'][0].get('device')
+            device=probe_identity(doc,'candidate',args)
             print(device,flush=True)
-            if args.require_amd:require(device.startswith('vendor=1002 '),'selected GPU is not AMD')
         code=0
         if args.mode in ('validation','full'):
             try:
                 rc=execute('strict',validator,*choice)
                 directory,=kits['validation'].glob('results-*')
-                diff=strict_delta(directory,rc,ref,device)
+                diff=strict_delta(directory,rc,ref,device,args.device)
                 info['validation']=diff
                 code=diff['classification']
             except Exception as exc:
@@ -288,7 +324,7 @@ def main():
                                '--mode','time','--warmup',warm,'--frames',frames,'--rounds',rounds,
                                '--cases',*cases,*choice)
                     require(rc==0,'Run.py exit '+str(rc))
-                    info['timing'].update(timing(folder,cases,warm,frames,rounds,device,ref))
+                    info['timing'].update(timing(folder,cases,warm,frames,rounds,device,ref,args.device))
                     if rounds>1:
                         rc=execute(suite+'-paired',perf/'Assess.py',folder,'--base','m210','--test','candidate')
                         require(rc==0,'Assess.py exit '+str(rc))

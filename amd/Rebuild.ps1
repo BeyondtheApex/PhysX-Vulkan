@@ -117,6 +117,8 @@ def replay(v,hashes):
     path,=staging.glob('results-*/result.json')
     doc=read(path)
     info['device_result']=str(path.relative_to(out))
+    info['device_result_sha256']=digest(path)
+    info['device_log_sha256']={label:digest(path.parent/(label+'.log')) for label in v['REQUIRED_OUTPUT']}
     info['device_gpus']=sorted({d.strip() for row in doc['steps'].values() for d in row['devices']})
     info['device_regression_passed']=doc['regression_passed']
     require(doc['candidate']==local and doc['requested_device']==device and doc['same_device'] and

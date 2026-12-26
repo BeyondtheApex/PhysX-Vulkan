@@ -75,6 +75,9 @@ def main():
         found=[s[len(GPU):] for s in lines if s.startswith(GPU)]
         if len(found)!=int(name!='compare') or not lines or any('\ufffd' in s for s in lines):
             info['invalid'].append(name)
+        if any(not re.fullmatch(r'vendor=[0-9a-f]{4,8} device=[0-9a-f]{4,8} driver=[0-9a-f]{8} '
+                                r'api=[0-9a-f]{8} uuid=[0-9a-f]{32} name=.+',s) for s in found):
+            if name not in info['invalid']:info['invalid'].append(name)
         devices.update(found)
         record=compare(normalize(row['lines']),normalize(lines))
         record.update(sha256=hashlib.sha256(raw).hexdigest(),original_sha256=row['original_sha256'])
