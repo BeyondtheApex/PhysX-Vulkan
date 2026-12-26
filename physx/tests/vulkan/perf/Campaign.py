@@ -131,7 +131,9 @@ def transactions(root,out,device,devices):
     env={k:v for k,v in os.environ.items() if not k.upper().startswith('CUDA')}
     env['VK_LAYER_VALIDATE_SYNC']='1'
     if (root/'performance.json').is_file():
-        win=Path(env['SystemRoot'])
+        # os.environ normalizes Windows variable names. The filtered dict
+        # above is case-sensitive and typically contains SYSTEMROOT.
+        win=Path(os.environ['SystemRoot'])
         env['PATH']=os.pathsep.join(map(str,[win/'System32',win]))
     results={}
     for solver in ('pgs','tgs'):
