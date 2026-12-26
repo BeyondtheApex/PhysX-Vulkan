@@ -80,7 +80,14 @@ public:
     // The caller may provide extra edges when filtering/response flags change
     // without a touch transition. No publication on invalid input.
     bool update(ContactEvents& events,const PartitionBucket* buckets,PxU32 bucketCount,
-                const PxU32* refreshed=NULL,PxU32 refreshCount=0);
+                const PxU32* refreshed=NULL,PxU32 refreshCount=0,bool* unchanged=nullptr);
+    // Only after update() certified no topology writes. NP indices can
+    // still change outside update() on manager migration or removal.
+    bool retains(const PartitionEdge* head,PxU32 uid,PxU32 npIndex) const
+    {
+        const auto& s=states[front];
+        return uid<s.slots.size() && &s.slots[uid].edge==head && s.indices[uid]==npIndex;
+    }
     bool plan(TgsPartitionPlan& result,PxU32 maxPartitions,LinkPlan* links=nullptr);
     // SDK order is static sentinel, active kinematics, active rigid bodies.
     // Slot sleep and threshold fields remain owned by the body setup pass.

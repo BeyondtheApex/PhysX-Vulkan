@@ -99,7 +99,9 @@ void main(uint3 tid:SV_DispatchThreadID)
     // retires all compact route reads before stage one fills any point.
     if(p.packedRoutes!=0 && p.stage==0)
     {
-        uint addr=p.manifoldBase+p.entries*7+id*3;
+        // Absolute uint4 offset. A retained table does not alias the
+        // stage-one point output, so no host upload is needed on a hit.
+        uint addr=p.packedRoutes+id*3;
         uint4 a=source[addr],b=source[addr+1],c=source[addr+2];
         source[m]=a;
         source[m+1]=uint4(b.x,0,0xffffffffu,0);

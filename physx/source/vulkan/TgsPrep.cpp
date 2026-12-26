@@ -190,9 +190,11 @@ bool TgsPrep::prepare(const PrepStream& s, const ContactStream& stream, const Av
         const PrimitiveRange& r=*s.primitives;
         if(!s.plan || !validPrimitive(r,s.forceCount) || PxU64(r.first)+r.count>entries ||
            PxU64(r.firstPoint)+r.pointLimit*PxU64(r.count)>s.points) return false;
+        const PxU64 routeByte=r.tailRoutes ? bytes : total*sizeof(TgsPrepBody)+PxU64(entries)*sizeof(TgsManifold);
+        if(r.tailRoutes && (!r.packedRoutes || routeByte+48ull*entries>s.source.size)) return false;
         input={r.first,r.count,r.firstPoint,r.managers,8*PxU32(total),entries,claimBase-1,0,0,
                PxU32(r.compactForces),r.forceBase,s.forceCount,r.pointLimit,r.meshPairs,meshReportBytes(r.paddedMeshes)/16,
-               mesh.first,mesh.count,0,0,PxU32(r.packedRoutes)};
+               mesh.first,mesh.count,0,0,r.packedRoutes ? PxU32(routeByte/16) : 0u};
         if(r.packedRoutes && (r.meshPairs || r.first || r.count!=entries || r.firstPoint ||
            r.pointLimit<2 || !r.compactForces || s.sdf)) return false;
         const Buffer* src[]={&r.contacts,&r.status,&s.source,&status};

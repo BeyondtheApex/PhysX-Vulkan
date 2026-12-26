@@ -23,9 +23,9 @@ struct PrimitiveRange
     // On entry, count and firstPoint give the manager patch and point counts.
     PxU32 meshPairs=0;
     bool paddedMeshes=false;
-    // SceneDynamics only. One 48-byte route per entry at the beginning
-    // of point storage. Gather consumes all routes before writing points.
-    bool packedRoutes=false;
+    // Compact routes normally alias temporary point storage. For a
+    // retained Direct table they live after all dynamic source rows.
+    bool packedRoutes=false,tailRoutes=false;
 };
 // An independent range of unmodified mesh/mesh patches. The partition
 // may skip managers without response. Never reserve 128 lanes per pair.

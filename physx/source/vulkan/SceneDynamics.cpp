@@ -203,6 +203,22 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
                     poses.rangeIndex(u.mTransformCache0),poses.rangeIndex(u.mTransformCache1)};
         }
     } primitiveOrder;
+    // A replay stores only single-patch, one-to-one routes. Topology
+    // belongs to RigidPartition. Compare all mutable work-unit inputs
+    // exactly, even on frames without a narrow-phase touch transition.
+    struct RouteKey
+    {
+        PxU32 edge,np,flags,uid;
+        float rest,radius,minRadius;
+        static RouteKey make(const PxcNpWorkUnit& u,PxU32 uid)
+        {
+            return {u.mEdgeIndex,u.mNpIndex,u.mFlags,uid,u.mRestDistance,
+                    u.mTorsionalPatchRadius,u.mMinTorsionalPatchRadius};
+        }
+    };
+    static_assert(sizeof(RouteKey)==28,"No padding in route keys");
+    PxArray<RouteKey> routeKeys;
+    PxU64 publishedRouteOffset=0;
     RigidPartition partition;
     SceneJoints joints,linkJoints;
     SceneD6Read d6Reader;
@@ -1754,6 +1770,10 @@ void SceneDynamics::finishSampled(PxBaseTask*)
 
 bool SceneDynamics::solve()
 {
+    // A single successful solve consumes this lease. All early exits,
+    // alternate paths and recoverable failures invalidate it.
+    const PxU64 priorRouteOffset=publishedRouteOffset;
+    publishedRouteOffset=0;
     if(!bodyBlock) invalidateBodySamples();
     if(!d6Reader.nextFrame()) return false;
     const IG::IslandSim& sim=mIslandManager.getAccurateIslandSim();
@@ -1767,7 +1787,8 @@ bool SceneDynamics::solve()
     for(PxU32 t=IG::Edge::eCONSTRAINT+1;t<IG::Edge::eEDGE_TYPE_COUNT;++t)
         if(t!=IG::Edge::ePARTICLE_SYSTEM_CONTACT && !(volumes.registered() && t==IG::Edge::eSOFT_BODY_CONTACT) &&
            !(surfaces.registered() && t==IG::Edge::eFEM_CLOTH_CONTACT) && sim.getNbActiveEdges(IG::Edge::EdgeType(t))) { fail("unsupported constraint",t); return false; }
-    if(!partition.update(events,&bucket,1,refresh.begin(),refresh.size()) || !partition.plan(plan,maxPartitions,&linked))
+    bool samePartition=false;
+    if(!partition.update(events,&bucket,1,refresh.begin(),refresh.size(),&samePartition) || !partition.plan(plan,maxPartitions,&linked))
     {
         fail("contact partition");
         return false;
@@ -2097,8 +2118,46 @@ bool SceneDynamics::solve()
     thresholdJobs.clear();
     thresholdLinks.clear();
     if(!next.resize(bucket.count)) return false;
-    if(bucket.count) PxMemZero(next.begin(),size_t(bucket.count)*sizeof(Lanes));
-    for(PxU32 i=0;i<bucket.count;++i)
+    // Use only spare capacity after the live source, including the padded
+    // history indices. No extra device allocation or lower capacity limit.
+    // The prior eligible solve used the same offset and length, so reserve()
+    // cannot have replaced Source on a hit. No other phase owns this buffer.
+    bool saveRoutes=packed && retainedSlots && sceneBodies.deviceMotion() && deviceContacts &&
+                    entries==bucket.count && entries==primitives.size() && previous.size()==entries &&
+                    indexCount==entries && inputManifoldBytes<=buffers[Source].size-sourceBytes;
+    bool replay=saveRoutes && samePartition && priorRouteOffset==sourceBytes && routeKeys.size()==entries;
+    if(replay)
+    {
+        const PxU32 edgeLimit=PxMin(mIslandManager.getNbEdgeHandles(),graph.mFirstPartitionEdges.size());
+        for(PxU32 i=0;i<entries;++i)
+        {
+            const auto& out=bucket.outputs[i];
+            const auto& u=bucket.managers[i]->getWorkUnit();
+            const auto& key=routeKeys[i];
+            const auto current=RouteKey::make(u,key.uid);
+            if(out.nbPatches!=1 || History::read(out).friction!=i+1 || firstSolver[i]!=i ||
+               primitives.slots[i]!=i || std::memcmp(&key,&current,sizeof(key)) ||
+               key.edge>=edgeLimit || !partition.retains(graph.getFirstPartitionEdge(key.edge),key.uid,key.np) ||
+               mIslandManager.getContactManager(key.edge)!=bucket.managers[i])
+            {
+                replay=false;
+                break;
+            }
+        }
+    }
+    if(replay)
+    {
+        // The seed required identity histories and no thresholds. Keep
+        // this mapping but gather a new, validated GPU permutation below.
+        used=laneCount=entries;
+        PxMemCopy(next.begin(),previous.begin(),size_t(entries)*sizeof(Lanes));
+    }
+    else
+    {
+        if(saveRoutes && !routeKeys.resize(entries)) saveRoutes=false;
+        if(bucket.count) PxMemZero(next.begin(),size_t(bucket.count)*sizeof(Lanes));
+    }
+    if(!replay) for(PxU32 i=0;i<bucket.count;++i)
     {
         const PxcNpWorkUnit& u=bucket.managers[i]->getWorkUnit();
         const auto& out=bucket.outputs[i];
@@ -2128,6 +2187,16 @@ bool SceneDynamics::solve()
             if(!modified && !field) used+=patchCount;
         }
         else if(!modified) (field?linkFields:linkPrimitives)+=patchCount;
+        if(saveRoutes)
+        {
+            saveRoutes=at==i && patchCount==1 && !link && !modified && !isMesh &&
+                       first==i && primitives.slots[i]==i && h.friction==i+1 &&
+                       previous[i].first==i && previous[i].count==1 &&
+                       !(u.mFlags&PxcNpWorkUnitFlag::eFORCE_THRESHOLD) &&
+                       u.mEdgeIndex<mIslandManager.getNbEdgeHandles() &&
+                       edge->getEdgeIndex()==u.mEdgeIndex && mIslandManager.getContactManager(u.mEdgeIndex)==bucket.managers[i];
+            if(saveRoutes) routeKeys[i]=RouteKey::make(u,edge->mUniqueIndex);
+        }
         next[i].first=laneCount;
         next[i].count=patchCount;
         laneCount+=patchCount;
@@ -2302,7 +2371,7 @@ bool SceneDynamics::solve()
     if(entries && !reserve(Rows,PxU64(patches)*sizeof(TgsContactPatch)+PxU64(stream.rows)*sizeof(TgsContactRow)))
         return false;
     const PrimitiveRange range={buffers[meshes.size() ? Reports : Contacts],buffers[DeviceChanges],regularSlots(),
-        0,used,0,true,0,pointLimit,meshes.size(),ll.getCreateAveragePoint(),packed};
+        0,used,0,true,0,pointLimit,meshes.size(),ll.getCreateAveragePoint(),packed,saveRoutes};
     const SdfSolverRange fields={sdfContacts.stream,sdfContacts.patches(),sdfContacts.points(),sdfFirst,
         gathered-sdfFirst,pointLimit*sdfFirst,pointLimit*regularSlots()};
     const PrepStream prep={buffers[Source],buffers[Cache],pointCount,indexCount,0,previousPatches,previousPatches+linkCount,
@@ -2334,7 +2403,8 @@ bool SceneDynamics::solve()
     const VkDeviceSize manifoldStart=PxU64(total)*sizeof(TgsPrepBody);
     VkBufferCopy uploads[3]={{0,0,fixedBytes}};
     PxU32 uploadCount=1;
-    if(inputManifoldBytes) uploads[uploadCount++]={fixedBytes,manifoldStart+(packed?manifoldBytesFull:0),inputManifoldBytes};
+    if(inputManifoldBytes && !replay)
+        uploads[uploadCount++]={fixedBytes,saveRoutes ? sourceBytes : manifoldStart+(packed?manifoldBytesFull:0),inputManifoldBytes};
     if(laneBytes) uploads[uploadCount++]={fixedBytes+inputManifoldBytes,
         manifoldStart+manifoldBytesFull+PxU64(pointCount)*sizeof(TgsPoint),laneBytes};
     vkCmdCopyBuffer(solver.cmd,buffers[SourceUpload].handle,buffers[Source].handle,uploadCount,uploads);
@@ -2528,6 +2598,16 @@ bool SceneDynamics::solve()
             const PxU32 index=routes[3*lane];
             if(!index) continue;
             if(index>entries) return false;
+            if(replay)
+            {
+                // The exact bijection was checked on this frame. The GPU
+                // may return a different lane order, including padding.
+                auto& id=nextIds[index-1];
+                if(id!=PX_MAX_U32) return false;
+                id=lane;
+                ++routed;
+                continue;
+            }
             if(index>contacts)
             {
                 if(!SceneJoints::valid(jointRecords,index-1-contacts,lane)) return false;
@@ -2598,7 +2678,7 @@ bool SceneDynamics::solve()
             changes[first+j]={cm->getShapeInteraction(),0.f,0.f,a,b,0.f,0};
         }
     }
-    for(PxU32 i=0;i<bucket.count;++i)
+    if(!replay) for(PxU32 i=0;i<bucket.count;++i)
     {
         auto& out=bucket.outputs[i];
         History{History::read(out).contact,next[i].count ? i+1 : 0}.write(out);
@@ -2620,6 +2700,7 @@ bool SceneDynamics::solve()
         prefetchBody(sim,slots,i,total,false);
         commitBody(bodyAt(sim,node),body);
     });
+    if(saveRoutes) publishedRouteOffset=sourceBytes;
     singleShapeRows=allSingle;
     reportsReady=n && reportAccelerations;
     return true;

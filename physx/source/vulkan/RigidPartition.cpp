@@ -253,8 +253,9 @@ RigidPartition::~RigidPartition()
 }
 
 bool RigidPartition::update(ContactEvents& events,const PartitionBucket* buckets,PxU32 bucketCount,
-                            const PxU32* refreshed,PxU32 refreshCount)
+                            const PxU32* refreshed,PxU32 refreshCount,bool* unchanged)
 {
+    if(unchanged) *unchanged=false;
     typedef IG::Edge Edge;
     const IG::IslandSim& sim=islands.getAccurateIslandSim();
     IG::GPUExternalData* data=sim.mGpuData;
@@ -267,7 +268,10 @@ bool RigidPartition::update(ContactEvents& events,const PartitionBucket* buckets
     if(!events.getNbLostFoundPatchManagers() && !data->getNbDestroyedPartitionEdges() && !refreshCount &&
        !sim.getNbActivatedEdges(Edge::eCONSTRAINT) && !sim.getNbDeactivatingEdges(Edge::eCONSTRAINT) &&
        !sim.getNbActivatedEdges(Edge::eCONTACT_MANAGER) && !sim.getNbDeactivatingEdges(Edge::eCONTACT_MANAGER))
+    {
+        if(unchanged) *unchanged=true;
         return true;
+    }
     if(!marked.resizeAndClear(edges)) return false;
     dirty.clear();
     // CUDA processes patch changes against the pre-second-pass active
