@@ -55,3 +55,21 @@ RTX3070.json 来源于原始 M210 审计和 89cc79b 实机记录，含两版一�
 修改源码后请使用 main 分支的[离线重建与原始回归](Rebuild.zh-CN.md)，无需在 AMD 设备安装 CUDA。
 
 如发现粒子轨迹差异，请看[定位粒子首差](FirstDifference.zh-CN.md)。即使本地重建在粒子检查处提前退出，也可以离线比较完整轨迹，定位到首个不同的 32 位字。
+
+
+## 离线逐行比较 179 份日志
+
+[原机日志](../data/RTX3070.logs.json)保留 89cc79b 在 RTX 3070 Laptop 上严格回归产生的 9,104 行，包括警告、严格失败和原始文件 SHA-256。仓库副本按行保存，去掉了构建根路径和设备 UUID。请将这些行作为定位线索。计时数据以独立性能测试为准。
+
+等进程结束后，在仓库根目录选用对应命令。可以指定实际日志目录，或让脚本在结果根目录查找。若有两轮回归，请明确指定其中一个日志目录。
+
+```powershell
+python -IB amd/CompareLogs.py --logs results/check --out results/preview-lines.json
+python -IB amd/CompareLogs.py --logs D:\rebuild01\run\vk --out D:\rebuild01\local-lines.json
+```
+
+工具在结果中另存实际 GPU 行，按测试比较其余输出。源文件绝对路径只保留 physx 子树，标号从第一行非设备信息算起。first 保留首次差异，first_non_timing 仅略过 Vulkan case 的毫秒数和 Dense particle contacts 的微秒采样，保留所有数值误差、计数和失败记录。各程序在本机输出的完整日志及原始退出码仍须保留，结果中含设备信息，公开分享前请检查。
+
+* 退出 0 表示所有预期日志均在且未检出非计时差异。原版已有严格失败，因此日志相同也不能证明验收通过。
+* 退出 1 表示非计时文本有变化。请结合原始验证结果和数据定位差异。
+* 退出 2 表示文件缺失、设备不一致或其他输入错误。中途读取未写完的日志会产生误报。
