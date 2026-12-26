@@ -209,6 +209,16 @@ bool ComputePass::begin()
 bool ComputePass::finish()
 {
     if(!cmd || !fence) return false;
+    // Synchronous owners can publish several reports from one submission
+    // (e.g. cloth bounds and volume contact counts). A fence orders the
+    // host read but does not make those device writes visible to the host.
+    // Cover both transfer and shader writes, including callback commands.
+    VkMemoryBarrier readback={};
+    readback.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    readback.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
+    readback.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+                         0,1,&readback,0,nullptr,0,nullptr);
     if(timed) vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,timer,1);
     if(!check(vkEndCommandBuffer(cmd), "end recording") ||
        !check(vkResetFences(device,1,&fence), "reset fence") || !ctx.submit(cmd,fence)) return false;
