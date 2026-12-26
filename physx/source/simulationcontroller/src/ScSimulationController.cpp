@@ -102,6 +102,11 @@ void SimulationController::updateArticulationAfterIntegration(PxsContext* llCont
 	{
 		PX_PROFILE_ZONE("SimulationController::updateArticulationAfterIntegration_serial", llContext->getContextId());
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		// Rigid tasks can still be appending to the same CCD list. Use their
+		// lock for the serial append only, never across task submission.
+		PxMutex::ScopedLock ccdLock(llContext->getLock());
+#endif
 		for (PxU32 i = 0; i < nbActiveArticulations; i++)
 		{
 			ArticulationSim* articSim = getArticulationSim(islandSim, activeArticulations[i]);

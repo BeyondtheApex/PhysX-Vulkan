@@ -617,7 +617,12 @@ void BodySim::freezeTransforms(PxsTransformCache& transformCache)
 			// skip bounds update, as the bounds are derived from the pose, which hasn't changed
 			// skip bitmap update, as the data hasn't actually changed
 			ct.flags = PxsTransformFlag::eFROZEN;
-			transformCache.setChangedState();	// PT: TODO: is this necessary?
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+			// ScAfterIntegrationTask's Vulkan parent already marked the cache.
+			// Its worker can run alongside articulation publication.
+			if(!mScene.isUsingVulkanDynamics())
+#endif
+				transformCache.setChangedState();
 		}
 
 		sim->destroySqBounds();

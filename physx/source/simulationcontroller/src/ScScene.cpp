@@ -224,7 +224,8 @@ namespace
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 			shapeChanges.flush(changedAABBMgrHandles);
 #endif
-			if(nbBpUpdates && !deviceMotion)
+			// Vulkan marks both shared change flags once before dispatch.
+			if(nbBpUpdates && !mScene.isUsingVulkanDynamics())
 			{
 				mParams.mTransformCache.setChangedState();
 				mParams.mBoundsArray.setChangedState();
@@ -334,16 +335,16 @@ namespace
 
 			const PxU32 rigidBodyOffset = Sc::BodySim::getRigidBodyOffset();
 
-			// The Direct solver keeps sleep disabled. Mark the two shared cache
-			// flags once before dispatch, then let tasks publish disjoint shapes.
-			// The scratch arrays are sized by bodies, not by attached shapes.
 			const bool deviceMotion = usesVulkanDeviceMotion(*mScene);
-			if(deviceMotion && numBodies)
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+			// These are ordinary bools. Mark once before dispatch for both
+			// Vulkan modes, including frozen-only ranges. Individual changed
+			// elements are still selected by the original atomic bitmap.
+			if(mScene->isUsingVulkanDynamics() && numBodies)
 			{
 				cache.setChangedState();
 				mScene->getBoundsArray().setChangedState();
-#if defined(PX_SUPPORT_VULKAN_PHYSX)
-				if(!(mScene->getFlags() & PxSceneFlag::eENABLE_CCD))
+				if(deviceMotion && !(mScene->getFlags() & PxSceneFlag::eENABLE_CCD))
 				{
 					const vk::DirectShapeRows rows = vk::directShapeRows(*dynamicContext, numBodies);
 					if(rows.ids)
@@ -358,8 +359,8 @@ namespace
 						return;
 					}
 				}
-#endif
 			}
+#endif
 
 			// PT: TASK-CREATION TAG
 			if(!gUseNewTaskAllocationScheme && !deviceMotion)
