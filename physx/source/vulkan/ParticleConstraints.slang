@@ -267,11 +267,24 @@ void accumulate(uint i)
         if(p.hasSurfaces!=0 && rows[r+22]==none && rows[r+23]==surfaceTag) oneWay+=v;
         else sum+=v;
     }
-    uint a=12*p.n+4*i;
-    float3 v=fma(sum.xyz,(1.f/max(1.f,sum.w)).xxx,particle(a).xyz);
+    // The primitive projection adds to exactly the same sorted row.
+    // In the private path binding 2 contains both status and corrections.
+    bool direct=p.stage==13;
+    uint a=direct ? 4+4*p.groups+8*p.n+4*i : 12*p.n+4*i;
+    float3 previous;
+    if(direct) previous=body(a).xyz;
+    else previous=particle(a).xyz;
+    float3 v=fma(sum.xyz,(1.f/max(1.f,sum.w)).xxx,previous);
     if(oneWay.w!=0.f) v=fma(oneWay.xyz,(1.f/oneWay.w).xxx,v);
     if(!all(isfinite(v))) { fail(); return; }
-    state[a]=asuint(v.x); state[a+1]=asuint(v.y); state[a+2]=asuint(v.z);
+    if(direct)
+    {
+        table[a]=asuint(v.x); table[a+1]=asuint(v.y); table[a+2]=asuint(v.z);
+    }
+    else
+    {
+        state[a]=asuint(v.x); state[a+1]=asuint(v.y); state[a+2]=asuint(v.z);
+    }
 }
 // Stable contact-to-slot permutation. Only indices move. Four mask
 // words per digit are independent of the device's subgroup width.
@@ -792,7 +805,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     }
     if(p.stage==12) { reduceLongRange(i-lane,lane); return; }
     if(p.stage==10) { if(i<p.slots) reduceBody(i); return; }
-    if(p.stage==5) { if(i<p.live) accumulate(i); return; }
+    if(p.stage==5 || p.stage==13) { if(i<p.live) accumulate(i); return; }
     if(i>=rows[2]) return;
     if(p.stage==1) prepare(i);
     else solve(i);

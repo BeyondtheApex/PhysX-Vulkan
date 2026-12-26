@@ -2,6 +2,8 @@
 // Density/solid contact Jacobi pass. Dispatch 0 reads an immutable sorted
 // snapshot. Dispatches 1 and 2 use the alternate set to accumulate into the
 // live solver buffer, preserving previous constraints until validation ends.
+// Private PGS stages 9,11,10 instead own a correction bank from projection
+// through integration. Only an entirely successful generation can publish.
 struct Push
 {
     uint n,groups,materials,stride,limit,row,stage;
@@ -178,12 +180,33 @@ void solve<let singleFluid : int>(uint i,uint live,uint span,uint base,uint tmp,
         if(!all(isfinite(force))) { reject(2,4194304); return; }
         if(k>=first)
         {
-            fluid[tmp+8*n+2*slot]=asuint(force.x);
-            fluid[tmp+8*n+2*slot+1]=asuint(force.y);
+            // k*live+i is unique and never in the index/count region.
+            // Later iterations see these impulses only after a barrier.
+            if(p.stage==9)
+            {
+                contacts[2*slot]=asuint(force.x);
+                contacts[2*slot+1]=asuint(force.y);
+            }
+            else
+            {
+                fluid[tmp+8*n+2*slot]=asuint(force.x);
+                fluid[tmp+8*n+2*slot+1]=asuint(force.y);
+            }
         }
     }
     float4 sum=float4(delta*p.coefficient,weight);
     if(!all(isfinite(sum))) { reject(2,8388608); return; }
+    if(p.stage==9)
+    {
+        // Only reached after density accepted the imported status [1].
+        // That exact +0 addend preserves the original rounded FMA, including
+        // signed zero. The initial flat accumulator is zero from prediction.
+        float scale=1.0f/max(sum.w*p.relaxation,1.0f);
+        float3 accumulated=fma(sum.xyz,scale.xxx,asfloat(fluid[1]).xxx);
+        if(!all(isfinite(accumulated))) { reject(2,16777216); return; }
+        saveFluid(tmp+4*i,float4(accumulated,0.0f));
+        return;
+    }
     saveFluid(tmp+4*i,sum);
     // w is unused in the staged XYZ correction. Stage 2 publishes +0 as
     // before. Each invocation owns the same column through all three stages.
@@ -209,12 +232,14 @@ void updateParticle(uint i,uint live)
     }
     if(i>=live || fluid[0]!=0) return;
     uint a=4*i,n=p.n,d=12*n+a;
-    float4 dp=asfloat(uint4(contacts[d],contacts[d+1],contacts[d+2],contacts[d+3]));
+    float4 dp;
+    if(p.stage==10) dp=loadFluid(4+4*p.groups+8*n+a);
+    else dp=asfloat(uint4(contacts[d],contacts[d+1],contacts[d+2],contacts[d+3]));
     float4 pos=loadState(a);
     if(p.skipPosition==0) pos.xyz+=dp.xyz;
     float4 velocity=fma(dp,p.invDt.xxxx,loadState(4*n+a));
     float4 delta=loadState(d)+dp;
-    if(p.stage==3 || p.stage==7)
+    if(p.stage==3 || p.stage==7 || p.stage==10)
     {
         if(!all(isfinite(pos)) || !all(isfinite(velocity)) || !all(isfinite(delta)))
         {
@@ -228,13 +253,37 @@ void updateParticle(uint i,uint live)
     saveState(a,pos);
     saveState(4*n+a,velocity);
     saveState(d,delta);
-    contacts[d]=0; contacts[d+1]=0; contacts[d+2]=0; contacts[d+3]=0;
+    // Private rows are overwritten by the next solve before use.
+    if(p.stage!=10)
+    {
+        contacts[d]=0; contacts[d+1]=0; contacts[d+2]=0; contacts[d+3]=0;
+    }
 }
 
 [numthreads(128,1,1)]
 void main(uint3 id:SV_DispatchThreadID)
 {
     uint i=id.x+p.row*id.y;
+    if(p.stage==11)
+    {
+        // A failed projection originally bypassed the accumulation pass.
+        // Preserve that error priority, and leave imported errors intact.
+        if(i==0)
+        {
+            uint error=fluid[2];
+            if(error!=0)
+            {
+                if(fluid[0]==0)
+                {
+                    uint projection=error&~16777216u;
+                    fluid[2]=projection;
+                    if(projection!=0) error=projection;
+                }
+                fluid[0]=fluid[0]|error;
+            }
+        }
+        return;
+    }
     if(p.stage==8)
     {
         // Never read and atomically set the same status in one dispatch.
@@ -249,8 +298,8 @@ void main(uint3 id:SV_DispatchThreadID)
     }
     uint n=p.n,live=metadata[0],span=n*p.limit;
     uint base=4+4*p.groups,tmp=base+8*n;
-    if(p.stage>=3 && p.stage!=6) { updateParticle(i,live); return; }
-    if(p.stage==0)
+    if(p.stage>=3 && p.stage!=6 && p.stage!=9) { updateParticle(i,live); return; }
+    if(p.stage==0 || p.stage==9)
     {
         if(fluid[0]!=0 || live>n)
         {
