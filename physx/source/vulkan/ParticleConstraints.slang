@@ -186,10 +186,21 @@ float3 impulse(float2 history,float error,float2 slip,float3 mult,float friction
     precise float2 tangent=df*ratio;
     return float3(change,tangent);
 }
+uint histogram() { return 4+42*p.limit; }
+uint responses() { return histogram()+16*p.tiles; }
 void solve(uint i)
 {
     uint r=4+40*i,id=rows[r+20],j=4*p.nodes+32*rows[r+21];
-    uint group=state[16*p.n+id]&0xfffffu;
+    uint phase=state[16*p.n+id];
+    uint group=phase&0xfffffu;
+    // The fourth angular response word is padding. Mark only the
+    // rigid slots touched by a TGS fluid, never static or link slots.
+    // Bit 22 is PxParticlePhaseFlag::eParticlePhaseFluid.
+    if(p.tgs!=0 && (phase & (1u<<22))!=0 && rows[r+23]==0 && rows[r+21]!=0)
+    {
+        uint ignored;
+        InterlockedOr(rows[responses()+10*rows[r+21]+9],1u,ignored);
+    }
     if(group>=p.groups) { fail(); return; }
     uint mi=data[1+p.n+group];
     if(mi>=p.materials) { fail(); return; }
@@ -266,8 +277,6 @@ void accumulate(uint i)
 // words per digit are independent of the device's subgroup width.
 groupshared uint bins[128];
 uint permutation(uint pass) { return 4+40*p.limit+(pass&1)*p.limit; }
-uint histogram() { return 4+42*p.limit; }
-uint responses() { return histogram()+16*p.tiles; }
 uint slotAt(uint index) { return rows[4+40*index+21]; }
 
 void prefix(uint lane)
@@ -351,6 +360,49 @@ uint lowerBound(uint slot)
 groupshared float3 partialLinear[128];
 groupshared float partialWeight[128];
 groupshared float3 partialAngular[128];
+// Cancellation in the pressure and friction impulses of a dense fluid
+// can feed tiny rigid velocity errors back into the next TGS projection.
+// Keep the FP32 compensation local to each sum. Do not change weights.
+void compensatedAdd(inout float3 total,inout float3 residual,float3 value)
+{
+    precise float3 term=value-residual;
+    precise float3 next=total+term;
+    precise float3 error=(next-total)-term;
+    residual=error;
+    total=next;
+}
+
+void fluidBlock(uint lane,uint base,uint stop,uint indices,uint node,uint tag,uint output)
+{
+    precise float3 l=0,w=0,dl=0,dw=0;
+    for(uint k=base+lane;k<stop;k+=128)
+    {
+        uint r=4+40*rows[indices+k];
+        if(node!=rows[r+22] || tag!=rows[r+23]) fail();
+        compensatedAdd(l,dl,loadRow(r+32).xyz);
+        compensatedAdd(w,dw,loadRow(r+36).xyz);
+    }
+    partialLinear[lane]=l;
+    partialAngular[lane]=w;
+    GroupMemoryBarrierWithGroupSync();
+    for(uint stride=64;stride>0;stride>>=1)
+    {
+        if(lane<stride)
+        {
+            compensatedAdd(l,dl,partialLinear[lane+stride]);
+            compensatedAdd(w,dw,partialAngular[lane+stride]);
+            partialLinear[lane]=l;
+            partialAngular[lane]=w;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if(lane==0)
+    {
+        save(output,float4(l,0));
+        save(output+4,float4(w,0));
+    }
+}
+
 void reduceLongRange(uint tileStart,uint lane)
 {
     if(tileStart>=rows[2]) return;
@@ -369,6 +421,12 @@ void reduceLongRange(uint tileStart,uint lane)
     uint output=histogram()+16*(tileStart>>7);
     for(uint block=(begin&~511u)+512*index;block<end;block+=512*owned)
     {
+        if(rows[a+9]!=0)
+        {
+            fluidBlock(lane,max(begin,block),min(end,block+512),permutationBase,node,tag,output);
+            output+=8;
+            continue;
+        }
         // Eight lanes handle a logical warp, four consecutive rows
         // per lane. Pair backwards from its last participating contact.
         uint base=block+32*(lane>>3);
@@ -545,6 +603,23 @@ void reduceBody(uint slot)
         ang+=spin+w;
         lin.w+=asfloat(rows[a+5]);
     }
+    else if(slot!=0 && rows[a+9]!=0)
+    {
+        precise float3 dl=0,dw=0;
+        precise float3 l=lin.xyz;
+        for(uint k=begin;k<end;++k)
+        {
+            uint r=4+40*rows[permutation(p.pass-1)+k];
+            if(node!=none && (node!=rows[r+22] || tag!=rows[r+23])) { fail(); return; }
+            node=rows[r+22];
+            tag=rows[r+23];
+            float4 v=loadRow(r+32);
+            compensatedAdd(l,dl,v.xyz);
+            compensatedAdd(ang,dw,loadRow(r+36).xyz);
+            lin.w+=v.w;
+        }
+        lin.xyz=l;
+    }
     else if(slot!=0)
     {
         // rigidDeltaAccum.cu computes each segment's inclusive prefix
@@ -622,6 +697,7 @@ void reduceBody(uint slot)
         }
         state[offset+3]=asuint(lin.w);
         state[offset+7]=~node;
+        rows[a+9]=0;
         return;
     }
     // Link impulses have the opposite sign to rigid velocity changes.
@@ -711,6 +787,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
         if(i>=p.slots) return;
         rows[responses()+10*i]=lowerBound(i);
         rows[responses()+10*i+1]=lowerBound(i+1);
+        rows[responses()+10*i+9]=0;
         return;
     }
     if(p.stage==12) { reduceLongRange(i-lane,lane); return; }
