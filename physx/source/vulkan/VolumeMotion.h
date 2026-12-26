@@ -96,10 +96,11 @@ class VolumeMotion final : public ComputePass
         float invStep;
     } ep={};
     static_assert(sizeof(ElasticPush)==88,"Volume elastic layout");
-    void elasticDispatch(PxU32 stage,PxU32 count,PxU32 start);
+    void elasticDispatch(PxU32 stage,PxU32 count,PxU32 start,bool beginPipeline=true);
     bool ready=false,scheduled=false,advanced=false;
     VkCommandBuffer target=VK_NULL_HANDLE;
-    void dispatch(Stage stage,PxU32 count);
+    void dispatch(Stage stage,PxU32 count,bool beginPipeline=true);
+    static bool motionWave(VolumeMotion* const* passes,PxU32 count,Stage stage);
 public:
     explicit VolumeMotion(Context& context):ComputePass(context),elastic(context) {}
     bool init();
@@ -109,6 +110,12 @@ public:
     // TGS position iterations follow step(). Subsequent velocity
     // iterations solve again at the substep dt without advancing time.
     bool solveElastic(bool velocityIteration=false);
+    // Exclusive scene frames only. Each pass must own disjoint state,
+    // work and input buffers, and record on the same command buffer.
+    static bool solveElasticBatch(VolumeMotion* const* passes,PxU32 count,bool velocityIteration);
+    static bool stepBatch(VolumeMotion* const* passes,PxU32 count);
+    static bool applyExternalBatch(VolumeMotion* const* passes,PxU32 count);
+    static bool finalizeBatch(VolumeMotion* const* passes,PxU32 count);
     bool resume(VkCommandBuffer commands,const VolumeTime& time);
     bool step();
     bool applyExternal();

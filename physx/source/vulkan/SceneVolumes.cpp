@@ -328,10 +328,27 @@ struct SceneVolumes::Frame : public PxUserAllocated
         return actor.vulkan().element->update(bounds,summary[0].w);
     }
 
-    bool finalize()
+    // capture() visits each member once. Each selected pass has private
+    // buffers; shared contact and attachment work stays outside the batch.
+    template<typename Select,typename Record>
+    static bool batch(const PxArray<Frame*>& active,Select select,Record record)
     {
-        return pass.finalize() && stress.evaluate(plan.layout()) && pass.report(work,next,report);
+        VolumeMotion* passes[16];
+        PxU32 n=0;
+        for(auto* frame:active)
+        {
+            if(!select(frame)) continue;
+            passes[n++]=&frame->pass;
+            if(n==sizeof(passes)/sizeof(passes[0]))
+            {
+                if(!record(passes,n)) return false;
+                n=0;
+            }
+        }
+        return !n || record(passes,n);
     }
+
+    static bool all(Frame*) { return true; }
 
     bool validate(PxU32& error)
     {
@@ -776,7 +793,15 @@ bool SceneVolumes::iterate(PxU32 i)
     const bool clothStep=!driveParticles && systems && i<pos;
     const bool staged=!clothStep && systems && systems->hasLinks && exchange && activeBridge->hasLinks();
     if(driveParticles && !systems->projectFem(i,staged)) return false;
-    for(auto* frame:frames)
+    if(!anchored && frames.size()>1)
+    {
+        if(i<pos && !Frame::batch(frames,[](Frame* f){ return f->time.positionIterations!=0; },
+                                   VolumeMotion::stepBatch)) return false;
+        if(!Frame::batch(frames,Frame::all,[&](VolumeMotion* const* passes,PxU32 n){
+            return VolumeMotion::solveElasticBatch(passes,n,i>=pos);
+        })) return false;
+    }
+    else for(auto* frame:frames)
     {
         if(i<pos && frame->time.positionIterations && !frame->pass.step()) return false;
         if(!frame->pass.solveElastic(i>=pos)) return false;
@@ -801,24 +826,22 @@ bool SceneVolumes::iterate(PxU32 i)
         pairs->solveRigid(target,bodies.begin(),bodies.size(),anchored);
         if(exchange) activeBridge->apply(staged && !anchorExchange);
     }
-    for(auto* frame:frames)
-    {
-        if((frame->anchors.active() || !shapes.empty()) && !frame->pass.applyExternal()) return false;
-    }
+    if(!Frame::batch(frames,[&](Frame* f){ return f->anchors.active() || !shapes.empty(); },
+                     VolumeMotion::applyExternalBatch)) return false;
     if(hasTetPairs)
     {
         if(!tetPairs->project(target,bodies.begin(),bodies.size())) return false;
-        for(auto* frame:frames)
-            if(!frame->actor.vulkan().tetAttachments.empty() && !frame->pass.applyExternal()) return false;
+        if(!Frame::batch(frames,[](Frame* f){ return !f->actor.vulkan().tetAttachments.empty(); },
+                         VolumeMotion::applyExternalBatch)) return false;
     }
     for(auto* frame:frames) if(!frame->contacts.solve(i==0)) return false;
     if(!edges.empty() && !pairs->solve(target,bodies.begin(),bodies.size(),i==0)) return false;
-    for(auto* frame:frames)
-        if((!edges.empty() || frame->contacts.enabled()) && !frame->pass.applyExternal()) return false;
+    if(!Frame::batch(frames,[&](Frame* f){ return !edges.empty() || f->contacts.enabled(); },
+                     VolumeMotion::applyExternalBatch)) return false;
     if(systems && !systems->fem.empty() && particleContacts->active())
     {
         if(!particleContacts->solve(target,i)) return false;
-        for(auto* frame:frames) if(!frame->pass.applyExternal()) return false;
+        if(!Frame::batch(frames,Frame::all,VolumeMotion::applyExternalBatch)) return false;
     }
     if(driveParticles) systems->applyFem();
     return true;
@@ -828,7 +851,10 @@ bool SceneVolumes::finishIterations()
 {
     if(driveParticles && !systems->finishFem()) return false;
     activeBridge=nullptr;
-    for(auto* frame:frames) if(!frame->finalize()) return false;
+    if(!Frame::batch(frames,Frame::all,VolumeMotion::finalizeBatch)) return false;
+    for(auto* frame:frames)
+        if(!frame->stress.evaluate(frame->plan.layout()) ||
+           !frame->pass.report(frame->work,frame->next,frame->report)) return false;
     // The existing 80-byte report ends in four words: shared status,
     // cross-volume (or isolated self), rigid and particle contact counts.
     auto& report=frames[0]->report;
@@ -927,13 +953,13 @@ bool SceneVolumes::solveSurface(PxU32 i)
     if(surfaceLinks && surfaceLinks->active())
     {
         surfaceLinks->project(target,bodies.begin());
-        for(auto* frame:frames)
-            if(!frame->actor.vulkan().surfaceLinks.empty() && !frame->pass.applyExternal()) return false;
+        if(!Frame::batch(frames,[](Frame* f){ return !f->actor.vulkan().surfaceLinks.empty(); },
+                         VolumeMotion::applyExternalBatch)) return false;
     }
     if(hasSurfaceContacts())
     {
         surfaceContacts->project(target);
-        for(auto* frame:frames) if(!frame->pass.applyExternal()) return false;
+        if(!Frame::batch(frames,Frame::all,VolumeMotion::applyExternalBatch)) return false;
     }
     return true;
 }
