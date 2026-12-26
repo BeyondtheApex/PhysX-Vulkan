@@ -1,0 +1,243 @@
+diff --git a/physx/source/vulkan/ContactChanges.cpp b/physx/source/vulkan/ContactChanges.cpp
+index e8a367f5..83114faa 100644
+--- a/physx/source/vulkan/ContactChanges.cpp
++++ b/physx/source/vulkan/ContactChanges.cpp
+@@ -5,7 +5,7 @@
+ #include <cstddef>
+ 
+ namespace physx { namespace vk {
+-bool ContactChanges::init()
++bool ContactChanges::init(bool primitive)
+ {
+     static_assert(sizeof(PxContactPatch)==64 && sizeof(PxContact)==16 &&
+                   offsetof(PxContactPatch,normal)==16 && offsetof(PxContactPatch,dynamicFriction)==32 &&
+@@ -15,7 +15,7 @@ bool ContactChanges::init()
+     static const PxU32 code[] = {
+ #include "ContactChanges.inl"
+     };
+-    return create(code,sizeof(code),sizeof(Params),4);
++    return create(code,sizeof(code),sizeof(Params),4,primitive ? &eventSet : nullptr);
+ }
+ 
+ void ContactChanges::dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count,PxU32 level,PxU32 parent)
+@@ -50,7 +50,16 @@ void ContactChanges::record(VkCommandBuffer target,const PrimitiveStream& s)
+     scan(target);
+     // Use the scatter barrier to inspect the final bytes, not the input
+     // used to construct them. No further writes to reports in this batch.
+-    if(s.verifyDeviceReports && s.reports) dispatch(target,3,s.pairs,0,0);
++    if(s.hostChanges)
++    {
++        // Reuse the two uint4 bindings. The scatter descriptor set is
++        // referenced by the same command buffer and must not be updated.
++        const Buffer* exportBuffers[]={s.reports,&s.status,s.changes,s.hostChanges};
++        updateBindings(exportBuffers,4,eventSet);
++        bind(target,eventSet);
++        dispatch(target,4,s.pairs,0,0);
++    }
++    else if(s.verifyDeviceReports && s.reports) dispatch(target,3,s.pairs,0,0);
+ }
+ 
+ void ContactChanges::record(VkCommandBuffer target,const MeshStream& s)
+diff --git a/physx/source/vulkan/ContactChanges.h b/physx/source/vulkan/ContactChanges.h
+index 278c3b71..9e61c410 100644
+--- a/physx/source/vulkan/ContactChanges.h
++++ b/physx/source/vulkan/ContactChanges.h
+@@ -17,7 +17,8 @@ class ContactChanges final : public ComputePass
+         PxU32 level,parent,emitReports,reserved;
+     } params = {};
+     explicit ContactChanges(Context& context) : ComputePass(context) {}
+-    bool init();
++    VkDescriptorSet eventSet=VK_NULL_HANDLE;
++    bool init(bool primitive=false);
+     void record(VkCommandBuffer target,const PrimitiveStream& input);
+     void record(VkCommandBuffer target,const MeshStream& input);
+     void recordSdf(VkCommandBuffer target,const Buffer& reports,Buffer& changes,PxU32 managers);
+diff --git a/physx/source/vulkan/ContactChanges.slang b/physx/source/vulkan/ContactChanges.slang
+index 861a9df2..5dd2f33d 100644
+--- a/physx/source/vulkan/ContactChanges.slang
++++ b/physx/source/vulkan/ContactChanges.slang
+@@ -76,20 +76,47 @@ void main(uint3 tid:SV_DispatchThreadID,uint lane:SV_GroupIndex)
+         }
+         return;
+     }
+-    if(p.stage==3) {
+-        // SDK offsets 44 (startContactIndex), 46 (nbContacts), 48
+-        // (internalFlags). The host still checks every compact offset and
+-        // count, including active slot identity and exact total lengths.
+-        if(i==0) packet[7]=0x564b4350u;
++    if(p.stage==3 || p.stage==4) {
++        // Stage 4 binds the finished reports as "contacts" and the host
++        // change shadow as "reports". No validation work is removed.
++        bool exportEvents=p.stage==4;
++        if(i==0) packet[7]=exportEvents ? 0x564b4351u : 0x564b4350u;
+         if(i>=p.pairs) return;
++        if(exportEvents)
++        {
++            // Both ordered lists share a compact prefix of at most 2N
++            // entries. A final odd entry never reads an unused partner.
++            uint total=packet[3];
++            if(total>2*p.pairs) {
++                if(i==0) InterlockedOr(packet[6],4u);
++            } else if(2*i<total) {
++                uint at=8+4*i;
++                uint4 events=uint4(packet[at],packet[at+1],0,0);
++                if(2*i+1<total) events.zw=uint2(packet[at+2],packet[at+3]);
++                reports[2+i]=events;
++            }
++        }
+         uint4 loc=readSum(8+6*p.pairs+4*i);
+         if(loc.w==0) return;
+         if(loc.x>=p.pairs || loc.x>=packet[4]) {
+             InterlockedOr(packet[6],1u);
+             return;
+         }
+-        uint a=reports[4*loc.x+2].w;
+-        uint b=reports[4*loc.x+3].x;
++        uint a,b;
++        if(exportEvents)
++        {
++            // The host checks loc.x and loc.y against the running prefix.
++            // Prove the inverse relation on the final device bytes here.
++            uint at=8+4*p.pairs+2*loc.x;
++            if(packet[at]!=i || packet[at+1]!=loc.y) InterlockedOr(packet[6],8u);
++            a=contacts[4*loc.x+2].w;
++            b=contacts[4*loc.x+3].x;
++        }
++        else
++        {
++            a=reports[4*loc.x+2].w;
++            b=reports[4*loc.x+3].x;
++        }
+         if(((a|b)&65535u)!=0 || ((a>>16)&255u)!=loc.w)
+             InterlockedOr(packet[6],2u);
+         return;
+diff --git a/physx/source/vulkan/ContactEvents.cpp b/physx/source/vulkan/ContactEvents.cpp
+index 6f0e5c5d..abc696a7 100644
+--- a/physx/source/vulkan/ContactEvents.cpp
++++ b/physx/source/vulkan/ContactEvents.cpp
+@@ -22,13 +22,15 @@ PxU32 ContactEvents::initialState(const PxsContactManager& manager,PxI32 touchin
+ 
+ bool ContactEvents::bindReports(const ContactChangeHeader& header,PxU64 bytes,PxU8* reports,PxU64 reportBytes,
+                                PxReal* forces,PxU32 forceCount,PxsContactManagerOutput* outputs,PxU32 pairs,PxU32 pointLimit,
+-                               const PxU32* outputSlots,bool deviceChecked,PxU64 denseImpulseBytes)
++                               const PxU32* outputSlots,bool deviceChecked,PxU64 denseImpulseBytes,bool deviceActive)
+ {
+     static_assert(offsetof(PxsContactManagerOutput,prevPatches)==offsetof(PxsContactManagerOutput,allflagsStart)+3,
+                   "packed manager state");
+     // A missing completion cookie or any device mismatch rejects the
+     // entire packet before publishing a single output pointer.
+-    if(deviceChecked && (bytes<sizeof(header) || header.reserved0 || header.reserved1!=0x564b4350u)) return false;
++    if(deviceActive && !deviceChecked) return false;
++    const PxU32 cookie=deviceActive ? 0x564b4351u : 0x564b4350u;
++    if(deviceChecked && (bytes<sizeof(header) || header.reserved0 || header.reserved1!=cookie)) return false;
+     if(bytes<ContactChanges::dataBytes(pairs) || header.status || header.pairs!=pairs ||
+        header.active>pairs || header.points<header.active || (pointLimit!=2 && pointLimit!=6) || header.points>PxU64(header.active)*pointLimit ||
+        (pairs && (!reports || !outputs || (size_t(reports)&15))) ||
+@@ -56,7 +58,7 @@ bool ContactEvents::bindReports(const ContactChangeHeader& header,PxU64 bytes,Px
+             continue;
+         }
+         if(m.count>pointLimit || m.patch!=patch || patch>=header.active || m.firstPoint!=point ||
+-           active[patch].slot!=i || active[patch].firstPoint!=point ||
++           (!deviceActive && (active[patch].slot!=i || active[patch].firstPoint!=point)) ||
+            m.count>header.points-point || (!deviceChecked && (patches[patch].nbContacts!=m.count ||
+            patches[patch].startContactIndex || patches[patch].internalFlags))) return false;
+         ++patch;
+diff --git a/physx/source/vulkan/ContactEvents.h b/physx/source/vulkan/ContactEvents.h
+index 69591ff3..8ed357b2 100644
+--- a/physx/source/vulkan/ContactEvents.h
++++ b/physx/source/vulkan/ContactEvents.h
+@@ -38,7 +38,8 @@ public:
+     // forces points to the start of this bucket's span, or NULL before solve.
+     static bool bindReports(const ContactChangeHeader& header,PxU64 bytes,PxU8* reports,PxU64 reportBytes,
+                             PxReal* forces,PxU32 forceCount,PxsContactManagerOutput* outputs,PxU32 pairs,PxU32 pointLimit=2,
+-                            const PxU32* outputSlots=NULL,bool deviceChecked=false,PxU64 denseImpulseBytes=0);
++                            const PxU32* outputSlots=NULL,bool deviceChecked=false,PxU64 denseImpulseBytes=0,
++                            bool deviceActive=false);
+     // Validate the complete set before updating any work units. Submit
+     // existing and new buckets in PhysX order. On failure ignore this batch.
+     bool publish(const ContactBucket* buckets,PxU32 size,PxBitMap& changed);
+diff --git a/physx/source/vulkan/PrimitiveNphase.cpp b/physx/source/vulkan/PrimitiveNphase.cpp
+index 26eebb36..d0f7da47 100644
+--- a/physx/source/vulkan/PrimitiveNphase.cpp
++++ b/physx/source/vulkan/PrimitiveNphase.cpp
+@@ -33,14 +33,16 @@ bool PrimitiveNphase::init()
+     return poly.create(polyCode,sizeof(polyCode),sizeof(PrimitiveParams),4) &&
+            hullPcm.create(hullPcmCode,sizeof(hullPcmCode),sizeof(PrimitiveParams),4) &&
+            pcm.create(boxPcmCode,sizeof(boxPcmCode),sizeof(PrimitiveParams),4) &&
+-           create(code,sizeof(code),sizeof(PrimitiveParams),4) && changes.init() &&
++           create(code,sizeof(code),sizeof(PrimitiveParams),4) && changes.init(true) &&
+            boxes.create(boxCode,sizeof(boxCode),sizeof(PrimitiveParams),4);
+ }
+ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
+ {
+-    const Buffer* buffers[]={&s.input,&s.poses,&s.contacts,&s.status,s.changes,s.reports};
++    const Buffer* buffers[]={&s.input,&s.poses,&s.contacts,&s.status,s.changes,s.reports,s.hostChanges};
+     const PxU32 oldPairs=s.remap ? s.previousPairs : s.pairs;
+     if(!target || !s.status.handle || s.status.size<s.statusBytes() || (!s.remap && s.previousPairs) ||
++       (s.hostChanges && (!s.pairs || !s.verifyDeviceReports || !s.reports || !s.hostChanges->mapped ||
++            s.hostChanges->size<ContactChanges::dataBytes(s.pairs))) ||
+        (s.changes && (!s.changes->handle || s.changes->size<ContactChanges::bytes(s.pairs))) ||
+        (s.pointLimit!=2 && s.pointLimit!=6) ||
+        (s.corePairs && (s.pointLimit!=6 || PxU64(s.corePairs)+s.pcmPairs>s.pairs)) ||
+@@ -49,7 +51,7 @@ bool PrimitiveNphase::record(VkCommandBuffer target,const PrimitiveStream& s)
+        (s.previousPcmPairs && (!s.pcmPairs || s.previousPcmPairs>oldPairs ||
+             s.contacts.size<primitiveContactBytes(oldPairs,6,s.previousPcmPairs))) ||
+        (s.reports && (!s.changes || s.reports->size<ContactChanges::reportBytes(s.pairs,s.pointLimit)))) return false;
+-    for(PxU32 i=0;i<4+PxU32(s.changes!=NULL)+PxU32(s.reports!=NULL);++i)
++    for(PxU32 i=0;i<4+PxU32(s.changes!=NULL)+PxU32(s.reports!=NULL)+PxU32(s.hostChanges!=NULL);++i)
+     {
+         if(s.pairs && (!buffers[i]->handle || buffers[i]->size>ctx.properties.limits.maxStorageBufferRange)) return false;
+         for(PxU32 j=0;j<i;++j)
+diff --git a/physx/source/vulkan/PrimitiveNphase.h b/physx/source/vulkan/PrimitiveNphase.h
+index 7fad6c8e..931f6f12 100644
+--- a/physx/source/vulkan/PrimitiveNphase.h
++++ b/physx/source/vulkan/PrimitiveNphase.h
+@@ -33,6 +33,9 @@ struct PrimitiveStream
+     bool averagePoint=false; // GJK output only. PCM retains at most four source points.
+     PxU32 corePairs=0; // Non-plane pairs require a separate GJK/EPA pass.
+     bool verifyDeviceReports=false;
++    // Optional host shadow. The verification dispatch emits the exact
++    // change lists. The caller still copies the header and location map.
++    const Buffer* hostChanges=nullptr;
+     VkDeviceSize contactBytes() const
+     {
+         return primitiveContactBytes(pairs,pointLimit,pcmPairs);
+diff --git a/physx/source/vulkan/SceneDynamics.cpp b/physx/source/vulkan/SceneDynamics.cpp
+index db26a6d3..1baeb909 100644
+--- a/physx/source/vulkan/SceneDynamics.cpp
++++ b/physx/source/vulkan/SceneDynamics.cpp
+@@ -1452,6 +1452,7 @@ bool SceneDynamics::collide(PxU32 existingSize)
+     deviceContacts=false;
+ #endif
+     stream.verifyDeviceReports=deviceContacts;
++    if(deviceContacts) stream.hostChanges=&buffers[Changes];
+     if(!reserve(DeviceReports,primBytes)) return false;
+     const PxU64 contactBytes=stream.contactBytes();
+     Buffer old;
+@@ -1504,7 +1505,16 @@ bool SceneDynamics::collide(PxU32 existingSize)
+         }
+         const VkBufferCopy errorWord={0,0,4},eventsCopy={0,0,ContactChanges::dataBytes(n)};
+         vkCmdCopyBuffer(np.cmd,buffers[NpDeviceStatus].handle,buffers[NpStatus].handle,1,&errorWord);
+-        vkCmdCopyBuffer(np.cmd,buffers[DeviceChanges].handle,buffers[Changes].handle,1,&eventsCopy);
++        if(stream.hostChanges)
++        {
++            // The same submission already wrote the compact event prefix
++            // into Changes. Leave that and the unused active mirror alone.
++            const VkDeviceSize map=ContactChanges::locationOffset(n);
++            const VkBufferCopy copies[]={{0,0,sizeof(ContactChangeHeader)},
++                {map,map,VkDeviceSize(n)*sizeof(ContactLocation)}};
++            vkCmdCopyBuffer(np.cmd,buffers[DeviceChanges].handle,buffers[Changes].handle,2,copies);
++        }
++        else vkCmdCopyBuffer(np.cmd,buffers[DeviceChanges].handle,buffers[Changes].handle,1,&eventsCopy);
+     }
+     ok=ok && np.finish();
+     if(ok && particleMeshes) ok=geometryCache.publish();
+@@ -1530,7 +1540,7 @@ bool SceneDynamics::collide(PxU32 existingSize)
+     if(!ContactEvents::bindReports(header,packets[0].bytes,static_cast<PxU8*>(buffers[Reports].mapped),
+            buffers[Reports].size,dense ? static_cast<PxReal*>(impulse.mapped) : nullptr,dense ? forceSlots() : 0,
+            bucket.outputs,n,pointLimit,dense ? nullptr : primitives.slots.begin(),deviceContacts,
+-           dense ? impulse.size : 0) || !bindMeshes() ||
++           dense ? impulse.size : 0,stream.hostChanges!=nullptr) || !bindMeshes() ||
+        !sdfContacts.bind(bucket.outputs,sdfPairs.slots.begin(),static_cast<PxU8*>(buffers[Reports].mapped)+sdfBase))
+         return false;
+ #if PX_ENABLE_SIM_STATS

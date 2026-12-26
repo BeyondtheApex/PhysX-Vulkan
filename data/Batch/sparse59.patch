@@ -1,0 +1,300 @@
+diff --git a/physx/source/vulkan/SceneContactRead.cpp b/physx/source/vulkan/SceneContactRead.cpp
+index 38e89847..bd1b479c 100644
+--- a/physx/source/vulkan/SceneContactRead.cpp
++++ b/physx/source/vulkan/SceneContactRead.cpp
+@@ -39,7 +39,7 @@ bool SceneContactRead::nextFrame(PxU32 count)
+     return jobs.resize(count);
+ }
+ 
+-// All slots contain one patch. bindReports checked the compact prefix,
++// Slots carry either zero or one patch. bindReports checked the compact prefix,
+ // payload and force extents before publishing the corresponding pointers.
+ // Only a Direct read or a rejected solve needs explicit per-job offsets.
+ void SceneContactRead::expandDense()
+@@ -50,6 +50,14 @@ void SceneContactRead::expandDense()
+     {
+         auto& j=jobs[i];
+         const auto& m=dense[i];
++        if(!m.count)
++        {
++            // capture() would clear the whole job. Force a fresh owner
++            // lookup next frame, including if this slot starts touching.
++            j={};
++            ownersIntact=false;
++            continue;
++        }
+         j.patches=16*m.patch;
+         j.points=16*pairs+4*m.firstPoint;
+         j.forces=m.firstPoint;
+diff --git a/physx/source/vulkan/SceneContactRead.h b/physx/source/vulkan/SceneContactRead.h
+index 2f0b0562..ca23cab3 100644
+--- a/physx/source/vulkan/SceneContactRead.h
++++ b/physx/source/vulkan/SceneContactRead.h
+@@ -19,6 +19,7 @@ class SceneContactRead final
+     // nextFrame() releases this view before any resize or new submission.
+     const ContactLocation* dense=nullptr;
+     PxU32 frictionBase=0;
++    bool ownersIntact=false;
+     void expandDense();
+     bool hasModified=false;
+     PxU64 revision=1;
+@@ -48,8 +49,10 @@ public:
+         j.actors[0]=actor0;
+         j.actors[1]=actor1;
+     }
++    bool canReuseOwners() const { return ownersIntact; }
+     void commitDense(const ContactLocation* map,PxU32 base)
+     {
++        ownersIntact=true;
+         dense=map;
+         frictionBase=base;
+     }
+diff --git a/physx/source/vulkan/SceneDynamics.cpp b/physx/source/vulkan/SceneDynamics.cpp
+index 58cf0c00..910458f5 100644
+--- a/physx/source/vulkan/SceneDynamics.cpp
++++ b/physx/source/vulkan/SceneDynamics.cpp
+@@ -200,7 +200,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
+         PxArray<PxU8> used;
+         PxU32 pairs=0,host=0,shapes=0,points=0,pcm=0;
+         PxU32 flags=0,edges=0,endpoints=0;
+-        bool denseOwners=false;
++        bool compactOwners=false;
+         std::atomic<bool> dirty{true};
+         static Key key(const PxcNpWorkUnit& u,const ScenePoses& poses)
+         {
+@@ -1088,11 +1088,12 @@ bool SceneDynamics::collide(PxU32 existingSize)
+     routeProof=RouteProof::Empty;
+     // Only appendContactManagers extends the live list. Refresh and
+     // removal shrink it. An empty append with unchanged length proves
+-    // the previous dense owner list survived. Owners are immutable for
++    // the previous compact owner list survived. Owners are immutable for
+     // that registration. Invalidated body and shape samples also prevent
+     // reuse. Never reuse counts, flags, locations or solver writeback.
+-    const bool keepOwners=owners && order.denseOwners && bodySamplesValid.load(std::memory_order_relaxed);
+-    order.denseOwners=false;
++    const bool keepOwners=owners && order.compactOwners && contactReader.canReuseOwners() &&
++                          bodySamplesValid.load(std::memory_order_relaxed);
++    order.compactOwners=false;
+     if(!contactReader.nextFrame(bucket.count)) return false;
+     deviceForceWord=PX_MAX_U32;
+     deviceContacts=false;
+@@ -1106,8 +1107,8 @@ bool SceneDynamics::collide(PxU32 existingSize)
+     PxU64 instances=0;
+     bool hasHulls=false;
+     const PxU32 poseLimit=PxMin(bounds.size(),ll.getTransformCache().getTotalSize());
+-    // Seed was produced after a successful one-to-one solve. The last
+-    // dense classification also proved identity remap, ownership, both
++    // Seed refers to one manager per primitive and at most one lane
++    // per manager. The previous compact classification also proved identity remap, ownership, both
+     // endpoints and history. While this registration survives, a change
+     // to a seeded edge binding requires unregister/refresh of that pair.
+     // Partition membership is still validated independently in solve().
+@@ -1144,7 +1145,8 @@ bool SceneDynamics::collide(PxU32 existingSize)
+                (u.mFlags&(F::eMODIFIABLE_CONTACT|F::eARTICULATION_BODY0|F::eARTICULATION_BODY1)) ||
+                a>=poseLimit || b>=poseLimit || a!=(k.first>>2) || b!=(k.second>>2) ||
+                PxU32(u.getGeomType0())!=(k.first&3u) || PxU32(u.getGeomType1())!=(k.second&3u) ||
+-               firstSolver[i]!=i || primitives.slots[i]!=i || old.contact!=i+1 || old.friction!=i+1 ||
++               firstSolver[i]!=i || primitives.slots[i]!=i || old.contact!=i+1 ||
++               old.friction!=(key.uid==PX_MAX_U32 ? 0u : i+1) ||
+                std::memcmp(&key,&current,sizeof(key)) || PxsContactManagerBase::computeIndexFromId(u.mNpIndex)!=i ||
+                e>=mIslandManager.getNbEdgeHandles() || PxU64(e)*2+1>=ends.size() ||
+                mIslandManager.getContactManager(e)!=cm ||
+@@ -1206,8 +1208,10 @@ bool SceneDynamics::collide(PxU32 existingSize)
+                 // partition update certifies no graph writes. NP identity
+                 // also excludes a new/pending manager. The graph owner is
+                 // checked immediately below for every dense manager.
+-                routed &= old.friction==i+1 && PxsContactManagerBase::computeIndexFromId(u.mNpIndex)==i &&
+-                          edge<mIslandManager.getNbEdgeHandles();
++                if(routed)
++                    routed=old.friction==(routeKeys[i].uid==PX_MAX_U32 ? 0u : i+1) &&
++                           PxsContactManagerBase::computeIndexFromId(u.mNpIndex)==i &&
++                           edge<mIslandManager.getNbEdgeHandles();
+                 owners=!(u.mFlags&(Flags::eARTICULATION_BODY0|Flags::eARTICULATION_BODY1)) &&
+                        PxU64(edge)*2+1<ends.size() && mIslandManager.getContactManager(edge)==cm;
+                 if(owners)
+@@ -1591,9 +1595,14 @@ bool SceneDynamics::collide(PxU32 existingSize)
+     // mapping between classification and capture. Do not grow the impulse
+     // allocation until the normal point in the transaction.
+     const auto& impulse=buffers[Impulses];
+-    const bool dense=owners && retained && deviceContacts && header.active==n &&
++    const bool compact=owners && retained && deviceContacts &&
+         impulse.mapped && impulse.handle && impulse.size>=impulseBytes(0,0) &&
+         solverSlots()==n && PxU64(n)*pointLimit==forceSlots();
++    const bool dense=compact && header.active==n;
++    // A seed owns one lane for each previously touching manager. A
++    // change in count invalidates replay, but equal counts alone do
++    // not establish that the same managers are still touching.
++    routed=routed && compact && laneIds[historyIndex].size()==header.active;
+     if(!ContactEvents::bindReports(header,packets[0].bytes,static_cast<PxU8*>(buffers[Reports].mapped),
+            buffers[Reports].size,dense ? static_cast<PxReal*>(impulse.mapped) : nullptr,dense ? forceSlots() : 0,
+            bucket.outputs,n,pointLimit,dense ? nullptr : primitives.slots.begin(),deviceContacts,
+@@ -1644,7 +1653,29 @@ bool SceneDynamics::collide(PxU32 existingSize)
+         }
+     }
+     thread->mMaxPatches=0;
+-    if(dense)
++    if(compact && !dense)
++    {
++        // The retained inputs have identity slots; bindReports verified
++        // all active offsets and empty sentinels. Materializing an empty
++        // entry on later Direct access breaks ownership for the next pass.
++        thread->mMaxPatches=header.active ? 1 : 0;
++        for(PxU32 i=0;i<n;++i)
++        {
++            auto& out=bucket.outputs[i];
++            const bool touching=locations[i].count!=0;
++            if(routed && touching!=(routeKeys[i].uid!=PX_MAX_U32)) routed=false;
++            out.contactForces=touching ? forces+locations[i].firstPoint : NULL;
++            out.frictionPatches=touching ? reinterpret_cast<PxU8*>(forces+forceCount+13*i) : NULL;
++            if(!touching) History{i+1,0}.write(out);
++#if PX_ENABLE_SIM_STATS
++            const PxU32 a=order.keys[i].first&3u,b=order.keys[i].second&3u;
++            ++thread->mDiscreteContactPairs[PxMin(a,b)][PxMax(a,b)];
++            thread->mNbDiscreteContactPairsWithContacts+=PxU32(touching);
++#endif
++        }
++        contactReader.commitDense(locations,forceCount);
++    }
++    else if(dense)
+     {
+         // bindReports proved one patch for every manager. History.contact
+         // was checked against i+1 during classification; no empty patch
+@@ -1708,15 +1739,14 @@ bool SceneDynamics::collide(PxU32 existingSize)
+         order.flags=combinedFlags;
+         order.edges=mIslandManager.getNbEdgeHandles();
+         order.endpoints=islands.mCpuData.mEdgeNodeIndices.size();
+-        order.denseOwners=dense;
++        order.compactOwners=compact;
+         order.pairs=n;
+     }
+     previousPairs=n;
+     previousPcmPairs=stream.pcmPairs;
+-    // dense requires all owners, no modification, firstSolver[i] and
+-    // primitives.slots[i] equal to i, and a validated single patch per
+-    // output. bindReports and commitDense do not rewrite history.
+-    if(ok && dense && routed) routeProof=RouteProof::Dense;
++    // The identity proof now covers the exact active set, including
++    // every empty slot. Owner continuity alone is never a route proof.
++    if(ok && routed) routeProof=RouteProof::Dense;
+     return ok;
+ }
+ 
+@@ -2369,9 +2399,45 @@ bool SceneDynamics::solve()
+     // writeback and the CPU owner commit independent of route replay.
+     bool saveRoutes=packed && retainedSlots && deviceContacts &&
+                     (sceneBodies.deviceMotion() || (stableMirror && !reportAccelerations)) &&
+-                    entries==bucket.count && entries==primitives.size() && previous.size()==entries &&
++                    entries<=bucket.count && bucket.count==primitives.size() && previous.size()==bucket.count &&
+                     indexCount==entries && inputManifoldBytes<=buffers[Source].size-sourceBytes;
+-    bool replay=saveRoutes && samePartition && priorRouteOffset==sourceBytes && routeKeys.size()==entries;
++    bool replay=saveRoutes && samePartition && priorRouteOffset==sourceBytes && routeKeys.size()==bucket.count;
++    // Keys and Lanes follow the registered manager order. Packets and
++    // lane IDs follow the order of live patches, with no hole padding.
++    // A missing partition on a touching row is never an empty row.
++    const PxU32 routeEdgeLimit=PxMin(mIslandManager.getNbEdgeHandles(),graph.mFirstPartitionEdges.size());
++    const auto routeIdentity=[&](PxU32 i,PxU32 ordinal,bool compare)
++    {
++        using F=PxcNpWorkUnitFlag;
++        using Id=PxsContactManagerBase;
++        const auto& out=bucket.outputs[i];
++        const auto& u=bucket.managers[i]->getWorkUnit();
++        const auto h=History::read(out);
++        const auto& old=previous[i];
++        if(firstSolver[i]!=i || primitives.slots[i]!=i || h.contact!=i+1 || old.threshold!=NoEvent ||
++           (u.mNpIndex&Id::NEW_CONTACT_MANAGER_MASK) || Id::computeBucketIndexFromId(u.mNpIndex) ||
++           Id::computeIndexFromId(u.mNpIndex)!=i ||
++           (u.mFlags&(F::eDISABLE_RESPONSE|F::eFORCE_THRESHOLD|F::eMODIFIABLE_CONTACT|
++                      F::eARTICULATION_BODY0|F::eARTICULATION_BODY1)) ||
++           u.mEdgeIndex>=routeEdgeLimit || mIslandManager.getContactManager(u.mEdgeIndex)!=bucket.managers[i])
++            return false;
++        const auto* edge=graph.getFirstPartitionEdge(u.mEdgeIndex);
++        PxU32 uid=PX_MAX_U32;
++        if(out.nbPatches)
++        {
++            if(out.nbPatches!=1 || !out.nbContacts || ordinal>=entries || h.friction!=i+1 ||
++               old.first!=ordinal || old.count!=1 || !edge || edge->mNextPatch ||
++               edge->isArticulation0() || edge->isArticulation1() || edge->getEdgeIndex()!=u.mEdgeIndex ||
++               edge->mUniqueIndex==PX_MAX_U32 || !partition.retains(edge,edge->mUniqueIndex,u.mNpIndex))
++                return false;
++            uid=edge->mUniqueIndex;
++        }
++        else if(out.nbContacts || h.friction || old.first || old.count || edge) return false;
++        const auto current=RouteKey::make(u,uid);
++        if(compare) return !std::memcmp(&routeKeys[i],&current,sizeof(current));
++        routeKeys[i]=current;
++        return true;
++    };
+     // The partition proof rejects all topology changes, including
+     // deactivation, edge destruction, patch refresh and link transitions.
+     // Keep an independent oracle in debug/checked builds.
+@@ -2382,22 +2448,17 @@ bool SceneDynamics::solve()
+     if(replay && !denseRoutes)
+ #endif
+     {
+-        const PxU32 edgeLimit=PxMin(mIslandManager.getNbEdgeHandles(),graph.mFirstPartitionEdges.size());
+-        for(PxU32 i=0;i<entries;++i)
++        PxU32 ordinal=0;
++        for(PxU32 i=0;i<bucket.count;++i)
+         {
+-            const auto& out=bucket.outputs[i];
+-            const auto& u=bucket.managers[i]->getWorkUnit();
+-            const auto& key=routeKeys[i];
+-            const auto current=RouteKey::make(u,key.uid);
+-            if(out.nbPatches!=1 || History::read(out).friction!=i+1 || firstSolver[i]!=i ||
+-               primitives.slots[i]!=i || std::memcmp(&key,&current,sizeof(key)) ||
+-               key.edge>=edgeLimit || !partition.retains(graph.getFirstPartitionEdge(key.edge),key.uid,key.np) ||
+-               mIslandManager.getContactManager(key.edge)!=bucket.managers[i])
++            if(!routeIdentity(i,ordinal,true))
+             {
+                 replay=false;
+                 break;
+             }
++            ordinal+=PxU32(bucket.outputs[i].nbPatches!=0);
+         }
++        replay=replay && ordinal==entries;
+     }
+ #if PX_CHECKED || PX_DEBUG
+     if(expectedReplay && !replay)
+@@ -2408,20 +2469,21 @@ bool SceneDynamics::solve()
+ #endif
+     if(replay)
+     {
+-        // The seed required identity histories and no thresholds. Keep
++        // The seed required unchanged occupancy and no thresholds. Keep
+         // this mapping but gather a new, validated GPU permutation below.
+         used=laneCount=entries;
+-        PxMemCopy(next.begin(),previous.begin(),size_t(entries)*sizeof(Lanes));
++        PxMemCopy(next.begin(),previous.begin(),size_t(bucket.count)*sizeof(Lanes));
+     }
+     else
+     {
+-        if(saveRoutes && !routeKeys.resize(entries)) saveRoutes=false;
++        if(saveRoutes && !routeKeys.resize(bucket.count)) saveRoutes=false;
+         if(bucket.count) PxMemZero(next.begin(),size_t(bucket.count)*sizeof(Lanes));
+     }
+     if(!replay) for(PxU32 i=0;i<bucket.count;++i)
+     {
+         const PxcNpWorkUnit& u=bucket.managers[i]->getWorkUnit();
+         const auto& out=bucket.outputs[i];
++        if(saveRoutes) saveRoutes=used==laneCount && routeIdentity(i,used,false);
+         if(!out.nbPatches || (u.mFlags&PxcNpWorkUnitFlag::eDISABLE_RESPONSE)) continue;
+         if(u.mEdgeIndex>=graph.mFirstPartitionEdges.size()) return false;
+         const PartitionEdge* edge=graph.getFirstPartitionEdge(u.mEdgeIndex);
+@@ -2448,16 +2510,7 @@ bool SceneDynamics::solve()
+             if(!modified && !field) used+=patchCount;
+         }
+         else if(!modified) (field?linkFields:linkPrimitives)+=patchCount;
+-        if(saveRoutes)
+-        {
+-            saveRoutes=at==i && patchCount==1 && !link && !modified && !isMesh &&
+-                       first==i && primitives.slots[i]==i && h.friction==i+1 &&
+-                       previous[i].first==i && previous[i].count==1 &&
+-                       !(u.mFlags&PxcNpWorkUnitFlag::eFORCE_THRESHOLD) &&
+-                       u.mEdgeIndex<mIslandManager.getNbEdgeHandles() &&
+-                       edge->getEdgeIndex()==u.mEdgeIndex && mIslandManager.getContactManager(u.mEdgeIndex)==bucket.managers[i];
+-            if(saveRoutes) routeKeys[i]=RouteKey::make(u,edge->mUniqueIndex);
+-        }
++        if(saveRoutes) saveRoutes=at==laneCount && patchCount==1 && !link && !modified && !isMesh;
+         next[i].first=laneCount;
+         next[i].count=patchCount;
+         laneCount+=patchCount;

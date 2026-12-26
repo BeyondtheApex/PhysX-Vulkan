@@ -1,0 +1,186 @@
+diff --git a/physx/source/vulkan/ParticleDensity.cpp b/physx/source/vulkan/ParticleDensity.cpp
+index 082db9b8..ae2c8b77 100644
+--- a/physx/source/vulkan/ParticleDensity.cpp
++++ b/physx/source/vulkan/ParticleDensity.cpp
+@@ -127,7 +127,18 @@ bool ParticleDensity::beginIterations(VkCommandBuffer target,const ParticleGrid&
+     static const PxU32 code[]={
+ #include "ParticleSolve.inl"
+     };
+-    if(!solver.pipeline && !solver.create(code,sizeof(code),sizeof(SolvePush),4,alternate,2)) return false;
++    static const PxU32 wideCode[]={
++#include "ParticleSolveVector.inl"
++    };
++    // A 17*N-word external view may end partway through a vector. Keep
++    // scalar access for all such callers. The private sorted grid contains
++    // phase[N], inverse[N] and further complete banks through word 20*N.
++    const bool wide=it.transient && motion && neighborhood.implicitFluidForces && ordered.size>=80*n;
++    auto& solver=wide ? vectorSolve : scalarSolve;
++    auto& alternate=solver.alternate;
++    if(!solver.pipeline && !solver.create(wide ? wideCode : code,wide ? sizeof(wideCode) : sizeof(code),
++                                         sizeof(SolvePush),4,alternate,2)) return false;
++    wideState=wide;
+     const PxU32 corrections=4+4*g.groups+12*g.capacity;
+     if(motion && (!it.updates || motion->dt!=it.dt || it.positions>it.updates || motion->positionIterations>it.updates ||
+        ((g.flags&ParticleGrid::eTGS)!=0)!=(motion->positionIterations!=0) ||
+@@ -166,6 +177,8 @@ bool ParticleDensity::beginIterations(VkCommandBuffer target,const ParticleGrid&
+ bool ParticleDensity::iterate(VkCommandBuffer target,const ParticleGrid& g,const ParticleFluid& f,
+     const ParticleIteration& it,const ParticleMotion* motion,PxU32 i,ParticleConstraints* constraints,bool defer,bool transient)
+ {
++    auto& solver=wideState ? vectorSolve : scalarSolve;
++    auto& alternate=solver.alternate;
+     SolvePush& p=solveParams;
+     const PxU32 width=p.row/128,rows=(g.capacity+p.row-1)/p.row;
+     VkMemoryBarrier b={};
+@@ -217,6 +230,8 @@ bool ParticleDensity::iterate(VkCommandBuffer target,const ParticleGrid& g,const
+ // particle and rigid projections. Consume and clear it only once.
+ void ParticleDensity::apply(VkCommandBuffer target,const ParticleGrid& g)
+ {
++    auto& solver=wideState ? vectorSolve : scalarSolve;
++    auto& alternate=solver.alternate;
+     SolvePush& p=solveParams;
+     solver.bind(target,alternate[1]);
+     for(p.stage=3;p.stage<5;++p.stage)
+diff --git a/physx/source/vulkan/ParticleDensity.h b/physx/source/vulkan/ParticleDensity.h
+index 01cba0bd..977658b1 100644
+--- a/physx/source/vulkan/ParticleDensity.h
++++ b/physx/source/vulkan/ParticleDensity.h
+@@ -46,16 +46,21 @@ class ParticleDensity : public ComputePass
+                  const ParticleMotion*,PxU32,ParticleConstraints*,bool defer=false,bool transient=false);
+     void apply(VkCommandBuffer,const ParticleGrid&);
+     bool endIterations(const ParticleGrid&,const ParticleMotion*);
+-    ComputePass solver,spin;
++    struct SolvePass : ComputePass
++    {
++        VkDescriptorSet alternate[2]={};
++        explicit SolvePass(Context& c) : ComputePass(c) {}
++    } scalarSolve,vectorSolve;
++    bool wideState=false;
++    ComputePass spin;
+     ParticleFrame frame;
+-    VkDescriptorSet alternate[2]={};
+     void dispatchDensity(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,PxU32,bool classify=false,bool transient=false);
+     bool prepareDensity(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,const Buffer&,const Buffer&,
+                         const Buffer&,const ParticlePredict::Neighborhood&,const Buffer&);
+     bool validate(const ParticleGrid&,const ParticleFluid&,const Buffer&,const Buffer&,
+                   const ParticlePredict::Neighborhood&,const Buffer&,const Buffer*) const;
+ public:
+-    explicit ParticleDensity(Context& ctx_) : ComputePass(ctx_),solver(ctx_),spin(ctx_),frame(ctx_) {}
++    explicit ParticleDensity(Context& ctx_) : ComputePass(ctx_),scalarSolve(ctx_),vectorSolve(ctx_),spin(ctx_),frame(ctx_) {}
+     bool init();
+     bool record(VkCommandBuffer target,const ParticleGrid&,const ParticleFluid&,
+                 const Buffer& ordered,const Buffer& metadata,const Buffer& upstream,
+diff --git a/physx/source/vulkan/ParticleSolve.slang b/physx/source/vulkan/ParticleSolve.slang
+index e7972474..5394f2bf 100644
+--- a/physx/source/vulkan/ParticleSolve.slang
++++ b/physx/source/vulkan/ParticleSolve.slang
+@@ -11,7 +11,14 @@ struct Push
+     uint skipPosition,implicitFluidForces;
+ };
+ [[vk::push_constant]] ConstantBuffer<Push> p;
++#if defined(PX_PARTICLE_VECTOR_STATE)
++// Ordered private grids have full 16-byte rows and initialized inverse
++// indices after the scalar phase bank. The flat alternate is exactly 4*N
++// vectors; it is never read as a phase table.
++[[vk::binding(0,0)]] RWStructuredBuffer<uint4> state;
++#else
+ [[vk::binding(0,0)]] RWStructuredBuffer<uint> state;
++#endif
+ [[vk::binding(1,0)]] StructuredBuffer<uint> metadata;
+ [[vk::binding(2,0)]] RWStructuredBuffer<uint> contacts;
+ [[vk::binding(3,0)]] RWStructuredBuffer<uint> fluid;
+@@ -27,7 +34,19 @@ float dot3(float3 a,float3 b)
+ }
+ float4 loadState(uint a)
+ {
++#if defined(PX_PARTICLE_VECTOR_STATE)
++    return asfloat(state[a>>2]);
++#else
+     return asfloat(uint4(state[a],state[a+1],state[a+2],state[a+3]));
++#endif
++}
++uint phaseAt(uint i)
++{
++#if defined(PX_PARTICLE_VECTOR_STATE)
++    return state[4*p.n+(i>>2)][i&3u];
++#else
++    return state[16*p.n+i];
++#endif
+ }
+ float4 loadFluid(uint a)
+ {
+@@ -91,7 +110,7 @@ void solve<let singleFluid : int>(uint i,uint live,uint span,uint base,uint tmp,
+             lambdaJ=asfloat(fluid[base+6*n+j]);
+             if(readNormal) normalJ=loadFluid(base+4*j).xyz;
+         }
+-        uint other=singleFluid!=0?phase:state[16*n+j];
++        uint other=singleFluid!=0?phase:phaseAt(j);
+         float3 diff=xi.xyz-xj.xyz;
+         float d2=dot3(diff,diff);
+         bool fluidPair=singleFluid!=0 || (phase&other&0x400000u)!=0;
+@@ -218,7 +237,11 @@ void solve<let singleFluid : int>(uint i,uint live,uint span,uint base,uint tmp,
+ void saveState(uint a,float4 value)
+ {
+     uint4 u=asuint(value);
++#if defined(PX_PARTICLE_VECTOR_STATE)
++    state[a>>2]=u;
++#else
+     state[a]=u.x; state[a+1]=u.y; state[a+2]=u.z; state[a+3]=u.w;
++#endif
+ }
+ 
+ // In the update set, binding 0 is the sorted snapshot and binding 2
+@@ -307,7 +330,7 @@ void main(uint3 id:SV_DispatchThreadID)
+             return;
+         }
+         if(i>=live) return;
+-        uint phase=state[16*n+i];
++        uint phase=phaseAt(i);
+         // Density's existing dispatch barriers publish the phase reduction.
+         // The external-table path must still read and check explicit impulses.
+         if(p.implicitFluidForces!=0 && fluid[3]==0 && (phase&0x400000u)!=0)
+@@ -341,8 +364,12 @@ void main(uint3 id:SV_DispatchThreadID)
+         xyz=uint3(fluid[src],fluid[src+1],fluid[src+2]);
+     }
+     uint dst=12*n+4*i;
++#if defined(PX_PARTICLE_VECTOR_STATE)
++    state[dst>>2]=uint4(xyz,0u);
++#else
+     state[dst]=xyz.x; state[dst+1]=xyz.y; state[dst+2]=xyz.z;
+     state[dst+3]=0;
++#endif
+     uint count=contacts[3*span+i];
+     uint first=fluid[src+3];
+     for(uint k=first;k<count;++k)
+diff --git a/physx/source/vulkan/Vulkan.cmake b/physx/source/vulkan/Vulkan.cmake
+index eef84e1d..e4de1fa3 100644
+--- a/physx/source/vulkan/Vulkan.cmake
++++ b/physx/source/vulkan/Vulkan.cmake
+@@ -224,14 +224,18 @@ function(px_compile_compute name)
+     if(name STREQUAL "VolumeElastic")
+         list(APPEND includes "${_vk_src}/VolumeVoxel.slangh")
+     endif()
++    set(shader_source "${_vk_src}/${name}.slang")
++    if(name STREQUAL "ParticleSolveVector")
++        set(shader_source "${_vk_src}/ParticleSolve.slang")
++    endif()
+     set(spv "${_vk_gen}/${name}.spv")
+     set(header "${_vk_gen}/${name}.inl")
+     add_custom_command(OUTPUT "${header}" BYPRODUCTS "${spv}"
+-        COMMAND "${PX_SLANGC}" "${_vk_src}/${name}.slang" -entry main -stage compute
++        COMMAND "${PX_SLANGC}" "${shader_source}" -entry main -stage compute
+             -target spirv -profile spirv_1_5 -fp-mode precise ${ARGN} -o "${spv}"
+         COMMAND "${PX_SPIRV_VAL}" --target-env vulkan1.2 "${spv}"
+         COMMAND "${CMAKE_COMMAND}" "-DINPUT=${spv}" "-DOUTPUT=${header}" -P "${_vk_src}/Embed.cmake"
+-        DEPENDS "${_vk_src}/${name}.slang" ${includes} "${_vk_src}/Embed.cmake" "${PX_SLANGC}" "${PX_SPIRV_VAL}"
++        DEPENDS "${shader_source}" ${includes} "${_vk_src}/Embed.cmake" "${PX_SLANGC}" "${PX_SPIRV_VAL}"
+         VERBATIM)
+     add_custom_target(PhysXVulkan${name} DEPENDS "${header}")
+     add_dependencies(PhysX PhysXVulkan${name})
+@@ -305,6 +309,7 @@ px_compile_compute(SceneArticulationWrite -emit-spirv-via-glsl -capability GLSL_
+ px_compile_compute(ParticleNeighbors -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
+ px_compile_compute(ParticleDensity -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
+ px_compile_compute(ParticleSolve -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
++px_compile_compute(ParticleSolveVector -DPX_PARTICLE_VECTOR_STATE=1 -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
+ target_sources(PhysX PRIVATE "${_vk_src}/ParticleDensity.cpp")
+ px_compile_compute(ParticleFrame -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
+ px_compile_compute(ParticleVorticity -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)

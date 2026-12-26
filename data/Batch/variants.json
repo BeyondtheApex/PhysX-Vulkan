@@ -1,0 +1,44 @@
+{
+  "merge57": {
+    "physx_tree": "860cc2568313b93b324db6a73feb9c38bdd65c40",
+    "base": "4ad177168fd41b198304c0095fed57febbe1b21c"
+  },
+  "fluid55": {
+    "physx_tree": "587c936675e8d024308b8ec1cede4616e980ae44",
+    "base": "043d3408e0fe757429e202caf1cc178c2806c313"
+  },
+  "union69": {
+    "physx_tree": "189180800c72a7eff308f4cf68d3e351ac0afbdc",
+    "base": "67d1ccd458186f8ad1f1c5bb07d4cf8c33819515"
+  },
+  "sparse59": {
+    "physx_tree": "3dfe511fd6eb6fb5d2e1c784f62ffcf13cf31683",
+    "base": "4ad177168fd41b198304c0095fed57febbe1b21c",
+    "sha256": "28ce2cfbd99227ed717fe446ca6ac3ec1affd65338f3c0047d4dbc65263bc4cf"
+  },
+  "fluid61": {
+    "physx_tree": "d25ffa6f847f47644fd290fcf837e212fc4a4af4",
+    "base": "043d3408e0fe757429e202caf1cc178c2806c313",
+    "sha256": "5b7e2b769da7651dbea56c0868cf966054031c2f54fffa74e9e03efd0d2366c1"
+  },
+  "reduce64": {
+    "physx_tree": "d0b17599be611444f9375df6380a673b782bef91",
+    "base": "89cc79bd14f1e1fe8383c3ef4e688fe4ce28cb34",
+    "sha256": "622b62ad7fffb08b879c2d61cd27b5a2cbe02b8bc44978f357f16640e59be390"
+  },
+  "frame66": {
+    "physx_tree": "49a870bae7b9683b90d1d33fd66c40d0f86ff926",
+    "base": "89cc79bd14f1e1fe8383c3ef4e688fe4ce28cb34",
+    "sha256": "b1a4fc180aab26bbedb187942f9e9a12d06bd9f041cad7a6e4eca5a08d5c3492"
+  },
+  "planes67": {
+    "physx_tree": "c4602b73a45810ce4b3d96d79cd251612b877a10",
+    "base": "89cc79bd14f1e1fe8383c3ef4e688fe4ce28cb34",
+    "sha256": "8fa9695b41fed33927cd741b8e532f6dd57a6799f7fb7d08053fc8a0856a1acd"
+  },
+  "packet68": {
+    "physx_tree": "a27fbfd7b9d7126735cad86a9543e014a9c3e204",
+    "base": "89cc79bd14f1e1fe8383c3ef4e688fe4ce28cb34",
+    "sha256": "074eb35017241967cb793980f2ebb183b4889af2e3d3e38fd92ca09746adf268"
+  }
+}
