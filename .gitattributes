@@ -1,0 +1,4 @@
+/README.md text eol=lf
+/.gitignore text eol=lf
+/amd/* text eol=lf
+/data/* text eol=lf
