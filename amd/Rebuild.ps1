@@ -148,6 +148,11 @@ try:
     rc=launch('run',[pwsh,'-NoProfile','-File',original,'-Workspace',work,'-Toolset',toolset,
                      '-OutputRoot',out/'run','-VulkanOnly','-OfflineReference',refs])
     inspect(v)
+    if info['complete']:
+        binary,=list((build/'lib/bin').glob('*/release/PhysX_64.dll'))
+        info['native_dll_sha256']={k:digest(binary.parent/k) for k in v['PROGRAMS'] if k.endswith('.dll')}
+        require(len(info['native_dll_sha256'])==4,'unexpected runtime set')
+        save()
     code=rc
     if not info['complete']:
         info['errors'].append('Incomplete native logs, validation markers or multiple GPUs')

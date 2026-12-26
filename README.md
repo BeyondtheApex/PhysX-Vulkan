@@ -72,6 +72,18 @@ Run from the main checkout after the verify step. Use a new output path outside 
 pwsh -NoProfile -File amd/Rebuild.ps1 -OfflineReference results/verify -OutputRoot ../physx-rebuild-01
 ```
 
+### Compare a local build / 对照本地构建
+
+[本地性能对照](amd/MeasureBuild.zh-CN.md) · [MeasureBuild.py](amd/MeasureBuild.py)
+
+Use the same clients with the local and preview DLLs. The local build must have complete regression records. A strict failure remains visible even when timings are complete.
+
+使用上面两个步骤的输出。可将 `--base 89cc79b` 换成 `--base m210`，正式计时用 `--mode full`。本机两套运行库都使用 Vulkan。
+
+```powershell
+python -IB amd/MeasureBuild.py --verified results/verify --build ../physx-rebuild-01 --base 89cc79b --mode quick --device 0 --out results/local-01
+```
+
 ## Git
 
 |Branch|用途 / Purpose|
