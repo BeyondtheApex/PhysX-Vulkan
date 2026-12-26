@@ -26,11 +26,11 @@ void setup(uint base,uint n,uint first)
     work[base+6]=1;
     work[base+7]=first;
     // Until stage 3 publishes the level counts and clears the pad, use
-    // words 8..10 and 9..11 as read-only indirect commands. At most four
+    // words 8..10 and 9..11 as read-only indirect commands. At most 48
     // ordinary groups: (n,1,1,0) runs n teams and disables ordinary Z.
     // Otherwise (0,width,height,1) disables team X. Every dimension
     // stays within 65535. The separate edit and scan commands are intact.
-    bool cooperative=groups<=4;
+    bool cooperative=groups<=48;
     work[base+8]=cooperative ? n : 0;
     work[base+9]=cooperative ? 1 : width;
     work[base+10]=height;
