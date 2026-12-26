@@ -94,14 +94,34 @@ void main(uint3 tid:SV_DispatchThreadID)
     uint slot=slotBase(id),index=scene[slot].x;
     uint k=index*14,node=nodeBase(index),b=id*12;
     uint locks=scene[k+11].z&65535;
-    float3 x=asfloat(bodies[b+4].xyz),y=asfloat(bodies[b+5].xyz),z=asfloat(bodies[b+6].xyz);
-    float4 a=velocities[p.outputBase+id],v=velocities[p.outputBase+id+p.total];
-    float3 initialLin=p.pgs!=0 ? asfloat(bodies[b].xyz) : float3(0);
-    float3 initialAng=p.pgs!=0 ? asfloat(bodies[b+1].xyz) : float3(0);
+    float3 x,y,z,initialLin,initialAng,deltaLin,deltaAng;
+    float4 a,v;
+    if(p.stage==5) {
+        // PGS on an isolated rigid island with zero constraints. The
+        // initialized increments remain zero over every iteration.
+        Tensor tx;
+        float4 lin,ang;
+        float3 root;
+        initialMotion(k,lin,ang,tx,root);
+        x=tx.x; y=tx.y; z=tx.z;
+        initialLin=lin.xyz; initialAng=ang.xyz;
+        deltaLin=deltaAng=float3(0);
+        a=v=float4(0);
+        uint flags=scene[k+11].y;
+        scene[slot].y=((flags&64)!=0 ? 16u : 0u) | ((flags&128)!=0 ? 1024u : 0u);
+        scene[slot].z=scene[k+3].w;
+    } else {
+        x=asfloat(bodies[b+4].xyz); y=asfloat(bodies[b+5].xyz); z=asfloat(bodies[b+6].xyz);
+        a=velocities[p.outputBase+id]; v=velocities[p.outputBase+id+p.total];
+        initialLin=p.pgs!=0 ? asfloat(bodies[b].xyz) : float3(0);
+        initialAng=p.pgs!=0 ? asfloat(bodies[b+1].xyz) : float3(0);
+        deltaLin=asfloat(bodies[b+10].xyz);
+        deltaAng=asfloat(bodies[b+11].xyz);
+    }
     float3 linear=locked(initialLin+a.xyz,locks);
     float3 angular=locked(initialAng+transform(x,y,z,float3(a.w,v.xy)),locks>>3);
-    float3 motion=initialLin+locked(asfloat(bodies[b+10].xyz),locks);
-    float3 spin=initialAng+transform(x,y,z,locked(asfloat(bodies[b+11].xyz),locks>>3));
+    float3 motion=initialLin+locked(deltaLin,locks);
+    float3 spin=initialAng+transform(x,y,z,locked(deltaAng,locks>>3));
     float speed=length(spin);
     if(speed>1e7) { spin=normalize(spin)*1e7; speed=1e7; }
     // Commit only after frame validation and solve. The sparse history

@@ -24,6 +24,7 @@ bool TgsFrame::prepare(const FrameStream& frame,const AverageParams& p,const Buf
         return false;
     directState=frame.directState ? frame.directState->handle : VK_NULL_HANDLE;
     compactNodes=frame.compactNodes;
+    freePgs=frame.freePgs;
     solverStatus=status.handle;
     gravity.w=frame.dt;
     params={total,p.start,frame.capacity,p.outputBase,0,0,PxU32(frame.substepForces),PxU32(frame.stabilization),
@@ -57,6 +58,7 @@ void TgsFrame::gather(VkCommandBuffer cmd)
     pre.bind(cmd);
     if(!compactNodes) dispatch(cmd,pre,0,params.capacity);
     dispatch(cmd,pre,1,params.total);
+    if(freePgs) return; // Integrate consumes the validated scene directly.
     if(compactNodes) dispatch(cmd,pre,4,params.total);
     else dispatch(cmd,pre,2,params.accelerationInvDt!=0 ? PxMax(params.total,params.capacity) : params.total);
 }
@@ -64,7 +66,7 @@ void TgsFrame::gather(VkCommandBuffer cmd)
 void TgsFrame::integrate(VkCommandBuffer cmd)
 {
     post.bind(cmd);
-    dispatch(cmd,post,3,params.total-params.start);
+    dispatch(cmd,post,freePgs ? 5u : 3u,params.total-params.start);
     if(directState)
     {
         VkMemoryBarrier barrier={};

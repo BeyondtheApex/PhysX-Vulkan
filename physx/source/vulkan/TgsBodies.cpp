@@ -56,6 +56,8 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
     }
     if(input)
     {
+        if(input->freePgs && (!input->pgs || !input->compactNodes || stream || shared ||
+                             input->directState || p.averageBase || p.start!=1 || p.articulations)) return false;
         if(input->pgs && (input->substepForces || input->dt!=gravityStepDt.w || (stream && !raw))) return false;
         if(raw && (input->frames.handle!=raw->source.handle || input->dt!=raw->dt)) return false;
         if(!stream && p.averageBase!=0) return false;
@@ -290,6 +292,8 @@ bool TgsBodies::solveMixedContacts(float elapsed,bool velocityIteration,bool fri
 
 void TgsBodies::dispatch(Stage stage)
 {
+    if(hasFrame && frame.freePgs && (stage==Initialize || stage==Scatter || stage==WriteBack))
+        return;
     // Separate scatter from integration so inertia and rotation are evaluated
     // once per body, even when there are many more slabs than subgroup lanes.
     const PxU32 slots = (params.total-params.start)*params.slabs;
@@ -312,7 +316,7 @@ void TgsBodies::dispatch(Stage stage)
 
 void TgsBodies::reduce(bool deferStatic)
 {
-    average.record(cmd);
+    if(!hasFrame || !frame.freePgs) average.record(cmd);
     dependency(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT);
     if(hasContacts && !deferStatic) contacts.solveStatic(cmd);
 }
@@ -331,6 +335,7 @@ bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityItera
         PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Missing TGS input, zero iterations or inconsistent force mode");
         return false;
     }
+    if(hasFrame && frame.freePgs && (articulations || particles)) return false;
     if(articulations && (!articulations->pass || articulations->tgs==bool(params.pgs) ||
                          articulations->substeps!=substepForces)) return false;
     if(coupled && (!articulations || articulations->pass!=coupled || !coupled->sharedPool ||

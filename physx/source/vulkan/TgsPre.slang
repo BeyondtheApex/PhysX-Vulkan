@@ -2,28 +2,6 @@
 #include "TgsFrame.slangh"
 [[vk::binding(2,0)]] RWStructuredBuffer<uint4> frames;
 
-#include "RigidInertia.slangh"
-float3 safeInverse(float3 v)
-{
-    return float3(v.x==0 ? 0 : 1.0/v.x,v.y==0 ? 0 : 1.0/v.y,v.z==0 ? 0 : 1.0/v.z);
-}
-float3 limit(float3 v,float maxSquared)
-{
-    float sq=inner(v,v);
-    if(sq>maxSquared) v*=sqrt(maxSquared/sq);
-    return v;
-}
-float3 gyroscopic(float4 q,float3 omega,float3 inverse,float dt)
-{
-    float3 local=rotateInv(q,omega);
-    float3 momentum=safeInverse(inverse)*local;
-    float3 next=mad(-orderedCross(local,momentum),dt,momentum);
-    // The reciprocal consumes the rounded momentum length, not rsqrt.
-    precise float denom=sqrt(inner(next,next));
-    precise float ratio=denom>0.0 ? sqrt(inner(momentum,momentum))*(1.0/max(denom,1.17549435e-38)) : 0.0;
-    next*=ratio;
-    return omega+rotate(q,mad(inverse,next,-local));
-}
 void validate(uint id,uint node)
 {
     if(id==0) {
@@ -97,29 +75,17 @@ void main(uint3 tid:SV_DispatchThreadID)
         return;
     }
     uint k=node*14;
-    float4 lin=asfloat(scene[k]),ang=asfloat(scene[k+1]);
-    float4 limits=asfloat(scene[k+2]);
-    float4 inv=asfloat(scene[k+3]);
-    float scale=asfloat(scene[k+5].w);
-    float4 q=asfloat(scene[k+7]);
+    float4 lin,ang;
+    Tensor tx;
+    float3 root;
+    initialMotion(k,lin,ang,tx,root);
+    float4 inv=asfloat(scene[k+3]),q=asfloat(scene[k+7]);
     uint4 meta=scene[k+11];
     uint locks=meta.z&65535,disabled=meta.z>>16;
-    float dt=p.gravityDt.w;
-    if(p.substepForces==0) {
-        float3 gravity=disabled==0 ? p.gravityDt.xyz*scale*dt : float3(0);
-        precise float3 next=lin.xyz+mad(asfloat(scene[k+12].xyz),dt,gravity);
-        lin.xyz=next;
-        ang.xyz=mad(asfloat(scene[k+13].xyz),dt,ang.xyz);
-    }
-    float2 damping=max(mad(-limits.zw,dt,float2(1.0)),0.0);
-    lin.xyz=locked(limit(lin.xyz*damping.x,limits.x),locks);
-    ang.xyz=locked(limit(ang.xyz*damping.y,limits.y),locks>>3);
-    precise float3 root=sqrt(inv.xyz);
-    Tensor tx=inertia(q,root);
+    float scale=asfloat(scene[k+5].w);
     // Preserve the separate rounded square root before the reciprocal.
     float3 nonzero=max(root,1.17549435e-38);
     Tensor mass=inertia(q,select(root==0,float3(0),1.0/nonzero));
-    if((meta.y&128)!=0) ang.xyz=gyroscopic(q,ang.xyz,inv.xyz,dt);
     frames[f]=uint4(scene[k+8].xyz,asuint(float(p.pgs!=0 && (meta.y&64)!=0)));
     frames[f+1]=scene[k+7];
     frames[f+2]=asuint(lin);

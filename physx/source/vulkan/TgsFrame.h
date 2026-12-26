@@ -28,6 +28,8 @@ struct FrameStream
     // SceneBodies resets the index map and gathers deactivation deltas
     // from compact lists. Standalone frames own the whole sparse array.
     bool compactNodes=false;
+    // Scene-owned rigid frames only, with no scratch velocity consumers.
+    bool freePgs=false;
 
     static VkDeviceSize bytes(PxU32 capacity,PxU32 total)
     {
@@ -40,7 +42,7 @@ class TgsFrame
     friend class TgsBodies;
     ComputePass pre,post;
     VkBuffer directState=VK_NULL_HANDLE,solverStatus=VK_NULL_HANDLE;
-    bool compactNodes=false;
+    bool compactNodes=false,freePgs=false;
     struct Params
     {
         PxU32 total,start,capacity,outputBase;
