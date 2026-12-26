@@ -39,7 +39,7 @@ bool SceneContactRead::nextFrame(PxU32 count)
     return jobs.resize(count);
 }
 
-// All slots contain one patch. bindReports checked the compact prefix,
+// Slots carry either zero or one patch. bindReports checked the compact prefix,
 // payload and force extents before publishing the corresponding pointers.
 // Only a Direct read or a rejected solve needs explicit per-job offsets.
 void SceneContactRead::expandDense()
@@ -50,6 +50,14 @@ void SceneContactRead::expandDense()
     {
         auto& j=jobs[i];
         const auto& m=dense[i];
+        if(!m.count)
+        {
+            // capture() would clear the whole job. Force a fresh owner
+            // lookup next frame, including if this slot starts touching.
+            j={};
+            ownersIntact=false;
+            continue;
+        }
         j.patches=16*m.patch;
         j.points=16*pairs+4*m.firstPoint;
         j.forces=m.firstPoint;
