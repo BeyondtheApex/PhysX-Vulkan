@@ -1,0 +1,222 @@
+{
+  "animation/50000/pgs/12/64": {
+    "candidate": 2659.6015625,
+    "decision": "inconclusive",
+    "hi": 1.1212553319182066,
+    "lo": 1.0297488703334146,
+    "passed": false,
+    "ratio": 1.074528460022391,
+    "reference": 2499.13046875,
+    "rounds": 8,
+    "suite": "motion"
+  },
+  "animstack/10000/pgs/12/64": {
+    "candidate": 1962.1015625,
+    "decision": "within_target",
+    "hi": 1.0989575551523874,
+    "lo": 0.9963020935454379,
+    "passed": true,
+    "ratio": 1.0463716896571216,
+    "reference": 1882.6890625,
+    "rounds": 8,
+    "suite": "motion"
+  },
+  "animstack/50000/pgs/12/64": {
+    "candidate": 7543.36171875,
+    "decision": "slower",
+    "hi": 1.8244872476488474,
+    "lo": 1.722975200483134,
+    "passed": false,
+    "ratio": 1.773004873455427,
+    "reference": 4244.73828125,
+    "rounds": 8,
+    "suite": "motion"
+  },
+  "cloth/100489/pgs/36/40": {
+    "candidate": 2282.7675,
+    "decision": "faster",
+    "hi": 0.6792395562695409,
+    "lo": 0.6030972775823163,
+    "passed": true,
+    "ratio": 0.640037129557638,
+    "reference": 3569.485,
+    "rounds": 8,
+    "suite": "production"
+  },
+  "direct/50000/pgs/64/512": {
+    "candidate": 322.61347656249995,
+    "decision": "slower",
+    "hi": 1.8986143462231697,
+    "lo": 1.7555660109034372,
+    "passed": false,
+    "ratio": 1.8256896817485297,
+    "reference": 178.77236328125,
+    "rounds": 12,
+    "suite": "cached"
+  },
+  "directcached/10000/pgs/64/512": {
+    "candidate": 139.450390625,
+    "decision": "slower",
+    "hi": 1.775750160152989,
+    "lo": 1.5620457836725483,
+    "passed": false,
+    "ratio": 1.665473821626395,
+    "reference": 81.40742187500001,
+    "rounds": 12,
+    "suite": "cached"
+  },
+  "directcached/50000/pgs/64/512": {
+    "candidate": 184.75771484375,
+    "decision": "within_target",
+    "hi": 1.05378597791487,
+    "lo": 0.9354827510815898,
+    "passed": true,
+    "ratio": 0.9928739122723519,
+    "reference": 189.01875,
+    "rounds": 12,
+    "suite": "cached"
+  },
+  "fluid/500000/pgs/12/64": {
+    "candidate": 13485.11484375,
+    "decision": "slower",
+    "hi": 1.2319505303961533,
+    "lo": 1.1647893433371108,
+    "passed": false,
+    "ratio": 1.1978993485781435,
+    "reference": 11234.94609375,
+    "rounds": 8,
+    "suite": "motion"
+  },
+  "mixed/1024/pgs/36/40": {
+    "candidate": 7281.45125,
+    "decision": "within_target",
+    "hi": 0.9616629757059081,
+    "lo": 0.8733506484878393,
+    "passed": true,
+    "ratio": 0.916443660821275,
+    "reference": 7909.8625,
+    "rounds": 8,
+    "suite": "production"
+  },
+  "mixed/1024/tgs/36/40": {
+    "candidate": 8473.2425,
+    "decision": "within_target",
+    "hi": 1.049997868231998,
+    "lo": 0.9329102154045125,
+    "passed": true,
+    "ratio": 0.9897240713585742,
+    "reference": 8436.23875,
+    "rounds": 8,
+    "suite": "production"
+  },
+  "sdf/8/pgs/12/64": {
+    "candidate": 1857.4929687499998,
+    "decision": "slower",
+    "hi": 1.6122981221310897,
+    "lo": 1.3385382343473156,
+    "passed": false,
+    "ratio": 1.4690550301601508,
+    "reference": 1288.15859375,
+    "rounds": 8,
+    "suite": "motion"
+  },
+  "self/101124/pgs/36/40": {
+    "candidate": 5801.8575,
+    "decision": "faster",
+    "hi": 0.8670358565529676,
+    "lo": 0.8207090615001972,
+    "passed": true,
+    "ratio": 0.8435544938642705,
+    "reference": 6821.296249999999,
+    "rounds": 8,
+    "suite": "production"
+  },
+  "solid/4/pgs/12/96": {
+    "candidate": 2309.0666666666666,
+    "decision": "faster",
+    "hi": 0.7615035819822435,
+    "lo": 0.6765480337647662,
+    "passed": true,
+    "ratio": 0.7177699848105334,
+    "reference": 3232.4609375,
+    "rounds": 8,
+    "suite": "paired"
+  },
+  "solid/8/pgs/12/96": {
+    "candidate": 3295.728125,
+    "decision": "within_target",
+    "hi": 1.0348994759176398,
+    "lo": 0.9301095867776962,
+    "passed": true,
+    "ratio": 0.9811064793905961,
+    "reference": 3303.6796875,
+    "rounds": 8,
+    "suite": "paired"
+  },
+  "solid/8/tgs/12/96": {
+    "candidate": 3122.53125,
+    "decision": "faster",
+    "hi": 0.9459577100258966,
+    "lo": 0.8888347453731126,
+    "passed": true,
+    "ratio": 0.916951514707621,
+    "reference": 3356.4489583333334,
+    "rounds": 8,
+    "suite": "paired"
+  },
+  "stack/1000/pgs/12/96": {
+    "candidate": 1111.4369791666666,
+    "decision": "faster",
+    "hi": 0.7772071340874743,
+    "lo": 0.7155096548933108,
+    "passed": true,
+    "ratio": 0.7457205966657672,
+    "reference": 1480.953125,
+    "rounds": 8,
+    "suite": "paired"
+  },
+  "stack/1000/tgs/12/96": {
+    "candidate": 1171.68125,
+    "decision": "faster",
+    "hi": 0.8593805886891217,
+    "lo": 0.6577948301798313,
+    "passed": true,
+    "ratio": 0.7518617614938296,
+    "reference": 1524.6208333333334,
+    "rounds": 8,
+    "suite": "paired"
+  },
+  "stack/10000/pgs/12/96": {
+    "candidate": 2166.505208333333,
+    "decision": "within_target",
+    "hi": 1.0774177485251604,
+    "lo": 0.942394141946219,
+    "passed": true,
+    "ratio": 1.007646850160807,
+    "reference": 2172.4197916666662,
+    "rounds": 8,
+    "suite": "paired"
+  },
+  "stack/50000/pgs/12/96": {
+    "candidate": 11099.488541666666,
+    "decision": "slower",
+    "hi": 1.4838214626573984,
+    "lo": 1.38915491769026,
+    "passed": false,
+    "ratio": 1.4357081464646217,
+    "reference": 7732.706250000001,
+    "rounds": 8,
+    "suite": "paired"
+  },
+  "stack/50000/tgs/12/96": {
+    "candidate": 12686.586979166666,
+    "decision": "slower",
+    "hi": 1.7105301776208384,
+    "lo": 1.5219675766713605,
+    "passed": false,
+    "ratio": 1.6134966592022493,
+    "reference": 7913.434375000001,
+    "rounds": 8,
+    "suite": "paired"
+  }
+}

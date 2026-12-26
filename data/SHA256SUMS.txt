@@ -1,0 +1,3 @@
+78893598f7ed0a50236b7fe9417c439604c0d9d23ea2ab662efa39e4144e828b  PhysX-Vulkan-89cc79b-candidate-sdk.zip
+498ca39fb96f7f89cfa85c4f8443ad860f1c736b9b0d86d44e1af5a0aa40a47b  PhysX-Vulkan-89cc79b-candidate-validation.zip
+2f65ddbcb7139ba2f18a86876da4292b839cd6dc359d21f4b07bc180272d987f  PhysX-Vulkan-89cc79b-candidate-performance.zip

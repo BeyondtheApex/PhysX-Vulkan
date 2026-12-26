@@ -1,0 +1,50 @@
+{
+  "cached": {
+    "cases": [
+      "direct:50000",
+      "directcached:10000",
+      "directcached:50000"
+    ],
+    "frames": 512,
+    "rounds": 12,
+    "warmup": 64
+  },
+  "motion": {
+    "cases": [
+      "animation:50000",
+      "animstack:10000",
+      "animstack:50000",
+      "sdf:8",
+      "fluid:500000"
+    ],
+    "frames": 64,
+    "rounds": 8,
+    "warmup": 12
+  },
+  "paired": {
+    "cases": [
+      "solid:4",
+      "solid:8",
+      "solid:8:tgs",
+      "stack:1000",
+      "stack:1000:tgs",
+      "stack:10000",
+      "stack:50000",
+      "stack:50000:tgs"
+    ],
+    "frames": 96,
+    "rounds": 8,
+    "warmup": 12
+  },
+  "production": {
+    "cases": [
+      "mixed:1024",
+      "mixed:1024:tgs",
+      "cloth:100489",
+      "self:101124"
+    ],
+    "frames": 40,
+    "rounds": 8,
+    "warmup": 36
+  }
+}
