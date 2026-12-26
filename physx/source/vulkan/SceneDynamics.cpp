@@ -2238,7 +2238,11 @@ bool SceneDynamics::solve()
     // history indices. No extra device allocation or lower capacity limit.
     // The prior eligible solve used the same offset and length, so reserve()
     // cannot have replaced Source on a hit. No other phase owns this buffer.
-    bool saveRoutes=packed && retainedSlots && sceneBodies.deviceMotion() && deviceContacts &&
+    // The lease covers immutable routing only. Ordinary retained slots
+    // have passed the same inverse-map and shape checks. Keep motion
+    // writeback and the CPU owner commit independent of route replay.
+    bool saveRoutes=packed && retainedSlots && deviceContacts &&
+                    (sceneBodies.deviceMotion() || (stableMirror && !reportAccelerations)) &&
                     entries==bucket.count && entries==primitives.size() && previous.size()==entries &&
                     indexCount==entries && inputManifoldBytes<=buffers[Source].size-sourceBytes;
     bool replay=saveRoutes && samePartition && priorRouteOffset==sourceBytes && routeKeys.size()==entries;
