@@ -87,7 +87,7 @@ bool ContactGather::prepareLinks(const LinkContactReports& reports,const Buffer&
     if(a)
     {
         const PrimitiveRange& r=*a;
-        if(r.first || r.firstPoint || !r.count || r.count>r.managers || stride<r.pointLimit ||
+        if(r.packedRoutes || r.first || r.firstPoint || !r.count || r.count>r.managers || stride<r.pointLimit ||
            !valid(r.contacts) || !valid(r.status) || r.contacts.handle==r.status.handle ||
            !validPrimitive(r,reports.forceCount)) return false;
         input={0,r.count,0,r.managers,base,patches,split,0,0,
@@ -192,7 +192,9 @@ bool TgsPrep::prepare(const PrepStream& s, const ContactStream& stream, const Av
            PxU64(r.firstPoint)+r.pointLimit*PxU64(r.count)>s.points) return false;
         input={r.first,r.count,r.firstPoint,r.managers,8*PxU32(total),entries,claimBase-1,0,0,
                PxU32(r.compactForces),r.forceBase,s.forceCount,r.pointLimit,r.meshPairs,meshReportBytes(r.paddedMeshes)/16,
-               mesh.first,mesh.count};
+               mesh.first,mesh.count,0,0,PxU32(r.packedRoutes)};
+        if(r.packedRoutes && (r.meshPairs || r.first || r.count!=entries || r.firstPoint ||
+           r.pointLimit<2 || !r.compactForces || s.sdf)) return false;
         const Buffer* src[]={&r.contacts,&r.status,&s.source,&status};
         primitive.updateBindings(src,4);
     }

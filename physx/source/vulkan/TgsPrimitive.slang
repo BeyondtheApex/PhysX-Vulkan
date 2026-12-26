@@ -5,7 +5,7 @@ struct Params {
     uint first,count,pointStart,pairs;
     uint manifoldBase,entries,frameStatus,rowSize;
     uint stage,compactForces,forceBase,forceCount,pointLimit,meshPairs,reportStride;
-    uint sdfFirst,sdfCount,linkStride,origins;
+    uint sdfFirst,sdfCount,linkStride,origins,packedRoutes;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> contacts;
@@ -95,6 +95,22 @@ void main(uint3 tid:SV_DispatchThreadID)
     uint id=tid.x+p.rowSize*tid.y;
     if(id>=p.entries) return;
     uint m=p.manifoldBase+id*7;
+    // Stage zero is read-only on the point array. Its existing barrier
+    // retires all compact route reads before stage one fills any point.
+    if(p.packedRoutes!=0 && p.stage==0)
+    {
+        uint addr=p.manifoldBase+p.entries*7+id*3;
+        uint4 a=source[addr],b=source[addr+1],c=source[addr+2];
+        source[m]=a;
+        source[m+1]=uint4(b.x,0,0xffffffffu,0);
+        source[m+2]=uint4(0,b.yzw);
+        source[m+3]=uint4(0);
+        source[m+4]=uint4(c.x,0,0,0);
+        uint da=asuint(float(c.w&1u));
+        uint db=asuint(float((c.w>>1)&1u));
+        source[m+5]=uint4(da,da,db,db);
+        source[m+6]=uint4(c.yz,0xffffffffu,b.w);
+    }
     if(p.linkStride!=0)
     {
         uint4 origin=source[p.origins+id];

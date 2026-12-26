@@ -956,6 +956,7 @@ bool SceneDynamics::collide(PxU32 existingSize)
     scenePoses.begin();
     PxU64 instances=0;
     bool hasHulls=false;
+    const PxU32 poseLimit=PxMin(bounds.size(),ll.getTransformCache().getTotalSize());
     PxU32 candidates=0;
     for(PxU32 i=0;i<bucket.count;i++)
     {
@@ -1012,6 +1013,7 @@ bool SceneDynamics::collide(PxU32 existingSize)
             for(PxU32 side=0;side<2;++side)
             {
                 const PxU32 id=side ? u.mTransformCache1 : u.mTransformCache0;
+                if(id>=poseLimit) return false;
                 const PxTransform& pose=ll.getTransformCache().getTransformCache(id).transform;
                 const PxU32 before=scenePoses.count();
                 if(!scenePoses.collect(sceneShapes.output(),id,pose,ll.getContactDistances()[id])) return false;
@@ -1569,6 +1571,7 @@ bool SceneDynamics::solve()
         return false;
     }
     const PxU32 n=sim.getNbActiveNodes(IG::Node::eRIGID_BODY_TYPE),start=1+sim.getNbActiveKinematics();
+    if(bodyBlock && (start!=1 || n!=bodySamples.size())) return false;
     const PxU32 total=n+start,capacity=sim.getNbNodes(),entries=plan.count()+partition.staticCount();
     const PxU32 jointCount=partition.jointCount();
     const PxU32 linkJointCount=linked.jointLanes.size();
@@ -1708,7 +1711,20 @@ bool SceneDynamics::solve()
     // originate on the host. The solver generates dynamic frames and point
     // rows, then consumes them repeatedly. Keep these ranges device-local.
     const PxU64 fixedBytes=PxU64(start)*sizeof(TgsPrepBody);
-    const PxU64 inputManifoldBytes=PxU64(entries)*sizeof(TgsManifold);
+    // For unmodified primitive-only scenes the first dispatch can rebuild
+    // an entire manifold from three vectors in the yet unused point range.
+    struct alignas(16) Route
+    {
+        PxU32 a,b,partition,flags;
+        PxU32 entry,previous,count,manager;
+        float rest,radius,minRadius;
+        PxU32 dominance;
+    };
+    static_assert(sizeof(Route)==48,"TgsPrimitive route layout");
+    const bool packed=entries>=4096 && entries==contacts && gathered==contacts && pointLimit>=2 &&
+                      !meshes.size() && !sdfPairs.size() && !linkCount && !modify.owners.size();
+    const PxU64 manifoldBytesFull=PxU64(entries)*sizeof(TgsManifold);
+    const PxU64 inputManifoldBytes=packed ? PxU64(entries)*sizeof(Route) : manifoldBytesFull;
     const PxU64 laneBytes=PxU64(indexCount)*sizeof(PxU32);
     if(!reader.wait() || !writer.wait() || (n ? !sceneBodies.prepare(capacity,start,total,reportAccelerations,surfaces.active() || volumes.hasFrame()) : !prescribed.resize(total)) ||
        sourceBytes>limit || !reserve(Source,sourceBytes) || !reserve(SourceUpload,fixedBytes+inputManifoldBytes+laneBytes,true) ||
@@ -1777,7 +1793,8 @@ bool SceneDynamics::solve()
     if(!pos) return false;
     if(n && !seedBodies()) return false;
     TgsManifold* manifolds=reinterpret_cast<TgsManifold*>(frames+start);
-    auto* indices=reinterpret_cast<PxU32*>(manifolds+entries);
+    auto* routePackets=reinterpret_cast<Route*>(frames+start);
+    auto* indices=reinterpret_cast<PxU32*>(reinterpret_cast<PxU8*>(frames+start)+inputManifoldBytes);
     if(indexCount) PxMemCopy(indices,laneIds[historyIndex].begin(),indexCount*sizeof(PxU32));
     auto& nextIds=laneIds[historyIndex^1];
     if(!nextIds.resize(contacts+linkCount-linkJointCount)) return false;
@@ -1927,6 +1944,14 @@ bool SceneDynamics::solve()
                 origins[lane]={modified?LinkContactOrigin::Provided:field?LinkContactOrigin::Sdf:LinkContactOrigin::Primitive,m};
                 extended[lane]=m;
             }
+            else if(packed)
+            {
+                // Unmodified routes have a single binary dominance per body.
+                // Keep the flags word intact for validation and future bits.
+                const PxU32 dominance=PxU32(m.scales.x!=0)|(PxU32(m.scales.z!=0)<<1);
+                routePackets[at++]={m.bodyA,m.bodyB,m.partition,m.flags,m.entry,m.firstPrevious,
+                                    m.previousCount,m.manager,m.material.x,m.torsionRadius,m.minRadius,dominance};
+            }
             else manifolds[at++]=m;
             edge=edge->mNextPatch;
         }
@@ -2010,7 +2035,7 @@ bool SceneDynamics::solve()
     if(entries && !reserve(Rows,PxU64(patches)*sizeof(TgsContactPatch)+PxU64(stream.rows)*sizeof(TgsContactRow)))
         return false;
     const PrimitiveRange range={buffers[meshes.size() ? Reports : Contacts],buffers[DeviceChanges],regularSlots(),
-        0,used,0,true,0,pointLimit,meshes.size(),ll.getCreateAveragePoint()};
+        0,used,0,true,0,pointLimit,meshes.size(),ll.getCreateAveragePoint(),packed};
     const SdfSolverRange fields={sdfContacts.stream,sdfContacts.patches(),sdfContacts.points(),sdfFirst,
         gathered-sdfFirst,pointLimit*sdfFirst,pointLimit*regularSlots()};
     const PrepStream prep={buffers[Source],buffers[Cache],pointCount,indexCount,0,previousPatches,previousPatches+linkCount,
@@ -2042,9 +2067,9 @@ bool SceneDynamics::solve()
     const VkDeviceSize manifoldStart=PxU64(total)*sizeof(TgsPrepBody);
     VkBufferCopy uploads[3]={{0,0,fixedBytes}};
     PxU32 uploadCount=1;
-    if(inputManifoldBytes) uploads[uploadCount++]={fixedBytes,manifoldStart,inputManifoldBytes};
+    if(inputManifoldBytes) uploads[uploadCount++]={fixedBytes,manifoldStart+(packed?manifoldBytesFull:0),inputManifoldBytes};
     if(laneBytes) uploads[uploadCount++]={fixedBytes+inputManifoldBytes,
-        manifoldStart+inputManifoldBytes+PxU64(pointCount)*sizeof(TgsPoint),laneBytes};
+        manifoldStart+manifoldBytesFull+PxU64(pointCount)*sizeof(TgsPoint),laneBytes};
     vkCmdCopyBuffer(solver.cmd,buffers[SourceUpload].handle,buffers[Source].handle,uploadCount,uploads);
     if(n && !sceneBodies.upload(solver.cmd)) return false;
     vkCmdFillBuffer(solver.cmd,buffers[Active].handle,0,VK_WHOLE_SIZE,0);
@@ -2239,14 +2264,13 @@ bool SceneDynamics::solve()
                 ++jointReports;
                 continue;
             }
-            const auto& m=manifolds[index-1];
-            const PxU32 manager=m.patchIndex;
+            const PxU32 manager=packed?routePackets[index-1].manager:manifolds[index-1].patchIndex;
             if(manager>=solverCount) return false;
             const PxU32 nprim=primitives.size();
             const bool modified=manager>=solverSlots();
             const PxU32 owner=modified ? modify.owners[manager-solverSlots()] :
                 manager<nprim ? primitives.slots[manager] :
-                manager<regularSlots() ? meshes.slots[(manager-nprim)/4] : m.outB;
+                manager<regularSlots() ? meshes.slots[(manager-nprim)/4] : packed ? PX_MAX_U32 : manifolds[index-1].outB;
             if(owner>=bucket.count) return false;
             const PxU32 first=modified ? solverSlots()+modify.ranges[owner].firstPatch : firstSolver[owner];
             if(manager<first || manager-first>=next[owner].count) return false;

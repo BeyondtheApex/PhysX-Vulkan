@@ -23,6 +23,9 @@ struct PrimitiveRange
     // On entry, count and firstPoint give the manager patch and point counts.
     PxU32 meshPairs=0;
     bool paddedMeshes=false;
+    // SceneDynamics only. One 48-byte route per entry at the beginning
+    // of point storage. Gather consumes all routes before writing points.
+    bool packedRoutes=false;
 };
 // An independent range of unmodified mesh/mesh patches. The partition
 // may skip managers without response. Never reserve 128 lanes per pair.
@@ -95,7 +98,7 @@ class ContactGather
     {
         PxU32 first,count,pointStart,pairs,manifoldBase,entries,frameStatus,rowSize,stage;
         PxU32 compactForces,forceBase,forceCount,pointLimit,meshPairs,reportStride;
-        PxU32 sdfFirst,sdfCount,linkStride,origins;
+        PxU32 sdfFirst,sdfCount,linkStride,origins,packedRoutes;
     } input = {};
     struct SdfParams
     {
