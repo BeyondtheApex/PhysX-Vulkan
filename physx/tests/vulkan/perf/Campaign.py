@@ -5,6 +5,7 @@ import datetime
 import hashlib
 import json
 import math
+import os
 import re
 from pathlib import Path
 import subprocess as sp
@@ -27,6 +28,14 @@ PLAN = [
     ('edges',0,3,1,'check','edges:131072'),
     ('endurance',12,1000,1,'diag','stack:1000 direct:1000 cloth:10000 fluid:10000'),
     ('field',0,1000,1,'diag','field:22 field:38 field:45:tgs field:31:tgs')
+]
+
+# Optional clients use the same public API across all comparison builds.
+RENDER = [
+    ('render',48,128,3,'time','animation:1000 animation:10000 animation:50000 animstack:1000 animstack:10000 animstack:10000:tgs'),
+    ('render-large',12,48,3,'time','animstack:50000 stack:10000:tgs stack:50000:tgs direct:50000'),
+    ('render-check',4,16,1,'check','animation:10000 animstack:1000 animstack:1000:tgs'),
+    ('render-diag',12,32,1,'diag','animation:50000 animstack:10000 stack:50000 direct:50000'),
 ]
 
 
@@ -117,15 +126,46 @@ def access(root,out,device,local,devices):
     return int(failed)
 
 
+def transactions(root,out,device,devices):
+    exe=root/'candidate/DirectErrors.exe'
+    env={k:v for k,v in os.environ.items() if not k.upper().startswith('CUDA')}
+    env['VK_LAYER_VALIDATE_SYNC']='1'
+    if (root/'performance.json').is_file():
+        win=Path(env['SystemRoot'])
+        env['PATH']=os.pathsep.join(map(str,[win/'System32',win]))
+    results={}
+    for solver in ('pgs','tgs'):
+        path=out/f'transactions-{solver}.log'
+        record=results[solver]=dict(passed=False,exe=digest(exe))
+        with path.open('xb') as f:
+            try:
+                record['exit']=sp.run([exe,solver,'check',*device],env=env,cwd=exe.parent,
+                                      stdout=f,stderr=sp.STDOUT,timeout=180).returncode
+            except (sp.TimeoutExpired,OSError) as exc:
+                record['error']=str(exc)
+        log=path.read_text('utf8',errors='replace')
+        gpu=re.findall('^Regression GPU .+$',log,re.M)
+        devices.update(gpu)
+        record.update(sha256=digest(path),passed=record.get('exit')==0 and len(gpu)==1 and
+                      'Direct transaction validation passed' in log and
+                      log.count('async_match=1 invalid_intact=1')==3 and
+                      not re.search('VUID-|SYNC-HAZARD|Validation Error',log,re.I))
+    write(out/'transactions.json',results)
+    return int(not all(r['passed'] for r in results.values()))
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--device',type=int)
     parser.add_argument('--out',type=Path)
     parser.add_argument('--validation',type=Path,help='Directory containing the unpacked Validate.py')
     parser.add_argument('--local',type=Path,help='Source workspace only: directory with CUDA and both Vulkan builds')
-    parser.add_argument('--groups',nargs='+',choices=[p[0] for p in PLAN]+['access','wall'])
+    parser.add_argument('--groups',nargs='+',choices=[p[0] for p in PLAN+RENDER]+['access','wall','transactions'])
+    parser.add_argument('--with-m216',action='store_true',help='also time the local m216/ reference')
     parser.add_argument('--monitor',action='store_true')
     args=parser.parse_args()
+    if args.with_m216 and not args.local:
+        parser.error('--with-m216 requires --local')
     if args.device is not None and not 0<=args.device<0xffffffff:
         parser.error('invalid device')
     if args.local and args.validation:
@@ -153,10 +193,15 @@ def main():
         # does not have access to the machine that ran the tests.
         for name in ('performance.json','history.json','strict-history.json','measurement-sources.json','access-history.json'):
             (out/('archive-'+name)).write_bytes((root/name).read_bytes())
-    for name,warm,frames,rounds,mode,cases in PLAN:
+    render=(root/'candidate/AnimationBench.exe').is_file()
+    if not render and args.groups and set(args.groups).intersection(p[0] for p in RENDER):
+        parser.error('render groups require clients built with -Animation')
+    for name,warm,frames,rounds,mode,cases in PLAN+(RENDER if render else []):
         if args.groups and name not in args.groups:
             continue
         backends=['candidate'] if mode=='check' else ['m210','candidate']
+        if args.with_m216 and mode=='time':
+            backends.insert(1,'m216')
         if args.local and mode!='check' and name!='post':
             backends.insert(0,'cuda')
         folder=out/name
@@ -177,6 +222,8 @@ def main():
         write(out/'status.json',summary)
     if not args.groups or 'access' in args.groups:
         summary['access']=access(root,out,device,args.local,devices)
+    if (not args.groups and (root/'candidate/DirectErrors.exe').is_file()) or (args.groups and 'transactions' in args.groups):
+        summary['transactions']=transactions(root,out,device,devices)
     if not args.local and (not args.groups or 'wall' in args.groups):
         folder=out/'wall'
         summary['wall']=run(out,'wall',[HERE/'Run.py','--root',root,'--out',folder,

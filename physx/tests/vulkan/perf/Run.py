@@ -19,8 +19,10 @@ HERE = Path(__file__).resolve().parent
 CLIENTS = {name: client+'Bench.exe' for client, names in {
     'Rigid': 'broad stack trees mesh terrain sdf dual ccd',
     'Fem': 'solid cloth self field edges', 'Direct': 'direct',
-    'Fluid': 'fluid granular', 'Post': 'smooth fine', 'Mixed': 'mixed'
+    'Fluid': 'fluid granular', 'Post': 'smooth fine', 'Mixed': 'mixed',
+    'Animation': 'animation animstack'
 }.items() for name in names.split()}
+ANIMATION_VK = {CLIENTS['animation'], 'Animation.spv'}
 SUITES = {
     'quick': 'stack:1000 broad:10000:tgs fluid:10000 cloth:10000 solid:1 trees:8 direct:64',
     'scale': 'stack:1000 stack:10000 stack:50000 broad:1000 broad:10000 broad:50000 '
@@ -30,6 +32,8 @@ SUITES = {
     'geometry': 'mesh:64 terrain:64 sdf:8 dual:8 ccd:64 mesh:256:tgs terrain:256:tgs sdf:32:tgs dual:32:tgs ccd:256:tgs',
     'field': 'field:22 field:38 field:45:tgs field:31:tgs',
     'post': 'smooth:10000 fine:1024 fine:10000 fine:30000',
+    'render': 'animation:1000 animation:10000 animation:10000:tgs',
+    'render-stack': 'animstack:1000 animstack:10000 animstack:10000:tgs',
     'animation': 'stack:1000:tgs trees:64:tgs fluid:100000:tgs self:10000:tgs solid:4:tgs mixed:1024 mixed:1024:tgs'
 }
 
@@ -154,7 +158,10 @@ def main():
             if sha(root/file)!=digest:
                 raise SystemExit('Damaged '+file)
         for backend in ['candidate','m210']:
-            if {p.name for p in (root/backend).iterdir()} != {
+            names={p.name for p in (root/backend).iterdir()}
+            if names & ANIMATION_VK and not ANIMATION_VK <= names:
+                raise SystemExit('Incomplete animation client in '+backend)
+            if names != {
                     Path(k).name for k in meta['sha256'] if k.startswith(backend+'/')}:
                 raise SystemExit('Unexpected binaries in '+backend)
         if set(args.backends)-{'m210','candidate'}:
@@ -180,9 +187,15 @@ def main():
         scene,n,*solver=case.split(':')
         if (scene not in CLIENTS or not n.isdecimal() or not int(n) or solver not in ([],['tgs'],['pgs'])
                 or (args.mode=='wall' and scene not in ('fluid','granular'))
+                or (scene in ('animation','animstack') and int(n)>50000)
                 or (scene in ('smooth','fine') and solver==['tgs'])
                 or (scene=='fine' and 'cuda' in args.backends)):
             parser.error('invalid case '+case)
+        if scene in ('animation','animstack'):
+            for backend in args.backends:
+                shader='Animation.ptx' if backend=='cuda' else 'Animation.spv'
+                if not all((root/backend/file).is_file() for file in (CLIENTS[scene],shader)):
+                    parser.error(f'{scene} requires {CLIENTS[scene]} and {shader} in {backend}')
         jobs.append((scene,n,solver[0] if solver else 'pgs'))
     if len(set(jobs))!=len(jobs):
         parser.error('duplicate case')
@@ -191,7 +204,7 @@ def main():
     data=dict(platform=platform.platform(), start=datetime.datetime.now().astimezone().isoformat(),
               settings={k:str(v) if isinstance(v,Path) else v for k,v in vars(args).items()},
               sha256={str(p.relative_to(root)):sha(p) for b in args.backends for p in (root/b).iterdir()
-                      if p.suffix.lower() in ('.exe','.dll')}, runs=[])
+                      if p.suffix.lower() in ('.exe','.dll') or p.name in ('Animation.spv','Animation.ptx')}, runs=[])
     if manifest.exists():
         data.update(candidate=meta['candidate'],package=sha(manifest))
     env={k:v for k,v in os.environ.items() if not k.upper().startswith('CUDA')}
@@ -232,6 +245,18 @@ def main():
                     row['after']=monitor()
                 try:
                     row.update(parse(raw,args.frames,b=='cuda',args.mode))
+                    if scene in ('animation','animstack'):
+                        count=args.warmup+args.frames
+                        state=row['state']
+                        if (int(state.get('checked_requests',-1))!=count or
+                                int(state.get('checked_matrices',-1))!=count*int(n)):
+                            raise ValueError('incomplete animation validation')
+                        if scene=='animstack' and (
+                                int(state.get('steps',-1))!=count+1 or float(state.get('lowestY',0))<=0 or
+                                float(state.get('max_orth_error',1))>0.0002 or
+                                float(state.get('max_det_error',1))>0.0002 or
+                                float(state.get('min_support_m',0))<0.001):
+                            raise ValueError('invalid stack motion or contact evidence')
                     if args.mode=='wall':
                         walls=[s.split() for s in raw.splitlines() if s.startswith(b'WALL ')]
                         if len(walls)!=args.frames+args.warmup or any(

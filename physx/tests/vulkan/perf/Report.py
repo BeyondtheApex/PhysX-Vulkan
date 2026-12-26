@@ -60,14 +60,27 @@ def main():
         if scene in ('smooth','fine','direct'):
             solver='—'
         out.append(f"|{scene}|{n}|{solver}|{warm}+{frames}|{num(c.get('mean_us'))}|{span(a)}|{span(b)}|{pct}|{overlap}|{q}|")
+    if any('m216' in row for row in history.values()):
+        out+=['','## 上一冻结版对照','',
+              '下表以 M216 为基准。末列大于 1 表示候选耗时高于 CUDA。','',
+              '|场景/规模/求解/模式/预热/采样|M216 均值 [范围]|候选均值 [范围]|变化|区间|候选 / CUDA|',
+              '|---|---:|---:|---:|---|---:|']
+        for key,row in history.items():
+            a,b,c=[row.get(k,{}) for k in ('m216','candidate','cuda')]
+            if '/time/' not in key or not (a.get('mean_us') and b.get('mean_us')):
+                continue
+            pct=(b['mean_us']/a['mean_us']-1)*100
+            overlap=max(a['range_us'][0],b['range_us'][0])<=min(a['range_us'][1],b['range_us'][1])
+            ratio=num(b['mean_us']/c['mean_us']) if c.get('mean_us') else '—'
+            out.append(f"|{key}|{span(a)}|{span(b)}|{pct:+.1f}%|{'重叠' if overlap else '分离'}|{ratio}|")
     if (d/'archive-history.json').is_file():
         out+=['','## 相对存档耗时','',
               '本机候选均值除以存档的均值，仅列相同场景、规模、求解器及帧数。跨设备比值不能归因于代码变化。','',
-              '|场景|除以历史 CUDA|除以历史 M210|除以历史候选|','|---|---:|---:|---:|']
+              '|场景|除以历史 CUDA|除以历史 M210|除以历史 M216|除以历史候选|','|---|---:|---:|---:|---:|']
         for key,row in history.items():
             if '/time/' in key:
                 ratios=row.get('candidate',{}).get('relative_to_archive',{})
-                out.append('|'+key+'|'+'|'.join(num(ratios.get(k)) for k in ('cuda','m210','candidate'))+'|')
+                out.append('|'+key+'|'+'|'.join(num(ratios.get(k)) for k in ('cuda','m210','m216','candidate'))+'|')
     out+=['','## 同步计算诊断和长跑','',
           '仅列候选。GPU 是计时命令缓冲区的区间之和，与围栏等待重叠。'
           '显存和映射内存是内部 Buffer 高水位，两者可能重叠。Direct、应用提交及未计时路径以空值报告。'

@@ -10,8 +10,8 @@ import sys
 
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
-from Run import CLIENTS,sha
-from Campaign import PLAN
+from Run import CLIENTS,ANIMATION_VK,sha
+from Campaign import PLAN,RENDER
 from Audit import FROZEN,TAG
 import Validate as val
 
@@ -47,7 +47,10 @@ def main():
     if base['candidate']!=FROZEN or sha(files['volume-field-v1.ref'])!=identity['sha256']['ref/volume-field-v1.ref']:
         raise SystemExit('Unexpected baseline or original heightfield trace')
     for name in ('candidate','m210'):
-        for binary in sorted(set(CLIENTS.values())|{'bp.exe'}|{p for p in val.PROGRAMS if p.endswith('.dll')}):
+        clients=set(CLIENTS.values())-ANIMATION_VK
+        if all((b/'perf'/name/file).is_file() for file in ANIMATION_VK):
+            clients.update(ANIMATION_VK)
+        for binary in sorted(clients|{'bp.exe'}|{p for p in val.PROGRAMS if p.endswith('.dll')}):
             path=b/'perf'/name/binary
             if binary.endswith('.dll') or binary=='bp.exe':
                 key='bin/'+binary
@@ -56,7 +59,19 @@ def main():
                     raise SystemExit(f'Library mismatch {path}')
             files[name+'/'+binary]=path
     manifests={}
-    for group,*_ in PLAN:
+    if (b/'perf/candidate/DirectErrors.exe').is_file():
+        exe=b/'perf/candidate/DirectErrors.exe'
+        records=json.loads((b/'results/transactions.json').read_text('utf8'))
+        for solver in ('pgs','tgs'):
+            r=records[solver]
+            if not r['passed'] or r['exe']!=sha(exe) or r['sha256']!=sha(b/f'results/transactions-{solver}.log'):
+                raise SystemExit('Unverified transaction tests')
+        files['candidate/DirectErrors.exe']=exe
+        manifests['transactions']=records
+    render=all('candidate/'+p in files for p in ANIMATION_VK)
+    if render and not all('m210/'+p in files for p in ANIMATION_VK):
+        raise SystemExit('Missing paired animation client')
+    for group,*_ in PLAN+(RENDER if render else []):
         result=json.loads((b/'results'/group/'result.json').read_text('utf8'))
         if not result['runs'] or 'passed' not in result:
             raise SystemExit('Incomplete '+group)

@@ -62,7 +62,10 @@ def shaders(w,b):
     vk=b/'vulkan'
     base=w/'out/m210/run/vk/vulkan'
     names={p.name for p in vk.glob('*.spv')}
-    if not names or names!={p.name for p in base.glob('*.spv')}:
+    baseline={p.name for p in base.glob('*.spv')}
+    # Preserve the frozen set and require the additional resident motion
+    # program in builds of the current source.
+    if not baseline or names!=baseline|{'SceneMotion.spv'}:
         raise ValueError('shader inventory changed')
     rows={}
     for name in sorted(names):
@@ -70,7 +73,7 @@ def shaders(w,b):
         subprocess.run(['spirv-val','--target-env','vulkan1.2',path],check=True)
         code=subprocess.check_output(['spirv-dis',path],encoding='utf8')
         sha=v.digest(path)
-        rows[name]=dict(sha256=sha,changed=sha!=v.digest(base/name),
+        rows[name]=dict(sha256=sha,changed=name not in baseline or sha!=v.digest(base/name),
             capabilities=re.findall(r'OpCapability (\w+)',code),
             version=re.search(r'; Version: (\S+)',code)[1],
             local=re.findall(r'LocalSize (\d+ \d+ \d+)',code),
