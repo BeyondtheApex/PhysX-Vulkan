@@ -7,6 +7,7 @@
 #include "PxSceneDesc.h"
 #include "foundation/PxSort.h"
 #include <atomic>
+#include <limits>
 
 namespace physx { namespace vk {
 
@@ -30,6 +31,33 @@ struct ResidentDelta
 struct Params { PxU32 pass, capacity, shifts, pairLimit, width, src, count, stride, envBits, fromShapes, hostCount; };
 static_assert(sizeof(Delta)==44 && sizeof(ResidentDelta)==24 && sizeof(Params)==44 &&
               sizeof(Bp::BroadPhasePair)==8, "SPIR-V layout mismatch");
+
+// PxIsFinite on Windows promotes to double and calls _fpclass once per
+// component. Inspect binary32 exponents without aliasing or reading beyond
+// the last box. This matches PxIsFinite for signed zero and subnormals too.
+static_assert(std::numeric_limits<float>::is_iec559 && sizeof(float)==4 &&
+              sizeof(PxBounds3)==3*sizeof(PxU64),"binary32 bounds layout");
+
+PX_FORCE_INLINE bool finiteDistance(float distance)
+{
+    PxU32 bits;
+    PxMemCopy(&bits,&distance,sizeof(bits));
+    return (bits & 0x7f800000u)!=0x7f800000u;
+}
+
+PX_FORCE_INLINE bool validBounds(const PxBounds3& box)
+{
+    PxU64 words[3];
+    PxMemCopy(words,&box,sizeof(words));
+    // Each masked exponent plus one sets its sign bit iff it was 255.
+    // The sum fits within 32 bits, so no carry can cross a lane boundary.
+    const PxU64 mask=0x7f8000007f800000ull,one=0x0080000000800000ull;
+    const PxU64 flags=((words[0]&mask)+one) | ((words[1]&mask)+one) | ((words[2]&mask)+one);
+    if(flags&0x8000000080000000ull) return false;
+    if(box.minimum.x<=box.maximum.x && box.minimum.y<=box.maximum.y && box.minimum.z<=box.maximum.z)
+        return true;
+    return box.isValid(); // Keep the SDK's exact empty-box exception.
+}
 
 void sync(VkCommandBuffer cmd, VkPipelineStageFlags from, VkAccessFlags writes,
           VkPipelineStageFlags to, VkAccessFlags reads)
@@ -354,8 +382,8 @@ Bp::BroadPhaseUpdateError::Enum GpuBroadPhase::validate(const Bp::BroadPhaseUpda
                 return E::eINVALID_GROUP;
             if(d.getGroups()[id] == Bp::FilterGroup::eINVALID ||
                (k && PxU32(d.getGroups()[id]) != groups[id])) return E::eINVALID_GROUP;
-            if(!d.getAABBs()[id].isValid()) return E::eINVALID_BOUNDS;
-            if(d.getContactDistance() && !PxIsFinite(d.getContactDistance()[id])) return E::eNON_FINITE_BOUNDS;
+            if(!validBounds(d.getAABBs()[id])) return E::eINVALID_BOUNDS;
+            if(d.getContactDistance() && !finiteDistance(d.getContactDistance()[id])) return E::eNON_FINITE_BOUNDS;
         }
     }
     PxU32 i=0, j=0;
