@@ -99,6 +99,7 @@ void SceneShapes::invalidate(PxU32 id)
 
 bool SceneShapes::begin(PxU32 directCount)
 {
+    boundSlots=false;
     linkState=nullptr;
     linkShapes=trees=links=0;
     const bool retain=directCount && !writing && cache.published && directCount==cache.active.size();
