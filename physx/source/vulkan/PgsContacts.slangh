@@ -12,12 +12,12 @@ float pgsSpeed(State a,State b,Row r,float3 axis)
 void solvePgsPatch(uint h,inout State a,inout State b,float2 refs,bool marking)
 {
     uint4 ids=stream[h],routing=stream[h+1];
-    uint row=p.patches*8+4*routing.z;
+    uint row=firstNormal(h,routing.z);
     float4 mass=asfloat(stream[h+3])*refs.xyxy;
     float4 normal=asfloat(stream[h+4]),params=asfloat(stream[h+7]);
     bool velocity=p.minPen==0.0;
     float sum=0;
-    for(uint i=0;i<routing.w;i++,row+=4) {
+    for(uint i=0;i<routing.w;i++,row+=4*p.fieldPitch) {
         Row r=loadRow(row);
         float unit=response(r,refs);
         float inv=unit>0 ? 1.0/unit : 0.0;
@@ -45,15 +45,16 @@ void solvePgsPatch(uint h,inout State a,inout State b,float2 refs,bool marking)
         } else {
             applyLinear(a,b,normal.xyz,delta,mass);
             applyAngular(a,b,r,delta,mass);
-            stream[row+2].z=asuint(force);
+            stream[row+2*p.fieldPitch].z=asuint(force);
             sum+=force;
         }
     }
     if(marking || p.skipFriction!=0) return;
+    row=firstTangent(h,routing);
     uint count=stream[h+2].x,broken=0;
     float staticLimit=normal.w*sum,dynamicLimit=asfloat(stream[h+5].w)*sum;
     // Each tangent consumes the velocities updated by the previous axis.
-    for(uint j=0;j<count;j++,row+=4) {
+    for(uint j=0;j<count;j++,row+=4*p.fieldPitch) {
         Row r=loadRow(row);
         float3 t=asfloat(stream[h+5+(j&1)].xyz);
         float unit=response(r,refs);
@@ -68,7 +69,7 @@ void solvePgsPatch(uint h,inout State a,inout State b,float2 refs,bool marking)
         float delta=force-r.response.z;
         applyLinear(a,b,t,delta,mass);
         applyAngular(a,b,r,delta,mass);
-        stream[row+2].z=asuint(force);
+        stream[row+2*p.fieldPitch].z=asuint(force);
     }
     stream[h+2].y=broken;
 }

@@ -10,18 +10,28 @@ void writeBack(uint h,uint c,uint rowBase,uint stride)
 {
     if(stream[h].x==0xffffffffu) return;
     uint4 routing=stream[h+1],meta=cache[c+9];
+#ifdef TGS_FIELD_ROWS
+    uint row=firstNormal(h,routing.z);
+    uint impulseField=2*p.fieldPitch;
+#else
     uint row=rowBase+routing.z*stride;
+    uint impulseField=2;
+#endif
     cache[c+8].y=stream[h+2].y;
     if(meta.y!=0xffffffffu)
-        for(uint j=0;j<routing.w;++j) storeWord(meta.y+j,stream[row+stride*j+2].z);
+        for(uint j=0;j<routing.w;++j) storeWord(meta.y+j,stream[row+stride*j+impulseField].z);
     if(meta.x==0xffffffffu) return;
     uint report=p.forceCount+13*meta.x;
     uint anchors=stream[h+2].x/2;
     storeWord(report+12,anchors);
+#ifdef TGS_FIELD_ROWS
+    row=firstTangent(h,routing);
+#else
     row+=routing.w*stride;
+#endif
     for(uint j=0;j<anchors;++j,row+=2*stride) {
         float3 point=asfloat(cache[c+6+j].xyz);
-        float ix=asfloat(stream[row+2].z),iy=asfloat(stream[row+stride+2].z);
+        float ix=asfloat(stream[row+impulseField].z),iy=asfloat(stream[row+stride+impulseField].z);
         float3 force=mad(asfloat(stream[h+5].xyz),float3(ix),asfloat(stream[h+6].xyz)*iy);
         for(uint k=0;k<3;++k) {
             storeWord(report+3*j+k,asuint(point[k]));

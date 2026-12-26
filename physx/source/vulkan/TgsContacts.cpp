@@ -8,7 +8,7 @@
 namespace physx { namespace vk {
 bool TgsContacts::init()
 {
-    static_assert(sizeof(Params)==100, "TGS contact constants");
+    static_assert(sizeof(Params)==104, "TGS contact constants");
     static const PxU32 code[] = {
 #include "TgsContacts.inl"
     };
@@ -31,7 +31,7 @@ bool TgsContacts::prepare(const AverageParams& p, const ContactStream& stream, c
     const PxU32 total = p.start+p.bodies;
     params = {p.start,total,total+p.articulations,p.slabs,count,stream.rows,0,0,0,0,0,0,
               stream.staticCount,stream.staticWidth,PxU32(stream.staticBase(p)),PxU32(stream.patches(p)),stream.staticJobs(p),
-              stream.joints ? PxU32(stream.jointBase(p)) : 0u,0,0,stream.reportJoints,PxU32(stream.wholeIsland),0,0,0};
+              stream.joints ? PxU32(stream.jointBase(p)) : 0u,0,0,stream.reportJoints,PxU32(stream.wholeIsland),0,0,0,1};
     partitions = stream.partitions;
     ends = stream.ends;
     joints=stream.joints;

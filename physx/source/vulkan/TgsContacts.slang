@@ -7,13 +7,15 @@ struct Params {
     uint stage, rowSize;
     float elapsed, minPen;
     uint staticCount, staticWidth, staticBase, patches;
-    uint jobs,jointBase,routeBase,firstJoint,reportJoints,wholeIsland,pgs,skipFriction,inPlace;
+    uint jobs,jointBase,routeBase,firstJoint,reportJoints,wholeIsland,pgs,skipFriction,inPlace,fieldPitch;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<float4> velocities;
 [[vk::binding(1,0)]] RWStructuredBuffer<uint> active;
 [[vk::binding(2,0)]] RWStructuredBuffer<uint4> stream;
 [[vk::binding(3,0)]] RWStructuredBuffer<uint> status;
+
+#include "TgsLaneRows.slangh"
 
 struct State {
     float3 linear, angular, dp, da;
@@ -78,6 +80,8 @@ void validate(uint4 ids, uint4 routing, uint4 meta)
         InterlockedOr(status[0],4u);
         return;
     }
+    if(p.fieldPitch!=1 && (routing.w>6 || frictionCount>4))
+        InterlockedOr(status[0],4u);
     if(p.stage!=4) {
         if(ids.x>=p.start) claim(routing.x,slot(ids.x,ids.z));
         if(ids.y>=p.start) claim(routing.y,slot(ids.y,ids.z));
@@ -107,9 +111,9 @@ Row loadRow(uint idx)
 {
     Row r;
     r.ra = asfloat(stream[idx]);
-    r.rb = asfloat(stream[idx+1]);
-    r.response = asfloat(stream[idx+2]);
-    r.limitBias = asfloat(stream[idx+3].xy);
+    r.rb = asfloat(stream[idx+1*p.fieldPitch]);
+    r.response = asfloat(stream[idx+2*p.fieldPitch]);
+    r.limitBias = asfloat(stream[idx+3*p.fieldPitch].xy);
     return r;
 }
 // Keep the same FP32 evaluation tree as the SDK's PxVec3 dot product.
@@ -207,9 +211,9 @@ void solvePatch(uint h,inout State a,inout State b,float2 refs,bool marking)
     float relative = inner(a.linear-b.linear,axis.xyz);
     float motion = inner(axis.xyz,a.dp-b.dp);
     float4 mass = asfloat(stream[h+3])*refs.xyxy;
-    uint row = p.patches*8+4*routing.z;
+    uint row = firstNormal(h,routing.z);
     float sum = 0, deltaSum = 0;
-    for (uint n=0;n<routing.w;++n,row+=4) {
+    for (uint n=0;n<routing.w;++n,row+=4*p.fieldPitch) {
         Row r = loadRow(row);
         float impulse = normalImpulse(r,a,b,relative,motion,refs,bias,ids.w);
         float delta = impulse-r.response.z;
@@ -226,20 +230,21 @@ void solvePatch(uint h,inout State a,inout State b,float2 refs,bool marking)
             deltaSum += delta;
             relative = mad(mass.x+mass.y,delta,relative);
             applyAngular(a,b,r,delta,mass);
-            stream[row+2].z = asuint(impulse);
+            stream[row+2*p.fieldPitch].z = asuint(impulse);
             sum += impulse;
         }
     }
     if (marking) return;
     if (routing.w != 0) applyLinear(a,b,axis.xyz,deltaSum,mass);
+    row=firstTangent(h,routing);
     uint paired = frictionCount & ~1u;
     if (routing.w != 0 && paired != 0) {
         float4 t0 = asfloat(stream[h+5]);
         float4 t1 = asfloat(stream[h+6]);
         float staticLimit = axis.w*sum, dynamicLimit = t0.w*sum;
         uint broken = 0;
-        for (uint j=0;j<paired;j+=2,row+=8) {
-            Row x = loadRow(row), y = loadRow(row+4);
+        for (uint j=0;j<paired;j+=2,row+=8*p.fieldPitch) {
+            Row x = loadRow(row), y = loadRow(row+4*p.fieldPitch);
             // Both axes use the same incoming velocities before cone projection.
             float ix = frictionImpulse(x,a,b,t0.xyz,refs,bias,false);
             float iy = frictionImpulse(y,a,b,t1.xyz,refs,bias,false);
@@ -265,8 +270,8 @@ void solvePatch(uint h,inout State a,inout State b,float2 refs,bool marking)
             applyAngular(a,b,x,dx,mass);
             applyLinear(a,b,t1.xyz,dy,mass);
             applyAngular(a,b,y,dy,mass);
-            stream[row+2].z = asuint(ix);
-            stream[row+6].z = asuint(iy);
+            stream[row+2*p.fieldPitch].z = asuint(ix);
+            stream[row+6*p.fieldPitch].z = asuint(iy);
         }
         if (paired < frictionCount) {
             Row twist = loadRow(row);
@@ -277,7 +282,7 @@ void solvePatch(uint h,inout State a,inout State b,float2 refs,bool marking)
                 broken = 1;
             }
             applyAngular(a,b,twist,f-twist.response.z,mass);
-            stream[row+2].z = asuint(f);
+            stream[row+2*p.fieldPitch].z = asuint(f);
         }
         stream[h+2].y = broken;
     }

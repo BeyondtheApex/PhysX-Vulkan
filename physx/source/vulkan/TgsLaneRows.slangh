@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+// Units are uint4. The optional arena has ten rows per patch and four
+// fields per row. Each field spans a tile of 32 adjacent logical lanes,
+// irrespective of the subgroup width. The last tile is fully reserved.
+uint firstNormal(uint h,uint logical)
+{
+    uint lane=h/8;
+    uint tiled=(lane&~31u)*40u+(lane&31u);
+    return p.patches*8+(p.fieldPitch==1 ? logical*4 : tiled);
+}
+uint firstTangent(uint h,uint4 route)
+{
+    return firstNormal(h,route.z)+4*(p.fieldPitch==1 ? route.w : 6*p.fieldPitch);
+}

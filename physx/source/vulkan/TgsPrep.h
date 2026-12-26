@@ -134,6 +134,7 @@ class TgsPrep final : public ComputePass, private ContactGather
         PxU32 forceCount, reportCount, reportBase, claimBase;
         PxU32 entries, routeBase, width, pgs;
         float ccdMaxSeparation;
+        PxU32 fieldPitch;
     } params = {};
     enum Stage { Headers, Rows, Reports };
     explicit TgsPrep(Context& context) : ComputePass(context),ContactGather(context) {}

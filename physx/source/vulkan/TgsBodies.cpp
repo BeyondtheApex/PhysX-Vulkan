@@ -149,6 +149,14 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
         PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Invalid TGS preparation input or cache span");
         return false;
     }
+    // The packed route producer already validates 1..6 normals. Friction
+    // contributes either two axes per anchor (at most two anchors), or two
+    // axes and twist for a single anchor. Keep the logical scan and claims.
+    // Physical allocation includes padding of both partition and final tiles.
+    if(raw && raw->primitives && raw->primitives->packedRoutes &&
+       raw->primitives->pointLimit==6 && !shared && !stream->joints &&
+       contacts.params.batchCount>=128 && 10ull*((stream->patches(p)+31)&~31ull)<=stream->rows)
+        contacts.params.fieldPitch=prep.params.fieldPitch=32;
     const PxU32 width = plan ? plan->maxPartitions() : stream ? stream->partitions : 1;
     const bool useRing=(raw || jointInput) && p.slabs>1;
     if(useRing && (!width || width>32 || (width&(width-1)))) return false;

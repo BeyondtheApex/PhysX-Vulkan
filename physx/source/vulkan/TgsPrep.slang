@@ -10,6 +10,7 @@ struct Params {
     uint forceCount, reportCount, reportBase, claimBase;
     uint entries, routeBase, width, pgs;
     float ccdMaxSeparation;
+    uint fieldPitch;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> source;
@@ -22,6 +23,7 @@ float4 pointAt(uint i) { return asfloat(source[pointBase()+2*i]); }
 float4 targetAt(uint i) { return asfloat(source[pointBase()+2*i+1]); }
 uint historyIndex(uint i) { return source[pointBase()+p.points*2+i/4][i%4]; }
 
+#include "TgsLaneRows.slangh"
 #include "ContactFriction.slangh"
 
 Body body(uint i)
@@ -160,9 +162,9 @@ void prepareHeader(uint m,uint h,uint c,uint route,bool invalidFrame)
 void putRow(uint r,float4 ra,float4 rb,float2 response,float separation,float limit,float bias)
 {
     stream[r]=asuint(ra);
-    stream[r+1]=asuint(rb);
-    stream[r+2]=asuint(float4(response,0,separation));
-    stream[r+3]=asuint(float4(limit,bias,0,0));
+    stream[r+1*p.fieldPitch]=asuint(rb);
+    stream[r+2*p.fieldPitch]=asuint(float4(response,0,separation));
+    stream[r+3*p.fieldPitch]=asuint(float4(limit,bias,0,0));
 }
 float2 response(float3 ra,float3 rb,float4 mass,float lenSq)
 {
@@ -187,8 +189,8 @@ void prepareRows(uint m,uint h,uint c)
     float slop=max(a.slop,b.slop);
     float vnA=inner(n,a.lin.xyz),vnB=inner(n,b.lin.xyz),linearSpeed=vnA-vnB;
     float deepest=3.402823466e+38;
-    uint r=p.patches*8+routing.z*4;
-    for(uint j=0;j<routing.w;++j,r+=4) {
+    uint r=firstNormal(h,routing.z);
+    for(uint j=0;j<routing.w;++j,r+=4*p.fieldPitch) {
         float4 pt=pointAt(span.x+j),target=targetAt(span.x+j);
         float3 ra=cross(pt.xyz-a.pos,n),rb=cross(pt.xyz-b.pos,n);
         float angularSpeed=inner(ra,a.ang.xyz)-inner(rb,b.ang.xyz);
@@ -239,6 +241,7 @@ void prepareRows(uint m,uint h,uint c)
         if(b.kinematic) tv+=vnB+wb;
         putRow(r,float4(ia,coeff),float4(ib,tv),resp,pen,min(min(a.limit,b.limit),target.w),bias);
     }
+    r=firstTangent(h,routing);
     uint4 info=cache[c+8];
     for(uint j=0;j<info.x;++j) {
         float3 armA=rotate(a.q,asfloat(cache[c+2+j].xyz));
@@ -248,7 +251,7 @@ void prepareRows(uint m,uint h,uint c)
         float3 target=targetAt(span.x+id).xyz;
         if(p.pgs==0 && a.kinematic) target-=a.lin.xyz+cross(a.ang.xyz,armA);
         if(p.pgs==0 && b.kinematic) target+=b.lin.xyz+cross(b.ang.xyz,armB);
-        for(uint axis=0;axis<2;++axis,r+=4) {
+        for(uint axis=0;axis<2;++axis,r+=4*p.fieldPitch) {
             float3 t=asfloat(stream[h+5+axis].xyz);
             float3 ra=filterSlop(cross(armA,t),slop),rb=filterSlop(cross(armB,t),slop);
             float3 ia=inertia(a,ra),ib=inertia(b,rb);
@@ -271,6 +274,7 @@ void prepareRows(uint m,uint h,uint c)
     }
 }
 
+#define TGS_FIELD_ROWS 1
 #include "ContactReports.slangh"
 
 [numthreads(128,1,1)]
@@ -291,5 +295,5 @@ void main(uint3 tid : SV_DispatchThreadID)
     }
     if(status[0]!=0 || m==0 || (stream[h].w&0x80000000u)!=0) return;
     if(p.stage==1) prepareRows(m,h,c);
-    else writeBack(h,c,p.patches*8,4);
+    else writeBack(h,c,p.patches*8,4*p.fieldPitch);
 }
