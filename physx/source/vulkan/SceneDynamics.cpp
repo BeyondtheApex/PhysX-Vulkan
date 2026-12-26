@@ -1398,6 +1398,8 @@ void packBody(TgsBodySim& dst,const PxsRigidBody& b,const PxsRigidBodyExternalAc
     dst.actorRotation=pack(c.getBody2Actor().q);
     dst.actorPositionImpulse=pack(c.getBody2Actor().p,c.maxContactImpulse);
     dst.articulation=PX_MAX_U32;
+    static_assert((PxU32(PxsRigidBody::eSLEEPING_FLAGS)&~PxU32(PxsRigidBody::eFROZEN))==30u,
+                  "Keep SceneBodies download and mirror event masks in sync");
     dst.flags=b.mInternalFlags&PxsRigidBody::eSLEEPING_FLAGS;
     if(c.mFlags&PxRigidBodyFlag::eENABLE_SPECULATIVE_CCD) dst.flags|=PxsRigidBody::eSPECULATIVE_CCD_GPU;
     if(c.mFlags&PxRigidBodyFlag::eENABLE_GYROSCOPIC_FORCES) dst.flags|=PxsRigidBody::eENABLE_GYROSCOPIC_GPU;

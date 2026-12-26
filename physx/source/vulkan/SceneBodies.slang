@@ -109,5 +109,10 @@ void main(uint3 tid:SV_DispatchThreadID)
     packet[outBase+3]=scene[b+5];
     packet[outBase+4]=scene[b+7];
     packet[outBase+5]=scene[b+8];
-    packet[outBase+6]=uint4(scene[b+6].y,scene[b+11].y,0,0);
+    uint flags=scene[b+11].y;
+    packet[outBase+6]=uint4(scene[b+6].y,flags,0,0);
+    // One active slot owns this node. End the transient event lifetime
+    // in both mirrors, retaining frozen and every non-event flag. Only
+    // ordinary (host-visible) scenes dispatch this download stage.
+    if((flags&30u)!=0) scene[b+11].y=flags&~30u;
 }

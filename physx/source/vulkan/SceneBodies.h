@@ -239,7 +239,7 @@ public:
         for(PxU32 i=first;i<end;++i)
         {
             const PxU32 node=slots[i].node;
-            if(serial && kinematic.size()) kinematic.erase(node);
+            retireKinematic(serial,node);
             if(deviceMotion())
             {
                 known[node]=Resident;
@@ -259,6 +259,11 @@ public:
             if(!(result.flags&retainAccelerations)) body.externalLinear=body.externalAngular={};
             known[node]=Resident;
             commit(i,node,body);
+            // The SDK receives the frame flags above and consumes them in
+            // ScAfterIntegrationTask. Match the retained device row, where
+            // these one-frame events ended at download. A later SDK edit
+            // still compares the entire row and can set any of them again.
+            body.flags&=~30u;
         }
     }
     void finishRanges() { finishPublish(); }
@@ -305,6 +310,10 @@ public:
     PxU32 reportedBodies() const { return reportCount; }
     PxU32 uploadedRows() const { return rows; }
 private:
+    void retireKinematic(bool serial,PxU32 node)
+    {
+        if(serial && kinematic.size()) kinematic.erase(node);
+    }
     const Motion motion;
     NewBodies inserted{0};
     PxHashMap<PxU32,KinematicVelocity> kinematic{0};

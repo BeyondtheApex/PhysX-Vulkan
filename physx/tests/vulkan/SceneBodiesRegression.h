@@ -153,6 +153,106 @@ static bool testSceneBodies(vk::Context& ctx)
     // device allocation itself is still large enough.
     const auto allocation=storage.scene().handle;
     if(!run(small,0,initial-1) || !run(large,0,initial-1) || allocation!=storage.scene().handle) return false;
+    // Inject solver events into the resident rows, not into the upload
+    // shadow. Check the original publish payload, the retained mirror and
+    // a separate post-download device copy. Four sparse IDs exchange slots.
+    auto frameEvents=[&](bool resident) {
+        constexpr unsigned nodes=11, count=4;
+        constexpr unsigned ids[count]={9,1,7,3};
+        // Freeze, unfreeze, activation and deactivation respectively.
+        constexpr unsigned events[count]={2u,4u,8u,16u};
+        using Mode=vk::SceneBodies::Motion;
+        vk::SceneBodies table(ctx,resident ? Mode::Device : Mode::Mirror);
+        if(!table.init()) return false;
+        Body stable[nodes]={};
+        for(unsigned i=0;i<count;++i)
+        {
+            Body& b=stable[ids[i]];
+            b.flags=0x800001c0u | (i==0 || i==2 ? 1u : 0u);
+            b.rotation.w=b.actorRotation.w=1.f;
+            b.linearMass.x=float(ids[i]);
+            b.locks=PxU16(i+1);
+            b.disableGravity=1;
+            b.slop=.125f;
+            b.externalLinear.y=2.f; // retained by bit 8
+        }
+        for(unsigned step=0;step<4;++step)
+        {
+            if(!table.prepare(nodes,1,1+count,false)) return false;
+            auto* slots=table.active();
+            slots[0].node=~0u;
+            Body published[nodes]={};
+            for(unsigned i=0;i<count;++i)
+            {
+                const unsigned node=ids[i];
+                const unsigned slot=(step&1u) ? count-i : i+1;
+                slots[slot].node=node;
+                // A real SDK edit on a shared row must preserve Direct's
+                // low bits. In mirror mode explicitly inject the event again.
+                if(step==2 && resident) stable[node].flags^=64u;
+                published[node]=stable[node];
+                if(step==2 && !resident) published[node].flags|=events[i];
+            }
+            for(unsigned slot=1;slot<=count;++slot)
+                if(!table.stage(slot,published[slots[slot].node])) return false;
+            const unsigned rows=step==0 ? 14*count : step==2 ? count : 0;
+            if(table.uploadedRows()!=rows || !direct.begin() || !table.upload(direct.cmd)) return false;
+            const auto buffer=table.scene().handle;
+            if(step==0)
+            {
+                for(unsigned i=0;i<count;++i)
+                {
+                    const unsigned node=ids[i];
+                    published[node].flags|=events[i];
+                    vkCmdUpdateBuffer(direct.cmd,buffer,VkDeviceSize(node)*sizeof(Body)+offsetof(Body,flags),
+                                      sizeof(PxU32),&published[node].flags);
+                }
+                VkMemoryBarrier b={};
+                b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+                b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_READ_BIT;
+                vkCmdPipelineBarrier(direct.cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                     0,1,&b,0,nullptr,0,nullptr);
+            }
+            table.download(direct.cmd,1.f/64);
+            const VkBufferCopy inspect={0,0,nodes*sizeof(Body)};
+            vkCmdCopyBuffer(direct.cmd,buffer,scratch.v.handle,1,&inspect);
+            if(!direct.finish()) return false;
+            bool ok=true;
+            unsigned calls=0;
+            auto commit=[&](PxU32 slot,PxU32 node,const Body& value) {
+                if(slot!=calls+1 || slot>count || node>=nodes || slots[slot].node!=node ||
+                   std::memcmp(&value,&published[node],sizeof(Body))) ok=false;
+                ++calls;
+            };
+            if(!resident && step==2)
+            {
+                table.publishRange<false>(1,3,commit);
+                table.publishRange<false>(3,1+count,commit);
+                table.finishRanges();
+            }
+            else table.publish(commit);
+            if(!ok || calls!=(resident ? 0u : count)) return false;
+            const auto* gpu=static_cast<const Body*>(scratch.v.mapped);
+            for(unsigned i=0;i<count;++i)
+            {
+                const unsigned node=ids[i];
+                Body kept=stable[node];
+                if(resident) kept.flags|=events[i];
+                if(std::memcmp(&kept,gpu+node,sizeof(Body)) ||
+                   (!resident && std::memcmp(&kept,&table.body(node),sizeof(Body))))
+                {
+                    std::fprintf(stderr,"Frame events deviceMode=%u step=%u node=%u flags=%08x expected=%08x\n",
+                                 unsigned(resident),step,node,gpu[node].flags,kept.flags);
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+    if(!frameEvents(false) || !frameEvents(true)) return false;
+    std::puts("Frame events: mirror commit, consumption, reissue and Direct retention passed");
     // A test-only transfer stands in for the solver modifying a device
     // record. No state read by the test is used to build the next upload.
     vk::SceneBodies device(ctx,vk::SceneBodies::Motion::Device);
