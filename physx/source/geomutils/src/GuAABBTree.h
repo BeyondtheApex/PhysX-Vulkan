@@ -251,6 +251,56 @@ namespace Gu
 		// adds node[index] to a list of nodes to refit when refitMarkedNodes is called
 		// Note that this includes updating the hierarchy up the chain
 		PX_PHYSX_COMMON_API		void			markNodeForRefit(TreeNodeIndex nodeIndex);
+#if defined(DISABLE_CUDA_PHYSX)
+		// Called by AABBPruner under the same exclusive update as scalar marking.
+		// The map contains leaf indices only. Close the exact set before returning,
+		// so a later merge or removal sees the same bits as individual updates.
+		template<class LeafAt>
+		bool markDenseLeaves(PxU32 count, const LeafAt& leafAt)
+		{
+			if(!mParentIndices || mRefitHighestSetWord || !mNbNodes || count < (mNbNodes>>1))
+				return false;
+			const PxU32 words = ((mNbNodes-1)>>5)+1;
+			PxU32* bits = const_cast<PxU32*>(mRefitBitmask.getBits());
+			if(!bits || mRefitBitmask.getSize()<words)
+				return false;
+			for(PxU32 w=0; w<words; ++w)
+				if(bits[w])
+					return false;
+
+			for(PxU32 i=0; i<count; ++i)
+			{
+				const PxU32 node = leafAt(i);
+				if(node>=mNbNodes)
+				{
+					// A bucket object needs the original ordered path.
+					PxMemZero(bits, words*sizeof(PxU32));
+					return false;
+				}
+				bits[node>>5] |= 1u<<(node&31);
+			}
+
+			// Parents precede both children, including after mergeTree.
+			// Each iteration observes any marks just added by later nodes.
+			for(PxU32 i=mNbNodes-1; i; --i)
+			{
+				if(bits[i>>5] & (1u<<(i&31)))
+				{
+					const PxU32 p = mParentIndices[i];
+					if(p>=i)
+					{
+						PxMemZero(bits, words*sizeof(PxU32));
+						return false;
+					}
+					bits[p>>5] |= 1u<<(p&31);
+				}
+			}
+			mRefitHighestSetWord = words-1;
+			while(mRefitHighestSetWord && !bits[mRefitHighestSetWord])
+				--mRefitHighestSetWord;
+			return true;
+		}
+#endif
 		PX_PHYSX_COMMON_API		void			refitMarkedNodes(const PxBounds3* boxes);
 
 		PX_FORCE_INLINE			PxU32*			getUpdateMap()	{ return mUpdateMap;	}

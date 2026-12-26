@@ -113,6 +113,19 @@ void AABBPruner::updateObjects(const PrunerHandle* handles, PxU32 count, float i
 		const PxTransform* currentTransforms = mPool.getTransforms();
 		const PrunerPayload* data = mPool.getObjects();
 		const bool addToRefit = mProgress == BUILD_NEW_MAPPING || mProgress == BUILD_FULL_REFIT || mProgress==BUILD_LAST_FRAME;
+#if defined(DISABLE_CUDA_PHYSX)
+		// Preserve every pool update, the commit boundary, and the exact
+		// order (including duplicates) of fixups for the replacement tree.
+		if(count>=4096 && mAABBTree->markDenseLeaves(count, [this, handles](PxU32 i) {
+			return mTreeMap[mPool.getIndex(handles[i])];
+		}))
+		{
+			if(addToRefit)
+				for(PxU32 i=0; i<count; ++i)
+					mToRefit.pushBack(mPool.getIndex(handles[i]));
+			return;
+		}
+#endif
 		for(PxU32 i=0; i<count; i++)
 		{
 			const PrunerHandle handle = handles[i];
