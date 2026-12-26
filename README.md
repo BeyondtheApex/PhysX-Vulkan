@@ -1,5 +1,9 @@
 # PhysX Vulkan
 
+> **开发分支 dev-residency**　[组合源码和分项数据](data/Development.zh-CN.md) · 运行本分支需按下文离线重建。下载的二进制归档和以下预览版验收数字仍对应 89cc79b。
+>
+> **Development branch**　Rebuild locally to test this code. The release binaries and the preview results below still refer to 89cc79b. See the [per-run measurements](data/Development.json).
+
 [中文](#中文) · [English](#english) · [Preview downloads](https://github.com/BeyondtheApex/PhysX-Vulkan/releases/tag/vulkan-89cc79b-preview) · [Benchmarks](data/Timing20.zh-CN.md) · [AMD guide](amd/README.zh-CN.md)
 
 ## 中文
