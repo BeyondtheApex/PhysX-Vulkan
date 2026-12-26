@@ -12,6 +12,9 @@
 #include "CmPriorityQueue.h"
 #include "CmBlockArray.h"
 #include "PxNodeIndex.h"
+#if defined(DISABLE_CUDA_PHYSX)
+#include <atomic>
+#endif
 
 // PT: the original code stores island edges in a linked-list. Use this define to store them in arrays instead.
 // The array version has better performance, both because it has less cache misses when enumerating the edges,
@@ -464,6 +467,11 @@ class GPUExternalData
 class IslandSim
 {
 	PX_NOCOPY(IslandSim)
+#if defined(DISABLE_CUDA_PHYSX)
+	// Only an exhaustive scan may prove that no node can sleep.
+	// Any later set of eREADY_FOR_SLEEPING invalidates this proof.
+	std::atomic<bool> mMaySleep{true};
+#endif
 
 	HandleManager<IslandId>							mIslandHandles;								//! Handle manager for islands
 
@@ -627,6 +635,9 @@ public:
 	{
 		IG::Node& node = mNodes[index.index()];
 		node.setIsReadyForSleeping();
+#if defined(DISABLE_CUDA_PHYSX)
+		mMaySleep.store(true, std::memory_order_relaxed);
+#endif
 	}
 
 	// PT: these three functions added for multithreaded implementation of Sc::Scene::islandInsertion

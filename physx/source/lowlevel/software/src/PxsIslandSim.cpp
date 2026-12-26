@@ -345,6 +345,9 @@ void IslandSim::addNode(bool isActive, bool isKinematic, Node::NodeType type, Px
 	if(isKinematic)
 		flags |= Node::eKINEMATIC;
 	node.mFlags = flags;
+#if defined(DISABLE_CUDA_PHYSX)
+	if(!isActive) mMaySleep.store(true, std::memory_order_relaxed);
+#endif
 	mIslandIds[handle] = IG_INVALID_ISLAND;
 	mFastRoute[handle].setIndices(PX_INVALID_NODE);
 	mHopCounts[handle] = 0;
@@ -708,6 +711,9 @@ void IslandSim::deactivateNode(PxNodeIndex nodeIndex)
 
 		//Raise the "ready for sleeping" flag so that island gen can put this node to sleep
 		node.setIsReadyForSleeping();
+#if defined(DISABLE_CUDA_PHYSX)
+		mMaySleep.store(true, std::memory_order_relaxed);
+#endif
 	}
 }
 
@@ -1906,11 +1912,22 @@ void IslandSim::processLostEdges(const PxArray<PxNodeIndex>& destroyedNodes, boo
 	if(allowDeactivation && mActiveKinematicNodes.empty() && mActiveIslands.size() >= 4096 &&
 	   mActiveIslands.size() >= mNodes.size()/2 && mActiveNodes[Node::eRIGID_BODY_TYPE].size() == mNodes.size())
 	{
+		// Node flag writers precede this task. Clearing flags or deleting
+		// nodes preserves the proof. A new or deactivated node revokes it.
 		bool anyReady = false;
-		for(PxU32 i = 0; i < mNodes.size(); ++i)
+		const bool inspect = mMaySleep.exchange(false, std::memory_order_relaxed);
+#if PX_ENABLE_ASSERTS
+		if(!inspect)
+		{
+			for(PxU32 i=0;i<mNodes.size();++i)
+				PX_ASSERT(!mNodes[i].isReadyForSleeping());
+		}
+#endif
+		for(PxU32 i = 0; inspect && i < mNodes.size(); ++i)
 		{
 			if(mNodes[i].isReadyForSleeping())
 			{
+				mMaySleep.store(true, std::memory_order_relaxed);
 				anyReady = true;
 				break;
 			}
