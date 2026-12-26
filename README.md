@@ -2,6 +2,8 @@
 
 [一次打包源码、回退标签和六个数据附件 / Prepare an offline source and data bundle](amd/Transport.zh-CN.md)
 
+[原机离线复核 / Offline verification](data/OfflineCheck.zh-CN.md) · [布料高度场逐帧数据 / Surface heightfield traces](amd/SurfaceHeight/README.zh-CN.md)
+
 [中文](#中文) · [English](#english) · [Preview downloads](https://github.com/BeyondtheApex/PhysX-Vulkan/releases/tag/vulkan-89cc79b-preview) · [Benchmarks](data/Timing20.zh-CN.md) · [AMD guide](amd/README.zh-CN.md)
 
 ## 中文
@@ -116,6 +118,9 @@ python -IB amd/MeasureBuild.py --verified results/verify --build ../physx-rebuil
 
 |Branch|用途 / Purpose|
 |---|---|
+|[dev-residency](https://github.com/BeyondtheApex/PhysX-Vulkan/tree/dev-residency)|刚体和粒子集成版，需本地重建 / Integrated rigid and particle development build|
+|[exp-sparse-contacts](https://github.com/BeyondtheApex/PhysX-Vulkan/tree/exp-sparse-contacts)|稀疏接触独立实验 / Isolated contact reuse experiment|
+|[exp-particle-vector](https://github.com/BeyondtheApex/PhysX-Vulkan/tree/exp-particle-vector)|粒子向量读写独立实验 / Isolated particle memory access experiment|
 |`main`|89cc79b 的 PhysX 源码、发布资料与测量数据 / PhysX sources from 89cc79b with release documentation and measurements|
 |`vulkan-frame-m220`|预览版测量提交 / Measured revision `89cc79bd14f1e1fe8383c3ef4e688fe4ce28cb34`|
 |`vulkan-resident-m220`|此前的设备驻留阶段 / Earlier residency work at `01b26fe`|
