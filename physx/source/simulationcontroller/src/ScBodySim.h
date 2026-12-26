@@ -123,6 +123,8 @@ namespace Sc
 		// External velocity changes - returns true if any forces were applied to this body
 						bool					updateForces(PxReal dt, PxsRigidBody** updatedBodySims, PxU32* updatedBodyNodeIndices, PxU32& index, Cm::SpatialVector* acceleration, 
 													PxsExternalAccelerationProvider* externalAccelerations = NULL, PxU32 maxNumExternalAccelerations = 0);
+						bool					updateForcesInTask(PxReal dt, PxsRigidBody** updatedBodySims, PxU32* updatedBodyNodeIndices, PxU32& index, Cm::SpatialVector* acceleration,
+													PxsExternalAccelerationProvider* externalAccelerations, PxU32 maxNumExternalAccelerations, bool& accelerationReady);
 
 		// PT: TODO: PxIntBool
 		PX_FORCE_INLINE bool					readVelocityModFlag(VelocityModFlags f) { return (mLLBody.mInternalFlags & f) != 0; }

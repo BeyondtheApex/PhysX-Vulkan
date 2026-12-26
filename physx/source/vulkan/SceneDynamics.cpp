@@ -348,6 +348,24 @@ public:
         for(PxU32 i=0;i<Count;++i) buffers[i].destroy(np.device);
     }
     bool failed() const { return bp?hasBroadPhaseError(*bp):localError.load(); }
+    bool prepareRigidAccelerations(PxsExternalAccelerationProvider& rows,PxU32 count)
+    {
+        if(failed()) return false;
+        if(&rows==&mRigidExternalAccelerations && count)
+        {
+            PxMutex::ScopedLock lock(rows.mLock);
+            // Every task uses the same island extent. After publication other
+            // tasks may already be writing their own nodes. Never resize then.
+            if(rows.mArraySize==count) return true;
+            if(!rows.mArraySize && rows.mAccelerations.resize(count))
+            {
+                rows.mArraySize=count;
+                return true;
+            }
+        }
+        fail("rigid acceleration storage",count);
+        return false;
+    }
     void destroy() override { PX_DELETE_THIS; }
     void setSimulationController(PxsSimulationController* c) override { mSimulationController=c; }
     PxSolverType::Enum getSolverType() const override { return pgs ? PxSolverType::ePGS : PxSolverType::eTGS; }
@@ -2614,6 +2632,11 @@ void dynamicsDemand(const Dy::Context& dynamics,PxGpuDynamicsMemoryConfigStatist
     stats.particleContacts=scene.particles.peakContacts;
     stats.deformableSurfaceContacts=scene.surfaces.peakContacts;
     stats.deformableVolumeContacts=stats.softbodyContacts=scene.volumes.contactPeak();
+}
+
+bool prepareRigidAccelerations(Dy::Context& dynamics,PxsExternalAccelerationProvider& rows,PxU32 count)
+{
+    return static_cast<SceneDynamics&>(dynamics).prepareRigidAccelerations(rows,count);
 }
 
 bool dynamicsFailed(const Dy::Context& dynamics)

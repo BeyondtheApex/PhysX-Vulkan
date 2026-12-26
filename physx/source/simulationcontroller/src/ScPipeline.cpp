@@ -1825,6 +1825,7 @@ namespace
 			PxsRigidBody* updatedBodySims[MaxBodiesPerTask];
 			PxU32 updatedBodyNodeIndices[MaxBodiesPerTask];
 			PxU32 nbUpdatedBodySims = 0;
+			bool accelerationReady = false;
 		
 			PxU32 nb = mNumBodies;
 			PxsRigidBody** bodies = mBodies;
@@ -1832,7 +1833,7 @@ namespace
 			{
 				PxsRigidBody* body = *bodies++;
 				BodySim* bodySim = reinterpret_cast<BodySim*>(reinterpret_cast<PxU8*>(body) - rigidBodyOffset);
-				bodySim->updateForces(mDt, updatedBodySims, updatedBodyNodeIndices, nbUpdatedBodySims, NULL, mAccelerationProvider, maxNumBodies);
+				bodySim->updateForcesInTask(mDt, updatedBodySims, updatedBodyNodeIndices, nbUpdatedBodySims, NULL, mAccelerationProvider, maxNumBodies, accelerationReady);
 			}
 
 			if(nbUpdatedBodySims)

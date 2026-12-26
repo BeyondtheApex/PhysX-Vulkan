@@ -26,6 +26,7 @@ struct PxArticulationGPUAPIMaxCounts;
 struct PxVulkanContactRead;
 struct PxVulkanSDFQuery;
 struct PxsShapeCore;
+struct PxsExternalAccelerationProvider;
 struct PxVulkanRigidWrite;
 class PxsContext;
 class PxsRigidBody;
@@ -40,6 +41,7 @@ namespace vk {
 struct RigidShapeResult;
 PxVulkanContext& dynamicsDevice(Dy::Context&);
 bool dynamicsFailed(const Dy::Context&);
+bool prepareRigidAccelerations(Dy::Context&,PxsExternalAccelerationProvider&,PxU32 count);
 // On true, the submitted tasks own the update and release postPartitioning.
 bool scheduleRigidUpdate(Dy::Context&,PxLightCpuTask& postPartitioning,PxBaseTask& postSolver,float dt,const PxVec3& gravity);
 void dynamicsDemand(const Dy::Context&,PxGpuDynamicsMemoryConfigStatistics&);

@@ -662,6 +662,14 @@ PX_FORCE_INLINE void BodySim::initKinematicStateBase(BodyCore&, bool asPartOfCre
 bool BodySim::updateForces(PxReal dt, PxsRigidBody** updatedBodySims, PxU32* updatedBodyNodeIndices, PxU32& index, Cm::SpatialVector* acceleration, 
 	PxsExternalAccelerationProvider* externalAccelerations, PxU32 maxNumExternalAccelerations)
 {
+	bool accelerationReady = false;
+	return updateForcesInTask(dt, updatedBodySims, updatedBodyNodeIndices, index, acceleration,
+		externalAccelerations, maxNumExternalAccelerations, accelerationReady);
+}
+
+bool BodySim::updateForcesInTask(PxReal dt, PxsRigidBody** updatedBodySims, PxU32* updatedBodyNodeIndices, PxU32& index, Cm::SpatialVector* acceleration,
+	PxsExternalAccelerationProvider* externalAccelerations, PxU32 maxNumExternalAccelerations, bool& accelerationReady)
+{
 	PxVec3 linVelDt(0.0f), angVelDt(0.0f);
 
 	const bool accDirty = readVelocityModFlag(VMF_ACC_DIRTY);
@@ -670,6 +678,31 @@ bool BodySim::updateForces(PxReal dt, PxsRigidBody** updatedBodySims, PxU32* upd
 	SimStateData* simStateData = NULL;
 
 	bool forceChangeApplied = false;
+
+	const auto storeAcceleration = [&](PxsRigidBodyExternalAcceleration& value)
+	{
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		if(mScene.isUsingVulkanDynamics())
+		{
+			// The velocity bitmap assigns a node to a single worker. Acquire the
+			// shared array once per task, only when a row actually needs storing.
+			if(!accelerationReady)
+			{
+				if(!vk::prepareRigidAccelerations(*mScene.getDynamicsContext(), *externalAccelerations, maxNumExternalAccelerations))
+					return false;
+				accelerationReady = true;
+			}
+			const PxU32 node = getNodeIndex().index();
+			PX_ASSERT(node < maxNumExternalAccelerations);
+			externalAccelerations->mAccelerations[node] = value;
+			return true;
+		}
+#else
+		PX_UNUSED(accelerationReady);
+#endif
+		externalAccelerations->setValue(value, getNodeIndex().index(), maxNumExternalAccelerations);
+		return true;
+	};
 
 	//if we change the logic like this, which means we don't need to have two separate variables in the pxgbodysim to represent linAcc and angAcc. However, this
 	//means angAcc will be always 0
@@ -697,7 +730,7 @@ bool BodySim::updateForces(PxReal dt, PxsRigidBody** updatedBodySims, PxU32* upd
 		if (direct && accDirty && linVelDt.isZero() && angVelDt.isZero())
 		{
 			PxsRigidBodyExternalAcceleration acc(velmod->getLinearVelModPerSec(), velmod->getAngularVelModPerSec());
-			externalAccelerations->setValue(acc, getNodeIndex().index(), maxNumExternalAccelerations);
+			if(!storeAcceleration(acc)) return false;
 			setForcesToDefaults(true);
 			return true;
 		}
@@ -739,7 +772,7 @@ bool BodySim::updateForces(PxReal dt, PxsRigidBody** updatedBodySims, PxU32* upd
 				{
 					const PxReal invDt = 1.f / dt;
 					PxsRigidBodyExternalAcceleration acc(linVelDt * invDt, angVelDt * invDt);
-					externalAccelerations->setValue(acc, getNodeIndex().index(), maxNumExternalAccelerations);
+					if(!storeAcceleration(acc)) return false;
 				}
 			}
 			else
