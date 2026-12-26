@@ -314,7 +314,11 @@ void main(uint id : SV_DispatchThreadID)
             mergeRuns(i);
             break;
         case 3: {
-            Box b = leaf(tree[p.src+i].y);
+            // Same-invocation leaf read. Merge buffers never alias leaves.
+            uint handle;
+            if(p.src==2*p.capacity) handle=tree[2*(p.capacity+i)].w;
+            else handle=tree[p.src+i].y;
+            Box b = leaf(handle);
             tree[2*(p.capacity+i)] = b.lo;
             tree[2*(p.capacity+i)+1] = b.hi;
             break;

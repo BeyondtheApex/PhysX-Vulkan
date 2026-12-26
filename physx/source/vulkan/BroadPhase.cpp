@@ -82,6 +82,9 @@ class GpuBroadPhase final : public Bp::BroadPhase, private ComputePass
     const PxU32 limit;
     const PxU32 shifts, envBits;
     const bool sceneOwned;
+    // Only consecutive compact updates may reuse the leaf permutation.
+    // All leaves, parent bounds and transitions are recomputed every time.
+    PxU32 reuseLeaves=0;
     PxU32 peakPairs=0;
     void publishPairs(const PxU32* counts)
     {
@@ -251,6 +254,7 @@ void GpuBroadPhase::recordPasses(VkCommandBuffer target,PxU32 changes,bool rebas
     if(fromShapes) dispatch(8,changes,0);
     dispatch(0,changes,0);
     if(resident) bind(target);
+    if(denseFirst==PX_MAX_U32) reuseLeaves=0;
     if(rebase)
     {
         dispatch(6,changes,0);
@@ -267,11 +271,15 @@ void GpuBroadPhase::recordPasses(VkCommandBuffer target,PxU32 changes,bool rebas
         dispatch(9,capacity,0);
         dispatch(10,capacity,0);
     }
-    dispatch(1,capacity,PxU32(grouped));
-    for(PxU32 width=1; width<capacity; width*=2)
+    if(denseFirst!=PX_MAX_U32 && reuseLeaves) p.src=2*capacity;
+    else
     {
-        dispatch(2,capacity,width);
-        p.src = capacity-p.src;
+        dispatch(1,capacity,PxU32(grouped));
+        for(PxU32 width=1; width<capacity; width*=2)
+        {
+            dispatch(2,capacity,width);
+            p.src = capacity-p.src;
+        }
     }
     dispatch(3,capacity,PxU32(grouped));
     for(PxU32 width=capacity/2; width; width/=2)
@@ -463,6 +471,7 @@ void GpuBroadPhase::update(PxcScratchAllocator*, const Bp::BroadPhaseUpdateData&
         const PxU32* counters=static_cast<const PxU32*>(output.mapped);
         if(!checkCapacity(counters)) return;
         if(d.getEnvIDs()) PxMemCopy(environments.begin()+first,d.getEnvIDs()+first,bytes);
+        reuseLeaves=reuseLeaves ? reuseLeaves-1 : 7;
         publishPairs(counters);
         return;
     }
