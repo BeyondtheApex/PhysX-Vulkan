@@ -49,7 +49,17 @@ def sha(p):
 def save(path, data):
     temp = path.with_suffix('.partial')
     temp.write_text(json.dumps(data, indent=2, allow_nan=False), encoding='utf8')
-    temp.replace(path)
+    # A Windows reader can temporarily deny delete sharing. Retry only the
+    # atomic checkpoint publication, never the measurement. Leave .partial
+    # and propagate the original OS error on persistent failure.
+    for attempt in range(7):
+        try:
+            temp.replace(path)
+            return
+        except PermissionError as error:
+            if getattr(error, 'winerror', None) not in (5, 32) or attempt == 6:
+                raise
+            time.sleep(0.025 * 2 ** attempt)
 
 
 def parse(raw, frames, cuda, mode):
