@@ -46,16 +46,21 @@ class ParticleDensity : public ComputePass
                  const ParticleMotion*,PxU32,ParticleConstraints*,bool defer=false,bool transient=false);
     void apply(VkCommandBuffer,const ParticleGrid&);
     bool endIterations(const ParticleGrid&,const ParticleMotion*);
-    ComputePass solver,spin;
+    struct SolvePass : ComputePass
+    {
+        VkDescriptorSet alternate[2]={};
+        explicit SolvePass(Context& c) : ComputePass(c) {}
+    } scalarSolve,vectorSolve;
+    bool wideState=false;
+    ComputePass spin;
     ParticleFrame frame;
-    VkDescriptorSet alternate[2]={};
     void dispatchDensity(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,PxU32,bool classify=false,bool transient=false);
     bool prepareDensity(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,const Buffer&,const Buffer&,
                         const Buffer&,const ParticlePredict::Neighborhood&,const Buffer&);
     bool validate(const ParticleGrid&,const ParticleFluid&,const Buffer&,const Buffer&,
                   const ParticlePredict::Neighborhood&,const Buffer&,const Buffer*) const;
 public:
-    explicit ParticleDensity(Context& ctx_) : ComputePass(ctx_),solver(ctx_),spin(ctx_),frame(ctx_) {}
+    explicit ParticleDensity(Context& ctx_) : ComputePass(ctx_),scalarSolve(ctx_),vectorSolve(ctx_),spin(ctx_),frame(ctx_) {}
     bool init();
     bool record(VkCommandBuffer target,const ParticleGrid&,const ParticleFluid&,
                 const Buffer& ordered,const Buffer& metadata,const Buffer& upstream,

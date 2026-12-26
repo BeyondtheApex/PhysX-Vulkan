@@ -224,14 +224,18 @@ function(px_compile_compute name)
     if(name STREQUAL "VolumeElastic")
         list(APPEND includes "${_vk_src}/VolumeVoxel.slangh")
     endif()
+    set(shader_source "${_vk_src}/${name}.slang")
+    if(name STREQUAL "ParticleSolveVector")
+        set(shader_source "${_vk_src}/ParticleSolve.slang")
+    endif()
     set(spv "${_vk_gen}/${name}.spv")
     set(header "${_vk_gen}/${name}.inl")
     add_custom_command(OUTPUT "${header}" BYPRODUCTS "${spv}"
-        COMMAND "${PX_SLANGC}" "${_vk_src}/${name}.slang" -entry main -stage compute
+        COMMAND "${PX_SLANGC}" "${shader_source}" -entry main -stage compute
             -target spirv -profile spirv_1_5 -fp-mode precise ${ARGN} -o "${spv}"
         COMMAND "${PX_SPIRV_VAL}" --target-env vulkan1.2 "${spv}"
         COMMAND "${CMAKE_COMMAND}" "-DINPUT=${spv}" "-DOUTPUT=${header}" -P "${_vk_src}/Embed.cmake"
-        DEPENDS "${_vk_src}/${name}.slang" ${includes} "${_vk_src}/Embed.cmake" "${PX_SLANGC}" "${PX_SPIRV_VAL}"
+        DEPENDS "${shader_source}" ${includes} "${_vk_src}/Embed.cmake" "${PX_SLANGC}" "${PX_SPIRV_VAL}"
         VERBATIM)
     add_custom_target(PhysXVulkan${name} DEPENDS "${header}")
     add_dependencies(PhysX PhysXVulkan${name})
@@ -305,6 +309,7 @@ px_compile_compute(SceneArticulationWrite -emit-spirv-via-glsl -capability GLSL_
 px_compile_compute(ParticleNeighbors -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(ParticleDensity -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(ParticleSolve -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
+px_compile_compute(ParticleSolveVector -DPX_PARTICLE_VECTOR_STATE=1 -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 target_sources(PhysX PRIVATE "${_vk_src}/ParticleDensity.cpp")
 px_compile_compute(ParticleFrame -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(ParticleVorticity -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)

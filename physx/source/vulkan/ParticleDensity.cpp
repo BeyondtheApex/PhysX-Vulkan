@@ -127,7 +127,18 @@ bool ParticleDensity::beginIterations(VkCommandBuffer target,const ParticleGrid&
     static const PxU32 code[]={
 #include "ParticleSolve.inl"
     };
-    if(!solver.pipeline && !solver.create(code,sizeof(code),sizeof(SolvePush),4,alternate,2)) return false;
+    static const PxU32 wideCode[]={
+#include "ParticleSolveVector.inl"
+    };
+    // A 17*N-word external view may end partway through a vector. Keep
+    // scalar access for all such callers. The private sorted grid contains
+    // phase[N], inverse[N] and further complete banks through word 20*N.
+    const bool wide=it.transient && motion && neighborhood.implicitFluidForces && ordered.size>=80*n;
+    auto& solver=wide ? vectorSolve : scalarSolve;
+    auto& alternate=solver.alternate;
+    if(!solver.pipeline && !solver.create(wide ? wideCode : code,wide ? sizeof(wideCode) : sizeof(code),
+                                         sizeof(SolvePush),4,alternate,2)) return false;
+    wideState=wide;
     const PxU32 corrections=4+4*g.groups+12*g.capacity;
     if(motion && (!it.updates || motion->dt!=it.dt || it.positions>it.updates || motion->positionIterations>it.updates ||
        ((g.flags&ParticleGrid::eTGS)!=0)!=(motion->positionIterations!=0) ||
@@ -166,6 +177,8 @@ bool ParticleDensity::beginIterations(VkCommandBuffer target,const ParticleGrid&
 bool ParticleDensity::iterate(VkCommandBuffer target,const ParticleGrid& g,const ParticleFluid& f,
     const ParticleIteration& it,const ParticleMotion* motion,PxU32 i,ParticleConstraints* constraints,bool defer,bool transient)
 {
+    auto& solver=wideState ? vectorSolve : scalarSolve;
+    auto& alternate=solver.alternate;
     SolvePush& p=solveParams;
     const PxU32 width=p.row/128,rows=(g.capacity+p.row-1)/p.row;
     VkMemoryBarrier b={};
@@ -217,6 +230,8 @@ bool ParticleDensity::iterate(VkCommandBuffer target,const ParticleGrid& g,const
 // particle and rigid projections. Consume and clear it only once.
 void ParticleDensity::apply(VkCommandBuffer target,const ParticleGrid& g)
 {
+    auto& solver=wideState ? vectorSolve : scalarSolve;
+    auto& alternate=solver.alternate;
     SolvePush& p=solveParams;
     solver.bind(target,alternate[1]);
     for(p.stage=3;p.stage<5;++p.stage)
