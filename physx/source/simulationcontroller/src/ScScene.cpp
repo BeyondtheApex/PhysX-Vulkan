@@ -272,6 +272,29 @@ namespace
 		PX_NOCOPY(ScAfterIntegrationTask)
 	};
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	// No per-body event arrays. Validated single-shape Direct rows can be
+	// streamed in longer ranges without revisiting the SDK actor graph.
+	class ScDirectShapeTask : public Cm::Task
+	{
+		const vk::DirectShapeRows mRows;
+		const UpdateCachedParams mParams;
+		PinnableBitMap& mChanged;
+		const PxU32 mFirst, mEnd;
+	public:
+		ScDirectShapeTask(Sc::Scene& scene, const vk::DirectShapeRows& rows, PxsTransformCache& cache, PxU32 first, PxU32 end) :
+			Cm::Task(scene.getContextId()), mRows(rows), mParams(cache, scene.getBoundsArray()),
+			mChanged(scene.getAABBManager()->getChangedAABBMgActorHandleMap()), mFirst(first), mEnd(end)
+		{
+		}
+
+		virtual void runInternal() PX_OVERRIDE { mRows.publish(mFirst, mEnd, mParams, mChanged); }
+		virtual const char* getName() const PX_OVERRIDE { return "ScScene.directShapeTask"; }
+	private:
+		PX_NOCOPY(ScDirectShapeTask)
+	};
+#endif
+
 	class ScSimulationControllerCallback : public PxsSimulationControllerCallback
 	{
 		Sc::Scene* mScene; 
@@ -319,6 +342,23 @@ namespace
 			{
 				cache.setChangedState();
 				mScene->getBoundsArray().setChangedState();
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+				if(!(mScene->getFlags() & PxSceneFlag::eENABLE_CCD))
+				{
+					const vk::DirectShapeRows rows = vk::directShapeRows(*dynamicContext, numBodies);
+					if(rows.ids)
+					{
+						const PxU32 block = 2048;
+						for(PxU32 i=0; i<numBodies; i+=block)
+						{
+							ScDirectShapeTask* task = PX_PLACEMENT_NEW(flushPool.allocate(sizeof(ScDirectShapeTask)),
+								ScDirectShapeTask(*mScene, rows, cache, i, PxMin(i+block, numBodies)));
+							startTask(task, continuation);
+						}
+						return;
+					}
+				}
+#endif
 			}
 
 			// PT: TASK-CREATION TAG

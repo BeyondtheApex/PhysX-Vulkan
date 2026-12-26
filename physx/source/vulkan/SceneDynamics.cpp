@@ -278,6 +278,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     std::atomic<bool> directSamplesValid{false};
     PxU32 bodyBlock=0;
     bool commitPending=false;
+    bool singleDirectRows=false;
     void sampleRange(PxU32 first,PxU32 end);
     void commitRange(PxU32 first,PxU32 end);
     void launchRanges(PxBaseTask* continuation,bool commit);
@@ -538,6 +539,14 @@ public:
                                          rigid,links,dt))
             fail("speculative CCD contact distances");
     }
+    DirectShapeRows directRows(PxU32 count) const
+    {
+        const auto& cache=sceneShapes.output();
+        if(!singleDirectRows || !directSamplesValid.load(std::memory_order_relaxed) ||
+           !count || count!=bodySamples.size() || count!=cache.active.size() ||
+           !cache.published || femOverflow || failed()) return {};
+        return {cache.active.begin(),&cache.result(0)};
+    }
     const RigidShapeResult* integrated(PxU32 id) const
     {
         if(femOverflow || failed()) return nullptr;
@@ -657,6 +666,7 @@ public:
     {
         getForceChangedThresholdStream().clear();
         reportsReady=false;
+        singleDirectRows=false;
         if(failed()) { particles.cancel(); return; }
         volumeCompleted=false;
         surfaceCompleted=femOverflow=false;
@@ -1469,7 +1479,10 @@ void SceneDynamics::sampleRange(PxU32 first,PxU32 end)
         packBody(current,*b,node<mRigidExternalAccelerations.mArraySize ?
                  mRigidExternalAccelerations.get(node) : PxsRigidBodyExternalAcceleration());
         if(sceneBodies.unchanged(node,current))
-            sample={node,SceneShapes::singleElement(*b),b->getCore().solverIterationCounts,b->getCore().contactReportThreshold};
+        {
+            const PxU32 id=sceneBodies.deviceMotion() ? SceneShapes::directSingleElement(*b) : SceneShapes::singleElement(*b);
+            sample={node,id,b->getCore().solverIterationCounts,b->getCore().contactReportThreshold};
+        }
     }
 }
 
@@ -1762,6 +1775,10 @@ bool SceneDynamics::solve()
     frames[0].rotation.w=1;
     frames[0].maxImpulse=PX_MAX_F32;
     frames[0].angularClamp.w=-PX_MAX_F32;
+    // schedule() excludes kinematics, links and coupled systems. Each
+    // successful collectSingle appends one unique, owner-checked ID in
+    // active slot order. A single exceptional slot disables bulk publish.
+    bool allSingle=bodyBlock && sceneBodies.deviceMotion();
     for(PxU32 i=1;i<total;++i)
     {
         const PxU32 node=slots[i].node;
@@ -1774,9 +1791,14 @@ bool SceneDynamics::solve()
                 pos=PxMax(pos,sample.iterations&255u);
                 vel=PxMax(vel,sample.iterations>>8);
                 if(!sceneBodies.stageUnchanged(i)) return false;
-                if(!sceneShapes.collectSingle(sample.shape,node) && !sceneShapes.collect(bodyAt(sim,node),node)) return false;
+                if(!sceneShapes.collectSingle(sample.shape,node))
+                {
+                    allSingle=false;
+                    if(!sceneShapes.collect(bodyAt(sim,node),node)) return false;
+                }
                 continue;
             }
+            allSingle=false;
             // New slot, reset or previous edit. Repack now and resample
             // next time rather than treating a stale slot as reusable.
             if(sceneBodies.deviceMotion()) invalidateBodySamples();
@@ -2367,6 +2389,7 @@ bool SceneDynamics::solve()
         prefetchBody(sim,slots,i,total,false);
         commitBody(bodyAt(sim,node),body);
     });
+    singleDirectRows=allSingle;
     reportsReady=n && reportAccelerations;
     return true;
 }
@@ -2375,6 +2398,11 @@ bool SceneDynamics::solve()
 bool scheduleRigidUpdate(Dy::Context& dynamics,PxLightCpuTask& postPartitioning,PxBaseTask& postSolver,float dt,const PxVec3& gravity)
 {
     return static_cast<SceneDynamics&>(dynamics).schedule(postPartitioning,postSolver,dt,gravity);
+}
+
+DirectShapeRows directShapeRows(const Dy::Context& dynamics,PxU32 count)
+{
+    return static_cast<const SceneDynamics&>(dynamics).directRows(count);
 }
 
 void invalidateShape(Dy::Context& dynamics,PxU32 id)

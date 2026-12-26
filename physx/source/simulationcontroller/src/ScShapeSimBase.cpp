@@ -470,6 +470,24 @@ void physx::vk::ShapeChanges::flush(PinnableBitMap& changed)
 	mask=0;
 }
 
+void physx::vk::DirectShapeRows::publish(PxU32 first,PxU32 end,const UpdateCachedParams& params,PinnableBitMap& changed) const
+{
+	// As in publishShapes, task ranges own disjoint transforms and bounds.
+	// Reordered or sparse element IDs may share words across task boundaries.
+	ShapeChanges pending;
+	for(PxU32 i=first; i<end; ++i)
+	{
+		const PxU32 id=ids[i];
+		PX_ASSERT(id < changed.getWordCount()*32);
+		copyVulkanShape(params,id,results[i]);
+		const PxU32 word=id >> 5;
+		if(word!=pending.word) pending.flush(changed);
+		pending.word=word;
+		pending.mask|=1u << (id & 31);
+	}
+	pending.flush(changed);
+}
+
 void physx::vk::publishShapes(const Dy::Context& dynamics, const BodySim& body, const UpdateCachedParams& params,
                              PinnableBitMap& changed, ShapeChanges* pending)
 {

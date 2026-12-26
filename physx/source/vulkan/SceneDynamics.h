@@ -78,6 +78,14 @@ struct ShapeChanges
     void flush(Cm::PinnableBitMap& changed);
 };
 void publishShapes(const Dy::Context&,const Sc::BodySim&,const Sc::UpdateCachedParams&,Cm::PinnableBitMap&,ShapeChanges* pending=nullptr);
+// Borrowed from the validated frame until the task continuation drains.
+struct DirectShapeRows
+{
+    const PxU32* ids;
+    const RigidShapeResult* results;
+    void publish(PxU32 first,PxU32 end,const Sc::UpdateCachedParams&,Cm::PinnableBitMap&) const;
+};
+DirectShapeRows directShapeRows(const Dy::Context&,PxU32 count);
 void publishWrittenShapes(Sc::Scene&,const Sc::BodySim&);
 void publishWrittenShape(Sc::Scene&,const Sc::ShapeSim&,const RigidShapeResult&);
 void invalidateShape(Dy::Context& dynamics,PxU32 id);

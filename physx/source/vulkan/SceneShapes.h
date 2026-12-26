@@ -66,6 +66,7 @@ public:
     // Read just the live single-element ID on workers. Owner validation
     // and all cache mutations remain on the serial collection path.
     static PxU32 singleElement(const PxsRigidBody& rigid);
+    static PxU32 directSingleElement(const PxsRigidBody& rigid);
     bool collect(const PxsRigidBody& rigid,PxU32 node);
     bool collectSingle(PxU32 id,PxU32 node);
     bool record(VkCommandBuffer target,const Buffer& scene,PxU32 capacity,PxU32 firstDynamic,PxU32 total,

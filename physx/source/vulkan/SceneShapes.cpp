@@ -164,6 +164,19 @@ PxU32 SceneShapes::singleElement(const PxsRigidBody& rigid)
     return shape.getElementID();
 }
 
+PxU32 SceneShapes::directSingleElement(const PxsRigidBody& rigid)
+{
+    // Direct never downloads freeze/activation bits from the solver. Any
+    // host transition or a shape outside BP requires the full SDK walk.
+    if(rigid.mInternalFlags&PxsRigidBody::eSLEEPING_FLAGS) return PX_MAX_U32;
+    const auto& body=*reinterpret_cast<const Sc::BodySim*>(reinterpret_cast<const PxU8*>(&rigid)-Sc::BodySim::getRigidBodyOffset());
+    if(body.getNbElements()!=1) return PX_MAX_U32;
+    const auto& shape=*static_cast<const Sc::ShapeSim*>(body.getElements()[0]);
+    if(!shape.isInBroadPhase() || !(shape.getFlags()&PxU32(PxShapeFlag::eSIMULATION_SHAPE|PxShapeFlag::eTRIGGER_SHAPE)))
+        return PX_MAX_U32;
+    return shape.getElementID();
+}
+
 bool SceneShapes::collectSingle(PxU32 id,PxU32 node)
 {
     if(id>=owners.size() || owners[id].node!=node || id>=cache.indices.size()) return false;
