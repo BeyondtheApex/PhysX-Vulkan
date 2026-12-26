@@ -11,7 +11,9 @@
 * PhysX-Vulkan-89cc79b-candidate-performance.zip
 * SHA256SUMS.txt
 
-把本目录的 RunAMD.py 和 RTX3070.json 一起带到目标机。需要 Python 3.10 或更新版本、Microsoft Visual C++ x64 运行库、支持 Vulkan 1.2 及后端所需功能的驱动。validation 和 full 还需要安装 Khronos 验证层，建议断网前装好 Vulkan SDK。verify 不使用 GPU。无需 CUDA、编译器、Python 第三方包或网络。脚本只在本机读写。
+从可信的预发布仓库提交带上 amd/RunAMD.py、amd/RTX3070.json 和 data/SHA256SUMS.txt，保留相对路径。下载附件另放在独立目录，不要用附件中的清单替换仓库清单。脚本以仓库 data/SHA256SUMS.txt 为校验依据，逐项核对两份清单及三个实际文件，兼容 CRLF 和 LF。全部匹配后才解压和运行包内程序。
+
+需要 Python 3.10 或更新版本、Microsoft Visual C++ x64 运行库、支持 Vulkan 1.2 及后端所需功能的驱动。validation 和 full 还需要安装 Khronos 验证层，建议断网前装好 Vulkan SDK。verify 不使用 GPU。无需 CUDA、编译器、Python 第三方包或网络。脚本只在本机读写。
 
 建议使用本地 SSD 和较短路径，为每次运行预留至少 10 GB 空间。264 个 CUDA 对照文件解压后约 2 GB。每次复测使用新目录，原始压缩包和参考数据保持不变。脚本会核验三个包的 SHA-256、版本、SDK 内部清单、候选 DLL 一致性、验证包和性能包清单及历史参数。清单用于发现下载或复制损坏，应另行核实发布来源。
 
