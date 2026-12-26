@@ -23,7 +23,7 @@ public:
     // Pass back the status from a completed recording. A larger frontier
     // can uncover another shortage at a later depth. Each retry restarts
     // with the immutable roots, and must strictly increase a capacity.
-    bool grow(const SdfQueueStatus& status);
+    bool grow(const SdfQueueStatus& status,bool anticipate=false);
     // The caller supplies a valid packed atlas with a cleared status word.
     // On return the commands expose the queue header and compacted hits
     // to compute and transfer reads. Only consume [0,published) on success.

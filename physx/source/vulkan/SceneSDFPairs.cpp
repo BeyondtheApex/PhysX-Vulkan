@@ -43,7 +43,13 @@ bool SceneSDFPairs::run(SceneSDF& atlas,SceneMeshes& geometry,const SceneShapeCa
     // Only edited batches need the original per-point normals. Treat the
     // previous frame's counts as hints and retry with exact sizes on demand.
     const bool edits=meshes.hasEdits();
-    if(!stream.reserve(count,PxMax(count,patchCount),PxMax(count,pointCount),edits) &&
+    // Small changes in the emitted manifold should not require another
+    // submission. Round the capacity hints only, never the published counts.
+    const PxU32 p=PxMax(count,patchCount),n=PxMax(count,pointCount);
+    const PxU32 patchHint=fields && p<65536u ? (p+63u)&~63u : p;
+    const PxU32 pointHint=fields && n<65536u ? (n+255u)&~255u : n;
+    if(!stream.reserve(count,patchHint,pointHint,edits) &&
+       ((patchHint==p && pointHint==n) || !stream.reserve(count,p,n,edits)) &&
        !stream.reserve(count,0,0,edits)) return false;
     patchCount=pointCount=0;
     const PxU32 initial=PxMin(65536u,meshes.rootCount());
@@ -83,7 +89,7 @@ bool SceneSDFPairs::run(SceneSDF& atlas,SceneMeshes& geometry,const SceneShapeCa
         if(rootRetry) continue;
         if(fields && header.queue.error)
         {
-            if(!queue.grow(header.queue)) return false;
+            if(!queue.grow(header.queue,true)) return false;
             continue;
         }
         if(!header.contacts.error) break;

@@ -58,12 +58,25 @@ bool SDFQueue::reserve(PxU32 frontier,PxU32 contacts)
     return true;
 }
 
-bool SDFQueue::grow(const SdfQueueStatus& status)
+bool SDFQueue::grow(const SdfQueueStatus& status,bool anticipate)
 {
     const PxU32 flags=SdfQueueStatus::eWORK_OVERFLOW|SdfQueueStatus::eHIT_OVERFLOW;
     if(!status.error || (status.error&~flags) || status.published ||
        (status.requiredWork<=capacity && status.requiredHits<=hitCapacity)) return false;
     const PxU32 n=PxMax(status.requiredWork,capacity),k=PxMax(status.requiredHits,hitCapacity);
+    // A work overflow truncates traversal. Both the next frontier and
+    // its hits are unknown until the next complete pass. For small scenes
+    // grow in 2048-entry pages, keeping one extra page for a moving mesh.
+    // Above the bound use the exact demand. Failure retries without slack.
+    if(anticipate && n<65536u && k<65536u)
+    {
+        const auto padded=[](PxU32 value) {
+            return PxMin(65536u,((value+2047u)&~2047u)+2048u);
+        };
+        const PxU32 frontier=n>capacity ? padded(n) : n;
+        const PxU32 contacts=k>hitCapacity ? padded(k) : k;
+        if(reserve(frontier,PxMax(contacts,n>capacity ? frontier : 0u))) return true;
+    }
     return reserve(n,k);
 }
 
