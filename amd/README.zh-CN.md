@@ -4,6 +4,8 @@
 
 ## 离线准备
 
+推荐先按[整套迁移](Transport.zh-CN.md)一次收齐源码、分支标签和六个附件。只需要预编译验证和计时也可手工获取下列四个附件。
+
 从可信发布页下载同一版本的四个文件，放在同一目录，保留原名和压缩格式。
 
 * PhysX-Vulkan-89cc79b-candidate-sdk.zip
@@ -68,7 +70,7 @@ python -IB amd/CompareLogs.py --logs results/check --out results/preview-lines.j
 python -IB amd/CompareLogs.py --logs D:\rebuild01\run\vk --out D:\rebuild01\local-lines.json
 ```
 
-工具在结果中另存实际 GPU 行，按测试比较其余输出。源文件绝对路径只保留 physx 子树，标号从第一行非设备信息算起。first 保留首次差异，first_non_timing 仅略过 Vulkan case 的毫秒数和 Dense particle contacts 的微秒采样，保留所有数值误差、计数和失败记录。各程序在本机输出的完整日志及原始退出码仍须保留，结果中含设备信息，公开分享前请检查。
+工具在结果中另存实际 GPU 行，按测试比较其余输出。源文件绝对路径只保留 physx 子树，标号从第一行非设备信息算起。first 保留首次差异，first_non_timing 仅略过 Vulkan case 的毫秒数、Dense particle contacts 的微秒采样和 Articulation device local / timeline 的 mean 微秒数，保留所有数值误差、计数和失败记录。各程序在本机输出的完整日志及原始退出码仍须保留，结果中含设备信息，公开分享前请检查。
 
 * 退出 0 表示所有预期日志均在且未检出非计时差异。原版已有严格失败，因此日志相同也不能证明验收通过。
 * 退出 1 表示非计时文本有变化。请结合原始验证结果和数据定位差异。

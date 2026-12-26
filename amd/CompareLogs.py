@@ -10,11 +10,13 @@ import sys
 HERE=Path(__file__).resolve().parent
 GPU='Regression GPU '
 SOURCE=re.compile(r'(^|[ \t])(?:[A-Za-z]:[\\/]|\\\\)[^:\r\n]*?[\\/]physx[\\/]source[\\/]',re.I)
-CLOCK=re.compile(r'^Vulkan case \d+ .+? ([0-9.]+) ms$')
+CLOCK=re.compile(r'^Vulkan case \d+ .+? (\d+(?:\.\d+)?) ms$')
+ART=re.compile(r'^Articulation (?:device local|timeline (?:PGS|TGS)): \d+ trees, \d+ links, \d+ axes, \d+ repeats, mean \d+(?:\.\d+)? us$')
 DENSE=re.compile(r'^(Dense particle contacts: \d+ rows, median )(\d+(?:\.\d+)?)( us per GPU solve, range )(\d+(?:\.\d+)?)\.\.(\d+(?:\.\d+)?) us$')
 
 def without_clock(s):
     if CLOCK.fullmatch(s):return s.rsplit(' ',2)[0]+' <time> ms'
+    if ART.fullmatch(s):return s.rsplit(' ',2)[0]+' <time> us'
     return DENSE.sub(r'\1<time>\3<time>..<time> us',s)
 
 def normalize(lines):
