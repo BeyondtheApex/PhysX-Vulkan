@@ -98,17 +98,41 @@ public:
     }
 };
 
-class SceneReadSlot final : public SceneReadPass
+// A queue slot owns at most one pending request. Keep the two programs
+// separate so interleaved poses, loads and acceleration reads can reuse
+// their descriptors. The compact path is allocated only on first use.
+class SceneRigidPass : public SceneReadPass
+{
+    struct Motion final : SceneReadPass, PxUserAllocated
+    {
+        explicit Motion(Context& context) : SceneReadPass(context) {}
+        template<class R> bool record(const Buffer&,const R&,PxU32 nodes,bool writing);
+    };
+    Motion* motion=nullptr;
+protected:
+    explicit SceneRigidPass(Context& context) : SceneReadPass(context) {}
+    ~SceneRigidPass() { PX_DELETE(motion); }
+    template<class R> bool submitMotion(const Buffer& resident,const R& r,PxU32 nodes,bool writing)
+    {
+        if(!motion) motion=PX_NEW(Motion)(ctx);
+        return motion && motion->record(resident,r,nodes,writing);
+    }
+public:
+    bool busy() const { return (motion && motion->busy()) || SceneReadPass::busy(); }
+    bool wait() { return (!motion || motion->wait()) && SceneReadPass::wait(); }
+};
+
+class SceneReadSlot final : public SceneRigidPass
 {
     struct Params
     {
         PxU32 nodes,resident,count,indices;
-        PxU32 offsets[5],status,rowSize,stage;
+        PxU32 offsets[5],status,rowSize,stage,dense;
     };
     bool snapshot(const NpScene&,const SceneBodies&,const Params&,bool reportsReady);
     bool init();
 public:
-    explicit SceneReadSlot(Context& context) : SceneReadPass(context) {}
+    explicit SceneReadSlot(Context& context) : SceneRigidPass(context) {}
     bool record(const NpScene&,const SceneBodies&,const PxVulkanRigidRead&,bool reportsReady,PxU32 nodes);
 };
 

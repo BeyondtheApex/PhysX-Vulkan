@@ -22,6 +22,7 @@ SceneBodies::~SceneBodies()
     previous.destroy(exchange.device);
     resident.destroy(exchange.device);
     packet.destroy(exchange.device);
+    scratch.destroy(exchange.device);
     spare.destroy(exchange.device);
 }
 
@@ -52,8 +53,8 @@ bool SceneBodies::grow(Buffer& dst,VkDeviceSize bytes,bool host)
         next.destroy(exchange.device);
         return false;
     }
-    if(host) dst.destroy(exchange.device);
-    else previous=dst; // Retain source through the migration fence.
+    if(&dst==&resident) previous=dst; // Retain source through the migration fence.
+    else dst.destroy(exchange.device);
     dst=next;
     return true;
 }
@@ -102,9 +103,9 @@ bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accele
     const PxU32 maxInactive=maxReports ? maxReports-activeCount : 0;
     seeds.clear();
     if(inserted.size() && !seeds.reserve(inserted.size())) return false;
-    const VkDeviceSize packetBytes=(VkDeviceSize(inactiveBase)+(maxInactive+3)/4)*16+
-        VkDeviceSize(PxMin(inserted.size(),nodes-activeCount))*sizeof(TgsBodySim);
-    if(!grow(resident,sceneBytes,false) || !grow(packet,packetBytes,true)) return false;
+    const VkDeviceSize scratchBytes=(VkDeviceSize(inactiveBase)+(maxInactive+3)/4)*16;
+    const VkDeviceSize packetBytes=scratchBytes+VkDeviceSize(PxMin(inserted.size(),nodes-activeCount))*sizeof(TgsBodySim);
+    if(!grow(resident,sceneBytes,false) || !grow(packet,packetBytes,true) || !grow(scratch,scratchBytes,false)) return false;
     if(transactional)
     {
         // The old spare can be smaller than the new scene. Discard that
@@ -113,7 +114,7 @@ bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accele
         PxSwap(previous,spare);
     }
     if(previous.handle) previousSlots=0;
-    const Buffer* bindings[]={&resident,&packet};
+    const Buffer* bindings[]={&resident,&scratch};
     exchange.updateBindings(bindings,2);
     return true;
 }
@@ -181,6 +182,28 @@ bool SceneBodies::stage(PxU32 slot,const TgsBodySim& body)
     auto* dst=static_cast<PxU8*>(packet.mapped);
     auto* shadow=reinterpret_cast<PxU8*>(&mirror[node]);
     const auto* src=reinterpret_cast<const PxU8*>(&body);
+    // Mirror mode publishes the solver result back into both copies. In
+    // the common case with no subsequent SDK edits, compare the complete
+    // packed record once. Compare bits, including signed zeros. A newly
+    // inserted node has no rows to preserve, even after ID recycling.
+    if(!known[node])
+    {
+        header.bodyFlags=0x3fffu;
+        PxMemCopy(dst+16*header.reserved,src,sizeof(body));
+        PxMemCopy(shadow,src,sizeof(body));
+        rows+=14;
+        known[node]=Staged;
+        ++staged;
+        return true;
+    }
+    // In Direct mode shadow remembers the last SDK upload. Equal bytes
+    // imply no host edits. The newer motion rows remain on the GPU.
+    if(known[node]==Resident && !std::memcmp(shadow,src,sizeof(body)))
+    {
+        known[node]=Staged;
+        ++staged;
+        return true;
+    }
     // Device-owned motion is initialized once per node lifetime. Do
     // not upload stale SDK velocities when changing inverse mass or
     // penetration bias. Shared rows are merged by SceneBodies.slang.
@@ -192,7 +215,7 @@ bool SceneBodies::stage(PxU32 slot,const TgsBodySim& body)
         const bool replace=reset && (j<2 || j>=12);
         if(!replace && preserve && (j==4 || j==5 || j==7 || j==8 || j>=12)) continue;
         const PxU32 skip=preserve && j<2?12u:0u;
-        if(!replace && known[node] && !(known[node]&Refresh) && !std::memcmp(shadow+16*j+skip,src+16*j+skip,16-skip)) continue;
+        if(!replace && !(known[node]&Refresh) && !std::memcmp(shadow+16*j+skip,src+16*j+skip,16-skip)) continue;
         header.bodyFlags|=1u<<j;
         PxMemCopy(dst+16*(2*slots.size()+rows),src+16*j,16);
         PxMemCopy(shadow+16*j,src+16*j,16);
@@ -246,6 +269,18 @@ bool SceneBodies::upload(VkCommandBuffer target)
         priorActive=staged;
     }
     order(target);
+    // Slots, changed rows and retired IDs form a dense prefix. Leaving
+    // IDs live past the result area and survive both shader passes.
+    const VkDeviceSize used=VkDeviceSize(slots.size())*sizeof(TgsBodySlot)+VkDeviceSize(rows)*16+
+                            VkDeviceSize(retired.size())*sizeof(PxU32);
+    VkBufferCopy regions[2]={{0,0,used}};
+    PxU32 count=1;
+    if(reportCount>staged)
+    {
+        const VkDeviceSize offset=VkDeviceSize(inactiveBase)*16;
+        regions[count++]={offset,offset,VkDeviceSize(reportCount-staged)*sizeof(PxU32)};
+    }
+    vkCmdCopyBuffer(target,packet.handle,scratch.handle,count,regions);
     const VkDeviceSize prefix=VkDeviceSize(retained)*sizeof(TgsBodySim);
     if(previous.handle && prefix)
     {
@@ -254,7 +289,7 @@ bool SceneBodies::upload(VkCommandBuffer target)
     }
     if(retained<capacity)
         vkCmdFillBuffer(target,resident.handle,prefix,VkDeviceSize(capacity-retained)*sizeof(TgsBodySim),0);
-    if(previous.handle || retained<capacity) order(target);
+    order(target);
     exchange.bind(target);
     // Clear the old indices while the previous slot list is still intact.
     // A new layout needs a single full initialization of the inverse map.
@@ -276,35 +311,14 @@ void SceneBodies::download(VkCommandBuffer target,float dt)
     order(target);
     exchange.bind(target);
     dispatch(target,2,PxMax(staged,reportCount),1.f/dt);
+    order(target);
+    const VkBufferCopy results={0,0,resultsEnd()+VkDeviceSize(reportCount)*2*sizeof(TgsVector)};
+    vkCmdCopyBuffer(target,scratch.handle,packet.handle,1,&results);
     order(target,true);
 }
 
-void SceneBodies::publish()
+void SceneBodies::finishPublish()
 {
-    const auto* results=static_cast<const Result*>(packet.mapped);
-    for(PxU32 i=start;i<slots.size();++i)
-    {
-        const PxU32 node=slots[i].node;
-        if(kinematic.size()) kinematic.erase(node);
-        if(deviceMotion())
-        {
-            known[node]=Resident;
-            continue;
-        }
-        auto& body=mirror[node];
-        const auto& result=results[i-start];
-        body.linearMass=result.linearMass;
-        body.angularClamp=result.angularClamp;
-        body.sleepLinearFreeze=result.sleepLinearFreeze;
-        body.sleepAngularScale=result.sleepAngularScale;
-        body.rotation=result.rotation;
-        body.position=result.position;
-        body.thresholds.y=result.wake;
-        body.flags=result.flags;
-        constexpr PxU32 retainAccelerations=1u<<8;
-        if(!(result.flags&retainAccelerations)) body.externalLinear=body.externalAngular={};
-        known[node]=Resident;
-    }
     for(const auto& copy:seeds) known[PxU32(copy.dstOffset/sizeof(TgsBodySim))]=Resident;
     if(inserted.size()) inserted.clear();
     retired.clear();

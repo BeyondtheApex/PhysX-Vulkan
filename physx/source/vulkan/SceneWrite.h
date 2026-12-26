@@ -9,7 +9,7 @@ namespace vk {
 class SceneBodies;
 class SceneShapes;
 
-class SceneWrite final : public SceneReadPass
+class SceneWrite final : public SceneRigidPass
 {
     struct Params
     {
@@ -25,7 +25,7 @@ class SceneWrite final : public SceneReadPass
     bool prepare(NpScene&,SceneBodies&,SceneShapes&,const Params&);
     void publish(NpScene&,SceneBodies&,const Params&);
 public:
-    explicit SceneWrite(Context& context) : SceneReadPass(context) {}
+    explicit SceneWrite(Context& context) : SceneRigidPass(context) {}
     ~SceneWrite();
     bool wait();
     void invalidate(PxU32 id);

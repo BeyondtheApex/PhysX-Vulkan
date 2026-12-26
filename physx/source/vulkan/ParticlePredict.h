@@ -38,6 +38,10 @@ public:
         PxU32 limit;
         float solidRestOffset;
         bool rest;
+        // Only for a private, freshly generated table whose sorted phases
+        // remain immutable through all iterations. External neighborhood
+        // buffers retain explicit initialization and full input validation.
+        bool implicitFluidForces=false;
     };
     bool record(VkCommandBuffer target,const ParticleGrid&,const Buffer& state,
                 const Buffer& metadata,const Buffer& work,const Buffer* ordered=nullptr,

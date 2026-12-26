@@ -5,6 +5,7 @@ struct Push
 {
     uint capacity,width,x,y,z,limit,rest;
     float cell,solidRestOffset;
+    uint implicitFluidForces;
 };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint> grid;
@@ -64,7 +65,8 @@ void main(uint3 id: SV_DispatchThreadID)
         for(uint j=begin;j<end && count<p.limit;++j)
         {
             if(i==j) continue;
-            bool same=((phase^grid[16*n+j])&0xfffff)==0;
+            uint other=grid[16*n+j];
+            bool same=((phase^other)&0xfffff)==0;
             if(!self && same) continue;
             if(distance2(pos-position(j))>radius2) continue;
             if(filterRest && same)
@@ -72,8 +74,13 @@ void main(uint3 id: SV_DispatchThreadID)
                 if(distance2(restPosition(j)-rest)<=filter2) continue;
             }
             uint dst=count*live+i;
-            contacts[2*dst]=0;
-            contacts[2*dst+1]=0;
+            // Fluid-fluid impulses are identically +0. ParticleSolve
+            // materializes them in registers for private tables only.
+            if(p.implicitFluidForces==0 || (phase&other&0x400000u)==0)
+            {
+                contacts[2*dst]=0;
+                contacts[2*dst+1]=0;
+            }
             contacts[2*n*p.limit+dst]=j;
             ++count;
         }

@@ -114,7 +114,7 @@ bool ParticleDensity::beginIterations(VkCommandBuffer target,const ParticleGrid&
     const ParticleIteration& it,const Buffer& ordered,const Buffer& metadata,const Buffer& upstream,
     const ParticlePredict::Neighborhood& neighborhood,const Buffer& result,const Buffer& state,const ParticleMotion* motion)
 {
-    static_assert(sizeof(SolvePush)==72,"Particle solver push layout");
+    static_assert(sizeof(SolvePush)==76,"Particle solver push layout");
     const PxU64 n=g.capacity,slots=n*neighborhood.limit;
     if(!target || !validate(g,f,ordered,metadata,neighborhood,result,&state) ||
        g.materialStride<15 || state.size<64*n || result.size<4*(4+4*PxU64(g.groups)+16*n+2*slots)) return false;
@@ -142,7 +142,8 @@ bool ParticleDensity::beginIterations(VkCommandBuffer target,const ParticleGrid&
     const PxU32 blocks=(g.capacity+127)/128,rows=(blocks+65534)/65535,width=(blocks+rows-1)/rows;
     SolvePush& p=solveParams;
     p={g.capacity,g.groups,g.materials,g.materialStride,neighborhood.limit,width*128,0,
-        f.radius,1.f/f.radius,solid,1.f/f.restDensity,f.spiky1,f.spiky2,it.dt,it.coefficient,it.relaxation,1.f/it.dt,PxU32(it.skipPosition)};
+        f.radius,1.f/f.radius,solid,1.f/f.restDensity,f.spiky1,f.spiky2,it.dt,it.coefficient,it.relaxation,1.f/it.dt,
+        PxU32(it.skipPosition),PxU32(neighborhood.implicitFluidForces)};
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;

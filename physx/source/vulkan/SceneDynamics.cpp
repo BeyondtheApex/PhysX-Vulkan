@@ -196,8 +196,9 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     const bool reportAccelerations;
     bool reportsReady=false;
     bool ready=false,surfaceOnly=false,volumeOnly=false,volumeCompleted=false;
-    enum Index { Input,PoseUpload,Poses,Contacts,Changes,Reports,NpStatus,Source,Velocities,Refs,
-                 Active,Bodies,Status,Rows,Cache,OldCache,Impulses,ThresholdWork,ThresholdPacket,
+    enum Index { Input,NpDeviceInput,NpDeviceStatus,DeviceChanges,DeviceReports,PoseUpload,Poses,Contacts,
+                 Changes,Reports,NpStatus,Source,SourceUpload,Velocities,Refs,
+                 Active,Bodies,Status,StatusReadback,Rows,Cache,OldCache,Impulses,ThresholdWork,ThresholdPacket,
                  MeshMaterials,MeshScratch,MeshReadback,MeshOutput,OldMesh,MeshChanges,
                  JointInput,LinkJointInput,LinkInput,LinkRefs,ThresholdSlots,ThresholdSource,ParticleLeaves,ParticleStatus,Count };
     Buffer buffers[Count];
@@ -217,7 +218,8 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
             capacity+=capacity/2;
         // Host consumption of contact reports, partition inputs and writeback
         // is field-by-field. Avoid repeated uncached loads on discrete GPUs.
-        const bool readback=id==Changes || id==Reports || id==NpStatus || id==Status || id==Impulses ||
+        const bool readback=id==Input || id==SourceUpload || id==Changes || id==Reports ||
+                            id==NpStatus || id==StatusReadback || id==Impulses ||
                             id==MeshChanges || id==MeshReadback || id==ThresholdPacket || id==ParticleLeaves;
         if(!tmp.create(np.ctx,capacity,host,id==MeshScratch,readback))
         {
@@ -1030,10 +1032,8 @@ bool SceneDynamics::collide(PxU32 existingSize)
     const PxU32 n=primitives.size();
     for(PxU32 i=0;i<meshes.size();i++) firstSolver[meshes.slots[i]]=n+4*i;
     const PxU32 materials=bucket.count ? ll.getMaterialManager()->getMaxSize() : 0;
-    const PxU64 bytes=PxU64(n)*(sizeof(PrimitivePair)+2*sizeof(PrimitiveShape))+
-                      PxU64(materials)*sizeof(PrimitiveMaterial)+((PxU64(n)+1)/2)*16;
-    PrimitiveStream stream={buffers[Input],buffers[Poses],buffers[Contacts],buffers[NpStatus],
-        n,n*2,materials,n*2,0,&buffers[Changes],&buffers[Reports],true,previousPairs};
+    PrimitiveStream stream={buffers[NpDeviceInput],buffers[Poses],buffers[Contacts],buffers[NpDeviceStatus],
+        n,0,materials,0,0,&buffers[DeviceChanges],&buffers[DeviceReports],true,previousPairs};
     static_assert(PxGeometryType::eCONVEXMESH==5,"convex shader type");
     hulls.clear();
     scenePoses.begin();
@@ -1045,7 +1045,10 @@ bool SceneDynamics::collide(PxU32 existingSize)
         {
             const PxU32 id=side ? u.mTransformCache1 : u.mTransformCache0;
             const PxTransform& pose=ll.getTransformCache().getTransformCache(id).transform;
+            const PxU32 before=scenePoses.count();
             if(!scenePoses.collect(sceneShapes.output(),id,pose,ll.getContactDistances()[id])) return false;
+            if(scenePoses.count()!=before && (side ? u.getGeomType1() : u.getGeomType0())==PxGeometryType::eCONVEXMESH)
+                ++instances;
         }
         const PxU32 a=u.getGeomType0(),b=u.getGeomType1();
         if(a!=PxGeometryType::eCONVEXMESH && b!=PxGeometryType::eCONVEXMESH) continue;
@@ -1067,25 +1070,32 @@ bool SceneDynamics::collide(PxU32 existingSize)
                 fail("incompatible convex hull or allocation failure",i);
                 return false;
             }
-            ++instances;
         }
         if(other!=PxGeometryType::eCONVEXCORE) ++stream.hullPairs;
     }
+    // One transform cache entry identifies one shape instance. Reuse its
+    // index for geometry too, including the per-instance hull rotation.
+    stream.shapes=scenePoses.count();
+    const PxU64 bytes=PxU64(n)*sizeof(PrimitivePair)+PxU64(stream.shapes)*sizeof(PrimitiveShape)+
+                      PxU64(materials)*sizeof(PrimitiveMaterial)+((PxU64(n)+1)/2)*16;
     const PxU64 records=PxU64(hulls.size())+instances;
     const PxU64 inputBytes=bytes+records*sizeof(HullRecord);
     if(inputBytes>np.ctx.properties.limits.maxStorageBufferRange) return false;
     stream.hullRecords=PxU32(records);
     stream.pcmPairs=stream.hullPairs;
     stream.transforms=scenePoses.count();
-    if(!reserve(Input,inputBytes,true) || !reserve(Poses,scenePoses.bytes()) || !reserve(PoseUpload,scenePoses.uploadBytes(),true) ||
-       !reserve(Changes,ContactChanges::bytes(n),true)) return false;
+    if(!reserve(Input,inputBytes,true) || !reserve(NpDeviceInput,inputBytes) || !reserve(Poses,scenePoses.bytes()) || !reserve(PoseUpload,scenePoses.uploadBytes(),true) ||
+       !reserve(Changes,ContactChanges::dataBytes(n),true) || !reserve(DeviceChanges,ContactChanges::bytes(n))) return false;
     pointLimit=stream.pcmPairs || meshes.size() || sdfPairs.size() ? 6 : 2;
     HullRecord* geometry=reinterpret_cast<HullRecord*>(static_cast<PxU8*>(buffers[Input].mapped)+bytes);
     hulls.copyTo(geometry);
     PxU32 rotation=hulls.size();
     PrimitivePair* pairs=static_cast<PrimitivePair*>(buffers[Input].mapped);
     PrimitiveShape* shapes=reinterpret_cast<PrimitiveShape*>(pairs+n);
-    PrimitiveMaterial* mats=reinterpret_cast<PrimitiveMaterial*>(shapes+2*n);
+    PrimitiveMaterial* mats=reinterpret_cast<PrimitiveMaterial*>(shapes+stream.shapes);
+    // collect() numbers first encounters consecutively within each range.
+    const PxU32 hostShapes=stream.shapes-scenePoses.residentCount();
+    PxU32 nextHost=0,nextDevice=hostShapes;
     PrimitiveRemap* remap=reinterpret_cast<PrimitiveRemap*>(mats+materials);
     for(PxU32 i=0;i<n;++i)
     {
@@ -1103,15 +1113,20 @@ bool SceneDynamics::collide(PxU32 existingSize)
             ++stream.pcmPairs;
             pointLimit=6;
         }
-        pairs[i]={2*i,2*i+1,scenePoses.transform(u.mTransformCache0),scenePoses.transform(u.mTransformCache1)};
+        const PxU32 a=scenePoses.transform(u.mTransformCache0),b=scenePoses.transform(u.mTransformCache1);
+        pairs[i]={a,b,a,b};
         for(PxU32 j=0;j<2;++j)
         {
-            const PxU32 idx=2*i+j;
+            const PxU32 idx=j ? b : a;
+            PxU32& next=idx<hostShapes ? nextHost : nextDevice;
+            if(idx<next) continue;
+            if(idx!=next) return false;
+            ++next;
             const PxsShapeCore& core=*(j ? u.getShapeCore1() : u.getShapeCore0());
             if(!packShape(shapes[idx],core) || core.mMaterialIndex>=materials) return false;
             if(shapes[idx].type==PxGeometryType::eCONVEXMESH &&
-               !hulls.instance(shapes[idx],static_cast<const PxConvexMeshGeometry&>(core.mGeometry.getGeometry()),
-                               geometry,rotation++)) return false;
+               (rotation>=stream.hullRecords || !hulls.instance(shapes[idx],static_cast<const PxConvexMeshGeometry&>(core.mGeometry.getGeometry()),
+                               geometry,rotation++))) return false;
             const PxsMaterialCore& m=*ll.getMaterialManager()->getMaterial(core.mMaterialIndex);
             mats[core.mMaterialIndex]={m.dynamicFriction,m.staticFriction,m.restitution,m.damping,
                 PxU32(m.flags),m.fricCombineMode,m.restCombineMode,m.dampingCombineMode};
@@ -1121,21 +1136,29 @@ bool SceneDynamics::collide(PxU32 existingSize)
         const bool keep=h.contact && !(h.contact&meshTag);
         remap[i]={keep ? h.contact-1 : PX_MAX_U32,keep ? 0 : seed(cm,out)};
     }
+    if(nextHost!=hostShapes || nextDevice!=stream.shapes || rotation!=records) return false;
     stream.pointLimit=pointLimit;
     stream.averagePoint=ll.getCreateAveragePoint();
     stream.previousPcmPairs=stream.pcmPairs ? previousPcmPairs : 0;
     stream.lengthScale=getLengthScale();
-    if(!reserve(NpStatus,stream.statusBytes(),true)) return false;
+    if(!reserve(NpStatus,4,true) || !reserve(NpDeviceStatus,stream.statusBytes())) return false;
     if(!collideMeshes(materials)) return false;
     const PxU64 sdfBase=ContactChanges::reportBytes(n,pointLimit)+
         PxU64(meshes.size())*meshReportBytes(ll.getCreateAveragePoint());
     if(sdfBase+sdfContacts.reportBytes()>np.ctx.properties.limits.maxStorageBufferRange ||
        !reserve(Reports,sdfBase+sdfContacts.reportBytes(),true)) return false;
+    const PxU64 primBytes=ContactChanges::reportBytes(n,pointLimit);
+    if(!reserve(DeviceReports,primBytes)) return false;
     const PxU64 contactBytes=stream.contactBytes();
     Buffer old;
     if(buffers[Contacts].size<contactBytes)
         PxSwap(old,buffers[Contacts]);
     bool ok=reserve(Contacts,contactBytes) && np.begin();
+    if(ok && inputBytes)
+    {
+        const VkBufferCopy inputCopy={0,0,inputBytes};
+        vkCmdCopyBuffer(np.cmd,buffers[Input].handle,buffers[NpDeviceInput].handle,1,&inputCopy);
+    }
     if(ok && old.handle && previousPairs)
     {
         makeVisible(np.cmd);
@@ -1160,6 +1183,20 @@ bool SceneDynamics::collide(PxU32 existingSize)
     {
         makeVisible(np.cmd);
         sdfContacts.copyReports(np.cmd,buffers[Reports],sdfBase);
+    }
+    if(ok)
+    {
+        // Leave intermediate scan levels and validation atomics on the GPU.
+        // Host event publication consumes only the change packet and status.
+        makeVisible(np.cmd);
+        if(primBytes)
+        {
+            const VkBufferCopy reportsCopy={0,0,primBytes};
+            vkCmdCopyBuffer(np.cmd,buffers[DeviceReports].handle,buffers[Reports].handle,1,&reportsCopy);
+        }
+        const VkBufferCopy errorWord={0,0,4},eventsCopy={0,0,ContactChanges::dataBytes(n)};
+        vkCmdCopyBuffer(np.cmd,buffers[NpDeviceStatus].handle,buffers[NpStatus].handle,1,&errorWord);
+        vkCmdCopyBuffer(np.cmd,buffers[DeviceChanges].handle,buffers[Changes].handle,1,&eventsCopy);
     }
     ok=ok && np.finish();
     if(ok && particleMeshes) ok=geometryCache.publish();
@@ -1268,6 +1305,26 @@ bool SceneDynamics::collide(PxU32 existingSize)
 PxsRigidBody& bodyAt(const IG::IslandSim& sim,PxU32 node)
 {
     return *static_cast<PxsRigidBody*>(sim.getObject(PxNodeIndex(node),IG::Node::eRIGID_BODY_TYPE));
+}
+
+// Island order need not follow the SDK pools. Fetch the pointer-bearing
+// object before following it to the separately allocated body core.
+PX_FORCE_INLINE void prefetchBody(const IG::IslandSim& sim,const TgsBodySlot* slots,PxU32 i,PxU32 total,bool shapes)
+{
+    if(i+8<total)
+    {
+        const auto& b=bodyAt(sim,slots[i+8].node);
+        PxPrefetchLine(&b.mCore);
+        PxPrefetchLine(&b.mAccelScale);
+        if(shapes) PxPrefetchLine(reinterpret_cast<const PxU8*>(&b)-Sc::BodySim::getRigidBodyOffset());
+    }
+    if(i+4<total)
+    {
+        const auto& c=bodyAt(sim,slots[i+4].node).getCore();
+        PxPrefetchLine(&c);
+        PxPrefetchLine(&c.linearVelocity);
+        PxPrefetchLine(&c.solverWakeCounter);
+    }
 }
 
 void packBody(TgsBodySim& dst,const PxsRigidBody& b,const PxsRigidBodyExternalAcceleration& ext)
@@ -1402,7 +1459,7 @@ bool SceneDynamics::solve()
             if(!reserve(ParticleLeaves,64ull*particles.systems.size(),true) || !reserve(ParticleStatus,4,true) ||
                (volumes.hasFrame() && !volumes.collect(mIslandManager,ll,sdf))) return false;
             if(particles.predicted ? !solver.begin() : !particles.begin(solver,buffers[ParticleStatus])) return false;
-            if(!particles.beginFem(solver,buffers[ParticleLeaves],buffers[ParticleStatus],mGravity,mDt,!pgs,substeps,
+            if(!particles.beginFem(solver,buffers[ParticleLeaves],buffers[ParticleStatus],buffers[ParticleStatus],mGravity,mDt,!pgs,substeps,
                                    capacity,start,&sim)) return false;
             if(surfaces.active())
             {
@@ -1478,8 +1535,14 @@ bool SceneDynamics::solve()
     const bool solving=entries || linkCount;
     const PxU64 limit=np.ctx.properties.limits.maxStorageBufferRange;
     const PxU64 forceBytes=impulseBytes(modify.points,modify.owners.size());
+    // Only prescribed body frames, routing metadata and the previous lane IDs
+    // originate on the host. The solver generates dynamic frames and point
+    // rows, then consumes them repeatedly. Keep these ranges device-local.
+    const PxU64 fixedBytes=PxU64(start)*sizeof(TgsPrepBody);
+    const PxU64 inputManifoldBytes=PxU64(entries)*sizeof(TgsManifold);
+    const PxU64 laneBytes=PxU64(indexCount)*sizeof(PxU32);
     if(!reader.wait() || !writer.wait() || (n ? !sceneBodies.prepare(capacity,start,total,reportAccelerations,surfaces.active() || volumes.hasFrame()) : !prescribed.resize(total)) ||
-       sourceBytes>limit || !reserve(Source,sourceBytes,true) ||
+       sourceBytes>limit || !reserve(Source,sourceBytes) || !reserve(SourceUpload,fixedBytes+inputManifoldBytes+laneBytes,true) ||
        !reserve(Velocities,(output+3*PxU64(total))*16) || !reserve(Refs,spans*4) ||
        !reserve(Active,(PxU64(total)+p.articulations)*((p.slabs+31)/32)*4) || !reserve(Bodies,PxU64(total)*sizeof(TgsBodyData)) ||
        (solving && (forceOffset+forceBytes>limit || !reserve(Cache,forceOffset+forceBytes)))) return false;
@@ -1487,7 +1550,7 @@ bool SceneDynamics::solve()
                              reportAccelerations,pgs,frictionEveryIteration,nullptr,true};
     TgsBodySlot* slots=n?sceneBodies.active():prescribed.begin();
     if(!partition.gather(slots,total,start,n)) return false;
-    TgsPrepBody* frames=static_cast<TgsPrepBody*>(frame.frames.mapped);
+    TgsPrepBody* frames=static_cast<TgsPrepBody*>(buffers[SourceUpload].mapped);
     PxMemZero(frames,start*sizeof(TgsPrepBody));
     slots[0].reportThreshold=PX_MAX_F32;
     frames[0].rotation.w=1;
@@ -1495,6 +1558,7 @@ bool SceneDynamics::solve()
     frames[0].angularClamp.w=-PX_MAX_F32;
     for(PxU32 i=1;i<total;++i)
     {
+        prefetchBody(sim,slots,i,total,true);
         const PxU32 node=slots[i].node;
         const PxsRigidBody& b=bodyAt(sim,node);
         const PxsBodyCore& c=b.getCore();
@@ -1530,9 +1594,8 @@ bool SceneDynamics::solve()
     }
     if(!pos) return false;
     if(n && !seedBodies()) return false;
-    TgsManifold* manifolds=reinterpret_cast<TgsManifold*>(frames+total);
-    auto* points=reinterpret_cast<TgsPoint*>(manifolds+entries);
-    auto* indices=reinterpret_cast<PxU32*>(points+pointCount);
+    TgsManifold* manifolds=reinterpret_cast<TgsManifold*>(frames+start);
+    auto* indices=reinterpret_cast<PxU32*>(manifolds+entries);
     if(indexCount) PxMemCopy(indices,laneIds[historyIndex].begin(),indexCount*sizeof(PxU32));
     auto& nextIds=laneIds[historyIndex^1];
     if(!nextIds.resize(contacts+linkCount-linkJointCount)) return false;
@@ -1764,7 +1827,7 @@ bool SceneDynamics::solve()
     }
     if(entries && !reserve(Rows,PxU64(patches)*sizeof(TgsContactPatch)+PxU64(stream.rows)*sizeof(TgsContactRow)))
         return false;
-    const PrimitiveRange range={buffers[meshes.size() ? Reports : Contacts],buffers[Changes],regularSlots(),
+    const PrimitiveRange range={buffers[meshes.size() ? Reports : Contacts],buffers[DeviceChanges],regularSlots(),
         0,used,0,true,0,pointLimit,meshes.size(),ll.getCreateAveragePoint()};
     const SdfSolverRange fields={sdfContacts.stream,sdfContacts.patches(),sdfContacts.points(),sdfFirst,
         gathered-sdfFirst,pointLimit*sdfFirst,pointLimit*regularSlots()};
@@ -1787,8 +1850,20 @@ bool SceneDynamics::solve()
         linked.staticCount,linked.selfCount,stride,gatherLinks?&linkReports:nullptr,&anchors,linkJointCount?&linkStream:nullptr};
     if(!articulations.configure(linkCount?&ext:nullptr)) { fail("link configuration",linkCount); return false; }
     const PxU64 statusBytes=TgsBodies::statusBytes(p,cs,raw);
-    if(!reserve(Status,mixed?PxMax(statusBytes,TgsBodies::mixedBytes(p)):statusBytes,true) || !solver.begin()) return false;
+    // Atomic claims, routing scans and validation scratch never need to
+    // cross the host bus. Read back the error word, routes and joint reports.
+    const PxU64 routeBytes=PxU64(patches)*12;
+    const PxU64 jointBytes=PxU64(jointCount)*8*sizeof(PxU32);
+    if(!reserve(Status,mixed?PxMax(statusBytes,TgsBodies::mixedBytes(p)):statusBytes) ||
+       !reserve(StatusReadback,4+routeBytes+jointBytes,true) || !solver.begin()) return false;
     makeVisible(solver.cmd);
+    const VkDeviceSize manifoldStart=PxU64(total)*sizeof(TgsPrepBody);
+    VkBufferCopy uploads[3]={{0,0,fixedBytes}};
+    PxU32 uploadCount=1;
+    if(inputManifoldBytes) uploads[uploadCount++]={fixedBytes,manifoldStart,inputManifoldBytes};
+    if(laneBytes) uploads[uploadCount++]={fixedBytes+inputManifoldBytes,
+        manifoldStart+inputManifoldBytes+PxU64(pointCount)*sizeof(TgsPoint),laneBytes};
+    vkCmdCopyBuffer(solver.cmd,buffers[SourceUpload].handle,buffers[Source].handle,uploadCount,uploads);
     if(n && !sceneBodies.upload(solver.cmd)) return false;
     vkCmdFillBuffer(solver.cmd,buffers[Active].handle,0,VK_WHOLE_SIZE,0);
     if(!entries) vkCmdFillBuffer(solver.cmd,buffers[Refs].handle,0,VK_WHOLE_SIZE,PX_MAX_U32);
@@ -1816,7 +1891,7 @@ bool SceneDynamics::solve()
         if(!solver.initialize(p,buffers[Velocities],buffers[Refs],buffers[Active],buffers[Bodies],buffers[Status],
                               pack(mGravity,step),mInvDt,cs,raw,&frame,mixed?articulations.iterations()->pass:nullptr,mixed)) return false;
         SceneParticles* shared=particles.mixed?&particles:nullptr;
-        if(shared && !shared->beginFem(solver,buffers[ParticleLeaves],buffers[Status],mGravity,mDt,!pgs,
+        if(shared && !shared->beginFem(solver,buffers[ParticleLeaves],buffers[Status],buffers[StatusReadback],mGravity,mDt,!pgs,
                                       substeps,capacity,total,nullptr,trees?&articulations:nullptr)) return false;
         if(surfaces.hasDynamics())
         {
@@ -1839,7 +1914,7 @@ bool SceneDynamics::solve()
     {
         vkCmdFillBuffer(solver.cmd,buffers[Status].handle,0,4,0);
         SceneParticles* shared=particles.mixed?&particles:nullptr;
-        if(shared && !shared->beginFem(solver,buffers[ParticleLeaves],buffers[Status],mGravity,mDt,!pgs,
+        if(shared && !shared->beginFem(solver,buffers[ParticleLeaves],buffers[Status],buffers[StatusReadback],mGravity,mDt,!pgs,
                                       substeps,capacity,total,&sim,&articulations)) return false;
         SceneVolumes* mixedVolumes=volumes.hasFrame()?&volumes:nullptr;
         if(mixedVolumes && !mixedVolumes->collect(mIslandManager,ll,sdf)) return false;
@@ -1911,6 +1986,16 @@ bool SceneDynamics::solve()
         if(!sceneShapes.record(solver.cmd,frame.scene,capacity,start,total)) return false;
     }
     else if(!sceneShapes.record(solver.cmd,articulations.state(),0,0,0)) return false;
+    // A standalone tree uses its own validation storage.
+    if(n || particles.hasLinks || surfaces.hasDynamics() || volumes.hasDynamics() || jointBytes || (entries && routeBytes))
+    {
+        makeVisible(solver.cmd);
+        VkBufferCopy results[3]={{0,0,4}};
+        PxU32 resultCount=1;
+        if(entries && routeBytes) results[resultCount++]={TgsBodies::rowCountOffset(p,stream,prep)+4,4,routeBytes};
+        if(jointBytes) results[resultCount++]={PxU64(stream.reportBase(p))*4,4+routeBytes,jointBytes};
+        vkCmdCopyBuffer(solver.cmd,buffers[Status].handle,buffers[StatusReadback].handle,resultCount,results);
+    }
     const bool submitted=solver.finish();
     if(particles.inFlight && !particles.mixed)
     {
@@ -1918,7 +2003,7 @@ bool SceneDynamics::solve()
         if(!particles.complete(submitted,buffers[ParticleLeaves],error)) { fail("coupled particle solve",error); return false; }
     }
     if(!submitted) return false;
-    const PxU32* status=static_cast<PxU32*>(buffers[Status].mapped);
+    const PxU32* status=static_cast<PxU32*>(buffers[StatusReadback].mapped);
     if(n && *status) { fail("rigid device validation",*status); return false; }
     if(!articulations.validate()) { fail("articulation",articulations.status()); return false; }
     for(PxU32 lane:linked.jointLanes)
@@ -1958,8 +2043,8 @@ bool SceneDynamics::solve()
 
     if(entries)
     {
-        const PxU32* routes=status+TgsBodies::rowCountOffset(p,stream,prep)/4+1;
-        const PxU32* jointRecords=status+stream.reportBase(p);
+        const PxU32* routes=status+1;
+        const PxU32* jointRecords=status+1+routeBytes/4;
         PxU32 routed=0,jointReports=0;
         for(PxU32 lane=0;lane<patches;++lane)
         {
@@ -2038,16 +2123,17 @@ bool SceneDynamics::solve()
     }
     historyIndex^=1;
     if(linkJointCount) linkJoints.publish(linkRecords,getConstraintWriteBackPool().begin(),&linked.jointLanes);
-    if(jointCount) joints.publish(status+stream.reportBase(p),getConstraintWriteBackPool().begin());
+    if(jointCount) joints.publish(status+1+routeBytes/4,getConstraintWriteBackPool().begin());
     if(linkStream.d6) d6Reader.publish(linkStream,PxU64(linkRecords-static_cast<PxU32*>(buffers[LinkInput].mapped)),mInvDt,linkCount);
     if(jointStream.d6) d6Reader.publish(jointStream,stream.reportBase(p),mInvDt);
     previousBase=previousPatches;
     previousPatches=patches+linkCount;
     articulations.publish();
-    if(n) sceneBodies.publish();
+    if(n) sceneBodies.publish([&](PxU32 i,PxU32 node,const TgsBodySim& body) {
+        prefetchBody(sim,slots,i,total,false);
+        commitBody(bodyAt(sim,node),body);
+    });
     reportsReady=n && reportAccelerations;
-    if(!sceneBodies.deviceMotion())
-        for(PxU32 i=start;i<total;++i) commitBody(bodyAt(sim,slots[i].node),sceneBodies.body(slots[i].node));
     return true;
 }
 }

@@ -93,7 +93,10 @@ bool SurfacePlan::build(VkCommandBuffer commands,PxU32 n,PxU32 count,PxU32 numCo
         if(boundaries[i]<=start || boundaries[i]>count) return false;
         ends[i]=start=boundaries[i];
     }
-    if(!upload.create(ctx,bytes,true)) return false;
+    // Validation below walks the staged partition graph, including
+    // non-sequential successor and prefix reads. Prefer cached coherent
+    // memory for that CPU pass. The solver still uses the device copy.
+    if(!upload.create(ctx,bytes,true,false,true)) return false;
     std::memcpy(upload.mapped,data,size_t(bytes));
     if(!validate(static_cast<const PxU32*>(upload.mapped),n,count,numCopies,ends) ||
        !model.create(ctx,bytes,false))

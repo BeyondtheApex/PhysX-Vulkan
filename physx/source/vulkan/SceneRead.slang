@@ -3,7 +3,7 @@
 struct Params
 {
     uint nodes,resident,count,indices;
-    uint pose,linear,angular,linAccel,angAccel,status,rowSize,stage;
+    uint pose,linear,angular,linAccel,angAccel,status,rowSize,stage,dense;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> scene;
@@ -19,6 +19,7 @@ void store3(uint i,float3 v)
     data[i+1]=asuint(v.y);
     data[i+2]=asuint(v.z);
 }
+#include "SceneReadPose.slangh"
 void vectorField(uint dst,uint i,uint row,uint field,uint mask,inout uint src,inout bool valid)
 {
     if(dst==0xffffffffu) return;
@@ -51,7 +52,8 @@ void main(uint3 tid:SV_DispatchThreadID)
     }
     uint node=indices[p.indices+i];
     if(node>=p.nodes) { InterlockedOr(packet[0],1u<<24); return; }
-    uint src=packet[1+node];
+    uint src=1;
+    if(p.dense==0) src=packet[1+node];
     if(src==0) { InterlockedOr(packet[0],1u<<24); return; }
     uint mask=0;
     if(src!=1) mask=packet[src++];
@@ -76,16 +78,7 @@ void main(uint3 tid:SV_DispatchThreadID)
             local=asfloat(scene[b+9]);
             offset=asfloat(scene[b+10].xyz);
         }
-        float4 q=product(world,float4(-local.xyz,local.w));
-        precise float3 v=rotate(world,rotateInv(local,-offset))+pos;
-        if(p.stage==0) valid=all(isfinite(q)) && all(isfinite(v));
-        else
-        {
-            uint dst=p.pose+7*i;
-            store3(dst,q.xyz);
-            data[dst+3]=asuint(q.w);
-            store3(dst+4,v);
-        }
+        valid=outputPose(i,world,pos,local,offset);
     }
     uint a=14*p.resident+3*node;
     vectorField(p.linear,i,b,2,mask,src,valid);

@@ -70,7 +70,7 @@ void SceneWrite::abandon()
 
 bool SceneWrite::wait()
 {
-    if(!SceneReadPass::wait()) return false;
+    if(!SceneRigidPass::wait()) return false;
     if(!poses || !poses->scene) return true;
     NpScene& scene=*poses->scene;
     poses->scene=nullptr;
@@ -259,14 +259,19 @@ bool SceneWrite::submit(NpScene& scene,SceneBodies& bodies,SceneShapes& shared,c
     const PxU32 stride=pose ? (torque ? 4u : 3u) : (torque ? 3u : 1u);
     const VkDeviceSize base=8+VkDeviceSize(nodes)*(1+stride);
     const VkDeviceSize size=16*base+VkDeviceSize(r.count)*sizeof(Result);
-    if(size>limit || (!pipeline && !init())) return false;
+    if(size>limit) return false;
+    if(asynchronous && !pose && !torque && r.offsets[3]==VK_WHOLE_SIZE &&
+       nodes==scene.getVulkanDynamics().size() && bodies.denseResident(nodes))
+        return submitMotion(bodies.scene(),r,nodes,true);
+    if(!pipeline && !init()) return false;
     // A queued write has no CPU result. Allocate only its metadata
     // on the host, keeping all 128 bytes per selected body device-local.
     const VkDeviceSize hostSize=asynchronous?base*16:size;
     if(packet.size<hostSize)
     {
         packet.destroy(device);
-        if(!packet.create(ctx,PxMin(limit,hostSize+hostSize/2),true))
+        // prepare() reads each claim and flags while building the table.
+        if(!packet.create(ctx,PxMin(limit,hostSize+hostSize/2),true,false,true))
         {
             packet.destroy(device);
             return false;

@@ -24,7 +24,7 @@ void order(VkCommandBuffer cmd,VkPipelineStageFlags before,VkPipelineStageFlags 
 
 bool SceneReadSlot::init()
 {
-    static_assert(sizeof(Params)==48 && sizeof(PxTransform)==28 && sizeof(PxVec3)==12,"Vulkan read layout");
+    static_assert(sizeof(Params)==52 && sizeof(PxTransform)==28 && sizeof(PxVec3)==12,"Vulkan read layout");
     static const PxU32 code[]={
 #include "SceneRead.inl"
     };
@@ -149,7 +149,6 @@ bool SceneRead::submit(const NpScene& scene,const SceneBodies& bodies,const PxVu
 bool SceneReadSlot::record(const NpScene& scene,const SceneBodies& bodies,const PxVulkanRigidRead& r,
                            bool reportsReady,PxU32 nodes)
 {
-    if(!pipeline && !init()) return false;
     Params p={};
     p.nodes=nodes;
     p.resident=bodies.nodeCapacity();
@@ -157,7 +156,18 @@ bool SceneReadSlot::record(const NpScene& scene,const SceneBodies& bodies,const 
     p.indices=PxU32(r.indexOffset/4);
     for(PxU32 i=0;i<5;++i) p.offsets[i]=r.offsets[i]==VK_WHOLE_SIZE ? PX_MAX_U32 : PxU32(r.offsets[i]/4);
     p.status=r.statusOffset==VK_WHOLE_SIZE ? PX_MAX_U32 : PxU32(r.statusOffset/4);
-    if(!snapshot(scene,bodies,p,reportsReady) || !begin()) return false;
+    // For a complete resident table the gather uses only device rows.
+    // Acceleration may need the CPU's kinematic transition history.
+    if(p.offsets[3]==PX_MAX_U32 && p.offsets[4]==PX_MAX_U32 &&
+       nodes==scene.getVulkanDynamics().size() && bodies.denseResident(nodes))
+    {
+        if(r.signal) return submitMotion(bodies.scene(),r,nodes,false);
+        p.dense=1;
+        if(!reserve(1,0)) return false;
+        *static_cast<PxU32*>(packet.mapped)=0;
+    }
+    else if(!snapshot(scene,bodies,p,reportsReady)) return false;
+    if((!pipeline && !init()) || !begin()) return false;
     Buffer indices,data;
     indices.handle=r.indices;
     indices.size=r.indexBytes;
@@ -177,6 +187,56 @@ bool SceneReadSlot::record(const NpScene& scene,const SceneBodies& bodies,const 
     }
     return finishRead(r.wait,r.signal);
 }
+
+// The read and write queues use distinct slots and scratch storage.
+// Context::Program shares one compiled motion pipeline between both.
+template<class R>
+bool SceneRigidPass::Motion::record(const Buffer& resident,const R& r,PxU32 nodes,bool writing)
+{
+    struct Params
+    {
+        PxU32 nodes,count,indices,pose,linear,angular,status,rowSize,stage,writing;
+    };
+    static_assert(sizeof(Params)==40,"resident motion layout");
+    static const PxU32 code[]={
+#include "SceneMotion.inl"
+    };
+    if(!pipeline && !create(code,sizeof(code),sizeof(Params),4)) return false;
+    // One status word, plus one bit per node for queued writes. Transpose
+    // tiles to spread consecutive IDs across 128 independent atomic words.
+    const PxU32 claims=writing ? PxMin(nodes,((nodes+4095u)/4096u)*128u) : 0;
+    const VkDeviceSize bytes=4*(VkDeviceSize(claims)+1);
+    if(bytes>packet.size)
+    {
+        packet.destroy(device);
+        if(!packet.create(ctx,bytes,false)) return false;
+    }
+    if(!begin()) return false;
+    Buffer indices,data;
+    indices.handle=r.indices;
+    indices.size=r.indexBytes;
+    data.handle=r.data;
+    data.size=r.dataBytes;
+    const Buffer* bindings[]={&resident,&indices,&data,&packet};
+    updateBindings(bindings,4);
+    bind();
+    const PxU32 groups=(r.count+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
+    auto offset=[](VkDeviceSize v) { return v==VK_WHOLE_SIZE ? PX_MAX_U32 : PxU32(v/4); };
+    Params p={nodes,r.count,offset(r.indexOffset),offset(r.offsets[0]),offset(r.offsets[1]),
+              offset(r.offsets[2]),offset(r.statusOffset),width*128,0,PxU32(writing)};
+    order(cmd,all,VK_PIPELINE_STAGE_TRANSFER_BIT);
+    vkCmdFillBuffer(cmd,packet.handle,0,bytes,0);
+    order(cmd,all,compute);
+    for(;p.stage<2;++p.stage)
+    {
+        vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        vkCmdDispatch(cmd,width,height,1);
+        order(cmd,compute,p.stage ? all : compute);
+    }
+    return submitRead(r.wait,r.signal);
+}
+
+template bool SceneRigidPass::Motion::record(const Buffer&,const PxVulkanRigidWrite&,PxU32,bool);
 
 bool SceneReadPass::submitRead(VkSemaphore before,VkSemaphore after)
 {

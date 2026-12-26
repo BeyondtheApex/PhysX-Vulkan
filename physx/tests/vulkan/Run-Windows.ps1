@@ -114,6 +114,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]ParticleVorticity.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneBodies.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneRead.inl') -or
+                !($dependencies -match 'vulkan[/\\]SceneMotion.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneD6Read.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneArticulationState.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneArticulationRead.inl') -or
@@ -1317,6 +1318,12 @@ function Invoke-TgsRegression([string]$Reference) {
     if ($LASTEXITCODE -or !($read -match 'OpAtomicOr') -or !($read -match ' Fma ') -or
         !($read -match 'NoContraction') -or ($read -match 'OpGroupNonUniform|OpTypeFloat 16')) {
         throw 'Public rigid read validation, FP32 arithmetic or subgroup independence lost'
+    }
+    $motion = spirv-dis "$build/vulkan/SceneMotion.spv"
+    if ($LASTEXITCODE -or !($motion -match 'OpAtomicOr') -or !($motion -match ' Fma ') -or
+        !($motion -match 'NoContraction') -or !($motion -match 'LocalSize 128 1 1') -or
+        ($motion -match 'OpGroupNonUniform|OpTypeFloat (16|64)|OpTypeInt 64')) {
+        throw 'Resident rigid transfer lost atomic claims, FP32 math or portable addressing'
     }
     $contactRead = spirv-dis "$build/vulkan/SceneContactRead.spv"
     if ($LASTEXITCODE -or !($contactRead -match 'OpControlBarrier') -or

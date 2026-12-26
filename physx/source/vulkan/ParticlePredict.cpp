@@ -5,9 +5,9 @@
 namespace physx { namespace vk {
 
 struct OrderPush { PxU32 n,hash,cells,tiles,width,stage,pass,diffuse; };
-struct NeighborPush { PxU32 n,width,x,y,z,limit,rest; float cell,solid; };
+struct NeighborPush { PxU32 n,width,x,y,z,limit,rest; float cell,solid; PxU32 implicitFluidForces; };
 struct ParticlePush { ParticleGrid grid; PxU32 row,stage,rest; };
-static_assert(sizeof(ParticlePush)==64 && sizeof(NeighborPush)==36,"Particle push layout");
+static_assert(sizeof(ParticlePush)==64 && sizeof(NeighborPush)==40,"Particle push layout");
 
 bool ParticlePredict::init()
 {
@@ -157,7 +157,7 @@ void ParticlePredict::recordOrder(VkCommandBuffer target,const ParticleGrid& g,c
         const Buffer* inputs[]={&ordered,&metadata,&work,&job.result};
         neighbors.updateBindings(inputs,4);
         neighbors.bind(target);
-        const NeighborPush args={g.capacity,width*128,g.x,g.y,g.z,job.limit,rest,g.cell,job.solidRestOffset};
+        const NeighborPush args={g.capacity,width*128,g.x,g.y,g.z,job.limit,rest,g.cell,job.solidRestOffset,PxU32(job.implicitFluidForces)};
         VkMemoryBarrier b={};
         b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
         b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;

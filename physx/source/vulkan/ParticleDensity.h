@@ -35,7 +35,7 @@ class ParticleDensity : public ComputePass
     {
         PxU32 n,groups,materials,stride,limit,row,stage;
         float radius,invRadius,solid,invDensity,spiky1,spiky2,dt,coefficient,relaxation,invDt;
-        PxU32 skipPosition;
+        PxU32 skipPosition,implicitFluidForces;
     } solveParams={};
     bool beginIterations(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,const ParticleIteration&,
                          const Buffer&,const Buffer&,const Buffer&,const ParticlePredict::Neighborhood&,

@@ -669,15 +669,17 @@ bool SceneParticles::couple(TgsBodies& owner,const Buffer& leaves,const Buffer& 
     return hasLinks || post(owner.cmd);
 }
 
-bool SceneParticles::beginFem(TgsBodies& owner,const Buffer& leaves,const Buffer& status,const PxVec3& gravity,
+bool SceneParticles::beginFem(TgsBodies& owner,const Buffer& leaves,const Buffer& status,const Buffer& readback,const PxVec3& gravity,
                               float dt,bool tgs,bool substeps,PxU32 nodes,PxU32 slots,const IG::IslandSim* sim,
                               SceneArticulations* scene)
 {
     const PxU32 links=hasLinks && scene?scene->linkCount():0;
-    if(stream || (hasLinks && !links) || !bind(nodes,slots,sim,links) ||
+    if(stream || !readback.mapped || readback.size<4 || (hasLinks && !links) || !bind(nodes,slots,sim,links) ||
        !configure(status,gravity,dt,tgs,substeps)) return false;
     stream=&owner;
-    femStatus=&status;
+    // The rigid solver publishes the status word to a separate host buffer.
+    // Standalone particles use the same coherent allocation for both roles.
+    femStatus=&readback;
     femLeaves=&leaves;
     prescribedLeader=nullptr;
     if(entries.empty()) return true;

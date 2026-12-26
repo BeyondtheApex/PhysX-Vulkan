@@ -155,7 +155,9 @@ bool ParticleSimulation::prepare(VkCommandBuffer cmd,const ParticleStep& step,co
         vkCmdCopyBuffer(cmd,step.boundary->handle,fluid.handle,1,&copy);
     }
     else vkCmdFillBuffer(cmd,fluid.handle,boundary,4*n,0);
-    const ParticlePredict::Neighborhood neighbors={contacts,step.maxNeighbors,step.solidRestOffset,rest};
+    // The callback exposes only neighbor indices/counts and read-only
+    // phases. Both immediate and deferred ordering use the same policy.
+    const ParticlePredict::Neighborhood neighbors={contacts,step.maxNeighbors,step.solidRestOffset,rest,true};
     const ParticleBounds::Input main={flat,meta,work,g.capacity};
     if(!predict.project(cmd,g,flat,meta,work,&ordered,&neighbors,deferOrder) ||
        !bounds.record(cmd,main,diffuse,(g.flags&ParticleGrid::eTGS)!=0,step.speculative,
@@ -229,7 +231,7 @@ bool ParticleSimulation::constrain(VkCommandBuffer cmd)
 bool ParticleSimulation::beginConstraints(VkCommandBuffer cmd,const ParticleBodyIteration* shared,bool last)
 {
     if(!cmd || cmd!=recording || constrained) return false;
-    const ParticlePredict::Neighborhood neighbors={contacts,prepared.maxNeighbors,prepared.solidRestOffset,hasRest};
+    const ParticlePredict::Neighborhood neighbors={contacts,prepared.maxNeighbors,prepared.solidRestOffset,hasRest,true};
     if(deferOrder)
         predict.recordOrder(cmd,prepared.grid,state[next],metadata[next],work,ordered,&neighbors);
     if(sceneStatus.handle)
@@ -301,7 +303,7 @@ bool ParticleSimulation::advance(VkCommandBuffer cmd)
 bool ParticleSimulation::integrate(VkCommandBuffer cmd)
 {
     if(!cmd || cmd!=recording || !advanced || solved) return false;
-    const ParticlePredict::Neighborhood neighbors={contacts,prepared.maxNeighbors,prepared.solidRestOffset,hasRest};
+    const ParticlePredict::Neighborhood neighbors={contacts,prepared.maxNeighbors,prepared.solidRestOffset,hasRest,true};
     if(prepared.diffuse) prepared.diffuse->solve(cmd,prepared,ordered,fluid);
     if(!density.finishMotion(cmd,prepared.grid,prepared.fluid,ordered,metadata[next],neighbors,fluid)) return false;
     if(sceneStatus.handle)

@@ -34,7 +34,7 @@ struct SceneParticles
     const Buffer *femStatus=nullptr,*femLeaves=nullptr;
     ParticleSimulation* prescribedLeader=nullptr;
     bool mixed=false;
-    bool beginFem(TgsBodies&,const Buffer&,const Buffer&,const PxVec3&,float,bool,bool,
+    bool beginFem(TgsBodies&,const Buffer&,const Buffer& status,const Buffer& readback,const PxVec3&,float,bool,bool,
                   PxU32 nodes,PxU32 slots,const IG::IslandSim*,SceneArticulations* scene=nullptr);
     bool projectFem(PxU32 iteration,bool stageLinks=false);
     void applyFem();

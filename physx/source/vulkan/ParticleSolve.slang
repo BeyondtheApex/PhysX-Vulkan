@@ -6,7 +6,7 @@ struct Push
 {
     uint n,groups,materials,stride,limit,row,stage;
     float radius,invRadius,solid,invDensity,spiky1,spiky2,dt,coefficient,relaxation,invDt;
-    uint skipPosition;
+    uint skipPosition,implicitFluidForces;
 };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<uint> state;
@@ -76,14 +76,20 @@ void solve(uint i,uint live,uint span,uint base,uint tmp)
         uint other=state[16*n+j];
         float3 diff=xi.xyz-xj.xyz;
         float d2=dot3(diff,diff);
-        float2 force=asfloat(uint2(contacts[2*slot],contacts[2*slot+1]));
+        bool fluidPair=(phase&other&0x400000u)!=0;
+        // Per-frame ordering fixes both phases. A fluid-only pair can
+        // never enter the impulse branch, even in a mixed column. Any
+        // staged suffix still publishes +0 for these rows as before.
+        float2 force=0.0f;
+        if(!fluidPair || p.implicitFluidForces==0)
+            force=asfloat(uint2(contacts[2*slot],contacts[2*slot+1]));
         if(!all(isfinite(force)) || !isfinite(d2)) { reject(2,4194304); return; }
         if(xi.w!=0.0f && d2>=1.e-10f)
         {
             float d=sqrt(d2);
             precise float3 normal=diff*rsqrt(d2);
             float3 rel=dp-loadState(12*n+4*j).xyz;
-            if((phase&other&0x400000u)!=0)
+            if(fluidPair)
             {
                 if(d2<p.radius*p.radius)
                 {

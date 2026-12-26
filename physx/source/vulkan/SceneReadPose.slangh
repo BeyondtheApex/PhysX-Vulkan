@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// Keep the exact transform evaluation order for both resident and mixed reads.
+bool outputPose(uint i,float4 world,float3 pos,float4 local,float3 offset)
+{
+    float4 q=product(world,float4(-local.xyz,local.w));
+    precise float3 v=rotate(world,rotateInv(local,-offset))+pos;
+    if(p.stage==0) return all(isfinite(q)) && all(isfinite(v));
+    uint dst=p.pose+7*i;
+    store3(dst,q.xyz);
+    data[dst+3]=asuint(q.w);
+    store3(dst+4,v);
+    return true;
+}

@@ -16,6 +16,7 @@ class SceneBodies
 {
     ComputePass exchange;
     Buffer resident,previous,packet,spare;
+    Buffer scratch; // Device-local exchange rows. Seeds transfer straight to resident.
     PxArray<PxU8> checkpoint;
     PxU32 checkpointCapacity=0;
     bool transactional=false;
@@ -49,6 +50,7 @@ class SceneBodies
         PxU32 flags,pad[2];
     };
     VkDeviceSize resultsEnd() const;
+    void finishPublish();
     bool grow(Buffer&,VkDeviceSize bytes,bool host);
     void dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count,float invDt=0.f);
 
@@ -203,7 +205,38 @@ public:
     bool stage(PxU32 slot,const TgsBodySim& body);
     bool upload(VkCommandBuffer target);
     void download(VkCommandBuffer target,float dt);
-    void publish();
+    // Publish each ordinary SDK body while its mirror rows are hot.
+    // Called only after the entire submission has passed validation.
+    template<class Commit> void publish(Commit commit)
+    {
+        const auto* results=static_cast<const Result*>(packet.mapped);
+        for(PxU32 i=start;i<slots.size();++i)
+        {
+            const PxU32 node=slots[i].node;
+            if(kinematic.size()) kinematic.erase(node);
+            if(deviceMotion())
+            {
+                known[node]=Resident;
+                continue;
+            }
+            auto& body=mirror[node];
+            const auto& result=results[i-start];
+            body.linearMass=result.linearMass;
+            body.angularClamp=result.angularClamp;
+            body.sleepLinearFreeze=result.sleepLinearFreeze;
+            body.sleepAngularScale=result.sleepAngularScale;
+            body.rotation=result.rotation;
+            body.position=result.position;
+            body.thresholds.y=result.wake;
+            body.flags=result.flags;
+            constexpr PxU32 retainAccelerations=1u<<8;
+            if(!(result.flags&retainAccelerations)) body.externalLinear=body.externalAngular={};
+            known[node]=Resident;
+            commit(i,node,body);
+        }
+        finishPublish();
+    }
+    void publish() { publish([](PxU32,PxU32,const TgsBodySim&){}); }
     const Buffer& scene() const { return resident; }
     // In device mode the CPU copy contains only the last SDK upload.
     const TgsBodySim& body(PxU32 node) const { PX_ASSERT(!deviceMotion()); return mirror[node]; }
@@ -211,6 +244,26 @@ public:
     // device, so the next solver upload can skip these rows.
     TgsBodySim* writtenBody(PxU32 node) { return hasBody(node) ? &mirror[node] : nullptr; }
     bool hasBody(PxU32 node) const { return node<known.size() && known[node]!=Empty; }
+    // Only rigid BodySim instances own these slots. Retire clears the old
+    // owner before its ID can be recycled. Check live ownership bytes, not
+    // an actor count or a cached pointer that could survive scene edits.
+    bool denseResident(PxU32 nodes) const
+    {
+        if(!deviceMotion() || !nodes || nodes!=capacity || nodes!=known.size() || needsSeeds()) return false;
+        // Unaligned byte storage. Copy into a local integer rather than
+        // aliasing it as a wider array. Check the tail without overread.
+        constexpr PxU64 residentBytes=0x0101010101010101ull*PxU64(Resident);
+        PxU32 i=0;
+        for(;nodes-i>=8;i+=8)
+        {
+            PxU64 word;
+            PxMemCopy(&word,known.begin()+i,sizeof(word));
+            if(word!=residentBytes) return false;
+        }
+        for(;i<nodes;++i)
+            if(known[i]!=Resident) return false;
+        return true;
+    }
     // Active reports precede the last velocity delta of deactivated nodes.
     const TgsVector* acceleration(PxU32 node,PxU32& lastNode) const;
     PxU32 nodeCapacity() const { return capacity; }
