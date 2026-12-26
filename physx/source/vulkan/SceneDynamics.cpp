@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneDynamics.h"
+#include <atomic>
 #include "PxVulkanDevice.h"
 #include "ConvexCoreShape.h"
 #include "PxsVulkanContactCount.h"
@@ -271,6 +272,10 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
         float reportThreshold;
     };
     PxArray<BodySample> bodySamples;
+    // Only Direct motion can retain a host snapshot: ordinary SDK bodies
+    // receive solver results every frame. Invalidate the whole snapshot on
+    // an SDK property/shape edit, insertion, removal or exceptional path.
+    std::atomic<bool> directSamplesValid{false};
     PxU32 bodyBlock=0;
     bool commitPending=false;
     void sampleRange(PxU32 first,PxU32 end);
@@ -449,11 +454,14 @@ public:
     }
     void registerBody(PxU32 node)
     {
+        invalidateBodySamples();
         if(!sceneBodies.registerBody(node)) fail("Direct insertion");
     }
+    void invalidateBodySamples() { directSamplesValid.store(false,std::memory_order_relaxed); }
     void queueDirectTarget(PxU32 node) { sceneBodies.queueTarget(node); }
     void retire(PxU32 node)
     {
+        invalidateBodySamples();
         sceneBodies.discardMass(node);
         sceneBodies.forgetTransition(node);
         if(sceneBodies.readKinematic(node)) sceneBodies.eraseKinematic(node,3);
@@ -515,6 +523,7 @@ public:
     }
     void invalidate(PxU32 id)
     {
+        invalidateBodySamples();
         sceneShapes.invalidate(id);
         writer.visit([id](SceneWrite& pass){ pass.invalidate(id); });
         articulations.writer.visit([id](SceneArticulationWrite& pass){ pass.invalidate(id); });
@@ -1510,6 +1519,7 @@ bool SceneDynamics::schedule(PxLightCpuTask& postPartitioning,PxBaseTask& postSo
        sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE) || particles.systems.size() ||
        surfaces.active() || volumes.hasFrame() || !sceneBodies.canSample()) return false;
     const PxU32 workers=postSolver.getTaskManager()->getCpuDispatcher()->getWorkerCount();
+    const bool sameSize=n==bodySamples.size();
     if(workers<2 || !bodySamples.resize(n)) return false;
     if(!reader.wait() || !writer.wait())
     {
@@ -1527,7 +1537,17 @@ bool SceneDynamics::schedule(PxLightCpuTask& postPartitioning,PxBaseTask& postSo
     bodyBlock=PxMax(1024u,(n+chunks-1)/chunks);
     mDt=dt;
     mGravity=gravity;
-    launchRanges(next,false);
+    // The SDK task graph and scene write restrictions protect the snapshot.
+    // The atomic only coalesces invalidations. Read it after all earlier
+    // submissions have published their updates. The gather below still
+    // checks each node's slot and current ownership on every frame.
+    if(sceneBodies.deviceMotion() && sameSize && directSamplesValid.load(std::memory_order_relaxed))
+        next->removeReference();
+    else
+    {
+        if(sceneBodies.deviceMotion()) directSamplesValid.store(true,std::memory_order_relaxed);
+        launchRanges(next,false);
+    }
     return true;
 }
 
@@ -1556,6 +1576,7 @@ void SceneDynamics::finishSampled(PxBaseTask*)
 
 bool SceneDynamics::solve()
 {
+    if(!bodyBlock) invalidateBodySamples();
     if(!d6Reader.nextFrame()) return false;
     sceneShapes.begin();
     const IG::IslandSim& sim=mIslandManager.getAccurateIslandSim();
@@ -1747,7 +1768,7 @@ bool SceneDynamics::solve()
         if(bodyBlock)
         {
             const auto& sample=bodySamples[i-1];
-            if(sample.node==node)
+            if(sample.node==node && sceneBodies.canStageUnchanged(node))
             {
                 slots[i].reportThreshold=sample.reportThreshold;
                 pos=PxMax(pos,sample.iterations&255u);
@@ -1756,6 +1777,9 @@ bool SceneDynamics::solve()
                 if(!sceneShapes.collectSingle(sample.shape,node) && !sceneShapes.collect(bodyAt(sim,node),node)) return false;
                 continue;
             }
+            // New slot, reset or previous edit. Repack now and resample
+            // next time rather than treating a stale slot as reusable.
+            if(sceneBodies.deviceMotion()) invalidateBodySamples();
         }
         else prefetchBody(sim,slots,i,total,true);
         const PxsRigidBody& b=bodyAt(sim,node);
@@ -2574,6 +2598,11 @@ void preserveDirectJointFrame(Dy::Context& dynamics,const Sc::BodySim& body,cons
 void setDirectActorRotation(Dy::Context& dynamics,PxU32 node,const PxQuat& actor)
 {
     static_cast<SceneDynamics&>(dynamics).setDirectActorRotation(node,actor);
+}
+
+void invalidateBodySamples(Dy::Context& dynamics)
+{
+    static_cast<SceneDynamics&>(dynamics).invalidateBodySamples();
 }
 
 void registerBody(Dy::Context& dynamics,PxU32 node)

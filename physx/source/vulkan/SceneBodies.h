@@ -212,11 +212,12 @@ public:
     {
         return node<known.size() && known[node]==Resident && !std::memcmp(&mirror[node],&current,sizeof(current));
     }
+    bool canStageUnchanged(PxU32 node) const { return node<capacity && known[node]==Resident; }
     bool stageUnchanged(PxU32 slot)
     {
         if(slot!=start+staged || slot>=slots.size()) return false;
         auto& header=slots[slot];
-        if(header.node>=capacity || known[header.node]!=Resident) return false;
+        if(!canStageUnchanged(header.node)) return false;
         header.reserved=2*slots.size()+rows;
         header.bodyFlags=0;
         known[header.node]=Staged;

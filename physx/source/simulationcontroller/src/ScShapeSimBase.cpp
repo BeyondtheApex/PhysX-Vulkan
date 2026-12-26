@@ -186,6 +186,10 @@ PX_FORCE_INLINE bool ShapeSimBase::internalRemoveFromBroadPhase(bool wakeOnLostT
 void ShapeSimBase::initSubsystemsDependingOnElementID(PxU32 indexFrom)
 {
 	Scene& scScene = getScene();
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(scScene.isUsingVulkanDynamics())
+		vk::invalidateBodySamples(*scScene.getDynamicsContext());
+#endif
 
 	Bp::BoundsArray& boundsArray = scScene.getBoundsArray();
 	const PxU32 index = getElementID();
@@ -278,6 +282,10 @@ void ShapeSimBase::getAbsPoseAligned(PxTransform* PX_RESTRICT globalPose) const
 
 void ShapeSimBase::onFlagChange(PxShapeFlags oldFlags)
 {
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	if(getScene().isUsingVulkanDynamics())
+		vk::invalidateBodySamples(*getScene().getDynamicsContext());
+#endif
 	const PxShapeFlags newFlags = getCore().getFlags();
 
 	const bool oldBp = isBroadPhase(oldFlags) != 0;

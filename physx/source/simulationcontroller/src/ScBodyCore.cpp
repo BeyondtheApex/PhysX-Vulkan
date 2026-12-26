@@ -16,6 +16,13 @@
 using namespace physx;
 
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
+void Sc::BodyCore::invalidateBodySamples()
+{
+	Sc::BodySim* sim = getSim();
+	if(sim && sim->getScene().isUsingVulkanDynamics())
+		vk::invalidateBodySamples(*sim->getScene().getDynamicsContext());
+}
+
 static void invalidateDirectVelocity(Sc::BodySim* sim, PxU32 mask, bool reset = false)
 {
 	if(sim && sim->getScene().isUsingVulkanDynamics())
@@ -31,6 +38,7 @@ static void preserveDirectMass(Sc::BodySim* sim)
 
 static void gpu_updateBodySim(Sc::BodyCore& bodyCore)
 {
+	bodyCore.invalidateBodySamples();
 #if PX_SUPPORT_GPU_PHYSX
 	Sc::BodySim* bodySim = bodyCore.getSim();
 	if(bodySim)
@@ -411,6 +419,7 @@ void Sc::BodyCore::setFlags(PxRigidBodyFlags f)
 			preserveDirectMass(getSim());
 #endif
 		mCore.mFlags = f;
+		invalidateBodySamples();
 		BodySim* sim = getSim();
 		if (sim)
 		{
@@ -576,6 +585,7 @@ PxIntBool Sc::BodyCore::isFrozen() const
 void Sc::BodyCore::setSolverIterationCounts(PxU16 c)	
 { 
 	mCore.solverIterationCounts = c;
+	invalidateBodySamples();
 	Sc::BodySim* sim = getSim();
 	if (sim)
 		sim->getScene().setDynamicsDirty();

@@ -93,6 +93,8 @@ void preserveDirectMassFrame(Dy::Context&,const Sc::BodySim&,PxQuat&);
 void preserveDirectJointFrame(Dy::Context&,const Sc::BodySim&,const Dy::ArticulationJointCore&);
 void setDirectActorRotation(Dy::Context&,PxU32,const PxQuat&);
 void registerBody(Dy::Context&,PxU32 node);
+// Invalidate sampled host attributes and shape IDs, not device motion.
+void invalidateBodySamples(Dy::Context&);
 // Valid between the solver fence and the next simulation step.
 void readBodyAcceleration(const Dy::Context&,PxU32 node,PxU32& lastNode,PxVec3& linear,PxVec3& angular);
 Dy::Context* createSceneDynamics(PxsContext&,PxvNphaseImplementationFallback&,IG::SimpleIslandManager&,

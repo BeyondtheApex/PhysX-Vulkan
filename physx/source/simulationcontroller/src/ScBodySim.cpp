@@ -364,6 +364,7 @@ void BodySim::postActorFlagChange(PxU32 oldFlags, PxU32 newFlags)
 			raiseVelocityModFlag(VMF_GRAVITY_DIRTY);
 
 		getBodyCore().getCore().disableGravity = isWeightless!=0;
+		getBodyCore().invalidateBodySamples();
 
 		if(mArticulation)
 			mArticulation->setArticulationDirty(ArticulationDirtyFlag::eDIRTY_LINKS); // forces an update in PxgSimulationController::updateGpuArticulationSim
