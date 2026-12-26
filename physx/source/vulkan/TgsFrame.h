@@ -30,6 +30,9 @@ struct FrameStream
     bool compactNodes=false;
     // Scene-owned rigid frames only, with no scratch velocity consumers.
     bool freePgs=false;
+    // SceneDynamics has verified the complete live mapping and input
+    // headers, and SceneBodies kept this exact device allocation.
+    bool retainedMap=false;
 
     static VkDeviceSize bytes(PxU32 capacity,PxU32 total)
     {
@@ -42,7 +45,7 @@ class TgsFrame
     friend class TgsBodies;
     ComputePass pre,post;
     VkBuffer directState=VK_NULL_HANDLE,solverStatus=VK_NULL_HANDLE;
-    bool compactNodes=false,freePgs=false;
+    bool compactNodes=false,freePgs=false,retainedMap=false;
     struct Params
     {
         PxU32 total,start,capacity,outputBase;

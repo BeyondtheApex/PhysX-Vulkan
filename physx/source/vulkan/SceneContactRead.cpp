@@ -18,7 +18,7 @@ struct Params
 {
     PxU32 count,groups,width,stage;
     PxU32 base,available,maxPairs,blocks;
-    PxU32 includeModified;
+    PxU32 includeModified,impulseWord;
 };
 void barrier(VkCommandBuffer cmd,VkPipelineStageFlags before,VkPipelineStageFlags after)
 {
@@ -117,9 +117,9 @@ void SceneContactRead::discardImpulses(const Buffer& reports,const Buffer& impul
 }
 
 bool SceneContactRead::submit(const PxVulkanContactRead& r,const Buffer& reports,const Buffer& impulses,
-                              const Buffer& modified)
+                              const Buffer& modified,PxU32 impulseWord)
 {
-    static_assert(sizeof(Job)==64 && offsetof(Job,nodes)==32 && sizeof(Params)==36 &&
+    static_assert(sizeof(Job)==64 && offsetof(Job,nodes)==32 && sizeof(Params)==40 &&
                   sizeof(PxContactPatch)==64 && sizeof(PxContact)==16 && sizeof(PxExtendedContact)==32 &&
                   sizeof(PxFrictionPatch)==52 && sizeof(PxVulkanContactHeader)==16 &&
                   sizeof(PxVulkanContactPair)==64 && offsetof(PxVulkanContactPair,nodeIndex0)==32 &&
@@ -130,11 +130,11 @@ bool SceneContactRead::submit(const PxVulkanContactRead& r,const Buffer& reports
     const PxU32 count=jobs.size(),groups=PxMax(1u,(count+127)/128);
     if(4+16*PxU64(count)+2*groups>limit/4) return false;
     auto* pass=queue.acquire();
-    return pass && pass->record(*this,r,reports,impulses,modified);
+    return pass && pass->record(*this,r,reports,impulses,modified,impulseWord);
 }
 
 bool SceneContactRead::Pass::record(const SceneContactRead& state,const PxVulkanContactRead& r,
-                                    const Buffer& reports,const Buffer& impulses,const Buffer& modified)
+                                    const Buffer& reports,const Buffer& impulses,const Buffer& modified,PxU32 impulseWord)
 {
     const bool edited=cached!=state.revision;
     const PxU32 count=state.jobs.size(),groups=PxMax(1u,(count+127)/128);
@@ -147,6 +147,8 @@ bool SceneContactRead::Pass::record(const SceneContactRead& state,const PxVulkan
         if(!create(code,sizeof(code),sizeof(Params),4,&alternate)) return false;
     }
     if(!reserve(PxU32(words),0) || !begin()) return false;
+    // Keep the immutable job table in report-relative coordinates.
+    // A single base word selects the live impulse region for every job.
     if(edited && count) PxMemCopy(static_cast<PxU32*>(packet.mapped)+4,state.jobs.begin(),size_t(count)*sizeof(Job));
     Buffer output;
     output.handle=r.data;
@@ -161,7 +163,7 @@ bool SceneContactRead::Pass::record(const SceneContactRead& state,const PxVulkan
     }
     const PxU32 height=(groups+65534)/65535,width=(groups+height-1)/height;
     Params p={count,groups,width,0,PxU32(r.byteOffset/4),PxU32((r.dataBytes-r.byteOffset)/4),
-              r.maxPairs,PxU32(blocks),PxU32(r.includeModified)};
+              r.maxPairs,PxU32(blocks),PxU32(r.includeModified),impulseWord};
     const VkPipelineStageFlags all=VK_PIPELINE_STAGE_HOST_BIT|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     const VkPipelineStageFlags compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     barrier(cmd,all,compute);

@@ -12,9 +12,22 @@ void validate(uint id,uint node)
         InterlockedOr(status[0],16384u);
         return;
     }
-    uint old;
-    InterlockedCompareExchange(scene[nodeBase(node)].x,0xffffffffu,id,old);
-    if(old!=0xffffffffu) InterlockedOr(status[0],16384u);
+    if(p.stage==6) {
+        // No other invocation writes the inverse in this dispatch. A
+        // duplicate node cannot map to both of its distinct slot IDs.
+        if(scene[nodeBase(node)].x!=id) InterlockedOr(status[0],16384u);
+        // Reproduce the fresh exchange header even on validation failure.
+        // The live threshold is the same packed row used by TgsPre/Post.
+        // Preserve only the verified node and island counts. Slot.w is
+        // always zero and slot zero returned above is the static sentinel.
+        uint slot=slotBase(id);
+        scene[slot].yz=uint2(0,scene[node*14+3].w);
+        scene[slot+1].xy=uint2(0,0);
+    } else {
+        uint old;
+        InterlockedCompareExchange(scene[nodeBase(node)].x,0xffffffffu,id,old);
+        if(old!=0xffffffffu) InterlockedOr(status[0],16384u);
+    }
     if(id<p.start) return;
     uint k=node*14;
     float4 limits=asfloat(scene[k+2]);
@@ -60,7 +73,7 @@ void main(uint3 tid:SV_DispatchThreadID)
     if(id>=p.total) return;
     uint slot=slotBase(id);
     uint node=scene[slot].x;
-    if(p.stage==1) {
+    if(p.stage==1 || p.stage==6) {
         validate(id,node);
         return;
     }

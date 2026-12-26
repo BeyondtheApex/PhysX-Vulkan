@@ -25,6 +25,8 @@ bool TgsFrame::prepare(const FrameStream& frame,const AverageParams& p,const Buf
     directState=frame.directState ? frame.directState->handle : VK_NULL_HANDLE;
     compactNodes=frame.compactNodes;
     freePgs=frame.freePgs;
+    retainedMap=frame.retainedMap;
+    if(retainedMap && (!compactNodes || !frame.islandCounts || directState || p.start!=1)) return false;
     solverStatus=status.handle;
     gravity.w=frame.dt;
     params={total,p.start,frame.capacity,p.outputBase,0,0,PxU32(frame.substepForces),PxU32(frame.stabilization),
@@ -57,7 +59,7 @@ void TgsFrame::gather(VkCommandBuffer cmd)
 {
     pre.bind(cmd);
     if(!compactNodes) dispatch(cmd,pre,0,params.capacity);
-    dispatch(cmd,pre,1,params.total);
+    dispatch(cmd,pre,retainedMap ? 6u : 1u,params.total);
     if(freePgs) return; // Integrate consumes the validated scene directly.
     if(compactNodes) dispatch(cmd,pre,4,params.total);
     else dispatch(cmd,pre,2,params.accelerationInvDt!=0 ? PxMax(params.total,params.capacity) : params.total);

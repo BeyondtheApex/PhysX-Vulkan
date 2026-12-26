@@ -3,7 +3,7 @@ struct Params
 {
     uint count,groups,width,stage;
     uint base,available,maxPairs,blocks;
-    uint includeModified;
+    uint includeModified,impulseWord;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<uint> packet;
@@ -123,8 +123,8 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     {
         uint value;
         if(mesh || modified) value=reports[forceAt+h];
-        else value=impulses[forceAt+h];
+        else value=impulses[p.impulseWord+forceAt+h];
         result[p.base+c+h]=value;
     }
-    for(uint h=0;h<13*k;h++) result[p.base+d+h]=impulses[frictionAt+h];
+    for(uint h=0;h<13*k;h++) result[p.base+d+h]=impulses[p.impulseWord+frictionAt+h];
 }

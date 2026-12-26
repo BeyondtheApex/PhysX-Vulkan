@@ -70,7 +70,11 @@ bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accele
     // dynamic header had bodyFlags=0, reserved=2*total and zero sleep
     // fields. Slot zero is the same static sentinel. No readback or
     // in-place patching of these headers occurs in this mode.
-    const bool candidate=provisional && compareHeaders && !recoverable && nodes==capacity &&
+    // Ordinary download overwrites both packet buffers. Only the
+    // resident allocation, never the packet, survives in this mode.
+    const bool stableSlots=!deviceMotion() && !accelerations && total>=4096 && publishedHeaders==total;
+    const bool candidate=provisional && (compareHeaders || stableSlots) && !recoverable && nodes==capacity &&
+                         resident.handle && resident.size>=sceneBytes &&
                          slots.size()==total && start==1 && firstDynamic==1 && !rows &&
                          !retired.size() && canSample();
     publishedHeaders=0;
@@ -116,8 +120,8 @@ bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accele
     const VkDeviceSize scratchBytes=(VkDeviceSize(inactiveBase)+(maxInactive+3)/4)*16;
     const VkDeviceSize packetBytes=scratchBytes+VkDeviceSize(PxMin(inserted.size(),nodes-activeCount))*sizeof(TgsBodySim);
     if(packetBytes>packet.size || scratchBytes>scratch.size) compareHeaders=false;
-    if(candidate && !compareHeaders) PxMemZero(slots.begin(),size_t(total)*sizeof(TgsBodySlot));
-    if(provisional) *provisional=candidate && compareHeaders;
+    if(candidate && !(compareHeaders || stableSlots)) PxMemZero(slots.begin(),size_t(total)*sizeof(TgsBodySlot));
+    if(provisional) *provisional=candidate && (compareHeaders || stableSlots);
     if(!grow(resident,sceneBytes,false) || !grow(packet,packetBytes,true) || !grow(scratch,scratchBytes,false)) return false;
     if(transactional)
     {
@@ -256,19 +260,25 @@ bool SceneBodies::upload(VkCommandBuffer target,bool retainedSlots)
     {
         // No changes to apply or publish. Keep Resident throughout the
         // exchange. Duplicate nodes were excluded by the inverse map.
-        if(!compareHeaders || start!=1 || staged || rows || retired.size() ||
-           transactional || !canSample() || reportAccelerations) return false;
+        if(!target || (deviceMotion() && !compareHeaders) || start!=1 || staged || rows || retired.size() ||
+           transactional || !canSample() || reportAccelerations || seeds.size() ||
+           previous.handle || retained!=capacity || previousSlots!=slots.size()) return false;
         staged=slots.size()-start;
+        // Same resident allocation, verified order, no edits, migration
+        // or retirement. Make earlier writes visible to TgsPre, which
+        // checks every retained inverse entry and resets transient slots.
+        order(target);
+        return true;
     }
     if(!target || !capacity || staged!=slots.size()-start) return false;
     // With an identical slot count every staged row, seed or retirement
     // is beyond the header. Compare the complete header, including node
     // order, thresholds and island counts. The private device scratch
-    // is read-only between uploads in Direct mode. Always execute both
-    // exchange passes to rebuild the inverse index and apply any edits.
+    // is read-only between uploads in Direct mode. A header match here
+    // does not prove that the resident map can also be retained.
     const size_t headerBytes=size_t(slots.size())*sizeof(TgsBodySlot);
-    const bool reuse=retainedSlots || (compareHeaders && !reportAccelerations && !rows && !retired.size() &&
-                     std::memcmp(packet.mapped,slots.begin(),headerBytes)==0);
+    const bool reuse=compareHeaders && !reportAccelerations && !rows && !retired.size() &&
+                     std::memcmp(packet.mapped,slots.begin(),headerBytes)==0;
     if(!reuse) PxMemCopy(packet.mapped,slots.begin(),headerBytes);
     if(retired.size())
     {
@@ -348,7 +358,7 @@ void SceneBodies::download(VkCommandBuffer target,float dt)
 
 void SceneBodies::finishPublish()
 {
-    publishedHeaders=deviceMotion()?slots.size():0;
+    publishedHeaders=slots.size();
     for(const auto& copy:seeds) known[PxU32(copy.dstOffset/sizeof(TgsBodySim))]=Resident;
     if(inserted.size()) inserted.clear();
     retired.clear();

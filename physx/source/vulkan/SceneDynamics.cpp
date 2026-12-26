@@ -220,6 +220,9 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     PxU32 pointLimit=2,previousPcmPairs=0;
     const PxU32 maxPartitions,staticWidth;
     const bool substeps,pgs,frictionEveryIteration;
+    const bool allowDeviceContacts;
+    bool deviceContacts=false;
+    PxU32 deviceForceWord=PX_MAX_U32;
     const bool reportAccelerations;
     // Ordinary CPU mirrors, with no post-solver CCD corrections, sleep
     // rollback or frozen-body transitions. These scene flags are immutable.
@@ -328,6 +331,7 @@ public:
           substeps(desc.flags & PxSceneFlag::eENABLE_EXTERNAL_FORCES_EVERY_ITERATION_TGS),
           pgs(desc.solverType==PxSolverType::ePGS),
           frictionEveryIteration(desc.flags & PxSceneFlag::eENABLE_FRICTION_EVERY_ITERATION),
+          allowDeviceContacts(!desc.filterCallback && !(desc.flags&PxSceneFlag::eENABLE_CCD)),
           reportAccelerations(desc.flags & PxSceneFlag::eENABLE_BODY_ACCELERATIONS),
           stableMirror((desc.flags&PxSceneFlag::eDISABLE_SLEEPING) &&
               !(desc.flags&(PxSceneFlag::eENABLE_DIRECT_GPU_API|PxSceneFlag::eENABLE_CCD|PxSceneFlag::eENABLE_STABILIZATION))),
@@ -486,8 +490,12 @@ public:
     }
     bool getContacts(PxVulkanContext& context,const PxVulkanContactRead& request)
     {
+        // A frame without a solve still has contacts but zero impulses.
+        // The buffers are pinned until nextFrame() retires every read.
+        const bool resident=deviceForceWord!=PX_MAX_U32 && !femOverflow;
         return &context==&np.ctx && !failed() &&
-               contactReader.submit(request,buffers[Reports],buffers[Impulses],modify.reports());
+               contactReader.submit(request,buffers[deviceContacts?DeviceReports:Reports],
+                                    buffers[resident?OldCache:Impulses],modify.reports(),resident?deviceForceWord:0);
     }
     bool getD6(PxVulkanContext& context,const PxVulkanD6Read& request)
     {
@@ -1037,6 +1045,8 @@ bool SceneDynamics::collide(PxU32 existingSize)
     // arriving after the exchange remains pending even if publication succeeds.
     order.pairs=0;
     if(!contactReader.nextFrame(bucket.count)) return false;
+    deviceForceWord=PX_MAX_U32;
+    deviceContacts=false;
     coreMeshSlots.clear();
     if(!primitives.reset(bucket.count) || !meshes.reset(bucket.count) || !sdfPairs.reset(bucket.count) ||
        !firstSolver.resize(bucket.count) || !sdfIndices.resize(bucket.count)) return false;
@@ -1048,12 +1058,13 @@ bool SceneDynamics::collide(PxU32 existingSize)
     PxU64 instances=0;
     bool hasHulls=false;
     const PxU32 poseLimit=PxMin(bounds.size(),ll.getTransformCache().getTotalSize());
-    PxU32 candidates=0;
+    PxU32 candidates=0,combinedFlags=0;
     for(PxU32 i=0;i<bucket.count;i++)
     {
         if(i+8<bucket.count) PxPrefetchLine(&bucket.managers[i+8]->getWorkUnit());
         PxsContactManager* cm=bucket.managers[i];
         const PxcNpWorkUnit& u=cm->getWorkUnit();
+        combinedFlags|=u.mFlags;
         // FEM cloths use triangle mesh geometry, but their deformed
         // vertices and contact rows belong to the surface solver.
         if(u.getGeomType0()==PxGeometryType::eTETRAHEDRONMESH || u.getGeomType1()==PxGeometryType::eTETRAHEDRONMESH ||
@@ -1323,6 +1334,19 @@ bool SceneDynamics::collide(PxU32 existingSize)
     if(sdfBase+sdfContacts.reportBytes()>np.ctx.properties.limits.maxStorageBufferRange ||
        !reserve(Reports,sdfBase+sdfContacts.reportBytes(),true)) return false;
     const PxU64 primBytes=ContactChanges::reportBytes(n,pointLimit);
+    // The output bit covers point notifications, debug contacts and
+    // modification (ScShapeInteraction::updateState/createManager).
+    // Check the live render scale as well. PVD iterators are independent
+    // of pair flags. Keep all host reports in builds that can use them.
+    using U=PxcNpWorkUnitFlag;
+    const PxU32 hostFlags=U::eOUTPUT_CONTACTS|U::eMODIFIABLE_CONTACT|U::eFORCE_THRESHOLD|
+                          U::eDETECT_CCD_CONTACTS|U::eARTICULATION_BODY0|U::eARTICULATION_BODY1;
+    deviceContacts=allowDeviceContacts && n>=4096 && n==bucket.count && !candidates &&
+                   !(combinedFlags&hostFlags) && !ll.getRenderScale() &&
+                   !surfaces.registered() && !volumes.registered() && !particles.systems.size();
+#if PX_SUPPORT_PVD || PX_SUPPORT_OMNI_PVD
+    deviceContacts=false;
+#endif
     if(!reserve(DeviceReports,primBytes)) return false;
     const PxU64 contactBytes=stream.contactBytes();
     Buffer old;
@@ -1368,7 +1392,10 @@ bool SceneDynamics::collide(PxU32 existingSize)
         makeVisible(np.cmd);
         if(primBytes)
         {
-            const VkBufferCopy reportsCopy={0,0,primBytes};
+            // Preserve the complete patch validation in bindReports().
+            // The point area remains reserved for the same checked offsets
+            // as DeviceReports, but is only consumed by the GPU in this mode.
+            const VkBufferCopy reportsCopy={0,0,deviceContacts?PxU64(n)*sizeof(PxContactPatch):primBytes};
             vkCmdCopyBuffer(np.cmd,buffers[DeviceReports].handle,buffers[Reports].handle,1,&reportsCopy);
         }
         const VkBufferCopy errorWord={0,0,4},eventsCopy={0,0,ContactChanges::dataBytes(n)};
@@ -1732,7 +1759,7 @@ bool SceneDynamics::solve()
     const IG::IslandSim& sim=mIslandManager.getAccurateIslandSim();
     // schedule() waits for pending Direct writes and excludes active links.
     // Here the old list can be retained until the first nonmatching slot.
-    bool retainedIds=sceneShapes.begin(bodyBlock && sceneBodies.deviceMotion() &&
+    bool retainedIds=sceneShapes.begin(bodyBlock && (sceneBodies.deviceMotion() || (stableMirror && !reportAccelerations)) &&
         !sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE) ? bodySamples.size() : 0);
     for(PxU32 t=IG::Node::eARTICULATION_TYPE+1;t<IG::Node::eTYPE_COUNT;++t)
         if(t!=IG::Node::ePARTICLESYSTEM_TYPE && t!=IG::Node::eDEFORMABLE_VOLUME_TYPE &&
@@ -1909,7 +1936,7 @@ bool SceneDynamics::solve()
        !reserve(Velocities,(output+3*PxU64(total))*16) || !reserve(Refs,spans*4) ||
        !reserve(Active,(PxU64(total)+p.articulations)*((p.slabs+31)/32)*4) || !reserve(Bodies,PxU64(total)*sizeof(TgsBodyData)) ||
        (solving && (forceOffset+forceBytes>limit || !reserve(Cache,forceOffset+forceBytes)))) return false;
-    const FrameStream frame={sceneBodies.scene(),buffers[Source],capacity,mDt,substeps,mEnableStabilization,true,
+    FrameStream frame={sceneBodies.scene(),buffers[Source],capacity,mDt,substeps,mEnableStabilization,true,
                              reportAccelerations,pgs,frictionEveryIteration,nullptr,true,
                              pgs && !entries && !trees && !mixed && !particles.systems.size() &&
                              !surfaces.active() && !volumes.hasFrame() && start==1 && !base && n>=4096};
@@ -1947,6 +1974,7 @@ bool SceneDynamics::solve()
         else PxMemZero(slots,size_t(total)*sizeof(TgsBodySlot));
     }
     if(!retainedSlots && !partition.gather(slots,total,start,n)) return false;
+    frame.retainedMap=retainedSlots;
     TgsPrepBody* frames=static_cast<TgsPrepBody*>(buffers[SourceUpload].mapped);
     PxMemZero(frames,start*sizeof(TgsPrepBody));
     slots[0].reportThreshold=PX_MAX_F32;
@@ -2310,7 +2338,7 @@ bool SceneDynamics::solve()
     if(laneBytes) uploads[uploadCount++]={fixedBytes+inputManifoldBytes,
         manifoldStart+manifoldBytesFull+PxU64(pointCount)*sizeof(TgsPoint),laneBytes};
     vkCmdCopyBuffer(solver.cmd,buffers[SourceUpload].handle,buffers[Source].handle,uploadCount,uploads);
-    if(n && !sceneBodies.upload(solver.cmd,retainedSlots)) return false;
+    if(n && !sceneBodies.upload(solver.cmd,frame.retainedMap)) return false;
     vkCmdFillBuffer(solver.cmd,buffers[Active].handle,0,VK_WHOLE_SIZE,0);
     if(!entries) vkCmdFillBuffer(solver.cmd,buffers[Refs].handle,0,VK_WHOLE_SIZE,PX_MAX_U32);
     if(solving)
@@ -2398,8 +2426,11 @@ bool SceneDynamics::solve()
         modify.scatter(solver.cmd,buffers[Cache],forceOffset+PxU64(forceSlots())*4);
         if(!meshes.size())
         {
-            const VkBufferCopy copy={forceOffset,0,forceBytes};
-            vkCmdCopyBuffer(solver.cmd,buffers[Cache].handle,buffers[Impulses].handle,1,&copy);
+            if(!deviceContacts)
+            {
+                const VkBufferCopy copy={forceOffset,0,forceBytes};
+                vkCmdCopyBuffer(solver.cmd,buffers[Cache].handle,buffers[Impulses].handle,1,&copy);
+            }
         }
         else
         {
@@ -2546,7 +2577,13 @@ bool SceneDynamics::solve()
             changes[j]={cm->getShapeInteraction(),record.impulse,record.limit,a,b,record.total,0};
         }
     }
-    if(solving) PxSwap(buffers[OldCache],buffers[Cache]);
+    if(solving)
+    {
+        PxSwap(buffers[OldCache],buffers[Cache]);
+        // reportOffset is 16-byte aligned. reserve(Cache,...) already
+        // checked the whole writeback against maxStorageBufferRange.
+        if(deviceContacts && forceBytes) deviceForceWord=PxU32(forceOffset/4);
+    }
     if(zeroCount)
     {
         auto& changes=getForceChangedThresholdStream();
@@ -2577,7 +2614,7 @@ bool SceneDynamics::solve()
     // Only after solver, shape, contact and joint validation succeeded.
     // Direct motion has no host result to merge. For ordinary scenes the
     // packet and slot list stay pinned until all distinct owners commit.
-    if(retainedSlots) sceneBodies.finishRanges();
+    if(retainedSlots && sceneBodies.deviceMotion()) sceneBodies.finishRanges();
     else if(n && bodyBlock && !sceneBodies.deviceMotion()) commitPending=true;
     else if(n) sceneBodies.publish([&](PxU32 i,PxU32 node,const TgsBodySim& body) {
         prefetchBody(sim,slots,i,total,false);
