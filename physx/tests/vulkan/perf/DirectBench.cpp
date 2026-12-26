@@ -48,7 +48,7 @@ struct Chain
         if(wrote) ctx.getCudaContext()->eventDestroy(wrote);
         if(read) ctx.getCudaContext()->eventDestroy(read);
     }
-    bool init(const PxU32* ids,const PxVec3* inputs)
+    bool init(const PxU32* ids,const PxVec3* inputs,bool)
     {
         values=C::allocDeviceBuffer<PxVec3>(ctx,3*n);
         indices=C::allocDeviceBuffer<PxU32>(ctx,2*n);
@@ -110,10 +110,11 @@ struct Chain
         pending=false;
         return true;
     }
-    bool init(const PxU32* ids,const PxVec3* inputs)
+    bool init(const PxU32* ids,const PxVec3* inputs,bool cached)
     {
         const auto d=PxGetVulkanDevice(ctx);
-        if(!indices.init(d,8*n,false) || !values.init(d,36*n+statusBytes,false) || !host.init(d,32*n,true)) return false;
+        if(!indices.init(d,8*n,false) || !values.init(d,36*n+statusBytes,false) || !host.init(d,32*n,true,cached)) return false;
+        if(cached) std::printf("Readback flags=0x%x\n",unsigned(host.properties));
         VkSemaphoreCreateInfo si={};
         si.sType=VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
         VkFenceCreateInfo fi={};
@@ -239,7 +240,7 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,const bench::Options& 
             input[bank*n+i]=expected[bank*n+n-1-i]=PxVec3(float(i+1)/1024.f,bank?-1.f:1.f,.125f);
     }
     Chain chain(ctx,n);
-    if(!chain.init(ids.data(),input.data())) return false;
+    if(!chain.init(ids.data(),input.data(),!std::strcmp(o.scene,"directcached"))) return false;
     bench::Timer timer(o);
     for(PxU32 i=0;i<o.frames+o.warmup;++i)
     {
@@ -264,7 +265,7 @@ bool run(PxPhysics& sdk,Context& ctx,PxCpuDispatcher& cpu,const bench::Options& 
 int main(int argc,char** argv)
 {
     bench::Options o;
-    if(!o.parse(argc,argv) || std::strcmp(o.scene,"direct") || o.count>50000) return 2;
+    if(!o.parse(argc,argv) || (std::strcmp(o.scene,"direct") && std::strcmp(o.scene,"directcached")) || o.count>50000) return 2;
     PxDefaultAllocator allocator;
     Errors errors;
     auto* foundation=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,errors);

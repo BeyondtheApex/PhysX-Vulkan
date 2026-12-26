@@ -33,7 +33,7 @@ PLAN = [
 # Optional clients use the same public API across all comparison builds.
 RENDER = [
     ('render',48,128,3,'time','animation:1000 animation:10000 animation:50000 animstack:1000 animstack:10000 animstack:10000:tgs'),
-    ('render-large',12,48,3,'time','animstack:50000 stack:10000:tgs stack:50000:tgs direct:50000'),
+    ('render-large',12,48,3,'time','animstack:50000 stack:10000:tgs stack:50000:tgs direct:50000 directcached:10000 directcached:50000'),
     ('render-check',4,16,1,'check','animation:10000 animstack:1000 animstack:1000:tgs'),
     ('render-diag',12,32,1,'diag','animation:50000 animstack:10000 stack:50000 direct:50000'),
 ]

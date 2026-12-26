@@ -93,3 +93,14 @@ python -IB "$p/Campaign.py" --local "$r/perf" --out "$r/results" --device 0 --mo
 ```
 
 本地 --with-m216 只扩展计时组，另两种模式仍使用既有对照。离线包只带 M210 和候选的 Vulkan 程序，历史文件保留 CUDA、M216 的已有数据。不同 GPU 间的比值包含驱动、时钟和平台差异。animstack 的 changed_frames 统计相邻两次矩阵输出不完全相同的次数，first_upper_drop_m 是首个消费帧上层箱体相对起点的最大下落量。多层堆叠需核对这两项及末帧高度，排查恒定快照。它们不要求静止或已收敛物体持续运动。
+
+## M218 配对计时与读回内存
+
+`directcached` 与 `direct` 均完整读回反序排列的数据并检查状态和字节。计时包含状态检查，逐字节校验在计时外。前者只在 Vulkan 应用端优先选择兼容的 HOST_CACHED 可见一致性内存，找不到时沿用首个兼容类型。日志 Readback flags 中的 0x8 位表示实际命中。CUDA 保留原读回实现。这个选项衡量应用端内存策略，请分开报告 SDK、应用与设备内直接消费的结果。
+
+```powershell
+python -IB ./Run.py --root . --out ./pairs --cases stack:10000 solid:8 directcached:50000 --warmup 12 --frames 96 --rounds 8 --backends m210 candidate --device 0 --monitor
+python -IB ./Assess.py ./pairs --base m210 --test candidate > ./pairs-ci.json
+```
+
+在解压后的性能包目录运行，结果目录需全新。本地三方测试可将 --root 指向包含各版客户端的目录，并把两行中的 m210 换成 cuda。工具检查原始日志哈希及计时模式，以每轮两个独立进程为一对，对帧均值之比取对数，报告几何均值与双侧 95% Student t 区间。单列计时值是各轮统计量的中位数。至少六对才给出判定。上界低于 0.95 判为更快，整个区间落在 0.95 至 1.05 判为等效，其余上界不超过 1.10 判为达标。下界超过 1.10 为较慢，跨越 1.10 为证据不足。区间按场景计算，不能代替跨场景的联合推断或正确性验证。

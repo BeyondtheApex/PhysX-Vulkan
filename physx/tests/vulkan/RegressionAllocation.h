@@ -8,7 +8,8 @@ struct RegressionAllocation
     VkBuffer buffer=VK_NULL_HANDLE;
     VkDeviceMemory memory=VK_NULL_HANDLE;
     void* mapped=nullptr;
-    bool init(physx::PxVulkanDevice d,VkDeviceSize bytes,bool host)
+    VkMemoryPropertyFlags properties=0;
+    bool init(physx::PxVulkanDevice d,VkDeviceSize bytes,bool host,bool preferCached=false)
     {
         device=d.device;
         VkBufferCreateInfo info={};
@@ -25,15 +26,22 @@ struct RegressionAllocation
         VkMemoryAllocateInfo alloc={};
         alloc.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
         alloc.allocationSize=req.size;
+        // Preserve the first compatible type as a fallback. A buffer that
+        // the application reads frequently benefits from a CPU cache.
+        alloc.memoryTypeIndex=props.memoryTypeCount;
         for(unsigned i=0;i<props.memoryTypeCount;++i)
             if((req.memoryTypeBits&(1u<<i)) && (props.memoryTypes[i].propertyFlags&flags)==flags)
             {
+                if(alloc.memoryTypeIndex==props.memoryTypeCount) alloc.memoryTypeIndex=i;
+                if(host && preferCached && !(props.memoryTypes[i].propertyFlags&VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) continue;
                 alloc.memoryTypeIndex=i;
-                return vkAllocateMemory(device,&alloc,nullptr,&memory)==VK_SUCCESS &&
-                       vkBindBufferMemory(device,buffer,memory,0)==VK_SUCCESS &&
-                       (!host || vkMapMemory(device,memory,0,VK_WHOLE_SIZE,0,&mapped)==VK_SUCCESS);
+                break;
             }
-        return false;
+        if(alloc.memoryTypeIndex>=props.memoryTypeCount) return false;
+        properties=props.memoryTypes[alloc.memoryTypeIndex].propertyFlags;
+        return vkAllocateMemory(device,&alloc,nullptr,&memory)==VK_SUCCESS &&
+               vkBindBufferMemory(device,buffer,memory,0)==VK_SUCCESS &&
+               (!host || vkMapMemory(device,memory,0,VK_WHOLE_SIZE,0,&mapped)==VK_SUCCESS);
     }
     ~RegressionAllocation()
     {

@@ -18,7 +18,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 CLIENTS = {name: client+'Bench.exe' for client, names in {
     'Rigid': 'broad stack trees mesh terrain sdf dual ccd',
-    'Fem': 'solid cloth self field edges', 'Direct': 'direct',
+    'Fem': 'solid cloth self field edges', 'Direct': 'direct directcached',
     'Fluid': 'fluid granular', 'Post': 'smooth fine', 'Mixed': 'mixed',
     'Animation': 'animation animstack'
 }.items() for name in names.split()}

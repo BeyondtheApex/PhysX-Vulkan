@@ -57,7 +57,7 @@ def main():
             pct=f"{(b['relative_to_local_m210']-1)*100:+.1f}%"
             overlap='重叠' if b['range_overlap'] else '分离'
         q=' / '.join(num(b.get(k)) for k in ('p50_us','p95_us','p99_us'))
-        if scene in ('smooth','fine','direct'):
+        if scene in ('smooth','fine','direct','directcached'):
             solver='—'
         out.append(f"|{scene}|{n}|{solver}|{warm}+{frames}|{num(c.get('mean_us'))}|{span(a)}|{span(b)}|{pct}|{overlap}|{q}|")
     if any('m216' in row for row in history.values()):

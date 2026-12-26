@@ -39,7 +39,7 @@ def main():
     audit=json.loads((b/'audit.json').read_text('utf8'))
     if audit['issues'] or set(audit['logs'])!=set(val.REQUIRED_OUTPUT):
         raise SystemExit('Review validation results first')
-    files={name:HERE/name for name in ('Run.py','Campaign.py','Report.py','Coverage.py','FemCompare.py','README.zh-CN.md')}
+    files={name:HERE/name for name in ('Run.py','Campaign.py','Report.py','Coverage.py','FemCompare.py','Assess.py','README.zh-CN.md')}
     files.update({'LICENSE.md':ENGINE/'physx/LICENSE.md','LICENSE-repo.md':ENGINE/'LICENSE.md',
                   'volume-field-v1.ref':args.baseline/'ref/volume-field-v1.ref',
                   'history.json':b/'results/history.json','access-history.json':b/'results/access.json'})
