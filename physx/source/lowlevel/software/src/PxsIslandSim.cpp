@@ -313,6 +313,7 @@ static bool contains(PxArray<Thing>& arr, const Thing& thing)
 
 void IslandSim::addNode(bool isActive, bool isKinematic, Node::NodeType type, PxNodeIndex nodeIndex, void* object)
 {
+	invalidateSlotLayout();
 	// PT: the nodeIndex is assigned by the SimpleIslandManager one level higher.
 	const PxU32 handle = nodeIndex.index();
 	{
@@ -1077,6 +1078,7 @@ void IslandSim::removeDestroyedEdges()
 
 IslandId IslandSim::addNodeToIsland(PxNodeIndex nodeIndex1, PxNodeIndex nodeIndex2, IslandId islandId2, bool active1, bool active2)
 {
+	invalidateSlotLayout();
 	PX_ASSERT(islandId2 != IG_INVALID_ISLAND);
 
 	const PxU32 index1 = nodeIndex1.index();
@@ -1484,6 +1486,8 @@ void IslandSim::processLostEdges(const PxArray<PxNodeIndex>& destroyedNodes, boo
 
 	const PxU32 nbDestroyedEdges = mDestroyedEdges.size();
 	PX_UNUSED(nbDestroyedEdges);
+	if (nbDestroyedEdges || destroyedNodes.size())
+		invalidateSlotLayout();
 	{
 		PX_PROFILE_ZONE("Basic.removeEdgesFromIslands", mContextId);
 		for (PxU32 a = 0; a < mDestroyedEdges.size(); ++a)
@@ -1575,6 +1579,9 @@ void IslandSim::processLostEdges(const PxArray<PxNodeIndex>& destroyedNodes, boo
 #if IG_LIMIT_DIRTY_NODES
 			lastMapIndex = dirtyIdx + 1;
 #endif
+			// Delayed splits can change island IDs and static counts even
+			// if this call received no new edge removals.
+			invalidateSlotLayout();
 			//Process dirty nodes. Figure out if we can make our way from the dirty node to the root.
 
 			mPriorityQueue.clear(); //Clear the queue used for traversal
@@ -2125,6 +2132,7 @@ bool IslandSim::checkInternalConsistency() const
 
 void IslandSim::mergeIslandsInternal(Island& island0, Island& island1, IslandId islandId0, IslandId islandId1, PxNodeIndex nodeIndex0, PxNodeIndex nodeIndex1)
 {
+	invalidateSlotLayout();
 #if PX_ENABLE_ASSERTS
 	PxU32 island0Size = 0;
 	PxU32 island1Size = 0;
@@ -2235,6 +2243,7 @@ void IslandSim::removeEdgeFromActivatingList(EdgeIndex index)
 
 void IslandSim::setKinematic(PxNodeIndex nodeIndex)
 {
+	invalidateSlotLayout();
 	Node& node = mNodes[nodeIndex.index()];
 
 	if(!node.isKinematic())
@@ -2365,6 +2374,7 @@ void IslandSim::setKinematic(PxNodeIndex nodeIndex)
 
 void IslandSim::setDynamic(PxNodeIndex nodeIndex)
 {
+	invalidateSlotLayout();
 	//(1) Remove all edges involving this node from all islands they may be in
 	//(2) Mark all edges as "new" edges - let island gen re-process them!
 	//(3) Remove this node from the active kinematic list
