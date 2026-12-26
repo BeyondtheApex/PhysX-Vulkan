@@ -63,10 +63,12 @@ def shaders(w,b):
     base=w/'out/m210/run/vk/vulkan'
     names={p.name for p in vk.glob('*.spv')}
     baseline={p.name for p in base.glob('*.spv')}
-    # Preserve the frozen set and require the additional resident motion
-    # program in builds of the current source.
-    if not baseline or names!=baseline|{'SceneMotion.spv'}:
-        raise ValueError('shader inventory changed')
+    # Keep all frozen modules and explicitly account for both new programs.
+    # Reject missing and unexpected outputs, including stale build products.
+    expected=baseline|{'SceneMotion.spv','SDFTeamTriangles.spv'}
+    if not baseline or names!=expected:
+        raise ValueError(f'shader inventory changed: missing={sorted(expected-names)}, '
+                         f'unexpected={sorted(names-expected)}')
     rows={}
     for name in sorted(names):
         path=vk/name
