@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2008-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 // gpucommon/src/CUDA/utility.cu. Four bindings keep the Vulkan 1.2 minimum.
-// A gather tile resolves the guide indices before reading strided attributes.
+// When views share buffers, resolve indices and consume attributes in one
+// invocation. Independent buffers keep the four-binding gather path.
 struct Push
 {
     uint vertex,normal,element,embedding,outputBase;
@@ -10,7 +11,35 @@ struct Push
     float thickness;
     uint stage,first,count,step;
 };
-[[vk::push_constant]] ConstantBuffer<Push> p;
+struct Packet { uint4 words[8]; };
+[[vk::push_constant]] ConstantBuffer<Packet> packet;
+uint readWord(uint k) { return packet.words[k>>2][k&3]; }
+Push decodePush(uint row)
+{
+    Push p;
+    uint4 a=packet.words[0];
+    if((a.x&0x80000000u)==0)
+    {
+        uint4 b=packet.words[1],c=packet.words[2],d=packet.words[3];
+        p.vertex=a.x; p.normal=a.y; p.element=a.z; p.embedding=a.w;
+        p.outputBase=b.x; p.vertexStep=b.y; p.normalStep=b.z; p.outputStep=b.w;
+        p.vertices=c.x; p.elements=c.y; p.volume=c.z; p.thickness=asfloat(c.w);
+        p.stage=d.x; p.first=d.y; p.count=d.z; p.step=d.w;
+    }
+    else
+    {
+        uint k=2+10*row;
+        p.vertex=readWord(k); p.normal=readWord(k+1); p.element=readWord(k+2);
+        p.embedding=readWord(k+3); p.outputBase=readWord(k+4);
+        uint strides=readWord(k+5);
+        p.vertexStep=strides&1023; p.normalStep=(strides>>10)&1023; p.outputStep=strides>>20;
+        p.vertices=readWord(k+6); p.elements=readWord(k+7); p.volume=(a.x>>8)&1;
+        p.thickness=asfloat(readWord(k+9));
+        p.stage=a.x&255; p.first=0; p.step=a.y;
+        p.count=p.stage==5?readWord(k+8):(p.stage==1?p.elements:p.vertices);
+    }
+    return p;
+}
 [[vk::binding(0,0)]] StructuredBuffer<uint> source;
 [[vk::binding(1,0)]] StructuredBuffer<uint> aux;
 [[vk::binding(2,0)]] RWStructuredBuffer<uint> result;
@@ -18,12 +47,12 @@ struct Push
 
 void fail(uint code) { InterlockedOr(tile[0],code); }
 
-float3 position(uint id)
+float3 position(Push p,uint id)
 {
     uint k=p.vertex+id*p.vertexStep;
     return asfloat(uint3(source[k],source[k+1],source[k+2]));
 }
-float3 normalAt(uint id)
+float3 normalAt(Push p,uint id)
 {
     uint k=p.normal+id*p.normalStep;
     return asfloat(uint3(aux[k],aux[k+1],aux[k+2]));
@@ -61,12 +90,12 @@ void addComponent(uint at,float value)
         old=seen;
     }
 }
-void accumulate(uint i)
+void accumulate(Push p,uint i)
 {
     uint at=p.element+3*i;
     uint3 ids=uint3(aux[at],aux[at+1],aux[at+2]);
     if(any(ids>=p.vertices)) { fail(2); return; }
-    float3 a=position(ids.x),ab=position(ids.y)-a,ac=position(ids.z)-a;
+    float3 a=position(p,ids.x),ab=position(p,ids.y)-a,ac=position(p,ids.z)-a;
     precise float3 n=fma(ab.yzx,ac.zxy,-ab.zxy*ac.yzx);
     [unroll] for(uint j=0;j<3;++j)
     {
@@ -74,18 +103,28 @@ void accumulate(uint i)
         [unroll] for(uint d=0;d<3;++d) addComponent(k+d,n[d]);
     }
 }
-void gather(uint i)
+bool fetchGuide(Push p,uint i,out uint4 ids,out uint3 data)
 {
+    ids=0;
+    data=0;
     uint k=p.embedding+4*(p.first+i);
     uint id=aux[k+3];
-    uint t=1+7*i;
-    if(id>=p.elements) { tile[t]=0xffffffffu; fail(1); return; }
+    if(id>=p.elements) { fail(1); return false; }
     uint base=p.element+(3+p.volume)*id;
-    uint4 ids=uint4(source[base],source[base+1],source[base+2],0);
+    ids=uint4(source[base],source[base+1],source[base+2],0);
     if(p.volume!=0) ids.w=source[base+3];
-    if(any(ids>=p.vertices)) { tile[t]=0xffffffffu; fail(2); return; }
+    if(any(ids>=p.vertices)) { fail(2); return false; }
+    data=uint3(aux[k],aux[k+1],aux[k+2]);
+    return true;
+}
+void gather(Push p,uint i)
+{
+    uint t=1+7*i;
+    uint4 ids;
+    uint3 data;
+    if(!fetchGuide(p,i,ids,data)) { tile[t]=0xffffffffu; return; }
     [unroll] for(uint j=0;j<4;++j) tile[t+j]=ids[j];
-    [unroll] for(uint j=0;j<3;++j) tile[t+4+j]=aux[k+j];
+    [unroll] for(uint j=0;j<3;++j) tile[t+4+j]=data[j];
 }
 float3 weighted(float3 a,float3 b,float3 c,float3 w)
 {
@@ -95,25 +134,35 @@ float3 tangentProjection(float3 q,float3 a,float3 n)
 {
     return fma(-n,inner(q-a,n).xxx,q);
 }
-void evaluate(uint i)
+void evaluate(Push p,uint i)
 {
-    uint t=1+7*i;
-    if(tile[t]==0xffffffffu) return;
-    uint3 ids=uint3(tile[t],tile[t+1],tile[t+2]);
-    float3 a=position(ids.x),b=position(ids.y),c=position(ids.z);
-    float3 data=asfloat(uint3(tile[t+4],tile[t+5],tile[t+6]));
+    uint4 ids;
+    uint3 raw;
+    if(p.stage==5)
+    {
+        if(!fetchGuide(p,i,ids,raw)) return;
+    }
+    else
+    {
+        uint t=1+7*i;
+        if(tile[t]==0xffffffffu) return;
+        ids=uint4(tile[t],tile[t+1],tile[t+2],tile[t+3]);
+        raw=uint3(tile[t+4],tile[t+5],tile[t+6]);
+    }
+    float3 a=position(p,ids.x),b=position(p,ids.y),c=position(p,ids.z);
+    float3 data=asfloat(raw);
     uint k=p.outputBase+(p.first+i)*p.outputStep;
     if(p.volume!=0)
     {
         precise float s=1.f-data.x-data.y-data.z;
-        put(k,fma(position(tile[t+3]),s.xxx,weighted(a,b,c,data)));
+        put(k,fma(position(p,ids.w),s.xxx,weighted(a,b,c,data)));
         return;
     }
     precise float3 uvw=float3(data.xy,1.f-data.x-data.y);
     precise float3 w=max(uvw,float3(0));
     float sum=w.x+w.y+w.z;
     if(sum>0) w*=1.f/sum;
-    float3 na=normalAt(ids.x),nb=normalAt(ids.y),nc=normalAt(ids.z);
+    float3 na=normalAt(p,ids.x),nb=normalAt(p,ids.y),nc=normalAt(p,ids.z);
     float3 n=weighted(na,nb,nc,w);
     safeUnit(n);
     float3 q=weighted(a,b,c,w);
@@ -128,10 +177,11 @@ void evaluate(uint i)
 [numthreads(128,1,1)]
 void main(uint3 tid:SV_DispatchThreadID)
 {
+    Push p=decodePush(tid.y);
     [loop] for(uint i=tid.x;i<p.count;i+=p.step)
     {
         if(p.stage==0) put(p.normal+i*p.normalStep,float3(0));
-        else if(p.stage==1) accumulate(i);
+        else if(p.stage==1) accumulate(p,i);
         else if(p.stage==2)
         {
             uint k=p.normal+i*p.normalStep;
@@ -139,7 +189,7 @@ void main(uint3 tid:SV_DispatchThreadID)
             safeUnit(n);
             put(k,n);
         }
-        else if(p.stage==3) gather(i);
-        else evaluate(i);
+        else if(p.stage==3) gather(p,i);
+        else evaluate(p,i);
     }
 }

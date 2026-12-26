@@ -44,7 +44,37 @@ struct Entry
 {
     Push push;
     PxU32 targets;
+    Push direct;
+    bool fused;
+    VkDescriptorBufferInfo normalElements;
+    PxU32 groupCount;
 };
+
+// Three independent meshes fit in the Vulkan core 128-byte push limit.
+// Use 10 bits per stride only on this path. Larger strides stay uncompressed.
+struct GroupMesh
+{
+    PxU32 vertex,normal,element,embedding,output,strides,vertices,elements,targets;
+    float thickness;
+};
+struct GroupPush { PxU32 op,step; GroupMesh mesh[3]; };
+struct SinglePush { Push mesh; PxU32 unused[16]; };
+static_assert(sizeof(GroupPush)==128 && sizeof(SinglePush)==128,"skinning dispatch layout");
+
+// Only combine reads already proved valid against the original declarations.
+// The union must fit a legal storage descriptor including its alignment prefix.
+bool combine(View& a,const View& b,PxU32& left,PxU32& right,VkDeviceSize limit)
+{
+    if(a.binding.buffer!=b.binding.buffer) return false;
+    const VkDeviceSize start=PxMin(a.binding.offset,b.binding.offset);
+    const VkDeviceSize size=PxMax(a.end,b.end)-start;
+    if(size>limit) return false;
+    a.binding.offset=start;
+    a.binding.range=size;
+    left=PxU32((a.begin-start)/4);
+    right=PxU32((b.begin-start)/4);
+    return true;
+}
 
 void barrier(VkCommandBuffer cmd)
 {
@@ -83,6 +113,89 @@ class Skinning final : public PxVulkanDeformableSkinning, public PxUserAllocated
         vkUpdateDescriptorSets(pass.device,4,writes,0,nullptr);
     }
 
+    // A group uses a single arena. All original view and write-alias checks
+    // run before grouping. Keep bindings for other buffers and large ranges.
+    void batch(const View* views,PxU32 n)
+    {
+        const VkDeviceSize limit=pass.ctx.properties.limits.maxStorageBufferRange;
+        for(PxU32 i=0;i<n;)
+        {
+            const VkBuffer arena=views[5*i].binding.buffer;
+            VkDeviceSize lo=UINT64_MAX,hi=0;
+            PxU32 size=0;
+            for(;size<3 && size<n-i;++size)
+            {
+                const Entry& e=entries[i+size];
+                const Push& p=e.direct;
+                if(!e.fused || p.volume!=entries[i].push.volume ||
+                   p.vertexStep>=1024 || p.normalStep>=1024 || p.outputStep>=1024) break;
+                VkDeviceSize begin=lo,end=hi;
+                bool fits=true;
+                for(PxU32 j=0;j<5;++j)
+                {
+                    const auto& v=views[5*(i+size)+j];
+                    if(!v.end) continue;
+                    if(v.binding.buffer!=arena) { fits=false; break; }
+                    begin=PxMin(begin,v.binding.offset);
+                    end=PxMax(end,v.end);
+                }
+                if(!fits || end-begin>limit) break;
+                lo=begin;
+                hi=end;
+            }
+            if(size<2) { ++i; continue; }
+            entries[i].groupCount=size;
+            for(PxU32 j=0;j<size;++j)
+            {
+                const View* v=views+5*(i+j);
+                Push& p=entries[i+j].direct;
+                p.vertex=PxU32((v[0].begin-lo)/4);
+                p.normal=p.volume?0:PxU32((v[1].begin-lo)/4);
+                p.element=PxU32((v[2].begin-lo)/4);
+                p.embedding=PxU32((v[3].begin-lo)/4);
+                p.output=PxU32((v[4].begin-lo)/4);
+            }
+            const View shared={{arena,lo,hi-lo},lo,hi,0,false};
+            bindViews(3*i+2,shared,shared,shared);
+            i+=size;
+        }
+    }
+
+    void recordGroup(VkCommandBuffer cmd,Operation op,PxU32 threads,PxU32 i)
+    {
+        const PxU32 size=entries[i].groupCount;
+        GroupPush args={};
+        PxU32 vertices=0,elements=0,targets=0;
+        for(PxU32 row=0;row<size;++row)
+        {
+            const auto& e=entries[i+row];
+            const Push& p=e.direct;
+            args.mesh[row]={p.vertex,p.normal,p.element,p.embedding,p.output,
+                p.vertexStep|(p.normalStep<<10)|(p.outputStep<<20),p.vertices,p.elements,e.targets,p.thickness};
+            vertices=PxMax(vertices,p.vertices);
+            elements=PxMax(elements,p.elements);
+            targets=PxMax(targets,e.targets);
+        }
+        pass.bind(cmd,sets[3*i+2]);
+        auto dispatch=[&](PxU32 stage,PxU32 count){
+            const PxU32 groups=PxMin(1+(PxMin(count,threads)-1)/128,
+                pass.ctx.properties.limits.maxComputeWorkGroupCount[0]);
+            // Single-mesh vertex offsets are in words and cannot set bit 31.
+            args.op=0x80000000u|(op==eVOLUME?256u:0u)|stage;
+            args.step=groups*128;
+            barrier(cmd);
+            vkCmdPushConstants(cmd,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(args),&args);
+            vkCmdDispatch(cmd,groups,size,1);
+        };
+        if(op==eNORMALS)
+        {
+            dispatch(0,vertices);
+            dispatch(1,elements);
+            dispatch(2,vertices);
+        }
+        else dispatch(5,targets);
+    }
+
     bool record(VkCommandBuffer cmd, Operation op, PxU32 threads)
     {
         if(!cmd || !threads) return false;
@@ -92,6 +205,12 @@ class Skinning final : public PxVulkanDeformableSkinning, public PxUserAllocated
         {
             Push p=entries[i].push;
             if((op==eVOLUME)!=(p.volume!=0)) continue;
+            if(entries[i].groupCount)
+            {
+                recordGroup(cmd,op,threads,i);
+                i+=entries[i].groupCount-1;
+                continue;
+            }
             auto dispatch=[&](PxU32 stage, PxU32 count, PxU32 set){
                 if(!count) return;
                 barrier(cmd);
@@ -101,7 +220,8 @@ class Skinning final : public PxVulkanDeformableSkinning, public PxUserAllocated
                                          pass.ctx.properties.limits.maxComputeWorkGroupCount[0]);
                 p.step=groups*128;
                 pass.bind(cmd,sets[3*i+set]);
-                vkCmdPushConstants(cmd,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+                const SinglePush args={p,{}};
+                vkCmdPushConstants(cmd,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(args),&args);
                 vkCmdDispatch(cmd,groups,1,1);
             };
             if(op==eNORMALS)
@@ -109,6 +229,11 @@ class Skinning final : public PxVulkanDeformableSkinning, public PxUserAllocated
                 dispatch(0,p.vertices,0);
                 dispatch(1,p.elements,0);
                 dispatch(2,p.vertices,0);
+            }
+            else if(entries[i].fused)
+            {
+                p=entries[i].direct;
+                dispatch(5,entries[i].targets,1);
             }
             else
             {
@@ -155,7 +280,6 @@ public:
             p.normalStep=m.normalStride?m.normalStride/4:3;
             p.outputStep=m.skinnedStride?m.skinnedStride/4:3;
             entries[i].targets=m.nbSkinnedVertices;
-            largest=PxMax(largest,m.nbSkinnedVertices);
             auto add=[&](PxU32 slot,VkDescriptorBufferInfo info,PxU32 count,PxU32 bytes,
                          PxU32 stride,bool writable,PxU32& offset){
                 View& v=views[5*i+slot];
@@ -183,21 +307,45 @@ public:
                !add(4,m.skinnedVertices,m.nbSkinnedVertices,12,m.skinnedStride,true,p.output)) return false;
         }
 
+        // Preserve normal-pass bindings. The direct variant uses vertex+index
+        // and normal+embedding pairs. Volume evaluation does not read normals.
+        // Reuse the unused gather set; disjoint buffers keep the tiled path.
+        for(PxU32 i=0;i<n;++i)
+        {
+            Entry& e=entries[i];
+            const View* v=views.begin()+5*i;
+            e.groupCount=0;
+            e.normalElements=v[2].binding;
+            View geometry=v[0],attributes=v[3];
+            Push& p=e.direct;
+            p=e.push;
+            e.fused=e.targets && combine(geometry,v[2],p.vertex,p.element,limits.maxStorageBufferRange) &&
+                (p.volume || combine(attributes,v[1],p.embedding,p.normal,limits.maxStorageBufferRange));
+            if(!e.fused) largest=PxMax(largest,e.targets);
+            else
+            {
+                views[5*i+2].binding=geometry.binding;
+                views[5*i+3].binding=attributes.binding;
+            }
+        }
         static const PxU32 code[]={
 #include "DeformableSkinning.inl"
         };
         if(!tile.create(pass.ctx,4+28ull*PxMin(largest,tileSize),false) ||
            !report.create(pass.ctx,12,true) ||
-           !pass.create(code,sizeof(code),sizeof(Push),4,sets.begin(),sets.size()-1)) return false;
+           !pass.create(code,sizeof(code),sizeof(GroupPush),4,sets.begin(),sets.size()-1)) return false;
         sets.back()=pass.set;
         PxMemSet(report.mapped,0xff,12);
         for(PxU32 i=0;i<n;++i)
         {
             const View* v=views.begin()+5*i;
-            bindViews(3*i,v[0],v[2],v[1]);
+            View indices=v[2];
+            indices.binding=entries[i].normalElements;
+            bindViews(3*i,v[0],indices,v[1]);
             bindViews(3*i+1,v[2],v[3],v[4]);
             bindViews(3*i+2,v[0],v[1],v[4]);
         }
+        batch(views.begin(),n);
         return true;
     }
     bool computeNormalVectors(VkCommandBuffer cmd,PxU32 threads) override { return record(cmd,eNORMALS,threads); }
