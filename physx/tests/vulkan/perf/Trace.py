@@ -8,6 +8,13 @@ import sqlite3
 import statistics
 
 
+def process_output(path):
+    with sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True) as db:
+        return '\n'.join(r[0] for r in db.execute(
+            'SELECT value FROM ProcessStreams JOIN StringIds ON contentId=id ORDER BY ProcessStreams.rowid')
+            if r[0]).encode('utf8')
+
+
 def trace_sqlite(path):
     db=sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)
     tables={r[0] for r in db.execute("select name from sqlite_master where type='table'")}
@@ -23,7 +30,8 @@ def trace_sqlite(path):
     for name,start,end in db.execute("select value,start,end from VULKAN_API join StringIds on nameId=StringIds.id order by start"):
         times[name].append((start,end))
     result={name:dict(n=len(spans),sum_us=sum(b-a for a,b in spans)/1000) for name,spans in times.items()}
-    workloads=db.execute("select start,end,correlationId from VULKAN_WORKLOAD order by start").fetchall()
+    workloads=(db.execute("select start,end,correlationId from VULKAN_WORKLOAD order by start").fetchall()
+               if 'VULKAN_WORKLOAD' in tables else [])
     # Include only consecutive queue records. Gaps outside traced ranges have unknown utilization.
     gaps=[(c-b)/1000 for (_,b,i),(c,_,j) in zip(workloads,workloads[1:]) if i+1==j and c>=b]
     submits=sorted(times['vkQueueSubmit']+times['vkQueueSubmit2'])

@@ -137,7 +137,7 @@ def main():
     parser.add_argument('--device',type=int)
     parser.add_argument('--backends',nargs='+',default=['candidate'])
     parser.add_argument('--rounds',type=int,default=3)
-    parser.add_argument('--mode',choices=['time','diag','check'],default='time')
+    parser.add_argument('--mode',choices=['time','diag','check','wall'],default='time')
     parser.add_argument('--suite',choices=SUITES,default='quick')
     parser.add_argument('--cases',nargs='+',help='scene:count[:pgs|tgs]')
     parser.add_argument('--warmup',type=int,default=12)
@@ -179,6 +179,7 @@ def main():
             parser.error('use scene:count[:solver]')
         scene,n,*solver=case.split(':')
         if (scene not in CLIENTS or not n.isdecimal() or not int(n) or solver not in ([],['tgs'],['pgs'])
+                or (args.mode=='wall' and scene not in ('fluid','granular'))
                 or (scene in ('smooth','fine') and solver==['tgs'])
                 or (scene=='fine' and 'cuda' in args.backends)):
             parser.error('invalid case '+case)
@@ -207,7 +208,9 @@ def main():
             for b in (args.backends if rnd%2==0 else args.backends[::-1]):
                 name=f'{scene}-{n}-{solver}-{rnd}-{b}'
                 log=out/(name+'.log')
-                cmd=[str(root/b/CLIENTS[scene]),scene,n,str(args.warmup),str(args.frames),solver,args.mode]
+                client='TraceFluid.exe' if args.mode=='wall' else CLIENTS[scene]
+                cmd=[str(root/b/client),scene,n,str(args.warmup),str(args.frames),solver,
+                     'diag' if args.mode=='wall' else args.mode]
                 if args.device is not None and b!='cuda':
                     cmd+=['--device',str(args.device)]
                 row=dict(backend=b,scene=scene,count=int(n),solver=solver,round=rnd,
@@ -229,6 +232,18 @@ def main():
                     row['after']=monitor()
                 try:
                     row.update(parse(raw,args.frames,b=='cuda',args.mode))
+                    if args.mode=='wall':
+                        walls=[s.split() for s in raw.splitlines() if s.startswith(b'WALL ')]
+                        if len(walls)!=args.frames+args.warmup or any(
+                                len(w)!=5 or int(w[1])!=j or not math.isfinite(float(w[4]))
+                                for j,w in enumerate(walls)):
+                            raise ValueError('incomplete wall trace')
+                        row['wall']=dict(first=next((j for j,w in enumerate(walls) if int(w[2])),None),
+                                         affected_frames=sum(int(w[2])>0 for w in walls),
+                                         outer=sum(int(w[3]) for w in walls),
+                                         peak=max(float(w[4]) for w in walls))
+                        if row['wall']['outer'] or row['wall']['affected_frames']:
+                            raise ValueError('particle center outside inner wall during trace')
                     if row['device']!=devices.setdefault(b=='cuda',row['device']):
                         raise ValueError('device changed')
                     row['passed']=row['exit']==0

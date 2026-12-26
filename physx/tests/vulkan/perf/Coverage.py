@@ -78,7 +78,12 @@ def report(history, validation, out):
 
 def diagnostic(folder,out):
     groups=read(folder/'profile/summary.json')
-    nsight=read(folder/'nsight/summary.json')
+    replay=folder/'nsight/replay.json'
+    nsight=read(replay if replay.exists() else folder/'nsight/summary.json')
+    for name in ('nsight-long','nsight-more'):
+        extended=folder/name/'summary.json'
+        if extended.exists():
+            nsight.update({k:v for k,v in read(extended).items() if 'trace' in v and 'error' not in v})
     rows=[]
     for label,r in groups.items():
         if not label.startswith('dump-') or 'error' in r:
@@ -88,7 +93,8 @@ def diagnostic(folder,out):
         s=t['total_recorded_per_submission']
         a=t['api']
         q=groups.get(f'query-{scene}-{count}-probe',{}) if version=='candidate' else {}
-        n=nsight.get(f'nsys-{scene}-{count}-{version}',{}).get('trace',{})
+        capture=nsight.get(f'nsys-{scene}-{count}-{version}',{})
+        n=capture.get('trace',{})
         def get(k):
             return (n.get(k) or {}).get('median_us')
         def api(k):
@@ -99,12 +105,12 @@ def diagnostic(folder,out):
                      a.get('vkUpdateDescriptorSets',0),a.get('vkCreateComputePipelines',0),
                      a.get('vkAllocateMemory',0),a.get('vkFreeMemory',0),t['peak_allocated_B'],t['unfreed_B'],
                      *(s.get('copy_'+d+'_B',0) for d in ('MD','DM','DD','MM')),
-                     q.get('invocations_per_frame'),q.get('batch_gap_median_us'),n.get('batch_coverage'),
+                     q.get('invocations_per_frame'),q.get('batch_gap_median_us'),capture.get('frames'),n.get('batch_coverage'),
                      get('observed_queue_gaps'),get('wait_return_to_next_submit'),api('vkCreateComputePipelines'),
                      api('vkWaitForFences')])
     with (out/'diagnostic.tsv').open('w',encoding='utf-8-sig',newline='') as f:
         w=csv.writer(f,delimiter='\t')
-        w.writerow('scene count version frames submit wait dispatch single_group barrier descriptors pipelines alloc free peak_B live_B copy_MD_B copy_DM_B copy_DD_B copy_MM_B invocations_per_frame probe_gap_us nsys_coverage nsys_gap_us nsys_wait_to_submit_us nsys_pipelines_us nsys_wait_us'.split())
+        w.writerow('scene count version frames submit wait dispatch single_group barrier descriptors pipelines alloc free peak_B live_B copy_MD_B copy_DM_B copy_DD_B copy_MM_B invocations_per_frame probe_gap_us nsys_frames nsys_coverage nsys_gap_us nsys_wait_to_submit_us nsys_pipelines_us nsys_wait_us'.split())
         w.writerows(rows)
 
 

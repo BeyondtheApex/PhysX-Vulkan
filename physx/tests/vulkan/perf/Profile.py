@@ -8,10 +8,9 @@ import re
 import statistics
 import sys
 import subprocess
-import zipfile
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from Run import CLIENTS,parse,sha,save
-from Trace import api_dump,trace_sqlite
+from Trace import api_dump,trace_sqlite,process_output
 
 CASES='stack:1000 broad:10000 trees:64 fluid:10000 granular:10000 cloth:10000 self:10000 solid:4 mesh:64 terrain:64 sdf:8 dual:8 ccd:64 mixed:1024 direct:1000 fine:10000'
 
@@ -34,10 +33,13 @@ def main():
     parser.add_argument('root',type=Path,help='candidate, m210, cuda and probe subdirectories')
     parser.add_argument('output',type=Path)
     parser.add_argument('--nsys',type=Path,help='optional Nsight Systems CLI')
+    parser.add_argument('--nsys-frames',type=int,help='extend short captures when workload tracing starts late')
     parser.add_argument('--device',type=int,default=0)
     parser.add_argument('--cases',nargs='+',default=CASES.split())
     parser.add_argument('--tools',nargs='+',choices=['nsys','dump','query'],default=['nsys','dump','query'])
     args=parser.parse_args()
+    if args.nsys_frames is not None and not 1<=args.nsys_frames<=1000000:
+        parser.error('invalid capture length')
     root=args.root.resolve()
     out=args.output.resolve()
     out.mkdir(parents=True)
@@ -65,6 +67,8 @@ def main():
                     env.update(VK_INSTANCE_LAYERS='VK_LAYER_LUNARG_api_dump',
                                VK_APIDUMP_LOG_FILENAME=str(dump),VK_APIDUMP_OUTPUT_FORMAT='json')
                 count=4 if tool=='dump' else (48 if scene=='mixed' else 16)
+                if tool=='nsys' and args.nsys_frames:
+                    count=args.nsys_frames
                 mode='diag' if tool=='query' else 'time'
                 cmd=prefix+[str(exe),scene,size,'0',str(count),'pgs',mode,'--device',str(args.device)]
                 record=result[label]=dict(cmd=cmd,exe=sha(exe),dll=sha(exe.parent/'PhysX_64.dll'),frames=count)
@@ -75,7 +79,8 @@ def main():
                     record.update(exit=proc.returncode,sha256=sha(log))
                     if proc.returncode:
                         raise ValueError('capture failed')
-                    record.update(parse(proc.stdout,count,False,mode))
+                    raw=process_output(out/(label+'.sqlite')) if tool=='nsys' else proc.stdout
+                    record.update(parse(raw,count,False,mode))
                     if tool=='dump':
                         record['trace']=api_dump(dump)
                         if record['trace']['unfreed_B']:

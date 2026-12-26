@@ -73,10 +73,33 @@ def main():
                               passed=result['passed'],settings=result['settings'],sha256=result['sha256'])
     if sum(k.startswith('cuda-field/') for k in files)!=4:
         raise SystemExit('Incomplete field comparison set')
+    wall=json.loads((b/'wall/result.json').read_text('utf8'))
+    for backend in ('candidate','m210'):
+        probe=b/'traces'/backend/'FluidBench.exe'
+        if sha(probe)!=wall['sha256'][str(Path(backend)/probe.name)]:
+            raise SystemExit('Wall trace executable changed')
+        for path in probe.parent.glob('*.dll'):
+            if sha(path)!=sha(files[backend+'/'+path.name]):
+                raise SystemExit('Wall trace uses different runtime')
+        files[backend+'/TraceFluid.exe']=probe
+    wall_history={}
+    for r in wall['runs']:
+        path=b/'wall'/r['log']
+        if sha(path)!=r['sha256'] or not r['passed']:
+            raise SystemExit('Incomplete wall diagnostic')
+        points=[s.split() for s in path.read_bytes().splitlines() if s.startswith(b'WALL ')]
+        if [int(w[1]) for w in points]!=list(range(1000)):
+            raise SystemExit('Incomplete wall trace')
+        wall_history[r['backend']]=dict(first=next((j for j,w in enumerate(points) if int(w[2])),None),
+            affected_frames=sum(int(w[2])>0 for w in points),outer=sum(int(w[3]) for w in points),
+            peak=max(float(w[4]) for w in points),sha256=r['sha256'])
+    if set(wall_history)!={'cuda','m210','candidate'}:
+        raise SystemExit('Missing a wall trace backend')
     counts={k:v['stock'] for k,v in audit['logs'].items() if 'stock' in v}
     strict=dict(steps=sorted(audit['logs']),counts=counts,
                 failed=sorted(set(audit['client_mismatches'])|set(counts)),fem=audit['fem'])
-    generated={'strict-history.json':json.dumps(strict,indent=2).encode(),
+    generated={'wall-history.json':json.dumps(wall_history,indent=2).encode(),
+               'strict-history.json':json.dumps(strict,indent=2).encode(),
                'measurement-sources.json':json.dumps(manifests,indent=2).encode()}
     hashes={k:sha(v) for k,v in files.items()}
     hashes.update({k:hashlib.sha256(v).hexdigest() for k,v in generated.items()})

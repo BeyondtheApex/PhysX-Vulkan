@@ -19,6 +19,14 @@ python -IB Campaign.py --device 0 --validation ../verify
 * 仅初筛可用 `python -IB Campaign.py --device 0 --groups quick access`。仅完整性能可省略 --validation。完整组名是 quick、core、large、particles、post、geometry、mixed、diagnostic、check、edges、endurance、field 和 access。不要用子集替代完整复测。一次只运行一个采样进程，固定供电和电源策略，暂停后台 GPU 作业，避免录屏、强制层、调试器及其他工具干扰。开发机可用 --monitor 记录 nvidia-smi 启停快照，不锁频，不作为逐帧利用率。
 * 单项示例为 `python -IB Run.py --device 0 --backends m210 candidate --cases stack:10000 fluid:100000:tgs --rounds 4 --warmup 12 --frames 120`。可用 --mode diag、--mode check 分开采集。--timeout 是每进程秒数，默认 600。规模和场景必须符合各客户端约束，使用 Campaign.py 的 PLAN 可重复本轮参数。Run.py 也会写出单项 zip。缺少数据的组合不计算比值。性能包不包含官方 CUDA 二进制。历史相对值以均值之比表示，历史设备和本机可能不同，请优先对照本机 M210。不要据此推断其他厂商的收益。
 
+## 追加的水槽检查
+
+完整离线流程还会运行 wall，也可以单独执行 `python -IB Campaign.py --device 0 --groups wall`。这项追加检查对任何一帧粒子中心穿入内壁都返回失败。查看 wall-comparison.json、每帧 WALL 和前五个越界粒子的 POINT 记录。帧号从 0 起。outer 计数按中心越过 0.5 米厚壁的外边界计算。逐帧读回会影响调度，不能混入计时。
+
+额外 Nsight 采集的第 128 帧在三端都触发了原始末帧检查。用 `python -IB Run.py --cases fluid:100000 --backends m210 candidate --warmup 0 --frames 128 --rounds 1 --device 0` 复现。保留此失败。千帧诊断显示两版 Vulkan 都有 30 帧发生短暂穿入，CUDA 有 31 帧。千帧结束时三端都已回到内壁范围内，末帧检查和逐帧检查的退出码有区别。
+
+开发机使用 TraceFluid.ps1，逐一指定 -Build、-Sdk 和新的 -Output（官方端另加 -Cuda）。脚本仅向副本插入读回。三端输出放在本轮根下的 traces/cuda、traces/m210、traces/candidate，再单独运行 Run.py --root 本轮根/traces --out 本轮根/wall --cases fluid:100000 --mode diag --rounds 1 --warmup 0 --frames 1000 --backends cuda m210 candidate --device 0。Pack.py 另核对三份逐帧日志与探针程序，离线包自动使用严格的 wall 模式。
+
 ## 统计范围
 
 每轮启动独立进程，按正反顺序交替。setup_us 为客户端起始至首次计时，first_us 为首帧，均受驱动现有缓存影响。process_s 包含装载、初始化和清理。FRAMES 仅列预热后的单帧微秒，均值、总体标准差、最近秩 P50/P95/P99 和 FPS 按进程计算，跨轮取各指标中位数，另列均值范围。短序列的 P99 可能就是最大值。任一轮失败会保留日志并取消该端汇总。access 复用原 SDK 测试，只报告其原生 P50/P95。

@@ -123,13 +123,15 @@ def main():
     parser.add_argument('--out',type=Path)
     parser.add_argument('--validation',type=Path,help='Directory containing the unpacked Validate.py')
     parser.add_argument('--local',type=Path,help='Source workspace only: directory with CUDA and both Vulkan builds')
-    parser.add_argument('--groups',nargs='+',choices=[p[0] for p in PLAN]+['access'])
+    parser.add_argument('--groups',nargs='+',choices=[p[0] for p in PLAN]+['access','wall'])
     parser.add_argument('--monitor',action='store_true')
     args=parser.parse_args()
     if args.device is not None and not 0<=args.device<0xffffffff:
         parser.error('invalid device')
     if args.local and args.validation:
         parser.error('use --validation from the offline kit')
+    if args.local and args.groups and 'wall' in args.groups:
+        parser.error('use Run.py with isolated TraceFluid binaries when reproducing wall locally')
     root=args.local.resolve() if args.local else HERE
     if args.local and (HERE/'performance.json').exists():
         parser.error('local mode unavailable in the kit')
@@ -175,6 +177,16 @@ def main():
         write(out/'status.json',summary)
     if not args.groups or 'access' in args.groups:
         summary['access']=access(root,out,device,args.local,devices)
+    if not args.local and (not args.groups or 'wall' in args.groups):
+        folder=out/'wall'
+        summary['wall']=run(out,'wall',[HERE/'Run.py','--root',root,'--out',folder,
+            '--cases','fluid:100000','--mode','wall','--warmup','0','--frames','1000',
+            '--rounds','1','--backends','m210','candidate',*device])
+        if (folder/'result.json').is_file():
+            wall=read(folder/'result.json')
+            devices.update('Regression GPU '+r['device'] for r in wall['runs'] if 'device' in r)
+            write(out/'wall-comparison.json',dict(archive=read(HERE/'wall-history.json'),
+                actual={r['backend']:r.get('wall') for r in wall['runs']}))
     if 'field' in summary and (root/'cuda-field').is_dir():
         for mode in (22,38,45,31):
             name=f'field-{mode}-{"tgs" if mode%2 else "pgs"}-0-'
