@@ -1,0 +1,21 @@
+{
+  "evidence/both.fp32": "0c2d467cac791127f8dfa64a359bbec1a554e980f199ead3df0ef84d082149ea",
+  "evidence/cuda-16-1.txt": "4ac572dbe40a6f1c33efbbdb4a812e1e7210580fe5b011de0bedb2dc148961e4",
+  "evidence/cuda-16.fp32": "5a481b539fed0837abbfab490669ee2dc379b318924728c53acbb03a811bcac7",
+  "evidence/cuda-4-0.txt": "81e3fcfff750fd22e55b6176d17ab5f06c77179418a1f163c75c52829bfc22a4",
+  "evidence/cuda-4.fp32": "c811795af9ae67cdf204d370805477b1f0cba7c073539c1d58a22af6441c3483",
+  "evidence/height.fp32": "c1b99d5d9676cb1f8c0c755e978853ded4bd2c8370cb04a583657a72c2c495fd",
+  "evidence/history.fp32": "0c2d467cac791127f8dfa64a359bbec1a554e980f199ead3df0ef84d082149ea",
+  "evidence/stock.fp32": "bf7a308cc929f25dd2347359cb6c164c67b2b1529d8881b38ded08fb19833465",
+  "evidence/vertex.fp32": "9dc5d503ce4e5c1b9cd794701353aa1467c9643bb5055fa4fe0895deb3f4340b",
+  "evidence/vulkan-16-1.txt": "fef41595136a4abb21c1af3e5c3bf2ecbb5377c45e036ca719e745492f6d8fa7",
+  "evidence/vulkan-4-0.txt": "4267758c5afaef9c20b82344066cf65afb9546f53efbcdea00baa31985cfdffb",
+  "fixture/CookPrism.h": "0348f67e5baece9396937ec324ca9c0d0e17fe31e728f6a5308c256149048d2a",
+  "fixture/RegressionDevice.h": "842a24a12b2b60981d0e8d39280b201b605fb35a1bc0ffeb16e9fd6780abeb94",
+  "fixture/SDFCook.h": "37d0fa34b60528ae9d735b0919cf5968f49d43616bb52f6c09990c41c5175158",
+  "fixture/SurfaceHeight.h": "3edd57efbf293693afb3cc35a55f4c22b0e15f3f64993c83026b6aadbbace193",
+  "fixture/SurfacePinCases.h": "40d8ecfd225608470600cc6865d83f6c9ba4b1adce3558c8b8db32d2871115c7",
+  "fixture/SurfaceTerrainCases.h": "cbde3b56ba4e229c50659efcd93d9df1bea55cea004474bcaaf7cedd0f77187d",
+  "fixture/Capture.cpp": "59331a0a61c0b43fb1a9e7230fce222a767ea008e46bfb5c26786cf40323172f",
+  "evidence/preview.fp32": "09a242044de31351cfc31227f8afa573b804bd9ac217dc203d342f8357146770"
+}
