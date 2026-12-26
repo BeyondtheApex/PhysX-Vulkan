@@ -176,17 +176,23 @@ bool ParticleDensity::iterate(VkCommandBuffer target,const ParticleGrid& g,const
     next.potentials=false;
     if(motion && i<motion->positionIterations && !frame.step(i==0)) return false;
     dispatchDensity(target,g,i?next:f,p.limit,p.implicitFluidForces!=0,transient);
+    // The independent private PGS solve has no external producer of
+    // particle deltas. Predict cleared them and this path never touches
+    // the flat accumulator. Each iteration owns a fresh, sorted scratch row.
+    const bool direct=transient && !defer && !f.disabled && !f.potentials &&
+                      it.updates && p.implicitFluidForces && !(g.flags&ParticleGrid::eTGS);
     for(p.stage=f.disabled?3u:0u;p.stage<(it.updates?5u:3u);++p.stage)
     {
         // Private accumulator publication is folded into stage 6. The
         // following constraint or update still starts with a full barrier.
         if(transient && p.stage==2) continue;
         if(p.stage==0) solver.bind(target);
-        if(p.stage==1) solver.bind(target,alternate[0]);
+        if(p.stage==1 && !direct) solver.bind(target,alternate[0]);
         if(p.stage==3)
         {
             if(constraints)
-                constraints->iterate(target,motion && i>=motion->positionIterations,true,i+1==it.positions);
+                constraints->iterateBank(target,motion && i>=motion->positionIterations,true,
+                                         i+1==it.positions,direct);
             if(defer) return true;
             solver.bind(target,alternate[1]);
         }
@@ -194,8 +200,14 @@ bool ParticleDensity::iterate(VkCommandBuffer target,const ParticleGrid& g,const
                              0,1,&b,0,nullptr,0,nullptr);
         SolvePush launch=p;
         if(transient && p.stage!=0) launch.stage=p.stage==1?6u:p.stage+4u;
+        if(direct)
+        {
+            if(p.stage==0) launch.stage=9;  // project into private correction rows
+            if(p.stage==1) launch.stage=11; // latch errors only
+            if(p.stage==3) launch.stage=10; // consume private correction rows
+        }
         vkCmdPushConstants(target,solver.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(launch),&launch);
-        if(launch.stage==8) vkCmdDispatch(target,1,1,1);
+        if(launch.stage==8 || launch.stage==11) vkCmdDispatch(target,1,1,1);
         else vkCmdDispatch(target,width,rows,1);
     }
     return true;
