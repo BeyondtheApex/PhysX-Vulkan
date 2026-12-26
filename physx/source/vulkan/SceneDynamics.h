@@ -7,6 +7,8 @@
 
 namespace physx {
 class PxSceneDesc;
+class PxLightCpuTask;
+class PxBaseTask;
 class PxGeometry;
 class NpScene;
 class NpDeformableVolume;
@@ -38,6 +40,8 @@ namespace vk {
 struct RigidShapeResult;
 PxVulkanContext& dynamicsDevice(Dy::Context&);
 bool dynamicsFailed(const Dy::Context&);
+// On true, the submitted tasks own the update and release postPartitioning.
+bool scheduleRigidUpdate(Dy::Context&,PxLightCpuTask& postPartitioning,PxBaseTask& postSolver,float dt,const PxVec3& gravity);
 void dynamicsDemand(const Dy::Context&,PxGpuDynamicsMemoryConfigStatistics&);
 bool readDynamics(Dy::Context&,const NpScene&,PxVulkanContext&,const PxVulkanRigidRead&);
 bool addParticleVolume(Sc::Scene&,PxPBDParticleSystem&);
@@ -66,7 +70,14 @@ PxU32 shapeIndex(const Dy::Context&,const PxsShapeCore&);
 bool evaluateSDF(Dy::Context&,PxVulkanContext&,const PxVulkanSDFQuery&);
 void setD6Owner(Dy::Context&,PxU32 id,bool live);
 bool writeDynamics(Dy::Context&,NpScene&,PxVulkanContext&,const PxVulkanRigidWrite&,bool asynchronous=false);
-void publishShapes(const Dy::Context&,const Sc::BodySim&,const Sc::UpdateCachedParams&,Cm::PinnableBitMap&);
+// Per task, coalesce adjacent elements sharing a broadphase bitmap word.
+// The final merge is atomic because the next task may share this word.
+struct ShapeChanges
+{
+    PxU32 word=0,mask=0;
+    void flush(Cm::PinnableBitMap& changed);
+};
+void publishShapes(const Dy::Context&,const Sc::BodySim&,const Sc::UpdateCachedParams&,Cm::PinnableBitMap&,ShapeChanges* pending=nullptr);
 void publishWrittenShapes(Sc::Scene&,const Sc::BodySim&);
 void publishWrittenShape(Sc::Scene&,const Sc::ShapeSim&,const RigidShapeResult&);
 void invalidateShape(Dy::Context& dynamics,PxU32 id);

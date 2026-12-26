@@ -2,7 +2,7 @@
 #pragma once
 #include "SceneRead.h"
 
-namespace physx { namespace vk {
+namespace physx { namespace IG { class SimpleIslandManager; } namespace vk {
 struct PartitionBucket;
 
 class SceneContactRead final
@@ -31,7 +31,7 @@ public:
     bool nextFrame(PxU32 count);
     void skip(PxU32 index) { jobs[index]={}; }
     void discardImpulses(const Buffer& reports,const Buffer& impulses,const Buffer& modified);
-    bool capture(const PartitionBucket&,PxU32 index,bool mesh,bool modified,
+    bool capture(IG::SimpleIslandManager&,const PartitionBucket&,PxU32 index,bool mesh,bool modified,
                  const Buffer& reports,const Buffer& impulses);
     bool submit(const PxVulkanContactRead&,const Buffer& reports,const Buffer& impulses,const Buffer& modified);
 };

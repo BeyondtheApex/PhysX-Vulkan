@@ -137,6 +137,9 @@ namespace
 
 			PinnableBitMap& changedAABBMgrHandles = mScene.getAABBManager()->getChangedAABBMgActorHandleMap();
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+			vk::ShapeChanges shapeChanges;
+#endif
 			for(PxU32 i = 0; i < mNumBodies; i++)
 			{
 				PxsRigidBody* rigid = getRigidBodyFromIG(islandSim, mIndices[i]);
@@ -156,7 +159,7 @@ namespace
 
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 					if(mScene.isUsingVulkanDynamics())
-						vk::publishShapes(*mScene.getDynamicsContext(), *bodySim, mParams, changedAABBMgrHandles);
+						vk::publishShapes(*mScene.getDynamicsContext(), *bodySim, mParams, changedAABBMgrHandles, &shapeChanges);
 					else
 #endif
 						bodySim->updateCached(mParams, &changedAABBMgrHandles, true, true);
@@ -181,6 +184,9 @@ namespace
 				}
 				llBody.clearAllFrameFlags();
 			}
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+			shapeChanges.flush(changedAABBMgrHandles);
+#endif
 			if(nbBpUpdates)
 			{
 				mParams.mTransformCache.setChangedState();

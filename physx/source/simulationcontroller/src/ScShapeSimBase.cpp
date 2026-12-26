@@ -456,8 +456,14 @@ void physx::vk::publishWrittenShape(Sc::Scene& scene,const ShapeSim& shape,const
 	scene.getBoundsArray().setChangedState();
 }
 
+void physx::vk::ShapeChanges::flush(PinnableBitMap& changed)
+{
+	if(mask) PxAtomicOr(reinterpret_cast<volatile PxI32*>(&changed.getWords()[word]),mask);
+	mask=0;
+}
+
 void physx::vk::publishShapes(const Dy::Context& dynamics, const BodySim& body, const UpdateCachedParams& params,
-                             PinnableBitMap& changed)
+                             PinnableBitMap& changed, ShapeChanges* pending)
 {
 	// Same ownership as updateCached from ScAfterIntegrationTask. Frozen
 	// bodies are filtered by the caller. Only the bitmap is shared.
@@ -474,7 +480,15 @@ void physx::vk::publishShapes(const Dy::Context& dynamics, const BodySim& body, 
 		if(shape.isInBroadPhase())
 		{
 			PX_ASSERT(id < changed.getWordCount()*32);
-			PxAtomicOr(reinterpret_cast<volatile PxI32*>(&changed.getWords()[id >> 5]), 1u << (id & 31));
+			const PxU32 word=id >> 5, bit=1u << (id & 31);
+			if(!pending)
+				PxAtomicOr(reinterpret_cast<volatile PxI32*>(&changed.getWords()[word]),bit);
+			else
+			{
+				if(pending->word!=word) pending->flush(changed);
+				pending->word=word;
+				pending->mask|=bit;
+			}
 		}
 	}
 }

@@ -2107,6 +2107,12 @@ void Sc::Scene::updateDynamics(PxBaseTask* /*continuation*/)
 	}
 	else
 	{
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		// Large Vulkan scenes may fan out SDK data movement. Keep partition
+		// edges and the lost-contact chain pinned until publication finishes.
+		if(isUsingVulkanDynamics() && vk::scheduleRigidUpdate(*mDynamicsContext, mUpdateDynamicsPostPartitioning, mPostSolver, mDt, mGravity))
+			return;
+#endif
 		mDynamicsContext->update(	flushPool, &mPostSolver, &mUpdateDynamicsPostPartitioning, &mProcessLostContactsTask,
 									nphase,	maxPatchCount, mMaxNbArticulationLinks, mDt, mGravity, mAABBManager->getChangedAABBMgActorHandleMap());
 

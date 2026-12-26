@@ -63,7 +63,11 @@ public:
     void exchangeOutput(SceneShapeCache& snapshot) { cache.swap(snapshot); }
     void beginWrite();
     void finishWrite(bool submitted,bool success);
+    // Read just the live single-element ID on workers. Owner validation
+    // and all cache mutations remain on the serial collection path.
+    static PxU32 singleElement(const PxsRigidBody& rigid);
     bool collect(const PxsRigidBody& rigid,PxU32 node);
+    bool collectSingle(PxU32 id,PxU32 node);
     bool record(VkCommandBuffer target,const Buffer& scene,PxU32 capacity,PxU32 firstDynamic,PxU32 total,
                 VkBuffer writeStatus=VK_NULL_HANDLE);
     PxU32 publish();

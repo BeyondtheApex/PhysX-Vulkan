@@ -41,6 +41,8 @@
 #include "PxsMaterialManager.h"
 #include "PxvGeometry.h"
 #include "DyContext.h"
+#include "CmTask.h"
+#include "CmFlushPool.h"
 #include "lowleveldynamics/shared/DyCpuGpuBiasCoefficient.h"
 
 namespace physx { namespace vk {
@@ -263,6 +265,20 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
         return ContactEvents::initialState(cm,touch,out.nbPatches);
     }
     bool solve();
+    struct BodySample
+    {
+        PxU32 node,shape,iterations;
+        float reportThreshold;
+    };
+    PxArray<BodySample> bodySamples;
+    PxU32 bodyBlock=0;
+    bool commitPending=false;
+    void sampleRange(PxU32 first,PxU32 end);
+    void commitRange(PxU32 first,PxU32 end);
+    void launchRanges(PxBaseTask* continuation,bool commit);
+    void solveSampled(PxBaseTask* continuation);
+    void finishSampled(PxBaseTask*);
+
 public:
     SceneDynamics(PxsContext& low,IG::SimpleIslandManager& islands,Cm::VirtualAllocatorCallback& allocator,
                   Bp::BroadPhase* broad,PxVulkanContext* solverDevice,const Bp::BoundsArray& shapeBounds,const PxSceneDesc& desc,PxU64 id)
@@ -576,12 +592,17 @@ public:
         if(volume) { volumeCallback->onPostSolve(cmd); synchronize(); }
         return postSolve.finish();
     }
+    bool schedule(PxLightCpuTask& postPartitioning,PxBaseTask& postSolver,float dt,const PxVec3& gravity);
     void update(Cm::FlushPool&,PxBaseTask*,PxBaseTask*,PxBaseTask*,PxvNphaseImplementationContext*,
                 PxU32,PxU32,PxReal dt,const PxVec3& gravity,Cm::PinnableBitMap&) override
     {
         const bool notifySurface=surfaceCallback && surfaces.active();
         const bool notifyVolume=volumeCallback && volumes.hasFrame();
         updateScene(dt,gravity);
+        finishUpdate(gravity,notifySurface,notifyVolume);
+    }
+    void finishUpdate(const PxVec3& gravity,bool notifySurface,bool notifyVolume)
+    {
         if(femOverflow && !failed())
         {
             contactReader.discardImpulses(buffers[Reports],buffers[Impulses],modify.reports());
@@ -929,9 +950,16 @@ bool SceneDynamics::collide(PxU32 existingSize)
     if(!primitives.reset(bucket.count) || !meshes.reset(bucket.count) || !sdfPairs.reset(bucket.count) ||
        !firstSolver.resize(bucket.count) || !sdfIndices.resize(bucket.count)) return false;
     geometryCache.begin();
+    // Collect poses in manager order during classification. Convex hull
+    // metadata needs a second visit only when a mesh instance was seen.
+    hulls.clear();
+    scenePoses.begin();
+    PxU64 instances=0;
+    bool hasHulls=false;
     PxU32 candidates=0;
     for(PxU32 i=0;i<bucket.count;i++)
     {
+        if(i+8<bucket.count) PxPrefetchLine(&bucket.managers[i+8]->getWorkUnit());
         PxsContactManager* cm=bucket.managers[i];
         const PxcNpWorkUnit& u=cm->getWorkUnit();
         // FEM cloths use triangle mesh geometry, but their deformed
@@ -980,6 +1008,16 @@ bool SceneDynamics::collide(PxU32 existingSize)
         {
             firstSolver[i]=primitives.size();
             primitives.add(i,cm);
+            hasHulls|=u.getGeomType0()==PxGeometryType::eCONVEXMESH || u.getGeomType1()==PxGeometryType::eCONVEXMESH;
+            for(PxU32 side=0;side<2;++side)
+            {
+                const PxU32 id=side ? u.mTransformCache1 : u.mTransformCache0;
+                const PxTransform& pose=ll.getTransformCache().getTransformCache(id).transform;
+                const PxU32 before=scenePoses.count();
+                if(!scenePoses.collect(sceneShapes.output(),id,pose,ll.getContactDistances()[id])) return false;
+                if(scenePoses.count()!=before && (side ? u.getGeomType1() : u.getGeomType0())==PxGeometryType::eCONVEXMESH)
+                    ++instances;
+            }
             continue;
         }
         if(u.getGeomType0()==PxGeometryType::eTRIANGLEMESH && u.getGeomType1()==PxGeometryType::eTRIANGLEMESH)
@@ -1035,21 +1073,9 @@ bool SceneDynamics::collide(PxU32 existingSize)
     PrimitiveStream stream={buffers[NpDeviceInput],buffers[Poses],buffers[Contacts],buffers[NpDeviceStatus],
         n,0,materials,0,0,&buffers[DeviceChanges],&buffers[DeviceReports],true,previousPairs};
     static_assert(PxGeometryType::eCONVEXMESH==5,"convex shader type");
-    hulls.clear();
-    scenePoses.begin();
-    PxU64 instances=0;
-    for(PxU32 i=0;i<n;++i)
+    if(hasHulls) for(PxU32 i=0;i<n;++i)
     {
         const PxcNpWorkUnit& u=primitives.managers[i]->getWorkUnit();
-        for(PxU32 side=0;side<2;++side)
-        {
-            const PxU32 id=side ? u.mTransformCache1 : u.mTransformCache0;
-            const PxTransform& pose=ll.getTransformCache().getTransformCache(id).transform;
-            const PxU32 before=scenePoses.count();
-            if(!scenePoses.collect(sceneShapes.output(),id,pose,ll.getContactDistances()[id])) return false;
-            if(scenePoses.count()!=before && (side ? u.getGeomType1() : u.getGeomType0())==PxGeometryType::eCONVEXMESH)
-                ++instances;
-        }
         const PxU32 a=u.getGeomType0(),b=u.getGeomType1();
         if(a!=PxGeometryType::eCONVEXMESH && b!=PxGeometryType::eCONVEXMESH) continue;
         const PxU32 other=a==PxGeometryType::eCONVEXMESH ? b : a;
@@ -1095,10 +1121,17 @@ bool SceneDynamics::collide(PxU32 existingSize)
     PrimitiveMaterial* mats=reinterpret_cast<PrimitiveMaterial*>(shapes+stream.shapes);
     // collect() numbers first encounters consecutively within each range.
     const PxU32 hostShapes=stream.shapes-scenePoses.residentCount();
-    PxU32 nextHost=0,nextDevice=hostShapes;
+    PxU32 nextHost=0,nextDevice=hostShapes,lastMaterial=PX_MAX_U32;
     PrimitiveRemap* remap=reinterpret_cast<PrimitiveRemap*>(mats+materials);
     for(PxU32 i=0;i<n;++i)
     {
+        if(i+12<n) PxPrefetchLine(&primitives.managers[i+12]->getWorkUnit());
+        if(i+6<n)
+        {
+            const auto& ahead=primitives.managers[i+6]->getWorkUnit();
+            PxPrefetchLine(&ahead.getShapeCore0()->mGeometry);
+            PxPrefetchLine(&ahead.getShapeCore1()->mGeometry);
+        }
         const PxsContactManager& cm=*primitives.managers[i];
         const PxcNpWorkUnit& u=cm.getWorkUnit();
         if(u.getGeomType0()==PxGeometryType::eBOX && u.getGeomType1()==PxGeometryType::eBOX) pointLimit=6;
@@ -1127,6 +1160,8 @@ bool SceneDynamics::collide(PxU32 existingSize)
             if(shapes[idx].type==PxGeometryType::eCONVEXMESH &&
                (rotation>=stream.hullRecords || !hulls.instance(shapes[idx],static_cast<const PxConvexMeshGeometry&>(core.mGeometry.getGeometry()),
                                geometry,rotation++))) return false;
+            if(core.mMaterialIndex==lastMaterial) continue;
+            lastMaterial=core.mMaterialIndex;
             const PxsMaterialCore& m=*ll.getMaterialManager()->getMaterial(core.mMaterialIndex);
             mats[core.mMaterialIndex]={m.dynamicFriction,m.staticFriction,m.restitution,m.damping,
                 PxU32(m.flags),m.fricCombineMode,m.restCombineMode,m.dampingCombineMode};
@@ -1274,7 +1309,7 @@ bool SceneDynamics::collide(PxU32 existingSize)
             out.contactForces=forces+pointLimit*regularSlots()+sdfContacts.location(sdfIndices[i]).firstPoint;
         const PxU32 friction=modified && out.nbPatches ? solverSlots()+modify.ranges[i].firstPatch : slot;
         out.frictionPatches=out.nbPatches ? reinterpret_cast<PxU8*>(forces+forceCount+13*friction) : NULL;
-        if(!contactReader.capture(bucket,i,slot>=n && !field,modified,modified ? modify.reports() : buffers[Reports],
+        if(!contactReader.capture(mIslandManager,bucket,i,slot>=n && !field,modified,modified ? modify.reports() : buffers[Reports],
                                   buffers[Impulses])) { ok=false; break; }
         History h=History::read(out);
         // An edited normal can split a persistent manifold without a raw
@@ -1381,6 +1416,140 @@ void makeVisible(VkCommandBuffer cmd)
                           VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
     const VkPipelineStageFlags stages=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT;
     vkCmdPipelineBarrier(cmd,stages,stages,0,1,&barrier,0,NULL,0,NULL);
+}
+
+// Each range is indexed by the current active list. No cache, island,
+// or upload table is mutated here. RigidPartition::gather remains the
+// authority for validating unique slot ownership before stage/commit.
+void SceneDynamics::sampleRange(PxU32 first,PxU32 end)
+{
+    const auto& sim=mIslandManager.getAccurateIslandSim();
+    const auto* active=sim.getActiveNodes(IG::Node::eRIGID_BODY_TYPE);
+    const auto count=sim.getNbNodes();
+    constexpr PxU32 ahead=8;
+    const PxsRigidBody* pending[ahead]={};
+    auto lookAhead=[&](PxU32 i)->const PxsRigidBody* {
+        const auto id=active[i];
+        if(id.index()>=count || id.isArticulation() || sim.getNode(id).mType!=IG::Node::eRIGID_BODY_TYPE ||
+           sim.getNode(id).isKinematic()) return nullptr;
+        const auto& b=bodyAt(sim,id.index());
+        PxPrefetchLine(&b.mCore);
+        PxPrefetchLine(&b.mAccelScale);
+        PxPrefetchLine(reinterpret_cast<const PxU8*>(&b)-Sc::BodySim::getRigidBodyOffset());
+        return &b;
+    };
+    for(PxU32 i=first;i<PxMin(first+ahead,end);++i) pending[i%ahead]=lookAhead(i);
+    for(PxU32 i=first;i<end;++i)
+    {
+        const auto* b=pending[i%ahead];
+        if(i+ahead<end) pending[i%ahead]=lookAhead(i+ahead);
+        if(i+4<end && pending[(i+4)%ahead])
+        {
+            const auto& c=pending[(i+4)%ahead]->getCore();
+            PxPrefetchLine(&c);
+            PxPrefetchLine(&c.linearVelocity);
+            PxPrefetchLine(&c.solverWakeCounter);
+        }
+        auto& sample=bodySamples[i];
+        sample.node=PX_MAX_U32;
+        if(!b) continue;
+        const PxU32 node=active[i].index();
+        TgsBodySim current;
+        packBody(current,*b,node<mRigidExternalAccelerations.mArraySize ?
+                 mRigidExternalAccelerations.get(node) : PxsRigidBodyExternalAcceleration());
+        if(sceneBodies.unchanged(node,current))
+            sample={node,SceneShapes::singleElement(*b),b->getCore().solverIterationCounts,b->getCore().contactReportThreshold};
+    }
+}
+
+void SceneDynamics::commitRange(PxU32 first,PxU32 end)
+{
+    const auto& sim=mIslandManager.getAccurateIslandSim();
+    const auto* slots=sceneBodies.active();
+    sceneBodies.publishRange<false>(1+first,1+end,[&](PxU32 i,PxU32 node,const TgsBodySim& body) {
+        prefetchBody(sim,slots,i,1+end,false);
+        commitBody(bodyAt(sim,node),body);
+    });
+}
+
+void SceneDynamics::launchRanges(PxBaseTask* continuation,bool commit)
+{
+    struct Range final : Cm::Task
+    {
+        SceneDynamics& scene;
+        PxU32 first,end;
+        bool publish;
+        Range(SceneDynamics& owner,PxU32 begin,PxU32 stop,bool write)
+            : Cm::Task(owner.getContextId()),scene(owner),first(begin),end(stop),publish(write) {}
+        const char* getName() const override { return publish?"Vk.commitBodies":"Vk.sampleBodies"; }
+        void runInternal() override
+        {
+            if(publish) scene.commitRange(first,end);
+            else scene.sampleRange(first,end);
+        }
+    };
+    auto& pool=ll.getTaskPool();
+    for(PxU32 i=0;i<bodySamples.size();i+=bodyBlock)
+    {
+        auto* task=PX_PLACEMENT_NEW(pool.allocate(sizeof(Range)),Range)(*this,i,PxMin(i+bodyBlock,bodySamples.size()),commit);
+        task->setContinuation(continuation);
+        task->removeReference();
+    }
+    // Keep the initial reference until all siblings have been submitted.
+    // The dispatcher can run any child inline, even on the submitting CPU.
+    continuation->removeReference();
+}
+
+bool SceneDynamics::schedule(PxLightCpuTask& postPartitioning,PxBaseTask& postSolver,float dt,const PxVec3& gravity)
+{
+    const auto& sim=mIslandManager.getAccurateIslandSim();
+    const PxU32 n=sim.getNbActiveNodes(IG::Node::eRIGID_BODY_TYPE);
+    if(n<4096 || !ready || failed() || sim.getNbActiveKinematics() ||
+       sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE) || particles.systems.size() ||
+       surfaces.active() || volumes.hasFrame() || !sceneBodies.canSample()) return false;
+    const PxU32 workers=postSolver.getTaskManager()->getCpuDispatcher()->getWorkerCount();
+    if(workers<2 || !bodySamples.resize(n)) return false;
+    if(!reader.wait() || !writer.wait())
+    {
+        fail("rigid staging fence");
+        return false;
+    }
+    // Vulkan uses the SDK CPU controller. Unlike the CUDA path, this task
+    // has no continuation until we opt into deferred partition cleanup.
+    postPartitioning.setContinuation(&postSolver);
+    using SolveTask=Cm::DelegateTask<SceneDynamics,&SceneDynamics::solveSampled>;
+    auto* next=PX_PLACEMENT_NEW(ll.getTaskPool().allocate(sizeof(SolveTask)),SolveTask)(getContextId(),this,"Vk.solveSampled");
+    next->setContinuation(&postPartitioning);
+    postPartitioning.removeReference();
+    const PxU32 chunks=2*PxMin(workers,64u);
+    bodyBlock=PxMax(1024u,(n+chunks-1)/chunks);
+    mDt=dt;
+    mGravity=gravity;
+    launchRanges(next,false);
+    return true;
+}
+
+void SceneDynamics::solveSampled(PxBaseTask* continuation)
+{
+    const PxVec3 gravity=mGravity;
+    updateScene(mDt,gravity);
+    if(!commitPending)
+    {
+        finishSampled(continuation);
+        return;
+    }
+    using FinishTask=Cm::DelegateTask<SceneDynamics,&SceneDynamics::finishSampled>;
+    auto* done=PX_PLACEMENT_NEW(ll.getTaskPool().allocate(sizeof(FinishTask)),FinishTask)(getContextId(),this,"Vk.finishBodies");
+    done->setContinuation(continuation);
+    launchRanges(done,true);
+}
+
+void SceneDynamics::finishSampled(PxBaseTask*)
+{
+    if(commitPending) sceneBodies.finishRanges();
+    bodyBlock=0;
+    commitPending=false;
+    finishUpdate(mGravity,false,false);
 }
 
 bool SceneDynamics::solve()
@@ -1558,8 +1727,21 @@ bool SceneDynamics::solve()
     frames[0].angularClamp.w=-PX_MAX_F32;
     for(PxU32 i=1;i<total;++i)
     {
-        prefetchBody(sim,slots,i,total,true);
         const PxU32 node=slots[i].node;
+        if(bodyBlock)
+        {
+            const auto& sample=bodySamples[i-1];
+            if(sample.node==node)
+            {
+                slots[i].reportThreshold=sample.reportThreshold;
+                pos=PxMax(pos,sample.iterations&255u);
+                vel=PxMax(vel,sample.iterations>>8);
+                if(!sceneBodies.stageUnchanged(i)) return false;
+                if(!sceneShapes.collectSingle(sample.shape,node) && !sceneShapes.collect(bodyAt(sim,node),node)) return false;
+                continue;
+            }
+        }
+        else prefetchBody(sim,slots,i,total,true);
         const PxsRigidBody& b=bodyAt(sim,node);
         const PxsBodyCore& c=b.getCore();
         slots[i].reportThreshold=c.contactReportThreshold;
@@ -2129,13 +2311,22 @@ bool SceneDynamics::solve()
     previousBase=previousPatches;
     previousPatches=patches+linkCount;
     articulations.publish();
-    if(n) sceneBodies.publish([&](PxU32 i,PxU32 node,const TgsBodySim& body) {
+    // Only after solver, shape, contact and joint validation succeeded.
+    // Direct motion has no host result to merge. For ordinary scenes the
+    // packet and slot list stay pinned until all distinct owners commit.
+    if(n && bodyBlock && !sceneBodies.deviceMotion()) commitPending=true;
+    else if(n) sceneBodies.publish([&](PxU32 i,PxU32 node,const TgsBodySim& body) {
         prefetchBody(sim,slots,i,total,false);
         commitBody(bodyAt(sim,node),body);
     });
     reportsReady=n && reportAccelerations;
     return true;
 }
+}
+
+bool scheduleRigidUpdate(Dy::Context& dynamics,PxLightCpuTask& postPartitioning,PxBaseTask& postSolver,float dt,const PxVec3& gravity)
+{
+    return static_cast<SceneDynamics&>(dynamics).schedule(postPartitioning,postSolver,dt,gravity);
 }
 
 void invalidateShape(Dy::Context& dynamics,PxU32 id)

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "NpScene.h"
+#include "PxsSimpleIslandManager.h"
 #include "ScBodyCore.h"
 #include "NpCheck.h"
 #include "SceneContactRead.h"
@@ -40,7 +41,7 @@ bool SceneContactRead::nextFrame(PxU32 count)
 // Capture addresses while the narrow phase binds its host mirrors. Manager
 // removal can reorder this table before fetchResults returns. No contact
 // payload, force or pair compaction is computed on the host here.
-bool SceneContactRead::capture(const PartitionBucket& bucket,PxU32 index,bool mesh,bool modified,
+bool SceneContactRead::capture(IG::SimpleIslandManager& islands,const PartitionBucket& bucket,PxU32 index,bool mesh,bool modified,
                                const Buffer& reports,const Buffer& impulses)
 {
     Job& j=jobs[index];
@@ -70,14 +71,30 @@ bool SceneContactRead::capture(const PartitionBucket& bucket,PxU32 index,bool me
     j.ref1=u.mTransformCache1;
     j.counts=n|(k<<16);
     j.flags=PxU32(modified)|(PxU32(mesh)<<1);
-    for(PxU32 s=0;s<2;s++)
+    j.actors[0]=PxU64(size_t(pair.actor[0]));
+    j.actors[1]=PxU64(size_t(pair.actor[1]));
+    // ShapeInteraction registers the island endpoints in work-unit order.
+    // Use only a live edge still owned by this manager. Preserve the full
+    // node index, including link bits. Special/unconnected pairs may have
+    // no binding and must continue to use the core lookup.
+    const auto& graph=islands.getAccurateIslandSim().mCpuData;
+    const auto edge=u.mEdgeIndex;
+    const bool linked=!(u.mFlags&(U::eARTICULATION_BODY0|U::eARTICULATION_BODY1)) &&
+                      PxU64(edge)*2+1<graph.mEdgeNodeIndices.size() &&
+                      islands.getContactManager(edge)==bucket.managers[index];
+    for(PxU32 side=0;side<2;++side)
     {
-        j.actors[s]=PxU64(size_t(pair.actor[s]));
-        // Shape-to-body mappings contain the island node plus link bits.
-        // The Direct API articulation index is a separate remap table.
-        const auto* core=s?u.mRigidCore1:u.mRigidCore0;
-        j.nodes[s]=dynamic[s] ? Sc::BodyCore::getCore(*static_cast<const PxsBodyCore*>(core)).getInternalIslandNodeIndex().getInd()
-                              : PxNodeIndex().getInd();
+        if(!dynamic[side]) j.nodes[side]=PxNodeIndex().getInd();
+        else
+        {
+            const auto id=linked ? graph.mEdgeNodeIndices[2*edge+side] : PxNodeIndex();
+            if(id.isValid()) j.nodes[side]=id.getInd();
+            else
+            {
+                const auto* core=side ? u.mRigidCore1 : u.mRigidCore0;
+                j.nodes[side]=Sc::BodyCore::getCore(*static_cast<const PxsBodyCore*>(core)).getInternalIslandNodeIndex().getInd();
+            }
+        }
     }
     hasModified|=modified;
     return true;

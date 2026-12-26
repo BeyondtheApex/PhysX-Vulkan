@@ -155,6 +155,25 @@ bool SceneShapes::describe(PxU32 id,PxU32 node,const PxsShapeCore& shape)
     return append(descriptors,info) && append(edited,id);
 }
 
+PxU32 SceneShapes::singleElement(const PxsRigidBody& rigid)
+{
+    const auto& body=*reinterpret_cast<const Sc::BodySim*>(reinterpret_cast<const PxU8*>(&rigid)-Sc::BodySim::getRigidBodyOffset());
+    if(body.getNbElements()!=1) return PX_MAX_U32;
+    const auto& shape=*static_cast<const Sc::ShapeSim*>(body.getElements()[0]);
+    if(!(shape.getFlags() & PxU32(PxShapeFlag::eSIMULATION_SHAPE|PxShapeFlag::eTRIGGER_SHAPE|PxShapeFlag::eSCENE_QUERY_SHAPE))) return PX_MAX_U32;
+    return shape.getElementID();
+}
+
+bool SceneShapes::collectSingle(PxU32 id,PxU32 node)
+{
+    if(id>=owners.size() || owners[id].node!=node || id>=cache.indices.size()) return false;
+    const PxU32 index=cache.indices[id];
+    if(index<cache.active.size() && cache.active[index]==id) return false;
+    if(!append(cache.active,id)) return false;
+    cache.indices[id]=cache.active.size()-1;
+    return true;
+}
+
 bool SceneShapes::collect(const PxsRigidBody& rigid,PxU32 node)
 {
     const auto& body=*reinterpret_cast<const Sc::BodySim*>(reinterpret_cast<const PxU8*>(&rigid)-Sc::BodySim::getRigidBodyOffset());

@@ -6,6 +6,7 @@
 #include "foundation/PxQuat.h"
 #include "DirectMass.h"
 #include "TgsFrame.h"
+#include <cstring>
 
 namespace physx { namespace vk {
 
@@ -203,17 +204,37 @@ public:
     }
     TgsBodySlot* active() { return slots.begin(); }
     bool stage(PxU32 slot,const TgsBodySim& body);
+    // Tasks sample the live SDK records, never a previous-frame actor list.
+    // Writes must have completed before sampling. A recycled or reset node
+    // always takes stage(), as do edits of any bit in the packed record.
+    bool canSample() const { return !kinematic.size() && !needsSeeds() && capacity; }
+    bool unchanged(PxU32 node,const TgsBodySim& current) const
+    {
+        return node<known.size() && known[node]==Resident && !std::memcmp(&mirror[node],&current,sizeof(current));
+    }
+    bool stageUnchanged(PxU32 slot)
+    {
+        if(slot!=start+staged || slot>=slots.size()) return false;
+        auto& header=slots[slot];
+        if(header.node>=capacity || known[header.node]!=Resident) return false;
+        header.reserved=2*slots.size()+rows;
+        header.bodyFlags=0;
+        known[header.node]=Staged;
+        ++staged;
+        return true;
+    }
     bool upload(VkCommandBuffer target);
     void download(VkCommandBuffer target,float dt);
     // Publish each ordinary SDK body while its mirror rows are hot.
     // Called only after the entire submission has passed validation.
-    template<class Commit> void publish(Commit commit)
+    template<bool serial,class Commit> void publishRange(PxU32 first,PxU32 end,Commit commit)
     {
+        PX_ASSERT(first>=start && end<=slots.size() && (serial || !kinematic.size()));
         const auto* results=static_cast<const Result*>(packet.mapped);
-        for(PxU32 i=start;i<slots.size();++i)
+        for(PxU32 i=first;i<end;++i)
         {
             const PxU32 node=slots[i].node;
-            if(kinematic.size()) kinematic.erase(node);
+            if(serial && kinematic.size()) kinematic.erase(node);
             if(deviceMotion())
             {
                 known[node]=Resident;
@@ -234,6 +255,11 @@ public:
             known[node]=Resident;
             commit(i,node,body);
         }
+    }
+    void finishRanges() { finishPublish(); }
+    template<class Commit> void publish(Commit commit)
+    {
+        publishRange<true>(start,slots.size(),commit);
         finishPublish();
     }
     void publish() { publish([](PxU32,PxU32,const TgsBodySim&){}); }
