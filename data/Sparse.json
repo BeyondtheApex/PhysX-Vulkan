@@ -1,0 +1,7050 @@
+{
+ "sparse59": {
+  "settings": {
+   "mode": "time",
+   "suite": "quick",
+   "cases": [
+    "animstack:32749:tgs",
+    "animstack:32749",
+    "stack:32749:tgs",
+    "stack:32749",
+    "animstack:8701",
+    "stack:8701"
+   ],
+   "backends": [
+    "cuda",
+    "frame37",
+    "merge57",
+    "sparse59"
+   ],
+   "warmup": 48,
+   "frames": 64,
+   "rounds": 6
+  },
+  "executable_sha256": {
+   "cuda/Animation.ptx": "4f7f7c561f8aa3c8ce38c7fec26592556e235cc05b1aded884da7706f85c9129",
+   "cuda/AnimationBench.exe": "a74907cb3d388ab560b1039da27bccd4dea4e3ffaa584c7c850477203fce3bc3",
+   "cuda/PhysXCommon_64.dll": "35f3ce0377891b1642ee2e4a42487e5d05a7afa931fc936c629526635e0df00a",
+   "cuda/PhysXCooking_64.dll": "c9f6493c36ace3640c5a804d3a15d3ca5baf1302ad4d554f6e94d50dfb2c7bcb",
+   "cuda/PhysXFoundation_64.dll": "19d66bf8fb11288365bb0eae6ed57674d2b8652f92d31dba8a5e342ae2edaf75",
+   "cuda/PhysXGpu.dll": "e1644b94ece17fd905ee25e7d99724096738b317907f316366d3c38016ce2e04",
+   "cuda/PhysX_64.dll": "e53c7b2ec7a2409f6fa2fed674a095cd16dc427e84b55249449b68d70e4030a0",
+   "cuda/RigidBench.exe": "b16e0716d004f1096d2426d26d6c763aa1701e67bd32f3b7872f32febebd69d9",
+   "frame37/Animation.spv": "859d6a273b244b71327ee58df1a8147e43659cfa30a1c1d519d741263f733a60",
+   "frame37/AnimationBench.exe": "40a2f87998aba2836bdc6178005b1bee1f20453103ccb9c56b04c2b1164cccda",
+   "frame37/PhysXCommon_64.dll": "92cb2dc52091b208d6f79df153ad11dbd6bfae699182fa5f2ce14e0d36316846",
+   "frame37/PhysXCooking_64.dll": "794765aadc477d63625a58feadbae38003f1ea7cbfd68f8635e174da31517405",
+   "frame37/PhysXFoundation_64.dll": "cd6ef58c7a6c694eb2dbcf34607a599fdc5b07609edab174915dcb080cdb9ade",
+   "frame37/PhysX_64.dll": "8e2736446d8a48d6aed7081fb72920a302fe4831e4233f76f20de891ce6df653",
+   "frame37/RigidBench.exe": "f8eef4931124ed2d531e0c8b19e9338f46ef818e94f5d64dcfff32ad8d65a535",
+   "merge57/Animation.spv": "859d6a273b244b71327ee58df1a8147e43659cfa30a1c1d519d741263f733a60",
+   "merge57/AnimationBench.exe": "40a2f87998aba2836bdc6178005b1bee1f20453103ccb9c56b04c2b1164cccda",
+   "merge57/PhysXCommon_64.dll": "a17a96f1fa3310a8566dac14c1e2175c0189a5e0eab5594aacbc9c362639c0eb",
+   "merge57/PhysXCooking_64.dll": "5afbf2ea23fe8e51d1ea08f6226770b7fbed3a68698ad9497760c3f6c02d3bab",
+   "merge57/PhysXFoundation_64.dll": "7f7f2513143351eabc4223c8543a48e0cb599c304b82673b48cbe74f13b1a141",
+   "merge57/PhysX_64.dll": "3f1d0cf827678439258603b3b46bdbea889b279910c1f7f4a743c45ad70dcca0",
+   "merge57/RigidBench.exe": "f8eef4931124ed2d531e0c8b19e9338f46ef818e94f5d64dcfff32ad8d65a535",
+   "sparse59/Animation.spv": "859d6a273b244b71327ee58df1a8147e43659cfa30a1c1d519d741263f733a60",
+   "sparse59/AnimationBench.exe": "40a2f87998aba2836bdc6178005b1bee1f20453103ccb9c56b04c2b1164cccda",
+   "sparse59/PhysXCommon_64.dll": "a17a96f1fa3310a8566dac14c1e2175c0189a5e0eab5594aacbc9c362639c0eb",
+   "sparse59/PhysXCooking_64.dll": "5afbf2ea23fe8e51d1ea08f6226770b7fbed3a68698ad9497760c3f6c02d3bab",
+   "sparse59/PhysXFoundation_64.dll": "7f7f2513143351eabc4223c8543a48e0cb599c304b82673b48cbe74f13b1a141",
+   "sparse59/PhysX_64.dll": "ce59f0ac2204917280988f4685a29b58863ec9975489501f3ead4eb86645b795",
+   "sparse59/RigidBench.exe": "f8eef4931124ed2d531e0c8b19e9338f46ef818e94f5d64dcfff32ad8d65a535"
+  },
+  "runs": [
+   {
+    "backend": "cuda",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "e9eee568b9414dfa3cb5af0f027f1349f55f2daccb0be6c9d965b620459f8f59",
+    "metrics": {
+     "cpu_us": 4638.7,
+     "first_us": 6847.6,
+     "setup_us": 403518.6,
+     "cpu_cycles": 11537161.0,
+     "mean_us": 3564.0796875,
+     "sd_us": 330.10251825175817,
+     "fps": 280.5773404863019,
+     "p50_us": 3462.2,
+     "p95_us": 4348.5,
+     "p99_us": 4978.9
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826083",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.05928383e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "04fec235f7e2a7b31d6b5e378ee3d59f90f60094083a64d6b531edfb26274735",
+    "metrics": {
+     "cpu_us": 6835.9,
+     "first_us": 14946.0,
+     "setup_us": 701521.1,
+     "cpu_cycles": 16195141.6,
+     "mean_us": 8633.1078125,
+     "sd_us": 569.8309306015381,
+     "fps": 115.8331416355169,
+     "p50_us": 8445.4,
+     "p95_us": 9723.1,
+     "p99_us": 10543.8
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826064",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.15304594e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "3d086ff2e162f7a033da693bd76da0fd1c7e0214be9ba6f00848701a285ad1c6",
+    "metrics": {
+     "cpu_us": 4150.4,
+     "first_us": 14807.2,
+     "setup_us": 665458.8,
+     "cpu_cycles": 14744882.1,
+     "mean_us": 8103.1140625,
+     "sd_us": 578.3303040508047,
+     "fps": 123.40934513409486,
+     "p50_us": 7916.1,
+     "p95_us": 9006.4,
+     "p99_us": 11209.7
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826064",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.15304594e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "b3b493eb4b795016a45a97da588b9f4db80bf9a1e7a7936725b82a894794b8cf",
+    "metrics": {
+     "cpu_us": 2929.7,
+     "first_us": 14981.4,
+     "setup_us": 705037.5,
+     "cpu_cycles": 8502578.1,
+     "mean_us": 5740.63125,
+     "sd_us": 439.5303458931334,
+     "fps": 174.19687077096268,
+     "p50_us": 5521.2,
+     "p95_us": 6739.3,
+     "p99_us": 6906.6
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826064",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.15304594e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "c6e7466eb600ccdadf5e66339d23f5768cb24cfb504e16b42a2f257813f6f4a1",
+    "metrics": {
+     "cpu_us": 1953.1,
+     "first_us": 15347.9,
+     "setup_us": 646700.9,
+     "cpu_cycles": 8488835.9,
+     "mean_us": 5825.0828125,
+     "sd_us": 523.6099441481606,
+     "fps": 171.67137913543613,
+     "p50_us": 5610.9,
+     "p95_us": 6694.9,
+     "p99_us": 7749.3
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826064",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.15304594e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "c6b690a97d33fa2743fa1520651e376c0aeee7562f2a8ea37f2b8d9e07385232",
+    "metrics": {
+     "cpu_us": 4394.5,
+     "first_us": 15543.5,
+     "setup_us": 655361.4,
+     "cpu_cycles": 15234495.6,
+     "mean_us": 8543.0703125,
+     "sd_us": 534.3053319146295,
+     "fps": 117.05393534416143,
+     "p50_us": 8374.5,
+     "p95_us": 9637.4,
+     "p99_us": 10237.6
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826064",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.15304594e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "b0c68656b051d0a7048fb614b2bddd6295e8324443ac4a43abaa06ac903d0f14",
+    "metrics": {
+     "cpu_us": 6103.5,
+     "first_us": 15536.2,
+     "setup_us": 642925.4,
+     "cpu_cycles": 15594704.2,
+     "mean_us": 8661.9265625,
+     "sd_us": 651.4960481082626,
+     "fps": 115.44775781513674,
+     "p50_us": 8502.6,
+     "p95_us": 9888.9,
+     "p99_us": 10760.2
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826064",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.15304594e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "5dc7da64017db3877c0b441d13458cbb91fbee9caabaa6a00b3d724879a5d7dc",
+    "metrics": {
+     "cpu_us": 3662.1,
+     "first_us": 6207.1,
+     "setup_us": 277678.8,
+     "cpu_cycles": 12003885.8,
+     "mean_us": 3769.96875,
+     "sd_us": 372.7647255118669,
+     "fps": 265.25418811495456,
+     "p50_us": 3642.8,
+     "p95_us": 4540.1,
+     "p99_us": 5300.2
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826083",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.05928383e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "0983f7761af083b2e192762b87fd3473da093bbe2e469b90b49e1750ca2092b5",
+    "metrics": {
+     "cpu_us": 3662.1,
+     "first_us": 6951.0,
+     "setup_us": 264490.2,
+     "cpu_cycles": 11987098.3,
+     "mean_us": 3741.25,
+     "sd_us": 389.83321072928095,
+     "fps": 267.2903441363181,
+     "p50_us": 3620.7,
+     "p95_us": 4591.5,
+     "p99_us": 4841.5
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826083",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.05928383e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "95dd68f0f6de1f64a82597baa6aed8fd371c67c8a17523b7dff236488327f8dd",
+    "metrics": {
+     "cpu_us": 6347.7,
+     "first_us": 14621.1,
+     "setup_us": 656709.9,
+     "cpu_cycles": 15601935.4,
+     "mean_us": 8770.7,
+     "sd_us": 551.7371370838654,
+     "fps": 114.01598504110275,
+     "p50_us": 8693.6,
+     "p95_us": 9797.0,
+     "p99_us": 10861.0
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826064",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.15304594e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "3080b62ac55da755139550781008f4f77850555507b9e09f6bf014ffdbdcd241",
+    "metrics": {
+     "cpu_us": 5615.2,
+     "first_us": 16460.0,
+     "setup_us": 670274.5,
+     "cpu_cycles": 15225281.3,
+     "mean_us": 8365.878125,
+     "sd_us": 512.9093388055869,
+     "fps": 119.53317811452101,
+     "p50_us": 8294.1,
+     "p95_us": 9388.2,
+     "p99_us": 9657.3
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826064",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.15304594e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "84657038531d4b26adbdce10542a6d1cfc0dafcbc6e546ae8515402388c753b3",
+    "metrics": {
+     "cpu_us": 4882.8,
+     "first_us": 16372.3,
+     "setup_us": 667842.9,
+     "cpu_cycles": 9130417.3,
+     "mean_us": 6160.6359375,
+     "sd_us": 541.4232365278074,
+     "fps": 162.32090487817436,
+     "p50_us": 6138.2,
+     "p95_us": 7159.8,
+     "p99_us": 7718.8
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826064",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.15304594e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "bd7c71ca182def10026794ed852a002a9e4b75d64572342dd25fbe5de5f2d3e9",
+    "metrics": {
+     "cpu_us": 3173.8,
+     "first_us": 16512.6,
+     "setup_us": 657695.0,
+     "cpu_cycles": 8816613.8,
+     "mean_us": 6015.9140625,
+     "sd_us": 660.8844828303929,
+     "fps": 166.2257787612803,
+     "p50_us": 5930.5,
+     "p95_us": 7309.2,
+     "p99_us": 8437.3
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826064",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.15304594e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "8f3680b612ff617e165b2658805f5b138d0be2ad695d68351ed0f8fc621fff89",
+    "metrics": {
+     "cpu_us": 5615.2,
+     "first_us": 15430.5,
+     "setup_us": 664696.7,
+     "cpu_cycles": 15183653.2,
+     "mean_us": 8457.56875,
+     "sd_us": 557.9869871004498,
+     "fps": 118.23728893720195,
+     "p50_us": 8384.8,
+     "p95_us": 9563.1,
+     "p99_us": 10064.1
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826064",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.15304594e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "68f43c825b73d5f8434f1cbef4fed91a1f1b67da869a3f913d39ce7b6d2f1195",
+    "metrics": {
+     "cpu_us": 5859.4,
+     "first_us": 15429.7,
+     "setup_us": 648755.4,
+     "cpu_cycles": 15832169.7,
+     "mean_us": 8772.4953125,
+     "sd_us": 501.9686498644884,
+     "fps": 113.99265139248259,
+     "p50_us": 8683.5,
+     "p95_us": 9679.7,
+     "p99_us": 10689.8
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826064",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.15304594e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "02a0d9157a466d525ef29b58e3a044b755d5d4c3de741a55405781a9279ba84c",
+    "metrics": {
+     "cpu_us": 4882.8,
+     "first_us": 6470.7,
+     "setup_us": 260712.4,
+     "cpu_cycles": 11977751.2,
+     "mean_us": 3656.2015625,
+     "sd_us": 368.9798137653449,
+     "fps": 273.50789689948886,
+     "p50_us": 3490.5,
+     "p95_us": 4368.3,
+     "p99_us": 4843.0
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826083",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.05928383e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "9cfec04820fd0ada1e9666b8e3195d1a8bee1bcffd6d26a068dba6357872e75d",
+    "metrics": {
+     "cpu_us": 4150.4,
+     "first_us": 7320.0,
+     "setup_us": 264981.0,
+     "cpu_cycles": 11688513.6,
+     "mean_us": 3613.1578125,
+     "sd_us": 408.4716934059995,
+     "fps": 276.76621168896145,
+     "p50_us": 3443.6,
+     "p95_us": 4348.1,
+     "p99_us": 5248.4
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826083",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.05928383e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "2314aa089ca22c729c43243826c39fd6e9aec027aad30439ab6fde52dc25278f",
+    "metrics": {
+     "cpu_us": 6103.5,
+     "first_us": 13889.1,
+     "setup_us": 652941.3,
+     "cpu_cycles": 15960972.1,
+     "mean_us": 8942.2578125,
+     "sd_us": 706.7331234288264,
+     "fps": 111.82858076426098,
+     "p50_us": 8730.0,
+     "p95_us": 10345.4,
+     "p99_us": 11771.0
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826064",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.15304594e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "ff193f6bef1266068e06e5d837da51daff8793328d1ab4f82a1ed037ade01df9",
+    "metrics": {
+     "cpu_us": 5859.4,
+     "first_us": 14981.0,
+     "setup_us": 652374.1,
+     "cpu_cycles": 15573703.3,
+     "mean_us": 8599.1515625,
+     "sd_us": 767.0315759048376,
+     "fps": 116.29054247175912,
+     "p50_us": 8421.6,
+     "p95_us": 10129.1,
+     "p99_us": 11083.7
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826064",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.15304594e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "f20a5024e04ff9dfb9c476662a406333754f62f551400e0dfa282ff2622d2f9a",
+    "metrics": {
+     "cpu_us": 2441.4,
+     "first_us": 14877.8,
+     "setup_us": 639982.8,
+     "cpu_cycles": 8454061.6,
+     "mean_us": 5688.275,
+     "sd_us": 402.17740721601956,
+     "fps": 175.8002206292769,
+     "p50_us": 5549.6,
+     "p95_us": 6323.3,
+     "p99_us": 6910.1
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826064",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.15304594e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "516a41094c7cde21cf737dac0795c425f1ae83c5c9233e88c6de83d76e784f41",
+    "metrics": {
+     "cpu_us": 3662.1,
+     "first_us": 16077.2,
+     "setup_us": 647766.5,
+     "cpu_cycles": 8396344.2,
+     "mean_us": 5761.3890625,
+     "sd_us": 642.4902594390993,
+     "fps": 173.5692537254335,
+     "p50_us": 5528.5,
+     "p95_us": 6694.9,
+     "p99_us": 8927.7
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826064",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.15304594e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "437471a7f83d169ce168e00f221c7002f9b392e60403503ae3795226fa55b9b6",
+    "metrics": {
+     "cpu_us": 6347.7,
+     "first_us": 15526.9,
+     "setup_us": 643551.3,
+     "cpu_cycles": 14741170.7,
+     "mean_us": 8029.178125,
+     "sd_us": 412.47734235832195,
+     "fps": 124.54574857249165,
+     "p50_us": 7913.8,
+     "p95_us": 8696.4,
+     "p99_us": 9841.9
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826064",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.15304594e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "e5e04556e965fb8a13dcdc7d5e019ca874dabe4a6c2f409f0d95114dc36d46e3",
+    "metrics": {
+     "cpu_us": 6591.8,
+     "first_us": 15557.8,
+     "setup_us": 660994.6,
+     "cpu_cycles": 16149087.1,
+     "mean_us": 8877.7265625,
+     "sd_us": 740.5757298468426,
+     "fps": 112.64145082188658,
+     "p50_us": 8619.1,
+     "p95_us": 10335.7,
+     "p99_us": 11089.4
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826064",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.15304594e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "79292c22daa1b0b69efe50a813fe15186c3614129d28cee5e63fc6b2a7707f17",
+    "metrics": {
+     "cpu_us": 2441.4,
+     "first_us": 6423.8,
+     "setup_us": 259040.8,
+     "cpu_cycles": 11686170.8,
+     "mean_us": 3639.69375,
+     "sd_us": 423.5241931087733,
+     "fps": 274.74839057544335,
+     "p50_us": 3469.3,
+     "p95_us": 4845.2,
+     "p99_us": 5140.5
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.194819033",
+     "maxY": "3.05613232",
+     "sumY": "29937.826083",
+     "lowestY": "0.194729894",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.05928383e-06",
+     "max_det_error": "1.04590559e-06",
+     "min_support_m": "0.00498179061413",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "101c4e0f3614b72f63381b20776e267b859a0f3a64edc7248a4b7e084c236114",
+    "metrics": {
+     "cpu_us": 3662.1,
+     "first_us": 6027.6,
+     "setup_us": 265928.2,
+     "cpu_cycles": 11205995.4,
+     "mean_us": 3532.153125,
+     "sd_us": 435.14405444086486,
+     "fps": 283.11343382090774,
+     "p50_us": 3371.1,
+     "p95_us": 4431.4,
+     "p99_us": 5348.7
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9773889",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "9.71415706e-07",
+     "max_det_error": "9.71060008e-07",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "b16b0dc61a340ac69e98f06a7040d4d42d2dccbaf38af98a04075d44f05e8f32",
+    "metrics": {
+     "cpu_us": 5127.0,
+     "first_us": 15486.0,
+     "setup_us": 644708.9,
+     "cpu_cycles": 16112854.1,
+     "mean_us": 8454.25625,
+     "sd_us": 563.5301899285765,
+     "fps": 118.2836160188544,
+     "p50_us": 8354.2,
+     "p95_us": 9761.3,
+     "p99_us": 10140.9
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9774066",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.16604173e-06",
+     "max_det_error": "1.05261808e-06",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "ff22ce2ddec42394c5da7212e495f6c86bcf7773e513c95594c4bbf9c4331c74",
+    "metrics": {
+     "cpu_us": 5127.0,
+     "first_us": 15398.5,
+     "setup_us": 643772.3,
+     "cpu_cycles": 14919177.8,
+     "mean_us": 8267.9453125,
+     "sd_us": 486.7967703292897,
+     "fps": 120.94903415581827,
+     "p50_us": 8148.8,
+     "p95_us": 9215.8,
+     "p99_us": 10233.0
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9774066",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.16604173e-06",
+     "max_det_error": "1.05261808e-06",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "d6ab53dc90aa2e33f3d2df15481b8629a0f09d3a0b864ff15811fe67c47cf2aa",
+    "metrics": {
+     "cpu_us": 2441.4,
+     "first_us": 14756.9,
+     "setup_us": 640484.4,
+     "cpu_cycles": 8453455.1,
+     "mean_us": 5601.3703125,
+     "sd_us": 394.5346997095469,
+     "fps": 178.52774307179854,
+     "p50_us": 5445.8,
+     "p95_us": 6358.6,
+     "p99_us": 6717.3
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9774066",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.16604173e-06",
+     "max_det_error": "1.05261808e-06",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "b36ed122f6faa91f87ab2f98b145189d9edf73e1c198fdb04cafb1acdf02d293",
+    "metrics": {
+     "cpu_us": 2441.4,
+     "first_us": 14876.1,
+     "setup_us": 647550.8,
+     "cpu_cycles": 8516333.7,
+     "mean_us": 5710.6359375,
+     "sd_us": 440.8742909574634,
+     "fps": 175.11184585123098,
+     "p50_us": 5666.5,
+     "p95_us": 6717.3,
+     "p99_us": 6907.0
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9774066",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.16604173e-06",
+     "max_det_error": "1.05261808e-06",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "b104b5faae2de5b6969b7b628fc5273b8abd0375c5c55602527666922860bd6c",
+    "metrics": {
+     "cpu_us": 6591.8,
+     "first_us": 15404.5,
+     "setup_us": 646476.7,
+     "cpu_cycles": 15095602.5,
+     "mean_us": 8326.75,
+     "sd_us": 522.830746095235,
+     "fps": 120.09487495121145,
+     "p50_us": 8232.0,
+     "p95_us": 9429.2,
+     "p99_us": 9812.3
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9774066",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.16604173e-06",
+     "max_det_error": "1.05261808e-06",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "2fe929bbbbb9a39111c8c71431b5aec490d5efaa6301f0123b15debf473f933f",
+    "metrics": {
+     "cpu_us": 4394.5,
+     "first_us": 15637.0,
+     "setup_us": 659242.7,
+     "cpu_cycles": 15860228.1,
+     "mean_us": 8521.60625,
+     "sd_us": 568.5894613743185,
+     "fps": 117.3487686080309,
+     "p50_us": 8426.7,
+     "p95_us": 9655.8,
+     "p99_us": 10507.6
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9774066",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.16604173e-06",
+     "max_det_error": "1.05261808e-06",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "87ac903d79ce3cd13e92c0791a50037a1bccca14c8977d6a72cae9908f015143",
+    "metrics": {
+     "cpu_us": 3662.1,
+     "first_us": 6402.3,
+     "setup_us": 277805.0,
+     "cpu_cycles": 11234304.0,
+     "mean_us": 3401.6703125,
+     "sd_us": 312.6652036722385,
+     "fps": 293.9732273069894,
+     "p50_us": 3265.6,
+     "p95_us": 4083.7,
+     "p99_us": 4280.6
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9773889",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "9.71415706e-07",
+     "max_det_error": "9.71060008e-07",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "dc2a1812d5b5049b9b10b21e71439067760577b6ce65e32b0f7568c28e456d7a",
+    "metrics": {
+     "cpu_us": 4638.7,
+     "first_us": 6067.6,
+     "setup_us": 259805.4,
+     "cpu_cycles": 11540981.9,
+     "mean_us": 3521.821875,
+     "sd_us": 403.49414628217886,
+     "fps": 283.9439459157769,
+     "p50_us": 3319.4,
+     "p95_us": 4281.5,
+     "p99_us": 4892.0
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9773889",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "9.71415706e-07",
+     "max_det_error": "9.71060008e-07",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "e811913d2b2f0e82ee7fd1d2ce3cc412d380611604f45fc0936cf79f6c09a123",
+    "metrics": {
+     "cpu_us": 5615.2,
+     "first_us": 13936.3,
+     "setup_us": 648249.5,
+     "cpu_cycles": 15869137.0,
+     "mean_us": 8648.4046875,
+     "sd_us": 548.6740441252687,
+     "fps": 115.62826164290776,
+     "p50_us": 8508.6,
+     "p95_us": 9500.8,
+     "p99_us": 11202.6
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9774066",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.16604173e-06",
+     "max_det_error": "1.05261808e-06",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "1bbb94b3e57122601590ec30932bf406b6d81aeefc273e75eb503f5144e731b7",
+    "metrics": {
+     "cpu_us": 4882.8,
+     "first_us": 15109.3,
+     "setup_us": 646410.0,
+     "cpu_cycles": 14994631.0,
+     "mean_us": 8452.9546875,
+     "sd_us": 667.7461514606636,
+     "fps": 118.30182900173035,
+     "p50_us": 8231.5,
+     "p95_us": 9646.1,
+     "p99_us": 10122.8
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9774066",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.16604173e-06",
+     "max_det_error": "1.05261808e-06",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "be9dea0ba20b0ea55f0e6cc963b9cecf35c359cdd110d11c68887f29e4630de7",
+    "metrics": {
+     "cpu_us": 3662.1,
+     "first_us": 14604.7,
+     "setup_us": 645661.2,
+     "cpu_cycles": 8882797.8,
+     "mean_us": 5782.15,
+     "sd_us": 455.2875066921999,
+     "fps": 172.94604947986477,
+     "p50_us": 5659.6,
+     "p95_us": 6620.8,
+     "p99_us": 6877.9
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9774066",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.16604173e-06",
+     "max_det_error": "1.05261808e-06",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "fe859c4e477ee03197a118378cd122fb3e61f299f0540fe341678d68f427144f",
+    "metrics": {
+     "cpu_us": 2685.5,
+     "first_us": 15599.1,
+     "setup_us": 648073.3,
+     "cpu_cycles": 8441035.5,
+     "mean_us": 5635.3796875,
+     "sd_us": 414.66428332887847,
+     "fps": 177.45033262233054,
+     "p50_us": 5541.0,
+     "p95_us": 6314.2,
+     "p99_us": 6930.8
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9774066",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.16604173e-06",
+     "max_det_error": "1.05261808e-06",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "483c8841e6e0db74346ddef8c20e59ff8a0e8a6192c3d04d0c10d432d6c8c7b0",
+    "metrics": {
+     "cpu_us": 5127.0,
+     "first_us": 14803.8,
+     "setup_us": 640217.4,
+     "cpu_cycles": 14896194.3,
+     "mean_us": 8379.2328125,
+     "sd_us": 564.6742689525439,
+     "fps": 119.34266804333406,
+     "p50_us": 8192.4,
+     "p95_us": 9528.3,
+     "p99_us": 10051.5
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9774066",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.16604173e-06",
+     "max_det_error": "1.05261808e-06",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "a317efd527ffdd3af2889c28b5d21c1b6bf395faead47da5842317f52ccc6aaa",
+    "metrics": {
+     "cpu_us": 5615.2,
+     "first_us": 15561.8,
+     "setup_us": 646632.7,
+     "cpu_cycles": 16409600.4,
+     "mean_us": 8864.175,
+     "sd_us": 617.5604198679672,
+     "fps": 112.81365722134322,
+     "p50_us": 8815.3,
+     "p95_us": 9930.2,
+     "p99_us": 10549.4
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9774066",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.16604173e-06",
+     "max_det_error": "1.05261808e-06",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "7decf000c4cb4f9ef344ca3046800c599ad84a31497408371955b90e096e02e7",
+    "metrics": {
+     "cpu_us": 4638.7,
+     "first_us": 6152.4,
+     "setup_us": 272278.4,
+     "cpu_cycles": 11586653.4,
+     "mean_us": 3574.6703125,
+     "sd_us": 418.6216940298273,
+     "fps": 279.74607798184184,
+     "p50_us": 3390.1,
+     "p95_us": 4210.6,
+     "p99_us": 5430.1
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9773889",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "9.71415706e-07",
+     "max_det_error": "9.71060008e-07",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "bfcb34a6064f4b7d4608c1c61749fdf76d85fe8e25f48ed445570cf6a9bb071a",
+    "metrics": {
+     "cpu_us": 4150.4,
+     "first_us": 6147.4,
+     "setup_us": 263181.1,
+     "cpu_cycles": 11249359.3,
+     "mean_us": 3484.44375,
+     "sd_us": 371.30048893845736,
+     "fps": 286.9898531150058,
+     "p50_us": 3372.1,
+     "p95_us": 4420.2,
+     "p99_us": 4568.2
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9773889",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "9.71415706e-07",
+     "max_det_error": "9.71060008e-07",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "7d3db52a2b12fcf5e48881e5e76da19fc9d473185565b604ea08545c4c546a82",
+    "metrics": {
+     "cpu_us": 5371.1,
+     "first_us": 14371.2,
+     "setup_us": 676797.3,
+     "cpu_cycles": 15770900.4,
+     "mean_us": 8616.5671875,
+     "sd_us": 606.273527134898,
+     "fps": 116.05549846471268,
+     "p50_us": 8540.8,
+     "p95_us": 9571.7,
+     "p99_us": 10524.2
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9774066",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.16604173e-06",
+     "max_det_error": "1.05261808e-06",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "ffac74819f7c41e194ced12ff344b1243a0be7925dedc1086227d069b6944c35",
+    "metrics": {
+     "cpu_us": 5859.4,
+     "first_us": 14898.5,
+     "setup_us": 649939.5,
+     "cpu_cycles": 14732189.0,
+     "mean_us": 8294.059375,
+     "sd_us": 606.117232038992,
+     "fps": 120.56822296380051,
+     "p50_us": 8222.9,
+     "p95_us": 9432.5,
+     "p99_us": 9915.4
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9774066",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.16604173e-06",
+     "max_det_error": "1.05261808e-06",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "cb278b45ecc06176e025388fcb68cd0db834a6aa69101a49fb5bdd09fbc8c3a0",
+    "metrics": {
+     "cpu_us": 4394.5,
+     "first_us": 14632.9,
+     "setup_us": 661780.1,
+     "cpu_cycles": 8617355.8,
+     "mean_us": 5734.0640625,
+     "sd_us": 545.8459181534164,
+     "fps": 174.3963773512515,
+     "p50_us": 5559.9,
+     "p95_us": 6820.7,
+     "p99_us": 7196.3
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9774066",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.16604173e-06",
+     "max_det_error": "1.05261808e-06",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "2fa8c22b9be594ca3c8169649a1abc4c2278e71915131cde0bdf7a8e223af5a3",
+    "metrics": {
+     "cpu_us": 1953.1,
+     "first_us": 14969.8,
+     "setup_us": 643117.6,
+     "cpu_cycles": 8730651.3,
+     "mean_us": 5697.3734375,
+     "sd_us": 508.27572648925855,
+     "fps": 175.51947594272468,
+     "p50_us": 5568.7,
+     "p95_us": 6748.3,
+     "p99_us": 7558.7
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9774066",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.16604173e-06",
+     "max_det_error": "1.05261808e-06",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "ff2caf061a1fb6ddab7ae1a0224a230e6c1dd5d8b74054432b1b08e44943816d",
+    "metrics": {
+     "cpu_us": 5371.1,
+     "first_us": 15058.5,
+     "setup_us": 647242.4,
+     "cpu_cycles": 15212277.3,
+     "mean_us": 8448.34375,
+     "sd_us": 589.5995921160711,
+     "fps": 118.366395780238,
+     "p50_us": 8278.4,
+     "p95_us": 9442.7,
+     "p99_us": 10701.8
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9774066",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.16604173e-06",
+     "max_det_error": "1.05261808e-06",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "c194d915a0e0d7475b786f94b8e6f62e9f23ca37a81525a4db58c6f003769564",
+    "metrics": {
+     "cpu_us": 5615.2,
+     "first_us": 14395.4,
+     "setup_us": 649175.4,
+     "cpu_cycles": 16155287.6,
+     "mean_us": 8901.240625,
+     "sd_us": 660.7098700731733,
+     "fps": 112.34389026529658,
+     "p50_us": 8736.8,
+     "p95_us": 10296.2,
+     "p99_us": 10919.2
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9774066",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "1.16604173e-06",
+     "max_det_error": "1.05261808e-06",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "animstack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "a7129a8be6781211713a66caaba716b044f1fd204afc5e7154505c53d9abe0fb",
+    "metrics": {
+     "cpu_us": 3906.2,
+     "first_us": 6842.9,
+     "setup_us": 262280.0,
+     "cpu_cycles": 10880096.1,
+     "mean_us": 3506.9890625,
+     "sd_us": 386.5786793773308,
+     "fps": 285.1448870180216,
+     "p50_us": 3363.5,
+     "p95_us": 4450.1,
+     "p99_us": 4830.1
+    },
+    "state": {
+     "bodies": "32749",
+     "slots": "3",
+     "batch_limit": "42",
+     "batches": "4",
+     "checked_requests": "112",
+     "checked_matrices": "3667888",
+     "pose_B": "916972",
+     "matrix_B": "1571952",
+     "validation_download_B": "176059072",
+     "steps": "113",
+     "minY": "0.19436188",
+     "maxY": "3.04970288",
+     "sumY": "29882.9773889",
+     "lowestY": "0.194012314",
+     "highestY": "3.12037683",
+     "max_orth_error": "9.71415706e-07",
+     "max_det_error": "9.71060008e-07",
+     "min_support_m": "0.00476538105011",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "e4fb5b453786781d8309dd815dbddba509395da46a4fac1fe501878d10300718",
+    "metrics": {
+     "cpu_us": 4394.5,
+     "first_us": 52682.8,
+     "setup_us": 193668.5,
+     "cpu_cycles": 10114399.2,
+     "mean_us": 3466.203125,
+     "sd_us": 340.4431220706836,
+     "fps": 288.50011494926457,
+     "p50_us": 3342.2,
+     "p95_us": 4099.3,
+     "p99_us": 4644.1
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595275",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.05465",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "6e7373779a806dee1d14f5427b8db556dd19774d361e23de4adc9aa269eaf0dc",
+    "metrics": {
+     "cpu_us": 4882.8,
+     "first_us": 142803.7,
+     "setup_us": 486546.5,
+     "cpu_cycles": 14478883.5,
+     "mean_us": 6432.96875,
+     "sd_us": 1407.9979139139155,
+     "fps": 155.44922396832723,
+     "p50_us": 6634.7,
+     "p95_us": 8327.5,
+     "p99_us": 9375.8
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595082",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.054375",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "e6e26f6c0e9203c9e549acbbde147cad7257d8e8362e1772395444d48f37217d",
+    "metrics": {
+     "cpu_us": 6835.9,
+     "first_us": 153371.3,
+     "setup_us": 496435.9,
+     "cpu_cycles": 14775334.5,
+     "mean_us": 6495.8671875,
+     "sd_us": 1391.8229524456729,
+     "fps": 153.94403412746806,
+     "p50_us": 6655.0,
+     "p95_us": 8441.2,
+     "p99_us": 9124.9
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595082",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.054375",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "e89e31dd75a45f931b8157061a62adae1dcda8004c6ac8d36a1b2097f1d03346",
+    "metrics": {
+     "cpu_us": 5371.1,
+     "first_us": 145669.8,
+     "setup_us": 490579.3,
+     "cpu_cycles": 14079117.2,
+     "mean_us": 6405.725,
+     "sd_us": 1633.8606032760263,
+     "fps": 156.11035440953208,
+     "p50_us": 6822.8,
+     "p95_us": 8881.3,
+     "p99_us": 9368.6
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595082",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.054375",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "c5ce5207d5fbfb8b53f66485308fb6f19029a0aaabd50e0e3951103c68558905",
+    "metrics": {
+     "cpu_us": 5615.2,
+     "first_us": 150208.9,
+     "setup_us": 492251.7,
+     "cpu_cycles": 13775016.3,
+     "mean_us": 6203.4984375,
+     "sd_us": 1586.333202752123,
+     "fps": 161.1993635647627,
+     "p50_us": 6560.4,
+     "p95_us": 8057.3,
+     "p99_us": 8892.4
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595082",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.054375",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "e726bd3c742fb22bce65f4930c7eae3a1878bb6c2f1fa4c93fb077f221dddbf7",
+    "metrics": {
+     "cpu_us": 4638.7,
+     "first_us": 149575.9,
+     "setup_us": 489174.3,
+     "cpu_cycles": 14294251.5,
+     "mean_us": 6387.2375,
+     "sd_us": 1510.5691350344578,
+     "fps": 156.5622070574329,
+     "p50_us": 6302.8,
+     "p95_us": 8528.9,
+     "p99_us": 9018.1
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595082",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.054375",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "1de18fb3143e5594d1de3a48c387f477817f933407657c107961e57843d2bba1",
+    "metrics": {
+     "cpu_us": 5371.1,
+     "first_us": 143534.7,
+     "setup_us": 495969.8,
+     "cpu_cycles": 14354508.2,
+     "mean_us": 6448.234375,
+     "sd_us": 1485.1392823169344,
+     "fps": 155.0812116688919,
+     "p50_us": 6561.8,
+     "p95_us": 8368.7,
+     "p99_us": 9919.6
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595082",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.054375",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "be527312526ff91f866107f75e0d421804b0f832237725915a35f2589314ca00",
+    "metrics": {
+     "cpu_us": 4150.4,
+     "first_us": 54782.4,
+     "setup_us": 195114.0,
+     "cpu_cycles": 10176165.1,
+     "mean_us": 3446.0671875,
+     "sd_us": 368.51493569405,
+     "fps": 290.1858685829816,
+     "p50_us": 3328.3,
+     "p95_us": 4212.8,
+     "p99_us": 4710.4
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595275",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.05465",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "9244351be29a19cca36f1080e650d271fb8715d55519eafee9955ef8c9dd4e35",
+    "metrics": {
+     "cpu_us": 3906.2,
+     "first_us": 54058.0,
+     "setup_us": 193833.3,
+     "cpu_cycles": 9872145.7,
+     "mean_us": 3594.9859375,
+     "sd_us": 363.4561540213566,
+     "fps": 278.16520492300253,
+     "p50_us": 3559.5,
+     "p95_us": 4153.3,
+     "p99_us": 5404.4
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595275",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.05465",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "6ef512d9bd58eaea50cf543ac220c2bb01d4d715cfdb06c65a692d47c350bf6e",
+    "metrics": {
+     "cpu_us": 5371.1,
+     "first_us": 150767.5,
+     "setup_us": 520165.7,
+     "cpu_cycles": 14904419.3,
+     "mean_us": 6518.00625,
+     "sd_us": 1403.819410335937,
+     "fps": 153.42114776278405,
+     "p50_us": 6589.5,
+     "p95_us": 8483.0,
+     "p99_us": 9428.6
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595082",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.054375",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "dd962b7b4ddb2e68adb7621feab5548f1eed364ae0d42eebb309feccefb99ec8",
+    "metrics": {
+     "cpu_us": 5859.4,
+     "first_us": 147960.3,
+     "setup_us": 495888.7,
+     "cpu_cycles": 14804632.8,
+     "mean_us": 6658.2890625,
+     "sd_us": 1565.5126366981588,
+     "fps": 150.18873326363638,
+     "p50_us": 7136.8,
+     "p95_us": 8321.4,
+     "p99_us": 11429.9
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595082",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.054375",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "7a6e875bc921f85a91f4ec9afafcfc5dce9e77bddc8fbd11758b21204b574108",
+    "metrics": {
+     "cpu_us": 6103.5,
+     "first_us": 151538.6,
+     "setup_us": 494098.0,
+     "cpu_cycles": 14047083.3,
+     "mean_us": 6338.4078125,
+     "sd_us": 1708.7413578150777,
+     "fps": 157.76832756451802,
+     "p50_us": 6705.3,
+     "p95_us": 8760.2,
+     "p99_us": 9340.2
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595082",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.054375",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "d0964fc29c2bf6716c6ea6b2fb6120033d5a4de3d98b0b9319b22fe9485b6b0e",
+    "metrics": {
+     "cpu_us": 5127.0,
+     "first_us": 145499.1,
+     "setup_us": 489382.9,
+     "cpu_cycles": 13966724.4,
+     "mean_us": 6277.5484375,
+     "sd_us": 1644.8710686547925,
+     "fps": 159.29785488015202,
+     "p50_us": 6515.0,
+     "p95_us": 8231.9,
+     "p99_us": 9145.1
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595082",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.054375",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "b1830c18da21443e352e1b79c51e3190a6bc7af993fc80d4bc084897bdc817d0",
+    "metrics": {
+     "cpu_us": 6591.8,
+     "first_us": 145512.3,
+     "setup_us": 499483.6,
+     "cpu_cycles": 14554583.0,
+     "mean_us": 6526.1765625,
+     "sd_us": 1453.5471776767115,
+     "fps": 153.2290753128088,
+     "p50_us": 6783.0,
+     "p95_us": 8558.7,
+     "p99_us": 9031.4
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595082",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.054375",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "04d020cd61a58c37f1c5594ac632a66cc5c5b4d7d0303668808d5bf864fff496",
+    "metrics": {
+     "cpu_us": 4638.7,
+     "first_us": 144929.4,
+     "setup_us": 489744.1,
+     "cpu_cycles": 14391968.0,
+     "mean_us": 6442.4609375,
+     "sd_us": 1331.0353342907058,
+     "fps": 155.22018832574412,
+     "p50_us": 6644.1,
+     "p95_us": 8295.0,
+     "p99_us": 8832.5
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595082",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.054375",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "371795c16319a9c885ee1271fcade7bec2dc517e961af36f91820ad28fda8a15",
+    "metrics": {
+     "cpu_us": 3662.1,
+     "first_us": 55690.3,
+     "setup_us": 218035.0,
+     "cpu_cycles": 10094136.8,
+     "mean_us": 3455.9671875,
+     "sd_us": 311.9574780993234,
+     "fps": 289.35459908790006,
+     "p50_us": 3426.3,
+     "p95_us": 4011.9,
+     "p99_us": 4209.7
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595275",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.05465",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "dd62816941b800890588d669ff6b3f7d984ecf2b4fae210ad3f4ccec5dc01cd4",
+    "metrics": {
+     "cpu_us": 4394.5,
+     "first_us": 54630.2,
+     "setup_us": 197263.7,
+     "cpu_cycles": 9970911.1,
+     "mean_us": 3377.0,
+     "sd_us": 289.83839300979434,
+     "fps": 296.12081729345573,
+     "p50_us": 3293.4,
+     "p95_us": 3929.0,
+     "p99_us": 4328.2
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595275",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.05465",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "d1bafc8d101009f4af2ce7c31847e7b84c02123cff6a417a1d19e7268a7d6075",
+    "metrics": {
+     "cpu_us": 5859.4,
+     "first_us": 134938.2,
+     "setup_us": 494693.9,
+     "cpu_cycles": 14485795.8,
+     "mean_us": 6398.5265625,
+     "sd_us": 1377.3881169674667,
+     "fps": 156.28598087889864,
+     "p50_us": 6442.4,
+     "p95_us": 8123.1,
+     "p99_us": 8988.0
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595082",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.054375",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "dceac2c2d16b861ed38890dd5f50ff48fdc8e4f6435e9c4c40490f475786c8ca",
+    "metrics": {
+     "cpu_us": 4882.8,
+     "first_us": 150340.9,
+     "setup_us": 503308.6,
+     "cpu_cycles": 14344942.9,
+     "mean_us": 6463.475,
+     "sd_us": 1407.5762254004221,
+     "fps": 154.71553614735106,
+     "p50_us": 6634.5,
+     "p95_us": 8433.1,
+     "p99_us": 9389.2
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595082",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.054375",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "8e4fb7ed2b831b63938a3b62a03e4670e4dc9d69cafaaf1cb10d67e58e176400",
+    "metrics": {
+     "cpu_us": 3906.2,
+     "first_us": 142404.7,
+     "setup_us": 496621.8,
+     "cpu_cycles": 13850706.2,
+     "mean_us": 6295.2125,
+     "sd_us": 1688.7589158258352,
+     "fps": 158.85087278626418,
+     "p50_us": 6354.1,
+     "p95_us": 8600.1,
+     "p99_us": 9935.2
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595082",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.054375",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "4cce799bc684d2679aa0e6e60e9420920656e8af98cf3fdb6a5ab014dd4bb058",
+    "metrics": {
+     "cpu_us": 5615.2,
+     "first_us": 146285.9,
+     "setup_us": 494232.0,
+     "cpu_cycles": 14716641.1,
+     "mean_us": 6661.053125,
+     "sd_us": 1754.7505893795092,
+     "fps": 150.1264111296215,
+     "p50_us": 7418.6,
+     "p95_us": 8759.2,
+     "p99_us": 10253.7
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595082",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.054375",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "cd67dd340442993ccd1c32215fd00363c9f3390413711ea1775a0b63e4991243",
+    "metrics": {
+     "cpu_us": 5371.1,
+     "first_us": 144624.8,
+     "setup_us": 490041.6,
+     "cpu_cycles": 14600172.1,
+     "mean_us": 6536.2,
+     "sd_us": 1390.6090747402736,
+     "fps": 152.99409442795508,
+     "p50_us": 6787.1,
+     "p95_us": 8301.9,
+     "p99_us": 8993.6
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595082",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.054375",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "eb311dd42d790e569a841f1e7994b21ede46e9c66871dc0ce05fe9af234ef170",
+    "metrics": {
+     "cpu_us": 4394.5,
+     "first_us": 156356.0,
+     "setup_us": 499977.2,
+     "cpu_cycles": 14380268.4,
+     "mean_us": 6447.503125,
+     "sd_us": 1497.5745707610804,
+     "fps": 155.0988003592476,
+     "p50_us": 6716.1,
+     "p95_us": 8427.2,
+     "p99_us": 9344.9
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595082",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.054375",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "tgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "905200b7d57740b7d3922ba6c2f5c5f2bb9cfbb7d5092d69ab00b52cb7bd4927",
+    "metrics": {
+     "cpu_us": 3418.0,
+     "first_us": 56986.9,
+     "setup_us": 200411.9,
+     "cpu_cycles": 9954984.8,
+     "mean_us": 3398.1609375,
+     "sd_us": 290.9189710088895,
+     "fps": 294.27682160801135,
+     "p50_us": 3320.1,
+     "p95_us": 3951.1,
+     "p99_us": 4350.3
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194729894",
+     "maxY": "3.12582684",
+     "sumY": "29937.8595275",
+     "maxSpeed": "0.981000066",
+     "energy": "393516.05465",
+     "peakEnergy": "394329.444469",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "3b1288f669f5c8f5f6583eed2dd83fc4c42abd2723ec5e1dfdce7a3320f01e4a",
+    "metrics": {
+     "cpu_us": 4638.7,
+     "first_us": 52559.4,
+     "setup_us": 200845.2,
+     "cpu_cycles": 11763711.8,
+     "mean_us": 3789.1734375,
+     "sd_us": 422.6516611089842,
+     "fps": 263.90979892959837,
+     "p50_us": 3651.8,
+     "p95_us": 4552.3,
+     "p99_us": 5598.8
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0569645",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.250865",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "c1c22833866417033a8c50e572f28834ad9fd40bad9dad7b50eccc54d55a855d",
+    "metrics": {
+     "cpu_us": 8544.9,
+     "first_us": 138691.3,
+     "setup_us": 486596.4,
+     "cpu_cycles": 23105216.6,
+     "mean_us": 9296.2,
+     "sd_us": 833.0941470281136,
+     "fps": 107.57083539510766,
+     "p50_us": 9345.6,
+     "p95_us": 10290.6,
+     "p99_us": 11794.7
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0572341",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.255459",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "eeb0ec66f5d766a66e6ba231a0ce890dc0b001f30693ec077bc72c08fbae3549",
+    "metrics": {
+     "cpu_us": 8544.9,
+     "first_us": 144890.3,
+     "setup_us": 499579.1,
+     "cpu_cycles": 23332050.0,
+     "mean_us": 9444.7171875,
+     "sd_us": 980.4493595978529,
+     "fps": 105.87929528726293,
+     "p50_us": 9387.0,
+     "p95_us": 10807.0,
+     "p99_us": 11083.7
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0572341",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.255459",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "245ead7c0423664a2565aae4faee98863e6b4a61f7fe90200f0f343cd19dd314",
+    "metrics": {
+     "cpu_us": 9521.5,
+     "first_us": 154776.3,
+     "setup_us": 487133.3,
+     "cpu_cycles": 22938621.6,
+     "mean_us": 9401.8640625,
+     "sd_us": 1079.1360879725719,
+     "fps": 106.36188668038402,
+     "p50_us": 9383.2,
+     "p95_us": 10825.5,
+     "p99_us": 11767.5
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0572341",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.255459",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "66bacda2bc72c69bad8a6029b151d0b48097ced697b848276e65e21ad53f93c2",
+    "metrics": {
+     "cpu_us": 8056.6,
+     "first_us": 144771.8,
+     "setup_us": 500080.5,
+     "cpu_cycles": 23194816.9,
+     "mean_us": 9633.0234375,
+     "sd_us": 997.7694712366847,
+     "fps": 103.80956783590302,
+     "p50_us": 9681.8,
+     "p95_us": 11139.6,
+     "p99_us": 11747.0
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0572341",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.255459",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "37a45557fdf97d5c962760fda471d37b20e704c62b77a696de026b2f719f6699",
+    "metrics": {
+     "cpu_us": 9033.2,
+     "first_us": 142149.1,
+     "setup_us": 491877.3,
+     "cpu_cycles": 22986430.5,
+     "mean_us": 9307.30625,
+     "sd_us": 914.5181136934564,
+     "fps": 107.44247294967865,
+     "p50_us": 9233.0,
+     "p95_us": 10448.1,
+     "p99_us": 11555.4
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0572341",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.255459",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "d172e95bca5d6323fe8f9011681012a3094668224fa0444b9c9752130a8f0b2f",
+    "metrics": {
+     "cpu_us": 9033.2,
+     "first_us": 145645.3,
+     "setup_us": 513301.1,
+     "cpu_cycles": 23030069.1,
+     "mean_us": 9343.4046875,
+     "sd_us": 880.2872298342611,
+     "fps": 107.02736673044271,
+     "p50_us": 9430.8,
+     "p95_us": 10339.0,
+     "p99_us": 10915.5
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0572341",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.255459",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "a48dec09fdbc0235eaddad54f4f6cb71898fd43acb683a763074cab5b33a309c",
+    "metrics": {
+     "cpu_us": 5127.0,
+     "first_us": 51913.0,
+     "setup_us": 206919.1,
+     "cpu_cycles": 11961784.8,
+     "mean_us": 3812.5453125,
+     "sd_us": 425.6469641651721,
+     "fps": 262.29196456271626,
+     "p50_us": 3713.5,
+     "p95_us": 4790.4,
+     "p99_us": 5147.0
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0569645",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.250865",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "9e7f60af4189f73badfd082793b2a4b4586908f3512172d787362f84876e9977",
+    "metrics": {
+     "cpu_us": 4150.4,
+     "first_us": 54337.1,
+     "setup_us": 201273.3,
+     "cpu_cycles": 11639277.5,
+     "mean_us": 3685.3671875,
+     "sd_us": 348.0605218810226,
+     "fps": 271.3433829312293,
+     "p50_us": 3581.3,
+     "p95_us": 4393.2,
+     "p99_us": 4606.6
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0569645",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.250865",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "93f90ed0045c19262cee515bf9acb459d35e324ec3c968be1ea2ba33bb13ff1b",
+    "metrics": {
+     "cpu_us": 9033.2,
+     "first_us": 134928.3,
+     "setup_us": 516733.4,
+     "cpu_cycles": 23192888.7,
+     "mean_us": 9352.009375,
+     "sd_us": 996.1836379589405,
+     "fps": 106.92889195269868,
+     "p50_us": 9390.1,
+     "p95_us": 10620.0,
+     "p99_us": 12054.8
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0572341",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.255459",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "4d09a5dd4331de11f43c2688788e3ece7c59cdf16f6672284ed944d262059292",
+    "metrics": {
+     "cpu_us": 7568.4,
+     "first_us": 147316.3,
+     "setup_us": 486984.8,
+     "cpu_cycles": 23013039.0,
+     "mean_us": 9391.6765625,
+     "sd_us": 1012.5349860841518,
+     "fps": 106.47726136490871,
+     "p50_us": 9455.9,
+     "p95_us": 10583.2,
+     "p99_us": 11681.3
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0572341",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.255459",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "8db41600a6d9398d8eed7eec24a54146802fb8c5cd93545bd1081cc7366e59d3",
+    "metrics": {
+     "cpu_us": 8300.8,
+     "first_us": 151490.5,
+     "setup_us": 491589.7,
+     "cpu_cycles": 23136347.7,
+     "mean_us": 9466.753125,
+     "sd_us": 1009.1939860862897,
+     "fps": 105.63283808037406,
+     "p50_us": 9587.9,
+     "p95_us": 10715.1,
+     "p99_us": 11322.3
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0572341",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.255459",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "e815f6bf26e84233cccc44204cd3802f92d0d693ef50d87ea7f6a410973f31c6",
+    "metrics": {
+     "cpu_us": 7568.4,
+     "first_us": 150580.9,
+     "setup_us": 492403.6,
+     "cpu_cycles": 23187120.7,
+     "mean_us": 9540.88125,
+     "sd_us": 1129.5720916672108,
+     "fps": 104.81212099773278,
+     "p50_us": 9536.0,
+     "p95_us": 11325.7,
+     "p99_us": 12043.2
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0572341",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.255459",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "8cf6c3fbe38b9aa0ba88cbce357f0e31b48e0025dc3800adcc96230e024ff87b",
+    "metrics": {
+     "cpu_us": 9277.3,
+     "first_us": 148329.3,
+     "setup_us": 497332.3,
+     "cpu_cycles": 24345634.9,
+     "mean_us": 9874.7640625,
+     "sd_us": 1548.6520296260055,
+     "fps": 101.26824232667585,
+     "p50_us": 9625.7,
+     "p95_us": 12817.2,
+     "p99_us": 15183.9
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0572341",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.255459",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "f111499a5c5fd076735d640c894ef8547e882f8733a353484d48c3e5cbbe7163",
+    "metrics": {
+     "cpu_us": 9033.2,
+     "first_us": 144787.4,
+     "setup_us": 506807.1,
+     "cpu_cycles": 23206475.9,
+     "mean_us": 9583.3765625,
+     "sd_us": 987.0782279254433,
+     "fps": 104.34735538964689,
+     "p50_us": 9560.3,
+     "p95_us": 10972.8,
+     "p99_us": 11452.6
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0572341",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.255459",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "6d7d4bf4c82f45ec2a41f45a50a292cfbf66c40168b5185cb4a10469b635ba2d",
+    "metrics": {
+     "cpu_us": 4638.7,
+     "first_us": 53818.4,
+     "setup_us": 207772.9,
+     "cpu_cycles": 11616666.9,
+     "mean_us": 3773.146875,
+     "sd_us": 374.2549623789033,
+     "fps": 265.03076427418426,
+     "p50_us": 3653.5,
+     "p95_us": 4713.8,
+     "p99_us": 5014.7
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0569645",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.250865",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "747b3441c1f9e541c9704b5e5e4e71c7e969a4547a3077c8a248a4245b35315f",
+    "metrics": {
+     "cpu_us": 5127.0,
+     "first_us": 52837.0,
+     "setup_us": 199042.1,
+     "cpu_cycles": 12121782.9,
+     "mean_us": 3834.3078125,
+     "sd_us": 432.15082339122625,
+     "fps": 260.80326590889734,
+     "p50_us": 3717.1,
+     "p95_us": 4608.0,
+     "p99_us": 5188.7
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0569645",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.250865",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "32aae8899d3516f8022732cabeabaa168b57abdf87f0b2b093743150d790f417",
+    "metrics": {
+     "cpu_us": 8789.1,
+     "first_us": 139859.9,
+     "setup_us": 492526.6,
+     "cpu_cycles": 22801434.5,
+     "mean_us": 9223.1359375,
+     "sd_us": 908.2954119818321,
+     "fps": 108.42299265417284,
+     "p50_us": 9340.5,
+     "p95_us": 10410.0,
+     "p99_us": 11157.5
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0572341",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.255459",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "d11adfd64b6c69b6ff5780a58d4be6a13c1801b04123382ee5fbdda0b4914fe1",
+    "metrics": {
+     "cpu_us": 9765.6,
+     "first_us": 149348.2,
+     "setup_us": 504886.1,
+     "cpu_cycles": 23149282.7,
+     "mean_us": 9429.3078125,
+     "sd_us": 1039.4568974506421,
+     "fps": 106.05232323356185,
+     "p50_us": 9432.3,
+     "p95_us": 10965.8,
+     "p99_us": 11228.0
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0572341",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.255459",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "940f2a1df6b1ae95b445aa2c12a3c8a32967171d9df9d5ec85ea95ee4d5ddfcd",
+    "metrics": {
+     "cpu_us": 9521.5,
+     "first_us": 143022.4,
+     "setup_us": 489510.2,
+     "cpu_cycles": 23076975.5,
+     "mean_us": 9369.225,
+     "sd_us": 1023.9863043822901,
+     "fps": 106.73241383358815,
+     "p50_us": 9435.5,
+     "p95_us": 10660.0,
+     "p99_us": 11493.2
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0572341",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.255459",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "3db4644a896b6fc22f8788625270550010aa8bbf7634aa29373946fbf7651e5e",
+    "metrics": {
+     "cpu_us": 9033.2,
+     "first_us": 140799.2,
+     "setup_us": 492857.7,
+     "cpu_cycles": 22932019.7,
+     "mean_us": 9342.50625,
+     "sd_us": 1016.2820783490366,
+     "fps": 107.0376591934311,
+     "p50_us": 9422.6,
+     "p95_us": 10567.4,
+     "p99_us": 11195.1
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0572341",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.255459",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "bc352988175250b499b0ceccdf2023b588d83c33bfb21721ae6bac780041893d",
+    "metrics": {
+     "cpu_us": 7080.1,
+     "first_us": 155217.6,
+     "setup_us": 493255.1,
+     "cpu_cycles": 23162240.2,
+     "mean_us": 9386.7453125,
+     "sd_us": 1017.1774656079082,
+     "fps": 106.53319832469889,
+     "p50_us": 9459.3,
+     "p95_us": 10688.7,
+     "p99_us": 12334.8
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0572341",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.255459",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "bafbac86fc2b0199649385c694c2893c57bf4de3c03356ababee8f484340c557",
+    "metrics": {
+     "cpu_us": 7812.5,
+     "first_us": 147177.4,
+     "setup_us": 483214.7,
+     "cpu_cycles": 23112365.6,
+     "mean_us": 9538.384375,
+     "sd_us": 991.0378379851899,
+     "fps": 104.83955779985016,
+     "p50_us": 9541.9,
+     "p95_us": 10828.5,
+     "p99_us": 11130.1
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0572341",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.255459",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "stack",
+    "count": 32749,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "3fc215be3ad43bf6ee74845cf97fefdd78e0bdae0d6d3d7aed2551a02f988c02",
+    "metrics": {
+     "cpu_us": 4882.8,
+     "first_us": 53218.5,
+     "setup_us": 194470.3,
+     "cpu_cycles": 11744029.1,
+     "mean_us": 3714.346875,
+     "sd_us": 282.4145694767435,
+     "fps": 269.226336056726,
+     "p50_us": 3647.9,
+     "p95_us": 4164.0,
+     "p99_us": 4802.0
+    },
+    "state": {
+     "moving": "32749",
+     "minY": "0.194012314",
+     "maxY": "3.12582684",
+     "sumY": "29883.0569645",
+     "maxSpeed": "1.14450002",
+     "energy": "392770.250865",
+     "peakEnergy": "394228.21881",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "6596e253053e70da5424b0cd1e85a703ccda781156d3272129004e0da3d8bd30",
+    "metrics": {
+     "cpu_us": 2197.3,
+     "first_us": 1902.1,
+     "setup_us": 195999.3,
+     "cpu_cycles": 6056778.5,
+     "mean_us": 1888.3140625,
+     "sd_us": 352.7282677869695,
+     "fps": 529.5729242603148,
+     "p50_us": 1788.6,
+     "p95_us": 2828.6,
+     "p99_us": 3253.2
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633785",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "9.42044129e-07",
+     "max_det_error": "9.49354887e-07",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "e998ce637543b314ecd02e4c9f927edb8a2ab1eed9d45e783eb7b67b9e8e17d0",
+    "metrics": {
+     "cpu_us": 1709.0,
+     "first_us": 7213.1,
+     "setup_us": 319014.0,
+     "cpu_cycles": 3039051.5,
+     "mean_us": 1979.6671875,
+     "sd_us": 332.14266844925214,
+     "fps": 505.1354118076981,
+     "p50_us": 1851.6,
+     "p95_us": 2780.1,
+     "p99_us": 3029.0
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633628",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "1.16257334e-06",
+     "max_det_error": "1.06815034e-06",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "67a2bf54e22df71ed16b3f0d24c26c75ea6bc224928aa68a0ed5d5fdb2258c84",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 5854.1,
+     "setup_us": 311847.3,
+     "cpu_cycles": 2647770.4,
+     "mean_us": 1926.5109375,
+     "sd_us": 353.89718056466785,
+     "fps": 519.0730976579259,
+     "p50_us": 1796.8,
+     "p95_us": 2698.0,
+     "p99_us": 3805.5
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633628",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "1.16257334e-06",
+     "max_det_error": "1.06815034e-06",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "ad627e91078aa1d6667eff2275ffb0c5843dab731da21651c16e422e49fab49f",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 5899.6,
+     "setup_us": 309179.3,
+     "cpu_cycles": 2883517.6,
+     "mean_us": 2026.509375,
+     "sd_us": 396.7371188515254,
+     "fps": 493.45935051497105,
+     "p50_us": 1889.7,
+     "p95_us": 2990.4,
+     "p99_us": 3654.3
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633628",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "1.16257334e-06",
+     "max_det_error": "1.06815034e-06",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "c6965014c023221c527e44a4e54adcc68e1606355e0185fb5ca2521ebaff02f3",
+    "metrics": {
+     "cpu_us": 244.1,
+     "first_us": 6135.1,
+     "setup_us": 314075.8,
+     "cpu_cycles": 2892312.3,
+     "mean_us": 1996.26875,
+     "sd_us": 358.65850831387996,
+     "fps": 500.9345560310955,
+     "p50_us": 1854.5,
+     "p95_us": 2883.9,
+     "p99_us": 3201.6
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633628",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "1.16257334e-06",
+     "max_det_error": "1.06815034e-06",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "cc52a997f258548c811eaa2cf89e075030bd569316dbdddb44de4f01c0e46563",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 7154.8,
+     "setup_us": 309615.6,
+     "cpu_cycles": 2832949.7,
+     "mean_us": 1968.6390625,
+     "sd_us": 333.31368465811767,
+     "fps": 507.96513136851365,
+     "p50_us": 1857.5,
+     "p95_us": 2928.8,
+     "p99_us": 3123.1
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633628",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "1.16257334e-06",
+     "max_det_error": "1.06815034e-06",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "9a8a4a060f39a470442d8c0b91a0ab6c302bdf10ffd3e075811da6b815e78d52",
+    "metrics": {
+     "cpu_us": 1709.0,
+     "first_us": 6308.6,
+     "setup_us": 315750.0,
+     "cpu_cycles": 3239768.7,
+     "mean_us": 2218.0328125,
+     "sd_us": 401.95862934460035,
+     "fps": 450.8499578384844,
+     "p50_us": 2039.8,
+     "p95_us": 3059.1,
+     "p99_us": 3316.8
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633628",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "1.16257334e-06",
+     "max_det_error": "1.06815034e-06",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "1eb02fc9dea71e0ddad7cb3a9913022ba29a1553c042becfeab383596e2f5ab5",
+    "metrics": {
+     "cpu_us": 1709.0,
+     "first_us": 1915.6,
+     "setup_us": 198221.8,
+     "cpu_cycles": 6070338.0,
+     "mean_us": 1900.959375,
+     "sd_us": 341.57155533227495,
+     "fps": 526.0501687470307,
+     "p50_us": 1781.5,
+     "p95_us": 2857.1,
+     "p99_us": 3241.6
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633785",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "9.42044129e-07",
+     "max_det_error": "9.49354887e-07",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "40e0dda97b299c2d57f3ac1cbf0f6702ef4d7df9817906cdfe91c28aa8966535",
+    "metrics": {
+     "cpu_us": 2197.3,
+     "first_us": 2270.5,
+     "setup_us": 189368.0,
+     "cpu_cycles": 5934080.8,
+     "mean_us": 1937.2109375,
+     "sd_us": 344.08788081552814,
+     "fps": 516.2060468698959,
+     "p50_us": 1834.5,
+     "p95_us": 2731.5,
+     "p99_us": 3137.1
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633785",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "9.42044129e-07",
+     "max_det_error": "9.49354887e-07",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "a78b02bcce410411d1f0c97ad61b693b86b0fc218d710bbec10ac3bbdab1ebb8",
+    "metrics": {
+     "cpu_us": 976.6,
+     "first_us": 5548.7,
+     "setup_us": 318684.1,
+     "cpu_cycles": 2702884.0,
+     "mean_us": 1909.9171875,
+     "sd_us": 338.8054233049404,
+     "fps": 523.5829105810379,
+     "p50_us": 1766.1,
+     "p95_us": 2454.8,
+     "p99_us": 3200.3
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633628",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "1.16257334e-06",
+     "max_det_error": "1.06815034e-06",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "db6db99c48bd363e93e1ca63fe25c44a08487874e1fa965050d479cc6d394fe1",
+    "metrics": {
+     "cpu_us": 1953.1,
+     "first_us": 5662.5,
+     "setup_us": 310699.1,
+     "cpu_cycles": 2969288.4,
+     "mean_us": 1998.140625,
+     "sd_us": 307.1968733151582,
+     "fps": 500.4652763115709,
+     "p50_us": 1936.6,
+     "p95_us": 2346.6,
+     "p99_us": 3543.7
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633628",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "1.16257334e-06",
+     "max_det_error": "1.06815034e-06",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "59501b9f5ee61ddbc37871b083a5b0225c71f4764c0fa7745d415f3466f26240",
+    "metrics": {
+     "cpu_us": 488.3,
+     "first_us": 6209.6,
+     "setup_us": 307045.2,
+     "cpu_cycles": 2790104.8,
+     "mean_us": 1963.18125,
+     "sd_us": 347.2596744850135,
+     "fps": 509.3773180647482,
+     "p50_us": 1877.8,
+     "p95_us": 2648.8,
+     "p99_us": 3634.1
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633628",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "1.16257334e-06",
+     "max_det_error": "1.06815034e-06",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "4a9488bca923a918a13eec5c2abf4f1fb71930243b04cbb7bcdb5c24262632b0",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 6694.5,
+     "setup_us": 319058.9,
+     "cpu_cycles": 2819754.2,
+     "mean_us": 2025.521875,
+     "sd_us": 391.68587799598333,
+     "fps": 493.6999260992923,
+     "p50_us": 1867.5,
+     "p95_us": 2953.7,
+     "p99_us": 3187.3
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633628",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "1.16257334e-06",
+     "max_det_error": "1.06815034e-06",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "c577fb11bdda4cdb3b91c5f52fb2bf1c324099cabfe1e2a71ca67604cf6d9171",
+    "metrics": {
+     "cpu_us": 488.3,
+     "first_us": 5875.5,
+     "setup_us": 313390.2,
+     "cpu_cycles": 2560207.6,
+     "mean_us": 1817.63125,
+     "sd_us": 312.02678414430625,
+     "fps": 550.1665973227518,
+     "p50_us": 1713.2,
+     "p95_us": 2613.0,
+     "p99_us": 3061.0
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633628",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "1.16257334e-06",
+     "max_det_error": "1.06815034e-06",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "a915053f5f7a13665438c30c74b02e7fa4682d163fb2eb08a4821c1d1b7344db",
+    "metrics": {
+     "cpu_us": 976.6,
+     "first_us": 5952.9,
+     "setup_us": 314790.2,
+     "cpu_cycles": 3063142.9,
+     "mean_us": 2054.5546875,
+     "sd_us": 296.360571627751,
+     "fps": 486.72347642243034,
+     "p50_us": 1960.0,
+     "p95_us": 2593.8,
+     "p99_us": 3241.6
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633628",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "1.16257334e-06",
+     "max_det_error": "1.06815034e-06",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "1b9e492d126605d1b236ebd8b4c1a74d9c1a47193ff104b7d345ce64644112cf",
+    "metrics": {
+     "cpu_us": 2197.3,
+     "first_us": 2167.2,
+     "setup_us": 193952.7,
+     "cpu_cycles": 6021584.9,
+     "mean_us": 1938.1890625,
+     "sd_us": 301.5336782170792,
+     "fps": 515.9455387237281,
+     "p50_us": 1836.5,
+     "p95_us": 2546.1,
+     "p99_us": 3182.1
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633785",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "9.42044129e-07",
+     "max_det_error": "9.49354887e-07",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "faff1a9133fa2d7bec66f7d9742590fbf2412895e86d7817bad478c5557f9c8e",
+    "metrics": {
+     "cpu_us": 2685.5,
+     "first_us": 1914.7,
+     "setup_us": 188019.9,
+     "cpu_cycles": 6103693.8,
+     "mean_us": 1898.1375,
+     "sd_us": 284.1045249441656,
+     "fps": 526.8322236929622,
+     "p50_us": 1814.4,
+     "p95_us": 2554.6,
+     "p99_us": 2894.1
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633785",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "9.42044129e-07",
+     "max_det_error": "9.49354887e-07",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "f6adcdab560210b7ebcd5641dd270a77854ec073cf3276502543d2dbfcc5d23a",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 5871.6,
+     "setup_us": 309877.1,
+     "cpu_cycles": 2979018.0,
+     "mean_us": 1877.878125,
+     "sd_us": 309.16796530605234,
+     "fps": 532.5159213939936,
+     "p50_us": 1785.1,
+     "p95_us": 2638.3,
+     "p99_us": 3295.9
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633628",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "1.16257334e-06",
+     "max_det_error": "1.06815034e-06",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "fc9b3db2ad0098c26d2a327b16e4efb3fc488c4ac7c780a55d81b75b6cc5a0a1",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 6072.5,
+     "setup_us": 308276.0,
+     "cpu_cycles": 2748929.2,
+     "mean_us": 1979.31875,
+     "sd_us": 317.87483674543586,
+     "fps": 505.22433539317507,
+     "p50_us": 1882.9,
+     "p95_us": 2736.0,
+     "p99_us": 3063.8
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633628",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "1.16257334e-06",
+     "max_det_error": "1.06815034e-06",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "ec1f39b3fcba46eacad3d985979382b0ae3aac75e4ae240d407a4b86c98f92f5",
+    "metrics": {
+     "cpu_us": 1953.1,
+     "first_us": 6697.3,
+     "setup_us": 307213.1,
+     "cpu_cycles": 2866697.8,
+     "mean_us": 1986.046875,
+     "sd_us": 373.11205168854354,
+     "fps": 503.51278843808757,
+     "p50_us": 1857.8,
+     "p95_us": 2759.5,
+     "p99_us": 3880.0
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633628",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "1.16257334e-06",
+     "max_det_error": "1.06815034e-06",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "688b27f1cafbd32813768a5406ca2cf1cf52ec6d27e0d46d3d5573bb243c2b22",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 6035.2,
+     "setup_us": 315777.7,
+     "cpu_cycles": 2654358.8,
+     "mean_us": 1903.053125,
+     "sd_us": 237.25920488515166,
+     "fps": 525.4714053240107,
+     "p50_us": 1813.0,
+     "p95_us": 2397.9,
+     "p99_us": 2736.7
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633628",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "1.16257334e-06",
+     "max_det_error": "1.06815034e-06",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "1c9fa90f11b3872bd00aba90978f28b27270ab02238563b4fa7dcc026f388463",
+    "metrics": {
+     "cpu_us": 0.0,
+     "first_us": 6096.2,
+     "setup_us": 323462.1,
+     "cpu_cycles": 2764622.2,
+     "mean_us": 1955.6859375,
+     "sd_us": 394.08821064705313,
+     "fps": 511.3295447009881,
+     "p50_us": 1839.8,
+     "p95_us": 2787.3,
+     "p99_us": 4119.5
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633628",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "1.16257334e-06",
+     "max_det_error": "1.06815034e-06",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "88f6b4c1e8193bb6baab828b851f940aeaa1d5b24bd59a6db6435eb80563afca",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 5969.9,
+     "setup_us": 311977.1,
+     "cpu_cycles": 3107446.1,
+     "mean_us": 2064.215625,
+     "sd_us": 345.0868745777784,
+     "fps": 484.44551426162184,
+     "p50_us": 1933.9,
+     "p95_us": 2766.5,
+     "p99_us": 3741.0
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633628",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "1.16257334e-06",
+     "max_det_error": "1.06815034e-06",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "animstack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "89235b4527eae4cdd63821e27400d7d885381a1a3ec417b890d0fdf757634f4e",
+    "metrics": {
+     "cpu_us": 2685.5,
+     "first_us": 1885.4,
+     "setup_us": 197251.3,
+     "cpu_cycles": 6562294.5,
+     "mean_us": 2028.85,
+     "sd_us": 370.9557663994455,
+     "fps": 492.8900608719225,
+     "p50_us": 1946.4,
+     "p95_us": 2705.4,
+     "p99_us": 3442.9
+    },
+    "state": {
+     "bodies": "8701",
+     "slots": "3",
+     "batch_limit": "64",
+     "batches": "2",
+     "checked_requests": "112",
+     "checked_matrices": "974512",
+     "pose_B": "243628",
+     "matrix_B": "417648",
+     "validation_download_B": "46777024",
+     "steps": "113",
+     "minY": "0.19458285",
+     "maxY": "3.03072596",
+     "sumY": "7905.16633785",
+     "lowestY": "0.194322214",
+     "highestY": "3.10064435",
+     "max_orth_error": "9.42044129e-07",
+     "max_det_error": "9.49354887e-07",
+     "min_support_m": "0.00478165311813",
+     "changed_frames": "111",
+     "first_upper_drop_m": "0.00817501545"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "821654b24d4bfc110da2d01e3b590b8355cb692f31bf80037875b0102b137545",
+    "metrics": {
+     "cpu_us": 2929.7,
+     "first_us": 16741.4,
+     "setup_us": 173521.5,
+     "cpu_cycles": 6679179.3,
+     "mean_us": 2068.4765625,
+     "sd_us": 306.9839102777759,
+     "fps": 483.4475855947727,
+     "p50_us": 1986.4,
+     "p95_us": 2659.2,
+     "p99_us": 3053.4
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727806",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456822",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "9caaec57d64886dc668b763f47a49a1f959fac28c27f80fb093af9c7ad324d60",
+    "metrics": {
+     "cpu_us": 1709.0,
+     "first_us": 76205.8,
+     "setup_us": 241112.0,
+     "cpu_cycles": 5141798.5,
+     "mean_us": 2543.44375,
+     "sd_us": 480.3265744115534,
+     "fps": 393.16772780998207,
+     "p50_us": 2540.1,
+     "p95_us": 3357.6,
+     "p99_us": 4221.3
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727031",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456726",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "226ef4fc6cf382b7ecff74d6940823f32218f82159b8942acdc2b804a9fe9b7d",
+    "metrics": {
+     "cpu_us": 1709.0,
+     "first_us": 73699.2,
+     "setup_us": 232380.1,
+     "cpu_cycles": 5256499.2,
+     "mean_us": 2695.8296875,
+     "sd_us": 526.4012997109737,
+     "fps": 370.94331464513186,
+     "p50_us": 2654.2,
+     "p95_us": 3787.6,
+     "p99_us": 4635.5
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727031",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456726",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "eaf907eef52f611ef61d3b3f9069666a831047189d69a39ad4e9c2a4fd03528b",
+    "metrics": {
+     "cpu_us": 2929.7,
+     "first_us": 76811.5,
+     "setup_us": 235966.8,
+     "cpu_cycles": 5375325.3,
+     "mean_us": 2774.284375,
+     "sd_us": 458.68440478542476,
+     "fps": 360.45331510040313,
+     "p50_us": 2730.5,
+     "p95_us": 3318.0,
+     "p99_us": 4319.0
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727031",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456726",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "1acc94e94d1364e3e4fdef51fe3458dedd1a3fe0eac2a1223827ffc9052b6f05",
+    "metrics": {
+     "cpu_us": 2441.4,
+     "first_us": 77162.1,
+     "setup_us": 237611.5,
+     "cpu_cycles": 5084186.5,
+     "mean_us": 2635.821875,
+     "sd_us": 397.99866224207886,
+     "fps": 379.38830748948084,
+     "p50_us": 2712.0,
+     "p95_us": 3130.1,
+     "p99_us": 3662.4
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727031",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456726",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "5faf0dc8a1f879a6c02b5603e06951c9b0dda21be6590880eee3eb917b8af898",
+    "metrics": {
+     "cpu_us": 2929.7,
+     "first_us": 76143.3,
+     "setup_us": 238821.3,
+     "cpu_cycles": 5232069.8,
+     "mean_us": 2715.10625,
+     "sd_us": 428.65404789111403,
+     "fps": 368.30971163651515,
+     "p50_us": 2716.0,
+     "p95_us": 3464.0,
+     "p99_us": 3833.0
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727031",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456726",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "d18dcd60bc6b94d89226d058851d7d29d7235ca1a7e9d92193a05ffbaa2540fb",
+    "metrics": {
+     "cpu_us": 2929.7,
+     "first_us": 77661.2,
+     "setup_us": 234415.6,
+     "cpu_cycles": 5848009.0,
+     "mean_us": 3001.8296875,
+     "sd_us": 510.0295793136927,
+     "fps": 333.13015863762257,
+     "p50_us": 3027.7,
+     "p95_us": 3799.6,
+     "p99_us": 4354.5
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727031",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456726",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "e5486082de330c77b7773ca18fd05059ae096d79b787a58313289e58783b9bad",
+    "metrics": {
+     "cpu_us": 2929.7,
+     "first_us": 17760.1,
+     "setup_us": 174373.8,
+     "cpu_cycles": 6789538.9,
+     "mean_us": 2129.196875,
+     "sd_us": 343.46823951092534,
+     "fps": 469.6606554995061,
+     "p50_us": 2032.3,
+     "p95_us": 2735.0,
+     "p99_us": 3537.8
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727806",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456822",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "2fee2ef21da1c3910583f54770322a76fc4bfec069388cc5768af1ed47b4c9e2",
+    "metrics": {
+     "cpu_us": 3173.8,
+     "first_us": 15751.4,
+     "setup_us": 170800.5,
+     "cpu_cycles": 6865173.6,
+     "mean_us": 2126.75,
+     "sd_us": 345.0539006807487,
+     "fps": 470.2010109321735,
+     "p50_us": 2006.3,
+     "p95_us": 2680.7,
+     "p99_us": 3314.6
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727806",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456822",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "47c5141b118ef6330b3f2c86fa463189fb104be534f04443ddde65814e936d2e",
+    "metrics": {
+     "cpu_us": 2197.3,
+     "first_us": 74299.9,
+     "setup_us": 231441.1,
+     "cpu_cycles": 5149855.0,
+     "mean_us": 2561.209375,
+     "sd_us": 421.8187394777636,
+     "fps": 390.44055115564305,
+     "p50_us": 2564.8,
+     "p95_us": 3207.9,
+     "p99_us": 3821.4
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727031",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456726",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "0a3c6de750e24850ac4d894fd5dbfac3cc967036600fe26a07a2469f3ea971fb",
+    "metrics": {
+     "cpu_us": 2441.4,
+     "first_us": 74376.5,
+     "setup_us": 239804.8,
+     "cpu_cycles": 5285573.9,
+     "mean_us": 2617.5875,
+     "sd_us": 451.2484496164502,
+     "fps": 382.03116419221897,
+     "p50_us": 2595.0,
+     "p95_us": 3368.2,
+     "p99_us": 3729.2
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727031",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456726",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "0e8859785fc48edc14dbe7dd00a06e8462f94cee1fef40850e3805c0ce1fa7bd",
+    "metrics": {
+     "cpu_us": 2685.5,
+     "first_us": 74607.7,
+     "setup_us": 240666.1,
+     "cpu_cycles": 6133261.7,
+     "mean_us": 3039.2328125,
+     "sd_us": 860.8560519648972,
+     "fps": 329.03040395165516,
+     "p50_us": 2792.5,
+     "p95_us": 4779.5,
+     "p99_us": 5095.8
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727031",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456726",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "db3879376b1273c7517eca0b457d216b57842ee17b61fd654db423e6ef743f2a",
+    "metrics": {
+     "cpu_us": 1953.1,
+     "first_us": 75589.4,
+     "setup_us": 229602.5,
+     "cpu_cycles": 5079645.2,
+     "mean_us": 2663.025,
+     "sd_us": 440.87642861974376,
+     "fps": 375.51280968072024,
+     "p50_us": 2635.3,
+     "p95_us": 3483.4,
+     "p99_us": 4395.8
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727031",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456726",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "efa969542c3187c018d3b8cee69f03dbd87d0b3239d1ffe4ddec1d52b63f7918",
+    "metrics": {
+     "cpu_us": 2197.3,
+     "first_us": 77660.7,
+     "setup_us": 235248.3,
+     "cpu_cycles": 5405485.4,
+     "mean_us": 2799.11875,
+     "sd_us": 429.4949395347255,
+     "fps": 357.25529686798745,
+     "p50_us": 2828.5,
+     "p95_us": 3428.3,
+     "p99_us": 3783.3
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727031",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456726",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "7db1086971711a01a0216b5437f2790472d5d69f3e9a550983708923febab688",
+    "metrics": {
+     "cpu_us": 1709.0,
+     "first_us": 75245.0,
+     "setup_us": 237018.1,
+     "cpu_cycles": 5239861.6,
+     "mean_us": 2688.428125,
+     "sd_us": 461.93217118044976,
+     "fps": 371.9645657255576,
+     "p50_us": 2721.4,
+     "p95_us": 3381.9,
+     "p99_us": 4081.2
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727031",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456726",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "0060211be83f6c92e65fdb91f3ce8a053da77039b808b95a3746bc6a8aa42fb2",
+    "metrics": {
+     "cpu_us": 2685.5,
+     "first_us": 17887.4,
+     "setup_us": 173050.8,
+     "cpu_cycles": 6726874.5,
+     "mean_us": 2092.4453125,
+     "sd_us": 303.0714581217231,
+     "fps": 477.9097422647695,
+     "p50_us": 2021.4,
+     "p95_us": 2742.3,
+     "p99_us": 3070.2
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727806",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456822",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "1c30da6e2899357ddb0795ce88d31dc63ecd731e7b3aaa3d527cfd8c8387f37f",
+    "metrics": {
+     "cpu_us": 2197.3,
+     "first_us": 16567.8,
+     "setup_us": 166483.5,
+     "cpu_cycles": 6281090.7,
+     "mean_us": 2037.315625,
+     "sd_us": 297.00047465174083,
+     "fps": 490.84196269294307,
+     "p50_us": 1971.8,
+     "p95_us": 2664.7,
+     "p99_us": 3173.2
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727806",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456822",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "1440b7825509f02c489ffb80489c51c9131826ed40e4df5c59ff6d327af9b107",
+    "metrics": {
+     "cpu_us": 1464.8,
+     "first_us": 73540.3,
+     "setup_us": 240641.4,
+     "cpu_cycles": 5021167.2,
+     "mean_us": 2582.84375,
+     "sd_us": 432.27550635958715,
+     "fps": 387.1701491814981,
+     "p50_us": 2554.4,
+     "p95_us": 3319.5,
+     "p99_us": 3502.7
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727031",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456726",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "856621aa8633ea2f5c75520df12c877528259c1a08905a199b995114444f1fa0",
+    "metrics": {
+     "cpu_us": 1953.1,
+     "first_us": 89450.8,
+     "setup_us": 232301.8,
+     "cpu_cycles": 4862705.9,
+     "mean_us": 2498.54375,
+     "sd_us": 411.414488713557,
+     "fps": 400.2331358016045,
+     "p50_us": 2518.8,
+     "p95_us": 3283.7,
+     "p99_us": 3628.8
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727031",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456726",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "3af15767da28605d637e5e0ed40e801b67274a71dd655da855f9484dc92d17a5",
+    "metrics": {
+     "cpu_us": 2441.4,
+     "first_us": 71881.0,
+     "setup_us": 232992.3,
+     "cpu_cycles": 5167527.4,
+     "mean_us": 2694.396875,
+     "sd_us": 417.88532965424184,
+     "fps": 371.1405729714558,
+     "p50_us": 2747.6,
+     "p95_us": 3178.4,
+     "p99_us": 3694.3
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727031",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456726",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "sparse59",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "e52a5fbeacea3be3731e82cb3bb359e50a194d73f3adf42e207229f61e2cf316",
+    "metrics": {
+     "cpu_us": 2197.3,
+     "first_us": 73463.7,
+     "setup_us": 231493.7,
+     "cpu_cycles": 5528561.3,
+     "mean_us": 2871.2640625,
+     "sd_us": 483.0649297607373,
+     "fps": 348.2786599325537,
+     "p50_us": 2913.8,
+     "p95_us": 3591.1,
+     "p99_us": 3763.4
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727031",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456726",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "merge57",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "5ab9da92e45f2d349a2b4cd2516602c183512581f34baf0d3d8d5037c4aad4e3",
+    "metrics": {
+     "cpu_us": 3173.8,
+     "first_us": 76787.3,
+     "setup_us": 233436.4,
+     "cpu_cycles": 5297674.8,
+     "mean_us": 2722.2796875,
+     "sd_us": 399.19681008388875,
+     "fps": 367.3391843577792,
+     "p50_us": 2739.4,
+     "p95_us": 3243.2,
+     "p99_us": 3947.9
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727031",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456726",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "frame37",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "d40b88dd3e3d64d84c79add0bb37a4fa04b6774b8b4d79d772329934f562f009",
+    "metrics": {
+     "cpu_us": 2685.5,
+     "first_us": 79271.7,
+     "setup_us": 235855.7,
+     "cpu_cycles": 5357917.5,
+     "mean_us": 3150.6171875,
+     "sd_us": 640.2867610870459,
+     "fps": 317.3981288388436,
+     "p50_us": 3356.0,
+     "p95_us": 3920.5,
+     "p99_us": 4546.1
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727031",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456726",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "stack",
+    "count": 8701,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "aedec2eca40e432c1366750f9460c72c75983de8e33d03fe5cab3d33e4ff9173",
+    "metrics": {
+     "cpu_us": 2929.7,
+     "first_us": 16960.7,
+     "setup_us": 168572.2,
+     "cpu_cycles": 7156947.1,
+     "mean_us": 2180.91875,
+     "sd_us": 450.38370095501625,
+     "fps": 458.5223543976593,
+     "p50_us": 2035.6,
+     "p95_us": 3242.1,
+     "p99_us": 4050.9
+    },
+    "state": {
+     "moving": "8701",
+     "minY": "0.194322214",
+     "maxY": "3.10609436",
+     "sumY": "7905.18727806",
+     "maxSpeed": "1.14450002",
+     "energy": "103827.456822",
+     "peakEnergy": "104208.113778",
+     "reportedPairs": "0"
+    }
+   }
+  ],
+  "comparisons": {
+   "sparse59": {
+    "cuda": {
+     "animstack/32749/tgs/48/64": {
+      "reference": "cuda",
+      "candidate": "sparse59",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 1.60042559037412,
+       "lo": 1.5581772196821033,
+       "hi": 1.643819482129841,
+       "reference": 3647.94765625,
+       "candidate": 5793.2359375,
+       "pairs": [
+        [
+         3564.0796875,
+         5740.63125
+        ],
+        [
+         3769.96875,
+         5825.0828125
+        ],
+        [
+         3741.25,
+         6160.6359375
+        ],
+        [
+         3656.2015625,
+         6015.9140625
+        ],
+        [
+         3613.1578125,
+         5688.275
+        ],
+        [
+         3639.69375,
+         5761.3890625
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 1.6214025616103225,
+       "lo": 1.557141424778408,
+       "hi": 1.6883156693173407,
+       "reference": 3479.9,
+       "candidate": 5580.25,
+       "pairs": [
+        [
+         3462.2,
+         5521.2
+        ],
+        [
+         3642.8,
+         5610.9
+        ],
+        [
+         3620.7,
+         6138.2
+        ],
+        [
+         3490.5,
+         5930.5
+        ],
+        [
+         3443.6,
+         5549.6
+        ],
+        [
+         3469.3,
+         5528.5
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 1.5127101531568303,
+       "lo": 1.4107888319848698,
+       "hi": 1.621994699408212,
+       "reference": 4454.200000000001,
+       "candidate": 6717.1,
+       "pairs": [
+        [
+         4348.5,
+         6739.3
+        ],
+        [
+         4540.1,
+         6694.9
+        ],
+        [
+         4591.5,
+         7159.8
+        ],
+        [
+         4368.3,
+         7309.2
+        ],
+        [
+         4348.1,
+         6323.3
+        ],
+        [
+         4845.2,
+         6694.9
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 1.5310590358378022,
+       "lo": 1.3536381279146854,
+       "hi": 1.7317344442947926,
+       "reference": 5059.7,
+       "candidate": 7734.05,
+       "pairs": [
+        [
+         4978.9,
+         6906.6
+        ],
+        [
+         5300.2,
+         7749.3
+        ],
+        [
+         4841.5,
+         7718.8
+        ],
+        [
+         4843.0,
+         8437.3
+        ],
+        [
+         5248.4,
+         6910.1
+        ],
+        [
+         5140.5,
+         8927.7
+        ]
+       ]
+      },
+      "decision": "slower"
+     },
+     "animstack/32749/pgs/48/64": {
+      "reference": "cuda",
+      "candidate": "sparse59",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 1.6251280576493201,
+       "lo": 1.5849838929070579,
+       "hi": 1.6662889860130086,
+       "reference": 3514.40546875,
+       "candidate": 5704.004687500001,
+       "pairs": [
+        [
+         3532.153125,
+         5601.3703125
+        ],
+        [
+         3401.6703125,
+         5710.6359375
+        ],
+        [
+         3521.821875,
+         5782.15
+        ],
+        [
+         3574.6703125,
+         5635.3796875
+        ],
+        [
+         3484.44375,
+         5734.0640625
+        ],
+        [
+         3506.9890625,
+         5697.3734375
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 1.6652474554724779,
+       "lo": 1.618667842896479,
+       "hi": 1.713167466770334,
+       "reference": 3367.3,
+       "candidate": 5564.299999999999,
+       "pairs": [
+        [
+         3371.1,
+         5445.8
+        ],
+        [
+         3265.6,
+         5666.5
+        ],
+        [
+         3319.4,
+         5659.6
+        ],
+        [
+         3390.1,
+         5541.0
+        ],
+        [
+         3372.1,
+         5559.9
+        ],
+        [
+         3363.5,
+         5568.7
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 1.5295969032086612,
+       "lo": 1.4593547756880327,
+       "hi": 1.603219947118382,
+       "reference": 4350.85,
+       "candidate": 6669.05,
+       "pairs": [
+        [
+         4431.4,
+         6358.6
+        ],
+        [
+         4083.7,
+         6717.3
+        ],
+        [
+         4281.5,
+         6620.8
+        ],
+        [
+         4210.6,
+         6314.2
+        ],
+        [
+         4420.2,
+         6820.7
+        ],
+        [
+         4450.1,
+         6748.3
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 1.4413028093228588,
+       "lo": 1.2825937586048197,
+       "hi": 1.6196506292231376,
+       "reference": 4861.05,
+       "candidate": 6918.9,
+       "pairs": [
+        [
+         5348.7,
+         6717.3
+        ],
+        [
+         4280.6,
+         6907.0
+        ],
+        [
+         4892.0,
+         6877.9
+        ],
+        [
+         5430.1,
+         6930.8
+        ],
+        [
+         4568.2,
+         7196.3
+        ],
+        [
+         4830.1,
+         7558.7
+        ]
+       ]
+      },
+      "decision": "slower"
+     },
+     "stack/32749/tgs/48/64": {
+      "reference": "cuda",
+      "candidate": "sparse59",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 1.8409902634871782,
+       "lo": 1.7718120289928947,
+       "hi": 1.9128694775715296,
+       "reference": 3451.0171874999996,
+       "candidate": 6316.81015625,
+       "pairs": [
+        [
+         3466.203125,
+         6405.725
+        ],
+        [
+         3446.0671875,
+         6203.4984375
+        ],
+        [
+         3594.9859375,
+         6338.4078125
+        ],
+        [
+         3455.9671875,
+         6277.5484375
+        ],
+        [
+         3377.0,
+         6295.2125
+        ],
+        [
+         3398.1609375,
+         6661.053125
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 1.990166649613322,
+       "lo": 1.8617149721036899,
+       "hi": 2.127481033660891,
+       "reference": 3335.25,
+       "candidate": 6632.85,
+       "pairs": [
+        [
+         3342.2,
+         6822.8
+        ],
+        [
+         3328.3,
+         6560.4
+        ],
+        [
+         3559.5,
+         6705.3
+        ],
+        [
+         3426.3,
+         6515.0
+        ],
+        [
+         3293.4,
+         6354.1
+        ],
+        [
+         3320.1,
+         7418.6
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 2.1050900974641307,
+       "lo": 1.9879129046863437,
+       "hi": 2.2291742802186483,
+       "reference": 4055.6000000000004,
+       "candidate": 8679.650000000001,
+       "pairs": [
+        [
+         4099.3,
+         8881.3
+        ],
+        [
+         4212.8,
+         8057.3
+        ],
+        [
+         4153.3,
+         8760.2
+        ],
+        [
+         4011.9,
+         8231.9
+        ],
+        [
+         3929.0,
+         8600.1
+        ],
+        [
+         3951.1,
+         8759.2
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 2.0642003075885498,
+       "lo": 1.8206495993118033,
+       "hi": 2.340331116684546,
+       "reference": 4497.200000000001,
+       "candidate": 9354.400000000001,
+       "pairs": [
+        [
+         4644.1,
+         9368.6
+        ],
+        [
+         4710.4,
+         8892.4
+        ],
+        [
+         5404.4,
+         9340.2
+        ],
+        [
+         4209.7,
+         9145.1
+        ],
+        [
+         4328.2,
+         9935.2
+        ],
+        [
+         4350.3,
+         10253.7
+        ]
+       ]
+      },
+      "decision": "slower"
+     },
+     "stack/32749/pgs/48/64": {
+      "reference": "cuda",
+      "candidate": "sparse59",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 2.510363609907349,
+       "lo": 2.4652719901624875,
+       "hi": 2.55627998821002,
+       "reference": 3781.16015625,
+       "candidate": 9434.30859375,
+       "pairs": [
+        [
+         3789.1734375,
+         9401.8640625
+        ],
+        [
+         3812.5453125,
+         9633.0234375
+        ],
+        [
+         3685.3671875,
+         9466.753125
+        ],
+        [
+         3773.146875,
+         9540.88125
+        ],
+        [
+         3834.3078125,
+         9369.225
+        ],
+        [
+         3714.346875,
+         9342.50625
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 2.59721268927364,
+       "lo": 2.54846422155026,
+       "hi": 2.6468936453110725,
+       "reference": 3652.65,
+       "candidate": 9485.75,
+       "pairs": [
+        [
+         3651.8,
+         9383.2
+        ],
+        [
+         3713.5,
+         9681.8
+        ],
+        [
+         3581.3,
+         9587.9
+        ],
+        [
+         3653.5,
+         9536.0
+        ],
+        [
+         3717.1,
+         9435.5
+        ],
+        [
+         3647.9,
+         9422.6
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 2.3982127293365862,
+       "lo": 2.3139371052157394,
+       "hi": 2.4855577457952585,
+       "reference": 4580.15,
+       "candidate": 10770.3,
+       "pairs": [
+        [
+         4552.3,
+         10825.5
+        ],
+        [
+         4790.4,
+         11139.6
+        ],
+        [
+         4393.2,
+         10715.1
+        ],
+        [
+         4713.8,
+         11325.7
+        ],
+        [
+         4608.0,
+         10660.0
+        ],
+        [
+         4164.0,
+         10567.4
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 2.2952688481808985,
+       "lo": 2.16283875789141,
+       "hi": 2.4358076006395355,
+       "reference": 5080.85,
+       "candidate": 11620.1,
+       "pairs": [
+        [
+         5598.8,
+         11767.5
+        ],
+        [
+         5147.0,
+         11747.0
+        ],
+        [
+         4606.6,
+         11322.3
+        ],
+        [
+         5014.7,
+         12043.2
+        ],
+        [
+         5188.7,
+         11493.2
+        ],
+        [
+         4802.0,
+         11195.1
+        ]
+       ]
+      },
+      "decision": "slower"
+     },
+     "animstack/8701/pgs/48/64": {
+      "reference": "cuda",
+      "candidate": "sparse59",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 1.0267182321184716,
+       "lo": 0.9763640773583538,
+       "hi": 1.0796693084167783,
+       "reference": 1919.08515625,
+       "candidate": 1991.1578125,
+       "pairs": [
+        [
+         1888.3140625,
+         2026.509375
+        ],
+        [
+         1900.959375,
+         1996.26875
+        ],
+        [
+         1937.2109375,
+         1963.18125
+        ],
+        [
+         1938.1890625,
+         2025.521875
+        ],
+        [
+         1898.1375,
+         1986.046875
+        ],
+        [
+         2028.85,
+         1903.053125
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 1.0147496937702005,
+       "lo": 0.968735280648917,
+       "hi": 1.0629497671613133,
+       "reference": 1824.45,
+       "candidate": 1862.65,
+       "pairs": [
+        [
+         1788.6,
+         1889.7
+        ],
+        [
+         1781.5,
+         1854.5
+        ],
+        [
+         1834.5,
+         1877.8
+        ],
+        [
+         1836.5,
+         1867.5
+        ],
+        [
+         1814.4,
+         1857.8
+        ],
+        [
+         1946.4,
+         1813.0
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 1.0234730485573493,
+       "lo": 0.9280663549826341,
+       "hi": 1.1286877015845218,
+       "reference": 2718.45,
+       "candidate": 2821.7,
+       "pairs": [
+        [
+         2828.6,
+         2990.4
+        ],
+        [
+         2857.1,
+         2883.9
+        ],
+        [
+         2731.5,
+         2648.8
+        ],
+        [
+         2546.1,
+         2953.7
+        ],
+        [
+         2554.6,
+         2759.5
+        ],
+        [
+         2705.4,
+         2397.9
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 1.054103563015218,
+       "lo": 0.8750543906955731,
+       "hi": 1.2697888649848916,
+       "reference": 3211.85,
+       "candidate": 3417.85,
+       "pairs": [
+        [
+         3253.2,
+         3654.3
+        ],
+        [
+         3241.6,
+         3201.6
+        ],
+        [
+         3137.1,
+         3634.1
+        ],
+        [
+         3182.1,
+         3187.3
+        ],
+        [
+         2894.1,
+         3880.0
+        ],
+        [
+         3442.9,
+         2736.7
+        ]
+       ]
+      },
+      "decision": "within_target"
+     },
+     "stack/8701/pgs/48/64": {
+      "reference": "cuda",
+      "candidate": "sparse59",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 1.3186646396282269,
+       "lo": 1.2525421498714786,
+       "hi": 1.3882777773061488,
+       "reference": 2109.59765625,
+       "candidate": 2734.340625,
+       "pairs": [
+        [
+         2068.4765625,
+         2774.284375
+        ],
+        [
+         2129.196875,
+         2635.821875
+        ],
+        [
+         2126.75,
+         3039.2328125
+        ],
+        [
+         2092.4453125,
+         2663.025
+        ],
+        [
+         2037.315625,
+         2694.396875
+        ],
+        [
+         2180.91875,
+         2871.2640625
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 1.3709398450819423,
+       "lo": 1.323526599316897,
+       "hi": 1.4200515953388029,
+       "reference": 2013.85,
+       "candidate": 2739.05,
+       "pairs": [
+        [
+         1986.4,
+         2730.5
+        ],
+        [
+         2032.3,
+         2712.0
+        ],
+        [
+         2006.3,
+         2792.5
+        ],
+        [
+         2021.4,
+         2635.3
+        ],
+        [
+         1971.8,
+         2747.6
+        ],
+        [
+         2035.6,
+         2913.8
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 1.2738502303854713,
+       "lo": 1.0628603946193205,
+       "hi": 1.5267239401034518,
+       "reference": 2707.85,
+       "candidate": 3400.7,
+       "pairs": [
+        [
+         2659.2,
+         3318.0
+        ],
+        [
+         2735.0,
+         3130.1
+        ],
+        [
+         2680.7,
+         4779.5
+        ],
+        [
+         2742.3,
+         3483.4
+        ],
+        [
+         2664.7,
+         3178.4
+        ],
+        [
+         3242.1,
+         3591.1
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 1.2313778761505407,
+       "lo": 0.9962090050060384,
+       "hi": 1.5220616017858877,
+       "reference": 3243.8999999999996,
+       "candidate": 4041.2,
+       "pairs": [
+        [
+         3053.4,
+         4319.0
+        ],
+        [
+         3537.8,
+         3662.4
+        ],
+        [
+         3314.6,
+         5095.8
+        ],
+        [
+         3070.2,
+         4395.8
+        ],
+        [
+         3173.2,
+         3694.3
+        ],
+        [
+         4050.9,
+         3763.4
+        ]
+       ]
+      },
+      "decision": "slower"
+     }
+    },
+    "merge57": {
+     "animstack/32749/tgs/48/64": {
+      "reference": "merge57",
+      "candidate": "sparse59",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 0.7024107808363215,
+       "lo": 0.6746041219888297,
+       "hi": 0.7313636086013426,
+       "reference": 8411.7234375,
+       "candidate": 5793.2359375,
+       "pairs": [
+        [
+         8103.1140625,
+         5740.63125
+        ],
+        [
+         8543.0703125,
+         5825.0828125
+        ],
+        [
+         8365.878125,
+         6160.6359375
+        ],
+        [
+         8457.56875,
+         6015.9140625
+        ],
+        [
+         8599.1515625,
+         5688.275
+        ],
+        [
+         8029.178125,
+         5761.3890625
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 0.694905777348266,
+       "lo": 0.6655255226150704,
+       "hi": 0.7255830512623275,
+       "reference": 8334.3,
+       "candidate": 5580.25,
+       "pairs": [
+        [
+         7916.1,
+         5521.2
+        ],
+        [
+         8374.5,
+         5610.9
+        ],
+        [
+         8294.1,
+         6138.2
+        ],
+        [
+         8384.8,
+         5930.5
+        ],
+        [
+         8421.6,
+         5549.6
+        ],
+        [
+         7913.8,
+         5528.5
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 0.7253303191689241,
+       "lo": 0.6650628805420478,
+       "hi": 0.791059142372976,
+       "reference": 9475.650000000001,
+       "candidate": 6717.1,
+       "pairs": [
+        [
+         9006.4,
+         6739.3
+        ],
+        [
+         9637.4,
+         6694.9
+        ],
+        [
+         9388.2,
+         7159.8
+        ],
+        [
+         9563.1,
+         7309.2
+        ],
+        [
+         10129.1,
+         6323.3
+        ],
+        [
+         8696.4,
+         6694.9
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 0.7491226169578927,
+       "lo": 0.6343517639166403,
+       "hi": 0.8846585241175219,
+       "reference": 10150.85,
+       "candidate": 7734.05,
+       "pairs": [
+        [
+         11209.7,
+         6906.6
+        ],
+        [
+         10237.6,
+         7749.3
+        ],
+        [
+         9657.3,
+         7718.8
+        ],
+        [
+         10064.1,
+         8437.3
+        ],
+        [
+         11083.7,
+         6910.1
+        ],
+        [
+         9841.9,
+         8927.7
+        ]
+       ]
+      },
+      "decision": "faster"
+     },
+     "animstack/32749/pgs/48/64": {
+      "reference": "merge57",
+      "candidate": "sparse59",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 0.6809010143833496,
+       "lo": 0.673277833597951,
+       "hi": 0.6886105085484363,
+       "reference": 8352.99140625,
+       "candidate": 5704.004687500001,
+       "pairs": [
+        [
+         8267.9453125,
+         5601.3703125
+        ],
+        [
+         8326.75,
+         5710.6359375
+        ],
+        [
+         8452.9546875,
+         5782.15
+        ],
+        [
+         8379.2328125,
+         5635.3796875
+        ],
+        [
+         8294.059375,
+         5734.0640625
+        ],
+        [
+         8448.34375,
+         5697.3734375
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 0.6781906279756633,
+       "lo": 0.6697716093125019,
+       "hi": 0.6867154735718646,
+       "reference": 8227.2,
+       "candidate": 5564.299999999999,
+       "pairs": [
+        [
+         8148.8,
+         5445.8
+        ],
+        [
+         8232.0,
+         5666.5
+        ],
+        [
+         8231.5,
+         5659.6
+        ],
+        [
+         8192.4,
+         5541.0
+        ],
+        [
+         8222.9,
+         5559.9
+        ],
+        [
+         8278.4,
+         5568.7
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 0.6978869074156608,
+       "lo": 0.6743666335815804,
+       "hi": 0.7222275113990727,
+       "reference": 9437.6,
+       "candidate": 6669.05,
+       "pairs": [
+        [
+         9215.8,
+         6358.6
+        ],
+        [
+         9429.2,
+         6717.3
+        ],
+        [
+         9646.1,
+         6620.8
+        ],
+        [
+         9528.3,
+         6314.2
+        ],
+        [
+         9432.5,
+         6820.7
+        ],
+        [
+         9442.7,
+         6748.3
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 0.693214917385476,
+       "lo": 0.66827431824579,
+       "hi": 0.7190863221366651,
+       "reference": 10087.15,
+       "candidate": 6918.9,
+       "pairs": [
+        [
+         10233.0,
+         6717.3
+        ],
+        [
+         9812.3,
+         6907.0
+        ],
+        [
+         10122.8,
+         6877.9
+        ],
+        [
+         10051.5,
+         6930.8
+        ],
+        [
+         9915.4,
+         7196.3
+        ],
+        [
+         10701.8,
+         7558.7
+        ]
+       ]
+      },
+      "decision": "faster"
+     },
+     "stack/32749/tgs/48/64": {
+      "reference": "merge57",
+      "candidate": "sparse59",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 0.9771492572008722,
+       "lo": 0.9530605252822124,
+       "hi": 1.001846835032311,
+       "reference": 6511.021875,
+       "candidate": 6316.81015625,
+       "pairs": [
+        [
+         6495.8671875,
+         6405.725
+        ],
+        [
+         6387.2375,
+         6203.4984375
+        ],
+        [
+         6658.2890625,
+         6338.4078125
+        ],
+        [
+         6526.1765625,
+         6277.5484375
+        ],
+        [
+         6463.475,
+         6295.2125
+        ],
+        [
+         6536.2,
+         6661.053125
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 1.0013449296596664,
+       "lo": 0.9410431594579095,
+       "hi": 1.0655108196447922,
+       "reference": 6719.0,
+       "candidate": 6632.85,
+       "pairs": [
+        [
+         6655.0,
+         6822.8
+        ],
+        [
+         6302.8,
+         6560.4
+        ],
+        [
+         7136.8,
+         6705.3
+        ],
+        [
+         6783.0,
+         6515.0
+        ],
+        [
+         6634.5,
+         6354.1
+        ],
+        [
+         6787.1,
+         7418.6
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 1.0133597735123545,
+       "lo": 0.962204420327773,
+       "hi": 1.067234788033087,
+       "reference": 8437.150000000001,
+       "candidate": 8679.650000000001,
+       "pairs": [
+        [
+         8441.2,
+         8881.3
+        ],
+        [
+         8528.9,
+         8057.3
+        ],
+        [
+         8321.4,
+         8760.2
+        ],
+        [
+         8558.7,
+         8231.9
+        ],
+        [
+         8433.1,
+         8600.1
+        ],
+        [
+         8301.9,
+         8759.2
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 1.0017640737979505,
+       "lo": 0.8911076269551085,
+       "hi": 1.1261616769921559,
+       "reference": 9078.15,
+       "candidate": 9354.400000000001,
+       "pairs": [
+        [
+         9124.9,
+         9368.6
+        ],
+        [
+         9018.1,
+         8892.4
+        ],
+        [
+         11429.9,
+         9340.2
+        ],
+        [
+         9031.4,
+         9145.1
+        ],
+        [
+         9389.2,
+         9935.2
+        ],
+        [
+         8993.6,
+         10253.7
+        ]
+       ]
+      },
+      "decision": "equivalent"
+     },
+     "stack/32749/pgs/48/64": {
+      "reference": "merge57",
+      "candidate": "sparse59",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 0.9987173343872751,
+       "lo": 0.9755336190463103,
+       "hi": 1.02245201449923,
+       "reference": 9410.4921875,
+       "candidate": 9434.30859375,
+       "pairs": [
+        [
+         9444.7171875,
+         9401.8640625
+        ],
+        [
+         9307.30625,
+         9633.0234375
+        ],
+        [
+         9391.6765625,
+         9466.753125
+        ],
+        [
+         9874.7640625,
+         9540.88125
+        ],
+        [
+         9429.3078125,
+         9369.225
+        ],
+        [
+         9386.7453125,
+         9342.50625
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 1.0080339836646226,
+       "lo": 0.9862619703689193,
+       "hi": 1.0302866203415268,
+       "reference": 9444.099999999999,
+       "candidate": 9485.75,
+       "pairs": [
+        [
+         9387.0,
+         9383.2
+        ],
+        [
+         9233.0,
+         9681.8
+        ],
+        [
+         9455.9,
+         9587.9
+        ],
+        [
+         9625.7,
+         9536.0
+        ],
+        [
+         9432.3,
+         9435.5
+        ],
+        [
+         9459.3,
+         9422.6
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 0.9858958946923696,
+       "lo": 0.9236748888252457,
+       "hi": 1.0523082601146292,
+       "reference": 10747.85,
+       "candidate": 10770.3,
+       "pairs": [
+        [
+         10807.0,
+         10825.5
+        ],
+        [
+         10448.1,
+         11139.6
+        ],
+        [
+         10583.2,
+         10715.1
+        ],
+        [
+         12817.2,
+         11325.7
+        ],
+        [
+         10965.8,
+         10660.0
+        ],
+        [
+         10688.7,
+         10567.4
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 0.9575533571227279,
+       "lo": 0.855880834512126,
+       "hi": 1.071303848344341,
+       "reference": 11618.349999999999,
+       "candidate": 11620.1,
+       "pairs": [
+        [
+         11083.7,
+         11767.5
+        ],
+        [
+         11555.4,
+         11747.0
+        ],
+        [
+         11681.3,
+         11322.3
+        ],
+        [
+         15183.9,
+         12043.2
+        ],
+        [
+         11228.0,
+         11493.2
+        ],
+        [
+         12334.8,
+         11195.1
+        ]
+       ]
+      },
+      "decision": "equivalent"
+     },
+     "animstack/8701/pgs/48/64": {
+      "reference": "merge57",
+      "candidate": "sparse59",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 1.0221238402670993,
+       "lo": 0.9695072755531433,
+       "hi": 1.0775959821923955,
+       "reference": 1962.1625,
+       "candidate": 1991.1578125,
+       "pairs": [
+        [
+         1926.5109375,
+         2026.509375
+        ],
+        [
+         1968.6390625,
+         1996.26875
+        ],
+        [
+         1998.140625,
+         1963.18125
+        ],
+        [
+         1817.63125,
+         2025.521875
+        ],
+        [
+         1979.31875,
+         1986.046875
+        ],
+        [
+         1955.6859375,
+         1903.053125
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 1.0127649528782137,
+       "lo": 0.9655120380276507,
+       "hi": 1.0623304623665772,
+       "reference": 1848.65,
+       "candidate": 1862.65,
+       "pairs": [
+        [
+         1796.8,
+         1889.7
+        ],
+        [
+         1857.5,
+         1854.5
+        ],
+        [
+         1936.6,
+         1877.8
+        ],
+        [
+         1713.2,
+         1867.5
+        ],
+        [
+         1882.9,
+         1857.8
+        ],
+        [
+         1839.8,
+         1813.0
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 1.032038959265023,
+       "lo": 0.9223800102056827,
+       "hi": 1.1547349266636024,
+       "reference": 2717.0,
+       "candidate": 2821.7,
+       "pairs": [
+        [
+         2698.0,
+         2990.4
+        ],
+        [
+         2928.8,
+         2883.9
+        ],
+        [
+         2346.6,
+         2648.8
+        ],
+        [
+         2613.0,
+         2953.7
+        ],
+        [
+         2736.0,
+         2759.5
+        ],
+        [
+         2787.3,
+         2397.9
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 0.9797257700683741,
+       "lo": 0.784141600836179,
+       "hi": 1.2240934335233682,
+       "reference": 3333.3999999999996,
+       "candidate": 3417.85,
+       "pairs": [
+        [
+         3805.5,
+         3654.3
+        ],
+        [
+         3123.1,
+         3201.6
+        ],
+        [
+         3543.7,
+         3634.1
+        ],
+        [
+         3061.0,
+         3187.3
+        ],
+        [
+         3063.8,
+         3880.0
+        ],
+        [
+         4119.5,
+         2736.7
+        ]
+       ]
+      },
+      "decision": "within_target"
+     },
+     "stack/8701/pgs/48/64": {
+      "reference": "merge57",
+      "candidate": "sparse59",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 1.0386117680228726,
+       "lo": 0.9623245583002253,
+       "hi": 1.1209465615020298,
+       "reference": 2705.46796875,
+       "candidate": 2734.340625,
+       "pairs": [
+        [
+         2695.8296875,
+         2774.284375
+        ],
+        [
+         2715.10625,
+         2635.821875
+        ],
+        [
+         2617.5875,
+         3039.2328125
+        ],
+        [
+         2799.11875,
+         2663.025
+        ],
+        [
+         2498.54375,
+         2694.396875
+        ],
+        [
+         2722.2796875,
+         2871.2640625
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 1.0301339746690517,
+       "lo": 0.9685068266645743,
+       "hi": 1.095682525462444,
+       "reference": 2685.1,
+       "candidate": 2739.05,
+       "pairs": [
+        [
+         2654.2,
+         2730.5
+        ],
+        [
+         2716.0,
+         2712.0
+        ],
+        [
+         2595.0,
+         2792.5
+        ],
+        [
+         2828.5,
+         2635.3
+        ],
+        [
+         2518.8,
+         2747.6
+        ],
+        [
+         2739.4,
+         2913.8
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 1.0341497440889311,
+       "lo": 0.8595537910496356,
+       "hi": 1.2442103150906172,
+       "reference": 3398.25,
+       "candidate": 3400.7,
+       "pairs": [
+        [
+         3787.6,
+         3318.0
+        ],
+        [
+         3464.0,
+         3130.1
+        ],
+        [
+         3368.2,
+         4779.5
+        ],
+        [
+         3428.3,
+         3483.4
+        ],
+        [
+         3283.7,
+         3178.4
+        ],
+        [
+         3243.2,
+         3591.1
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 1.0540878246718226,
+       "lo": 0.9001989537606581,
+       "hi": 1.2342839740922327,
+       "reference": 3808.15,
+       "candidate": 4041.2,
+       "pairs": [
+        [
+         4635.5,
+         4319.0
+        ],
+        [
+         3833.0,
+         3662.4
+        ],
+        [
+         3729.2,
+         5095.8
+        ],
+        [
+         3783.3,
+         4395.8
+        ],
+        [
+         3628.8,
+         3694.3
+        ],
+        [
+         3947.9,
+         3763.4
+        ]
+       ]
+      },
+      "decision": "inconclusive"
+     }
+    }
+   }
+  }
+ }
+}
