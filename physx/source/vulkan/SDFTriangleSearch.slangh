@@ -23,19 +23,66 @@ float3 projectBary(float3 x)
     return x;
 }
 #ifndef PX_SDF_EDIT
+#ifdef PX_SDF_TEAM
+// The entire workgroup owns one triangle, independent of subgroup width.
+// Broadcast each early exit from the same lane. No read is overwritten:
+// every decision has a distinct word, and the next decision's barrier
+// completes all reads of the preceding tap values before reuse.
+groupshared uint decisions[19];
+groupshared float samples[6];
+bool teamDecision(uint lane,uint slot,bool value)
+{
+    if(lane==0) decisions[slot]=uint(value);
+    GroupMemoryBarrierWithGroupSync();
+    return decisions[slot]!=0;
+}
+float3 teamGradient(SdfField s,float3 point,uint lane)
+{
+    // Same six texture evaluations and extrapolation as sdfRaw(s,point,false).
+    float3 edge=clamp(point,s.lower,s.upper);
+    precise float3 f=(edge-s.lower)*s.invDx;
+    float3 v=0;
+    v[lane>>1]=(lane&1)==0 ? 1.0 : -1.0;
+    float3 q=f;
+    float extra=0;
+    if(all(f>=1.0) && all(f<=float3(s.dims)-2.0)) q+=v;
+    else
+    {
+        float3 x=point+v*s.dx;
+        float3 boundary=clamp(x,s.lower,s.upper);
+        q=(boundary-s.lower)*s.invDx;
+        extra=sdfLength(x-boundary);
+    }
+    samples[lane]=sdfSample(s,q)+extra;
+    GroupMemoryBarrierWithGroupSync();
+    return float3(samples[0]-samples[1],samples[2]-samples[3],samples[4]-samples[5]);
+}
+float3 search(SdfField s,float3 a,float3 b,float3 c,uint lane)
+#else
 float3 search(SdfField s,float3 a,float3 b,float3 c)
+#endif
 {
     const float third=1.0/3.0;
     float3 center=(a+b+c)*third;
     float4 dist;
+#ifdef PX_SDF_TEAM
+    if(lane<4) samples[lane]=sdfDistance(s,lane==0 ? a : (lane==1 ? b : (lane==2 ? c : center)));
+    GroupMemoryBarrierWithGroupSync();
+    dist=float4(samples[0],samples[1],samples[2],samples[3]);
+#else
     [loop] for(uint i=0;i<4;i++)
         dist[i]=sdfDistance(s,i==0 ? a : (i==1 ? b : (i==2 ? c : center)));
+#endif
     float3 p=center,uvw=third;
     if(dist.x<min(dist.y,min(dist.z,dist.w))) { p=a; uvw=float3(1,0,0); }
     else if(dist.y<min(dist.z,dist.w)) { p=b; uvw=float3(0,1,0); }
     else if(dist.z<dist.w) { p=c; uvw=float3(0,0,1); }
     float r2=max(sq(a-p),max(sq(b-p),sq(c-p)));
+#ifdef PX_SDF_TEAM
+    if(teamDecision(lane,1,r2==0)) return p;
+#else
     if(r2==0) return p;
+#endif
     // Preserve the rounded length before taking its reciprocal, as in
     // PxVec3::normalize. Direct rsqrt can move the next sample across a
     // texture rounding boundary and change the search direction.
@@ -43,14 +90,22 @@ float3 search(SdfField s,float3 a,float3 b,float3 c)
     float stepSize=1.0/max(diameter,1.17549435e-38);
     [loop] for(uint iter=0;iter<16;iter++)
     {
+#ifdef PX_SDF_TEAM
+        float3 grad=teamGradient(s,p,lane);
+#else
         float3 grad=sdfRaw(s,p,false).xyz;
+#endif
         float g2=sq(grad);
         precise float magnitude=sqrt(g2);
         grad=magnitude>0 ? grad*(1.0/max(magnitude,1.17549435e-38)) : float3(0.571846586,0.705545099,0.418566116);
         float3 deriv=float3(inner(grad,a-p),inner(grad,b-p),inner(grad,c-p));
         float3 updated=projectBary(mad(-stepSize,deriv,uvw));
         p=mad(c,updated.z,mad(a,updated.x,b*updated.y));
+#ifdef PX_SDF_TEAM
+        if(teamDecision(lane,iter+2,sq(uvw-updated)<1.e-3*1.e-3)) break;
+#else
         if(sq(uvw-updated)<1.e-3*1.e-3) break;
+#endif
         uvw=updated;
         stepSize*=0.8;
     }

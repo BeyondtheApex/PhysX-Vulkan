@@ -7,7 +7,7 @@ namespace physx { namespace vk {
 // reusing or resizing it. The whole tree is traversed in one command buffer.
 class SDFQueue final : public ComputePass
 {
-    SDFTriangles triangles,edited;
+    SDFTriangles triangles,edited,teams;
     Buffer work,hits;
     PxU32 capacity=0,hitCapacity=0;
     struct Params
@@ -17,7 +17,7 @@ class SDFQueue final : public ComputePass
     };
 public:
     enum { eREGULAR=1, eMODIFIABLE=2 };
-    explicit SDFQueue(Context& context):ComputePass(context),triangles(context),edited(context,true) {}
+    explicit SDFQueue(Context& context):ComputePass(context),triangles(context),edited(context,true),teams(context,false,true) {}
     ~SDFQueue();
     bool reserve(PxU32 frontier,PxU32 contacts);
     // Pass back the status from a completed recording. A larger frontier

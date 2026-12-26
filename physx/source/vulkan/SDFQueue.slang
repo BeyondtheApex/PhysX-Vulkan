@@ -24,10 +24,14 @@ void setup(uint base,uint n,uint first)
     work[base+5]=1;
     work[base+6]=1;
     work[base+7]=first;
-    work[base+8]=0;
-    work[base+9]=0;
-    work[base+10]=0;
-    work[base+11]=0;
+    // The regular search dispatches one team per candidate. These three
+    // counters are not live until stage 3, which replaces the command
+    // after the indirect-read and compute barriers (even for empty levels).
+    // Up to four conventional groups, parallelize the six gradient
+    // samples. Larger frontiers need the throughput of the original pass.
+    work[base+8]=groups<=4 ? n : 0;
+    work[base+9]=1;
+    work[base+10]=1;
     work[base+11]=0;
 }
 

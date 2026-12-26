@@ -5,6 +5,13 @@ namespace physx { namespace vk {
 bool SDFTriangles::init()
 {
     if(pipeline) return true;
+    if(team)
+    {
+        static const PxU32 code[]={
+#include "SDFTeamTriangles.inl"
+        };
+        return !pool && create(code,sizeof(code),sizeof(Params),4);
+    }
     if(modifiable)
     {
         static const PxU32 edit[]={
@@ -39,8 +46,9 @@ bool SDFTriangles::record(VkCommandBuffer target,const Buffer& atlas,PxU32 slots
 {
     if(!target || !count || output.size<VkDeviceSize(count)*sizeof(SdfCandidate) ||
        !prepare(atlas,slots,jobs,count,pairs,pairCount,output)) return false;
-    const PxU32 groups=(count+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
-    Params params={count,pairCount,slots,width*128,0,0};
+    const PxU32 batch=team ? 1u : 128u;
+    const PxU32 groups=(count+batch-1)/batch,height=(groups+65534)/65535,width=(groups+height-1)/height;
+    Params params={count,pairCount,slots,width*batch,0,0};
     bind(target);
     vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(params),&params);
     vkCmdDispatch(target,width,height,1);

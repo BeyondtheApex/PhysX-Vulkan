@@ -15,9 +15,9 @@
 namespace regression { namespace sdf {
 struct Replay
 {
-    vk::SDFTriangles pass;
+    vk::SDFTriangles pass,teams;
     vk::Buffer input,pairs,output,atlas;
-    explicit Replay(vk::Context& ctx,bool edit=false):pass(ctx,edit) {}
+    explicit Replay(vk::Context& ctx,bool edit=false):pass(ctx,edit),teams(ctx,false,true) {}
     ~Replay()
     {
         input.destroy(pass.device);
@@ -55,23 +55,24 @@ struct Replay
         std::memcpy(atlas.mapped,words.data(),words.size()*4);
         return true;
     }
-    bool execute(Cases& data,PxU32 expected=0)
+    bool execute(Cases& data,PxU32 expected=0) { return dispatch(pass,data,expected); }
+    bool dispatch(vk::SDFTriangles& kernel,Cases& data,PxU32 expected)
     {
         std::memcpy(input.mapped,data.jobs.data(),size_t(input.size));
         std::memcpy(pairs.mapped,data.pairs,size_t(pairs.size));
         std::memset(output.mapped,0xcd,size_t(output.size));
         auto* status=static_cast<PxU32*>(atlas.mapped);
         *status=0;
-        if(!pass.begin() || pass.record(pass.cmd,atlas,4,input,count+1,pairs,pairCount,output) ||
-           pass.record(pass.cmd,atlas,4,input,count,pairs,pairCount,input) ||
-           !pass.record(pass.cmd,atlas,4,input,count,pairs,pairCount,output)) return false;
+        if(!kernel.begin() || kernel.record(kernel.cmd,atlas,4,input,count+1,pairs,pairCount,output) ||
+           kernel.record(kernel.cmd,atlas,4,input,count,pairs,pairCount,input) ||
+           !kernel.record(kernel.cmd,atlas,4,input,count,pairs,pairCount,output)) return false;
         VkMemoryBarrier b={};
         b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
         b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
         b.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
-        vkCmdPipelineBarrier(pass.cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+        vkCmdPipelineBarrier(kernel.cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
                              0,1,&b,0,nullptr,0,nullptr);
-        if(!pass.finish() || *status!=expected) return false;
+        if(!kernel.finish() || *status!=expected) return false;
         const auto* bytes=static_cast<const PxU8*>(output.mapped);
         for(size_t i=sizeof(vk::SdfCandidate)*count;i<output.size;i++) if(bytes[i]!=0xcd) return false;
         return true;
@@ -252,12 +253,23 @@ inline bool run(vk::Context& ctx,std::istream& ref,SolverCheck solve)
         if(!reflections(replay,mode%4)) return false;
         Cases cases(mode%4);
         if(!ref.read(reinterpret_cast<char*>(expected.data()),count*sizeof(expected[0]))) return false;
+        // Reuse exactly the same cooked atlas for the two execution
+        // layouts. The device queue may switch at any subdivision depth.
+        if(!replay.teams.init() || !replay.dispatch(replay.teams,cases,0)) return false;
+        std::vector<vk::SdfCandidate> parallel(count);
+        std::memcpy(parallel.data(),replay.output.mapped,count*sizeof(parallel[0]));
         if(!replay.execute(cases)) return false;
         auto* actual=static_cast<const vk::SdfCandidate*>(replay.output.mapped);
         for(unsigned j=0;j<count;++j)
         {
             const auto& a=expected[j];
             const auto& b=actual[j];
+            const auto& c=parallel[j];
+            if(b.flags!=c.flags || b.point!=c.point || b.normal!=c.normal || b.separation!=c.separation)
+            {
+                std::fprintf(stderr,"SDF team mismatch mode %u triangle %u flags %u/%u\n",mode,j,b.flags,c.flags);
+                return false;
+            }
             const float point=(a.point-b.point).abs().maxElement();
             const float normal=(a.normal-b.normal).abs().maxElement();
             const float sep=PxAbs(a.separation-b.separation);
@@ -302,9 +314,10 @@ inline bool run(vk::Context& ctx,std::istream& ref,SolverCheck solve)
     fault.jobs[2].sub=9u<<26;
     fault.pairs[3].slot=4;
     fault.pairs[4].scale.x=0;
-    if(!replay.execute(fault,3)) return false;
+    if(!replay.execute(fault,3) || !replay.dispatch(replay.teams,fault,3)) return false;
     Cases retry(3);
-    if(!replay.execute(retry)) return false;
+    if(!replay.dispatch(replay.teams,retry,0) || !replay.execute(retry)) return false;
+    std::printf("SDF teams: %u matched candidates and fault recovery\n",count*8);
     const auto* recovered=static_cast<const vk::SdfCandidate*>(replay.output.mapped);
     for(unsigned j=0;j<count;++j) if(recovered[j].flags!=expected[j].flags) return false;
     std::printf("SDF triangles: %u inputs, %u near, %u hits, %u refinements, levels %x, "

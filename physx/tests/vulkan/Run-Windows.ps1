@@ -123,6 +123,7 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
                 !($dependencies -match 'vulkan[/\\]SceneContactRead.inl') -or
                 !($dependencies -match 'vulkan[/\\]SceneSDF.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFTriangles.inl') -or
+                !($dependencies -match 'vulkan[/\\]SDFTeamTriangles.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFEditTriangles.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFQueue.inl') -or
                 !($dependencies -match 'vulkan[/\\]SDFPatches.inl') -or

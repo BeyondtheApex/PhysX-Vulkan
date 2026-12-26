@@ -72,6 +72,7 @@ bool SDFQueue::record(VkCommandBuffer target,const Buffer& atlas,PxU32 slots,
 {
     if(!target || !capacity || (countWord && countWord>=pairs.size/4) || hits.handle==atlas.handle || hits.handle==pairs.handle ||
        hits.handle==roots.handle || !kernels || (kernels&~PxU32(eREGULAR|eMODIFIABLE)) ||
+       ((kernels&eREGULAR) && !teams.prepare(atlas,slots,roots,count,pairs,pairCount,work)) ||
        ((kernels&eREGULAR) && !triangles.prepare(atlas,slots,roots,count,pairs,pairCount,work)) ||
        ((kernels&eMODIFIABLE) && !edited.prepare(atlas,slots,roots,count,pairs,pairCount,work))) return false;
     const Buffer* bindings[]={&atlas,&work,&hits,&pairs};
@@ -96,10 +97,15 @@ bool SDFQueue::record(VkCommandBuffer target,const Buffer& atlas,PxU32 slots,
         auto evaluate=[&](SDFTriangles& pass) {
             pass.bind(target);
             vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
-            vkCmdDispatchIndirect(target,work.handle,4*params.level);
+            const PxU32 command=params.level+(&pass==&teams ? 8u : 0u);
+            vkCmdDispatchIndirect(target,work.handle,4*command);
             order(target);
         };
-        if(kernels&eREGULAR) evaluate(triangles);
+        if(kernels&eREGULAR)
+        {
+            evaluate(teams);
+            evaluate(triangles);
+        }
         if(kernels&eMODIFIABLE) evaluate(edited);
         bind(target);
         schedule(1,true);  // rank hit, child and near flags in each group

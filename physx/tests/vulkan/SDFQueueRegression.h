@@ -134,6 +134,27 @@ struct TreeTest
             data[i]={PxVec3(10,0,0),i,PxVec3(10,1,0),0,PxVec3(10,0,1),0};
         for(auto j:keep) { data[j]=seed; data[j].face=j; }
         Status s={};
+        // Exercise both sides of the four-group crossover. The first
+        // three marked roots are already present. A fourth is always
+        // placed at the active tail, then removed before the next run.
+        for(unsigned n=511;n<=513;n++)
+        {
+            const auto saved=data[n-1];
+            data[n-1]=seed;
+            data[n-1].face=n-1;
+            const bool done=submit(atlas,input,pairs,n,s);
+            data[n-1]=saved;
+            const auto* hits=reinterpret_cast<const vk::SdfHit*>(static_cast<const PxU8*>(readback.mapped)+sizeof(Status));
+            if(!done || s.error || s.published!=4 || s.requiredHits!=4 || s.requiredWork!=n ||
+               s.levels[0].nearCount!=4 || s.levels[0].hits!=4 || s.levels[0].children ||
+               hits[0].root!=0 || hits[1].root!=127 || hits[2].root!=128 ||
+               hits[3].root!=n-1 || hits[3].face!=n-1 || !(hits[3].contact.flags&vk::SdfCandidate::eHIT))
+            {
+                std::fprintf(stderr,"SDF queue crossover failed at %u jobs\n",n);
+                input.destroy(pass.device);
+                return false;
+            }
+        }
         const bool ok=submit(atlas,input,pairs,large,s);
         input.destroy(pass.device);
         if(!ok || s.error || s.published!=k || s.requiredWork!=large || s.requiredHits!=k ||

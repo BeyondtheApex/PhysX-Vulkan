@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// One invocation owns a candidate and its refinement decision. No subgroup
+// One team owns a regular candidate and its refinement decision. No subgroup
 // allocation or global append order affects the contact reduction stream.
 #include "RigidMath.slangh"
 struct Params { uint count,pairs,slots,width,level,keys; };
@@ -46,7 +46,7 @@ void subdivide(inout float3 a,inout float3 b,inout float3 c,uint sub,uint depth)
 #ifdef PX_SDF_EDIT
 #include "SDFEdit.slangh"
 #else
-Candidate collide(SdfField s,Triangle t,Pair p)
+Candidate collide(SdfField s,Triangle t,Pair p,uint lane)
 {
     Candidate r=(Candidate)0;
     float3 a=t.a,b=t.b,c=t.c;
@@ -69,7 +69,11 @@ Candidate collide(SdfField s,Triangle t,Pair p)
     float tolerance=p.distance/scale;
     float3 center=(a+b+c)*(1.0/3.0);
     float radius=sqrt(max(sq(a-center),max(sq(b-center),sq(c-center))))/scale;
-    if(sdfDistance(s,vertex(center,p))>=radius+tolerance) return r;
+    bool reject=sdfDistance(s,vertex(center,p))>=radius+tolerance;
+#ifdef PX_SDF_TEAM
+    reject=teamDecision(lane,0,reject);
+#endif
+    if(reject) return r;
     r.flags=1;
     if(p.mode==3)
     {
@@ -82,12 +86,22 @@ Candidate collide(SdfField s,Triangle t,Pair p)
     c=vertex(c,p);
     if(p.mode==1 && depth<8 && 256.0*max(sq(b-a),max(sq(c-b),sq(a-c)))>sq(s.upper-s.lower))
         r.flags|=4;
+#ifdef PX_SDF_TEAM
+    float3 point=search(s,a,b,c,lane);
+#else
     float3 point=search(s,a,b,c);
+#endif
     float3 boundary=clamp(point,s.lower,s.upper);
     float3 diff=point-boundary;
     float sep=sdfSample(s,(boundary-s.lower)*s.invDx);
+#ifdef PX_SDF_TEAM
+    if(teamDecision(lane,18,sep>=tolerance)) return r;
+    float3 grad=unitOrZero(teamGradient(s,point,lane));
+    if(lane!=0) return r;
+#else
     if(sep>=tolerance) return r;
     float3 grad=unitOrZero(sdfRaw(s,point,false).xyz);
+#endif
     float3 dir=unitOrZero(mad(grad,abs(sep),diff));
     // Exactly on the zero isosurface the displacement vanishes even
     // when the SDF has a well-defined normal. Use its limiting direction
@@ -117,12 +131,30 @@ Candidate collide(SdfField s,Triangle t,Pair p)
 }
 #endif
 
+#ifndef PX_SDF_TEAM
 [numthreads(128,1,1)]
 void main(uint3 tid:SV_DispatchThreadID)
+#else
+[numthreads(6,1,1)]
+void main(uint3 tid:SV_GroupID,uint lane:SV_GroupIndex)
+#endif
 {
     bool queued=pc.level!=0;
     uint width=pc.width,count=pc.count;
-    if(queued) { width=128*results[pc.level]; count=results[pc.level+3]; }
+    if(queued)
+    {
+#ifdef PX_SDF_TEAM
+        width=results[pc.level+8];
+#else
+#ifndef PX_SDF_EDIT
+        // A nonempty team dispatch owns all regular candidates at this
+        // depth, including the initial flag clear for mixed edit batches.
+        if(results[pc.level+8]!=0) return;
+#endif
+        width=128*results[pc.level];
+#endif
+        count=results[pc.level+3];
+    }
     uint i=tid.x+tid.y*width;
     if(i>=count) return;
     uint root=i,dst=i*8;
@@ -132,7 +164,10 @@ void main(uint3 tid:SV_DispatchThreadID)
 #ifdef PX_SDF_EDIT
         if((pc.width&1)==0) results[dst+7]=0;
 #else
-        results[dst+7]=0;
+#ifdef PX_SDF_TEAM
+        if(lane==0)
+#endif
+            results[dst+7]=0;
 #endif
         if(pc.level!=4) root=results[pc.keys+2*i];
         if(root>=pc.count) { InterlockedOr(atlas[0],1); return; }
@@ -168,8 +203,13 @@ void main(uint3 tid:SV_DispatchThreadID)
     field.lower=asfloat(uint3(atlas[address],atlas[address+1],atlas[address+2]));
     precise float3 upper=field.lower+field.dx*float3(field.dims-uint(field.block==0));
     field.upper=upper;
-#endif
     Candidate r=collide(field,t,p);
+#elif defined(PX_SDF_TEAM)
+    Candidate r=collide(field,t,p,lane);
+    if(lane!=0) return;
+#else
+    Candidate r=collide(field,t,p,0);
+#endif
     if(!all(isfinite(r.point)) || !all(isfinite(r.normal)) || !isfinite(r.separation))
     { InterlockedOr(atlas[0],4); return; }
     if(queued)
