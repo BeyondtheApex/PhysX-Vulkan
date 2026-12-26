@@ -15,7 +15,7 @@ foreach($dll in 'PhysX_64','PhysXFoundation_64','PhysXCommon_64','PhysXCooking_6
     Copy-Item -LiteralPath "$Runtime/$dll.dll" -Destination $outDir
     $files+="$dll.dll"
 }
-foreach($client in 'Accel','LeanContacts','Sweep'){
+foreach($client in 'Accel','LeanContacts','Sweep','CrossFrame'){
     cl /nologo /utf-8 /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_SUPPORT_VULKAN_PHYSX=1 "/I$sdk/include" "/I$tests" "/I$env:VULKAN_SDK/Include" "$env:VULKAN_SDK/Lib/vulkan-1.lib" "$PSScriptRoot/$client.cpp" "/Fo$outDir/$client.obj" "/Fe$outDir/$client.exe" /link "/LIBPATH:$bin" PhysX_64.lib PhysXFoundation_64.lib PhysXCommon_64.lib PhysXCooking_64.lib PhysXExtensions_static_64.lib
     if($LASTEXITCODE){throw "Failed to build $client"}
     Remove-Item -LiteralPath "$outDir/$client.obj"

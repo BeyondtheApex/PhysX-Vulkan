@@ -16,13 +16,21 @@ import subprocess as sp
 import sys
 
 HERE = Path(__file__).resolve().parent
-FILES = ('Accel.exe', 'Sweep.exe', 'LeanContacts.exe', 'ResidentChecks.py', 'README.zh-CN.md',
-         'PhysX_64.dll', 'PhysXCommon_64.dll', 'PhysXCooking_64.dll', 'PhysXFoundation_64.dll')
+V1_FILES = ('Accel.exe', 'Sweep.exe', 'LeanContacts.exe', 'ResidentChecks.py', 'README.zh-CN.md',
+            'PhysX_64.dll', 'PhysXCommon_64.dll', 'PhysXCooking_64.dll', 'PhysXFoundation_64.dll')
+FILES = V1_FILES + ('CrossFrame.exe',)
+# d858764 runner, LF and CRLF checkouts. For replay only.
+V1_RUNNERS = {'c1d92bb2212f792f15c40d96d32ad3a4974ccd4be7e451c9d64afdeaa0253e94',
+              'a8a4eff32272a59e6fef0c3a398e4c6bd64c6476784d4339a91820f2c1ae2151'}
 CASES = {f'accel-{s}-{w}': ['Accel.exe', s, w]
          for s in ('pgs', 'tgs', 'every') for w in ('0', '4', '8')}
 for solver in ('pgs', 'tgs'):
     CASES['sweep-' + solver] = ['Sweep.exe', solver]
     CASES['lean-' + solver] = ['LeanContacts.exe', solver, 'lean-' + solver + '.bin']
+V1_CASES = CASES.copy()
+for solver in ('pgs', 'tgs'):
+    for scene in ('direct', 'mirror'):
+        CASES[f'cross-{solver}-{scene}'] = ['CrossFrame.exe', solver, scene]
 
 
 def require(ok, msg):
@@ -38,11 +46,16 @@ def load(path):
     return json.loads(path.read_text('utf-8-sig'))
 
 
-def package(root):
+def check_runner(hashes, version):
+    allowed = V1_RUNNERS if version == 1 else {sha(Path(__file__).read_bytes())}
+    require(hashes['ResidentChecks.py'] in allowed, 'runner mismatch')
+
+
+def package(root, version=2):
     expected = load(root / 'ResidentChecks.sha256.json')
-    actual = {name: sha((root / name).read_bytes()) for name in FILES}
+    actual = {name: sha((root / name).read_bytes()) for name in (V1_FILES if version == 1 else FILES)}
     require(actual == expected, 'ResidentChecks package mismatch')
-    require(actual['ResidentChecks.py'] == sha(Path(__file__).read_bytes()), 'runner mismatch')
+    check_runner(actual, version)
     return actual
 
 
@@ -84,6 +97,27 @@ def decode_contacts(data):
                 bytes=len(data), sha256=sha(data))
 
 
+def decode_cross(lines, solver, scene):
+    # CONFIG, GPU, alternating STEP/SNAPSHOT, RESULT. Reject any extra diagnostics.
+    require(len(lines) == 47 and lines[0].startswith('CONFIG ') and lines[1].startswith('Regression GPU ')
+            and lines[-1] == f'RESULT solver={solver} scene={scene} success=1 sdkErrors=0',
+            'incomplete cross-frame log, unexpected output or SDK error')
+    direct = int(scene == 'direct')
+    positive = []
+    for frame in range(22):
+        live = 4097 - int(5 <= frame < 9) - int(6 <= frame < 8)
+        mode = 0 if direct else 1 if 11 <= frame <= 12 else 2 if 15 <= frame <= 17 else 0
+        step, snapshot = lines[2+2*frame:4+2*frame]
+        require(step == f'STEP direct={direct} frame={frame} live={live} mode={mode}',
+                f'wrong step at frame {frame}')
+        match = re.fullmatch(rf'SNAPSHOT pairs={live} positive=([0-9]+) bytes={16+208*live}', snapshot)
+        require(match and int(match[1]) <= (0 if mode == 1 else live),
+                f'wrong snapshot at frame {frame}')
+        positive.append(int(match[1]))
+    require(any(positive), 'no normal response')
+    return dict(scene=scene, frames=22, positivePerFrame=positive)
+
+
 def parse(raw, args, device, validation, out):
     text = raw.decode('utf-8', 'replace')
     require(not re.search(r'VUID-|SYNC-HAZARD|Validation Error|VK_ERROR_', text, re.I),
@@ -115,7 +149,9 @@ def parse(raw, args, device, validation, out):
                 'wrong sweep event counts')
         require(one('RESULT ') == f'RESULT solver={solver} sweep=1 sdkErrors=0', 'wrong sweep result')
         state.update(frames=80, actors=8194, found=16388, persist=131104, lost=16388)
-    else:
+    elif client == 'CrossFrame.exe':
+        state.update(decode_cross(lines, solver, args[2]))
+    elif client == 'LeanContacts.exe':
         nodes = re.fullmatch(r'NODES live=4097 first=([0-9]+) last=([0-9]+) empty=0 multi=0 expected=4097',
                              one('NODES '))
         require(nodes and int(nodes[1])+4097 <= int(nodes[2]) < 0xffffffff, 'expected sparse node range')
@@ -125,6 +161,8 @@ def parse(raw, args, device, validation, out):
         require(one('PAYLOAD ') == 'PAYLOAD rows={rows} positive={positive} anchors={anchors}'.format(**dump),
                 'contact field totals disagree with log')
         state.update(contacts=dump, first=int(nodes[1]), last=int(nodes[2]))
+    else:
+        raise ValueError('unknown client')
     return state
 
 
@@ -139,22 +177,24 @@ def command(case, device, validation):
 
 def verify(out, root=None, uuid=None):
     result = load(out / 'result.json')
-    require(result['suite'] == 'ResidentChecks' and result['version'] == 1
+    version = result['version']
+    require(result['suite'] == 'ResidentChecks' and type(version) is int and version in (1, 2)
             and result['passed'] is True and 'error' not in result, 'unsuccessful or incomplete run')
+    files, cases = (V1_FILES, V1_CASES) if version == 1 else (FILES, CASES)
     hashes = result['sha256']
-    require(isinstance(hashes, dict) and set(hashes) == set(FILES)
+    require(isinstance(hashes, dict) and set(hashes) == set(files)
             and all(re.fullmatch('[0-9a-f]{64}', h) for h in hashes.values()),
             'invalid package digest list')
-    require(hashes['ResidentChecks.py'] == sha(Path(__file__).read_bytes()), 'different runner revision')
+    check_runner(hashes, version)
     if root:
-        require(hashes == package(root), 'result is from another build')
+        require(hashes == package(root, version), 'result is from another build')
     device, validation = result['device'], result['validation']
     require(device is None or type(device) is int and 0 <= device < 0xffffffff, 'invalid index')
     require(type(validation) is bool and isinstance(result['cases'], dict)
-            and set(result['cases']) == set(CASES), 'bad case matrix')
-    for case, args in CASES.items():
+            and set(result['cases']) == set(cases), 'bad case matrix')
+    for case, args in cases.items():
         row = result['cases'][case]
-        require(row['command'] == command(case, device, validation) and row['exit'] == 0
+        require(row['command'] == command(case, device, validation) and type(row['exit']) is int and row['exit'] == 0
                 and row['passed'] is True and 'error' not in row, case + ' execution failed')
         raw = (out / (case + '.log')).read_bytes()
         require(row['sha256'] == sha(raw), case + ' log digest mismatch')
@@ -164,13 +204,13 @@ def verify(out, root=None, uuid=None):
         require(row['state'] == state and result['gpu'] == state['gpu'], case + ' record mismatch')
         for target in (uuid, result['expected_uuid']):
             require(target is None or target == state['gpu']['uuid'], case + ' GPU UUID mismatch')
-    return result['gpu']
+    return result['gpu'], len(cases)
 
 
 def run(args):
     root, out = (args.bin or HERE).resolve(), args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    result = dict(suite='ResidentChecks', version=1, passed=False, cases={}, gpu=None, device=args.device,
+    result = dict(suite='ResidentChecks', version=2, passed=False, cases={}, gpu=None, device=args.device,
                   expected_uuid=args.uuid, validation=args.validation)
     def checkpoint():
         temp = out / 'result.partial'
@@ -246,8 +286,8 @@ def main():
         parser.error('timeout must be positive')
     args.timeout = args.timeout or 300
     try:
-        gpu = verify(args.verify, args.bin, args.uuid) if args.verify else run(args)
-        print(f'PASS ResidentChecks {len(CASES)}/{len(CASES)}', gpu['uuid'])
+        gpu, count = verify(args.verify, args.bin, args.uuid) if args.verify else run(args)
+        print(f'PASS ResidentChecks {count}/{count}', gpu['uuid'])
         return 0
     except (ValueError, KeyError, TypeError, OSError) as exc:
         print('FAIL ResidentChecks', exc, file=sys.stderr)
