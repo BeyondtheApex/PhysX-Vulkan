@@ -93,6 +93,16 @@ static const bool gUseNewTaskAllocationScheme = false;
 
 namespace
 {
+	static PX_FORCE_INLINE bool usesVulkanDeviceMotion(const Sc::Scene& scene)
+	{
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+		return scene.isUsingVulkanDynamics() && (scene.getFlags() & PxSceneFlag::eENABLE_DIRECT_GPU_API);
+#else
+		PX_UNUSED(scene);
+		return false;
+#endif
+	}
+
 	class ScAfterIntegrationTask : public Cm::Task
 	{
 	public:
@@ -137,19 +147,45 @@ namespace
 
 			PinnableBitMap& changedAABBMgrHandles = mScene.getAABBManager()->getChangedAABBMgActorHandleMap();
 
+			const bool deviceMotion = usesVulkanDeviceMotion(mScene);
+			const bool collectCcd = !deviceMotion || (mScene.getFlags() & PxSceneFlag::eENABLE_CCD);
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 			vk::ShapeChanges shapeChanges;
 #endif
 			for(PxU32 i = 0; i < mNumBodies; i++)
 			{
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+				// The Direct path only needs the SDK shape chain for bounds.
+				// Stay inside this task's active range, including the short tail.
+				if(deviceMotion)
+				{
+					if(i+12 < mNumBodies)
+					{
+						const PxsRigidBody* next = getRigidBodyFromIG(islandSim, mIndices[i+12]);
+						PxPrefetchLine(reinterpret_cast<const PxU8*>(next) - rigidBodyOffset);
+						PxPrefetchLine(&next->mInternalFlags);
+					}
+					if(i+6 < mNumBodies)
+					{
+						const PxU8* next = reinterpret_cast<const PxU8*>(getRigidBodyFromIG(islandSim, mIndices[i+6]));
+						const Sc::BodySim* body = reinterpret_cast<const Sc::BodySim*>(next - rigidBodyOffset);
+						if(body->getNbElements()) PxPrefetchLine(body->getElements()[0]);
+					}
+				}
+#endif
 				PxsRigidBody* rigid = getRigidBodyFromIG(islandSim, mIndices[i]);
 				Sc::BodySim* bodySim = reinterpret_cast<Sc::BodySim*>(reinterpret_cast<PxU8*>(rigid) - rigidBodyOffset);
 				
-				PxsBodyCore& bodyCore = bodySim->getBodyCore().getCore();
 				//If we got in this code, then this is an active object this frame. The solver computed the new wakeCounter and we 
 				//commit it at this stage. We need to do it this way to avoid a race condition between the solver and the island gen, where
 				//the island gen may have deactivated a body while the solver decided to change its wake counter.
-				bodyCore.wakeCounter = bodyCore.solverWakeCounter;
+				// Vulkan Direct never downloads a solver wake counter. That field
+				// can be uninitialized or left over from an earlier mirror scene.
+				if(!deviceMotion)
+				{
+					PxsBodyCore& bodyCore = bodySim->getBodyCore().getCore();
+					bodyCore.wakeCounter = bodyCore.solverWakeCounter;
+				}
 				PxsRigidBody& llBody = bodySim->getLowLevelBody();
 
 				const PxIntBool isFrozen = bodySim->isFrozen();
@@ -170,7 +206,7 @@ namespace
 				else if(llBody.isUnfreezeThisFrame())
 					unfrozen[nbUnfrozen++] = bodySim;
 
-				if(bodyCore.mFlags & PxRigidBodyFlag::eENABLE_CCD)
+				if(collectCcd && (rigid->getCore().mFlags & PxRigidBodyFlag::eENABLE_CCD))
 					ccdBodies[nbCcdBodies++] = bodySim;
 
 				if(llBody.isActivateThisFrame())
@@ -182,12 +218,13 @@ namespace
 				{
 					deactivateBodies[nbDeactivated++] = bodySim;
 				}
-				llBody.clearAllFrameFlags();
+				if(!deviceMotion || (llBody.mInternalFlags & PxsRigidBody::eSLEEPING_FLAGS))
+					llBody.clearAllFrameFlags();
 			}
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 			shapeChanges.flush(changedAABBMgrHandles);
 #endif
-			if(nbBpUpdates)
+			if(nbBpUpdates && !deviceMotion)
 			{
 				mParams.mTransformCache.setChangedState();
 				mParams.mBoundsArray.setChangedState();
@@ -274,8 +311,18 @@ namespace
 
 			const PxU32 rigidBodyOffset = Sc::BodySim::getRigidBodyOffset();
 
+			// The Direct solver keeps sleep disabled. Mark the two shared cache
+			// flags once before dispatch, then let tasks publish disjoint shapes.
+			// The scratch arrays are sized by bodies, not by attached shapes.
+			const bool deviceMotion = usesVulkanDeviceMotion(*mScene);
+			if(deviceMotion && numBodies)
+			{
+				cache.setChangedState();
+				mScene->getBoundsArray().setChangedState();
+			}
+
 			// PT: TASK-CREATION TAG
-			if(!gUseNewTaskAllocationScheme)
+			if(!gUseNewTaskAllocationScheme && !deviceMotion)
 			{
 				PxU32 nbShapes = 0;
 				PxU32 startIdx = 0;
