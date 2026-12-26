@@ -823,6 +823,15 @@ bool SceneParticles::run(ComputePass& owner,const IG::IslandSim& sim,const Buffe
     if(hasLinks) return false;
     const PxU32 count=sim.getNbActiveKinematics();
     if(!bind(count?sim.getNbNodes():0,1+count,&sim) || !configure(status,gravity,dt,tgs,substeps)) return false;
+    // Independent PGS frame with one private bank. No mixed projection,
+    // other consumer, or pre-publication callback can observe a rejected
+    // iteration. Resuming after BP also refreshes the iteration settings.
+    if(!tgs && !count && !mixed && systems.size()==1 && entries.size()==1)
+    {
+        auto& step=systems[0]->step;
+        step.iterations.transient=step.grid.capacity>=65536 && !step.callback &&
+            !step.reportConstraints && !step.fluid.disabled && !step.fluid.potentials;
+    }
     if(predicted ? !owner.begin() : !begin(owner,status)) return false;
     if(contacts) for(auto* s:systems) s->volume->upload(owner.cmd);
     if(entries.size() && !batch.recordIndependent(owner.cmd,owner.ctx,leaves,status,entries.begin(),entries.size()))

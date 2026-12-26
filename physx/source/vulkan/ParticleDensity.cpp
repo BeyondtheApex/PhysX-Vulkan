@@ -76,19 +76,20 @@ bool ParticleDensity::prepareDensity(VkCommandBuffer target,const ParticleGrid& 
     return true;
 }
 
-void ParticleDensity::dispatchDensity(VkCommandBuffer target,const ParticleGrid& g,const ParticleFluid& f,PxU32 limit,bool classify)
+void ParticleDensity::dispatchDensity(VkCommandBuffer target,const ParticleGrid& g,const ParticleFluid& f,PxU32 limit,bool classify,bool transient)
 {
     bind(target);
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
     Push p={g.capacity,g.groups,g.materials,g.materialStride,limit,
-            PxU32(f.potentials)|(PxU32(f.disabled)<<1)|(PxU32(classify)<<2),0,0,f.radius,1.f/f.radius,f.restOffset,f.restDensity,
+            PxU32(f.potentials)|(PxU32(f.disabled)<<1)|(PxU32(classify)<<2)|(PxU32(transient)<<3),0,0,f.radius,1.f/f.radius,f.restOffset,f.restDensity,
             1.f/f.restDensity,f.surfaceScale,f.spiky1,f.spiky2,f.lambdaScale,f.boundary};
     b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
     for(;p.stage<3;++p.stage)
     {
-        const PxU32 count=p.stage==0?g.groups:p.stage==1?g.capacity:PxMax(g.capacity,g.groups);
+        const PxU32 count=p.stage==0 || (transient && p.stage==2) ? g.groups :
+                          p.stage==1 ? g.capacity : PxMax(g.capacity,g.groups);
         const PxU32 blocks=(count+127)/128,rows=(blocks+65534)/65535,width=(blocks+rows-1)/rows;
         p.row=width*128;
         vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -163,7 +164,7 @@ bool ParticleDensity::beginIterations(VkCommandBuffer target,const ParticleGrid&
 }
 
 bool ParticleDensity::iterate(VkCommandBuffer target,const ParticleGrid& g,const ParticleFluid& f,
-    const ParticleIteration& it,const ParticleMotion* motion,PxU32 i,ParticleConstraints* constraints,bool defer)
+    const ParticleIteration& it,const ParticleMotion* motion,PxU32 i,ParticleConstraints* constraints,bool defer,bool transient)
 {
     SolvePush& p=solveParams;
     const PxU32 width=p.row/128,rows=(g.capacity+p.row-1)/p.row;
@@ -174,9 +175,12 @@ bool ParticleDensity::iterate(VkCommandBuffer target,const ParticleGrid& g,const
     ParticleFluid next=f;
     next.potentials=false;
     if(motion && i<motion->positionIterations && !frame.step(i==0)) return false;
-    dispatchDensity(target,g,i?next:f,p.limit,p.implicitFluidForces!=0);
+    dispatchDensity(target,g,i?next:f,p.limit,p.implicitFluidForces!=0,transient);
     for(p.stage=f.disabled?3u:0u;p.stage<(it.updates?5u:3u);++p.stage)
     {
+        // Private accumulator publication is folded into stage 6. The
+        // following constraint or update still starts with a full barrier.
+        if(transient && p.stage==2) continue;
         if(p.stage==0) solver.bind(target);
         if(p.stage==1) solver.bind(target,alternate[0]);
         if(p.stage==3)
@@ -188,8 +192,11 @@ bool ParticleDensity::iterate(VkCommandBuffer target,const ParticleGrid& g,const
         }
         vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                              0,1,&b,0,nullptr,0,nullptr);
-        vkCmdPushConstants(target,solver.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
-        vkCmdDispatch(target,width,rows,1);
+        SolvePush launch=p;
+        if(transient && p.stage!=0) launch.stage=p.stage==1?6u:p.stage+4u;
+        vkCmdPushConstants(target,solver.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(launch),&launch);
+        if(launch.stage==8) vkCmdDispatch(target,1,1,1);
+        else vkCmdDispatch(target,width,rows,1);
     }
     return true;
 }

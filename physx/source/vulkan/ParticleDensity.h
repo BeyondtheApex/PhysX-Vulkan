@@ -21,6 +21,8 @@ struct ParticleIteration
     // PGS needs the velocity at the end of the position iterations
     // for pose integration, before the velocity-only iterations.
     PxU32 positions=0;
+    // Scene-owned scratch only. Reconfigured before every solve.
+    bool transient=false;
 };
 
 // Use a separate descriptor set per concurrently recorded particle system.
@@ -41,13 +43,13 @@ class ParticleDensity : public ComputePass
                          const Buffer&,const Buffer&,const Buffer&,const ParticlePredict::Neighborhood&,
                          const Buffer&,const Buffer&,const ParticleMotion*);
     bool iterate(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,const ParticleIteration&,
-                 const ParticleMotion*,PxU32,ParticleConstraints*,bool defer=false);
+                 const ParticleMotion*,PxU32,ParticleConstraints*,bool defer=false,bool transient=false);
     void apply(VkCommandBuffer,const ParticleGrid&);
     bool endIterations(const ParticleGrid&,const ParticleMotion*);
     ComputePass solver,spin;
     ParticleFrame frame;
     VkDescriptorSet alternate[2]={};
-    void dispatchDensity(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,PxU32,bool classify=false);
+    void dispatchDensity(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,PxU32,bool classify=false,bool transient=false);
     bool prepareDensity(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,const Buffer&,const Buffer&,
                         const Buffer&,const ParticlePredict::Neighborhood&,const Buffer&);
     bool validate(const ParticleGrid&,const ParticleFluid&,const Buffer&,const Buffer&,

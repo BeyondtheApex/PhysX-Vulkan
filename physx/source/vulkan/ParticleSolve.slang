@@ -214,11 +214,16 @@ void updateParticle(uint i,uint live)
     if(p.skipPosition==0) pos.xyz+=dp.xyz;
     float4 velocity=fma(dp,p.invDt.xxxx,loadState(4*n+a));
     float4 delta=loadState(d)+dp;
-    if(p.stage==3)
+    if(p.stage==3 || p.stage==7)
     {
         if(!all(isfinite(pos)) || !all(isfinite(velocity)) || !all(isfinite(delta)))
+        {
             reject(2,33554432);
-        return;
+            return;
+        }
+        // Each particle owns all of these scratch rows. A failed update
+        // prevents publication of the entire private generation.
+        if(p.stage==3) return;
     }
     saveState(a,pos);
     saveState(4*n+a,velocity);
@@ -230,6 +235,13 @@ void updateParticle(uint i,uint live)
 void main(uint3 id:SV_DispatchThreadID)
 {
     uint i=id.x+p.row*id.y;
+    if(p.stage==8)
+    {
+        // Never read and atomically set the same status in one dispatch.
+        // The update writes [2]; this one group propagates it to [0].
+        if(i==0 && fluid[2]!=0) reject(0,fluid[2]);
+        return;
+    }
     if(p.stage==5)
     {
         if(i==0 && fluid[1]!=0) reject(0,fluid[1]);
@@ -237,7 +249,7 @@ void main(uint3 id:SV_DispatchThreadID)
     }
     uint n=p.n,live=metadata[0],span=n*p.limit;
     uint base=4+4*p.groups,tmp=base+8*n;
-    if(p.stage>=3) { updateParticle(i,live); return; }
+    if(p.stage>=3 && p.stage!=6) { updateParticle(i,live); return; }
     if(p.stage==0)
     {
         if(fluid[0]!=0 || live>n)
@@ -255,7 +267,9 @@ void main(uint3 id:SV_DispatchThreadID)
             solve<0>(i,live,span,base,tmp,phase);
         return;
     }
-    if(p.stage==1)
+    uint src=tmp+4*n+4*i;
+    uint3 xyz;
+    if(p.stage==1 || p.stage==6)
     {
         if(fluid[2]!=0) { if(i==0) reject(0,fluid[2]); return; }
         if(i>=live) return;
@@ -263,14 +277,21 @@ void main(uint3 id:SV_DispatchThreadID)
         float scale=1.0f/max(j.w*p.relaxation,1.0f);
         float3 accumulated=fma(j.xyz,scale.xxx,loadState(12*n+4*i).xyz);
         if(!all(isfinite(accumulated))) { reject(0,16777216); return; }
-        uint3 u=asuint(accumulated);
-        uint dst=tmp+4*n+4*i;
-        fluid[dst]=u.x; fluid[dst+1]=u.y; fluid[dst+2]=u.z;
-        return;
+        xyz=asuint(accumulated);
+        if(p.stage==1)
+        {
+            fluid[src]=xyz.x; fluid[src+1]=xyz.y; fluid[src+2]=xyz.z;
+            return;
+        }
+        // Stage 6 is private. Never read [0] here: another invocation
+        // may concurrently report an invalid accumulator in that word.
     }
-    if(fluid[0]!=0 || i>=live) return;
-    uint src=tmp+4*n+4*i,dst=12*n+4*i;
-    uint3 xyz=uint3(fluid[src],fluid[src+1],fluid[src+2]);
+    else
+    {
+        if(fluid[0]!=0 || i>=live) return;
+        xyz=uint3(fluid[src],fluid[src+1],fluid[src+2]);
+    }
+    uint dst=12*n+4*i;
     state[dst]=xyz.x; state[dst+1]=xyz.y; state[dst+2]=xyz.z;
     state[dst+3]=0;
     uint count=contacts[3*span+i];

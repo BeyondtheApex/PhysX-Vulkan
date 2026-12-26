@@ -279,7 +279,9 @@ bool ParticleSimulation::beginConstraints(VkCommandBuffer cmd,const ParticleBody
 bool ParticleSimulation::iterateConstraints(VkCommandBuffer cmd,PxU32 iteration,bool defer)
 {
     return density.iterate(cmd,prepared.grid,prepared.fluid,prepared.iterations,&prepared.motion,iteration,
-                           prepared.constraints?&constraints:nullptr,defer);
+                           prepared.constraints?&constraints:nullptr,defer,
+                           prepared.iterations.transient && !defer && prepared.views && sceneStatus.handle &&
+                           !prepared.callback && !prepared.reportConstraints && !prepared.diffuse);
 }
 
 bool ParticleSimulation::endConstraints(VkCommandBuffer cmd)

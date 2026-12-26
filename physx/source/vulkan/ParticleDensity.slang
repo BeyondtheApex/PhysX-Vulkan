@@ -131,7 +131,7 @@ void main(uint3 id:SV_DispatchThreadID)
     }
     if(p.stage==1)
     {
-        if(fluid[0]==0 && i<live && (p.flags&2)==0) density(i,live,base,scratch,tmp);
+        if(fluid[0]==0 && i<live && (p.flags&2)==0) density(i,live,base,scratch,(p.flags&8)!=0 ? base : tmp);
         return;
     }
     if(fluid[2]!=0)
@@ -141,7 +141,9 @@ void main(uint3 id:SV_DispatchThreadID)
     }
     if(fluid[0]!=0) return;
     if(i<p.groups) for(uint k=0;k<4;++k) fluid[4+4*i+k]=fluid[scratch+4*i+k];
-    if(i>=live || (p.flags&2)!=0) return;
+    // Private bank: stage 1 wrote its disjoint rows directly. Keep
+    // the error latch and group parameter publication above.
+    if(i>=live || (p.flags&10)!=0) return;
     uint phase=grid[16*p.n+i];
     if((phase&0x400000u)==0) return;
     if(asfloat(fluid[scratch+4*(phase&0xfffff)])>0.0f)
