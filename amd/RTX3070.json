@@ -1,0 +1,978 @@
+{
+  "candidate": "89cc79bd14f1e1fe8383c3ef4e688fe4ce28cb34",
+  "m210": "f776ebeb0183a3f36ca3ec36cd8d4d9a29a772b3",
+  "base": "4f5f47733d72bc0966af6b1e469eb76acbae7d69",
+  "device": "vendor=10de device=24dd driver=9a0e0000 api=0040415f name=NVIDIA GeForce RTX 3070 Laptop GPU",
+  "sources": {
+    "m210_validation": "5c4ccd4e2d4f59e76c237d3ca56d9cf7363066478cdb6a657736187a4d8d84ed",
+    "m210_fem": "6dfb77bc51d156fcf38e9f3a898ad11c2d0c7944d3595cabe2aee5c3b76dd9d1",
+    "candidate_validation": "bc4eac5b62a4bebdcdd9d493efdf626a7acaf67afcbbfab3ae7da9e60d604c61",
+    "candidate_timing": "6d0ebde927c6673a3707648ffa55cc8bbd03f2219ce8bfd022b4cc279f65cb8a"
+  },
+  "steps": [
+    "aggregate",
+    "anisotropy",
+    "array_converter",
+    "articulation_drive_motion",
+    "articulation_drive_motion_device",
+    "articulation_events",
+    "articulation_gravity",
+    "articulation_joint_frames",
+    "articulation_joint_limits",
+    "articulation_mass_frames",
+    "articulation_mass_frames_queued",
+    "articulation_matrices",
+    "articulation_matrices_device",
+    "articulation_matrices_queued",
+    "articulation_properties",
+    "articulation_properties_queued",
+    "articulation_residence",
+    "articulation_residence_contact",
+    "articulation_residence_contact_device",
+    "articulation_residence_contact_queued",
+    "articulation_residence_device",
+    "articulation_residence_queued",
+    "articulation_state",
+    "articulation_state_device",
+    "articulation_state_queued",
+    "articulation_submit",
+    "articulation_tendon_array",
+    "bp",
+    "broad_phase_selection",
+    "ccd",
+    "ccd_extended",
+    "ccd_resident",
+    "compare",
+    "contact_mask",
+    "convex_core_batch",
+    "convex_core_contact",
+    "convex_core_driven",
+    "convex_core_heightfield",
+    "convex_core_heightfield_mixed",
+    "convex_core_heightfield_relief",
+    "convex_core_hull",
+    "convex_core_mesh",
+    "convex_core_mesh_contacts",
+    "convex_core_mesh_mixed",
+    "convex_core_plane",
+    "direct_ccd",
+    "direct_ccd_lifetime",
+    "direct_ccd_lifetime_queued",
+    "direct_ccd_queued",
+    "direct_kinematic",
+    "direct_kinematic_device",
+    "direct_kinematic_loads",
+    "direct_kinematic_loads_device",
+    "direct_kinematic_loads_queued",
+    "direct_kinematic_queued",
+    "direct_kinematic_rebind_case",
+    "direct_kinematic_rebind_case_device",
+    "direct_kinematic_rebind_case_queued",
+    "direct_kinematic_target",
+    "direct_kinematic_target_device",
+    "direct_kinematic_target_queued",
+    "direct_mass_frame",
+    "direct_mass_frame_device",
+    "direct_mass_frame_queued",
+    "direct_shape",
+    "direct_shape_queued",
+    "fem_anchor_sleep",
+    "fem_batch_attachments",
+    "fem_coupled_flags",
+    "fem_detached_sleep",
+    "fem_driver_every",
+    "fem_driver_shape",
+    "fem_driver_sleep",
+    "fem_driver_stretch",
+    "fem_filter_callback",
+    "fem_filter_lifetime",
+    "fem_filter_updates",
+    "fem_late_sleep",
+    "fem_pair_flags",
+    "fem_post_solve",
+    "fem_sleep",
+    "fem_transition_self",
+    "fem_transition_sleep",
+    "fem_trigger",
+    "isosurface",
+    "link_contact_access",
+    "link_contact_host",
+    "mesh_field",
+    "mesh_plane",
+    "mesh_plane_average",
+    "mesh_plane_batch",
+    "mesh_plane_contacts",
+    "particle_boundary",
+    "particle_broad_phase",
+    "particle_buffer_callback",
+    "particle_buffer_callback_reject",
+    "particle_buffer_peer",
+    "particle_buffer_peer_reject",
+    "particle_callback_chain",
+    "particle_callback_change",
+    "particle_callback_failure",
+    "particle_callback_fem_retry",
+    "particle_callback_grid",
+    "particle_callback_guard",
+    "particle_callback_retry",
+    "particle_client",
+    "particle_diffuse_contacts",
+    "particle_diffuse_order",
+    "particle_diffuse_prior",
+    "particle_diffuse_terrain",
+    "particle_joint_child",
+    "particle_joint_feedback",
+    "particle_joint_modify",
+    "particle_mixed_field",
+    "particle_mixed_overflow",
+    "particle_mixed_quad",
+    "particle_phase_switch",
+    "particle_phases",
+    "particle_terrain",
+    "particle_terrain_motion",
+    "particle_terrain_rebind",
+    "particle_terrain_stress",
+    "particles",
+    "resources",
+    "rigid_pair_flags",
+    "scene_lifecycle",
+    "sdf_builder",
+    "skinning",
+    "smoothing",
+    "sparse_capacity",
+    "sparse_isosurface",
+    "surface_core",
+    "surface_core_filter",
+    "surface_core_grid",
+    "surface_dynamic",
+    "surface_dynamic_attachment",
+    "surface_flags",
+    "surface_kinematic",
+    "surface_kinematic_attachment",
+    "surface_link",
+    "surface_link_contact",
+    "surface_link_contact_rebind",
+    "surface_link_multi",
+    "surface_link_multi_hit",
+    "surface_link_rebind",
+    "surface_link_upload",
+    "surface_particle",
+    "surface_particle_dynamic",
+    "surface_particle_link",
+    "surface_particle_link_grid",
+    "surface_particle_many",
+    "surface_particle_routing",
+    "surface_particle_routing_grid",
+    "surface_particle_sleep",
+    "surface_rigid_filter",
+    "surface_volume",
+    "surface_volume_contacts",
+    "surface_volume_dynamic",
+    "surface_volume_filter",
+    "tgs",
+    "volume_core",
+    "volume_core_deep",
+    "volume_core_filter",
+    "volume_link",
+    "volume_link_contact",
+    "volume_link_filter",
+    "volume_link_filter_rebind",
+    "volume_link_multi_hit",
+    "volume_link_rebind",
+    "volume_particle",
+    "volume_particle_capacity",
+    "volume_particle_disable",
+    "volume_particle_link",
+    "volume_particle_multitet",
+    "volume_particle_multitet_capacity",
+    "volume_particle_ring",
+    "volume_particle_ring_capacity",
+    "volume_sdf_mirror",
+    "volume_sdk_broad_phase"
+  ],
+  "stock": {
+    "particles": {
+      "link_frames": 226,
+      "link_components": 5200,
+      "bystander_frames": 112,
+      "bystander_components": 2799,
+      "disable_before_add": 93
+    },
+    "compare": {
+      "repeated_cuda_records": 1303,
+      "repeated_vulkan_records": 0,
+      "threshold_flags": 18,
+      "sdf_callback_points": 0,
+      "regular_manifolds": 0,
+      "regular_frames": 0,
+      "zero_normal_manifolds": 9,
+      "zero_normal_frames": 10,
+      "modified_manifolds": 0,
+      "modified_frames": 0,
+      "sdf_reflections": 28
+    },
+    "tgs": {
+      "coupled_unequal": 328128,
+      "coupled_broken": 4
+    }
+  },
+  "mismatches": {
+    "articulation_tendon_array": [
+      "Tendon motion full: 320 components, 42 outliers, peak 0.830411255, 48 bit differences"
+    ],
+    "ccd_extended": [
+      "CCDExtended full: 6912 components, 18 outliers, peak 2, 23 bit differences"
+    ],
+    "ccd_resident": [
+      "CCDResident full: 3840 components, 68 outliers, peak 16, 73 bit differences"
+    ],
+    "convex_core_heightfield_mixed": [
+      "Convex core vs heightfield full: 12928 components, 10 outliers, peak 122, 22 bit differences"
+    ],
+    "direct_ccd": [
+      "Direct speculative CCD full: 720 components, 40 outliers, peak 128, 40 bit differences"
+    ],
+    "direct_ccd_lifetime": [
+      "Speculative lifetime full: 864 components, 112 outliers, peak 256, 112 bit differences"
+    ],
+    "direct_ccd_lifetime_queued": [
+      "Speculative lifetime full: 864 components, 112 outliers, peak 256, 112 bit differences"
+    ],
+    "direct_ccd_queued": [
+      "Direct speculative CCD full: 720 components, 40 outliers, peak 128, 40 bit differences"
+    ],
+    "direct_kinematic_rebind_case": [
+      "Direct kinematic full: 5760 components, 8 outliers, peak 0.125, 8 bit differences"
+    ],
+    "direct_kinematic_target": [
+      "Direct kinematic full: 2880 components, 28 outliers, peak 1024, 28 bit differences"
+    ],
+    "direct_shape": [
+      "Direct shape full: 448 components, 88 outliers, peak 0.039024353, 116 bit differences"
+    ],
+    "direct_shape_queued": [
+      "Direct shape full: 448 components, 88 outliers, peak 0.039024353, 116 bit differences"
+    ],
+    "fem_batch_attachments": [
+      "Batch stock 852/2010 above 1e-5 max 0.5",
+      "Stock batch vs no attachment 0/2010 above 1e-5 max 0",
+      "Single insertion 0/2010 above 1e-5 max 0",
+      "Attach after batch 0/2010 above 1e-5 max 0",
+      "No attachment 0/2010 above 1e-5 max 0",
+      "Batch reinsertion 0/2010 above 1e-5 max 0",
+      "Enable simulation 0/1340 above 1e-5 max 0",
+      "Edit while disabled 0/1340 above 1e-5 max 0",
+      "Scene migration 0/8040 above 1e-5 max 0",
+      "FEM batch controls 0/18760 above 1e-5"
+    ],
+    "fem_coupled_flags": [
+      "FEM coupled flags full: 31392 components, 2270 outliers, peak 0.661911249, 2528 bit differences"
+    ],
+    "fem_driver_sleep": [
+      "FEM sleep and bounds 1493/32256 above 1e-5 max 1.33333349"
+    ],
+    "fem_filter_callback": [
+      "FemFilterCallback full: 6880 components, 406 outliers, peak 0.0352353007, 450 bit differences"
+    ],
+    "isosurface": [
+      "Isosurface full: 114176 components, 15821 changed, 11 outliers, peak 1.33179128e-06, 15821 bit differences",
+      "Isosurface topology errors 0"
+    ],
+    "link_contact_access": [
+      "Link contact access full: 1536 components, 44 outliers, peak 0.00775355101, 52 bit differences"
+    ],
+    "particle_broad_phase": [
+      "Particle broad phase full: 1440 components, 60 outliers, peak 0.168732837, 60 bit differences"
+    ],
+    "particle_callback_change": [
+      "Particle callback chain full: 21000 components, 3958 outliers, peak 9, 3958 bit differences"
+    ],
+    "particle_joint_child": [
+      "Joint particle response full: 8192 components, 5009 outliers, peak 19.8412704, 5121 bit differences"
+    ],
+    "particle_mixed_field": [
+      "Particle mixed field full: 24768 components, 11847 outliers, peak 0.849685967, 12821 bit differences"
+    ],
+    "particle_mixed_overflow": [
+      "Particle mixed overflow full: 24768 components, 18572 outliers, peak 0.664623618, 18576 bit differences"
+    ],
+    "particle_phase_switch": [
+      "Particle phases full: 6912 components, 1457 outliers, peak 1.00976562, 1527 bit differences"
+    ],
+    "sparse_isosurface": [
+      "SparseIsosurface full: 114176 components, 15304 changed, 6 outliers, peak 1.43796206e-06, 15304 bit differences",
+      "SparseIsosurface topology errors 1"
+    ],
+    "surface_kinematic": [
+      "Kinematic shape 3 0/14592 above 1e-5 max 0",
+      "Kinematic shape 6 0/14592 above 1e-5 max 0",
+      "Kinematic shape 10 0/14592 above 1e-5 max 0",
+      "Kinematic shape 15 0/14592 above 1e-5 max 0",
+      "Kinematic shape 22 0/14592 above 1e-5 max 0",
+      "Kinematic shape 31 0/14592 above 1e-5 max 0",
+      "Heightfield cloth first 2003/14592 above 1e-5 max 0.066748336",
+      "Kinematic shape 34 2003/14592 above 1e-5 max 0.066748336",
+      "Kinematic shape 42 0/14592 above 1e-5 max 7.74860382e-06",
+      "Kinematic surface 4006/131328 above 1e-5"
+    ],
+    "surface_particle_link": [
+      "SurfaceParticleLink full: 44800 components, 11056 outliers, peak 14.7159786, 12126 bit differences"
+    ],
+    "surface_particle_many": [
+      "surface-particles disable control values=65888 max=0",
+      "surface-particles rollback values=65888 max=0",
+      "surface-particles kinematic rollback values=65888 max=0",
+      "surface-particles report rollback values=65888 max=0",
+      "surface-particles device rollback values=131776 max=0",
+      "surface-particles-many values=790656 over=197 max=2.24957252"
+    ],
+    "surface_rigid_filter": [
+      "heightfield shape suppression values=1824 over=0 max=1.30012631e-06",
+      "surface-rigid-filter values=47424 over=1050 max=2.19170117"
+    ],
+    "surface_volume_contacts": [
+      "SurfaceVolumeContacts full: 25984 components, 12156 outliers, peak 5.83403015, 12786 bit differences"
+    ],
+    "surface_volume_filter": [
+      "SurfaceVolumeFilter full: 37120 components, 3826 outliers, peak 0.639805734, 3996 bit differences"
+    ],
+    "volume_core_filter": [
+      "Volume core filter full: 15360 components, 8983 outliers, peak 0.319015086, 9130 bit differences"
+    ],
+    "volume_particle": [
+      "VolumeParticle full: 15360 components, 3165 outliers, peak 0.375002384, 3176 bit differences"
+    ],
+    "volume_particle_disable": [
+      "VolumeParticleDisable full: 9216 components, 2141 outliers, peak 0.9445889, 2154 bit differences"
+    ],
+    "volume_particle_link": [
+      "VolumeParticleLink full: 33280 components, 8233 outliers, peak 0.134616762, 8666 bit differences"
+    ],
+    "volume_particle_multitet": [
+      "VolumeParticleMultiTet full: 43008 components, 11681 outliers, peak 1.60156155, 11704 bit differences"
+    ],
+    "volume_particle_ring": [
+      "VolumeParticleRing full: 57344 components, 10576 outliers, peak 0.922277451, 10703 bit differences"
+    ],
+    "volume_sdf_mirror": [
+      "Mirror SDF full: 44320 components, 16830 outliers, peak 3.4375, 16965 bit differences"
+    ],
+    "volume_sdk_broad_phase": [
+      "Volume SDK broad phase full: 19200 components, 768 outliers, peak 0.043653816, 768 bit differences"
+    ]
+  },
+  "fem": {
+    "mesh": {
+      "components": 110592,
+      "above_1e_5": 1226,
+      "max_abs": 0.00468934141,
+      "passed": false
+    },
+    "field": {
+      "components": 110592,
+      "above_1e_5": 2951,
+      "max_abs": 0.00692801923,
+      "passed": false
+    },
+    "sdfpair": {
+      "components": 36864,
+      "above_1e_5": 20596,
+      "max_abs": 19.4851494,
+      "passed": false
+    },
+    "driverfilter": {
+      "components": 147456,
+      "above_1e_5": 5332,
+      "max_abs": 0.446112216,
+      "passed": false
+    },
+    "anchor": {
+      "components": 147456,
+      "above_1e_5": 5176,
+      "max_abs": 0.649404526,
+      "passed": false
+    },
+    "tetpair": {
+      "components": 589824,
+      "above_1e_5": 642,
+      "max_abs": 0.000928640366,
+      "passed": false
+    },
+    "tetrepeat": {
+      "components": 589824,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "self": {
+      "components": 81920,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "grid": {
+      "components": 229376,
+      "above_1e_5": 0,
+      "max_abs": 7.51018524e-06,
+      "passed": true
+    },
+    "gridrepeat": {
+      "components": 229376,
+      "above_1e_5": 0,
+      "max_abs": 7.51018524e-06,
+      "passed": true
+    },
+    "layers": {
+      "components": 1581056,
+      "above_1e_5": 48,
+      "max_abs": 6.10351562e-05,
+      "passed": false
+    },
+    "layersrepeat": {
+      "components": 1581056,
+      "above_1e_5": 51,
+      "max_abs": 6.10351562e-05,
+      "passed": false
+    },
+    "stitch": {
+      "components": 360448,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "patch": {
+      "components": 2523136,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "worldpin": {
+      "components": 90112,
+      "above_1e_5": 6108,
+      "max_abs": 0.201830789,
+      "passed": false
+    },
+    "staticpin": {
+      "components": 90112,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "offsetpin": {
+      "components": 90112,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "floor": {
+      "components": 90112,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "corner": {
+      "components": 90112,
+      "above_1e_5": 0,
+      "max_abs": 8.35582614e-06,
+      "passed": true
+    },
+    "cornerrepeat": {
+      "components": 90112,
+      "above_1e_5": 0,
+      "max_abs": 8.35582614e-06,
+      "passed": true
+    },
+    "ball": {
+      "components": 90112,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "net": {
+      "components": 630784,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "netrepeat": {
+      "components": 630784,
+      "above_1e_5": 1730,
+      "max_abs": 2.54204559,
+      "passed": false
+    },
+    "far": {
+      "components": 630784,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "capsule": {
+      "components": 90112,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "maskplane": {
+      "components": 90112,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "maskball": {
+      "components": 90112,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "maskcapsule": {
+      "components": 90112,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "masknet": {
+      "components": 630784,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "maskduo": {
+      "components": 180224,
+      "above_1e_5": 35604,
+      "max_abs": 23.1727257,
+      "passed": false
+    },
+    "maskself": {
+      "components": 81920,
+      "above_1e_5": 15918,
+      "max_abs": 23.1727257,
+      "passed": false
+    },
+    "box": {
+      "components": 90112,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "tilt": {
+      "components": 90112,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "boxnet": {
+      "components": 630784,
+      "above_1e_5": 609,
+      "max_abs": 0.00130808353,
+      "passed": false
+    },
+    "maskbox": {
+      "components": 90112,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "maskboxnet": {
+      "components": 630784,
+      "above_1e_5": 0,
+      "max_abs": 5.03659248e-06,
+      "passed": true
+    },
+    "boxnetrepeat": {
+      "components": 630784,
+      "above_1e_5": 2158,
+      "max_abs": 5.9528923,
+      "passed": false
+    },
+    "maskboxnetrepeat": {
+      "components": 630784,
+      "above_1e_5": 0,
+      "max_abs": 5.03659248e-06,
+      "passed": true
+    },
+    "hull": {
+      "components": 90112,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "prism": {
+      "components": 90112,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "cap": {
+      "components": 90112,
+      "above_1e_5": 1285,
+      "max_abs": 0.429326653,
+      "passed": false
+    },
+    "hullnet": {
+      "components": 630784,
+      "above_1e_5": 284,
+      "max_abs": 0.000814318657,
+      "passed": false
+    },
+    "maskprism": {
+      "components": 90112,
+      "above_1e_5": 0,
+      "max_abs": 0.0,
+      "passed": true
+    },
+    "maskhullnet": {
+      "components": 630784,
+      "above_1e_5": 0,
+      "max_abs": 1.39698386e-06,
+      "passed": true
+    },
+    "hullnetrepeat": {
+      "components": 630784,
+      "above_1e_5": 285,
+      "max_abs": 0.000848174095,
+      "passed": false
+    },
+    "maskhullnetrepeat": {
+      "components": 630784,
+      "above_1e_5": 0,
+      "max_abs": 1.37835741e-06,
+      "passed": true
+    },
+    "caprepeat": {
+      "components": 90112,
+      "above_1e_5": 1285,
+      "max_abs": 0.429326653,
+      "passed": false
+    },
+    "ground": {
+      "components": 90112,
+      "above_1e_5": 3202,
+      "max_abs": 1.17170831e+16,
+      "passed": false
+    },
+    "groundmirror": {
+      "components": 90112,
+      "above_1e_5": 17571,
+      "max_abs": 1.17170831e+16,
+      "passed": false
+    },
+    "tiles": {
+      "components": 90112,
+      "above_1e_5": 4394,
+      "max_abs": 1.22575682e+16,
+      "passed": false
+    },
+    "tilesnet": {
+      "components": 630784,
+      "above_1e_5": 86955,
+      "max_abs": 623122711000.0,
+      "passed": false
+    },
+    "height": {
+      "components": 90112,
+      "above_1e_5": 13917,
+      "max_abs": 1442536230000.0,
+      "passed": false
+    },
+    "heightnet": {
+      "components": 630784,
+      "above_1e_5": 66607,
+      "max_abs": 288141705000000.0,
+      "passed": false
+    },
+    "masktiles": {
+      "components": 90112,
+      "above_1e_5": 392,
+      "max_abs": 11761989600.0,
+      "passed": false
+    },
+    "maskheight": {
+      "components": 90112,
+      "above_1e_5": 29915,
+      "max_abs": 1442536230000.0,
+      "passed": false
+    },
+    "masktilesnet": {
+      "components": 630784,
+      "above_1e_5": 13166,
+      "max_abs": 5771816960.0,
+      "passed": false
+    },
+    "maskheightnet": {
+      "components": 630784,
+      "above_1e_5": 276134,
+      "max_abs": 12667913800000.0,
+      "passed": false
+    },
+    "tilesnetrepeat": {
+      "components": 630784,
+      "above_1e_5": 87364,
+      "max_abs": 623122711000.0,
+      "passed": false
+    },
+    "heightnetrepeat": {
+      "components": 630784,
+      "above_1e_5": 67208,
+      "max_abs": 48741249000.0,
+      "passed": false
+    },
+    "fieldsurface": {
+      "components": 90112,
+      "above_1e_5": 1843,
+      "max_abs": 4055003180000000.0,
+      "passed": false
+    },
+    "fieldnet": {
+      "components": 630784,
+      "above_1e_5": 809,
+      "max_abs": 0.994937778,
+      "passed": false
+    },
+    "maskfieldsurface": {
+      "components": 90112,
+      "above_1e_5": 0,
+      "max_abs": 5.92102879e-07,
+      "passed": true
+    },
+    "maskfieldnet": {
+      "components": 630784,
+      "above_1e_5": 343,
+      "max_abs": 0.473001242,
+      "passed": false
+    },
+    "fieldnetrepeat": {
+      "components": 630784,
+      "above_1e_5": 809,
+      "max_abs": 0.994937778,
+      "passed": false
+    },
+    "maskfieldnetrepeat": {
+      "components": 630784,
+      "above_1e_5": 343,
+      "max_abs": 0.473001242,
+      "passed": false
+    }
+  },
+  "timing": {
+    "animation/50000/pgs/12/64": {
+      "suite": "motion",
+      "rounds": 8,
+      "decision": "inconclusive",
+      "passed": false,
+      "reference": 2499.13046875,
+      "candidate": 2659.6015625,
+      "ratio": 1.074528460022391,
+      "lo": 1.0297488703334146,
+      "hi": 1.1212553319182066
+    },
+    "animstack/10000/pgs/12/64": {
+      "suite": "motion",
+      "rounds": 8,
+      "decision": "within_target",
+      "passed": true,
+      "reference": 1882.6890625,
+      "candidate": 1962.1015625,
+      "ratio": 1.0463716896571216,
+      "lo": 0.9963020935454379,
+      "hi": 1.0989575551523874
+    },
+    "animstack/50000/pgs/12/64": {
+      "suite": "motion",
+      "rounds": 8,
+      "decision": "slower",
+      "passed": false,
+      "reference": 4244.73828125,
+      "candidate": 7543.36171875,
+      "ratio": 1.773004873455427,
+      "lo": 1.722975200483134,
+      "hi": 1.8244872476488474
+    },
+    "sdf/8/pgs/12/64": {
+      "suite": "motion",
+      "rounds": 8,
+      "decision": "slower",
+      "passed": false,
+      "reference": 1288.15859375,
+      "candidate": 1857.4929687499998,
+      "ratio": 1.4690550301601508,
+      "lo": 1.3385382343473156,
+      "hi": 1.6122981221310897
+    },
+    "fluid/500000/pgs/12/64": {
+      "suite": "motion",
+      "rounds": 8,
+      "decision": "slower",
+      "passed": false,
+      "reference": 11234.94609375,
+      "candidate": 13485.11484375,
+      "ratio": 1.1978993485781435,
+      "lo": 1.1647893433371108,
+      "hi": 1.2319505303961533
+    },
+    "direct/50000/pgs/64/512": {
+      "suite": "cached",
+      "rounds": 12,
+      "decision": "slower",
+      "passed": false,
+      "reference": 178.77236328125,
+      "candidate": 322.61347656249995,
+      "ratio": 1.8256896817485297,
+      "lo": 1.7555660109034372,
+      "hi": 1.8986143462231697
+    },
+    "directcached/10000/pgs/64/512": {
+      "suite": "cached",
+      "rounds": 12,
+      "decision": "slower",
+      "passed": false,
+      "reference": 81.40742187500001,
+      "candidate": 139.450390625,
+      "ratio": 1.665473821626395,
+      "lo": 1.5620457836725483,
+      "hi": 1.775750160152989
+    },
+    "directcached/50000/pgs/64/512": {
+      "suite": "cached",
+      "rounds": 12,
+      "decision": "within_target",
+      "passed": true,
+      "reference": 189.01875,
+      "candidate": 184.75771484375,
+      "ratio": 0.9928739122723519,
+      "lo": 0.9354827510815898,
+      "hi": 1.05378597791487
+    },
+    "solid/4/pgs/12/96": {
+      "suite": "paired",
+      "rounds": 8,
+      "decision": "faster",
+      "passed": true,
+      "reference": 3232.4609375,
+      "candidate": 2309.0666666666666,
+      "ratio": 0.7177699848105334,
+      "lo": 0.6765480337647662,
+      "hi": 0.7615035819822435
+    },
+    "solid/8/pgs/12/96": {
+      "suite": "paired",
+      "rounds": 8,
+      "decision": "within_target",
+      "passed": true,
+      "reference": 3303.6796875,
+      "candidate": 3295.728125,
+      "ratio": 0.9811064793905961,
+      "lo": 0.9301095867776962,
+      "hi": 1.0348994759176398
+    },
+    "solid/8/tgs/12/96": {
+      "suite": "paired",
+      "rounds": 8,
+      "decision": "faster",
+      "passed": true,
+      "reference": 3356.4489583333334,
+      "candidate": 3122.53125,
+      "ratio": 0.916951514707621,
+      "lo": 0.8888347453731126,
+      "hi": 0.9459577100258966
+    },
+    "stack/1000/pgs/12/96": {
+      "suite": "paired",
+      "rounds": 8,
+      "decision": "faster",
+      "passed": true,
+      "reference": 1480.953125,
+      "candidate": 1111.4369791666666,
+      "ratio": 0.7457205966657672,
+      "lo": 0.7155096548933108,
+      "hi": 0.7772071340874743
+    },
+    "stack/1000/tgs/12/96": {
+      "suite": "paired",
+      "rounds": 8,
+      "decision": "faster",
+      "passed": true,
+      "reference": 1524.6208333333334,
+      "candidate": 1171.68125,
+      "ratio": 0.7518617614938296,
+      "lo": 0.6577948301798313,
+      "hi": 0.8593805886891217
+    },
+    "stack/10000/pgs/12/96": {
+      "suite": "paired",
+      "rounds": 8,
+      "decision": "within_target",
+      "passed": true,
+      "reference": 2172.4197916666662,
+      "candidate": 2166.505208333333,
+      "ratio": 1.007646850160807,
+      "lo": 0.942394141946219,
+      "hi": 1.0774177485251604
+    },
+    "stack/50000/pgs/12/96": {
+      "suite": "paired",
+      "rounds": 8,
+      "decision": "slower",
+      "passed": false,
+      "reference": 7732.706250000001,
+      "candidate": 11099.488541666666,
+      "ratio": 1.4357081464646217,
+      "lo": 1.38915491769026,
+      "hi": 1.4838214626573984
+    },
+    "stack/50000/tgs/12/96": {
+      "suite": "paired",
+      "rounds": 8,
+      "decision": "slower",
+      "passed": false,
+      "reference": 7913.434375000001,
+      "candidate": 12686.586979166666,
+      "ratio": 1.6134966592022493,
+      "lo": 1.5219675766713605,
+      "hi": 1.7105301776208384
+    },
+    "mixed/1024/pgs/36/40": {
+      "suite": "production",
+      "rounds": 8,
+      "decision": "within_target",
+      "passed": true,
+      "reference": 7909.8625,
+      "candidate": 7281.45125,
+      "ratio": 0.916443660821275,
+      "lo": 0.8733506484878393,
+      "hi": 0.9616629757059081
+    },
+    "mixed/1024/tgs/36/40": {
+      "suite": "production",
+      "rounds": 8,
+      "decision": "within_target",
+      "passed": true,
+      "reference": 8436.23875,
+      "candidate": 8473.2425,
+      "ratio": 0.9897240713585742,
+      "lo": 0.9329102154045125,
+      "hi": 1.049997868231998
+    },
+    "cloth/100489/pgs/36/40": {
+      "suite": "production",
+      "rounds": 8,
+      "decision": "faster",
+      "passed": true,
+      "reference": 3569.485,
+      "candidate": 2282.7675,
+      "ratio": 0.640037129557638,
+      "lo": 0.6030972775823163,
+      "hi": 0.6792395562695409
+    },
+    "self/101124/pgs/36/40": {
+      "suite": "production",
+      "rounds": 8,
+      "decision": "faster",
+      "passed": true,
+      "reference": 6821.296249999999,
+      "candidate": 5801.8575,
+      "ratio": 0.8435544938642705,
+      "lo": 0.8207090615001972,
+      "hi": 0.8670358565529676
+    }
+  }
+}

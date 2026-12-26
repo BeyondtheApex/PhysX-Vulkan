@@ -1,0 +1,52 @@
+# RX 9070 XT 离线验证与性能复测
+
+适用于 Windows x64 的 vulkan-89cc79b-preview 预发布版本。工具也可在其他 Vulkan GPU 上运行。当前参考机为 NVIDIA GeForce RTX 3070 Laptop GPU，尚无 AMD 或 Intel 实测结论。
+
+## 离线准备
+
+从可信发布页下载同一版本的四个文件，放在同一目录，保留原名和压缩格式。
+
+* PhysX-Vulkan-89cc79b-candidate-sdk.zip
+* PhysX-Vulkan-89cc79b-candidate-validation.zip
+* PhysX-Vulkan-89cc79b-candidate-performance.zip
+* SHA256SUMS.txt
+
+把本目录的 RunAMD.py 和 RTX3070.json 一起带到目标机。需要 Python 3.10 或更新版本、Microsoft Visual C++ x64 运行库、支持 Vulkan 1.2 及后端所需功能的驱动。validation 和 full 还需要安装 Khronos 验证层，建议断网前装好 Vulkan SDK。verify 不使用 GPU。无需 CUDA、编译器、Python 第三方包或网络。脚本只在本机读写。
+
+建议使用本地 SSD 和较短路径，为每次运行预留至少 10 GB 空间。264 个 CUDA 对照文件解压后约 2 GB。每次复测使用新目录，原始压缩包和参考数据保持不变。脚本会核验三个包的 SHA-256、版本、SDK 内部清单、候选 DLL 一致性、验证包和性能包清单及历史参数。清单用于发现下载或复制损坏，应另行核实发布来源。
+
+## 首次实机运行
+
+下面假设从仓库根目录启动 PowerShell，发布附件位于 D:\packages。脚本以自身所在目录读取 RTX3070.json，命令中的设备索引和路径可按需修改。
+
+    python -IB amd/RunAMD.py --assets D:\packages --mode verify --out D:\verify01
+    python -IB amd/RunAMD.py --assets D:\packages --mode inventory --device 0 --out D:\gpu01
+
+inventory 用不带验证层的 1000 刚体单帧确认实际执行设备，输出 actual_gpu，含厂商、设备、驱动、Vulkan API 版本、UUID 和名称。物理设备索引从 0 开始，默认 0。多 GPU 设备可运行 vulkaninfo --summary 查看顺序，再用对应索引重试。核对名称确实为 RX 9070 XT。--require-amd 拒绝厂商编号不是 1002 的设备，不能区分独显和集成显卡。
+
+    python -IB amd/RunAMD.py --assets D:\packages --mode quick --device 0 --require-amd --out D:\quick01
+    python -IB amd/RunAMD.py --assets D:\packages --mode full --device 0 --require-amd --out D:\amd01
+    $LASTEXITCODE
+
+* quick 只跑 PGS 的 8 个 FEM 体和 5 万体缓存 Direct 读取，各一轮，保留历史预热和帧数，不作统计推断。
+* full 先调用原始 Validate.py 完成严格验证，再执行完整 20 组性能对照。即使严格验证非零，仍继续收集性能数据。
+* validation 或 performance 可单独执行上述两段。没有验证层时可先运行 performance，须记录尚未完成严格验证。所有涉及 GPU 的模式均先做单帧设备探测。
+* 计时期间关闭外部验证层、分析器和其他 GPU 作业。记录驱动、散热、功率模式、显示负载和是否降频。一次只运行一个实例。
+
+## 退出码与严格判定
+
+|退出码|含义|
+|---:|---|
+|0|所选步骤成功。verify、inventory、quick、performance 不包含严格回归。|
+|10|原始严格验证失败，失败项及下述摘要与 M210 既有记录吻合。仍为非零失败。|
+|11|出现不同的严格结果、缺失记录、验证标记、设备不一致或严格验证未完整结束。部分旧项转为通过也会记录变化。|
+|12|至少一项性能运行、设备核对或配对分析失败。若严格验证同时失败，另查 validation.classification。|
+|13|文件、环境、设备探测、前置验证失败或运行中断。命令参数错误由 Python 返回 2。|
+
+RTX3070.json 来源于原始 M210 审计和 89cc79b 实机记录，含两版一致的 179 个检查名称、39 项客户端差异摘要、particles、compare、tgs 三组 stock 计数、65 条 FEM 比较结果及来源文件摘要。代码 10 要求原判定为失败且返回 1、只有这 42 项失败、没有缺项或验证错误、同一 GPU、客户端摘要行和 stock、FEM 结果一致。它只能说明汇总符合既有记录，不能排除更早发生的轨迹偏离。不会改写原始退出码、失败结果或容差。发生变化时先查 new_failed、step_errors、changed_client_summaries、changed_fem 和 first_particle_difference。
+
+## 性能与结果回传
+
+性能包用原始 Run.py 在本地交替执行 M210 和候选，通过 Assess.py 计算候选除以 M210 的配对帧时比和区间。每项 8 轮，Direct 组 12 轮。保留实测原始帧、分位数、末态和变化字段。20 项为预发布专项，不能替代完整 SDK 验收。RTX3070.json 的 timing.reference 和 timing.candidate 为原机 CUDA 和候选的进程帧均中位数，单位微秒。跨机时间比仅用于描述，不能证明 AMD 上的优化收益。新设备上的性能偏慢或状态字段差异需单独复核，性能脚本退出 0 只说明数据采集与分析成功。
+
+输出目录旁生成同名 zip，包含 summary.json、result-sha256.json、调用和退出状态、原始日志、性能记录及严格验证生成的 results-* 目录。严格验证原始判定见 runtime/validation/results-*/result.json。完整 SDK、输入参考文件及重复压缩包不放入回传包。若突然断电或磁盘已满，请保留整个输出目录。回传前注意日志内的本地路径和设备 UUID。遇到失败请保留首次结果，在新目录重试，连同设备状态和复现步骤一起交给分析人员。
