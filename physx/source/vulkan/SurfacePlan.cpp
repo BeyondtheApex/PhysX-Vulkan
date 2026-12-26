@@ -22,7 +22,7 @@ bool material(const PxU32* m)
     return std::isfinite(young) && young>=0 && poisson>=0 && poisson<.5f &&
            std::isfinite(thickness) && thickness>=0;
 }
-bool validate(const PxU32* data,PxU32 n,PxU32 count,PxU32 copies,const PxArray<PxU32>& ends)
+bool validateAndPack(PxU32* data,PxU32 n,PxU32 count,PxU32 copies,const PxArray<PxU32>& ends)
 {
     PxArray<PxU32> last;
     if(!copies)
@@ -54,6 +54,7 @@ bool validate(const PxU32* data,PxU32 n,PxU32 count,PxU32 copies,const PxArray<P
     PxU32 i=0,terminals=0;
     for(PxU32 end:ends) for(;i<end;++i)
     {
+        PxU32 routes[4];
         for(PxU32 j=0;j<4;++j)
         {
             const PxU32 v=data[4*i+j],out=data[base+4*i+j];
@@ -61,6 +62,11 @@ bool validate(const PxU32* data,PxU32 n,PxU32 count,PxU32 copies,const PxArray<P
             written[out]=1;
             const PxU32 start=v?prefix[v-1]:0;
             if(prefix[v]==start) return false;
+            // A source is either the original vertex or a single predecessor
+            // from a strictly earlier partition. Count is bounded by the
+            // 112-byte pair layout and maxStorageBufferRange, so 4*count
+            // leaves the high bit free. Mass itself remains dynamic.
+            routes[j]=(prefix[v]-start) | (written[i+count*j]?0x80000000u:0u);
             if(out<base)
             {
                 const PxU32 next=out%count,slot=out/count;
@@ -75,6 +81,10 @@ bool validate(const PxU32* data,PxU32 n,PxU32 count,PxU32 copies,const PxArray<P
         for(PxU32 j=2;j<=4;++j) for(PxU32 k=0;k<4;++k)
             if(!std::isfinite(value(data[4*(j*count+i)+k]))) return false;
         if(!material(data+4*(5*count+i)) || !material(data+4*(6*count+i))) return false;
+        // Only repurpose padding in the private staged shell model after
+        // checking the original fields. Keep the separate damping data intact.
+        data[4*(2*count+i)+3]=routes[0];
+        for(PxU32 k=1;k<4;++k) data[4*(4*count+i)+k]=routes[k];
     }
     return terminals==copies;
 }
@@ -98,7 +108,7 @@ bool SurfacePlan::build(VkCommandBuffer commands,PxU32 n,PxU32 count,PxU32 numCo
     // memory for that CPU pass. The solver still uses the device copy.
     if(!upload.create(ctx,bytes,true,false,true)) return false;
     std::memcpy(upload.mapped,data,size_t(bytes));
-    if(!validate(static_cast<const PxU32*>(upload.mapped),n,count,numCopies,ends) ||
+    if(!validateAndPack(static_cast<PxU32*>(upload.mapped),n,count,numCopies,ends) ||
        !model.create(ctx,bytes,false))
     {
         upload.destroy(ctx.device);

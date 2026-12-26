@@ -71,17 +71,20 @@ void pairSolve(uint i)
     uint4 ids=vectorAt(i),dest=vectorAt(p.pairs+i);
     uint base=4*p.pairs+p.copies;
     if(any(ids>=p.n) || any(dest>=base)) { fail(); return; }
+    uint4 parameters=vectorAt(2*p.pairs+i),lengths=vectorAt(4*p.pairs+i);
+    uint4 routes=uint4(parameters.w,lengths.yzw);
+    uint4 copies=routes&0x7fffffffu;
+    if(any(copies==0) || any(copies>p.copies)) { fail(); return; }
     float4 pos[4];
     float4 mass;
     [unroll] for(uint j=0;j<4;++j)
     {
-        uint k=i+p.pairs*j;
-        float4 entry=work[k];
+        // Forwarded slots are overwritten by one earlier partition each
+        // iteration. Preserve the state lookup for pinned predecessors.
+        float4 entry=0;
+        if((routes[j]&0x80000000u)!=0) entry=work[i+p.pairs*j];
         if(entry.w==0) entry=state[ids[j]];
-        else work[k].w=0;
-        uint lo=startAt(ids[j]),hi=endAt(ids[j]);
-        if(hi<=lo || hi>p.copies) { fail(); return; }
-        mass[j]=float(hi-lo)*entry.w;
+        mass[j]=float(copies[j])*entry.w;
         pos[j]=entry;
     }
     bool tgs=(p.flags&1)!=0;
@@ -95,7 +98,7 @@ void pairSolve(uint i)
     if((p.flags&2)!=0)
     {
         float4 edges=asfloat(vectorAt(3*p.pairs+i));
-        float sharedLength=asfloat(vectorAt(4*p.pairs+i).x);
+        float sharedLength=asfloat(lengths.x);
         float2 det=sharedLength*edges.yw;
         if(abs(det.x)>eps)
         {
@@ -108,7 +111,7 @@ void pairSolve(uint i)
             membrane(pos[2].xyz,pos[3].xyz,pos[1].xyz,mass.zwy,q,asfloat(vectorAt(6*p.pairs+i).xyz),p.dt,lambda.zw);
         }
     }
-    bend(pos[0].xyz,pos[1].xyz,pos[2].xyz,pos[3].xyz,mass,asfloat(vectorAt(2*p.pairs+i).xy),hinge);
+    bend(pos[0].xyz,pos[1].xyz,pos[2].xyz,pos[3].xyz,mass,asfloat(parameters.xy),hinge);
     if(!all(isfinite(lambda)) || !isfinite(hinge)) { fail(); return; }
     if(!tgs)
     {
@@ -133,7 +136,6 @@ void reduceVertex(uint i)
     {
         uint k=4*p.pairs+j;
         sum+=work[k].xyz-x.xyz;
-        work[k].w=0;
     }
     precise float3 dx=sum*(1.f/float(end-start));
     float4 v=state[p.n+i],d=state[2*p.n+i];
