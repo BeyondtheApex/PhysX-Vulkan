@@ -1,0 +1,6897 @@
+{
+ "fluid61/original": {
+  "settings": {
+   "mode": "time",
+   "suite": "quick",
+   "cases": [
+    "fluid:500000",
+    "fluid:100000",
+    "granular:100000",
+    "fluid:100000:tgs"
+   ],
+   "backends": [
+    "cuda",
+    "fluid55",
+    "fluid61"
+   ],
+   "warmup": 12,
+   "frames": 64,
+   "rounds": 6
+  },
+  "executable_sha256": {
+   "cuda/Animation.ptx": "4f7f7c561f8aa3c8ce38c7fec26592556e235cc05b1aded884da7706f85c9129",
+   "cuda/AnimationBench.exe": "82032229278f55d24cb70f6dea3ac5dd2b63f07b805d704a6789f79b7b980ea9",
+   "cuda/bp.exe": "282c4d76e6de65b787670f51e2996de25a12f5bf824c05991c47535da2f9deb4",
+   "cuda/DirectBench.exe": "9708a90197e8e5dee70d3a533f1b2ea9fc16f5b28faf0c3f9132d92ed42b816b",
+   "cuda/FemBench.exe": "aa868692aed4269ab6c6751787eb8f5e37b2759ba924c47b4c69c9e23d719fa3",
+   "cuda/FluidBench.exe": "b0b1316b0c86030f2f1191fc2f472c0c6376f6dbe445064cfe5b9e54ba09f224",
+   "cuda/MixedBench.exe": "4ee7eec870e07bbff81e50a0c1778ce2d78df451e933ccc7b09540fba6bec572",
+   "cuda/PhysXCommon_64.dll": "35f3ce0377891b1642ee2e4a42487e5d05a7afa931fc936c629526635e0df00a",
+   "cuda/PhysXCooking_64.dll": "c9f6493c36ace3640c5a804d3a15d3ca5baf1302ad4d554f6e94d50dfb2c7bcb",
+   "cuda/PhysXFoundation_64.dll": "19d66bf8fb11288365bb0eae6ed57674d2b8652f92d31dba8a5e342ae2edaf75",
+   "cuda/PhysXGpu.dll": "e1644b94ece17fd905ee25e7d99724096738b317907f316366d3c38016ce2e04",
+   "cuda/PhysX_64.dll": "e53c7b2ec7a2409f6fa2fed674a095cd16dc427e84b55249449b68d70e4030a0",
+   "cuda/PostBench.exe": "de172d355a420fcb00eb761a822829c32d74a7f078db460d0148707cbaa6a6e1",
+   "cuda/RigidBench.exe": "db304e93cd4e4b3de807db284ed1de3d1897e104eec85fcfee7a5819ea9ec596",
+   "fluid55/Animation.spv": "859d6a273b244b71327ee58df1a8147e43659cfa30a1c1d519d741263f733a60",
+   "fluid55/AnimationBench.exe": "198a05ebad15aa0ae1e5d0b6a8bf6d47bb4dacce27e5db7b6ad43170dcdcffd6",
+   "fluid55/bp.exe": "55dcb1d6c95d6ada775d6e89c43170e96280c6d3046c45e226c9bce425d5b3f6",
+   "fluid55/DirectBench.exe": "9155030f047e3bd46d829d182e53442c8407d65d7007bde42232d491f2a2d6cf",
+   "fluid55/DirectErrors.exe": "c2989e365317dfddc69b6eb58d3257d28b5bd94146e95637c0f2fdd8378ba4cb",
+   "fluid55/FemBench.exe": "7b4adc01f89e6be6d8758c0d31209d8d1a117703ff4e918f3edd0ece19acba87",
+   "fluid55/FluidBench.exe": "e19278870c65c7bf92627dae389e61859f43c023def665ff6bbf7a78d6331192",
+   "fluid55/MixedBench.exe": "2860704be3c3ee5be5f424b5bfef5b39b2c9688708bfd04f467942cc2fa94e82",
+   "fluid55/PhysXCommon_64.dll": "29f265461d0af1060947183896455f3aaf26a42204db983a34bd89e831a3a64b",
+   "fluid55/PhysXCooking_64.dll": "c4fd9491f9fb3c691f8c5c8a36c815c8cd0a3b49f53a8c77c0233a993353db7f",
+   "fluid55/PhysXFoundation_64.dll": "7f7f2513143351eabc4223c8543a48e0cb599c304b82673b48cbe74f13b1a141",
+   "fluid55/PhysX_64.dll": "ffbaf8111305180354f6b0347c1e0aca66b877820b19f9692ddc2c767eb4ea40",
+   "fluid55/PostBench.exe": "5e0857b12ad0bf88b781b56d2c1c2f435ef3d7ed16372493aff351a2d96a6d9a",
+   "fluid55/RigidBench.exe": "8fa95a559a66a07f40289f569cf5a7b4dd6e796273ff826eaec5b454a15a42a1",
+   "fluid61/Animation.spv": "859d6a273b244b71327ee58df1a8147e43659cfa30a1c1d519d741263f733a60",
+   "fluid61/AnimationBench.exe": "198a05ebad15aa0ae1e5d0b6a8bf6d47bb4dacce27e5db7b6ad43170dcdcffd6",
+   "fluid61/bp.exe": "55dcb1d6c95d6ada775d6e89c43170e96280c6d3046c45e226c9bce425d5b3f6",
+   "fluid61/DirectBench.exe": "9155030f047e3bd46d829d182e53442c8407d65d7007bde42232d491f2a2d6cf",
+   "fluid61/DirectErrors.exe": "c2989e365317dfddc69b6eb58d3257d28b5bd94146e95637c0f2fdd8378ba4cb",
+   "fluid61/FemBench.exe": "7b4adc01f89e6be6d8758c0d31209d8d1a117703ff4e918f3edd0ece19acba87",
+   "fluid61/FluidBench.exe": "e19278870c65c7bf92627dae389e61859f43c023def665ff6bbf7a78d6331192",
+   "fluid61/MixedBench.exe": "2860704be3c3ee5be5f424b5bfef5b39b2c9688708bfd04f467942cc2fa94e82",
+   "fluid61/PhysXCommon_64.dll": "0df976fe34f3ce605d92d5604113eb7091b1e2734dd7c046768cb55cc2a26c32",
+   "fluid61/PhysXCooking_64.dll": "1960d5ea0c116959acce64d2a8b233b75d576acf6a2ef56933cde704258fd876",
+   "fluid61/PhysXFoundation_64.dll": "7f7f2513143351eabc4223c8543a48e0cb599c304b82673b48cbe74f13b1a141",
+   "fluid61/PhysX_64.dll": "36c7755d618f5cd0a60dbb7ae91dfd12aa33a7ab249b7e0f1c4169c8a4cf1dde",
+   "fluid61/PostBench.exe": "5e0857b12ad0bf88b781b56d2c1c2f435ef3d7ed16372493aff351a2d96a6d9a",
+   "fluid61/RigidBench.exe": "8fa95a559a66a07f40289f569cf5a7b4dd6e796273ff826eaec5b454a15a42a1"
+  },
+  "runs": [
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 500000,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "b0c263f55810e2b38a826f49a2636ebdca02735a75349468534f0aff4c32b1d7",
+    "metrics": {
+     "cpu_us": 9277.3,
+     "first_us": 54898.7,
+     "setup_us": 189821.6,
+     "cpu_cycles": 29209549.4,
+     "mean_us": 10493.4875,
+     "sd_us": 943.154192970985,
+     "fps": 95.29720219326512,
+     "p50_us": 10335.7,
+     "p95_us": 12402.7,
+     "p99_us": 13055.6
+    },
+    "state": {
+     "particles": "500000",
+     "width": "80",
+     "particleContacts": "30941",
+     "cx": "-2.85954120903",
+     "cy": "2.31638051875",
+     "cz": "-0.00693336731243",
+     "minY": "0.0246435422",
+     "maxY": "5.86028719",
+     "maxSpeed": "9.887784",
+     "kinetic": "6168435.84395",
+     "mechanical": "17530282.2884",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 500000,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "cef4cfc71379e04a6278d66aec8da59117cf975f9cef1de8735f33eed5c45bb1",
+    "metrics": {
+     "cpu_us": 976.6,
+     "first_us": 908127.6,
+     "setup_us": 221492.4,
+     "cpu_cycles": 3111600.1,
+     "mean_us": 12287.265625,
+     "sd_us": 1919.5201826578586,
+     "fps": 81.38507219746053,
+     "p50_us": 12139.0,
+     "p95_us": 14505.6,
+     "p99_us": 23841.8
+    },
+    "state": {
+     "particles": "500000",
+     "width": "80",
+     "particleContacts": "30934",
+     "cx": "-2.85953907616",
+     "cy": "2.3163825968",
+     "cz": "-0.00693274030833",
+     "minY": "0.0259071141",
+     "maxY": "5.86028719",
+     "maxSpeed": "9.87105846",
+     "kinetic": "6168454.21619",
+     "mechanical": "17530310.8535",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 500000,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "7ceeb8aabc3d9df770756df083d89df67e3b2dcd1fa9b49dfb2d5eb65eb16bb9",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 903212.9,
+     "setup_us": 218730.1,
+     "cpu_cycles": 2507939.0,
+     "mean_us": 11454.9875,
+     "sd_us": 1548.5324135391065,
+     "fps": 87.2982183524862,
+     "p50_us": 11059.0,
+     "p95_us": 13657.8,
+     "p99_us": 19733.2
+    },
+    "state": {
+     "particles": "500000",
+     "width": "80",
+     "particleContacts": "30934",
+     "cx": "-2.85953907616",
+     "cy": "2.3163825968",
+     "cz": "-0.00693274030833",
+     "minY": "0.0259071141",
+     "maxY": "5.86028719",
+     "maxSpeed": "9.87105846",
+     "kinetic": "6168454.21619",
+     "mechanical": "17530310.8535",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 500000,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "acfd9e5aa3d34e12350611b495f2c98141313f47a41da596c50865019b0789ca",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 901690.2,
+     "setup_us": 226191.3,
+     "cpu_cycles": 2332389.4,
+     "mean_us": 11423.04375,
+     "sd_us": 1651.1126039426981,
+     "fps": 87.5423417685851,
+     "p50_us": 10947.7,
+     "p95_us": 13901.8,
+     "p99_us": 20081.8
+    },
+    "state": {
+     "particles": "500000",
+     "width": "80",
+     "particleContacts": "30934",
+     "cx": "-2.85953907616",
+     "cy": "2.3163825968",
+     "cz": "-0.00693274030833",
+     "minY": "0.0259071141",
+     "maxY": "5.86028719",
+     "maxSpeed": "9.87105846",
+     "kinetic": "6168454.21619",
+     "mechanical": "17530310.8535",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 500000,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "34e8d220775cf308d976723faedb2fef4bd5147b0ababb4cf71aacef3c073a75",
+    "metrics": {
+     "cpu_us": 1464.8,
+     "first_us": 895626.0,
+     "setup_us": 225865.2,
+     "cpu_cycles": 3014230.1,
+     "mean_us": 12164.2828125,
+     "sd_us": 1634.050911419482,
+     "fps": 82.20788807807078,
+     "p50_us": 11717.1,
+     "p95_us": 14742.5,
+     "p99_us": 20179.9
+    },
+    "state": {
+     "particles": "500000",
+     "width": "80",
+     "particleContacts": "30934",
+     "cx": "-2.85953907616",
+     "cy": "2.3163825968",
+     "cz": "-0.00693274030833",
+     "minY": "0.0259071141",
+     "maxY": "5.86028719",
+     "maxSpeed": "9.87105846",
+     "kinetic": "6168454.21619",
+     "mechanical": "17530310.8535",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 500000,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "7a5dd690fc672dae903bdbfcf2e3a9b70d1a538ab26f56d4d83d15d1df664585",
+    "metrics": {
+     "cpu_us": 10498.0,
+     "first_us": 45701.8,
+     "setup_us": 194353.9,
+     "cpu_cycles": 29326925.9,
+     "mean_us": 10603.8703125,
+     "sd_us": 1061.650855195531,
+     "fps": 94.30518957037651,
+     "p50_us": 10414.5,
+     "p95_us": 12434.9,
+     "p99_us": 13629.4
+    },
+    "state": {
+     "particles": "500000",
+     "width": "80",
+     "particleContacts": "30941",
+     "cx": "-2.85954120903",
+     "cy": "2.31638051875",
+     "cz": "-0.00693336731243",
+     "minY": "0.0246435422",
+     "maxY": "5.86028719",
+     "maxSpeed": "9.887784",
+     "kinetic": "6168435.84395",
+     "mechanical": "17530282.2884",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 500000,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "1470583216a57f86ae3b453d05e31374ad9419ec5ff4e9c74c5b77f6f5a781cf",
+    "metrics": {
+     "cpu_us": 10009.8,
+     "first_us": 45580.8,
+     "setup_us": 181388.4,
+     "cpu_cycles": 29689542.3,
+     "mean_us": 10595.8234375,
+     "sd_us": 909.2535643561886,
+     "fps": 94.37680855089278,
+     "p50_us": 10321.7,
+     "p95_us": 12103.2,
+     "p99_us": 13222.6
+    },
+    "state": {
+     "particles": "500000",
+     "width": "80",
+     "particleContacts": "30941",
+     "cx": "-2.85954120903",
+     "cy": "2.31638051875",
+     "cz": "-0.00693336731243",
+     "minY": "0.0246435422",
+     "maxY": "5.86028719",
+     "maxSpeed": "9.887784",
+     "kinetic": "6168435.84395",
+     "mechanical": "17530282.2884",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 500000,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "c2b6bdca84068f52ecc7e13a7079e40b29000058fdd689f3297d32bff43b9e3b",
+    "metrics": {
+     "cpu_us": 976.6,
+     "first_us": 907177.2,
+     "setup_us": 215151.5,
+     "cpu_cycles": 2876290.5,
+     "mean_us": 12311.2,
+     "sd_us": 1704.8893551892156,
+     "fps": 81.22685034765091,
+     "p50_us": 12034.1,
+     "p95_us": 14781.8,
+     "p99_us": 19723.3
+    },
+    "state": {
+     "particles": "500000",
+     "width": "80",
+     "particleContacts": "30934",
+     "cx": "-2.85953907616",
+     "cy": "2.3163825968",
+     "cz": "-0.00693274030833",
+     "minY": "0.0259071141",
+     "maxY": "5.86028719",
+     "maxSpeed": "9.87105846",
+     "kinetic": "6168454.21619",
+     "mechanical": "17530310.8535",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 500000,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "ab0fbccebe8e7d8273272593e64f2eda2b8a58cc7c68529d56b45d38f44fdd13",
+    "metrics": {
+     "cpu_us": 1709.0,
+     "first_us": 899327.5,
+     "setup_us": 220370.0,
+     "cpu_cycles": 3135267.8,
+     "mean_us": 11791.7734375,
+     "sd_us": 1881.486955778111,
+     "fps": 84.80488582148439,
+     "p50_us": 11282.8,
+     "p95_us": 13955.6,
+     "p99_us": 22075.2
+    },
+    "state": {
+     "particles": "500000",
+     "width": "80",
+     "particleContacts": "30934",
+     "cx": "-2.85953907616",
+     "cy": "2.3163825968",
+     "cz": "-0.00693274030833",
+     "minY": "0.0259071141",
+     "maxY": "5.86028719",
+     "maxSpeed": "9.87105846",
+     "kinetic": "6168454.21619",
+     "mechanical": "17530310.8535",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 500000,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "145d4eb84608ebf5ea01118c61aa6aa600ee97cf9c25f268063ba47df8a4bc2d",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 896964.4,
+     "setup_us": 222532.3,
+     "cpu_cycles": 3302337.2,
+     "mean_us": 11839.9046875,
+     "sd_us": 1575.807841476643,
+     "fps": 84.46013936714809,
+     "p50_us": 11442.2,
+     "p95_us": 14207.7,
+     "p99_us": 20409.6
+    },
+    "state": {
+     "particles": "500000",
+     "width": "80",
+     "particleContacts": "30934",
+     "cx": "-2.85953907616",
+     "cy": "2.3163825968",
+     "cz": "-0.00693274030833",
+     "minY": "0.0259071141",
+     "maxY": "5.86028719",
+     "maxSpeed": "9.87105846",
+     "kinetic": "6168454.21619",
+     "mechanical": "17530310.8535",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 500000,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "a80b63211a58325be51215b5fc3349666d493a5256ae683ef47884bbff7a2747",
+    "metrics": {
+     "cpu_us": 488.3,
+     "first_us": 906301.6,
+     "setup_us": 226925.4,
+     "cpu_cycles": 2269023.4,
+     "mean_us": 12084.18125,
+     "sd_us": 1796.9057312046,
+     "fps": 82.75281372496792,
+     "p50_us": 11555.6,
+     "p95_us": 15196.4,
+     "p99_us": 20943.9
+    },
+    "state": {
+     "particles": "500000",
+     "width": "80",
+     "particleContacts": "30934",
+     "cx": "-2.85953907616",
+     "cy": "2.3163825968",
+     "cz": "-0.00693274030833",
+     "minY": "0.0259071141",
+     "maxY": "5.86028719",
+     "maxSpeed": "9.87105846",
+     "kinetic": "6168454.21619",
+     "mechanical": "17530310.8535",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 500000,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "c81ece5ac3ee46a9a8ae2d32f6e046ee99fbafe3558fefd12ff575418d1fbde6",
+    "metrics": {
+     "cpu_us": 10498.0,
+     "first_us": 45753.2,
+     "setup_us": 173986.7,
+     "cpu_cycles": 29383047.6,
+     "mean_us": 10552.0125,
+     "sd_us": 1014.1858969605868,
+     "fps": 94.76865195146422,
+     "p50_us": 10340.5,
+     "p95_us": 12224.3,
+     "p99_us": 13092.6
+    },
+    "state": {
+     "particles": "500000",
+     "width": "80",
+     "particleContacts": "30941",
+     "cx": "-2.85954120903",
+     "cy": "2.31638051875",
+     "cz": "-0.00693336731243",
+     "minY": "0.0246435422",
+     "maxY": "5.86028719",
+     "maxSpeed": "9.887784",
+     "kinetic": "6168435.84395",
+     "mechanical": "17530282.2884",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 500000,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "76def1442584455d674881cea905f6f405fac474e6f590e34c84799a87112472",
+    "metrics": {
+     "cpu_us": 10253.9,
+     "first_us": 45557.5,
+     "setup_us": 173687.9,
+     "cpu_cycles": 29433989.5,
+     "mean_us": 10568.58125,
+     "sd_us": 978.5810672976653,
+     "fps": 94.62007968193461,
+     "p50_us": 10329.6,
+     "p95_us": 12325.9,
+     "p99_us": 12630.2
+    },
+    "state": {
+     "particles": "500000",
+     "width": "80",
+     "particleContacts": "30941",
+     "cx": "-2.85954120903",
+     "cy": "2.31638051875",
+     "cz": "-0.00693336731243",
+     "minY": "0.0246435422",
+     "maxY": "5.86028719",
+     "maxSpeed": "9.887784",
+     "kinetic": "6168435.84395",
+     "mechanical": "17530282.2884",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 500000,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "afcf60b31977955e9f70375395d2e3c3c8155e49c1839e3c4466f5c99c2b1f0e",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 905108.7,
+     "setup_us": 211172.1,
+     "cpu_cycles": 2957124.0,
+     "mean_us": 12350.96875,
+     "sd_us": 1951.5778084567721,
+     "fps": 80.96530889530426,
+     "p50_us": 11759.1,
+     "p95_us": 16482.1,
+     "p99_us": 22121.8
+    },
+    "state": {
+     "particles": "500000",
+     "width": "80",
+     "particleContacts": "30934",
+     "cx": "-2.85953907616",
+     "cy": "2.3163825968",
+     "cz": "-0.00693274030833",
+     "minY": "0.0259071141",
+     "maxY": "5.86028719",
+     "maxSpeed": "9.87105846",
+     "kinetic": "6168454.21619",
+     "mechanical": "17530310.8535",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 500000,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "885d3bf12bcd45629043315abfdb9c748121a0d36ecc3cd551b9d028c9ec8655",
+    "metrics": {
+     "cpu_us": 1464.8,
+     "first_us": 902840.6,
+     "setup_us": 218511.5,
+     "cpu_cycles": 3056481.7,
+     "mean_us": 11711.8078125,
+     "sd_us": 1741.156074934902,
+     "fps": 85.3839147644398,
+     "p50_us": 11133.2,
+     "p95_us": 13862.0,
+     "p99_us": 21471.2
+    },
+    "state": {
+     "particles": "500000",
+     "width": "80",
+     "particleContacts": "30934",
+     "cx": "-2.85953907616",
+     "cy": "2.3163825968",
+     "cz": "-0.00693274030833",
+     "minY": "0.0259071141",
+     "maxY": "5.86028719",
+     "maxSpeed": "9.87105846",
+     "kinetic": "6168454.21619",
+     "mechanical": "17530310.8535",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 500000,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "7f2a4ebe096d859634225044648fa6ca34046166f920d3751f0e3d6221f48952",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 885053.5,
+     "setup_us": 216648.9,
+     "cpu_cycles": 2614988.2,
+     "mean_us": 11667.7140625,
+     "sd_us": 2026.4812161314244,
+     "fps": 85.7065912520086,
+     "p50_us": 11142.0,
+     "p95_us": 14636.6,
+     "p99_us": 24006.4
+    },
+    "state": {
+     "particles": "500000",
+     "width": "80",
+     "particleContacts": "30934",
+     "cx": "-2.85953907616",
+     "cy": "2.3163825968",
+     "cz": "-0.00693274030833",
+     "minY": "0.0259071141",
+     "maxY": "5.86028719",
+     "maxSpeed": "9.87105846",
+     "kinetic": "6168454.21619",
+     "mechanical": "17530310.8535",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 500000,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "4e4d4a2e98851336bb187ed2af9fa048bb5ce20f4ff0bb709c52c0bff7c13b65",
+    "metrics": {
+     "cpu_us": 976.6,
+     "first_us": 898809.2,
+     "setup_us": 216425.0,
+     "cpu_cycles": 2273291.0,
+     "mean_us": 12096.95625,
+     "sd_us": 1734.8787771839961,
+     "fps": 82.66542255205727,
+     "p50_us": 11439.0,
+     "p95_us": 14964.1,
+     "p99_us": 21374.4
+    },
+    "state": {
+     "particles": "500000",
+     "width": "80",
+     "particleContacts": "30934",
+     "cx": "-2.85953907616",
+     "cy": "2.3163825968",
+     "cz": "-0.00693274030833",
+     "minY": "0.0259071141",
+     "maxY": "5.86028719",
+     "maxSpeed": "9.87105846",
+     "kinetic": "6168454.21619",
+     "mechanical": "17530310.8535",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 500000,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "edfe55be5f7a9d1c0027ea41e9f6b84b0a5127dfa26b2d5630bc83ef2e8f2455",
+    "metrics": {
+     "cpu_us": 10253.9,
+     "first_us": 45918.2,
+     "setup_us": 170042.8,
+     "cpu_cycles": 29607733.2,
+     "mean_us": 10634.7140625,
+     "sd_us": 988.0552919540971,
+     "fps": 94.03167721511083,
+     "p50_us": 10471.9,
+     "p95_us": 12345.7,
+     "p99_us": 13692.4
+    },
+    "state": {
+     "particles": "500000",
+     "width": "80",
+     "particleContacts": "30941",
+     "cx": "-2.85954120903",
+     "cy": "2.31638051875",
+     "cz": "-0.00693336731243",
+     "minY": "0.0246435422",
+     "maxY": "5.86028719",
+     "maxSpeed": "9.887784",
+     "kinetic": "6168435.84395",
+     "mechanical": "17530282.2884",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "21d2d98e4b9969880ffa29d08092246749eda8887c87a0e9aa53534f083fbfa5",
+    "metrics": {
+     "cpu_us": 3418.0,
+     "first_us": 21002.5,
+     "setup_us": 172786.7,
+     "cpu_cycles": 10708476.5,
+     "mean_us": 3693.9375,
+     "sd_us": 334.5816900904023,
+     "fps": 270.7138385530345,
+     "p50_us": 3701.1,
+     "p95_us": 4201.8,
+     "p99_us": 4442.5
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "13667",
+     "cx": "-1.52489170591",
+     "cy": "0.925853850406",
+     "cz": "-0.0121921713599",
+     "minY": "0.0249227416",
+     "maxY": "2.56443954",
+     "maxSpeed": "8.33526325",
+     "kinetic": "868512.923232",
+     "mechanical": "1776775.55048",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "49e14e121c141cab184c7b8e3db0ff9d207d957111ccb7faa98dc286d4fa17d7",
+    "metrics": {
+     "cpu_us": 1464.8,
+     "first_us": 859468.5,
+     "setup_us": 211647.8,
+     "cpu_cycles": 2852892.1,
+     "mean_us": 3959.409375,
+     "sd_us": 830.1717843161193,
+     "fps": 252.56292171101907,
+     "p50_us": 3710.5,
+     "p95_us": 5433.6,
+     "p99_us": 8030.0
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "13684",
+     "cx": "-1.52489126857",
+     "cy": "0.925851892974",
+     "cz": "-0.0121860332753",
+     "minY": "0.0269625764",
+     "maxY": "2.5644393",
+     "maxSpeed": "8.33443451",
+     "kinetic": "868539.942213",
+     "mechanical": "1776800.64922",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "440881ee34450b6b8689197770b2a8cf71babbc782e3d8c7870dd62e64e94420",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 867548.2,
+     "setup_us": 208845.0,
+     "cpu_cycles": 2467388.2,
+     "mean_us": 3523.3546875,
+     "sd_us": 846.6215561589648,
+     "fps": 283.82041795217356,
+     "p50_us": 3401.0,
+     "p95_us": 4441.5,
+     "p99_us": 8906.3
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "13684",
+     "cx": "-1.52489126857",
+     "cy": "0.925851892974",
+     "cz": "-0.0121860332753",
+     "minY": "0.0269625764",
+     "maxY": "2.5644393",
+     "maxSpeed": "8.33443451",
+     "kinetic": "868539.942213",
+     "mechanical": "1776800.64922",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "f6724f80fcda30fe058a4db9b0acdf9f382693ba1429c332586eff4be5f2f88e",
+    "metrics": {
+     "cpu_us": 976.6,
+     "first_us": 850937.0,
+     "setup_us": 215829.6,
+     "cpu_cycles": 2016917.0,
+     "mean_us": 3344.740625,
+     "sd_us": 736.7679872928854,
+     "fps": 298.97684517764367,
+     "p50_us": 3121.4,
+     "p95_us": 4203.4,
+     "p99_us": 7472.4
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "13684",
+     "cx": "-1.52489126857",
+     "cy": "0.925851892974",
+     "cz": "-0.0121860332753",
+     "minY": "0.0269625764",
+     "maxY": "2.5644393",
+     "maxSpeed": "8.33443451",
+     "kinetic": "868539.942213",
+     "mechanical": "1776800.64922",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "a19475f8021f3654818505866f3fbc9712b828187b4de9c454425ad4a56227d1",
+    "metrics": {
+     "cpu_us": 1953.1,
+     "first_us": 865247.6,
+     "setup_us": 210887.4,
+     "cpu_cycles": 2712094.3,
+     "mean_us": 3733.4296875,
+     "sd_us": 783.8832188772778,
+     "fps": 267.8502298699043,
+     "p50_us": 3682.0,
+     "p95_us": 4428.0,
+     "p99_us": 8734.3
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "13684",
+     "cx": "-1.52489126857",
+     "cy": "0.925851892974",
+     "cz": "-0.0121860332753",
+     "minY": "0.0269625764",
+     "maxY": "2.5644393",
+     "maxSpeed": "8.33443451",
+     "kinetic": "868539.942213",
+     "mechanical": "1776800.64922",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "25239c0d34f8a45084650d0457a52539ddb10f309168d9f2d3b35943bbfd8928",
+    "metrics": {
+     "cpu_us": 3662.1,
+     "first_us": 21771.5,
+     "setup_us": 171530.7,
+     "cpu_cycles": 10560607.1,
+     "mean_us": 3683.746875,
+     "sd_us": 400.80014656962686,
+     "fps": 271.462734528957,
+     "p50_us": 3582.5,
+     "p95_us": 4308.7,
+     "p99_us": 5339.6
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "13667",
+     "cx": "-1.52489170619",
+     "cy": "0.925853851359",
+     "cz": "-0.0121921707797",
+     "minY": "0.0249226559",
+     "maxY": "2.56443954",
+     "maxSpeed": "8.33526325",
+     "kinetic": "868512.952903",
+     "mechanical": "1776775.58109",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "ab385c2c593773a92528b625a6601c683d5e387e492da91c25e530eaf5703c8a",
+    "metrics": {
+     "cpu_us": 3662.1,
+     "first_us": 20701.0,
+     "setup_us": 174204.2,
+     "cpu_cycles": 10301961.8,
+     "mean_us": 3591.221875,
+     "sd_us": 299.7482602476358,
+     "fps": 278.45675784095073,
+     "p50_us": 3540.7,
+     "p95_us": 4081.6,
+     "p99_us": 4458.1
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "13667",
+     "cx": "-1.52489170532",
+     "cy": "0.925853849484",
+     "cz": "-0.0121921717202",
+     "minY": "0.0249228291",
+     "maxY": "2.56443954",
+     "maxSpeed": "8.33526325",
+     "kinetic": "868512.904557",
+     "mechanical": "1776775.5309",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "16e7f9fe051a7c5c6a8177898c87fac9bfa9472d79f8d3fde3623c837afd6a34",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 872760.0,
+     "setup_us": 211534.3,
+     "cpu_cycles": 2131635.4,
+     "mean_us": 3582.246875,
+     "sd_us": 712.0155638153104,
+     "fps": 279.1544064086873,
+     "p50_us": 3524.3,
+     "p95_us": 4438.1,
+     "p99_us": 7166.0
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "13684",
+     "cx": "-1.52489126857",
+     "cy": "0.925851892974",
+     "cz": "-0.0121860332753",
+     "minY": "0.0269625764",
+     "maxY": "2.5644393",
+     "maxSpeed": "8.33443451",
+     "kinetic": "868539.942213",
+     "mechanical": "1776800.64922",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "9d179dc7b22581010587068bdfb1ee5eaec9e0eb82da5a5b21d8df43d28e1829",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 864402.5,
+     "setup_us": 214660.9,
+     "cpu_cycles": 2138524.8,
+     "mean_us": 3381.940625,
+     "sd_us": 654.4371046743984,
+     "fps": 295.68821894973394,
+     "p50_us": 3208.4,
+     "p95_us": 4551.0,
+     "p99_us": 6405.6
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "13684",
+     "cx": "-1.52489126857",
+     "cy": "0.925851892974",
+     "cz": "-0.0121860332753",
+     "minY": "0.0269625764",
+     "maxY": "2.5644393",
+     "maxSpeed": "8.33443451",
+     "kinetic": "868539.942213",
+     "mechanical": "1776800.64922",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "e3e02dfcb62f0ba8c85597b00245e38573a623dca4671c953199f0d4fd116752",
+    "metrics": {
+     "cpu_us": 488.3,
+     "first_us": 865534.5,
+     "setup_us": 206210.9,
+     "cpu_cycles": 1601772.2,
+     "mean_us": 3210.9234375,
+     "sd_us": 610.8395420807609,
+     "fps": 311.4368870715249,
+     "p50_us": 3083.0,
+     "p95_us": 3945.4,
+     "p99_us": 6690.6
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "13684",
+     "cx": "-1.52489126857",
+     "cy": "0.925851892974",
+     "cz": "-0.0121860332753",
+     "minY": "0.0269625764",
+     "maxY": "2.5644393",
+     "maxSpeed": "8.33443451",
+     "kinetic": "868539.942213",
+     "mechanical": "1776800.64922",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "fd38d58c5da772f3779179d0b529a72cb8a1cec8e5bfbbc4c3d3dbc8f56c4e62",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 857479.2,
+     "setup_us": 221706.9,
+     "cpu_cycles": 2440916.0,
+     "mean_us": 3669.3484375,
+     "sd_us": 839.8998344282243,
+     "fps": 272.5279479539752,
+     "p50_us": 3518.2,
+     "p95_us": 4579.2,
+     "p99_us": 8896.0
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "13684",
+     "cx": "-1.52489126857",
+     "cy": "0.925851892974",
+     "cz": "-0.0121860332753",
+     "minY": "0.0269625764",
+     "maxY": "2.5644393",
+     "maxSpeed": "8.33443451",
+     "kinetic": "868539.942213",
+     "mechanical": "1776800.64922",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "7ff4f8c434f3bf9a3a5eb10fb3def091551d7f1972cdffc7cd598ecd30459a8c",
+    "metrics": {
+     "cpu_us": 3662.1,
+     "first_us": 21316.4,
+     "setup_us": 172434.5,
+     "cpu_cycles": 10690430.3,
+     "mean_us": 3644.2125,
+     "sd_us": 330.95937463116223,
+     "fps": 274.4077081125209,
+     "p50_us": 3548.0,
+     "p95_us": 4234.9,
+     "p99_us": 4350.2
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "13667",
+     "cx": "-1.52489170507",
+     "cy": "0.925853849345",
+     "cz": "-0.0121921697104",
+     "minY": "0.0249225218",
+     "maxY": "2.56443954",
+     "maxSpeed": "8.33526325",
+     "kinetic": "868512.92772",
+     "mechanical": "1776775.55393",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "1e6213c31adb5e83ac9db8519a74ddeddb0436636f9429669612cda60b098123",
+    "metrics": {
+     "cpu_us": 3906.2,
+     "first_us": 21527.5,
+     "setup_us": 167851.6,
+     "cpu_cycles": 10758324.2,
+     "mean_us": 3651.6609375,
+     "sd_us": 376.86872284042244,
+     "fps": 273.84798783772624,
+     "p50_us": 3579.5,
+     "p95_us": 4233.5,
+     "p99_us": 4787.1
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "13667",
+     "cx": "-1.5248917061",
+     "cy": "0.925853851396",
+     "cz": "-0.0121921715959",
+     "minY": "0.0249224696",
+     "maxY": "2.56443954",
+     "maxSpeed": "8.33526325",
+     "kinetic": "868512.992135",
+     "mechanical": "1776775.62035",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "1a52b966fa149fe68d196b9286d026a91e840858b16b261fd74d409fc96bc7f3",
+    "metrics": {
+     "cpu_us": 1709.0,
+     "first_us": 867780.4,
+     "setup_us": 207334.4,
+     "cpu_cycles": 2887634.6,
+     "mean_us": 3807.453125,
+     "sd_us": 843.382757295129,
+     "fps": 262.64276070371847,
+     "p50_us": 3534.0,
+     "p95_us": 4688.1,
+     "p99_us": 9056.6
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "13684",
+     "cx": "-1.52489126857",
+     "cy": "0.925851892974",
+     "cz": "-0.0121860332753",
+     "minY": "0.0269625764",
+     "maxY": "2.5644393",
+     "maxSpeed": "8.33443451",
+     "kinetic": "868539.942213",
+     "mechanical": "1776800.64922",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "fd8148bd6a383e9f125eeba9455db404a9d80956aba6c2e2ed91ef21b04dea1e",
+    "metrics": {
+     "cpu_us": 488.3,
+     "first_us": 868238.2,
+     "setup_us": 210901.9,
+     "cpu_cycles": 1556666.5,
+     "mean_us": 3186.065625,
+     "sd_us": 597.7525387385314,
+     "fps": 313.86673022467954,
+     "p50_us": 3015.7,
+     "p95_us": 3783.6,
+     "p99_us": 6762.3
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "13684",
+     "cx": "-1.52489126857",
+     "cy": "0.925851892974",
+     "cz": "-0.0121860332753",
+     "minY": "0.0269625764",
+     "maxY": "2.5644393",
+     "maxSpeed": "8.33443451",
+     "kinetic": "868539.942213",
+     "mechanical": "1776800.64922",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "18674796e1c17252d0cd990219591ee118e5b0d31095f001fad87598514aa77c",
+    "metrics": {
+     "cpu_us": 488.3,
+     "first_us": 872823.0,
+     "setup_us": 215950.4,
+     "cpu_cycles": 2697152.8,
+     "mean_us": 3642.990625,
+     "sd_us": 825.7943832151011,
+     "fps": 274.4997456588294,
+     "p50_us": 3513.8,
+     "p95_us": 4577.4,
+     "p99_us": 9028.3
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "13684",
+     "cx": "-1.52489126857",
+     "cy": "0.925851892974",
+     "cz": "-0.0121860332753",
+     "minY": "0.0269625764",
+     "maxY": "2.5644393",
+     "maxSpeed": "8.33443451",
+     "kinetic": "868539.942213",
+     "mechanical": "1776800.64922",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "64ca66d3c21bd0cf8187d6e09e05153e5595ad8314bbe9e0806ea030c3ab958a",
+    "metrics": {
+     "cpu_us": 976.6,
+     "first_us": 876524.5,
+     "setup_us": 213709.4,
+     "cpu_cycles": 2533134.2,
+     "mean_us": 3717.609375,
+     "sd_us": 826.1926136876978,
+     "fps": 268.99006838231895,
+     "p50_us": 3487.6,
+     "p95_us": 4744.3,
+     "p99_us": 8677.9
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "13684",
+     "cx": "-1.52489126857",
+     "cy": "0.925851892974",
+     "cz": "-0.0121860332753",
+     "minY": "0.0269625764",
+     "maxY": "2.5644393",
+     "maxSpeed": "8.33443451",
+     "kinetic": "868539.942213",
+     "mechanical": "1776800.64922",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "8c56ff4781eb1702fb07389e167f6070e2d21960e59929ea63ac050de4427f1a",
+    "metrics": {
+     "cpu_us": 3173.8,
+     "first_us": 20862.1,
+     "setup_us": 175015.0,
+     "cpu_cycles": 10364325.3,
+     "mean_us": 3636.5859375,
+     "sd_us": 360.8298247907122,
+     "fps": 274.9831895042354,
+     "p50_us": 3627.3,
+     "p95_us": 4336.9,
+     "p99_us": 4587.5
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "13667",
+     "cx": "-1.52489170492",
+     "cy": "0.925853849574",
+     "cz": "-0.0121921698868",
+     "minY": "0.0249224193",
+     "maxY": "2.56443954",
+     "maxSpeed": "8.33526325",
+     "kinetic": "868512.918343",
+     "mechanical": "1776775.54477",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "granular",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "47821ff90f18d442cc6e2c3d873718145bc127db2d70013d7ca6d7711ffcd1f0",
+    "metrics": {
+     "cpu_us": 3418.0,
+     "first_us": 21615.6,
+     "setup_us": 170713.7,
+     "cpu_cycles": 10252744.0,
+     "mean_us": 3476.7578125,
+     "sd_us": 335.44613753770494,
+     "fps": 287.62429077018146,
+     "p50_us": 3373.9,
+     "p95_us": 4086.2,
+     "p99_us": 4315.5
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "5741",
+     "cx": "-1.56793622164",
+     "cy": "1.23272359174",
+     "cz": "-0.010224132177",
+     "minY": "0.0352430791",
+     "maxY": "3.09791565",
+     "maxSpeed": "5.27208948",
+     "kinetic": "255968.858881",
+     "mechanical": "1465270.70238",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "granular",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "b471293b813a89be491b501c3b9b3de472777b526fcc431be95d25172f9bf779",
+    "metrics": {
+     "cpu_us": 244.1,
+     "first_us": 881400.2,
+     "setup_us": 212368.1,
+     "cpu_cycles": 2446465.0,
+     "mean_us": 3839.4890625,
+     "sd_us": 1278.9657955890068,
+     "fps": 260.4513214445444,
+     "p50_us": 3607.9,
+     "p95_us": 4890.7,
+     "p99_us": 10607.1
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "5741",
+     "cx": "-1.56793622164",
+     "cy": "1.23272359174",
+     "cz": "-0.010224132177",
+     "minY": "0.0352430791",
+     "maxY": "3.09791565",
+     "maxSpeed": "5.27208948",
+     "kinetic": "255968.858881",
+     "mechanical": "1465270.70238",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "granular",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "8892dfe03b39c06f8979294672cdffaf2c1b7bb0f5b3c78e32cfa9452d0d2a0a",
+    "metrics": {
+     "cpu_us": 244.1,
+     "first_us": 859884.1,
+     "setup_us": 202700.2,
+     "cpu_cycles": 1756034.5,
+     "mean_us": 3587.990625,
+     "sd_us": 1268.3866279794618,
+     "fps": 278.7075286742144,
+     "p50_us": 3237.1,
+     "p95_us": 4748.0,
+     "p99_us": 10019.2
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "5741",
+     "cx": "-1.56793622164",
+     "cy": "1.23272359174",
+     "cz": "-0.010224132177",
+     "minY": "0.0352430791",
+     "maxY": "3.09791565",
+     "maxSpeed": "5.27208948",
+     "kinetic": "255968.858881",
+     "mechanical": "1465270.70238",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "granular",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "508f3b9985bd7a4711c323e0a4cee0e98207340f69adc302a747cbc07e00cf4b",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 868860.0,
+     "setup_us": 209644.8,
+     "cpu_cycles": 2261153.7,
+     "mean_us": 3731.175,
+     "sd_us": 1221.2579088792013,
+     "fps": 268.01208734513926,
+     "p50_us": 3423.7,
+     "p95_us": 4853.5,
+     "p99_us": 10625.4
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "5741",
+     "cx": "-1.56793622164",
+     "cy": "1.23272359174",
+     "cz": "-0.010224132177",
+     "minY": "0.0352430791",
+     "maxY": "3.09791565",
+     "maxSpeed": "5.27208948",
+     "kinetic": "255968.858881",
+     "mechanical": "1465270.70238",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "granular",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "8683614ff9f858a8d7cd32518b1f7ba8eb30007f86f91e94f62805fdab29218c",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 862596.7,
+     "setup_us": 213131.8,
+     "cpu_cycles": 2026710.6,
+     "mean_us": 3626.9515625,
+     "sd_us": 1288.5122348555944,
+     "fps": 275.71363520242767,
+     "p50_us": 3355.8,
+     "p95_us": 4458.8,
+     "p99_us": 10656.3
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "5741",
+     "cx": "-1.56793622164",
+     "cy": "1.23272359174",
+     "cz": "-0.010224132177",
+     "minY": "0.0352430791",
+     "maxY": "3.09791565",
+     "maxSpeed": "5.27208948",
+     "kinetic": "255968.858881",
+     "mechanical": "1465270.70238",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "granular",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "1f277a7f02bb4c20df133ff4af986110d387a00abdc23c44e0c08167d8ea207c",
+    "metrics": {
+     "cpu_us": 3662.1,
+     "first_us": 21730.3,
+     "setup_us": 169722.3,
+     "cpu_cycles": 9363329.0,
+     "mean_us": 3477.521875,
+     "sd_us": 305.8738125583562,
+     "fps": 287.56109549993846,
+     "p50_us": 3416.1,
+     "p95_us": 3955.8,
+     "p99_us": 4932.1
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "5741",
+     "cx": "-1.56793622164",
+     "cy": "1.23272359174",
+     "cz": "-0.010224132177",
+     "minY": "0.0352430791",
+     "maxY": "3.09791565",
+     "maxSpeed": "5.27208948",
+     "kinetic": "255968.858881",
+     "mechanical": "1465270.70238",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "granular",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "27457ffa2eaa71077ed7d2bb2c09e1cb8d37f77f7a262e29a9f0a88d5cabd6eb",
+    "metrics": {
+     "cpu_us": 3662.1,
+     "first_us": 20836.5,
+     "setup_us": 172376.4,
+     "cpu_cycles": 10252675.7,
+     "mean_us": 3417.221875,
+     "sd_us": 280.7665458552432,
+     "fps": 292.63537358106134,
+     "p50_us": 3381.6,
+     "p95_us": 3909.1,
+     "p99_us": 4256.8
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "5741",
+     "cx": "-1.56793622164",
+     "cy": "1.23272359174",
+     "cz": "-0.010224132177",
+     "minY": "0.0352430791",
+     "maxY": "3.09791565",
+     "maxSpeed": "5.27208948",
+     "kinetic": "255968.858881",
+     "mechanical": "1465270.70238",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "granular",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "bdca4239c73ec5f1164e5f6f28296107412f04e4f57ef193f20adc0d08a2c2aa",
+    "metrics": {
+     "cpu_us": 488.3,
+     "first_us": 882557.8,
+     "setup_us": 217727.1,
+     "cpu_cycles": 2746211.8,
+     "mean_us": 3889.9859375,
+     "sd_us": 1253.167354005839,
+     "fps": 257.0703380595447,
+     "p50_us": 3529.7,
+     "p95_us": 4517.2,
+     "p99_us": 10549.8
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "5741",
+     "cx": "-1.56793622164",
+     "cy": "1.23272359174",
+     "cz": "-0.010224132177",
+     "minY": "0.0352430791",
+     "maxY": "3.09791565",
+     "maxSpeed": "5.27208948",
+     "kinetic": "255968.858881",
+     "mechanical": "1465270.70238",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "granular",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "e6bd0602668c2915dc79567fe4e1e6f5768573a334f0bb8900422cafb93428df",
+    "metrics": {
+     "cpu_us": 488.3,
+     "first_us": 872713.6,
+     "setup_us": 208669.7,
+     "cpu_cycles": 2698684.9,
+     "mean_us": 4395.009375,
+     "sd_us": 4677.869652975018,
+     "fps": 227.53080020449332,
+     "p50_us": 3651.0,
+     "p95_us": 4748.9,
+     "p99_us": 40681.9
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "5741",
+     "cx": "-1.56793622164",
+     "cy": "1.23272359174",
+     "cz": "-0.010224132177",
+     "minY": "0.0352430791",
+     "maxY": "3.09791565",
+     "maxSpeed": "5.27208948",
+     "kinetic": "255968.858881",
+     "mechanical": "1465270.70238",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "granular",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "da03d2493256d09b060445ce360847b5c355a983628fe4f0b49984eda29850c0",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 965700.7,
+     "setup_us": 239018.5,
+     "cpu_cycles": 1994648.8,
+     "mean_us": 3610.646875,
+     "sd_us": 1145.0957492673851,
+     "fps": 276.95868209211125,
+     "p50_us": 3440.5,
+     "p95_us": 4465.6,
+     "p99_us": 10070.9
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "5741",
+     "cx": "-1.56793622164",
+     "cy": "1.23272359174",
+     "cz": "-0.010224132177",
+     "minY": "0.0352430791",
+     "maxY": "3.09791565",
+     "maxSpeed": "5.27208948",
+     "kinetic": "255968.858881",
+     "mechanical": "1465270.70238",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "granular",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "62f1c86c298197ce4f613ff5ac934508a8024871016ab9431c6531ca0a52013a",
+    "metrics": {
+     "cpu_us": 488.3,
+     "first_us": 875415.8,
+     "setup_us": 206376.4,
+     "cpu_cycles": 1932318.0,
+     "mean_us": 3593.58125,
+     "sd_us": 1057.499436151593,
+     "fps": 278.27393634135865,
+     "p50_us": 3193.0,
+     "p95_us": 4458.9,
+     "p99_us": 8719.8
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "5741",
+     "cx": "-1.56793622164",
+     "cy": "1.23272359174",
+     "cz": "-0.010224132177",
+     "minY": "0.0352430791",
+     "maxY": "3.09791565",
+     "maxSpeed": "5.27208948",
+     "kinetic": "255968.858881",
+     "mechanical": "1465270.70238",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "granular",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "a006d71d7258b7052d5360c133d51e5f05dae238fc9494a5ae00fcc068ee46ff",
+    "metrics": {
+     "cpu_us": 3173.8,
+     "first_us": 20730.1,
+     "setup_us": 181923.0,
+     "cpu_cycles": 10115438.0,
+     "mean_us": 3496.94375,
+     "sd_us": 374.38088053603576,
+     "fps": 285.96399355866106,
+     "p50_us": 3441.1,
+     "p95_us": 4089.2,
+     "p99_us": 4903.6
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "5741",
+     "cx": "-1.56793622164",
+     "cy": "1.23272359174",
+     "cz": "-0.010224132177",
+     "minY": "0.0352430791",
+     "maxY": "3.09791565",
+     "maxSpeed": "5.27208948",
+     "kinetic": "255968.858881",
+     "mechanical": "1465270.70238",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "granular",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "065a9d6ab1fd55d47848b12cd4d2dfbb7c6742d53274907c3449f3db2857a91b",
+    "metrics": {
+     "cpu_us": 3662.1,
+     "first_us": 21427.2,
+     "setup_us": 180545.3,
+     "cpu_cycles": 10631792.3,
+     "mean_us": 3580.940625,
+     "sd_us": 313.69754278541836,
+     "fps": 279.2562359226495,
+     "p50_us": 3582.7,
+     "p95_us": 3988.7,
+     "p99_us": 4435.1
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "5741",
+     "cx": "-1.56793622164",
+     "cy": "1.23272359174",
+     "cz": "-0.010224132177",
+     "minY": "0.0352430791",
+     "maxY": "3.09791565",
+     "maxSpeed": "5.27208948",
+     "kinetic": "255968.858881",
+     "mechanical": "1465270.70238",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "granular",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "a7193ec1d3273bbdb361ac5bf63f77d7003927ce612cf7fc5646524c8e207afe",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 880699.3,
+     "setup_us": 207629.0,
+     "cpu_cycles": 2145162.8,
+     "mean_us": 3694.4640625,
+     "sd_us": 1329.225608362721,
+     "fps": 270.6752544030194,
+     "p50_us": 3309.8,
+     "p95_us": 4564.5,
+     "p99_us": 11294.8
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "5741",
+     "cx": "-1.56793622164",
+     "cy": "1.23272359174",
+     "cz": "-0.010224132177",
+     "minY": "0.0352430791",
+     "maxY": "3.09791565",
+     "maxSpeed": "5.27208948",
+     "kinetic": "255968.858881",
+     "mechanical": "1465270.70238",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "granular",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "b51faea712a601699b8fd8bc2b81d5315e996197d7b91bb802b3fb2272fce7a6",
+    "metrics": {
+     "cpu_us": 244.1,
+     "first_us": 869684.0,
+     "setup_us": 201404.6,
+     "cpu_cycles": 2777831.3,
+     "mean_us": 3944.9359375,
+     "sd_us": 1152.4734169069784,
+     "fps": 253.48954098193136,
+     "p50_us": 3599.3,
+     "p95_us": 5178.7,
+     "p99_us": 9577.6
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "5741",
+     "cx": "-1.56793622164",
+     "cy": "1.23272359174",
+     "cz": "-0.010224132177",
+     "minY": "0.0352430791",
+     "maxY": "3.09791565",
+     "maxSpeed": "5.27208948",
+     "kinetic": "255968.858881",
+     "mechanical": "1465270.70238",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "granular",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "f8a5d45731df208f79120f46118c6513183c10ca91173103257dbaa50cc32252",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 871129.6,
+     "setup_us": 207718.9,
+     "cpu_cycles": 1956291.2,
+     "mean_us": 3599.178125,
+     "sd_us": 972.4138421777964,
+     "fps": 277.84120853979687,
+     "p50_us": 3486.0,
+     "p95_us": 4246.0,
+     "p99_us": 8501.9
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "5741",
+     "cx": "-1.56793622164",
+     "cy": "1.23272359174",
+     "cz": "-0.010224132177",
+     "minY": "0.0352430791",
+     "maxY": "3.09791565",
+     "maxSpeed": "5.27208948",
+     "kinetic": "255968.858881",
+     "mechanical": "1465270.70238",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "granular",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "facc7dfe9f3ccb6d67b8ef25b46dafa825ecb01be7e21b952f0fff06ff92db2e",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 878186.5,
+     "setup_us": 212917.6,
+     "cpu_cycles": 2479059.9,
+     "mean_us": 3749.071875,
+     "sd_us": 923.4392554921976,
+     "fps": 266.73268300571056,
+     "p50_us": 3649.2,
+     "p95_us": 4370.1,
+     "p99_us": 8448.9
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "5741",
+     "cx": "-1.56793622164",
+     "cy": "1.23272359174",
+     "cz": "-0.010224132177",
+     "minY": "0.0352430791",
+     "maxY": "3.09791565",
+     "maxSpeed": "5.27208948",
+     "kinetic": "255968.858881",
+     "mechanical": "1465270.70238",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "granular",
+    "count": 100000,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "023357c5c541cf84d70494a33ed72d79d36564dc17a66295e608cba2d85d6322",
+    "metrics": {
+     "cpu_us": 3662.1,
+     "first_us": 20955.8,
+     "setup_us": 179413.0,
+     "cpu_cycles": 10397531.2,
+     "mean_us": 3500.0921875,
+     "sd_us": 378.09117547255033,
+     "fps": 285.70676040229296,
+     "p50_us": 3406.1,
+     "p95_us": 4070.2,
+     "p99_us": 5341.1
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "5741",
+     "cx": "-1.56793622164",
+     "cy": "1.23272359174",
+     "cz": "-0.010224132177",
+     "minY": "0.0352430791",
+     "maxY": "3.09791565",
+     "maxSpeed": "5.27208948",
+     "kinetic": "255968.858881",
+     "mechanical": "1465270.70238",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "tgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "31fb7151867471a4012626f480c70ee65786c00d171c874ebeb7baff44a95a48",
+    "metrics": {
+     "cpu_us": 3662.1,
+     "first_us": 21108.0,
+     "setup_us": 174182.5,
+     "cpu_cycles": 10413794.0,
+     "mean_us": 3702.9828125,
+     "sd_us": 297.55257547757816,
+     "fps": 270.0525631996841,
+     "p50_us": 3626.7,
+     "p95_us": 4329.7,
+     "p99_us": 4486.1
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "12801",
+     "cx": "-1.49805396417",
+     "cy": "1.0387215511",
+     "cz": "-0.0113311947687",
+     "minY": "0.0393680558",
+     "maxY": "2.57018471",
+     "maxSpeed": "11.823945",
+     "kinetic": "826402.014819",
+     "mechanical": "1845387.85645",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "tgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "af2b5beb3200a47fa52788c880b7e814d5fb79a04cda072c7b366af716fa821d",
+    "metrics": {
+     "cpu_us": 488.3,
+     "first_us": 911847.4,
+     "setup_us": 218190.0,
+     "cpu_cycles": 2181610.8,
+     "mean_us": 4058.9734375,
+     "sd_us": 834.0380449285174,
+     "fps": 246.3677122794672,
+     "p50_us": 3852.8,
+     "p95_us": 5133.2,
+     "p99_us": 8545.5
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "12802",
+     "cx": "-1.49805627082",
+     "cy": "1.03871468822",
+     "cz": "-0.0113232530158",
+     "minY": "0.0389091969",
+     "maxY": "2.57018971",
+     "maxSpeed": "11.9501057",
+     "kinetic": "826392.532333",
+     "mechanical": "1845371.64148",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "tgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "82a488b5b2694abf6297cae73190aef39bcecafea7d5b1146c8c5117b02472f7",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 906665.7,
+     "setup_us": 216923.7,
+     "cpu_cycles": 1665129.3,
+     "mean_us": 3864.70625,
+     "sd_us": 676.9466146037201,
+     "fps": 258.75187797261435,
+     "p50_us": 3834.3,
+     "p95_us": 4720.3,
+     "p99_us": 7466.3
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "12802",
+     "cx": "-1.49805627082",
+     "cy": "1.03871468822",
+     "cz": "-0.0113232530158",
+     "minY": "0.0389091969",
+     "maxY": "2.57018971",
+     "maxSpeed": "11.9501057",
+     "kinetic": "826392.532333",
+     "mechanical": "1845371.64148",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "tgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "f769bb810d73331050e7ca0d48bfd74586fbd2277c38d1c8045a299c14f0b69b",
+    "metrics": {
+     "cpu_us": 0.0,
+     "first_us": 869043.6,
+     "setup_us": 215299.4,
+     "cpu_cycles": 2337368.1,
+     "mean_us": 3901.015625,
+     "sd_us": 787.6862085839508,
+     "fps": 256.3435002903891,
+     "p50_us": 3739.9,
+     "p95_us": 4901.2,
+     "p99_us": 8267.4
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "12802",
+     "cx": "-1.49805627082",
+     "cy": "1.03871468822",
+     "cz": "-0.0113232530158",
+     "minY": "0.0389091969",
+     "maxY": "2.57018971",
+     "maxSpeed": "11.9501057",
+     "kinetic": "826392.532333",
+     "mechanical": "1845371.64148",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "tgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "47dcdd72329f9c3d8794a196ad31f1882c48c271fc62f7ba787689a4e77a2bf3",
+    "metrics": {
+     "cpu_us": 1464.8,
+     "first_us": 882088.0,
+     "setup_us": 210971.0,
+     "cpu_cycles": 2967938.7,
+     "mean_us": 4067.878125,
+     "sd_us": 653.2609244849905,
+     "fps": 245.82840716251792,
+     "p50_us": 3943.0,
+     "p95_us": 4856.5,
+     "p99_us": 8169.7
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "12802",
+     "cx": "-1.49805627082",
+     "cy": "1.03871468822",
+     "cz": "-0.0113232530158",
+     "minY": "0.0389091969",
+     "maxY": "2.57018971",
+     "maxSpeed": "11.9501057",
+     "kinetic": "826392.532333",
+     "mechanical": "1845371.64148",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "tgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "2ca9a27209bc9b646ae3eb71b6dd1af0a8b2ff75571ce3f98bc1f0c73ef3517e",
+    "metrics": {
+     "cpu_us": 3906.2,
+     "first_us": 21217.1,
+     "setup_us": 184474.9,
+     "cpu_cycles": 10657990.4,
+     "mean_us": 3641.865625,
+     "sd_us": 263.4553574723038,
+     "fps": 274.5845407187422,
+     "p50_us": 3638.0,
+     "p95_us": 4031.9,
+     "p99_us": 4228.2
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "12801",
+     "cx": "-1.49805395975",
+     "cy": "1.03872157452",
+     "cz": "-0.0113312110177",
+     "minY": "0.0393691622",
+     "maxY": "2.57018471",
+     "maxSpeed": "11.8236237",
+     "kinetic": "826402.762766",
+     "mechanical": "1845388.62737",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "tgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "6f566d56ca40b63513cf719e5d337bd2679ff2a2056345fa13c482aeaec4dc2e",
+    "metrics": {
+     "cpu_us": 3418.0,
+     "first_us": 22467.2,
+     "setup_us": 175722.3,
+     "cpu_cycles": 10801939.1,
+     "mean_us": 3702.1609375,
+     "sd_us": 289.9652105302826,
+     "fps": 270.1125145238233,
+     "p50_us": 3626.1,
+     "p95_us": 4176.2,
+     "p99_us": 4395.3
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "12801",
+     "cx": "-1.49805400122",
+     "cy": "1.03872152349",
+     "cz": "-0.0113311954882",
+     "minY": "0.0393980928",
+     "maxY": "2.57018471",
+     "maxSpeed": "11.8220749",
+     "kinetic": "826401.184947",
+     "mechanical": "1845386.99949",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "tgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "4506e6724484847b01d0518ba86acf01c5f3aa7733b091025f2a31cea547658d",
+    "metrics": {
+     "cpu_us": 488.3,
+     "first_us": 886097.1,
+     "setup_us": 211287.8,
+     "cpu_cycles": 2715326.4,
+     "mean_us": 4072.8015625,
+     "sd_us": 873.9052770631429,
+     "fps": 245.53123560141535,
+     "p50_us": 3973.8,
+     "p95_us": 4667.2,
+     "p99_us": 10099.8
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "12802",
+     "cx": "-1.49805627082",
+     "cy": "1.03871468822",
+     "cz": "-0.0113232530158",
+     "minY": "0.0389091969",
+     "maxY": "2.57018971",
+     "maxSpeed": "11.9501057",
+     "kinetic": "826392.532333",
+     "mechanical": "1845371.64148",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "tgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "10185a2a9d549db9a13c44aca2feac16dc2b00336eb5a2cec7d697102bab0c30",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 867772.7,
+     "setup_us": 220772.3,
+     "cpu_cycles": 2927205.2,
+     "mean_us": 4063.9234375,
+     "sd_us": 728.7641501075183,
+     "fps": 246.0676278427059,
+     "p50_us": 3969.3,
+     "p95_us": 4717.4,
+     "p99_us": 8877.3
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "12802",
+     "cx": "-1.49805627082",
+     "cy": "1.03871468822",
+     "cz": "-0.0113232530158",
+     "minY": "0.0389091969",
+     "maxY": "2.57018971",
+     "maxSpeed": "11.9501057",
+     "kinetic": "826392.532333",
+     "mechanical": "1845371.64148",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "tgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "6042c0eb0725fd3ad8d35b89aff7324128e5335fdc5e8587f9ef1d44bb4c7809",
+    "metrics": {
+     "cpu_us": 488.3,
+     "first_us": 871508.9,
+     "setup_us": 209250.2,
+     "cpu_cycles": 2712139.7,
+     "mean_us": 4013.9578125,
+     "sd_us": 908.40419534834,
+     "fps": 249.1306702043222,
+     "p50_us": 3984.0,
+     "p95_us": 4908.5,
+     "p99_us": 9905.2
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "12802",
+     "cx": "-1.49805627082",
+     "cy": "1.03871468822",
+     "cz": "-0.0113232530158",
+     "minY": "0.0389091969",
+     "maxY": "2.57018971",
+     "maxSpeed": "11.9501057",
+     "kinetic": "826392.532333",
+     "mechanical": "1845371.64148",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "tgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "058dfb72304da54c55961108039cb5773fcea18652fb9a7dc742bbd4ed5afed4",
+    "metrics": {
+     "cpu_us": 488.3,
+     "first_us": 864972.4,
+     "setup_us": 210210.7,
+     "cpu_cycles": 3184686.8,
+     "mean_us": 4194.121875,
+     "sd_us": 793.6889314044794,
+     "fps": 238.42893215877282,
+     "p50_us": 4001.5,
+     "p95_us": 5347.5,
+     "p99_us": 9137.1
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "12802",
+     "cx": "-1.49805627082",
+     "cy": "1.03871468822",
+     "cz": "-0.0113232530158",
+     "minY": "0.0389091969",
+     "maxY": "2.57018971",
+     "maxSpeed": "11.9501057",
+     "kinetic": "826392.532333",
+     "mechanical": "1845371.64148",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "tgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "092ba9c720dcc31479a51886d01bf429ec029bab24f0c95ac4142e0b50cb4c73",
+    "metrics": {
+     "cpu_us": 3662.1,
+     "first_us": 21421.5,
+     "setup_us": 171601.9,
+     "cpu_cycles": 10710692.0,
+     "mean_us": 3669.0828125,
+     "sd_us": 323.77026218190554,
+     "fps": 272.5476777447361,
+     "p50_us": 3608.4,
+     "p95_us": 4250.5,
+     "p99_us": 4378.2
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "12801",
+     "cx": "-1.49805401152",
+     "cy": "1.03872154183",
+     "cz": "-0.0113311872262",
+     "minY": "0.0394053906",
+     "maxY": "2.57018471",
+     "maxSpeed": "11.8224163",
+     "kinetic": "826401.677417",
+     "mechanical": "1845387.50995",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "tgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "71f8329c96e90b45720704f8f54adadc5078850ee388c908620f715797f39219",
+    "metrics": {
+     "cpu_us": 3662.1,
+     "first_us": 21671.3,
+     "setup_us": 175680.8,
+     "cpu_cycles": 10775554.6,
+     "mean_us": 3696.4296875,
+     "sd_us": 283.32556233933843,
+     "fps": 270.53131928402195,
+     "p50_us": 3674.5,
+     "p95_us": 4197.4,
+     "p99_us": 4445.1
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "12801",
+     "cx": "-1.49805395694",
+     "cy": "1.03872156963",
+     "cz": "-0.011331208974",
+     "minY": "0.0393680967",
+     "maxY": "2.57018471",
+     "maxSpeed": "11.8239288",
+     "kinetic": "826402.621586",
+     "mechanical": "1845388.4814",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "tgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "23a9b2b8ea3071f6f212834cfa640fe6632eb6bf45fa359a35fa5f1b16173af4",
+    "metrics": {
+     "cpu_us": 976.6,
+     "first_us": 882861.8,
+     "setup_us": 210690.9,
+     "cpu_cycles": 2260903.1,
+     "mean_us": 3903.440625,
+     "sd_us": 742.5490919626859,
+     "fps": 256.1842477109537,
+     "p50_us": 3668.0,
+     "p95_us": 5136.9,
+     "p99_us": 7293.9
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "12802",
+     "cx": "-1.49805627082",
+     "cy": "1.03871468822",
+     "cz": "-0.0113232530158",
+     "minY": "0.0389091969",
+     "maxY": "2.57018971",
+     "maxSpeed": "11.9501057",
+     "kinetic": "826392.532333",
+     "mechanical": "1845371.64148",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "tgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "443922f26a0e23df60f37614e5a0f8efad82889d5489818822ce7d28a94e665e",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 868833.3,
+     "setup_us": 209297.3,
+     "cpu_cycles": 2679125.1,
+     "mean_us": 3950.6203125,
+     "sd_us": 568.7633526398763,
+     "fps": 253.12480595412825,
+     "p50_us": 3927.8,
+     "p95_us": 4703.4,
+     "p99_us": 6843.7
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "12802",
+     "cx": "-1.49805627082",
+     "cy": "1.03871468822",
+     "cz": "-0.0113232530158",
+     "minY": "0.0389091969",
+     "maxY": "2.57018971",
+     "maxSpeed": "11.9501057",
+     "kinetic": "826392.532333",
+     "mechanical": "1845371.64148",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "tgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "86270bd430f8898563c330adb37d07469449421bad1c5c993fa1808189d6a45f",
+    "metrics": {
+     "cpu_us": 976.6,
+     "first_us": 869775.2,
+     "setup_us": 224748.5,
+     "cpu_cycles": 2249122.0,
+     "mean_us": 3848.2703125,
+     "sd_us": 818.3099606963748,
+     "fps": 259.857005562158,
+     "p50_us": 3665.1,
+     "p95_us": 4618.7,
+     "p99_us": 8836.0
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "12802",
+     "cx": "-1.49805627082",
+     "cy": "1.03871468822",
+     "cz": "-0.0113232530158",
+     "minY": "0.0389091969",
+     "maxY": "2.57018971",
+     "maxSpeed": "11.9501057",
+     "kinetic": "826392.532333",
+     "mechanical": "1845371.64148",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "tgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "a9f651e9e9f533c3cbbf6419b931fdb33fcf276b9407e1f73c0ab0cbcae5c1a4",
+    "metrics": {
+     "cpu_us": 1709.0,
+     "first_us": 865612.2,
+     "setup_us": 214699.1,
+     "cpu_cycles": 2285031.0,
+     "mean_us": 3917.703125,
+     "sd_us": 737.9938723426059,
+     "fps": 255.2516023020504,
+     "p50_us": 3722.7,
+     "p95_us": 4894.8,
+     "p99_us": 7495.8
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "12802",
+     "cx": "-1.49805627082",
+     "cy": "1.03871468822",
+     "cz": "-0.0113232530158",
+     "minY": "0.0389091969",
+     "maxY": "2.57018971",
+     "maxSpeed": "11.9501057",
+     "kinetic": "826392.532333",
+     "mechanical": "1845371.64148",
+     "outside": "0"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 100000,
+    "solver": "tgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "35da04d5de564dc818d24045b75474d1626e902e9813c9323918fd7cadbe9ee4",
+    "metrics": {
+     "cpu_us": 3662.1,
+     "first_us": 21223.5,
+     "setup_us": 174704.5,
+     "cpu_cycles": 10870475.3,
+     "mean_us": 3792.00625,
+     "sd_us": 299.5667641961262,
+     "fps": 263.7126455158137,
+     "p50_us": 3790.3,
+     "p95_us": 4287.7,
+     "p99_us": 4552.5
+    },
+    "state": {
+     "particles": "100000",
+     "width": "47",
+     "particleContacts": "12801",
+     "cx": "-1.4980540142",
+     "cy": "1.03872154947",
+     "cz": "-0.0113311956241",
+     "minY": "0.0394052155",
+     "maxY": "2.57018471",
+     "maxSpeed": "11.8237267",
+     "kinetic": "826402.099003",
+     "mechanical": "1845387.93903",
+     "outside": "0"
+    }
+   }
+  ],
+  "comparisons": {
+   "fluid61": {
+    "cuda": {
+     "fluid/500000/pgs/12/64": {
+      "reference": "cuda",
+      "candidate": "fluid61",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 1.1014195697320859,
+       "lo": 1.0845910772502954,
+       "hi": 1.1185091727514327,
+       "reference": 10582.20234375,
+       "candidate": 11689.7609375,
+       "pairs": [
+        [
+         10493.4875,
+         11454.9875
+        ],
+        [
+         10603.8703125,
+         11423.04375
+        ],
+        [
+         10595.8234375,
+         11791.7734375
+        ],
+        [
+         10552.0125,
+         11839.9046875
+        ],
+        [
+         10568.58125,
+         11711.8078125
+        ],
+        [
+         10634.7140625,
+         11667.7140625
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 1.0769479379187554,
+       "lo": 1.0561147124392336,
+       "hi": 1.0981921256533889,
+       "reference": 10338.1,
+       "candidate": 11137.6,
+       "pairs": [
+        [
+         10335.7,
+         11059.0
+        ],
+        [
+         10414.5,
+         10947.7
+        ],
+        [
+         10321.7,
+         11282.8
+        ],
+        [
+         10340.5,
+         11442.2
+        ],
+        [
+         10329.6,
+         11133.2
+        ],
+        [
+         10471.9,
+         11142.0
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 1.1404130499408431,
+       "lo": 1.1078751060533734,
+       "hi": 1.1739066230203032,
+       "reference": 12335.8,
+       "candidate": 13928.7,
+       "pairs": [
+        [
+         12402.7,
+         13657.8
+        ],
+        [
+         12434.9,
+         13901.8
+        ],
+        [
+         12103.2,
+         13955.6
+        ],
+        [
+         12224.3,
+         14207.7
+        ],
+        [
+         12325.9,
+         13862.0
+        ],
+        [
+         12345.7,
+         14636.6
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 1.6078150344179152,
+       "lo": 1.4941015060813427,
+       "hi": 1.730183106287254,
+       "reference": 13157.6,
+       "candidate": 20940.4,
+       "pairs": [
+        [
+         13055.6,
+         19733.2
+        ],
+        [
+         13629.4,
+         20081.8
+        ],
+        [
+         13222.6,
+         22075.2
+        ],
+        [
+         13092.6,
+         20409.6
+        ],
+        [
+         12630.2,
+         21471.2
+        ],
+        [
+         13692.4,
+         24006.4
+        ]
+       ]
+      },
+      "decision": "inconclusive"
+     },
+     "fluid/100000/pgs/12/64": {
+      "reference": "cuda",
+      "candidate": "fluid61",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 0.9254145545272534,
+       "lo": 0.875871387641007,
+       "hi": 0.9777601024705285,
+       "reference": 3647.93671875,
+       "candidate": 3363.340625,
+       "pairs": [
+        [
+         3693.9375,
+         3523.3546875
+        ],
+        [
+         3683.746875,
+         3344.740625
+        ],
+        [
+         3591.221875,
+         3381.940625
+        ],
+        [
+         3644.2125,
+         3210.9234375
+        ],
+        [
+         3651.6609375,
+         3186.065625
+        ],
+        [
+         3636.5859375,
+         3642.990625
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 0.8951543853154375,
+       "lo": 0.8496361532772367,
+       "hi": 0.9431112017287164,
+       "reference": 3581.0,
+       "candidate": 3164.9,
+       "pairs": [
+        [
+         3701.1,
+         3401.0
+        ],
+        [
+         3582.5,
+         3121.4
+        ],
+        [
+         3540.7,
+         3208.4
+        ],
+        [
+         3548.0,
+         3083.0
+        ],
+        [
+         3579.5,
+         3015.7
+        ],
+        [
+         3627.3,
+         3513.8
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 1.0017354033642387,
+       "lo": 0.9162944959083593,
+       "hi": 1.0951433440168494,
+       "reference": 4234.2,
+       "candidate": 4322.45,
+       "pairs": [
+        [
+         4201.8,
+         4441.5
+        ],
+        [
+         4308.7,
+         4203.4
+        ],
+        [
+         4081.6,
+         4551.0
+        ],
+        [
+         4234.9,
+         3945.4
+        ],
+        [
+         4233.5,
+         3783.6
+        ],
+        [
+         4336.9,
+         4577.4
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 1.6072119770604871,
+       "lo": 1.3481703209692502,
+       "hi": 1.916026705994811,
+       "reference": 4522.8,
+       "candidate": 7117.35,
+       "pairs": [
+        [
+         4442.5,
+         8906.3
+        ],
+        [
+         5339.6,
+         7472.4
+        ],
+        [
+         4458.1,
+         6405.6
+        ],
+        [
+         4350.2,
+         6690.6
+        ],
+        [
+         4787.1,
+         6762.3
+        ],
+        [
+         4587.5,
+         9028.3
+        ]
+       ]
+      },
+      "decision": "within_target"
+     },
+     "granular/100000/pgs/12/64": {
+      "reference": "cuda",
+      "candidate": "fluid61",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 1.088763909616342,
+       "lo": 0.9947020971983486,
+       "hi": 1.191720470100392,
+       "reference": 3487.2328125,
+       "candidate": 3670.9109375,
+       "pairs": [
+        [
+         3476.7578125,
+         3587.990625
+        ],
+        [
+         3477.521875,
+         3731.175
+        ],
+        [
+         3417.221875,
+         4395.009375
+        ],
+        [
+         3496.94375,
+         3610.646875
+        ],
+        [
+         3580.940625,
+         3944.9359375
+        ],
+        [
+         3500.0921875,
+         3599.178125
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 1.0109121488574475,
+       "lo": 0.9707837333864333,
+       "hi": 1.0526993166054464,
+       "reference": 3411.1,
+       "candidate": 3463.25,
+       "pairs": [
+        [
+         3373.9,
+         3237.1
+        ],
+        [
+         3416.1,
+         3423.7
+        ],
+        [
+         3381.6,
+         3651.0
+        ],
+        [
+         3441.1,
+         3440.5
+        ],
+        [
+         3582.7,
+         3599.3
+        ],
+        [
+         3406.1,
+         3486.0
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 1.1697342014790626,
+       "lo": 1.0748680219095152,
+       "hi": 1.272973122485399,
+       "reference": 4029.45,
+       "candidate": 4748.45,
+       "pairs": [
+        [
+         4086.2,
+         4748.0
+        ],
+        [
+         3955.8,
+         4853.5
+        ],
+        [
+         3909.1,
+         4748.9
+        ],
+        [
+         4089.2,
+         4465.6
+        ],
+        [
+         3988.7,
+         5178.7
+        ],
+        [
+         4070.2,
+         4246.0
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 2.6385835780915823,
+       "lo": 1.3424930521776695,
+       "hi": 5.1859659811879535,
+       "reference": 4669.35,
+       "candidate": 10045.05,
+       "pairs": [
+        [
+         4315.5,
+         10019.2
+        ],
+        [
+         4932.1,
+         10625.4
+        ],
+        [
+         4256.8,
+         40681.9
+        ],
+        [
+         4903.6,
+         10070.9
+        ],
+        [
+         4435.1,
+         9577.6
+        ],
+        [
+         5341.1,
+         8501.9
+        ]
+       ]
+      },
+      "decision": "inconclusive"
+     },
+     "fluid/100000/tgs/12/64": {
+      "reference": "cuda",
+      "candidate": "fluid61",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 1.064634595479004,
+       "lo": 1.031927557026788,
+       "hi": 1.0983782865111713,
+       "reference": 3699.2953125,
+       "candidate": 3925.81796875,
+       "pairs": [
+        [
+         3702.9828125,
+         3864.70625
+        ],
+        [
+         3641.865625,
+         3901.015625
+        ],
+        [
+         3702.1609375,
+         4063.9234375
+        ],
+        [
+         3669.0828125,
+         4013.9578125
+        ],
+        [
+         3696.4296875,
+         3950.6203125
+        ],
+        [
+         3792.00625,
+         3848.2703125
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 1.0522905059512004,
+       "lo": 0.9999151021514515,
+       "hi": 1.107409325584238,
+       "reference": 3632.35,
+       "candidate": 3881.05,
+       "pairs": [
+        [
+         3626.7,
+         3834.3
+        ],
+        [
+         3638.0,
+         3739.9
+        ],
+        [
+         3626.1,
+         3969.3
+        ],
+        [
+         3608.4,
+         3984.0
+        ],
+        [
+         3674.5,
+         3927.8
+        ],
+        [
+         3790.3,
+         3665.1
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 1.1304297957716742,
+       "lo": 1.0800099462572084,
+       "hi": 1.1832034765947046,
+       "reference": 4223.95,
+       "candidate": 4718.85,
+       "pairs": [
+        [
+         4329.7,
+         4720.3
+        ],
+        [
+         4031.9,
+         4901.2
+        ],
+        [
+         4176.2,
+         4717.4
+        ],
+        [
+         4250.5,
+         4908.5
+        ],
+        [
+         4197.4,
+         4703.4
+        ],
+        [
+         4287.7,
+         4618.7
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 1.8820053494278315,
+       "lo": 1.6263791773424512,
+       "hi": 2.17780956902228,
+       "reference": 4420.200000000001,
+       "candidate": 8551.7,
+       "pairs": [
+        [
+         4486.1,
+         7466.3
+        ],
+        [
+         4228.2,
+         8267.4
+        ],
+        [
+         4395.3,
+         8877.3
+        ],
+        [
+         4378.2,
+         9905.2
+        ],
+        [
+         4445.1,
+         6843.7
+        ],
+        [
+         4552.5,
+         8836.0
+        ]
+       ]
+      },
+      "decision": "within_target"
+     }
+    },
+    "fluid55": {
+     "fluid/500000/pgs/12/64": {
+      "reference": "fluid55",
+      "candidate": "fluid61",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 0.9534827349301157,
+       "lo": 0.9354086176718941,
+       "hi": 0.9719060832179561,
+       "reference": 12225.77421875,
+       "candidate": 11689.7609375,
+       "pairs": [
+        [
+         12287.265625,
+         11454.9875
+        ],
+        [
+         12164.2828125,
+         11423.04375
+        ],
+        [
+         12311.2,
+         11791.7734375
+        ],
+        [
+         12084.18125,
+         11839.9046875
+        ],
+        [
+         12350.96875,
+         11711.8078125
+        ],
+        [
+         12096.95625,
+         11667.7140625
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 0.9486285067876815,
+       "lo": 0.919081278168007,
+       "hi": 0.9791256391208161,
+       "reference": 11738.1,
+       "candidate": 11137.6,
+       "pairs": [
+        [
+         12139.0,
+         11059.0
+        ],
+        [
+         11717.1,
+         10947.7
+        ],
+        [
+         12034.1,
+         11282.8
+        ],
+        [
+         11555.6,
+         11442.2
+        ],
+        [
+         11759.1,
+         11133.2
+        ],
+        [
+         11439.0,
+         11142.0
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 0.9294485610182226,
+       "lo": 0.8805573442601785,
+       "hi": 0.9810543665440093,
+       "reference": 14872.95,
+       "candidate": 13928.7,
+       "pairs": [
+        [
+         14505.6,
+         13657.8
+        ],
+        [
+         14742.5,
+         13901.8
+        ],
+        [
+         14781.8,
+         13955.6
+        ],
+        [
+         15196.4,
+         14207.7
+        ],
+        [
+         16482.1,
+         13862.0
+        ],
+        [
+         14964.1,
+         14636.6
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 0.9965188351298387,
+       "lo": 0.8853840344679172,
+       "hi": 1.1216034512812472,
+       "reference": 21159.15,
+       "candidate": 20940.4,
+       "pairs": [
+        [
+         23841.8,
+         19733.2
+        ],
+        [
+         20179.9,
+         20081.8
+        ],
+        [
+         19723.3,
+         22075.2
+        ],
+        [
+         20943.9,
+         20409.6
+        ],
+        [
+         22121.8,
+         21471.2
+        ],
+        [
+         21374.4,
+         24006.4
+        ]
+       ]
+      },
+      "decision": "within_target"
+     },
+     "fluid/100000/pgs/12/64": {
+      "reference": "fluid55",
+      "candidate": "fluid61",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 0.902417945726571,
+       "lo": 0.8508356418380348,
+       "hi": 0.9571274506203464,
+       "reference": 3725.51953125,
+       "candidate": 3363.340625,
+       "pairs": [
+        [
+         3959.409375,
+         3523.3546875
+        ],
+        [
+         3733.4296875,
+         3344.740625
+        ],
+        [
+         3582.246875,
+         3381.940625
+        ],
+        [
+         3669.3484375,
+         3210.9234375
+        ],
+        [
+         3807.453125,
+         3186.065625
+        ],
+        [
+         3717.609375,
+         3642.990625
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 0.9004233307227033,
+       "lo": 0.8421438254099876,
+       "hi": 0.9627359959743895,
+       "reference": 3529.15,
+       "candidate": 3164.9,
+       "pairs": [
+        [
+         3710.5,
+         3401.0
+        ],
+        [
+         3682.0,
+         3121.4
+        ],
+        [
+         3524.3,
+         3208.4
+        ],
+        [
+         3518.2,
+         3083.0
+        ],
+        [
+         3534.0,
+         3015.7
+        ],
+        [
+         3487.6,
+         3513.8
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 0.9006724811275095,
+       "lo": 0.8128728358117292,
+       "hi": 0.9979555011828073,
+       "reference": 4633.65,
+       "candidate": 4322.45,
+       "pairs": [
+        [
+         5433.6,
+         4441.5
+        ],
+        [
+         4428.0,
+         4203.4
+        ],
+        [
+         4438.1,
+         4551.0
+        ],
+        [
+         4579.2,
+         3945.4
+        ],
+        [
+         4688.1,
+         3783.6
+        ],
+        [
+         4744.3,
+         4577.4
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 0.8895723566080965,
+       "lo": 0.7493322479300552,
+       "hi": 1.056058884196251,
+       "reference": 8706.099999999999,
+       "candidate": 7117.35,
+       "pairs": [
+        [
+         8030.0,
+         8906.3
+        ],
+        [
+         8734.3,
+         7472.4
+        ],
+        [
+         7166.0,
+         6405.6
+        ],
+        [
+         8896.0,
+         6690.6
+        ],
+        [
+         9056.6,
+         6762.3
+        ],
+        [
+         8677.9,
+         9028.3
+        ]
+       ]
+      },
+      "decision": "within_target"
+     },
+     "granular/100000/pgs/12/64": {
+      "reference": "fluid55",
+      "candidate": "fluid61",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 1.0188725350234271,
+       "lo": 0.9471463039913732,
+       "hi": 1.0960305057945092,
+       "reference": 3721.7679687500004,
+       "candidate": 3670.9109375,
+       "pairs": [
+        [
+         3839.4890625,
+         3587.990625
+        ],
+        [
+         3626.9515625,
+         3731.175
+        ],
+        [
+         3889.9859375,
+         4395.009375
+        ],
+        [
+         3593.58125,
+         3610.646875
+        ],
+        [
+         3694.4640625,
+         3944.9359375
+        ],
+        [
+         3749.071875,
+         3599.178125
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 1.009734801800934,
+       "lo": 0.934198468246696,
+       "hi": 1.091378764387711,
+       "reference": 3442.75,
+       "candidate": 3463.25,
+       "pairs": [
+        [
+         3607.9,
+         3237.1
+        ],
+        [
+         3355.8,
+         3423.7
+        ],
+        [
+         3529.7,
+         3651.0
+        ],
+        [
+         3193.0,
+         3440.5
+        ],
+        [
+         3309.8,
+         3599.3
+        ],
+        [
+         3649.2,
+         3486.0
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 1.0346134328761962,
+       "lo": 0.9675296921789686,
+       "hi": 1.1063484295527604,
+       "reference": 4488.049999999999,
+       "candidate": 4748.45,
+       "pairs": [
+        [
+         4890.7,
+         4748.0
+        ],
+        [
+         4458.8,
+         4853.5
+        ],
+        [
+         4517.2,
+         4748.9
+        ],
+        [
+         4458.9,
+         4465.6
+        ],
+        [
+         4564.5,
+         5178.7
+        ],
+        [
+         4370.1,
+         4246.0
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 1.2367957789686272,
+       "lo": 0.6827880135461475,
+       "hi": 2.2403202290123803,
+       "reference": 10578.45,
+       "candidate": 10045.05,
+       "pairs": [
+        [
+         10607.1,
+         10019.2
+        ],
+        [
+         10656.3,
+         10625.4
+        ],
+        [
+         10549.8,
+         40681.9
+        ],
+        [
+         8719.8,
+         10070.9
+        ],
+        [
+         11294.8,
+         9577.6
+        ],
+        [
+         8448.9,
+         8501.9
+        ]
+       ]
+      },
+      "decision": "within_target"
+     },
+     "fluid/100000/tgs/12/64": {
+      "reference": "fluid55",
+      "candidate": "fluid61",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 0.9764671494874423,
+       "lo": 0.9510637798280213,
+       "hi": 1.002549055333122,
+       "reference": 4063.42578125,
+       "candidate": 3925.81796875,
+       "pairs": [
+        [
+         4058.9734375,
+         3864.70625
+        ],
+        [
+         4067.878125,
+         3901.015625
+        ],
+        [
+         4072.8015625,
+         4063.9234375
+        ],
+        [
+         4194.121875,
+         4013.9578125
+        ],
+        [
+         3903.440625,
+         3950.6203125
+        ],
+        [
+         3917.703125,
+         3848.2703125
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 0.998272671413172,
+       "lo": 0.9578653788625527,
+       "hi": 1.040384534697113,
+       "reference": 3897.9,
+       "candidate": 3881.05,
+       "pairs": [
+        [
+         3852.8,
+         3834.3
+        ],
+        [
+         3943.0,
+         3739.9
+        ],
+        [
+         3973.8,
+         3969.3
+        ],
+        [
+         4001.5,
+         3984.0
+        ],
+        [
+         3668.0,
+         3927.8
+        ],
+        [
+         3722.7,
+         3665.1
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 0.9518826064634122,
+       "lo": 0.9059105943542475,
+       "hi": 1.0001875484560954,
+       "reference": 5014.0,
+       "candidate": 4718.85,
+       "pairs": [
+        [
+         5133.2,
+         4720.3
+        ],
+        [
+         4856.5,
+         4901.2
+        ],
+        [
+         4667.2,
+         4717.4
+        ],
+        [
+         5347.5,
+         4908.5
+        ],
+        [
+         5136.9,
+         4703.4
+        ],
+        [
+         4894.8,
+         4618.7
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 0.9882961679520299,
+       "lo": 0.8714800448118583,
+       "hi": 1.120770718048433,
+       "reference": 8357.6,
+       "candidate": 8551.7,
+       "pairs": [
+        [
+         8545.5,
+         7466.3
+        ],
+        [
+         8169.7,
+         8267.4
+        ],
+        [
+         10099.8,
+         8877.3
+        ],
+        [
+         9137.1,
+         9905.2
+        ],
+        [
+         7293.9,
+         6843.7
+        ],
+        [
+         7495.8,
+         8836.0
+        ]
+       ]
+      },
+      "decision": "equivalent"
+     }
+    }
+   }
+  }
+ },
+ "fluid61/flow": {
+  "settings": {
+   "mode": "time",
+   "suite": "quick",
+   "cases": [
+    "fluid:65533",
+    "fluid:91757",
+    "granular:131101"
+   ],
+   "backends": [
+    "cuda",
+    "fluid55",
+    "fluid61"
+   ],
+   "warmup": 12,
+   "frames": 64,
+   "rounds": 6
+  },
+  "executable_sha256": {
+   "cuda/FluidBench.exe": "b2828c30b8dc81017da1a369e002a01a23ab70ab376160da3d034f1ca6760d0b",
+   "cuda/PhysXCommon_64.dll": "35f3ce0377891b1642ee2e4a42487e5d05a7afa931fc936c629526635e0df00a",
+   "cuda/PhysXCooking_64.dll": "c9f6493c36ace3640c5a804d3a15d3ca5baf1302ad4d554f6e94d50dfb2c7bcb",
+   "cuda/PhysXFoundation_64.dll": "19d66bf8fb11288365bb0eae6ed57674d2b8652f92d31dba8a5e342ae2edaf75",
+   "cuda/PhysXGpu.dll": "e1644b94ece17fd905ee25e7d99724096738b317907f316366d3c38016ce2e04",
+   "cuda/PhysX_64.dll": "e53c7b2ec7a2409f6fa2fed674a095cd16dc427e84b55249449b68d70e4030a0",
+   "fluid55/FluidBench.exe": "1bda6293e9292773b4f7a68592e32e6fa5d211b55cffd993065d4065dce08e20",
+   "fluid55/PhysXCommon_64.dll": "29f265461d0af1060947183896455f3aaf26a42204db983a34bd89e831a3a64b",
+   "fluid55/PhysXCooking_64.dll": "c4fd9491f9fb3c691f8c5c8a36c815c8cd0a3b49f53a8c77c0233a993353db7f",
+   "fluid55/PhysXFoundation_64.dll": "7f7f2513143351eabc4223c8543a48e0cb599c304b82673b48cbe74f13b1a141",
+   "fluid55/PhysX_64.dll": "ffbaf8111305180354f6b0347c1e0aca66b877820b19f9692ddc2c767eb4ea40",
+   "fluid61/FluidBench.exe": "1bda6293e9292773b4f7a68592e32e6fa5d211b55cffd993065d4065dce08e20",
+   "fluid61/PhysXCommon_64.dll": "0df976fe34f3ce605d92d5604113eb7091b1e2734dd7c046768cb55cc2a26c32",
+   "fluid61/PhysXCooking_64.dll": "1960d5ea0c116959acce64d2a8b233b75d576acf6a2ef56933cde704258fd876",
+   "fluid61/PhysXFoundation_64.dll": "7f7f2513143351eabc4223c8543a48e0cb599c304b82673b48cbe74f13b1a141",
+   "fluid61/PhysX_64.dll": "36c7755d618f5cd0a60dbb7ae91dfd12aa33a7ab249b7e0f1c4169c8a4cf1dde"
+  },
+  "runs": [
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 65533,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "b7d0cb571dd21fe730ce8f2ffdd421a43f2d70786a1ab1c913e61dce7a8b8108",
+    "metrics": {
+     "cpu_us": 3173.8,
+     "first_us": 20025.8,
+     "setup_us": 262270.7,
+     "cpu_cycles": 9809823.8,
+     "mean_us": 3373.8828125,
+     "sd_us": 371.6622011125692,
+     "fps": 296.39440833424027,
+     "p50_us": 3302.8,
+     "p95_us": 3861.2,
+     "p99_us": 5733.9
+    },
+    "state": {
+     "particles": "65533",
+     "width": "46",
+     "particleContacts": "12220",
+     "cx": "-0.00160054116785",
+     "cy": "0.802609308704",
+     "cz": "-0.0132822780086",
+     "minY": "0.0194268357",
+     "maxY": "2.7296443",
+     "maxSpeed": "8.41607761",
+     "kinetic": "261147.704916",
+     "mechanical": "777128.157982",
+     "outside": "0",
+     "depth": "37",
+     "levels": "39",
+     "meanNear": "49.9929806",
+     "crossPairs": "44935",
+     "floorNear": "5372",
+     "sideNear": "6451",
+     "sigHi": "4065485720",
+     "sigLo": "2542535870"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 65533,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "851d693c1ee202adb4f3d8971ae346d7f76d7a2564473265db27821dc10401ae",
+    "metrics": {
+     "cpu_us": 488.3,
+     "first_us": 885798.4,
+     "setup_us": 211502.9,
+     "cpu_cycles": 2444020.8,
+     "mean_us": 3416.2328125,
+     "sd_us": 647.18359283096,
+     "fps": 292.7200969269421,
+     "p50_us": 3416.6,
+     "p95_us": 4315.0,
+     "p99_us": 5248.5
+    },
+    "state": {
+     "particles": "65533",
+     "width": "46",
+     "particleContacts": "12217",
+     "cx": "-0.00160357411134",
+     "cy": "0.802609929229",
+     "cz": "-0.0132808614381",
+     "minY": "0.0194694381",
+     "maxY": "2.72964716",
+     "maxSpeed": "8.42090607",
+     "kinetic": "261137.868333",
+     "mechanical": "777118.720321",
+     "outside": "0",
+     "depth": "37",
+     "levels": "39",
+     "meanNear": "49.9927365",
+     "crossPairs": "44944",
+     "floorNear": "5371",
+     "sideNear": "6451",
+     "sigHi": "3431039753",
+     "sigLo": "3854570046"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 65533,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "4bf71858612778f68ee0305255b37ea5969c31000ab1f572652f43c2ac97115a",
+    "metrics": {
+     "cpu_us": 1953.1,
+     "first_us": 878378.6,
+     "setup_us": 212888.7,
+     "cpu_cycles": 2674406.0,
+     "mean_us": 3442.634375,
+     "sd_us": 518.4068293274688,
+     "fps": 290.4752265479833,
+     "p50_us": 3417.9,
+     "p95_us": 4306.7,
+     "p99_us": 4996.1
+    },
+    "state": {
+     "particles": "65533",
+     "width": "46",
+     "particleContacts": "12217",
+     "cx": "-0.00160357411134",
+     "cy": "0.802609929229",
+     "cz": "-0.0132808614381",
+     "minY": "0.0194694381",
+     "maxY": "2.72964716",
+     "maxSpeed": "8.42090607",
+     "kinetic": "261137.868333",
+     "mechanical": "777118.720321",
+     "outside": "0",
+     "depth": "37",
+     "levels": "39",
+     "meanNear": "49.9927365",
+     "crossPairs": "44944",
+     "floorNear": "5371",
+     "sideNear": "6451",
+     "sigHi": "3431039753",
+     "sigLo": "3854570046"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 65533,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "bd6862a381e4f73bf51b7db9764c905becebed75f37706749362b8f40b8afa86",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 876865.7,
+     "setup_us": 211665.4,
+     "cpu_cycles": 2132647.8,
+     "mean_us": 3382.1765625000003,
+     "sd_us": 1041.905088009188,
+     "fps": 295.66759201383354,
+     "p50_us": 3157.8,
+     "p95_us": 4178.0,
+     "p99_us": 10201.4
+    },
+    "state": {
+     "particles": "65533",
+     "width": "46",
+     "particleContacts": "12217",
+     "cx": "-0.00160357411134",
+     "cy": "0.802609929229",
+     "cz": "-0.0132808614381",
+     "minY": "0.0194694381",
+     "maxY": "2.72964716",
+     "maxSpeed": "8.42090607",
+     "kinetic": "261137.868333",
+     "mechanical": "777118.720321",
+     "outside": "0",
+     "depth": "37",
+     "levels": "39",
+     "meanNear": "49.9927365",
+     "crossPairs": "44944",
+     "floorNear": "5371",
+     "sideNear": "6451",
+     "sigHi": "3431039753",
+     "sigLo": "3854570046"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 65533,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "a95275ea786a8495be9abf2e8d12ba5944961487e13f0eddf483bb2d3d6b4dd4",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 873966.7,
+     "setup_us": 218131.0,
+     "cpu_cycles": 2523850.9,
+     "mean_us": 3429.5703125,
+     "sd_us": 643.5348175991742,
+     "fps": 291.58171691515656,
+     "p50_us": 3330.1,
+     "p95_us": 4492.1,
+     "p99_us": 5081.3
+    },
+    "state": {
+     "particles": "65533",
+     "width": "46",
+     "particleContacts": "12217",
+     "cx": "-0.00160357411134",
+     "cy": "0.802609929229",
+     "cz": "-0.0132808614381",
+     "minY": "0.0194694381",
+     "maxY": "2.72964716",
+     "maxSpeed": "8.42090607",
+     "kinetic": "261137.868333",
+     "mechanical": "777118.720321",
+     "outside": "0",
+     "depth": "37",
+     "levels": "39",
+     "meanNear": "49.9927365",
+     "crossPairs": "44944",
+     "floorNear": "5371",
+     "sideNear": "6451",
+     "sigHi": "3431039753",
+     "sigLo": "3854570046"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 65533,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "26b8009cb947aa95c6a29f243d65becc583ca9f2d760f94ba230f26a8236074b",
+    "metrics": {
+     "cpu_us": 2929.7,
+     "first_us": 16768.4,
+     "setup_us": 167955.2,
+     "cpu_cycles": 9199181.5,
+     "mean_us": 3141.5125,
+     "sd_us": 287.02369104091395,
+     "fps": 318.31800764759015,
+     "p50_us": 3083.9,
+     "p95_us": 3591.3,
+     "p99_us": 3971.9
+    },
+    "state": {
+     "particles": "65533",
+     "width": "46",
+     "particleContacts": "12221",
+     "cx": "-0.00160055758005",
+     "cy": "0.802609368688",
+     "cz": "-0.0132823753506",
+     "minY": "0.0192677155",
+     "maxY": "2.7296443",
+     "maxSpeed": "8.41451645",
+     "kinetic": "261146.513994",
+     "mechanical": "777127.005622",
+     "outside": "0",
+     "depth": "37",
+     "levels": "39",
+     "meanNear": "49.9926449",
+     "crossPairs": "44934",
+     "floorNear": "5372",
+     "sideNear": "6449",
+     "sigHi": "4036385593",
+     "sigLo": "1223973924"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 65533,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "1b03b5df129d48cb19b5473b4bafd44df2352dc94b2fd422e56c04a01d16de79",
+    "metrics": {
+     "cpu_us": 3173.8,
+     "first_us": 16933.6,
+     "setup_us": 177054.7,
+     "cpu_cycles": 9378415.4,
+     "mean_us": 3189.59375,
+     "sd_us": 372.13924136126457,
+     "fps": 313.51955088324337,
+     "p50_us": 3139.8,
+     "p95_us": 3656.4,
+     "p99_us": 5217.8
+    },
+    "state": {
+     "particles": "65533",
+     "width": "46",
+     "particleContacts": "12221",
+     "cx": "-0.00160043996657",
+     "cy": "0.802609237118",
+     "cz": "-0.0132823139998",
+     "minY": "0.0194268394",
+     "maxY": "2.7296443",
+     "maxSpeed": "8.41605759",
+     "kinetic": "261145.25845",
+     "mechanical": "777125.665494",
+     "outside": "0",
+     "depth": "37",
+     "levels": "39",
+     "meanNear": "49.9931637",
+     "crossPairs": "44933",
+     "floorNear": "5372",
+     "sideNear": "6450",
+     "sigHi": "680370385",
+     "sigLo": "2995993353"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 65533,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "b5315871602e5b0a121c7cae7902f083351027f447474184002a3351a98bde60",
+    "metrics": {
+     "cpu_us": 1953.1,
+     "first_us": 871585.1,
+     "setup_us": 209137.0,
+     "cpu_cycles": 1345006.4,
+     "mean_us": 2996.0734375,
+     "sd_us": 442.25594938133236,
+     "fps": 333.7701898370106,
+     "p50_us": 2835.8,
+     "p95_us": 3852.1,
+     "p99_us": 3984.3
+    },
+    "state": {
+     "particles": "65533",
+     "width": "46",
+     "particleContacts": "12217",
+     "cx": "-0.00160357411134",
+     "cy": "0.802609929229",
+     "cz": "-0.0132808614381",
+     "minY": "0.0194694381",
+     "maxY": "2.72964716",
+     "maxSpeed": "8.42090607",
+     "kinetic": "261137.868333",
+     "mechanical": "777118.720321",
+     "outside": "0",
+     "depth": "37",
+     "levels": "39",
+     "meanNear": "49.9927365",
+     "crossPairs": "44944",
+     "floorNear": "5371",
+     "sideNear": "6451",
+     "sigHi": "3431039753",
+     "sigLo": "3854570046"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 65533,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "307e45e42c5109c5569f24769d13afbfd7d92619c0ed420ccb77b7b724155cde",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 880030.3,
+     "setup_us": 214571.4,
+     "cpu_cycles": 2131749.4,
+     "mean_us": 3245.9484375,
+     "sd_us": 458.21920313596485,
+     "fps": 308.07636635478747,
+     "p50_us": 3182.9,
+     "p95_us": 4070.1,
+     "p99_us": 4170.0
+    },
+    "state": {
+     "particles": "65533",
+     "width": "46",
+     "particleContacts": "12217",
+     "cx": "-0.00160357411134",
+     "cy": "0.802609929229",
+     "cz": "-0.0132808614381",
+     "minY": "0.0194694381",
+     "maxY": "2.72964716",
+     "maxSpeed": "8.42090607",
+     "kinetic": "261137.868333",
+     "mechanical": "777118.720321",
+     "outside": "0",
+     "depth": "37",
+     "levels": "39",
+     "meanNear": "49.9927365",
+     "crossPairs": "44944",
+     "floorNear": "5371",
+     "sideNear": "6451",
+     "sigHi": "3431039753",
+     "sigLo": "3854570046"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 65533,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "a5b0fe74ad3a26beeae316de80f1c3bdfb58e7f56a752899c4490c98ecbde0ee",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 869877.4,
+     "setup_us": 212814.9,
+     "cpu_cycles": 2278657.0,
+     "mean_us": 3307.8921875,
+     "sd_us": 507.79246385232506,
+     "fps": 302.30731333350025,
+     "p50_us": 3238.8,
+     "p95_us": 4297.9,
+     "p99_us": 5323.6
+    },
+    "state": {
+     "particles": "65533",
+     "width": "46",
+     "particleContacts": "12217",
+     "cx": "-0.00160357411134",
+     "cy": "0.802609929229",
+     "cz": "-0.0132808614381",
+     "minY": "0.0194694381",
+     "maxY": "2.72964716",
+     "maxSpeed": "8.42090607",
+     "kinetic": "261137.868333",
+     "mechanical": "777118.720321",
+     "outside": "0",
+     "depth": "37",
+     "levels": "39",
+     "meanNear": "49.9927365",
+     "crossPairs": "44944",
+     "floorNear": "5371",
+     "sideNear": "6451",
+     "sigHi": "3431039753",
+     "sigLo": "3854570046"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 65533,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "18f7d994235f0fc9781594984a23121278a26c01805e04632548542139a56cb7",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 868052.1,
+     "setup_us": 205602.9,
+     "cpu_cycles": 2443784.1,
+     "mean_us": 3408.6625,
+     "sd_us": 605.8482610924538,
+     "fps": 293.37020018849034,
+     "p50_us": 3429.8,
+     "p95_us": 4307.0,
+     "p99_us": 5187.8
+    },
+    "state": {
+     "particles": "65533",
+     "width": "46",
+     "particleContacts": "12217",
+     "cx": "-0.00160357411134",
+     "cy": "0.802609929229",
+     "cz": "-0.0132808614381",
+     "minY": "0.0194694381",
+     "maxY": "2.72964716",
+     "maxSpeed": "8.42090607",
+     "kinetic": "261137.868333",
+     "mechanical": "777118.720321",
+     "outside": "0",
+     "depth": "37",
+     "levels": "39",
+     "meanNear": "49.9927365",
+     "crossPairs": "44944",
+     "floorNear": "5371",
+     "sideNear": "6451",
+     "sigHi": "3431039753",
+     "sigLo": "3854570046"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 65533,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "4488e9213b6c3aec872e4a1dd150a401bfbd7d458e2806922d83fb164c3a4952",
+    "metrics": {
+     "cpu_us": 2929.7,
+     "first_us": 17449.0,
+     "setup_us": 175674.0,
+     "cpu_cycles": 9385113.5,
+     "mean_us": 3172.13125,
+     "sd_us": 337.05324638465873,
+     "fps": 315.2454678538286,
+     "p50_us": 3102.0,
+     "p95_us": 3818.2,
+     "p99_us": 4335.9
+    },
+    "state": {
+     "particles": "65533",
+     "width": "46",
+     "particleContacts": "12221",
+     "cx": "-0.00160045265996",
+     "cy": "0.802609318976",
+     "cz": "-0.0132824273555",
+     "minY": "0.0194269102",
+     "maxY": "2.7296443",
+     "maxSpeed": "8.41604137",
+     "kinetic": "261147.630535",
+     "mechanical": "777128.090204",
+     "outside": "0",
+     "depth": "37",
+     "levels": "39",
+     "meanNear": "49.992706",
+     "crossPairs": "44934",
+     "floorNear": "5372",
+     "sideNear": "6450",
+     "sigHi": "1376691720",
+     "sigLo": "3315659877"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 65533,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "ca00d61af9911872786183e86e41c2d4aaa3ab17ae05c824c87b36741c166cb9",
+    "metrics": {
+     "cpu_us": 3173.8,
+     "first_us": 17363.9,
+     "setup_us": 178601.9,
+     "cpu_cycles": 9359690.1,
+     "mean_us": 3191.625,
+     "sd_us": 408.9501532124667,
+     "fps": 313.32001723260095,
+     "p50_us": 3102.9,
+     "p95_us": 3967.6,
+     "p99_us": 5046.1
+    },
+    "state": {
+     "particles": "65533",
+     "width": "46",
+     "particleContacts": "12221",
+     "cx": "-0.00160041942469",
+     "cy": "0.802609262742",
+     "cz": "-0.0132823094132",
+     "minY": "0.0194268767",
+     "maxY": "2.7296443",
+     "maxSpeed": "8.41603661",
+     "kinetic": "261145.687236",
+     "mechanical": "777126.110754",
+     "outside": "0",
+     "depth": "37",
+     "levels": "39",
+     "meanNear": "49.9929196",
+     "crossPairs": "44933",
+     "floorNear": "5372",
+     "sideNear": "6450",
+     "sigHi": "345951834",
+     "sigLo": "3373297185"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 65533,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "3711fb289f776cfc1ae8086e46d16e3d287fb663ab56bb90bf78ff13a3ff94d7",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 871116.7,
+     "setup_us": 215079.8,
+     "cpu_cycles": 1378818.5,
+     "mean_us": 3014.2578125,
+     "sd_us": 468.1474797021392,
+     "fps": 331.7566254130759,
+     "p50_us": 2872.5,
+     "p95_us": 3853.3,
+     "p99_us": 4520.3
+    },
+    "state": {
+     "particles": "65533",
+     "width": "46",
+     "particleContacts": "12217",
+     "cx": "-0.00160357411134",
+     "cy": "0.802609929229",
+     "cz": "-0.0132808614381",
+     "minY": "0.0194694381",
+     "maxY": "2.72964716",
+     "maxSpeed": "8.42090607",
+     "kinetic": "261137.868333",
+     "mechanical": "777118.720321",
+     "outside": "0",
+     "depth": "37",
+     "levels": "39",
+     "meanNear": "49.9927365",
+     "crossPairs": "44944",
+     "floorNear": "5371",
+     "sideNear": "6451",
+     "sigHi": "3431039753",
+     "sigLo": "3854570046"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 65533,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "93cc26589c82c49a92ccb2b5a21cb10ec9049bea221616b7bf911c31152cd478",
+    "metrics": {
+     "cpu_us": 244.1,
+     "first_us": 885874.7,
+     "setup_us": 210391.2,
+     "cpu_cycles": 2094148.1,
+     "mean_us": 3220.4078125,
+     "sd_us": 578.2753362112333,
+     "fps": 310.51967894205944,
+     "p50_us": 3289.4,
+     "p95_us": 4026.0,
+     "p99_us": 4639.6
+    },
+    "state": {
+     "particles": "65533",
+     "width": "46",
+     "particleContacts": "12217",
+     "cx": "-0.00160357411134",
+     "cy": "0.802609929229",
+     "cz": "-0.0132808614381",
+     "minY": "0.0194694381",
+     "maxY": "2.72964716",
+     "maxSpeed": "8.42090607",
+     "kinetic": "261137.868333",
+     "mechanical": "777118.720321",
+     "outside": "0",
+     "depth": "37",
+     "levels": "39",
+     "meanNear": "49.9927365",
+     "crossPairs": "44944",
+     "floorNear": "5371",
+     "sideNear": "6451",
+     "sigHi": "3431039753",
+     "sigLo": "3854570046"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 65533,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "f22aac68b40700579a73b6fb1f6444c51fe441f14c8435c4b43f4016aadf974d",
+    "metrics": {
+     "cpu_us": 1709.0,
+     "first_us": 874943.4,
+     "setup_us": 209604.9,
+     "cpu_cycles": 2619406.4,
+     "mean_us": 3422.559375,
+     "sd_us": 362.88604087524413,
+     "fps": 292.17900712095025,
+     "p50_us": 3443.7,
+     "p95_us": 3923.7,
+     "p99_us": 4857.9
+    },
+    "state": {
+     "particles": "65533",
+     "width": "46",
+     "particleContacts": "12217",
+     "cx": "-0.00160357411134",
+     "cy": "0.802609929229",
+     "cz": "-0.0132808614381",
+     "minY": "0.0194694381",
+     "maxY": "2.72964716",
+     "maxSpeed": "8.42090607",
+     "kinetic": "261137.868333",
+     "mechanical": "777118.720321",
+     "outside": "0",
+     "depth": "37",
+     "levels": "39",
+     "meanNear": "49.9927365",
+     "crossPairs": "44944",
+     "floorNear": "5371",
+     "sideNear": "6451",
+     "sigHi": "3431039753",
+     "sigLo": "3854570046"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 65533,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "a731938367995214e1b9db9a3ed5775b12331dfbbed34debfd24ad916a1ce457",
+    "metrics": {
+     "cpu_us": 244.1,
+     "first_us": 864793.0,
+     "setup_us": 210660.4,
+     "cpu_cycles": 1796125.1,
+     "mean_us": 3121.171875,
+     "sd_us": 463.2871158460856,
+     "fps": 320.3924807889665,
+     "p50_us": 2998.3,
+     "p95_us": 3913.6,
+     "p99_us": 4319.0
+    },
+    "state": {
+     "particles": "65533",
+     "width": "46",
+     "particleContacts": "12217",
+     "cx": "-0.00160357411134",
+     "cy": "0.802609929229",
+     "cz": "-0.0132808614381",
+     "minY": "0.0194694381",
+     "maxY": "2.72964716",
+     "maxSpeed": "8.42090607",
+     "kinetic": "261137.868333",
+     "mechanical": "777118.720321",
+     "outside": "0",
+     "depth": "37",
+     "levels": "39",
+     "meanNear": "49.9927365",
+     "crossPairs": "44944",
+     "floorNear": "5371",
+     "sideNear": "6451",
+     "sigHi": "3431039753",
+     "sigLo": "3854570046"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 65533,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "a24c8eabcaba93754ca3403ae6bb7b0efcd45d0c7691393bbd620665c4d63cc0",
+    "metrics": {
+     "cpu_us": 3173.8,
+     "first_us": 17127.3,
+     "setup_us": 184457.4,
+     "cpu_cycles": 9087673.1,
+     "mean_us": 3154.1703125,
+     "sd_us": 319.94268758232676,
+     "fps": 317.0405846624682,
+     "p50_us": 3058.6,
+     "p95_us": 3759.5,
+     "p99_us": 4217.7
+    },
+    "state": {
+     "particles": "65533",
+     "width": "46",
+     "particleContacts": "12221",
+     "cx": "-0.00160048857433",
+     "cy": "0.802609312121",
+     "cz": "-0.013282255654",
+     "minY": "0.0192672238",
+     "maxY": "2.7296443",
+     "maxSpeed": "8.41457081",
+     "kinetic": "261144.795165",
+     "mechanical": "777125.250428",
+     "outside": "0",
+     "depth": "37",
+     "levels": "39",
+     "meanNear": "49.9931332",
+     "crossPairs": "44933",
+     "floorNear": "5372",
+     "sideNear": "6449",
+     "sigHi": "160257178",
+     "sigLo": "1115638529"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 91757,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "459c4a7d18a09b3e13f6cf0ed1d64409b89f1ad9322c592ea2c2e3a7068034c2",
+    "metrics": {
+     "cpu_us": 3418.0,
+     "first_us": 21179.9,
+     "setup_us": 181257.6,
+     "cpu_cycles": 10959091.7,
+     "mean_us": 3844.0171875,
+     "sd_us": 400.71202508577136,
+     "fps": 260.14451840949266,
+     "p50_us": 3789.7,
+     "p95_us": 4548.2,
+     "p99_us": 5132.1
+    },
+    "state": {
+     "particles": "91757",
+     "width": "52",
+     "particleContacts": "14762",
+     "cx": "-0.00132922481704",
+     "cy": "0.872711262769",
+     "cz": "-0.00361736644258",
+     "minY": "0.0208458286",
+     "maxY": "2.95472479",
+     "maxSpeed": "8.21562004",
+     "kinetic": "407992.945172",
+     "mechanical": "1193551.91876",
+     "outside": "0",
+     "depth": "43",
+     "levels": "42",
+     "meanNear": "50.2065238",
+     "crossPairs": "55843",
+     "floorNear": "7031",
+     "sideNear": "7287",
+     "sigHi": "2458884509",
+     "sigLo": "3132001303"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 91757,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "604ec986f7748119e06af66d3e2c3ff51d3eeee518afa13052bb7c61d469a880",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 872242.2,
+     "setup_us": 210239.4,
+     "cpu_cycles": 2254132.3,
+     "mean_us": 3764.00625,
+     "sd_us": 832.237118380896,
+     "fps": 265.6743728839451,
+     "p50_us": 3418.1,
+     "p95_us": 5426.9,
+     "p99_us": 5905.3
+    },
+    "state": {
+     "particles": "91757",
+     "width": "52",
+     "particleContacts": "14758",
+     "cx": "-0.00132867604046",
+     "cy": "0.872711617393",
+     "cz": "-0.00361652539025",
+     "minY": "0.0211940482",
+     "maxY": "2.9547255",
+     "maxSpeed": "8.20201015",
+     "kinetic": "407976.408244",
+     "mechanical": "1193535.70104",
+     "outside": "0",
+     "depth": "43",
+     "levels": "42",
+     "meanNear": "50.203494",
+     "crossPairs": "55833",
+     "floorNear": "7032",
+     "sideNear": "7277",
+     "sigHi": "571890916",
+     "sigLo": "2807199894"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 91757,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "7b05f0657cbe1b1917655fb5338a44ece57e589d34a3f70daf070e388443a5dd",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 875042.1,
+     "setup_us": 222335.2,
+     "cpu_cycles": 2728854.2,
+     "mean_us": 3848.00625,
+     "sd_us": 624.3497692287053,
+     "fps": 259.87483778125363,
+     "p50_us": 3817.6,
+     "p95_us": 4833.3,
+     "p99_us": 5220.6
+    },
+    "state": {
+     "particles": "91757",
+     "width": "52",
+     "particleContacts": "14758",
+     "cx": "-0.00132867604046",
+     "cy": "0.872711617393",
+     "cz": "-0.00361652539025",
+     "minY": "0.0211940482",
+     "maxY": "2.9547255",
+     "maxSpeed": "8.20201015",
+     "kinetic": "407976.408244",
+     "mechanical": "1193535.70104",
+     "outside": "0",
+     "depth": "43",
+     "levels": "42",
+     "meanNear": "50.203494",
+     "crossPairs": "55833",
+     "floorNear": "7032",
+     "sideNear": "7277",
+     "sigHi": "571890916",
+     "sigLo": "2807199894"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 91757,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "033fbecf0706397ba7fe5054c618b0a93c7f3517884aa8dd397162b140a27103",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 868083.3,
+     "setup_us": 216023.5,
+     "cpu_cycles": 2050077.4,
+     "mean_us": 3583.396875,
+     "sd_us": 630.4760440950428,
+     "fps": 279.0648189087345,
+     "p50_us": 3584.0,
+     "p95_us": 4543.0,
+     "p99_us": 5022.4
+    },
+    "state": {
+     "particles": "91757",
+     "width": "52",
+     "particleContacts": "14758",
+     "cx": "-0.00132867604046",
+     "cy": "0.872711617393",
+     "cz": "-0.00361652539025",
+     "minY": "0.0211940482",
+     "maxY": "2.9547255",
+     "maxSpeed": "8.20201015",
+     "kinetic": "407976.408244",
+     "mechanical": "1193535.70104",
+     "outside": "0",
+     "depth": "43",
+     "levels": "42",
+     "meanNear": "50.203494",
+     "crossPairs": "55833",
+     "floorNear": "7032",
+     "sideNear": "7277",
+     "sigHi": "571890916",
+     "sigLo": "2807199894"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 91757,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "85223fb383a2e9fef51ec2b3ac479e4c7aabc11d38b142cf8fdea974abe2c773",
+    "metrics": {
+     "cpu_us": 488.3,
+     "first_us": 872185.8,
+     "setup_us": 213426.2,
+     "cpu_cycles": 1923299.4,
+     "mean_us": 3611.1640625,
+     "sd_us": 595.0820377706304,
+     "fps": 276.91901633173165,
+     "p50_us": 3690.7,
+     "p95_us": 4501.2,
+     "p99_us": 4981.8
+    },
+    "state": {
+     "particles": "91757",
+     "width": "52",
+     "particleContacts": "14758",
+     "cx": "-0.00132867604046",
+     "cy": "0.872711617393",
+     "cz": "-0.00361652539025",
+     "minY": "0.0211940482",
+     "maxY": "2.9547255",
+     "maxSpeed": "8.20201015",
+     "kinetic": "407976.408244",
+     "mechanical": "1193535.70104",
+     "outside": "0",
+     "depth": "43",
+     "levels": "42",
+     "meanNear": "50.203494",
+     "crossPairs": "55833",
+     "floorNear": "7032",
+     "sideNear": "7277",
+     "sigHi": "571890916",
+     "sigLo": "2807199894"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 91757,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "53f73b85c68f6fe3f87ae8a87301a6f3bc65145488c9a8113d0e9cf311da3ec9",
+    "metrics": {
+     "cpu_us": 4638.7,
+     "first_us": 21370.3,
+     "setup_us": 183741.1,
+     "cpu_cycles": 12429959.7,
+     "mean_us": 4214.1453125,
+     "sd_us": 551.0717926033117,
+     "fps": 237.296041271714,
+     "p50_us": 4316.4,
+     "p95_us": 5013.5,
+     "p99_us": 5440.5
+    },
+    "state": {
+     "particles": "91757",
+     "width": "52",
+     "particleContacts": "14763",
+     "cx": "-0.0013290339411",
+     "cy": "0.872711422018",
+     "cz": "-0.00361725493688",
+     "minY": "0.0208450463",
+     "maxY": "2.95472479",
+     "maxSpeed": "8.2156229",
+     "kinetic": "407997.052768",
+     "mechanical": "1193556.1697",
+     "outside": "0",
+     "depth": "43",
+     "levels": "42",
+     "meanNear": "50.2059788",
+     "crossPairs": "55844",
+     "floorNear": "7031",
+     "sideNear": "7287",
+     "sigHi": "3300061646",
+     "sigLo": "1412874585"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 91757,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "b5a426ad68c101bc4b0ae3971ee9a668b9f1b1bfc78a31064ade24a1df245ab1",
+    "metrics": {
+     "cpu_us": 3906.2,
+     "first_us": 20895.3,
+     "setup_us": 176764.4,
+     "cpu_cycles": 11604115.0,
+     "mean_us": 3946.8234375,
+     "sd_us": 527.8488558355825,
+     "fps": 253.3683139961844,
+     "p50_us": 3761.6,
+     "p95_us": 4776.5,
+     "p99_us": 5466.4
+    },
+    "state": {
+     "particles": "91757",
+     "width": "52",
+     "particleContacts": "14762",
+     "cx": "-0.00132915768943",
+     "cy": "0.872711440446",
+     "cz": "-0.00361732794397",
+     "minY": "0.0208005328",
+     "maxY": "2.95472479",
+     "maxSpeed": "8.21562672",
+     "kinetic": "407995.447412",
+     "mechanical": "1193554.58093",
+     "outside": "0",
+     "depth": "43",
+     "levels": "42",
+     "meanNear": "50.2064366",
+     "crossPairs": "55844",
+     "floorNear": "7031",
+     "sideNear": "7287",
+     "sigHi": "1196987736",
+     "sigLo": "444134045"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 91757,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "12607c70e20243ac177b486562280f4b5f3d1ca4444daca93cef567b2607ca3a",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 882357.2,
+     "setup_us": 219345.6,
+     "cpu_cycles": 2475134.2,
+     "mean_us": 3839.575,
+     "sd_us": 707.521266906515,
+     "fps": 260.4454920140901,
+     "p50_us": 3857.0,
+     "p95_us": 4946.3,
+     "p99_us": 5766.5
+    },
+    "state": {
+     "particles": "91757",
+     "width": "52",
+     "particleContacts": "14758",
+     "cx": "-0.00132867604046",
+     "cy": "0.872711617393",
+     "cz": "-0.00361652539025",
+     "minY": "0.0211940482",
+     "maxY": "2.9547255",
+     "maxSpeed": "8.20201015",
+     "kinetic": "407976.408244",
+     "mechanical": "1193535.70104",
+     "outside": "0",
+     "depth": "43",
+     "levels": "42",
+     "meanNear": "50.203494",
+     "crossPairs": "55833",
+     "floorNear": "7032",
+     "sideNear": "7277",
+     "sigHi": "571890916",
+     "sigLo": "2807199894"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 91757,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "42e7a441161c71556ae4c83cad012a2f996bf9171383c700d601f2a82129b35b",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 867226.7,
+     "setup_us": 209787.5,
+     "cpu_cycles": 2272137.3,
+     "mean_us": 3782.996875,
+     "sd_us": 908.6500754843606,
+     "fps": 264.34068888835657,
+     "p50_us": 3393.9,
+     "p95_us": 5265.8,
+     "p99_us": 6507.1
+    },
+    "state": {
+     "particles": "91757",
+     "width": "52",
+     "particleContacts": "14758",
+     "cx": "-0.00132867604046",
+     "cy": "0.872711617393",
+     "cz": "-0.00361652539025",
+     "minY": "0.0211940482",
+     "maxY": "2.9547255",
+     "maxSpeed": "8.20201015",
+     "kinetic": "407976.408244",
+     "mechanical": "1193535.70104",
+     "outside": "0",
+     "depth": "43",
+     "levels": "42",
+     "meanNear": "50.203494",
+     "crossPairs": "55833",
+     "floorNear": "7032",
+     "sideNear": "7277",
+     "sigHi": "571890916",
+     "sigLo": "2807199894"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 91757,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "5a5aa6202736ad9bad291434f95760df5cb3d1c6f21c35c6215b708ff7929c73",
+    "metrics": {
+     "cpu_us": 1464.8,
+     "first_us": 864662.5,
+     "setup_us": 209327.1,
+     "cpu_cycles": 2620710.5,
+     "mean_us": 3849.9921875,
+     "sd_us": 754.3741554064633,
+     "fps": 259.74078681166156,
+     "p50_us": 3619.7,
+     "p95_us": 5272.5,
+     "p99_us": 5472.6
+    },
+    "state": {
+     "particles": "91757",
+     "width": "52",
+     "particleContacts": "14758",
+     "cx": "-0.00132867604046",
+     "cy": "0.872711617393",
+     "cz": "-0.00361652539025",
+     "minY": "0.0211940482",
+     "maxY": "2.9547255",
+     "maxSpeed": "8.20201015",
+     "kinetic": "407976.408244",
+     "mechanical": "1193535.70104",
+     "outside": "0",
+     "depth": "43",
+     "levels": "42",
+     "meanNear": "50.203494",
+     "crossPairs": "55833",
+     "floorNear": "7032",
+     "sideNear": "7277",
+     "sigHi": "571890916",
+     "sigLo": "2807199894"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 91757,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "89c98e62de5c694c9d6dfa9a3e8190793767153d5bbb63c347df4a2b92d73aa9",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 866782.0,
+     "setup_us": 206890.1,
+     "cpu_cycles": 2207001.9,
+     "mean_us": 3752.790625,
+     "sd_us": 722.3055719618321,
+     "fps": 266.4683697881493,
+     "p50_us": 3506.5,
+     "p95_us": 5053.5,
+     "p99_us": 5670.1
+    },
+    "state": {
+     "particles": "91757",
+     "width": "52",
+     "particleContacts": "14758",
+     "cx": "-0.00132867604046",
+     "cy": "0.872711617393",
+     "cz": "-0.00361652539025",
+     "minY": "0.0211940482",
+     "maxY": "2.9547255",
+     "maxSpeed": "8.20201015",
+     "kinetic": "407976.408244",
+     "mechanical": "1193535.70104",
+     "outside": "0",
+     "depth": "43",
+     "levels": "42",
+     "meanNear": "50.203494",
+     "crossPairs": "55833",
+     "floorNear": "7032",
+     "sideNear": "7277",
+     "sigHi": "571890916",
+     "sigLo": "2807199894"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 91757,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "0309b03f9955a40dd53c8f1741c0de8e0f0adea1a6a8a781022ec1fd43dfa9cf",
+    "metrics": {
+     "cpu_us": 4150.4,
+     "first_us": 21232.6,
+     "setup_us": 178736.8,
+     "cpu_cycles": 11087059.7,
+     "mean_us": 3775.784375,
+     "sd_us": 397.87450605481035,
+     "fps": 264.8456322403209,
+     "p50_us": 3727.0,
+     "p95_us": 4432.0,
+     "p99_us": 4727.4
+    },
+    "state": {
+     "particles": "91757",
+     "width": "52",
+     "particleContacts": "14763",
+     "cx": "-0.00132901269168",
+     "cy": "0.872711414226",
+     "cz": "-0.00361723991182",
+     "minY": "0.0208004192",
+     "maxY": "2.95472479",
+     "maxSpeed": "8.21562386",
+     "kinetic": "407997.015301",
+     "mechanical": "1193556.12522",
+     "outside": "0",
+     "depth": "43",
+     "levels": "42",
+     "meanNear": "50.2059788",
+     "crossPairs": "55844",
+     "floorNear": "7031",
+     "sideNear": "7287",
+     "sigHi": "1472916928",
+     "sigLo": "1267863945"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 91757,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "9b442d9358623238ebcde3e50aefb324873dad9236eee1d721154bf1ee1805c0",
+    "metrics": {
+     "cpu_us": 4150.4,
+     "first_us": 21512.3,
+     "setup_us": 177890.4,
+     "cpu_cycles": 11446179.2,
+     "mean_us": 3892.94375,
+     "sd_us": 424.7451893764513,
+     "fps": 256.8750190649428,
+     "p50_us": 3900.2,
+     "p95_us": 4477.5,
+     "p99_us": 4907.7
+    },
+    "state": {
+     "particles": "91757",
+     "width": "52",
+     "particleContacts": "14762",
+     "cx": "-0.0013292243501",
+     "cy": "0.872711252634",
+     "cz": "-0.00361742752256",
+     "minY": "0.02080415",
+     "maxY": "2.95472479",
+     "maxSpeed": "8.21561909",
+     "kinetic": "407993.508738",
+     "mechanical": "1193552.4732",
+     "outside": "0",
+     "depth": "43",
+     "levels": "42",
+     "meanNear": "50.2067417",
+     "crossPairs": "55844",
+     "floorNear": "7031",
+     "sideNear": "7287",
+     "sigHi": "1957721087",
+     "sigLo": "2041463349"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 91757,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "10ba6155005c8b9581c737a657b43c120145646483283735a1a2c0bb019b2dfc",
+    "metrics": {
+     "cpu_us": 976.6,
+     "first_us": 869281.6,
+     "setup_us": 213525.7,
+     "cpu_cycles": 2152677.0,
+     "mean_us": 3714.4625,
+     "sd_us": 598.0355258312419,
+     "fps": 269.2179554915415,
+     "p50_us": 3736.8,
+     "p95_us": 4688.5,
+     "p99_us": 4951.5
+    },
+    "state": {
+     "particles": "91757",
+     "width": "52",
+     "particleContacts": "14758",
+     "cx": "-0.00132867604046",
+     "cy": "0.872711617393",
+     "cz": "-0.00361652539025",
+     "minY": "0.0211940482",
+     "maxY": "2.9547255",
+     "maxSpeed": "8.20201015",
+     "kinetic": "407976.408244",
+     "mechanical": "1193535.70104",
+     "outside": "0",
+     "depth": "43",
+     "levels": "42",
+     "meanNear": "50.203494",
+     "crossPairs": "55833",
+     "floorNear": "7032",
+     "sideNear": "7277",
+     "sigHi": "571890916",
+     "sigLo": "2807199894"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 91757,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "8d4a60eee8974024eb1951eb7a9970796aa6c45de1fc5209761a3bbf4c265dcd",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 859766.7,
+     "setup_us": 227588.3,
+     "cpu_cycles": 1768549.8,
+     "mean_us": 3539.6171875,
+     "sd_us": 675.5523114354949,
+     "fps": 282.51642678520585,
+     "p50_us": 3425.5,
+     "p95_us": 4881.8,
+     "p99_us": 5091.9
+    },
+    "state": {
+     "particles": "91757",
+     "width": "52",
+     "particleContacts": "14758",
+     "cx": "-0.00132867604046",
+     "cy": "0.872711617393",
+     "cz": "-0.00361652539025",
+     "minY": "0.0211940482",
+     "maxY": "2.9547255",
+     "maxSpeed": "8.20201015",
+     "kinetic": "407976.408244",
+     "mechanical": "1193535.70104",
+     "outside": "0",
+     "depth": "43",
+     "levels": "42",
+     "meanNear": "50.203494",
+     "crossPairs": "55833",
+     "floorNear": "7032",
+     "sideNear": "7277",
+     "sigHi": "571890916",
+     "sigLo": "2807199894"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "fluid",
+    "count": 91757,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "ada696429173e96ccfe6d004b7c68d058edee1ac55e358a55485358b2988f48d",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 882880.2,
+     "setup_us": 207543.3,
+     "cpu_cycles": 2204512.8,
+     "mean_us": 3637.40625,
+     "sd_us": 749.4978345688783,
+     "fps": 274.92117494437144,
+     "p50_us": 3450.0,
+     "p95_us": 4785.3,
+     "p99_us": 5759.0
+    },
+    "state": {
+     "particles": "91757",
+     "width": "52",
+     "particleContacts": "14758",
+     "cx": "-0.00132867604046",
+     "cy": "0.872711617393",
+     "cz": "-0.00361652539025",
+     "minY": "0.0211940482",
+     "maxY": "2.9547255",
+     "maxSpeed": "8.20201015",
+     "kinetic": "407976.408244",
+     "mechanical": "1193535.70104",
+     "outside": "0",
+     "depth": "43",
+     "levels": "42",
+     "meanNear": "50.203494",
+     "crossPairs": "55833",
+     "floorNear": "7032",
+     "sideNear": "7277",
+     "sigHi": "571890916",
+     "sigLo": "2807199894"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "fluid",
+    "count": 91757,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "eeabfa2a20274ee83d8f27db1c42b069027f3bd7605b42d0dd153b814b819983",
+    "metrics": {
+     "cpu_us": 488.3,
+     "first_us": 876754.0,
+     "setup_us": 206151.3,
+     "cpu_cycles": 2004497.2,
+     "mean_us": 3692.31875,
+     "sd_us": 694.151434278528,
+     "fps": 270.83252224635265,
+     "p50_us": 3517.4,
+     "p95_us": 4965.8,
+     "p99_us": 5201.5
+    },
+    "state": {
+     "particles": "91757",
+     "width": "52",
+     "particleContacts": "14758",
+     "cx": "-0.00132867604046",
+     "cy": "0.872711617393",
+     "cz": "-0.00361652539025",
+     "minY": "0.0211940482",
+     "maxY": "2.9547255",
+     "maxSpeed": "8.20201015",
+     "kinetic": "407976.408244",
+     "mechanical": "1193535.70104",
+     "outside": "0",
+     "depth": "43",
+     "levels": "42",
+     "meanNear": "50.203494",
+     "crossPairs": "55833",
+     "floorNear": "7032",
+     "sideNear": "7277",
+     "sigHi": "571890916",
+     "sigLo": "2807199894"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "fluid",
+    "count": 91757,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "2f7a78b1756878e710ea94415eb26d9eca7001ee1de58f80aa4d238ce3a7863c",
+    "metrics": {
+     "cpu_us": 3662.1,
+     "first_us": 20948.1,
+     "setup_us": 173536.6,
+     "cpu_cycles": 10669115.5,
+     "mean_us": 3799.9765625,
+     "sd_us": 362.10526600621756,
+     "fps": 263.1595178424209,
+     "p50_us": 3744.2,
+     "p95_us": 4481.7,
+     "p99_us": 4564.8
+    },
+    "state": {
+     "particles": "91757",
+     "width": "52",
+     "particleContacts": "14762",
+     "cx": "-0.00132922678847",
+     "cy": "0.87271128674",
+     "cz": "-0.0036173532687",
+     "minY": "0.020800963",
+     "maxY": "2.95472479",
+     "maxSpeed": "8.21562481",
+     "kinetic": "407993.253615",
+     "mechanical": "1193552.24878",
+     "outside": "0",
+     "depth": "43",
+     "levels": "42",
+     "meanNear": "50.2065238",
+     "crossPairs": "55843",
+     "floorNear": "7031",
+     "sideNear": "7287",
+     "sigHi": "549486193",
+     "sigLo": "3618600909"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "granular",
+    "count": 131101,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "30772cfa4a859d7ad3792f1c3a79b402318c90cf730c5680ff98d74fc938a289",
+    "metrics": {
+     "cpu_us": 4394.5,
+     "first_us": 23216.2,
+     "setup_us": 170320.4,
+     "cpu_cycles": 13039571.0,
+     "mean_us": 4442.415625,
+     "sd_us": 691.5758967791311,
+     "fps": 225.10275589083363,
+     "p50_us": 4204.2,
+     "p95_us": 5792.5,
+     "p99_us": 6158.7
+    },
+    "state": {
+     "particles": "131101",
+     "width": "62",
+     "particleContacts": "14761",
+     "cx": "6.23694059159e-05",
+     "cy": "0.869542835983",
+     "cz": "-0.00639163998935",
+     "minY": "0.0344492309",
+     "maxY": "2.53390336",
+     "maxSpeed": "4.97381687",
+     "kinetic": "602999.840894",
+     "mechanical": "1721319.58658",
+     "outside": "0",
+     "depth": "53",
+     "levels": "40",
+     "meanNear": "47.3887918",
+     "crossPairs": "43814",
+     "floorNear": "7962",
+     "sideNear": "3779",
+     "sigHi": "769315752",
+     "sigLo": "467290907"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "granular",
+    "count": 131101,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "5a59d079ec7f989ef599b4f97fb307d1c402c081ccf27669a7c40de29bd76431",
+    "metrics": {
+     "cpu_us": 976.6,
+     "first_us": 874895.7,
+     "setup_us": 211435.9,
+     "cpu_cycles": 2305872.3,
+     "mean_us": 4670.215625,
+     "sd_us": 1227.0167459150098,
+     "fps": 214.1228757505174,
+     "p50_us": 4282.4,
+     "p95_us": 7211.1,
+     "p99_us": 7456.3
+    },
+    "state": {
+     "particles": "131101",
+     "width": "62",
+     "particleContacts": "14761",
+     "cx": "6.23829589358e-05",
+     "cy": "0.869542827543",
+     "cz": "-0.00639163218534",
+     "minY": "0.0344492309",
+     "maxY": "2.53390336",
+     "maxSpeed": "4.97381687",
+     "kinetic": "602999.899915",
+     "mechanical": "1721319.63475",
+     "outside": "0",
+     "depth": "53",
+     "levels": "40",
+     "meanNear": "47.3887613",
+     "crossPairs": "43814",
+     "floorNear": "7962",
+     "sideNear": "3779",
+     "sigHi": "2232802514",
+     "sigLo": "3014257954"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "granular",
+    "count": 131101,
+    "solver": "pgs",
+    "round": 0,
+    "exit": 0,
+    "sha256": "d1041f20ede65ddd3af4c9c7c871acb11bf5852d7fbfd0527362c00db6d11a10",
+    "metrics": {
+     "cpu_us": 976.6,
+     "first_us": 873305.3,
+     "setup_us": 207053.6,
+     "cpu_cycles": 2306843.0,
+     "mean_us": 4730.8328125,
+     "sd_us": 1367.618311273138,
+     "fps": 211.37927287511812,
+     "p50_us": 4241.2,
+     "p95_us": 7490.7,
+     "p99_us": 8421.5
+    },
+    "state": {
+     "particles": "131101",
+     "width": "62",
+     "particleContacts": "14761",
+     "cx": "6.23829589358e-05",
+     "cy": "0.869542827543",
+     "cz": "-0.00639163218534",
+     "minY": "0.0344492309",
+     "maxY": "2.53390336",
+     "maxSpeed": "4.97381687",
+     "kinetic": "602999.899915",
+     "mechanical": "1721319.63475",
+     "outside": "0",
+     "depth": "53",
+     "levels": "40",
+     "meanNear": "47.3887613",
+     "crossPairs": "43814",
+     "floorNear": "7962",
+     "sideNear": "3779",
+     "sigHi": "2232802514",
+     "sigLo": "3014257954"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "granular",
+    "count": 131101,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "952e97b63479dd2ab17d64c3a8840d05165e34a547aa1696b8e52cdc8bb227dc",
+    "metrics": {
+     "cpu_us": 976.6,
+     "first_us": 870813.9,
+     "setup_us": 210529.9,
+     "cpu_cycles": 1988653.5,
+     "mean_us": 4581.834375,
+     "sd_us": 1132.299824088505,
+     "fps": 218.2531968978036,
+     "p50_us": 4231.2,
+     "p95_us": 6888.4,
+     "p99_us": 7619.2
+    },
+    "state": {
+     "particles": "131101",
+     "width": "62",
+     "particleContacts": "14761",
+     "cx": "6.23829589358e-05",
+     "cy": "0.869542827543",
+     "cz": "-0.00639163218534",
+     "minY": "0.0344492309",
+     "maxY": "2.53390336",
+     "maxSpeed": "4.97381687",
+     "kinetic": "602999.899915",
+     "mechanical": "1721319.63475",
+     "outside": "0",
+     "depth": "53",
+     "levels": "40",
+     "meanNear": "47.3887613",
+     "crossPairs": "43814",
+     "floorNear": "7962",
+     "sideNear": "3779",
+     "sigHi": "2232802514",
+     "sigLo": "3014257954"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "granular",
+    "count": 131101,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "9b99836a19ae289c3d4dae6a2301e2a56d90a6961c891001a1a9be6176a5d8f2",
+    "metrics": {
+     "cpu_us": 2197.3,
+     "first_us": 867324.4,
+     "setup_us": 208735.1,
+     "cpu_cycles": 2512826.3,
+     "mean_us": 4859.246875,
+     "sd_us": 1291.776894795589,
+     "fps": 205.7932074093272,
+     "p50_us": 4628.5,
+     "p95_us": 7483.2,
+     "p99_us": 8411.2
+    },
+    "state": {
+     "particles": "131101",
+     "width": "62",
+     "particleContacts": "14761",
+     "cx": "6.23829589358e-05",
+     "cy": "0.869542827543",
+     "cz": "-0.00639163218534",
+     "minY": "0.0344492309",
+     "maxY": "2.53390336",
+     "maxSpeed": "4.97381687",
+     "kinetic": "602999.899915",
+     "mechanical": "1721319.63475",
+     "outside": "0",
+     "depth": "53",
+     "levels": "40",
+     "meanNear": "47.3887613",
+     "crossPairs": "43814",
+     "floorNear": "7962",
+     "sideNear": "3779",
+     "sigHi": "2232802514",
+     "sigLo": "3014257954"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "granular",
+    "count": 131101,
+    "solver": "pgs",
+    "round": 1,
+    "exit": 0,
+    "sha256": "928f27a68522adc805d8036586c981ee9b782d97c3e69a12ce9f16e8496bf0d2",
+    "metrics": {
+     "cpu_us": 4394.5,
+     "first_us": 21967.7,
+     "setup_us": 169630.2,
+     "cpu_cycles": 12984415.9,
+     "mean_us": 4352.75,
+     "sd_us": 576.5331717472985,
+     "fps": 229.73981965424156,
+     "p50_us": 4264.0,
+     "p95_us": 5470.8,
+     "p99_us": 5674.8
+    },
+    "state": {
+     "particles": "131101",
+     "width": "62",
+     "particleContacts": "14761",
+     "cx": "6.23850012091e-05",
+     "cy": "0.869542825199",
+     "cz": "-0.00639163128878",
+     "minY": "0.0344492309",
+     "maxY": "2.53390336",
+     "maxSpeed": "4.97381783",
+     "kinetic": "602999.944986",
+     "mechanical": "1721319.6768",
+     "outside": "0",
+     "depth": "53",
+     "levels": "40",
+     "meanNear": "47.3887613",
+     "crossPairs": "43814",
+     "floorNear": "7962",
+     "sideNear": "3779",
+     "sigHi": "3287401154",
+     "sigLo": "1442784204"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "granular",
+    "count": 131101,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "1293f7b8e71e29d81845ea6ad0fd56f354c30245c6774150d3d62281b415f902",
+    "metrics": {
+     "cpu_us": 5127.0,
+     "first_us": 22486.0,
+     "setup_us": 170532.2,
+     "cpu_cycles": 14244485.8,
+     "mean_us": 4690.8625,
+     "sd_us": 736.3626519292311,
+     "fps": 213.18041191785093,
+     "p50_us": 4693.7,
+     "p95_us": 5890.9,
+     "p99_us": 6202.3
+    },
+    "state": {
+     "particles": "131101",
+     "width": "62",
+     "particleContacts": "14761",
+     "cx": "6.23797991409e-05",
+     "cy": "0.869542820459",
+     "cz": "-0.00639163170205",
+     "minY": "0.0344492309",
+     "maxY": "2.53390336",
+     "maxSpeed": "4.97381687",
+     "kinetic": "602999.946603",
+     "mechanical": "1721319.67232",
+     "outside": "0",
+     "depth": "53",
+     "levels": "40",
+     "meanNear": "47.3887613",
+     "crossPairs": "43814",
+     "floorNear": "7962",
+     "sideNear": "3779",
+     "sigHi": "1694709397",
+     "sigLo": "1084572190"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "granular",
+    "count": 131101,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "d537175b04b3622255d01184e2943505e10895bc782e50df0ce67254bafe702d",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 872744.2,
+     "setup_us": 210811.2,
+     "cpu_cycles": 2706937.2,
+     "mean_us": 4860.9765625,
+     "sd_us": 978.8779891957596,
+     "fps": 205.7199797494395,
+     "p50_us": 4802.6,
+     "p95_us": 6779.7,
+     "p99_us": 7605.5
+    },
+    "state": {
+     "particles": "131101",
+     "width": "62",
+     "particleContacts": "14761",
+     "cx": "6.23829589358e-05",
+     "cy": "0.869542827543",
+     "cz": "-0.00639163218534",
+     "minY": "0.0344492309",
+     "maxY": "2.53390336",
+     "maxSpeed": "4.97381687",
+     "kinetic": "602999.899915",
+     "mechanical": "1721319.63475",
+     "outside": "0",
+     "depth": "53",
+     "levels": "40",
+     "meanNear": "47.3887613",
+     "crossPairs": "43814",
+     "floorNear": "7962",
+     "sideNear": "3779",
+     "sigHi": "2232802514",
+     "sigLo": "3014257954"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "granular",
+    "count": 131101,
+    "solver": "pgs",
+    "round": 2,
+    "exit": 0,
+    "sha256": "1fdbe6f19dcf133c0aaf2a0096bd7ae3b59bec8a457843be4cb967da369aaa7d",
+    "metrics": {
+     "cpu_us": 488.3,
+     "first_us": 870063.3,
+     "setup_us": 210732.3,
+     "cpu_cycles": 1958853.5,
+     "mean_us": 4604.8140625,
+     "sd_us": 1111.3788139439657,
+     "fps": 217.16403451415147,
+     "p50_us": 4336.4,
+     "p95_us": 7035.0,
+     "p99_us": 7662.2
+    },
+    "state": {
+     "particles": "131101",
+     "width": "62",
+     "particleContacts": "14761",
+     "cx": "6.23829589358e-05",
+     "cy": "0.869542827543",
+     "cz": "-0.00639163218534",
+     "minY": "0.0344492309",
+     "maxY": "2.53390336",
+     "maxSpeed": "4.97381687",
+     "kinetic": "602999.899915",
+     "mechanical": "1721319.63475",
+     "outside": "0",
+     "depth": "53",
+     "levels": "40",
+     "meanNear": "47.3887613",
+     "crossPairs": "43814",
+     "floorNear": "7962",
+     "sideNear": "3779",
+     "sigHi": "2232802514",
+     "sigLo": "3014257954"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "granular",
+    "count": 131101,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "f91fd076ff2525a499e36caf81b8aa16999efce9e61b40c610b15ad745eda686",
+    "metrics": {
+     "cpu_us": 1220.7,
+     "first_us": 860528.3,
+     "setup_us": 205635.0,
+     "cpu_cycles": 2610351.7,
+     "mean_us": 4772.653125,
+     "sd_us": 1195.6250616791347,
+     "fps": 209.52706467642147,
+     "p50_us": 4333.6,
+     "p95_us": 7379.3,
+     "p99_us": 7560.7
+    },
+    "state": {
+     "particles": "131101",
+     "width": "62",
+     "particleContacts": "14761",
+     "cx": "6.23829589358e-05",
+     "cy": "0.869542827543",
+     "cz": "-0.00639163218534",
+     "minY": "0.0344492309",
+     "maxY": "2.53390336",
+     "maxSpeed": "4.97381687",
+     "kinetic": "602999.899915",
+     "mechanical": "1721319.63475",
+     "outside": "0",
+     "depth": "53",
+     "levels": "40",
+     "meanNear": "47.3887613",
+     "crossPairs": "43814",
+     "floorNear": "7962",
+     "sideNear": "3779",
+     "sigHi": "2232802514",
+     "sigLo": "3014257954"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "granular",
+    "count": 131101,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "cb7d428fadc3a2b807077dc73e1c71ba985e413bfd377f391a70be3d5f741951",
+    "metrics": {
+     "cpu_us": 976.6,
+     "first_us": 872254.0,
+     "setup_us": 205617.5,
+     "cpu_cycles": 2164540.5,
+     "mean_us": 4619.284375,
+     "sd_us": 983.9038013855111,
+     "fps": 216.48374917381005,
+     "p50_us": 4381.2,
+     "p95_us": 6847.0,
+     "p99_us": 7588.8
+    },
+    "state": {
+     "particles": "131101",
+     "width": "62",
+     "particleContacts": "14761",
+     "cx": "6.23829589358e-05",
+     "cy": "0.869542827543",
+     "cz": "-0.00639163218534",
+     "minY": "0.0344492309",
+     "maxY": "2.53390336",
+     "maxSpeed": "4.97381687",
+     "kinetic": "602999.899915",
+     "mechanical": "1721319.63475",
+     "outside": "0",
+     "depth": "53",
+     "levels": "40",
+     "meanNear": "47.3887613",
+     "crossPairs": "43814",
+     "floorNear": "7962",
+     "sideNear": "3779",
+     "sigHi": "2232802514",
+     "sigLo": "3014257954"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "granular",
+    "count": 131101,
+    "solver": "pgs",
+    "round": 3,
+    "exit": 0,
+    "sha256": "22901638284fffe2ca6e14190e50461e49f607e13f5ef6ce78ddbfbb2fa85f37",
+    "metrics": {
+     "cpu_us": 4394.5,
+     "first_us": 22111.5,
+     "setup_us": 171043.4,
+     "cpu_cycles": 13028141.0,
+     "mean_us": 4374.3640625,
+     "sd_us": 716.743215081068,
+     "fps": 228.6046578913435,
+     "p50_us": 4127.8,
+     "p95_us": 5761.0,
+     "p99_us": 7356.5
+    },
+    "state": {
+     "particles": "131101",
+     "width": "62",
+     "particleContacts": "14761",
+     "cx": "6.23707762213e-05",
+     "cy": "0.869542834862",
+     "cz": "-0.00639164017303",
+     "minY": "0.0344492309",
+     "maxY": "2.53390336",
+     "maxSpeed": "4.97381783",
+     "kinetic": "602999.838168",
+     "mechanical": "1721319.58241",
+     "outside": "0",
+     "depth": "53",
+     "levels": "40",
+     "meanNear": "47.3887918",
+     "crossPairs": "43814",
+     "floorNear": "7962",
+     "sideNear": "3779",
+     "sigHi": "2015469779",
+     "sigLo": "2189198993"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "granular",
+    "count": 131101,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "0ec0520d2c6f13eece50a19396c637c2c7118590b4154c9eaef3eff0f5fa2410",
+    "metrics": {
+     "cpu_us": 5127.0,
+     "first_us": 24481.4,
+     "setup_us": 167701.6,
+     "cpu_cycles": 13374055.4,
+     "mean_us": 4457.5765625,
+     "sd_us": 636.3268565422441,
+     "fps": 224.33714507848117,
+     "p50_us": 4334.3,
+     "p95_us": 5541.1,
+     "p99_us": 6217.2
+    },
+    "state": {
+     "particles": "131101",
+     "width": "62",
+     "particleContacts": "14761",
+     "cx": "6.23707634912e-05",
+     "cy": "0.869542834865",
+     "cz": "-0.00639164016575",
+     "minY": "0.0344492309",
+     "maxY": "2.53390336",
+     "maxSpeed": "4.97381783",
+     "kinetic": "602999.838146",
+     "mechanical": "1721319.5824",
+     "outside": "0",
+     "depth": "53",
+     "levels": "40",
+     "meanNear": "47.3887918",
+     "crossPairs": "43814",
+     "floorNear": "7962",
+     "sideNear": "3779",
+     "sigHi": "3170184857",
+     "sigLo": "2119596277"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "granular",
+    "count": 131101,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "f3a486a669daa3368f793bb31b372c136227dae37ce357e65ad57b08e5a3486b",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 878538.9,
+     "setup_us": 206429.6,
+     "cpu_cycles": 1669228.0,
+     "mean_us": 4466.2671875,
+     "sd_us": 1128.1723606477824,
+     "fps": 223.90062170905446,
+     "p50_us": 4239.1,
+     "p95_us": 6815.6,
+     "p99_us": 7847.9
+    },
+    "state": {
+     "particles": "131101",
+     "width": "62",
+     "particleContacts": "14761",
+     "cx": "6.23829589358e-05",
+     "cy": "0.869542827543",
+     "cz": "-0.00639163218534",
+     "minY": "0.0344492309",
+     "maxY": "2.53390336",
+     "maxSpeed": "4.97381687",
+     "kinetic": "602999.899915",
+     "mechanical": "1721319.63475",
+     "outside": "0",
+     "depth": "53",
+     "levels": "40",
+     "meanNear": "47.3887613",
+     "crossPairs": "43814",
+     "floorNear": "7962",
+     "sideNear": "3779",
+     "sigHi": "2232802514",
+     "sigLo": "3014257954"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "granular",
+    "count": 131101,
+    "solver": "pgs",
+    "round": 4,
+    "exit": 0,
+    "sha256": "b74634ef5f5c44deb4812ff166f9aa1828285ae58c0924a103eb5bed98b94156",
+    "metrics": {
+     "cpu_us": 1464.8,
+     "first_us": 870319.8,
+     "setup_us": 205986.0,
+     "cpu_cycles": 2690669.6,
+     "mean_us": 4887.3390625,
+     "sd_us": 1284.0921169761814,
+     "fps": 204.61031805075422,
+     "p50_us": 4861.4,
+     "p95_us": 7530.8,
+     "p99_us": 7938.4
+    },
+    "state": {
+     "particles": "131101",
+     "width": "62",
+     "particleContacts": "14761",
+     "cx": "6.23829589358e-05",
+     "cy": "0.869542827543",
+     "cz": "-0.00639163218534",
+     "minY": "0.0344492309",
+     "maxY": "2.53390336",
+     "maxSpeed": "4.97381687",
+     "kinetic": "602999.899915",
+     "mechanical": "1721319.63475",
+     "outside": "0",
+     "depth": "53",
+     "levels": "40",
+     "meanNear": "47.3887613",
+     "crossPairs": "43814",
+     "floorNear": "7962",
+     "sideNear": "3779",
+     "sigHi": "2232802514",
+     "sigLo": "3014257954"
+    }
+   },
+   {
+    "backend": "fluid61",
+    "scene": "granular",
+    "count": 131101,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "f3f92a8749ad88a45d61c7c51d264354749cff906259177c7d3bfae347c445f7",
+    "metrics": {
+     "cpu_us": 732.4,
+     "first_us": 868252.3,
+     "setup_us": 208816.5,
+     "cpu_cycles": 2358222.7,
+     "mean_us": 4707.478125,
+     "sd_us": 1135.7643272358418,
+     "fps": 212.42796534503282,
+     "p50_us": 4476.6,
+     "p95_us": 6804.9,
+     "p99_us": 8409.1
+    },
+    "state": {
+     "particles": "131101",
+     "width": "62",
+     "particleContacts": "14761",
+     "cx": "6.23829589358e-05",
+     "cy": "0.869542827543",
+     "cz": "-0.00639163218534",
+     "minY": "0.0344492309",
+     "maxY": "2.53390336",
+     "maxSpeed": "4.97381687",
+     "kinetic": "602999.899915",
+     "mechanical": "1721319.63475",
+     "outside": "0",
+     "depth": "53",
+     "levels": "40",
+     "meanNear": "47.3887613",
+     "crossPairs": "43814",
+     "floorNear": "7962",
+     "sideNear": "3779",
+     "sigHi": "2232802514",
+     "sigLo": "3014257954"
+    }
+   },
+   {
+    "backend": "fluid55",
+    "scene": "granular",
+    "count": 131101,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "417fead7e9b81900e11973a1f460f806031dcd109988f41d08b1db75244199db",
+    "metrics": {
+     "cpu_us": 1464.8,
+     "first_us": 871002.3,
+     "setup_us": 210393.3,
+     "cpu_cycles": 2443455.8,
+     "mean_us": 4740.11875,
+     "sd_us": 1051.2680744395968,
+     "fps": 210.9651788786937,
+     "p50_us": 4390.0,
+     "p95_us": 6771.4,
+     "p99_us": 7815.5
+    },
+    "state": {
+     "particles": "131101",
+     "width": "62",
+     "particleContacts": "14761",
+     "cx": "6.23829589358e-05",
+     "cy": "0.869542827543",
+     "cz": "-0.00639163218534",
+     "minY": "0.0344492309",
+     "maxY": "2.53390336",
+     "maxSpeed": "4.97381687",
+     "kinetic": "602999.899915",
+     "mechanical": "1721319.63475",
+     "outside": "0",
+     "depth": "53",
+     "levels": "40",
+     "meanNear": "47.3887613",
+     "crossPairs": "43814",
+     "floorNear": "7962",
+     "sideNear": "3779",
+     "sigHi": "2232802514",
+     "sigLo": "3014257954"
+    }
+   },
+   {
+    "backend": "cuda",
+    "scene": "granular",
+    "count": 131101,
+    "solver": "pgs",
+    "round": 5,
+    "exit": 0,
+    "sha256": "0174e4fa63628f482e83228244593504f2a1897504e03775fb79c371a7b18cf9",
+    "metrics": {
+     "cpu_us": 4638.7,
+     "first_us": 22096.6,
+     "setup_us": 167548.0,
+     "cpu_cycles": 13074094.3,
+     "mean_us": 4398.2671875,
+     "sd_us": 641.5201736049224,
+     "fps": 227.36226731337024,
+     "p50_us": 4204.4,
+     "p95_us": 5604.3,
+     "p99_us": 5636.4
+    },
+    "state": {
+     "particles": "131101",
+     "width": "62",
+     "particleContacts": "14761",
+     "cx": "6.23745461522e-05",
+     "cy": "0.869542840751",
+     "cz": "-0.00639163944332",
+     "minY": "0.0344492309",
+     "maxY": "2.53390336",
+     "maxSpeed": "4.97381783",
+     "kinetic": "602999.839125",
+     "mechanical": "1721319.59094",
+     "outside": "0",
+     "depth": "53",
+     "levels": "40",
+     "meanNear": "47.3887918",
+     "crossPairs": "43814",
+     "floorNear": "7962",
+     "sideNear": "3779",
+     "sigHi": "2020448614",
+     "sigLo": "3799622168"
+    }
+   }
+  ],
+  "comparisons": {
+   "fluid61": {
+    "cuda": {
+     "fluid/65533/pgs/12/64": {
+      "reference": "cuda",
+      "candidate": "fluid61",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 1.0415136105654,
+       "lo": 1.0083886478299633,
+       "hi": 1.0757267084742992,
+       "reference": 3180.8625,
+       "candidate": 3345.034375,
+       "pairs": [
+        [
+         3373.8828125,
+         3442.634375
+        ],
+        [
+         3141.5125,
+         3382.1765625000003
+        ],
+        [
+         3189.59375,
+         3245.9484375
+        ],
+        [
+         3172.13125,
+         3307.8921875
+        ],
+        [
+         3191.625,
+         3220.4078125
+        ],
+        [
+         3154.1703125,
+         3422.559375
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 1.0498148582921032,
+       "lo": 1.0091789918850769,
+       "hi": 1.0920869791712577,
+       "reference": 3102.45,
+       "candidate": 3264.1000000000004,
+       "pairs": [
+        [
+         3302.8,
+         3417.9
+        ],
+        [
+         3083.9,
+         3157.8
+        ],
+        [
+         3139.8,
+         3182.9
+        ],
+        [
+         3102.0,
+         3238.8
+        ],
+        [
+         3102.9,
+         3289.4
+        ],
+        [
+         3058.6,
+         3443.7
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 1.0947961966121464,
+       "lo": 1.0374421645611773,
+       "hi": 1.1553209933619797,
+       "reference": 3788.85,
+       "candidate": 4124.05,
+       "pairs": [
+        [
+         3861.2,
+         4306.7
+        ],
+        [
+         3591.3,
+         4178.0
+        ],
+        [
+         3656.4,
+         4070.1
+        ],
+        [
+         3818.2,
+         4297.9
+        ],
+        [
+         3967.6,
+         4026.0
+        ],
+        [
+         3759.5,
+         3923.7
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 1.1510277816392254,
+       "lo": 0.7356632976049327,
+       "hi": 1.800912127081264,
+       "reference": 4691.0,
+       "candidate": 4927.0,
+       "pairs": [
+        [
+         5733.9,
+         4996.1
+        ],
+        [
+         3971.9,
+         10201.4
+        ],
+        [
+         5217.8,
+         4170.0
+        ],
+        [
+         4335.9,
+         5323.6
+        ],
+        [
+         5046.1,
+         4639.6
+        ],
+        [
+         4217.7,
+         4857.9
+        ]
+       ]
+      },
+      "decision": "within_target"
+     },
+     "fluid/91757/pgs/12/64": {
+      "reference": "cuda",
+      "candidate": "fluid61",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 0.9476056526934076,
+       "lo": 0.8838016078877902,
+       "hi": 1.016015885242094,
+       "reference": 3868.48046875,
+       "candidate": 3710.2015625,
+       "pairs": [
+        [
+         3844.0171875,
+         3848.00625
+        ],
+        [
+         4214.1453125,
+         3583.396875
+        ],
+        [
+         3946.8234375,
+         3782.996875
+        ],
+        [
+         3775.784375,
+         3849.9921875
+        ],
+        [
+         3892.94375,
+         3539.6171875
+        ],
+        [
+         3799.9765625,
+         3637.40625
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 0.9166315022675252,
+       "lo": 0.8521648805128024,
+       "hi": 0.9859750503254837,
+       "reference": 3775.6499999999996,
+       "candidate": 3517.0,
+       "pairs": [
+        [
+         3789.7,
+         3817.6
+        ],
+        [
+         4316.4,
+         3584.0
+        ],
+        [
+         3761.6,
+         3393.9
+        ],
+        [
+         3727.0,
+         3619.7
+        ],
+        [
+         3900.2,
+         3425.5
+        ],
+        [
+         3744.2,
+         3450.0
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 1.0663456897982264,
+       "lo": 0.9706955246810536,
+       "hi": 1.1714210081733671,
+       "reference": 4514.95,
+       "candidate": 4857.55,
+       "pairs": [
+        [
+         4548.2,
+         4833.3
+        ],
+        [
+         5013.5,
+         4543.0
+        ],
+        [
+         4776.5,
+         5265.8
+        ],
+        [
+         4432.0,
+         5272.5
+        ],
+        [
+         4477.5,
+         4881.8
+        ],
+        [
+         4481.7,
+         4785.3
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 1.0918099990598826,
+       "lo": 0.9664112127299563,
+       "hi": 1.2334801773251303,
+       "reference": 5019.9,
+       "candidate": 5346.6,
+       "pairs": [
+        [
+         5132.1,
+         5220.6
+        ],
+        [
+         5440.5,
+         5022.4
+        ],
+        [
+         5466.4,
+         6507.1
+        ],
+        [
+         4727.4,
+         5472.6
+        ],
+        [
+         4907.7,
+         5091.9
+        ],
+        [
+         4564.8,
+         5759.0
+        ]
+       ]
+      },
+      "decision": "within_target"
+     },
+     "granular/131101/pgs/12/64": {
+      "reference": "cuda",
+      "candidate": "fluid61",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 1.058798041775389,
+       "lo": 1.0151964356714722,
+       "hi": 1.1042722904419087,
+       "reference": 4420.34140625,
+       "candidate": 4719.155468749999,
+       "pairs": [
+        [
+         4442.415625,
+         4730.8328125
+        ],
+        [
+         4352.75,
+         4581.834375
+        ],
+        [
+         4690.8625,
+         4604.8140625
+        ],
+        [
+         4374.3640625,
+         4772.653125
+        ],
+        [
+         4457.5765625,
+         4887.3390625
+        ],
+        [
+         4398.2671875,
+         4707.478125
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 1.0249761571996634,
+       "lo": 0.9556981955416476,
+       "hi": 1.0992760347657338,
+       "reference": 4234.2,
+       "candidate": 4335.0,
+       "pairs": [
+        [
+         4204.2,
+         4241.2
+        ],
+        [
+         4264.0,
+         4231.2
+        ],
+        [
+         4693.7,
+         4336.4
+        ],
+        [
+         4127.8,
+         4333.6
+        ],
+        [
+         4334.3,
+         4861.4
+        ],
+        [
+         4204.4,
+         4476.6
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 1.2656438711386857,
+       "lo": 1.2053821882137177,
+       "hi": 1.3289182669313717,
+       "reference": 5682.65,
+       "candidate": 7207.15,
+       "pairs": [
+        [
+         5792.5,
+         7490.7
+        ],
+        [
+         5470.8,
+         6888.4
+        ],
+        [
+         5890.9,
+         7035.0
+        ],
+        [
+         5761.0,
+         7379.3
+        ],
+        [
+         5541.1,
+         7530.8
+        ],
+        [
+         5604.3,
+         6804.9
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 1.2820533317289333,
+       "lo": 1.1230840387597525,
+       "hi": 1.4635242677051938,
+       "reference": 6180.5,
+       "candidate": 7800.299999999999,
+       "pairs": [
+        [
+         6158.7,
+         8421.5
+        ],
+        [
+         5674.8,
+         7619.2
+        ],
+        [
+         6202.3,
+         7662.2
+        ],
+        [
+         7356.5,
+         7560.7
+        ],
+        [
+         6217.2,
+         7938.4
+        ],
+        [
+         5636.4,
+         8409.1
+        ]
+       ]
+      },
+      "decision": "inconclusive"
+     }
+    },
+    "fluid55": {
+     "fluid/65533/pgs/12/64": {
+      "reference": "fluid55",
+      "candidate": "fluid61",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 1.034276639596045,
+       "lo": 0.9791246417619176,
+       "hi": 1.0925352315606416,
+       "reference": 3264.9171875,
+       "candidate": 3345.034375,
+       "pairs": [
+        [
+         3416.2328125,
+         3442.634375
+        ],
+        [
+         3429.5703125,
+         3382.1765625000003
+        ],
+        [
+         2996.0734375,
+         3245.9484375
+        ],
+        [
+         3408.6625,
+         3307.8921875
+        ],
+        [
+         3014.2578125,
+         3220.4078125
+        ],
+        [
+         3121.171875,
+         3422.559375
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 1.0476760789355701,
+       "lo": 0.9494649550049881,
+       "hi": 1.156046003159795,
+       "reference": 3164.2,
+       "candidate": 3264.1000000000004,
+       "pairs": [
+        [
+         3416.6,
+         3417.9
+        ],
+        [
+         3330.1,
+         3157.8
+        ],
+        [
+         2835.8,
+         3182.9
+        ],
+        [
+         3429.8,
+         3238.8
+        ],
+        [
+         2872.5,
+         3289.4
+        ],
+        [
+         2998.3,
+         3443.7
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 1.0041656276932718,
+       "lo": 0.9578543408368174,
+       "hi": 1.0527160183454318,
+       "reference": 4110.3,
+       "candidate": 4124.05,
+       "pairs": [
+        [
+         4315.0,
+         4306.7
+        ],
+        [
+         4492.1,
+         4178.0
+        ],
+        [
+         3852.1,
+         4070.1
+        ],
+        [
+         4307.0,
+         4297.9
+        ],
+        [
+         3853.3,
+         4026.0
+        ],
+        [
+         3913.6,
+         3923.7
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 1.1546338550909563,
+       "lo": 0.8640714052109486,
+       "hi": 1.5429041295455552,
+       "reference": 4800.8,
+       "candidate": 4927.0,
+       "pairs": [
+        [
+         5248.5,
+         4996.1
+        ],
+        [
+         5081.3,
+         10201.4
+        ],
+        [
+         3984.3,
+         4170.0
+        ],
+        [
+         5187.8,
+         5323.6
+        ],
+        [
+         4520.3,
+         4639.6
+        ],
+        [
+         4319.0,
+         4857.9
+        ]
+       ]
+      },
+      "decision": "within_target"
+     },
+     "fluid/91757/pgs/12/64": {
+      "reference": "fluid55",
+      "candidate": "fluid61",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 0.9936666958009529,
+       "lo": 0.9655920808864729,
+       "hi": 1.0225575808756777,
+       "reference": 3733.6265625,
+       "candidate": 3710.2015625,
+       "pairs": [
+        [
+         3764.00625,
+         3848.00625
+        ],
+        [
+         3611.1640625,
+         3583.396875
+        ],
+        [
+         3839.575,
+         3782.996875
+        ],
+        [
+         3752.790625,
+         3849.9921875
+        ],
+        [
+         3714.4625,
+         3539.6171875
+        ],
+        [
+         3692.31875,
+         3637.40625
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 0.979991745117658,
+       "lo": 0.8965533070714818,
+       "hi": 1.071195446967641,
+       "reference": 3604.05,
+       "candidate": 3517.0,
+       "pairs": [
+        [
+         3418.1,
+         3817.6
+        ],
+        [
+         3690.7,
+         3584.0
+        ],
+        [
+         3857.0,
+         3393.9
+        ],
+        [
+         3506.5,
+         3619.7
+        ],
+        [
+         3736.8,
+         3425.5
+        ],
+        [
+         3517.4,
+         3450.0
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 1.0002996086730243,
+       "lo": 0.9326945561093045,
+       "hi": 1.0728049183490065,
+       "reference": 4956.05,
+       "candidate": 4857.55,
+       "pairs": [
+        [
+         5426.9,
+         4833.3
+        ],
+        [
+         4501.2,
+         4543.0
+        ],
+        [
+         4946.3,
+         5265.8
+        ],
+        [
+         5053.5,
+         5272.5
+        ],
+        [
+         4688.5,
+         4881.8
+        ],
+        [
+         4965.8,
+         4785.3
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 1.0168116943007648,
+       "lo": 0.9250585131072054,
+       "hi": 1.1176655390089603,
+       "reference": 5435.8,
+       "candidate": 5346.6,
+       "pairs": [
+        [
+         5905.3,
+         5220.6
+        ],
+        [
+         4981.8,
+         5022.4
+        ],
+        [
+         5766.5,
+         6507.1
+        ],
+        [
+         5670.1,
+         5472.6
+        ],
+        [
+         4951.5,
+         5091.9
+        ],
+        [
+         5201.5,
+         5759.0
+        ]
+       ]
+      },
+      "decision": "equivalent"
+     },
+     "granular/131101/pgs/12/64": {
+      "reference": "fluid55",
+      "candidate": "fluid61",
+      "rounds": 6,
+      "mean_us": {
+       "ratio": 1.0026405891153072,
+       "lo": 0.945295043762353,
+       "hi": 1.063464954751439,
+       "reference": 4705.167187499999,
+       "candidate": 4719.155468749999,
+       "pairs": [
+        [
+         4670.215625,
+         4730.8328125
+        ],
+        [
+         4859.246875,
+         4581.834375
+        ],
+        [
+         4860.9765625,
+         4604.8140625
+        ],
+        [
+         4619.284375,
+         4772.653125
+        ],
+        [
+         4466.2671875,
+         4887.3390625
+        ],
+        [
+         4740.11875,
+         4707.478125
+        ]
+       ]
+      },
+      "p50_us": {
+       "ratio": 0.990719754482596,
+       "lo": 0.9048376559269514,
+       "hi": 1.0847532985533648,
+       "reference": 4385.6,
+       "candidate": 4335.0,
+       "pairs": [
+        [
+         4282.4,
+         4241.2
+        ],
+        [
+         4628.5,
+         4231.2
+        ],
+        [
+         4802.6,
+         4336.4
+        ],
+        [
+         4381.2,
+         4333.6
+        ],
+        [
+         4239.1,
+         4861.4
+        ],
+        [
+         4390.0,
+         4476.6
+        ]
+       ]
+      },
+      "p95_us": {
+       "ratio": 1.0290428090947037,
+       "lo": 0.9624054160535745,
+       "hi": 1.1002942058366085,
+       "reference": 6831.3,
+       "candidate": 7207.15,
+       "pairs": [
+        [
+         7211.1,
+         7490.7
+        ],
+        [
+         7483.2,
+         6888.4
+        ],
+        [
+         6779.7,
+         7035.0
+        ],
+        [
+         6847.0,
+         7379.3
+        ],
+        [
+         6815.6,
+         7530.8
+        ],
+        [
+         6771.4,
+         6804.9
+        ]
+       ]
+      },
+      "p99_us": {
+       "ratio": 1.018710374141799,
+       "lo": 0.9416314268395288,
+       "hi": 1.1020987583934783,
+       "reference": 7710.5,
+       "candidate": 7800.299999999999,
+       "pairs": [
+        [
+         7456.3,
+         8421.5
+        ],
+        [
+         8411.2,
+         7619.2
+        ],
+        [
+         7605.5,
+         7662.2
+        ],
+        [
+         7588.8,
+         7560.7
+        ],
+        [
+         7847.9,
+         7938.4
+        ],
+        [
+         7815.5,
+         8409.1
+        ]
+       ]
+      },
+      "decision": "within_target"
+     }
+    }
+   }
+  }
+ }
+}

@@ -1,5 +1,9 @@
 # PhysX Vulkan
 
+> **粒子向量读写实验分支** · [独立实测和适用范围](data/Vector.zh-CN.md) · 运行本分支必须重新编译。发布包仍为 89cc79b。
+>
+> **Experimental particle buffer access** · [Per-process measurements](data/Vector.json) · Rebuild to test this code. Release binaries still target 89cc79b.
+
 [一次打包源码、回退标签和六个数据附件 / Prepare an offline source and data bundle](amd/Transport.zh-CN.md)
 
 [中文](#中文) · [English](#english) · [Preview downloads](https://github.com/BeyondtheApex/PhysX-Vulkan/releases/tag/vulkan-89cc79b-preview) · [Benchmarks](data/Timing20.zh-CN.md) · [AMD guide](amd/README.zh-CN.md)
