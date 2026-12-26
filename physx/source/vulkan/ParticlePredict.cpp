@@ -4,7 +4,7 @@
 
 namespace physx { namespace vk {
 
-struct OrderPush { PxU32 n,hash,cells,tiles,width,stage,pass,diffuse; };
+struct OrderPush { PxU32 n,hash,cells,tiles,width,stage,pass,diffuse,splitScan; };
 struct NeighborPush { PxU32 n,width,x,y,z,limit,rest; float cell,solid; PxU32 implicitFluidForces; };
 struct ParticlePush { ParticleGrid grid; PxU32 row,stage,rest; };
 static_assert(sizeof(ParticlePush)==64 && sizeof(NeighborPush)==40,"Particle push layout");
@@ -122,7 +122,8 @@ void ParticlePredict::recordOrder(VkCommandBuffer target,const ParticleGrid& g,c
     order.updateBindings(all,4);
     order.bind(target);
     const PxU32 diffuseFlag=diffuse?1u:0u;
-    OrderPush q={g.capacity,4+(diffuse?1u:25u)*g.capacity,g.x*g.y*g.z,blocks,0,0,0,diffuseFlag};
+    OrderPush q={g.capacity,4+(diffuse?1u:25u)*g.capacity,g.x*g.y*g.z,blocks,0,0,0,diffuseFlag,
+                 PxU32(blocks>=128)};
     auto dispatch=[&](PxU32 stage,PxU32 groups)
     {
         const PxU32 height=(groups+65534)/65535;
@@ -146,7 +147,9 @@ void ParticlePredict::recordOrder(VkCommandBuffer target,const ParticleGrid& g,c
     for(;q.pass<passes;++q.pass)
     {
         dispatch(0,blocks);
-        dispatch(1,1);
+        // One workgroup per digit for large tables. Its totals follow
+        // 16*blocks counters in the dead [2*n,18*n) sort scratch range.
+        dispatch(1,q.splitScan ? 16u : 1u);
         dispatch(2,blocks);
     }
     dispatch(3,PxMax(blocks,(q.cells+127)/128));

@@ -37,10 +37,10 @@ void saveFluid(uint a,float4 v)
     fluid[a]=u.x; fluid[a+1]=u.y; fluid[a+2]=u.z; fluid[a+3]=u.w;
 }
 
-void solve(uint i,uint live,uint span,uint base,uint tmp)
+void solve<let singleFluid : int>(uint i,uint live,uint span,uint base,uint tmp,uint phase)
 {
     uint n=p.n;
-    uint phase=state[16*n+i],group=phase&0xfffffu;
+    uint group=phase&0xfffffu;
     if(group>=p.groups) { reject(2,131072); return; }
     uint mi=metadata[1+n+group];
     if(mi>=p.materials) { reject(2,131072); return; }
@@ -66,6 +66,14 @@ void solve(uint i,uint live,uint span,uint base,uint tmp)
     // Fluid-fluid pairs leave both force components untouched. Keep validating
     // those inputs, but only stage and publish the suffix beginning at the
     // first row that can change either component.
+    // The homogeneous path only reads validated fluid entries. Stage zero
+    // never modifies this bank. Fetch the center once and issue independent
+    // neighbor reads before the distance-dependent arithmetic.
+    bool readNormal=singleFluid!=0 && tension>0.0f && derived.x>0.0f;
+    float centerLambda=0.0f;
+    float3 centerNormal=0.0f;
+    if(singleFluid!=0) centerLambda=asfloat(fluid[base+6*n+i]);
+    if(readNormal) centerNormal=loadFluid(base+4*i).xyz;
     uint first=count;
     for(uint k=0;k<count;++k)
     {
@@ -73,27 +81,37 @@ void solve(uint i,uint live,uint span,uint base,uint tmp)
         uint j=contacts[2*span+slot];
         if(j>=live || j==i) { reject(2,2097152); return; }
         float4 xj=loadState(4*j);
-        uint other=state[16*n+j];
+        float lambdaJ=0.0f;
+        float3 normalJ=0.0f,dpJ=0.0f;
+        if(singleFluid!=0)
+        {
+            dpJ=loadState(12*n+4*j).xyz;
+            lambdaJ=asfloat(fluid[base+6*n+j]);
+            if(readNormal) normalJ=loadFluid(base+4*j).xyz;
+        }
+        uint other=singleFluid!=0?phase:state[16*n+j];
         float3 diff=xi.xyz-xj.xyz;
         float d2=dot3(diff,diff);
-        bool fluidPair=(phase&other&0x400000u)!=0;
+        bool fluidPair=singleFluid!=0 || (phase&other&0x400000u)!=0;
         // Per-frame ordering fixes both phases. A fluid-only pair can
         // never enter the impulse branch, even in a mixed column. Any
         // staged suffix still publishes +0 for these rows as before.
         float2 force=0.0f;
-        if(!fluidPair || p.implicitFluidForces==0)
+        if(singleFluid==0 && (!fluidPair || p.implicitFluidForces==0))
             force=asfloat(uint2(contacts[2*slot],contacts[2*slot+1]));
         if(!all(isfinite(force)) || !isfinite(d2)) { reject(2,4194304); return; }
         if(xi.w!=0.0f && d2>=1.e-10f)
         {
             float d=sqrt(d2);
             precise float3 normal=diff*rsqrt(d2);
-            float3 rel=dp-loadState(12*n+4*j).xyz;
+            if(singleFluid==0) dpJ=loadState(12*n+4*j).xyz;
+            float3 rel=dp-dpJ;
             if(fluidPair)
             {
                 if(d2<p.radius*p.radius)
                 {
-                    float lambda=0.5f*(asfloat(fluid[base+6*n+i])+asfloat(fluid[base+6*n+j]));
+                    float lambda=singleFluid!=0 ? 0.5f*(centerLambda+lambdaJ) :
+                        0.5f*(asfloat(fluid[base+6*n+i])+asfloat(fluid[base+6*n+j]));
                     precise float r=d*p.invRadius;
                     precise float w=1.0f-r;
                     precise float push=lambda*(p.spiky2*w);
@@ -111,7 +129,8 @@ void solve(uint i,uint live,uint span,uint base,uint tmp)
                             delta=fma(normal*(projection+cfl),float3(-.5f),delta);
                         if(tension>0.0f)
                         {
-                            float3 dn=loadFluid(base+4*i).xyz-loadFluid(base+4*j).xyz;
+                            float3 dn=readNormal ? centerNormal-normalJ :
+                                loadFluid(base+4*i).xyz-loadFluid(base+4*j).xyz;
                             delta=fma(-dn,p.dt.xxx,delta);
                         }
                     }
@@ -171,6 +190,14 @@ void solve(uint i,uint live,uint span,uint base,uint tmp)
     fluid[tmp+4*n+4*i+3]=first;
 }
 
+// Write adjacent components together. Keep scalar storage to accommodate
+// the trailing phase stream, which need not end on a vector boundary.
+void saveState(uint a,float4 value)
+{
+    uint4 u=asuint(value);
+    state[a]=u.x; state[a+1]=u.y; state[a+2]=u.z; state[a+3]=u.w;
+}
+
 // In the update set, binding 0 is the sorted snapshot and binding 2
 // is the live accumulator bank. Recompute after checking every invocation
 // so update requires no further full-size scratch buffers.
@@ -193,13 +220,10 @@ void updateParticle(uint i,uint live)
             reject(2,33554432);
         return;
     }
-    for(uint k=0;k<4;++k)
-    {
-        state[a+k]=asuint(pos[k]);
-        state[4*n+a+k]=asuint(velocity[k]);
-        state[d+k]=asuint(delta[k]);
-        contacts[d+k]=0;
-    }
+    saveState(a,pos);
+    saveState(4*n+a,velocity);
+    saveState(d,delta);
+    contacts[d]=0; contacts[d+1]=0; contacts[d+2]=0; contacts[d+3]=0;
 }
 
 [numthreads(128,1,1)]
@@ -221,7 +245,14 @@ void main(uint3 id:SV_DispatchThreadID)
             if(i==0) reject(2,fluid[0]!=0?fluid[0]:65536);
             return;
         }
-        if(i<live) solve(i,live,span,base,tmp);
+        if(i>=live) return;
+        uint phase=state[16*n+i];
+        // Density's existing dispatch barriers publish the phase reduction.
+        // The external-table path must still read and check explicit impulses.
+        if(p.implicitFluidForces!=0 && fluid[3]==0 && (phase&0x400000u)!=0)
+            solve<1>(i,live,span,base,tmp,phase);
+        else
+            solve<0>(i,live,span,base,tmp,phase);
         return;
     }
     if(p.stage==1)
@@ -233,15 +264,17 @@ void main(uint3 id:SV_DispatchThreadID)
         float3 accumulated=fma(j.xyz,scale.xxx,loadState(12*n+4*i).xyz);
         if(!all(isfinite(accumulated))) { reject(0,16777216); return; }
         uint3 u=asuint(accumulated);
-        for(uint c=0;c<3;++c) fluid[tmp+4*n+4*i+c]=u[c];
+        uint dst=tmp+4*n+4*i;
+        fluid[dst]=u.x; fluid[dst+1]=u.y; fluid[dst+2]=u.z;
         return;
     }
     if(fluid[0]!=0 || i>=live) return;
-    for(uint component=0;component<3;++component)
-        state[12*n+4*i+component]=fluid[tmp+4*n+4*i+component];
-    state[12*n+4*i+3]=0;
+    uint src=tmp+4*n+4*i,dst=12*n+4*i;
+    uint3 xyz=uint3(fluid[src],fluid[src+1],fluid[src+2]);
+    state[dst]=xyz.x; state[dst+1]=xyz.y; state[dst+2]=xyz.z;
+    state[dst+3]=0;
     uint count=contacts[3*span+i];
-    uint first=fluid[tmp+4*n+4*i+3];
+    uint first=fluid[src+3];
     for(uint k=first;k<count;++k)
     {
         uint slot=k*live+i;

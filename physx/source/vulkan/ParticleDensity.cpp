@@ -76,14 +76,14 @@ bool ParticleDensity::prepareDensity(VkCommandBuffer target,const ParticleGrid& 
     return true;
 }
 
-void ParticleDensity::dispatchDensity(VkCommandBuffer target,const ParticleGrid& g,const ParticleFluid& f,PxU32 limit)
+void ParticleDensity::dispatchDensity(VkCommandBuffer target,const ParticleGrid& g,const ParticleFluid& f,PxU32 limit,bool classify)
 {
     bind(target);
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
     Push p={g.capacity,g.groups,g.materials,g.materialStride,limit,
-            PxU32(f.potentials)|(PxU32(f.disabled)<<1),0,0,f.radius,1.f/f.radius,f.restOffset,f.restDensity,
+            PxU32(f.potentials)|(PxU32(f.disabled)<<1)|(PxU32(classify)<<2),0,0,f.radius,1.f/f.radius,f.restOffset,f.restDensity,
             1.f/f.restDensity,f.surfaceScale,f.spiky1,f.spiky2,f.lambdaScale,f.boundary};
     b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
     for(;p.stage<3;++p.stage)
@@ -174,7 +174,7 @@ bool ParticleDensity::iterate(VkCommandBuffer target,const ParticleGrid& g,const
     ParticleFluid next=f;
     next.potentials=false;
     if(motion && i<motion->positionIterations && !frame.step(i==0)) return false;
-    dispatchDensity(target,g,i?next:f,p.limit);
+    dispatchDensity(target,g,i?next:f,p.limit,p.implicitFluidForces!=0);
     for(p.stage=f.disabled?3u:0u;p.stage<(it.updates?5u:3u);++p.stage)
     {
         if(p.stage==0) solver.bind(target);

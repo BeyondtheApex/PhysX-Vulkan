@@ -46,6 +46,17 @@ void density(uint i,uint live,uint base,uint scratch,uint outputBase)
 {
     uint n=p.n;
     uint phase=grid[16*n+i];
+    // The private solver can bypass indirect phase reads only after proving
+    // exact equality across the entire active prefix. Compare adjacent words
+    // (including all phase flags), not just the material group or fluid bit.
+    if((p.flags&4)!=0 && i!=0)
+    {
+        if(phase!=grid[16*n+i-1])
+        {
+            uint prior;
+            InterlockedOr(fluid[3],1u,prior);
+        }
+    }
     if((phase&0x400000u)==0) return;
     uint group=phase&0xfffff;
     if(group>=p.groups) { fail(2,2048); return; }
@@ -111,6 +122,7 @@ void main(uint3 id:SV_DispatchThreadID)
         if(i==0)
         {
             fluid[2]=0;
+            if((p.flags&4)!=0) fluid[3]=0;
             if(fluid[1]!=0) fail(0,fluid[1]);
             else if(live>p.n) fail(0,65536);
         }

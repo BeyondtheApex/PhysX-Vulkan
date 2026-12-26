@@ -25,7 +25,7 @@ struct ParticleIteration
 
 // Use a separate descriptor set per concurrently recorded particle system.
 // Output layout in words: sticky status (caller clears), imported upstream
-// status, evaluation status, reserved, 4*groups material derivatives,
+// status, evaluation status, phase mismatch (private solves only), 4*groups material derivatives,
 // 4*n normals, 2*n potentials, n constraints, n boundary densities (input).
 // Temporary derived values and particle results follow the published region.
 class ParticleDensity : public ComputePass
@@ -47,7 +47,7 @@ class ParticleDensity : public ComputePass
     ComputePass solver,spin;
     ParticleFrame frame;
     VkDescriptorSet alternate[2]={};
-    void dispatchDensity(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,PxU32);
+    void dispatchDensity(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,PxU32,bool classify=false);
     bool prepareDensity(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,const Buffer&,const Buffer&,
                         const Buffer&,const ParticlePredict::Neighborhood&,const Buffer&);
     bool validate(const ParticleGrid&,const ParticleFluid&,const Buffer&,const Buffer&,

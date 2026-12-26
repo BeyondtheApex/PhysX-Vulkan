@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Stable LSD sort. A tile uses four explicit 32-bit masks per digit.
 // Mask words are data, independent of the native subgroup width.
-struct Push { uint n,hash,cells,tiles,width,stage,pass,diffuse; };
+struct Push { uint n,hash,cells,tiles,width,stage,pass,diffuse,splitScan; };
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] StructuredBuffer<float4> state;
 [[vk::binding(1,0)]] StructuredBuffer<uint> metadata;
@@ -15,15 +15,15 @@ uint keyAt(uint i,uint live)
     return dst[((p.pass&1)!=0?0:18*p.n)+i];
 }
 
-void scan(uint lane)
+void scan(uint lane,uint digit)
 {
-    // Digit-major order combines global bucket bases and tile prefixes
-    // into a single exclusive scan. Each lane owns a consecutive slice.
-    uint length=16*p.tiles;
+    // Small jobs scan the entire digit-major table. Large jobs scan each
+    // digit independently, then add its global base during scatter.
+    uint length=p.splitScan!=0?p.tiles:16*p.tiles;
     uint span=(length+127)/128;
     uint first=lane*span,last=min(first+span,length);
     uint sum=0;
-    uint base=2*p.n;
+    uint base=2*p.n+digit*p.tiles;
     for(uint i=first;i<last;++i) sum+=dst[base+i];
     sharedWords[lane]=sum;
     GroupMemoryBarrierWithGroupSync();
@@ -35,6 +35,8 @@ void scan(uint lane)
         sharedWords[lane]+=add;
         GroupMemoryBarrierWithGroupSync();
     }
+    if(p.splitScan!=0 && lane==127)
+        dst[2*p.n+16*p.tiles+digit]=sharedWords[lane];
     uint cursor=sharedWords[lane]-sum;
     for(uint j=first;j<last;++j)
     {
@@ -57,7 +59,7 @@ void main(uint3 group : SV_GroupID,uint lane : SV_GroupIndex)
     uint tile=group.y*p.width+group.x;
     uint i=tile*128+lane;
     uint n=p.n,live=metadata[0];
-    if(p.stage==1) { scan(lane); return; }
+    if(p.stage==1) { scan(lane,tile); return; }
     if(p.stage==3)
     {
         if(i<p.cells)
@@ -103,6 +105,14 @@ void main(uint3 group : SV_GroupID,uint lane : SV_GroupIndex)
         digit=(key>>(4*p.pass))&15;
     }
     if(lane<64) sharedWords[lane]=0;
+    if(p.stage==2 && p.splitScan!=0 && lane<16)
+    {
+        // The scan-to-scatter barrier published all 16 totals. The mask
+        // occupies only words [0,64), so reuse the remaining shared area.
+        uint prefix=0;
+        for(uint d=0;d<lane;++d) prefix+=dst[2*n+16*p.tiles+d];
+        sharedWords[64+lane]=prefix;
+    }
     GroupMemoryBarrierWithGroupSync();
     uint bit=1u<<(lane&31);
     uint word=lane>>5;
@@ -124,6 +134,7 @@ void main(uint3 group : SV_GroupID,uint lane : SV_GroupIndex)
     else if(i<n)
     {
         uint rank=dst[2*n+digit*p.tiles+tile]+countbits(sharedWords[4*digit+word]&(bit-1));
+        if(p.splitScan!=0) rank+=sharedWords[64+digit];
         for(uint m=0;m<word;++m) rank+=countbits(sharedWords[4*digit+m]);
         uint outBase=(p.pass&1)!=0?18*n:0;
         uint src=i;
