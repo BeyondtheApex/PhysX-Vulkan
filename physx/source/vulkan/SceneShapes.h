@@ -26,6 +26,7 @@ class SceneShapes
     SceneShapeCache& cache;
     SceneShapeCache saved;
     bool writing=false,pendingEdits=false;
+    bool boundSlots=false;
     PxArray<Owner> owners;
     PxHashMap<const PxConvexMesh*,Hull> hulls;
     PxArray<PxU32> freeBlocks,edited;
@@ -49,6 +50,12 @@ public:
                           const PxBitMap& rigid,const PxBitMap& links,float dt);
     // A matching previous device packet is provisional until every
     // slot's identity and live owner have been checked by the solver.
+    // A successful full owner check applies to exactly this output and
+    // this body sample block. begin() consumes it, including beginWrite
+    // and failed writes. External element invalidation also invalidates
+    // the sample block in SceneDynamics::invalidate.
+    bool slotsBound() const { return boundSlots; }
+    void bindSlots(bool valid=true) { boundSlots=valid; }
     bool begin(PxU32 directCount=0);
     PX_FORCE_INLINE bool sameSingle(PxU32 slot,PxU32 id,PxU32 node) const
     {
@@ -73,7 +80,7 @@ public:
     }
     // A queued pose slot owns its buffers and has no inherited results.
     // The shared cache takes only the valid rows after a successful fence.
-    void exchangeOutput(SceneShapeCache& snapshot) { cache.swap(snapshot); }
+    void exchangeOutput(SceneShapeCache& snapshot) { boundSlots=false; cache.swap(snapshot); }
     void beginWrite();
     void finishWrite(bool submitted,bool success);
     // Read just the live single-element ID on workers. Owner validation

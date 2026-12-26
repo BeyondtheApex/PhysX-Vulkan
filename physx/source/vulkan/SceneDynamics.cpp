@@ -325,6 +325,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
         float reportThreshold;
     };
     PxArray<BodySample> bodySamples;
+    PxU32 boundPosition=0,boundVelocity=0;
     // Samples cache shape/iteration metadata, never lagged ordinary motion.
     // Ordinary reuse requires the committed SDK state to match mirror and
     // device after transient flags have been consumed by ScAfterIntegration.
@@ -1872,6 +1873,7 @@ bool SceneDynamics::schedule(PxLightCpuTask& postPartitioning,PxBaseTask& postSo
         next->removeReference();
     else
     {
+        sceneShapes.bindSlots(false);
         sceneBodies.restoreMotion(); // sampleRange compares the full expanded record
         bodySamplesValid.store(reusable,std::memory_order_relaxed);
         launchRanges(next,false);
@@ -1918,6 +1920,8 @@ bool SceneDynamics::solve()
     const IG::IslandSim& sim=mIslandManager.getAccurateIslandSim();
     // schedule() waits for pending Direct writes and excludes active links.
     // Here the old list can be retained until the first nonmatching slot.
+    const bool sameGraph=sim.consumeSlotLayout();
+    const bool priorSlots=sceneShapes.slotsBound();
     bool retainedIds=sceneShapes.begin(bodyBlock && (sceneBodies.deviceMotion() || (stableMirror && !reportAccelerations)) &&
         !sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE) ? bodySamples.size() : 0);
     for(PxU32 t=IG::Node::eARTICULATION_TYPE+1;t<IG::Node::eTYPE_COUNT;++t)
@@ -2119,10 +2123,23 @@ bool SceneDynamics::solve()
         // exact mapped count proves that no previous entry is left over.
         const auto* active=sim.getActiveNodes(IG::Node::eRIGID_BODY_TYPE);
         const auto* inverse=partition.solverIndices();
-        PxU32 positionMax=pos,velocityMax=vel;
+        PxU32 positionMax=0,velocityMax=0;
         retainedSlots=partition.nodeCount()==capacity && partition.mappedCount()==n &&
                       bodySamplesValid.load(std::memory_order_relaxed);
-        for(PxU32 i=1;retainedSlots && i<total;++i)
+        // Only a prior full check can seed this proof. Shape writes,
+        // resampling and every begin() consume it. The island tracker
+        // covers activation order, reuse, kinematics, merges and splits.
+        // The unchanged partition preserves the inverse and interactions.
+        // Always check residency afresh (including queued Direct edits).
+        const bool reuse=retainedSlots && sameGraph && samePartition && priorSlots;
+        if(reuse)
+        {
+            positionMax=boundPosition;
+            velocityMax=boundVelocity;
+            for(PxU32 i=1;i<total;++i)
+                if(!sceneBodies.canStageUnchanged(slots[i].node)) { retainedSlots=false; break; }
+        }
+        for(PxU32 i=1;!reuse && retainedSlots && i<total;++i)
         {
             const PxNodeIndex id=active[i-1];
             const PxU32 node=id.index();
@@ -2141,7 +2158,13 @@ bool SceneDynamics::solve()
             positionMax=PxMax(positionMax,sample.iterations&255u);
             velocityMax=PxMax(velocityMax,sample.iterations>>8);
         }
-        if(retainedSlots) { pos=positionMax; vel=velocityMax; }
+        if(retainedSlots)
+        {
+            boundPosition=positionMax;
+            boundVelocity=velocityMax;
+            pos=PxMax(pos,positionMax);
+            vel=PxMax(vel,velocityMax);
+        }
         else PxMemZero(slots,size_t(total)*sizeof(TgsBodySlot));
     }
     if(!retainedSlots && !partition.gather(slots,total,start,n)) return false;
@@ -2874,6 +2897,7 @@ bool SceneDynamics::solve()
         publishedRouteOffset=sourceBytes;
         routeProof=RouteProof::Seed;
     }
+    if(retainedSlots) sceneShapes.bindSlots();
     singleShapeRows=allSingle;
     reportsReady=n && reportAccelerations;
     return true;
