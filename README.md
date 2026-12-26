@@ -60,6 +60,18 @@ cmake --build $build --target PhysX PhysXCooking PhysXExtensions --parallel 6
 
 接口与示例 / API and examples · [Context and scenes](physx/include/PxVulkanContext.h) · [External device and queue](physx/include/PxVulkanDevice.h) · [Direct GPU](physx/include/PxVulkanDirectGPUAPI.h) · [CMake clients](physx/tests/vulkan/InstalledClient) · [Backend notes](physx/VULKAN.zh-CN.md)
 
+### 修改源码后复测 / Test a local build
+
+[离线重建说明](amd/Rebuild.zh-CN.md) · [PowerShell 7.2+](amd/Rebuild.ps1)
+
+先完成一次验包。下例使用上方 verify 解出的冻结参考和一个全新、位于仓库之外的输出目录。默认在 SDK 选择的 GPU 上运行。加上 `-Device 0` 可在日志完整后再做一轮指定设备验证。原有数值失败会保留非零退出码。
+
+Run from the main checkout after the verify step. Use a new output path outside the checkout. The native test driver uses its default GPU. An optional `-Device 0` starts a second device-specific run after all native test logs are present.
+
+```powershell
+pwsh -NoProfile -File amd/Rebuild.ps1 -OfflineReference results/verify -OutputRoot ../physx-rebuild-01
+```
+
 ## Git
 
 |Branch|用途 / Purpose|

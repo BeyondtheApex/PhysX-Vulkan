@@ -37,11 +37,16 @@ def digest(path):
             h.update(chunk)
     return h.hexdigest()
 
+def reserved(part):
+    if hasattr(os.path, 'isreserved'):
+        return os.path.isreserved(part)
+    return PureWindowsPath(part).is_reserved()
+
 def valid_name(name):
     parts=name.split('/')
     return (name and not PureWindowsPath(name).drive and '\\' not in name and ':' not in name
             and all(s not in ('','.','..') and s==s.rstrip('. ') and
-                    not PureWindowsPath(s).is_reserved() for s in parts))
+                    not reserved(s) for s in parts))
 
 def unpack(archive,dest,entry):
     names=set()
@@ -211,7 +216,7 @@ def timing(path,cases,warm,frames,rounds,device,ref):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--assets',type=Path,default=HERE/'assets')
+    p.add_argument('--assets',type=Path,default=HERE.parent/'assets')
     p.add_argument('--mode',choices=('verify','inventory','quick','validation','performance','full'),default='inventory')
     p.add_argument('--device',type=int,default=0)
     p.add_argument('--require-amd',action='store_true')
