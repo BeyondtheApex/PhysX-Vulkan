@@ -14,7 +14,8 @@ bool SceneSDFPairs::allocate(Buffer& buffer,VkDeviceSize bytes)
     if(buffer.size>=bytes) return true;
     const VkDeviceSize limit=queue.ctx.properties.limits.maxStorageBufferRange;
     Buffer next;
-    if(bytes>limit || !next.create(queue.ctx,PxMin(limit,bytes+bytes/2),true))
+    // Both the per-manager locations and the change packet are consumed by the host.
+    if(bytes>limit || !next.create(queue.ctx,PxMin(limit,bytes+bytes/2),true,false,true))
     {
         next.destroy(queue.device);
         return false;

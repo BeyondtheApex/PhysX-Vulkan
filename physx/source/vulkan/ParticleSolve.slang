@@ -63,6 +63,10 @@ void solve(uint i,uint live,uint span,uint base,uint tmp)
 
     float3 delta=0.0f;
     float weight=0.0f;
+    // Fluid-fluid pairs leave both force components untouched. Keep validating
+    // those inputs, but only stage and publish the suffix beginning at the
+    // first row that can change either component.
+    uint first=count;
     for(uint k=0;k<count;++k)
     {
         uint slot=k*live+i;
@@ -110,6 +114,7 @@ void solve(uint i,uint live,uint span,uint base,uint tmp)
             }
             else
             {
+                first=min(first,k);
                 float mass=xi.w/(xi.w+xj.w);
                 float e=d-p.solid;
                 float attraction=0;
@@ -146,12 +151,18 @@ void solve(uint i,uint live,uint span,uint base,uint tmp)
             }
         }
         if(!all(isfinite(force))) { reject(2,4194304); return; }
-        fluid[tmp+8*n+2*slot]=asuint(force.x);
-        fluid[tmp+8*n+2*slot+1]=asuint(force.y);
+        if(k>=first)
+        {
+            fluid[tmp+8*n+2*slot]=asuint(force.x);
+            fluid[tmp+8*n+2*slot+1]=asuint(force.y);
+        }
     }
     float4 sum=float4(delta*p.coefficient,weight);
     if(!all(isfinite(sum))) { reject(2,8388608); return; }
     saveFluid(tmp+4*i,sum);
+    // w is unused in the staged XYZ correction. Stage 2 publishes +0 as
+    // before. Each invocation owns the same column through all three stages.
+    fluid[tmp+4*n+4*i+3]=first;
 }
 
 // In the update set, binding 0 is the sorted snapshot and binding 2
@@ -215,14 +226,17 @@ void main(uint3 id:SV_DispatchThreadID)
         float scale=1.0f/max(j.w*p.relaxation,1.0f);
         float3 accumulated=fma(j.xyz,scale.xxx,loadState(12*n+4*i).xyz);
         if(!all(isfinite(accumulated))) { reject(0,16777216); return; }
-        saveFluid(tmp+4*n+4*i,float4(accumulated,0.0f));
+        uint3 u=asuint(accumulated);
+        for(uint c=0;c<3;++c) fluid[tmp+4*n+4*i+c]=u[c];
         return;
     }
     if(fluid[0]!=0 || i>=live) return;
-    for(uint component=0;component<4;++component)
+    for(uint component=0;component<3;++component)
         state[12*n+4*i+component]=fluid[tmp+4*n+4*i+component];
+    state[12*n+4*i+3]=0;
     uint count=contacts[3*span+i];
-    for(uint k=0;k<count;++k)
+    uint first=fluid[tmp+4*n+4*i+3];
+    for(uint k=first;k<count;++k)
     {
         uint slot=k*live+i;
         contacts[2*slot]=fluid[tmp+8*n+2*slot];

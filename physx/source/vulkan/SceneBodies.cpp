@@ -46,7 +46,8 @@ bool SceneBodies::grow(Buffer& dst,VkDeviceSize bytes,bool host)
     if(bytes>limit) return false;
     const VkDeviceSize size=PxMin(limit,PxMax<VkDeviceSize>(256,bytes+bytes/2));
     Buffer next;
-    if(!next.create(exchange.ctx,size,host))
+    // publish() reads the full 112-byte result for every mirrored body.
+    if(!next.create(exchange.ctx,size,host,false,host))
     {
         next.destroy(exchange.device);
         return false;

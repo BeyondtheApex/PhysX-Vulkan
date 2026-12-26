@@ -20,7 +20,11 @@ struct EdgeOrder
     PxU32 n;
     bool operator()(const Edge& a,const Edge& b) const
     {
-        return a.a+n*a.b>b.a+n*b.b;
+        // Keep the stock order, including wrapped keys. Above 65536
+        // vertices, distinct edges may share a 32-bit key. Break just
+        // those ties so the following adjacency scan sees every face.
+        const PxU32 lhs=a.a+n*a.b,rhs=b.a+n*b.b;
+        return lhs!=rhs?lhs>rhs:a.b>b.b;
     }
 };
 void store(Words& data,PxU32 index,const PxVec4& value)

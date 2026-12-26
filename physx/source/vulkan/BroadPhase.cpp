@@ -137,7 +137,8 @@ public:
 
 bool GpuBroadPhase::init()
 {
-    if(!output.create(ctx, 16ull + 16ull*limit, true)) return false;
+    // CPU sorting of the two pair lists needs random reads and writes.
+    if(!output.create(ctx, 16ull + 16ull*limit, true, false, true)) return false;
     return ComputePass::create(shaderCode,sizeof(shaderCode),sizeof(Params),4,sceneOwned ? alternates : nullptr,sceneOwned ? 2u : 0u);
 }
 

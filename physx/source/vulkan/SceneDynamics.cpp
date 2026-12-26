@@ -215,7 +215,11 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
         VkDeviceSize capacity=PxMax<VkDeviceSize>(bytes,256);
         if(capacity<np.ctx.properties.limits.maxStorageBufferRange/2)
             capacity+=capacity/2;
-        if(!tmp.create(np.ctx,capacity,host,id==MeshScratch))
+        // Host consumption of contact reports, partition inputs and writeback
+        // is field-by-field. Avoid repeated uncached loads on discrete GPUs.
+        const bool readback=id==Changes || id==Reports || id==NpStatus || id==Status || id==Impulses ||
+                            id==MeshChanges || id==MeshReadback || id==ThresholdPacket || id==ParticleLeaves;
+        if(!tmp.create(np.ctx,capacity,host,id==MeshScratch,readback))
         {
             tmp.destroy(np.device);
             return false;

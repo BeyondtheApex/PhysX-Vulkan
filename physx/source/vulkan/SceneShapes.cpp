@@ -267,7 +267,7 @@ bool SceneShapes::grow(Buffer& buffer,VkDeviceSize bytes,Buffer* previous,bool h
     const VkDeviceSize limit=pass.ctx.properties.limits.maxStorageBufferRange;
     if(bytes>limit) return false;
     Buffer next;
-    if(!next.create(pass.ctx,PxMin(limit,PxMax<VkDeviceSize>(256,bytes+bytes/2)),host))
+    if(!next.create(pass.ctx,PxMin(limit,PxMax<VkDeviceSize>(256,bytes+bytes/2)),host,false,host))
     {
         next.destroy(pass.device);
         return false;

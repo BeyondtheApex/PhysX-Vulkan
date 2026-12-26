@@ -112,19 +112,39 @@ void query(uint i,inout Moments m,out float4 xi,out uint dst)
         xi=positionAt(dst);
         if(entry.z!=0x7fffffff && p.radius>1)
         {
-            // A finer grid may have arbitrarily many empty cells. Search
-            // the occupied z slab, keeping subtraction unsigned so the
-            // full signed-coordinate span is representable.
-            uint base=asuint(entry.z)^0x80000000u;
-            uint zmin=base-min(base,p.radius),zmax=base+min(~base,p.radius);
-            int low=asint(0x80000000u);
-            uint start=lowerBound(int3(low,low,asint(zmin^0x80000000u)));
-            for(uint j=start;j<p.n;++j)
+            // The keys are sorted in (z,y,x,source) order. Traverse only
+            // intersecting rows, binary-searching past empty regions. Flip
+            // the sign bit to saturate both bounds without signed overflow.
+            const uint sign=0x80000000u;
+            uint3 base=asuint(entry.xyz)^sign;
+            uint3 lo=base-min(base,uint3(p.radius));
+            uint3 hi=base+min(~base,uint3(p.radius));
+            uint j=lowerBound(asint(lo^sign));
+            while(j<p.n)
             {
                 int4 other=cell(j);
-                if(other.z==0x7fffffff || (asuint(other.z)^0x80000000u)>zmax) break;
-                uint2 delta=asuint(max(entry.xy,other.xy))-asuint(min(entry.xy,other.xy));
-                if(all(delta<=p.radius)) accumulate(xi.xyz,positionAt(uint(other.w)).xyz,m);
+                uint3 key=asuint(other.xyz)^sign;
+                if(other.z==0x7fffffff || key.z>hi.z) break;
+                if(all(key.xy>=lo.xy) && all(key.xy<=hi.xy))
+                {
+                    accumulate(xi.xyz,positionAt(uint(other.w)).xyz,m);
+                    ++j;
+                    continue;
+                }
+                // Seek a strictly greater key. No row/plane increment is
+                // performed at UINT_MAX, even for a saturated search radius.
+                uint3 target=lo;
+                target.z=key.z;
+                if(key.y>hi.y || (key.y==hi.y && key.x>hi.x))
+                {
+                    if(key.z==hi.z) break;
+                    ++target.z;
+                }
+                else if(key.y>=lo.y)
+                {
+                    target.y=key.y+(key.x>hi.x?1u:0u);
+                }
+                j=lowerBound(asint(target^sign));
             }
         }
         else if(entry.z!=0x7fffffff)
