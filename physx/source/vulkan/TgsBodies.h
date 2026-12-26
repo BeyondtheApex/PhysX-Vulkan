@@ -128,7 +128,8 @@ public:
     // forces disabled, frame.gather integrates external forces. Without a
     // FrameStream, the incoming velocities must already include frame forces.
     bool solveContactIsland(PxU32 positionIterations, PxU32 velocityIterations, bool substepForces,
-                            const ArticulationIterations* articulations=nullptr,IslandIterations* particles=nullptr);
+                            const ArticulationIterations* articulations=nullptr,IslandIterations* particles=nullptr,
+                            bool sceneClearedMask=false);
     void accelerate() { dispatch(Accelerate); }
     void reduce(bool deferStatic=false);
     void propagate(bool velocityIteration);

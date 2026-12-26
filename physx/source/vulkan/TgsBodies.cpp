@@ -328,7 +328,8 @@ void TgsBodies::propagate(bool velocityIteration)
 }
 
 bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityIterations, bool substepForces,
-                                   const ArticulationIterations* articulations,IslandIterations* particles)
+                                   const ArticulationIterations* articulations,IslandIterations* particles,
+                                   bool sceneClearedMask)
 {
     if((!hasContacts && !hasFrame) || !positionIterations || (hasFrame && bool(frame.params.substepForces)!=substepForces))
     {
@@ -356,7 +357,17 @@ bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityItera
         else
         {
             contacts.params.skipFriction=PxU32(!friction);
-            markContacts(time,velocity?0.0f:-PX_MAX_F32);
+            // With one slab the only possible bit is bit zero. Both
+            // countSlabs() and average use max(1, popcount(mask)), so the
+            // mark pass cannot affect either result. This requires a fresh
+            // scene mask with no other contributors or external readers.
+            if(sceneClearedMask && hasContacts && params.slabs==1 &&
+               !contacts.joints && !articulations && !particles)
+            {
+                contacts.params.elapsed=time;
+                contacts.params.minPen=velocity?0.0f:-PX_MAX_F32;
+            }
+            else markContacts(time,velocity?0.0f:-PX_MAX_F32);
             solveContacts();
             reduce(true);
         }

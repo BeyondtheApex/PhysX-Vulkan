@@ -2572,7 +2572,7 @@ bool SceneDynamics::solve()
             if(!particles.couple(solver,buffers[ParticleLeaves],buffers[Status],mGravity,mDt,!pgs,substeps,
                                  capacity,total,articulations,nullptr,frictionEveryIteration)) return false;
         }
-        else if(!solver.solveContactIsland(pos,vel,substeps,articulations.iterations())) return false;
+        else if(!solver.solveContactIsland(pos,vel,substeps,articulations.iterations(),nullptr,true)) return false;
     }
     else if(trees && (surfaces.hasDynamics() || volumes.hasDynamics()))
     {
