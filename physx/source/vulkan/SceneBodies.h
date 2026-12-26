@@ -199,7 +199,10 @@ public:
     bool init();
     // Each prepare follows the fence for the preceding use. The slot order
     // comes from RigidPartition::gather, which verifies unique node owners.
-    bool prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accelerations,bool recoverable=false);
+    // A provisional header may only be consumed after validating the
+    // complete slot order, ownership and both live island counters.
+    bool prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accelerations,bool recoverable=false,
+                 bool* provisional=nullptr);
     void reject();
     void retire(PxU32 node);
     void resetVelocity(PxU32 node)
@@ -228,7 +231,7 @@ public:
         ++staged;
         return true;
     }
-    bool upload(VkCommandBuffer target);
+    bool upload(VkCommandBuffer target,bool retainedSlots=false);
     void download(VkCommandBuffer target,float dt);
     // Publish each ordinary SDK body while its mirror rows are hot.
     // Called only after the entire submission has passed validation.

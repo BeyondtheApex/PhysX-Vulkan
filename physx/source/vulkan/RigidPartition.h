@@ -87,6 +87,7 @@ public:
     bool gather(TgsBodySlot* slots,PxU32 slotCount,PxU32 start,PxU32 bodies);
     const PxU32* solverIndices() const { return byNode.begin(); }
     PxU32 nodeCount() const { return byNode.size(); }
+    PxU32 mappedCount() const { return mappedNodes.size(); }
     PxU32 staticCount() const { return states[front].staticCount; }
     PxU32 jointCount() const { return states[front].joints.size(); }
     const PartitionEdge& jointEdge(PxU32 i) const

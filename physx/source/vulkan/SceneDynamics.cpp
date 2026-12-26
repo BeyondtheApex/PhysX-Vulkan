@@ -1765,7 +1765,10 @@ bool SceneDynamics::solve()
     const PxU64 manifoldBytesFull=PxU64(entries)*sizeof(TgsManifold);
     const PxU64 inputManifoldBytes=packed ? PxU64(entries)*sizeof(Route) : manifoldBytesFull;
     const PxU64 laneBytes=PxU64(indexCount)*sizeof(PxU32);
-    if(!reader.wait() || !writer.wait() || (n ? !sceneBodies.prepare(capacity,start,total,reportAccelerations,surfaces.active() || volumes.hasFrame()) : !prescribed.resize(total)) ||
+    bool retainedSlots=false;
+    if(!reader.wait() || !writer.wait() ||
+       (n ? !sceneBodies.prepare(capacity,start,total,reportAccelerations,surfaces.active() || volumes.hasFrame(),
+                                 retainedIds ? &retainedSlots : nullptr) : !prescribed.resize(total)) ||
        sourceBytes>limit || !reserve(Source,sourceBytes) || !reserve(SourceUpload,fixedBytes+inputManifoldBytes+laneBytes,true) ||
        !reserve(Velocities,(output+3*PxU64(total))*16) || !reserve(Refs,spans*4) ||
        !reserve(Active,(PxU64(total)+p.articulations)*((p.slabs+31)/32)*4) || !reserve(Bodies,PxU64(total)*sizeof(TgsBodyData)) ||
@@ -1773,7 +1776,39 @@ bool SceneDynamics::solve()
     const FrameStream frame={sceneBodies.scene(),buffers[Source],capacity,mDt,substeps,mEnableStabilization,true,
                              reportAccelerations,pgs,frictionEveryIteration,nullptr,true};
     TgsBodySlot* slots=n?sceneBodies.active():prescribed.begin();
-    if(!partition.gather(slots,total,start,n)) return false;
+    if(retainedSlots)
+    {
+        // Validate before changing any ownership or publishing iteration
+        // counts. A unique inverse slot for each current node plus the
+        // exact mapped count proves that no previous entry is left over.
+        const auto* active=sim.getActiveNodes(IG::Node::eRIGID_BODY_TYPE);
+        const auto* inverse=partition.solverIndices();
+        PxU32 positionMax=pos,velocityMax=vel;
+        retainedSlots=partition.nodeCount()==capacity && partition.mappedCount()==n &&
+                      directSamplesValid.load(std::memory_order_relaxed);
+        for(PxU32 i=1;retainedSlots && i<total;++i)
+        {
+            const PxNodeIndex id=active[i-1];
+            const PxU32 node=id.index();
+            const auto& sample=bodySamples[i-1];
+            const auto& h=slots[i];
+            if(node>=capacity || id.isArticulation() || inverse[node]!=i || h.node!=node ||
+               sample.node!=node || !sceneBodies.canStageUnchanged(node) ||
+               sim.getNode(id).mType!=IG::Node::eRIGID_BODY_TYPE || sim.getNode(id).isKinematic() ||
+               h.interactions!=partition.interactions(node) || h.staticTouches!=sim.getIslandStaticTouchCount(id) ||
+               std::memcmp(&h.reportThreshold,&sample.reportThreshold,sizeof(float)) ||
+               !sceneShapes.sameSingle(i-1,sample.shape,node))
+            {
+                retainedSlots=false;
+                break;
+            }
+            positionMax=PxMax(positionMax,sample.iterations&255u);
+            velocityMax=PxMax(velocityMax,sample.iterations>>8);
+        }
+        if(retainedSlots) { pos=positionMax; vel=velocityMax; }
+        else PxMemZero(slots,size_t(total)*sizeof(TgsBodySlot));
+    }
+    if(!retainedSlots && !partition.gather(slots,total,start,n)) return false;
     TgsPrepBody* frames=static_cast<TgsPrepBody*>(buffers[SourceUpload].mapped);
     PxMemZero(frames,start*sizeof(TgsPrepBody));
     slots[0].reportThreshold=PX_MAX_F32;
@@ -1784,7 +1819,7 @@ bool SceneDynamics::solve()
     // successful collectSingle appends one unique, owner-checked ID in
     // active slot order. A single exceptional slot disables bulk publish.
     bool allSingle=bodyBlock && sceneBodies.deviceMotion();
-    for(PxU32 i=1;i<total;++i)
+    for(PxU32 i=retainedSlots ? total : 1;i<total;++i)
     {
         const PxU32 node=slots[i].node;
         if(bodyBlock)
@@ -2133,7 +2168,7 @@ bool SceneDynamics::solve()
     if(laneBytes) uploads[uploadCount++]={fixedBytes+inputManifoldBytes,
         manifoldStart+manifoldBytesFull+PxU64(pointCount)*sizeof(TgsPoint),laneBytes};
     vkCmdCopyBuffer(solver.cmd,buffers[SourceUpload].handle,buffers[Source].handle,uploadCount,uploads);
-    if(n && !sceneBodies.upload(solver.cmd)) return false;
+    if(n && !sceneBodies.upload(solver.cmd,retainedSlots)) return false;
     vkCmdFillBuffer(solver.cmd,buffers[Active].handle,0,VK_WHOLE_SIZE,0);
     if(!entries) vkCmdFillBuffer(solver.cmd,buffers[Refs].handle,0,VK_WHOLE_SIZE,PX_MAX_U32);
     if(solving)
@@ -2400,7 +2435,8 @@ bool SceneDynamics::solve()
     // Only after solver, shape, contact and joint validation succeeded.
     // Direct motion has no host result to merge. For ordinary scenes the
     // packet and slot list stay pinned until all distinct owners commit.
-    if(n && bodyBlock && !sceneBodies.deviceMotion()) commitPending=true;
+    if(retainedSlots) sceneBodies.finishRanges();
+    else if(n && bodyBlock && !sceneBodies.deviceMotion()) commitPending=true;
     else if(n) sceneBodies.publish([&](PxU32 i,PxU32 node,const TgsBodySim& body) {
         prefetchBody(sim,slots,i,total,false);
         commitBody(bodyAt(sim,node),body);

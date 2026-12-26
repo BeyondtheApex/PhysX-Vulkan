@@ -59,12 +59,20 @@ bool SceneBodies::grow(Buffer& dst,VkDeviceSize bytes,bool host)
     return true;
 }
 
-bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accelerations,bool recoverable)
+bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accelerations,bool recoverable,
+                          bool* provisional)
 {
     if(!exchange.pipeline || !firstDynamic || firstDynamic>total || (firstDynamic==total && !deviceMotion()) || total-1>nodes) return false;
     const VkDeviceSize sceneBytes=FrameStream::bytes(nodes,total);
     if(sceneBytes>exchange.ctx.properties.limits.maxStorageBufferRange) return false;
     compareHeaders=deviceMotion() && total>=4096 && publishedHeaders==total;
+    // On the previous successful Direct frame with no edits, every
+    // dynamic header had bodyFlags=0, reserved=2*total and zero sleep
+    // fields. Slot zero is the same static sentinel. No readback or
+    // in-place patching of these headers occurs in this mode.
+    const bool candidate=provisional && compareHeaders && !recoverable && nodes==capacity &&
+                         slots.size()==total && start==1 && firstDynamic==1 && !rows &&
+                         !retired.size() && canSample();
     publishedHeaders=0;
     previous.destroy(exchange.device);
     transactional=deviceMotion() && recoverable;
@@ -92,7 +100,7 @@ bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accele
         priorActive=0;
     }
     if(!slots.resize(total) || !mirror.resize(nodes) || !known.resize(nodes,Empty) || !retired.reserve(nodes)) return false;
-    PxMemZero(slots.begin(),size_t(total)*sizeof(TgsBodySlot));
+    if(!candidate) PxMemZero(slots.begin(),size_t(total)*sizeof(TgsBodySlot));
     const VkDeviceSize uploadBytes=VkDeviceSize(total)*sizeof(TgsBodySlot)+VkDeviceSize(total-start)*sizeof(TgsBodySim)+
                                    ((VkDeviceSize(retired.size())+3)/4)*16;
     const PxU32 activeCount=total-start;
@@ -108,6 +116,8 @@ bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accele
     const VkDeviceSize scratchBytes=(VkDeviceSize(inactiveBase)+(maxInactive+3)/4)*16;
     const VkDeviceSize packetBytes=scratchBytes+VkDeviceSize(PxMin(inserted.size(),nodes-activeCount))*sizeof(TgsBodySim);
     if(packetBytes>packet.size || scratchBytes>scratch.size) compareHeaders=false;
+    if(candidate && !compareHeaders) PxMemZero(slots.begin(),size_t(total)*sizeof(TgsBodySlot));
+    if(provisional) *provisional=candidate && compareHeaders;
     if(!grow(resident,sceneBytes,false) || !grow(packet,packetBytes,true) || !grow(scratch,scratchBytes,false)) return false;
     if(transactional)
     {
@@ -240,8 +250,16 @@ void SceneBodies::dispatch(VkCommandBuffer target,PxU32 stageIndex,PxU32 count,f
     vkCmdDispatch(target,width,height,1);
 }
 
-bool SceneBodies::upload(VkCommandBuffer target)
+bool SceneBodies::upload(VkCommandBuffer target,bool retainedSlots)
 {
+    if(retainedSlots)
+    {
+        // No changes to apply or publish. Keep Resident throughout the
+        // exchange. Duplicate nodes were excluded by the inverse map.
+        if(!compareHeaders || start!=1 || staged || rows || retired.size() ||
+           transactional || !canSample() || reportAccelerations) return false;
+        staged=slots.size()-start;
+    }
     if(!target || !capacity || staged!=slots.size()-start) return false;
     // With an identical slot count every staged row, seed or retirement
     // is beyond the header. Compare the complete header, including node
@@ -249,8 +267,8 @@ bool SceneBodies::upload(VkCommandBuffer target)
     // is read-only between uploads in Direct mode. Always execute both
     // exchange passes to rebuild the inverse index and apply any edits.
     const size_t headerBytes=size_t(slots.size())*sizeof(TgsBodySlot);
-    const bool reuse=compareHeaders && !reportAccelerations && !rows && !retired.size() &&
-                     std::memcmp(packet.mapped,slots.begin(),headerBytes)==0;
+    const bool reuse=retainedSlots || (compareHeaders && !reportAccelerations && !rows && !retired.size() &&
+                     std::memcmp(packet.mapped,slots.begin(),headerBytes)==0);
     if(!reuse) PxMemCopy(packet.mapped,slots.begin(),headerBytes);
     if(retired.size())
     {
