@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneDynamics.h"
 #include <atomic>
+#if defined(PX_VK_POSE_PROOF)
+#include <cstdio>
+#endif
 #include "PxVulkanDevice.h"
 #include "ConvexCoreShape.h"
 #include "PxsVulkanContactCount.h"
@@ -182,7 +185,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     SceneReadQueue<SceneWrite> writer;
     ScenePoses scenePoses;
     // A retained simple-primitive input is immutable until the next upload.
-    // Never retain manager pointers; SDK pool addresses can be reused.
+    // Pool addresses alone never establish registration identity.
     struct PrimitiveOrder
     {
         struct Key
@@ -196,6 +199,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
         PxArray<Key> keys;
         PxArray<PxU8> used;
         PxU32 pairs=0,host=0,shapes=0,points=0,pcm=0;
+        PxU32 flags=0,edges=0,endpoints=0;
         bool denseOwners=false;
         std::atomic<bool> dirty{true};
         static Key key(const PxcNpWorkUnit& u,const ScenePoses& poses)
@@ -1093,7 +1097,7 @@ bool SceneDynamics::collide(PxU32 existingSize)
     deviceForceWord=PX_MAX_U32;
     deviceContacts=false;
     coreMeshSlots.clear();
-    if(!primitives.reset(bucket.count) || !meshes.reset(bucket.count) || !sdfPairs.reset(bucket.count) ||
+    if(!meshes.reset(bucket.count) || !sdfPairs.reset(bucket.count) ||
        !firstSolver.resize(bucket.count) || !sdfIndices.resize(bucket.count)) return false;
     geometryCache.begin();
     // Collect poses in manager order during classification. Convex hull
@@ -1102,8 +1106,70 @@ bool SceneDynamics::collide(PxU32 existingSize)
     PxU64 instances=0;
     bool hasHulls=false;
     const PxU32 poseLimit=PxMin(bounds.size(),ll.getTransformCache().getTotalSize());
-    PxU32 candidates=0,combinedFlags=0;
-    if(retained)
+    // Seed was produced after a successful one-to-one solve. The last
+    // dense classification also proved identity remap, ownership, both
+    // endpoints and history. While this registration survives, a change
+    // to a seeded edge binding requires unregister/refresh of that pair.
+    // Partition membership is still validated independently in solve().
+    const auto& islands=mIslandManager.getAccurateIslandSim();
+    const bool registered=routed && keepOwners && islands.mGpuData &&
+        !islands.mGpuData->getNbDestroyedPartitionEdges() &&
+        order.edges==mIslandManager.getNbEdgeHandles() &&
+        order.endpoints==islands.mCpuData.mEdgeNodeIndices.size() &&
+        primitives.size()==bucket.count && primitives.managers.size()==bucket.count &&
+        order.keys.size()>=bucket.count && order.shapes==scenePoses.count() &&
+        !std::memcmp(primitives.managers.begin(),bucket.managers,size_t(bucket.count)*sizeof(PxsContactManager*)) &&
+        scenePoses.refreshRegistered(sceneShapes.output(),ll.getTransformCache(),ll.getContactDistances(),poseLimit);
+    PxU32 candidates=0,combinedFlags=registered ? order.flags : 0;
+#if PX_CHECKED || PX_DEBUG || defined(PX_VK_POSE_PROOF)
+    if(registered)
+    {
+        // Independent legacy walk before recording NP, including the
+        // case where the current solve will not be able to replay.
+        ScenePoses::Cursor proof;
+        PxU32 flags=0;
+        const auto& ends=islands.mCpuData.mEdgeNodeIndices;
+        for(PxU32 i=0;i<bucket.count;++i)
+        {
+            using F=PxcNpWorkUnitFlag;
+            const auto* cm=bucket.managers[i];
+            if(!cm) { fail("registered manager",i); return false; }
+            const auto& u=cm->getWorkUnit();
+            const auto& k=order.keys[i];
+            const auto& key=routeKeys[i];
+            const auto current=RouteKey::make(u,key.uid);
+            const auto old=History::read(bucket.outputs[i]);
+            const PxU32 a=u.mTransformCache0,b=u.mTransformCache1,e=u.mEdgeIndex;
+            if(!(u.mFlags&F::eDETECT_DISCRETE_CONTACT) ||
+               (u.mFlags&(F::eMODIFIABLE_CONTACT|F::eARTICULATION_BODY0|F::eARTICULATION_BODY1)) ||
+               a>=poseLimit || b>=poseLimit || a!=(k.first>>2) || b!=(k.second>>2) ||
+               PxU32(u.getGeomType0())!=(k.first&3u) || PxU32(u.getGeomType1())!=(k.second&3u) ||
+               firstSolver[i]!=i || primitives.slots[i]!=i || old.contact!=i+1 || old.friction!=i+1 ||
+               std::memcmp(&key,&current,sizeof(key)) || PxsContactManagerBase::computeIndexFromId(u.mNpIndex)!=i ||
+               e>=mIslandManager.getNbEdgeHandles() || PxU64(e)*2+1>=ends.size() ||
+               mIslandManager.getContactManager(e)!=cm ||
+               ((u.mFlags&F::eDYNAMIC_BODY0) && !ends[2*e].isValid()) ||
+               ((u.mFlags&F::eDYNAMIC_BODY1) && !ends[2*e+1].isValid()) ||
+               !scenePoses.refreshOne(proof,sceneShapes.output(),ll.getTransformCache(),ll.getContactDistances(),a,k.range0) ||
+               !scenePoses.refreshOne(proof,sceneShapes.output(),ll.getTransformCache(),ll.getContactDistances(),b,k.range1))
+            {
+                fail("registered primitive order",i);
+                return false;
+            }
+            flags|=u.mFlags;
+        }
+        if(!scenePoses.finishRefresh(proof) || flags!=combinedFlags)
+        {
+            fail("registered pose table");
+            return false;
+        }
+#if defined(PX_VK_POSE_PROOF)
+        std::fprintf(stderr,"pose verified %u shapes %u\n",bucket.count,scenePoses.count());
+#endif
+    }
+#endif
+    if(!registered && !primitives.reset(bucket.count)) return false;
+    if(retained && !registered)
     {
         ScenePoses::Cursor cursor;
         auto& transforms=ll.getTransformCache();
@@ -1639,6 +1705,9 @@ bool SceneDynamics::collide(PxU32 existingSize)
         order.shapes=stream.shapes;
         order.points=pointLimit;
         order.pcm=stream.pcmPairs;
+        order.flags=combinedFlags;
+        order.edges=mIslandManager.getNbEdgeHandles();
+        order.endpoints=islands.mCpuData.mEdgeNodeIndices.size();
         order.denseOwners=dense;
         order.pairs=n;
     }

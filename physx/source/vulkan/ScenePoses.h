@@ -67,6 +67,23 @@ public:
         }
         return true;
     }
+    // collect() appends each element exactly once in first-encounter
+    // order. With an unchanged registration the endpoints and their
+    // ordinals cannot change. Revisit the unique elements directly and
+    // still check every live transform, distance and reverse mapping.
+    template<class Cache>
+    bool refreshRegistered(const SceneShapeCache& cache,Cache& transforms,const float* distances,PxU32 limit)
+    {
+        Cursor cursor;
+        for(PxU32 id:used)
+        {
+            if(id>=limit || id>=indices.size()) return false;
+            const PxU32 range=indices[id];
+            if(range!=((range&deviceBit) ? (deviceBit|cursor.resident) : cursor.host) ||
+               !refreshOne(cursor,cache,transforms,distances,id,range)) return false;
+        }
+        return finishRefresh(cursor);
+    }
     bool finishRefresh(const Cursor& pos)
     {
         reuseReferences=pos.host==host.size() && pos.resident==resident.size();
