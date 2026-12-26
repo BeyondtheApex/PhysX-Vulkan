@@ -899,7 +899,6 @@ function Invoke-ParticleRegression {
     $build = "$OutputRoot/vk"
     $sdk = "$Workspace/engine/physx"
     $bin = (Get-ChildItem "$build/lib/bin/*/release/PhysX_64.dll").DirectoryName
-    $objects = "$build/sdk_source_bin/CMakeFiles/PhysX.dir/__/__/vulkan"
     $primitiveRef=Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($ParticleReference))) 'particle-primitives.ref'
     if(!(Test-Path -LiteralPath $primitiveRef -PathType Leaf)) { throw "Particle primitive reference required next to particles.ref: $primitiveRef" }
     $volumeRef=Join-Path (Split-Path -Parent $primitiveRef) 'volume-v2.ref'
@@ -1114,14 +1113,24 @@ function Invoke-ParticleRegression {
     }
     cl /nologo /c /EHsc /MD /O2 /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_SUPPORT_VULKAN_PHYSX=1 /DPX_PHYSX_CORE_EXPORTS "/I$sdk/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleBoxReference.cpp" "/Fo$build/particle-box.obj"
     if ($LASTEXITCODE) { throw 'Public particle scene build failed' }
-    $island = 'VolumeSelf','VolumeResponse','VolumeTree','VolumeStress','SurfacePlan','SurfaceTopology','SurfaceMembrane','SurfaceShell','SurfaceMotion','SurfaceDamping','SurfaceContact','VolumeMotion','VolumePlan','VolumeStreams','DeformableMaterials','ParticleIsland','ScenePoses','TgsAverage','TgsBodies','TgsContacts','TgsPrep','TgsRouting','TgsFrame','ArticulationInertia','SDFContacts','SDFTriangles','SDFQueue','SDFMeshes','SDFPatches' | ForEach-Object { "$objects/$_.cpp.obj" }
+    # This internal regression calls material snapshots which depend on private
+    # scene dynamics. Importing PhysX_64.dll as well would give two scene
+    # implementations. Link the very same SDK objects in one archive instead.
+    $coreObjects=Get-ChildItem "$build/sdk_source_bin/CMakeFiles/PhysX.dir" -Recurse -Filter *.cpp.obj
+    if (!$coreObjects) { throw 'Missing PhysX objects for particle regression' }
+    $coreObjects | ForEach-Object { '"'+$_.FullName+'"' } | Set-Content "$build/particle-core.rsp" -Encoding unicode
+    lib /nologo "/OUT:$build/particle-core.lib" "@$build/particle-core.rsp"
+    if ($LASTEXITCODE) { throw 'Particle regression core archive failed' }
+    $core=@("$build/particle-core.lib",'LowLevel_static_64.lib','LowLevelAABB_static_64.lib',
+            'LowLevelDynamics_static_64.lib','SimulationController_static_64.lib',
+            'SceneQuery_static_64.lib','PhysXPvdSDK_static_64.lib','PhysXTask_static_64.lib')
     slangc "$PSScriptRoot/SDFTexture.slang" -I "$sdk/source/vulkan" -entry main -stage compute -target spirv -profile spirv_1_5 -fp-mode precise -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5 -o "$build/SDFTexture.spv"
     if($LASTEXITCODE){throw "SDF texture shader compilation failed"}
     spirv-val --target-env vulkan1.2 "$build/SDFTexture.spv"
     if($LASTEXITCODE){throw "Invalid SDF texture probe"}
     cmake "-DINPUT=$build/SDFTexture.spv" "-DOUTPUT=$build/vulkan/SDFTexture.inl" -P "$sdk/source/vulkan/Embed.cmake"
     if($LASTEXITCODE){throw "SDF texture shader embedding failed"}
-    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$build/vulkan" "/I$sdk/include" "/I$sdk/source/vulkan" "/I$sdk/source/lowlevelaabb/include" "/I$sdk/source/common/src" "/I$sdk/source/geomutils/src" "/I$sdk/source/geomutils/include" "/I$sdk/source/geomutils/src/mesh" "/I$sdk/source/geomutils/src/common" "/I$sdk/source/common/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link @island "$build/particle-box.obj" PhysXCooking_64.lib PhysXExtensions_static_64.lib "$objects/Context.cpp.obj" "$objects/ComputePass.cpp.obj" "$objects/ParticlePredict.cpp.obj" "$objects/ParticleDensity.cpp.obj" "$objects/ParticleFrame.cpp.obj" "$objects/ParticleTransfer.cpp.obj" "$objects/ParticleSimulation.cpp.obj" "$objects/ParticleDiffuse.cpp.obj" "$objects/ParticlePrimitives.cpp.obj" "$objects/ParticleConstraints.cpp.obj" "$objects/ParticleBindings.cpp.obj" "$objects/ParticleParameters.cpp.obj" "$objects/ParticleBounds.cpp.obj" "$objects/ParticleMaterials.cpp.obj" "$objects/BroadPhase.cpp.obj" "$build/sdk_source_bin/CMakeFiles/LowLevelAABB.dir/__/__/lowlevelaabb/src/BpFiltering.cpp.obj" PhysX_64.lib PhysXCommon_64.lib "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
+    cl /nologo /O2 /MD /EHsc /std:c++17 /W4 /WX /DNDEBUG /DDISABLE_CUDA_PHYSX /DPX_PHYSX_CORE_EXPORTS "/I$build/vulkan" "/I$sdk/include" "/I$sdk/source/vulkan" "/I$sdk/source/lowlevelaabb/include" "/I$sdk/source/common/src" "/I$sdk/source/geomutils/src" "/I$sdk/source/geomutils/include" "/I$sdk/source/geomutils/src/mesh" "/I$sdk/source/geomutils/src/common" "/I$sdk/source/common/include" "/I$env:VULKAN_SDK/Include" "$PSScriptRoot/ParticleRegression.cpp" "/Fo$build/particles.obj" "/Fe$bin/particles.exe" /link "$build/particle-box.obj" PhysXCooking_64.lib PhysXExtensions_static_64.lib @core PhysXCommon_64.lib "/LIBPATH:$bin" PhysXFoundation_64.lib "$env:VULKAN_SDK/Lib/vulkan-1.lib"
     if ($LASTEXITCODE) { throw 'Vulkan particle regression compilation failed' }
     & "$bin/particles.exe" $ParticleReference 2>&1 | Tee-Object -FilePath "$build/particles.log"
     $particleStatus=$LASTEXITCODE
