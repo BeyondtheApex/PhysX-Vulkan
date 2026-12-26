@@ -95,13 +95,21 @@ bool ParticleConstraints::prepare(VkCommandBuffer target,const ParticlePrimitive
 
 void ParticleConstraints::iterate(VkCommandBuffer target,bool velocityIteration,bool applyVelocity,bool lastPosition)
 {
+    iterateBank(target,velocityIteration,applyVelocity,lastPosition,false);
+}
+
+void ParticleConstraints::iterateBank(VkCommandBuffer target,bool velocityIteration,bool applyVelocity,bool lastPosition,
+                                      bool direct)
+{
     p.applyVelocity=applyVelocity?mode:PxU32(outputOnly);
     p.velocity=PxU32(velocityIteration);
     p.capturePGS=PxU32(!p.tgs && lastPosition);
     dispatch(target,sets[2],3,1);
     dispatch(target,sets[0],4,p.limit);
     dispatch(target,sets[2],2,1);
-    dispatch(target,sets[2],5,p.live);
+    // sets[2] already binds the fluid bank for status. ParticleDensity
+    // validated its size for the same pass before requesting stage 13.
+    dispatch(target,sets[2],direct?13u:5u,p.live);
     if(p.limit>=128 && p.slots>1) dispatch(target,sets[0],12,p.limit);
     dispatch(target,sets[p.applyVelocity>=accumulateShared?3:0],10,p.slots);
     dispatch(target,sets[2],2,1);

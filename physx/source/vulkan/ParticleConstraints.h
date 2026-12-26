@@ -38,6 +38,8 @@ struct ParticleBodyIteration
 
 class ParticleConstraints : private ComputePass
 {
+    friend class ParticleDensity;
+    void iterateBank(VkCommandBuffer,bool,bool,bool,bool);
     VkDescriptorSet sets[5]={};
     enum : PxU32 { outputOnly,exclusive,accumulateShared,finishShared };
     PxU32 mode=exclusive;
