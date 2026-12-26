@@ -16,7 +16,8 @@ void setup(uint base,uint n,uint first)
 {
     uint groups=(n+127)/128;
     uint height=max(1u,(groups+65534)/65535);
-    work[base]=(groups+height-1)/height;
+    uint width=(groups+height-1)/height;
+    work[base]=width;
     work[base+1]=height;
     work[base+2]=1;
     work[base+3]=n;
@@ -24,15 +25,16 @@ void setup(uint base,uint n,uint first)
     work[base+5]=1;
     work[base+6]=1;
     work[base+7]=first;
-    // The regular search dispatches one team per candidate. These three
-    // counters are not live until stage 3, which replaces the command
-    // after the indirect-read and compute barriers (even for empty levels).
-    // Up to four conventional groups, parallelize the six gradient
-    // samples. Larger frontiers need the throughput of the original pass.
-    work[base+8]=groups<=4 ? n : 0;
-    work[base+9]=1;
-    work[base+10]=1;
-    work[base+11]=0;
+    // Until stage 3 publishes the level counts and clears the pad, use
+    // words 8..10 and 9..11 as read-only indirect commands. At most four
+    // ordinary groups: (n,1,1,0) runs n teams and disables ordinary Z.
+    // Otherwise (0,width,height,1) disables team X. Every dimension
+    // stays within 65535. The separate edit and scan commands are intact.
+    bool cooperative=groups<=4;
+    work[base+8]=cooperative ? n : 0;
+    work[base+9]=cooperative ? 1 : width;
+    work[base+10]=height;
+    work[base+11]=cooperative ? 0 : 1;
 }
 
 groupshared uint3 tree[128];
@@ -150,6 +152,7 @@ void main(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
             work[base+8]=carry.x;
             work[base+9]=children;
             work[base+10]=carry.z;
+            work[base+11]=0;
             // Running out of contact space does not prevent the remaining
             // traversal. Count the entire demand before a single hit retry.
             if(last) work[1]=error==0 ? end : 0;

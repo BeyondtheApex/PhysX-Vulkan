@@ -97,7 +97,7 @@ bool SDFQueue::record(VkCommandBuffer target,const Buffer& atlas,PxU32 slots,
         auto evaluate=[&](SDFTriangles& pass) {
             pass.bind(target);
             vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
-            const PxU32 command=params.level+(&pass==&teams ? 8u : 0u);
+            const PxU32 command=params.level+(&pass==&teams ? 8u : (&pass==&triangles ? 9u : 0u));
             vkCmdDispatchIndirect(target,work.handle,4*command);
             order(target);
         };

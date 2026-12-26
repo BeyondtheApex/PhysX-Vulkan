@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// One team owns a regular candidate and its refinement decision. No subgroup
+// Each regular candidate belongs to one invocation or team. No subgroup
 // allocation or global append order affects the contact reduction stream.
 #include "RigidMath.slangh"
 struct Params { uint count,pairs,slots,width,level,keys; };
@@ -46,7 +46,11 @@ void subdivide(inout float3 a,inout float3 b,inout float3 c,uint sub,uint depth)
 #ifdef PX_SDF_EDIT
 #include "SDFEdit.slangh"
 #else
+#ifdef PX_SDF_TEAM
 Candidate collide(SdfField s,Triangle t,Pair p,uint lane)
+#else
+Candidate collide(SdfField s,Triangle t,Pair p)
+#endif
 {
     Candidate r=(Candidate)0;
     float3 a=t.a,b=t.b,c=t.c;
@@ -69,11 +73,13 @@ Candidate collide(SdfField s,Triangle t,Pair p,uint lane)
     float tolerance=p.distance/scale;
     float3 center=(a+b+c)*(1.0/3.0);
     float radius=sqrt(max(sq(a-center),max(sq(b-center),sq(c-center))))/scale;
-    bool reject=sdfDistance(s,vertex(center,p))>=radius+tolerance;
 #ifdef PX_SDF_TEAM
+    bool reject=sdfDistance(s,vertex(center,p))>=radius+tolerance;
     reject=teamDecision(lane,0,reject);
-#endif
     if(reject) return r;
+#else
+    if(sdfDistance(s,vertex(center,p))>=radius+tolerance) return r;
+#endif
     r.flags=1;
     if(p.mode==3)
     {
@@ -141,20 +147,11 @@ void main(uint3 tid:SV_GroupID,uint lane:SV_GroupIndex)
 {
     bool queued=pc.level!=0;
     uint width=pc.width,count=pc.count;
-    if(queued)
-    {
 #ifdef PX_SDF_TEAM
-        width=results[pc.level+8];
+    if(queued) { width=results[pc.level+8]; count=results[pc.level+3]; }
 #else
-#ifndef PX_SDF_EDIT
-        // A nonempty team dispatch owns all regular candidates at this
-        // depth, including the initial flag clear for mixed edit batches.
-        if(results[pc.level+8]!=0) return;
+    if(queued) { width=128*results[pc.level]; count=results[pc.level+3]; }
 #endif
-        width=128*results[pc.level];
-#endif
-        count=results[pc.level+3];
-    }
     uint i=tid.x+tid.y*width;
     if(i>=count) return;
     uint root=i,dst=i*8;
@@ -163,11 +160,10 @@ void main(uint3 tid:SV_GroupID,uint lane:SV_GroupIndex)
         dst=112+12*i+4;
 #ifdef PX_SDF_EDIT
         if((pc.width&1)==0) results[dst+7]=0;
+#elif defined(PX_SDF_TEAM)
+        if(lane==0) results[dst+7]=0;
 #else
-#ifdef PX_SDF_TEAM
-        if(lane==0)
-#endif
-            results[dst+7]=0;
+        results[dst+7]=0;
 #endif
         if(pc.level!=4) root=results[pc.keys+2*i];
         if(root>=pc.count) { InterlockedOr(atlas[0],1); return; }
@@ -203,12 +199,12 @@ void main(uint3 tid:SV_GroupID,uint lane:SV_GroupIndex)
     field.lower=asfloat(uint3(atlas[address],atlas[address+1],atlas[address+2]));
     precise float3 upper=field.lower+field.dx*float3(field.dims-uint(field.block==0));
     field.upper=upper;
-    Candidate r=collide(field,t,p);
-#elif defined(PX_SDF_TEAM)
+#endif
+#ifdef PX_SDF_TEAM
     Candidate r=collide(field,t,p,lane);
     if(lane!=0) return;
 #else
-    Candidate r=collide(field,t,p,0);
+    Candidate r=collide(field,t,p);
 #endif
     if(!all(isfinite(r.point)) || !all(isfinite(r.normal)) || !isfinite(r.separation))
     { InterlockedOr(atlas[0],4); return; }
