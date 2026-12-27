@@ -143,6 +143,14 @@ bool ParticleDensity::beginIterations(VkCommandBuffer target,const ParticleGrid&
 #include "ParticleSolve.inl"
     };
     if(!solver.pipeline && !solver.create(code,sizeof(code),sizeof(SolvePush),4,alternate,2)) return false;
+    const bool local=!f.disabled && useLocalProjection(g.capacity,neighborhood.limit,neighborhood.implicitFluidForces);
+    if(local && !localProjection.pipeline)
+    {
+        static const PxU32 localCode[]={
+#include "ParticleProjectionLocal.inl"
+        };
+        if(!localProjection.create(localCode,sizeof(localCode),sizeof(SolvePush),4)) return false;
+    }
     const PxU32 corrections=4+4*g.groups+12*g.capacity;
     if(motion && (!it.updates || motion->dt!=it.dt || it.positions>it.updates || motion->positionIterations>it.updates ||
        ((g.flags&ParticleGrid::eTGS)!=0)!=(motion->positionIterations!=0) ||
@@ -191,12 +199,15 @@ bool ParticleDensity::iterate(VkCommandBuffer target,const ParticleGrid& g,const
     next.potentials=false;
     if(motion && i<motion->positionIterations && !frame.step(i==0)) return false;
     dispatchDensity(target,g,i?next:f,p.limit,p.implicitFluidForces!=0,transient);
+    const bool local=useLocalProjection(g.capacity,p.limit,p.implicitFluidForces!=0);
     for(p.stage=f.disabled?3u:0u;p.stage<(it.updates?5u:3u);++p.stage)
     {
         // Private accumulator publication is folded into stage 6. The
         // following constraint or update still starts with a full barrier.
         if(transient && p.stage==2) continue;
-        if(p.stage==0) solver.bind(target);
+        ComputePass& pass=local && p.stage==0?localProjection:solver;
+        // Both layouts describe the same four storage buffers.
+        if(p.stage==0) pass.bind(target,solver.set);
         if(p.stage==1) solver.bind(target,alternate[0]);
         if(p.stage==3)
         {
@@ -209,8 +220,9 @@ bool ParticleDensity::iterate(VkCommandBuffer target,const ParticleGrid& g,const
                              0,1,&b,0,nullptr,0,nullptr);
         SolvePush launch=p;
         if(transient && p.stage!=0) launch.stage=p.stage==1?6u:p.stage+4u;
-        vkCmdPushConstants(target,solver.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(launch),&launch);
-        if(launch.stage==8) vkCmdDispatch(target,1,1,1);
+        vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(launch),&launch);
+        if(local && launch.stage==0) vkCmdDispatch(target,g.capacity,1,1);
+        else if(launch.stage==8) vkCmdDispatch(target,1,1,1);
         else vkCmdDispatch(target,width,rows,1);
     }
     return true;
