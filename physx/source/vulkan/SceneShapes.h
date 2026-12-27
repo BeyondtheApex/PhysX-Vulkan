@@ -18,7 +18,17 @@ class SceneShapes
 {
     struct Owner { PxU32 node=PX_MAX_U32; const PxConvexMesh* hull=nullptr; };
     struct Hull { PxU32 block,users; };
-    struct Params { PxU32 capacity,count,vertices,rowSize,firstDynamic,total,shapeCapacity,status,first,end,treeCount,linkCount; };
+    struct Params
+    {
+        PxU32 capacity,count,vertices,rowSize,firstDynamic,total,shapeCapacity,status,first,end,treeCount,linkCount;
+        float ccdStep,ccdOffset;
+    };
+    struct Distances
+    {
+        PxU32 stamp=0,count=0;
+        float step=0,offset=0;
+    };
+    Distances requested,available;
     ComputePass pass;
     VkDescriptorSet linkSet=VK_NULL_HANDLE;
     const Buffer* linkState=nullptr;
@@ -42,6 +52,7 @@ class SceneShapes
 public:
     SceneShapes(Context& ctx,SceneShapeCache& output) : pass(ctx),cache(output),hulls(0) {}
     ~SceneShapes();
+    void discardDistances() { requested=available=Distances{}; }
     void invalidate(PxU32 id);
     bool editedShape(const Sc::BodySim&,const SceneBodies&,const SceneArticulationRead&);
     bool refresh(Sc::Scene&,const SceneBodies&,const SceneArticulationRead&);
@@ -73,7 +84,7 @@ public:
     }
     // A queued pose slot owns its buffers and has no inherited results.
     // The shared cache takes only the valid rows after a successful fence.
-    void exchangeOutput(SceneShapeCache& snapshot) { cache.swap(snapshot); }
+    void exchangeOutput(SceneShapeCache& snapshot) { discardDistances(); cache.swap(snapshot); }
     void beginWrite();
     void finishWrite(bool submitted,bool success);
     // Read just the live single-element ID on workers. Owner validation

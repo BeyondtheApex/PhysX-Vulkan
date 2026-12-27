@@ -550,6 +550,12 @@ public:
     bool write(NpScene& scene,PxVulkanContext& context,const PxVulkanRigidWrite& request,bool asynchronous)
     {
         if(&context!=&np.ctx || failed() || (!asynchronous && (!reader.wait() || !writer.wait()))) return false;
+        // Even queued writes may replace velocity without touching CPU poses.
+        // External forces and torques affect the next solve, not this CCD input.
+        if(request.offsets[PxRigidDynamicGPUAPIWriteType::eGLOBAL_POSE]!=VK_WHOLE_SIZE ||
+           request.offsets[PxRigidDynamicGPUAPIWriteType::eLINEAR_VELOCITY]!=VK_WHOLE_SIZE ||
+           request.offsets[PxRigidDynamicGPUAPIWriteType::eANGULAR_VELOCITY]!=VK_WHOLE_SIZE)
+            sceneShapes.discardDistances();
         sceneBodies.restoreMotion();
         // Even a force-only write can mutate a shared row independently
         // of the SDK's ordinary property setters. Wait before resampling.
@@ -560,13 +566,15 @@ public:
     }
     void registerBody(PxU32 node)
     {
+        sceneShapes.discardDistances();
         invalidateBodySamples();
         if(!sceneBodies.registerBody(node)) fail("Direct insertion");
     }
     void invalidateBodySamples() { bodySamplesValid.store(false,std::memory_order_relaxed); }
-    void queueDirectTarget(PxU32 node) { sceneBodies.queueTarget(node); }
+    void queueDirectTarget(PxU32 node) { sceneShapes.discardDistances(); sceneBodies.queueTarget(node); }
     void retire(PxU32 node)
     {
+        sceneShapes.discardDistances();
         invalidateBodySamples();
         sceneBodies.discardMass(node);
         sceneBodies.forgetTransition(node);
@@ -585,6 +593,7 @@ public:
     }
     void preserveDirectMassFrame(const Sc::BodySim& body,PxQuat& actor)
     {
+        sceneShapes.discardDistances();
         if(body.isArticulationLink())
         {
             if(auto* tree=body.getArticulation()) articulations.reader.rememberFrame(*tree,body.getBodyCore().getCore());
@@ -604,6 +613,7 @@ public:
     }
     void invalidateDirectVelocity(Sc::BodySim& body,PxU32 mask,bool reset)
     {
+        sceneShapes.discardDistances();
         const PxU32 node=body.getNodeIndex().index();
         const auto* v=sceneBodies.readKinematic(node);
         // On dynamic -> kinematic the body is explicitly put to sleep.
