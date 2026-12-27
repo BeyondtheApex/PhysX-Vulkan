@@ -121,9 +121,14 @@ void SurfaceSelf::dispatch(PxU32 stage,PxU32 count)
     vkCmdDispatch(target,width,rows,1);
     sync(target);
 }
-void SurfaceSelf::update()
+void SurfaceSelf::update(bool queryPairs)
 {
-    for(p.first=p.leaves;p.first;p.first/=2) dispatch(0,p.first);
+    for(p.first=p.leaves;p.first;p.first/=2)
+    {
+        dispatch(0,p.first);
+        // Leaf refits validate finite positions even when no pair is eligible.
+        if(!queryPairs) return;
+    }
     // Fan out vertex queries for a small tree. Keep sparse or very large
     // vertex arrays on the hierarchical path without truncating the grid.
     const bool rows=p.leaves<=128 && p.n<=4*p.tris;

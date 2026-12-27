@@ -48,7 +48,7 @@ public:
         const VkBufferCopy region={SurfaceContact::scratch(p.n,scratchSlots),offset,4};
         vkCmdCopyBuffer(commands,delta.handle,report,1,&region);
     }
-    void update();
+    void update(bool queryPairs=true);
     bool solve(PxU32 steps);
 };
 bool collectSurfacePairs(const SurfaceSelf::Body*,PxU32,PxArray<SurfaceSelf::Key>&);

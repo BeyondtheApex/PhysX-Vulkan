@@ -751,6 +751,9 @@ struct SceneSurfaces::Group : PxUserAllocated
         }
         surfaceSync(cmd);
         for(auto* f:frames) copy(cmd,*f,true);
+        // A lone surface with self collision disabled rejects every VT and
+        // EE pair. Keep refresh, bounds checks and rigid-capacity accounting.
+        const bool queryPairs=frames.size()!=1 || frames[0]->collide;
         if(restoreContacts && !i)
         {
             // The previous query positions are local to each frame.
@@ -761,7 +764,7 @@ struct SceneSurfaces::Group : PxUserAllocated
             vkCmdCopyBuffer(cmd,pool->work.handle,pool->work.handle,1,&previous);
             vkCmdFillBuffer(cmd,control.handle,12,4,1);
             vkCmdFillBuffer(cmd,control.handle,16,8,0);
-            collision.update();
+            collision.update(queryPairs);
             surfaceSync(cmd);
             for(auto* f:frames)
             {
@@ -770,10 +773,8 @@ struct SceneSurfaces::Group : PxUserAllocated
             }
             surfaceSync(cmd);
         }
-        else if(tgs || i==0) collision.update();
-        // A lone surface with self collision disabled rejects every VT and
-        // EE pair. Keep refresh, bounds checks and rigid-capacity accounting.
-        if((frames.size()!=1 || frames[0]->collide) && !collision.solve(substeps)) return false;
+        else if(tgs || i==0) collision.update(queryPairs);
+        if(queryPairs && !collision.solve(substeps)) return false;
         surfaceSync(cmd);
         for(auto* f:frames) copy(cmd,*f,false);
         for(auto* f:frames) if(!f->solver->simulation.energy()) return false;
