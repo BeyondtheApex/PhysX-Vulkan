@@ -272,6 +272,26 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
         VkDeviceSize capacity=PxMax<VkDeviceSize>(bytes,256);
         if(capacity<np.ctx.properties.limits.maxStorageBufferRange/2)
             capacity+=capacity/2;
+        // Device-owned scenes can grow several small solver buffers on the
+        // same first contact. Give the affected buffers a small floor on
+        // demand. Two alternating histories plus all other floors total
+        // 196 KiB. Keep the existing growth policy above those capacities.
+        if(sceneBodies.deviceMotion())
+        {
+            VkDeviceSize minimum=0;
+            switch(id)
+            {
+                case Cache: minimum=49152; break;
+                case Rows: minimum=32768; break;
+                case Velocities: minimum=16384; break;
+                case JointInput: case Source: minimum=8192; break;
+                case Changes: case DeviceChanges: case Reports: case DeviceReports:
+                case Contacts: case Impulses:
+                case SourceUpload: case Status: case StatusReadback: minimum=4096; break;
+                default: break;
+            }
+            capacity=PxMax(capacity,minimum);
+        }
         // Host consumption of contact reports, partition inputs and writeback
         // is field-by-field. Avoid repeated uncached loads on discrete GPUs.
         const bool readback=id==Input || id==SourceUpload || id==Changes || id==Reports ||
