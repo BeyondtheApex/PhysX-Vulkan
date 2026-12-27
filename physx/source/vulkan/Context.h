@@ -31,6 +31,8 @@ inline bool checkedOutput(VkResult result,T& output,const char* operation)
     return check(result,operation);
 }
 
+class SceneReuse;
+
 class Context final : public PxVulkanContext, public PxUserAllocated
 {
     friend class ComputePass;
@@ -85,6 +87,9 @@ public:
     VkQueue queue = VK_NULL_HANDLE;
     PxU32 family = 0;
 
+    SceneReuse* reuse=nullptr;
+    bool retainCommands(VkCommandPool,VkCommandBuffer,VkFence,VkPipeline);
+    bool takeCommands(VkCommandPool&,VkCommandBuffer&,VkFence&,VkPipeline);
     bool profiling=false;
     PxMutex statsLock;
     PxVulkanComputeStatistics stats={};
@@ -109,9 +114,11 @@ struct Buffer
     VkDeviceSize size = 0;
     void* mapped = NULL;
     bool indirect=false;
-    Context* profiled=nullptr;
+    Context* owner=nullptr;
     VkDeviceSize allocation=0;
     bool local=false;
+    bool profiled=false;
+    PxU8 memoryType=0xff;
     bool create(Context&, VkDeviceSize bytes, bool host, bool indirectDispatch=false, bool preferCached=false);
     void destroy(VkDevice);
 };
