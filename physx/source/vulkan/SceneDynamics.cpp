@@ -548,6 +548,17 @@ public:
         return &context==&np.ctx && !failed() &&
                d6Reader.submit(request,buffers[JointInput],buffers[Status],buffers[LinkJointInput],buffers[LinkInput]);
     }
+    bool readContactBatch(PxVulkanContext& context,const PxVulkanContactRead& contacts,SceneReadBatch& batch)
+    {
+        if(!batch.joints) return getContacts(context,contacts,&batch);
+        SceneD6Read::Deferred deferred;
+        if(!d6Reader.submit(*batch.joints,buffers[JointInput],buffers[Status],buffers[LinkJointInput],buffers[LinkInput],
+                            &deferred)) return false;
+        batch.commands[2]=deferred.command;
+        if(!getContacts(context,contacts,&batch)) return false;
+        d6Reader.commit(deferred);
+        return true;
+    }
     bool write(NpScene& scene,PxVulkanContext& context,const PxVulkanRigidWrite& request,bool asynchronous)
     {
         if(&context!=&np.ctx || failed() || (!asynchronous && (!reader.wait() || !writer.wait()))) return false;
@@ -2994,7 +3005,7 @@ bool readScene(Dy::Context& dynamics,const NpScene& scene,PxVulkanContext& conte
                const PxVulkanContactRead& contacts,SceneReadBatch& batch)
 {
     auto& state=static_cast<SceneDynamics&>(dynamics);
-    return state.read(scene,context,rigid,&batch.commands[0]) && state.getContacts(context,contacts,&batch);
+    return state.read(scene,context,rigid,&batch.commands[0]) && state.readContactBatch(context,contacts,batch);
 }
 
 bool captureParticles(Dy::Context& dynamics,NpScene& scene,PxPBDParticleSystem* const* systems,PxU32 count,bool rigid,float dt)

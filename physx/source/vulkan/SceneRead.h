@@ -10,8 +10,11 @@ class SceneBodies;
 
 struct SceneReadBatch
 {
-    VkCommandBuffer commands[5]={};
+    VkCommandBuffer commands[6]={};
     PxU32 count=2;
+    const VkSemaphore* waits=nullptr;
+    PxU32 waitCount=0;
+    const PxVulkanD6Read* joints=nullptr;
 };
 
 class SceneReadPass : public ComputePass

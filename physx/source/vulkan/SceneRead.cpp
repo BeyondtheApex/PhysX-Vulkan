@@ -255,15 +255,15 @@ bool SceneReadPass::submitRead(VkSemaphore before,VkSemaphore after,SceneReadBat
 {
     if(!check(vkEndCommandBuffer(cmd),"end scene read") ||
        !check(vkResetFences(device,1,&fence),"reset scene read fence")) return false;
-    const VkPipelineStageFlags waitStage=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    const VkPipelineStageFlags waitStages[]={VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
     VkSubmitInfo info={};
     info.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO;
     if(batch) batch->commands[1]=cmd;
     info.commandBufferCount=batch ? batch->count : 1;
     info.pCommandBuffers=batch ? batch->commands : &cmd;
-    info.waitSemaphoreCount=before ? 1u : 0u;
-    info.pWaitSemaphores=&before;
-    info.pWaitDstStageMask=&waitStage;
+    info.waitSemaphoreCount=batch ? batch->waitCount : (before ? 1u : 0u);
+    info.pWaitSemaphores=batch ? batch->waits : &before;
+    info.pWaitDstStageMask=waitStages;
     info.signalSemaphoreCount=after ? 1u : 0u;
     info.pSignalSemaphores=&after;
     if(!check(ctx.submit(info,fence),"submit scene read")) return false;
@@ -298,13 +298,32 @@ bool physx::PxGetVulkanRigidDynamicData(PxScene& scene,PxVulkanContext& context,
 bool physx::PxReadVulkanScene(PxScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& rigid,
                               const PxVulkanContactRead& contacts,const VkCommandBuffer* after,PxU32 count)
 {
+    return PxReadVulkanSceneInputs(scene,context,rigid,contacts,nullptr,0,nullptr,after,count);
+}
+
+bool physx::PxReadVulkanSceneInputs(PxScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& rigid,
+                                   const PxVulkanContactRead& contacts,const VkSemaphore* waits,PxU32 waitCount,
+                                   const PxVulkanD6Read* joints,const VkCommandBuffer* after,PxU32 count)
+{
     auto& np=static_cast<NpScene&>(scene);
     NP_WRITE_CHECK(&np);
     Sc::Scene& sc=np.getScScene();
     if(!sc.isUsingVulkanDynamics() || np.isAPIWriteForbidden() || !np.vulkanAccessReady() ||
        rigid.wait || rigid.signal || contacts.wait || contacts.signal || rigid.statusOffset==VK_WHOLE_SIZE ||
        contacts.data==rigid.indices || contacts.data==rigid.data || count>3 || (count && !after)) return false;
+    if(waitCount>2 || (waitCount && (!waits || !waits[0])) ||
+       (waitCount==2 && (!waits[1] || waits[0]==waits[1]))) return false;
     vk::SceneReadBatch batch;
+    batch.waitCount=waitCount;
+    batch.waits=waits;
+    if(joints)
+    {
+        if(joints->signal || joints->wait || joints->statusOffset==VK_WHOLE_SIZE ||
+           joints->data==rigid.data || joints->data==rigid.indices || joints->data==contacts.data ||
+           joints->indices==rigid.data || joints->indices==rigid.indices || joints->indices==contacts.data) return false;
+        batch.joints=joints;
+        ++batch.count; // Reserve slot 2 for the D6 producer.
+    }
     for(PxU32 i=0;i<count;i++)
     {
         if(!after[i]) return false;

@@ -282,6 +282,21 @@ PX_C_EXPORT PX_PHYSX_CORE_API bool PxReadVulkanScene(
     const PxVulkanRigidRead& rigid, const PxVulkanContactRead& contacts,
     const VkCommandBuffer* after=nullptr, PxU32 count=0);
 
+// As above, with up to two distinct binary waits on the whole submission.
+// Each semaphore needs a prior signal submission on this device and must
+// have no other consumer. All requests still omit their own wait and signal.
+// Invalid host arguments leave every wait unconsumed. Once submitted, waits
+// are consumed even if a device-side status reports invalid data.
+// Optional D6 data is gathered before the tail. It requires its own status,
+// distinct input/output buffers and no request-level semaphores. Its status
+// is independent of rigid validity and the size of the contact stream.
+#define PX_VULKAN_SCENE_READ_BATCH_INPUTS 1
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxReadVulkanSceneInputs(
+    PxScene& scene, PxVulkanContext& context,
+    const PxVulkanRigidRead& rigid, const PxVulkanContactRead& contacts,
+    const VkSemaphore* waits, PxU32 waitCount, const PxVulkanD6Read* joints,
+    const VkCommandBuffer* after=nullptr, PxU32 count=0);
+
 // Same scene, buffer lifetime and binary semaphore rules as rigid reads.
 // The input contains two count-element PxU32 arrays (PxShape::getGPUIndex()
 // and number of active points per row) and count * maxPointCount PxVec4
