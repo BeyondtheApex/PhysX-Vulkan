@@ -68,6 +68,8 @@ bool writeArticulations(Dy::Context&,PxVulkanContext&,const PxVulkanArticulation
 bool readArticulations(Dy::Context&,PxVulkanContext&,const PxVulkanArticulationRead&);
 bool readD6(Dy::Context&,PxVulkanContext&,const PxVulkanD6Read&);
 bool readContacts(Dy::Context&,PxVulkanContext&,const PxVulkanContactRead&);
+struct SceneReadBatch;
+bool readScene(Dy::Context&,const NpScene&,PxVulkanContext&,const PxVulkanRigidRead&,const PxVulkanContactRead&,SceneReadBatch&);
 PxU32 shapeIndex(const Dy::Context&,const PxsShapeCore&);
 bool evaluateSDF(Dy::Context&,PxVulkanContext&,const PxVulkanSDFQuery&);
 void setD6Owner(Dy::Context&,PxU32 id,bool live);

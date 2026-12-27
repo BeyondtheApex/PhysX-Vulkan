@@ -28,7 +28,7 @@ class SceneContactRead final
         PxU64 cached=0;
         bool lastIncludeModified=true;
         explicit Pass(Context& context) : SceneReadPass(context) {}
-        bool record(const SceneContactRead&,const PxVulkanContactRead&,const Buffer&,const Buffer&,const Buffer&,PxU32);
+        bool record(const SceneContactRead&,const PxVulkanContactRead&,const Buffer&,const Buffer&,const Buffer&,PxU32,SceneReadBatch*);
     };
     SceneReadQueue<Pass> queue;
 public:
@@ -56,6 +56,6 @@ public:
     void discardImpulses(const Buffer& reports,const Buffer& impulses,const Buffer& modified);
     bool capture(IG::SimpleIslandManager&,const PartitionBucket&,PxU32 index,bool mesh,bool modified,
                  const Buffer& reports,const Buffer& impulses);
-    bool submit(const PxVulkanContactRead&,const Buffer& reports,const Buffer& impulses,const Buffer& modified,PxU32 impulseWord);
+    bool submit(const PxVulkanContactRead&,const Buffer& reports,const Buffer& impulses,const Buffer& modified,PxU32 impulseWord,SceneReadBatch* batch=nullptr);
 };
 } }

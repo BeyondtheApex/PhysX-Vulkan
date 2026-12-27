@@ -140,7 +140,7 @@ void SceneContactRead::discardImpulses(const Buffer& reports,const Buffer& impul
 }
 
 bool SceneContactRead::submit(const PxVulkanContactRead& r,const Buffer& reports,const Buffer& impulses,
-                              const Buffer& modified,PxU32 impulseWord)
+                              const Buffer& modified,PxU32 impulseWord,SceneReadBatch* batch)
 {
     static_assert(sizeof(Job)==64 && offsetof(Job,nodes)==32 && sizeof(Params)==40 &&
                   sizeof(PxContactPatch)==64 && sizeof(PxContact)==16 && sizeof(PxExtendedContact)==32 &&
@@ -154,11 +154,11 @@ bool SceneContactRead::submit(const PxVulkanContactRead& r,const Buffer& reports
     if(4+16*PxU64(count)+2*groups>limit/4) return false;
     expandDense();
     auto* pass=queue.acquire();
-    return pass && pass->record(*this,r,reports,impulses,modified,impulseWord);
+    return pass && pass->record(*this,r,reports,impulses,modified,impulseWord,batch);
 }
 
 bool SceneContactRead::Pass::record(const SceneContactRead& state,const PxVulkanContactRead& r,
-                                    const Buffer& reports,const Buffer& impulses,const Buffer& modified,PxU32 impulseWord)
+                                    const Buffer& reports,const Buffer& impulses,const Buffer& modified,PxU32 impulseWord,SceneReadBatch* batch)
 {
     const bool edited=cached!=state.revision;
     const PxU32 count=state.jobs.size(),groups=PxMax(1u,(count+127)/128);
@@ -208,7 +208,12 @@ bool SceneContactRead::Pass::record(const SceneContactRead& state,const PxVulkan
     // The submit can complete with a capacity error. Never reuse the
     // previous selection's prefixes if this request changed the mask.
     if(rebuild) cached=0;
-    if(!finishRead(r.wait,r.signal)) return false;
+    if(batch)
+    {
+        // A capacity rejection still publishes a header for the consumer.
+        if(!submitRead(VK_NULL_HANDLE,VK_NULL_HANDLE,batch) || !wait()) return false;
+    }
+    else if(!finishRead(r.wait,r.signal)) return false;
     lastIncludeModified=r.includeModified;
     cached=state.revision;
     return true;

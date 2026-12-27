@@ -8,6 +8,12 @@ class NpScene;
 namespace vk {
 class SceneBodies;
 
+struct SceneReadBatch
+{
+    VkCommandBuffer commands[5]={};
+    PxU32 count=2;
+};
+
 class SceneReadPass : public ComputePass
 {
     bool pending=false;
@@ -16,7 +22,8 @@ protected:
     explicit SceneReadPass(Context& context) : ComputePass(context) {}
     ~SceneReadPass();
     bool reserve(PxU32 required,PxU32 keep);
-    bool submitRead(VkSemaphore before,VkSemaphore after);
+    bool deferRead(VkCommandBuffer& target);
+    bool submitRead(VkSemaphore before,VkSemaphore after,SceneReadBatch* batch=nullptr);
     bool inFlight() const { return pending && vkGetFenceStatus(device,fence)==VK_NOT_READY; }
     bool submitAndWait(VkSemaphore before,VkSemaphore after) { return submitRead(before,after) && wait(); }
     bool finishRead(VkSemaphore before,VkSemaphore after);
@@ -106,16 +113,16 @@ class SceneRigidPass : public SceneReadPass
     struct Motion final : SceneReadPass, PxUserAllocated
     {
         explicit Motion(Context& context) : SceneReadPass(context) {}
-        template<class R> bool record(const Buffer&,const R&,PxU32 nodes,bool writing);
+        template<class R> bool record(const Buffer&,const R&,PxU32 nodes,bool writing,VkCommandBuffer* deferred);
     };
     Motion* motion=nullptr;
 protected:
     explicit SceneRigidPass(Context& context) : SceneReadPass(context) {}
     ~SceneRigidPass() { PX_DELETE(motion); }
-    template<class R> bool submitMotion(const Buffer& resident,const R& r,PxU32 nodes,bool writing)
+    template<class R> bool submitMotion(const Buffer& resident,const R& r,PxU32 nodes,bool writing,VkCommandBuffer* deferred=nullptr)
     {
         if(!motion) motion=PX_NEW(Motion)(ctx);
-        return motion && motion->record(resident,r,nodes,writing);
+        return motion && motion->record(resident,r,nodes,writing,deferred);
     }
 public:
     bool busy() const { return (motion && motion->busy()) || SceneReadPass::busy(); }
@@ -133,7 +140,7 @@ class SceneReadSlot final : public SceneRigidPass
     bool init();
 public:
     explicit SceneReadSlot(Context& context) : SceneRigidPass(context) {}
-    bool record(const NpScene&,const SceneBodies&,const PxVulkanRigidRead&,bool reportsReady,PxU32 nodes);
+    bool record(const NpScene&,const SceneBodies&,const PxVulkanRigidRead&,bool reportsReady,PxU32 nodes,VkCommandBuffer* deferred=nullptr);
 };
 
 // A read references the shared resident state and a private snapshot of
@@ -153,6 +160,6 @@ public:
         published=false;
         return blocking.wait(block);
     }
-    bool submit(const NpScene&,const SceneBodies&,const PxVulkanRigidRead&,bool reportsReady,PxU32 nodes);
+    bool submit(const NpScene&,const SceneBodies&,const PxVulkanRigidRead&,bool reportsReady,PxU32 nodes,VkCommandBuffer* deferred=nullptr);
 };
 } }

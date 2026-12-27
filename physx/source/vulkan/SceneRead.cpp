@@ -138,20 +138,20 @@ bool SceneReadSlot::snapshot(const NpScene& scene,const SceneBodies& bodies,cons
 }
 
 bool SceneRead::submit(const NpScene& scene,const SceneBodies& bodies,const PxVulkanRigidRead& r,
-                       bool reportsReady,PxU32 nodes)
+                       bool reportsReady,PxU32 nodes,VkCommandBuffer* deferred)
 {
     if(!validRequest(r,ctx.properties.limits.maxStorageBufferRange,scene.getFlagsFast() & PxSceneFlag::eENABLE_BODY_ACCELERATIONS))
         return false;
     // Reuse the ordinary slot after the next solve drains earlier readers.
     // Split only blocking requests racing the same step's publication.
     auto* slot=!r.signal && published ? blocking.acquire() : acquire();
-    if(!slot || !slot->record(scene,bodies,r,reportsReady,nodes)) return false;
+    if(!slot || !slot->record(scene,bodies,r,reportsReady,nodes,deferred)) return false;
     if(r.signal) published=true;
     return true;
 }
 
 bool SceneReadSlot::record(const NpScene& scene,const SceneBodies& bodies,const PxVulkanRigidRead& r,
-                           bool reportsReady,PxU32 nodes)
+                           bool reportsReady,PxU32 nodes,VkCommandBuffer* deferred)
 {
     Params p={};
     p.nodes=nodes;
@@ -165,7 +165,7 @@ bool SceneReadSlot::record(const NpScene& scene,const SceneBodies& bodies,const 
     if(p.offsets[3]==PX_MAX_U32 && p.offsets[4]==PX_MAX_U32 &&
        nodes==scene.getVulkanDynamics().size() && bodies.denseResident(nodes))
     {
-        if(r.signal) return submitMotion(bodies.scene(),r,nodes,false);
+        if(r.signal || deferred) return submitMotion(bodies.scene(),r,nodes,false,deferred);
         p.dense=1;
         if(!reserve(1,0)) return false;
         *static_cast<PxU32*>(packet.mapped)=0;
@@ -189,13 +189,13 @@ bool SceneReadSlot::record(const NpScene& scene,const SceneBodies& bodies,const 
         vkCmdDispatch(cmd,width,height,1);
         order(cmd,compute,p.stage ? all : compute);
     }
-    return finishRead(r.wait,r.signal);
+    return deferred ? deferRead(*deferred) : finishRead(r.wait,r.signal);
 }
 
 // The read and write queues use distinct slots and scratch storage.
 // Context::Program shares one compiled motion pipeline between both.
 template<class R>
-bool SceneRigidPass::Motion::record(const Buffer& resident,const R& r,PxU32 nodes,bool writing)
+bool SceneRigidPass::Motion::record(const Buffer& resident,const R& r,PxU32 nodes,bool writing,VkCommandBuffer* deferred)
 {
     struct Params
     {
@@ -237,20 +237,30 @@ bool SceneRigidPass::Motion::record(const Buffer& resident,const R& r,PxU32 node
         vkCmdDispatch(cmd,width,height,1);
         order(cmd,compute,p.stage ? all : compute);
     }
-    return submitRead(r.wait,r.signal);
+    return deferred ? deferRead(*deferred) : submitRead(r.wait,r.signal);
 }
 
-template bool SceneRigidPass::Motion::record(const Buffer&,const PxVulkanRigidWrite&,PxU32,bool);
+template bool SceneRigidPass::Motion::record(const Buffer&,const PxVulkanRigidWrite&,PxU32,bool,VkCommandBuffer*);
 
-bool SceneReadPass::submitRead(VkSemaphore before,VkSemaphore after)
+// The batch owns no pending work until the contact command commits it.
+// The scene stays locked through submission and the final fence wait.
+bool SceneReadPass::deferRead(VkCommandBuffer& target)
+{
+    if(!check(vkEndCommandBuffer(cmd),"end deferred scene read")) return false;
+    target=cmd;
+    return true;
+}
+
+bool SceneReadPass::submitRead(VkSemaphore before,VkSemaphore after,SceneReadBatch* batch)
 {
     if(!check(vkEndCommandBuffer(cmd),"end scene read") ||
        !check(vkResetFences(device,1,&fence),"reset scene read fence")) return false;
     const VkPipelineStageFlags waitStage=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     VkSubmitInfo info={};
     info.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    info.commandBufferCount=1;
-    info.pCommandBuffers=&cmd;
+    if(batch) batch->commands[1]=cmd;
+    info.commandBufferCount=batch ? batch->count : 1;
+    info.pCommandBuffers=batch ? batch->commands : &cmd;
     info.waitSemaphoreCount=before ? 1u : 0u;
     info.pWaitSemaphores=&before;
     info.pWaitDstStageMask=&waitStage;
@@ -283,4 +293,23 @@ bool physx::PxGetVulkanRigidDynamicData(PxScene& scene,PxVulkanContext& context,
     if(!sc.isUsingVulkanDynamics() || np.isAPIWriteForbidden() ||
        !np.vulkanAccessReady()) return false;
     return vk::readDynamics(*sc.getDynamicsContext(),np,context,request);
+}
+
+bool physx::PxReadVulkanScene(PxScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& rigid,
+                              const PxVulkanContactRead& contacts,const VkCommandBuffer* after,PxU32 count)
+{
+    auto& np=static_cast<NpScene&>(scene);
+    NP_WRITE_CHECK(&np);
+    Sc::Scene& sc=np.getScScene();
+    if(!sc.isUsingVulkanDynamics() || np.isAPIWriteForbidden() || !np.vulkanAccessReady() ||
+       rigid.wait || rigid.signal || contacts.wait || contacts.signal || rigid.statusOffset==VK_WHOLE_SIZE ||
+       contacts.data==rigid.indices || contacts.data==rigid.data || count>3 || (count && !after)) return false;
+    vk::SceneReadBatch batch;
+    for(PxU32 i=0;i<count;i++)
+    {
+        if(!after[i]) return false;
+        for(PxU32 j=0;j<i;j++) if(after[i]==after[j]) return false;
+        batch.commands[batch.count++]=after[i];
+    }
+    return vk::readScene(*sc.getDynamicsContext(),np,context,rigid,contacts,batch);
 }

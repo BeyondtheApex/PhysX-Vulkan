@@ -418,11 +418,11 @@ public:
     void setSimulationController(PxsSimulationController* c) override { mSimulationController=c; }
     PxSolverType::Enum getSolverType() const override { return pgs ? PxSolverType::ePGS : PxSolverType::eTGS; }
     void mergeResults() override {}
-    bool read(const NpScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& request)
+    bool read(const NpScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& request,VkCommandBuffer* deferred=nullptr)
     {
         if(&context!=&np.ctx || failed()) return false;
         sceneBodies.restoreMotion();
-        return reader.submit(scene,sceneBodies,request,reportsReady,mIslandManager.getAccurateIslandSim().getNbNodes());
+        return reader.submit(scene,sceneBodies,request,reportsReady,mIslandManager.getAccurateIslandSim().getNbNodes(),deferred);
     }
     // PxvSimStats is reset at beginUpdate. The public demand counters
     // instead describe the entire lifetime of this scene.
@@ -534,14 +534,14 @@ public:
     {
         if(!d6Reader.setOwner(id,live)) fail("D6 identity table",id);
     }
-    bool getContacts(PxVulkanContext& context,const PxVulkanContactRead& request)
+    bool getContacts(PxVulkanContext& context,const PxVulkanContactRead& request,SceneReadBatch* batch=nullptr)
     {
         // A frame without a solve still has contacts but zero impulses.
         // The buffers are pinned until nextFrame() retires every read.
         const bool resident=deviceForceWord!=PX_MAX_U32 && !femOverflow;
         return &context==&np.ctx && !failed() &&
                contactReader.submit(request,buffers[deviceContacts?DeviceReports:Reports],
-                                    buffers[resident?OldCache:Impulses],modify.reports(),resident?deviceForceWord:0);
+                                    buffers[resident?OldCache:Impulses],modify.reports(),resident?deviceForceWord:0,batch);
     }
     bool getD6(PxVulkanContext& context,const PxVulkanD6Read& request)
     {
@@ -2988,6 +2988,13 @@ bool evaluateSDF(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanSD
 bool readContacts(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanContactRead& request)
 {
     return static_cast<SceneDynamics&>(dynamics).getContacts(context,request);
+}
+
+bool readScene(Dy::Context& dynamics,const NpScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& rigid,
+               const PxVulkanContactRead& contacts,SceneReadBatch& batch)
+{
+    auto& state=static_cast<SceneDynamics&>(dynamics);
+    return state.read(scene,context,rigid,&batch.commands[0]) && state.getContacts(context,contacts,&batch);
 }
 
 bool captureParticles(Dy::Context& dynamics,NpScene& scene,PxPBDParticleSystem* const* systems,PxU32 count,bool rigid,float dt)
