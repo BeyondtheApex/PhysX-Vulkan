@@ -771,7 +771,9 @@ struct SceneSurfaces::Group : PxUserAllocated
             surfaceSync(cmd);
         }
         else if(tgs || i==0) collision.update();
-        if(!collision.solve(substeps)) return false;
+        // A lone surface with self collision disabled rejects every VT and
+        // EE pair. Keep refresh, bounds checks and rigid-capacity accounting.
+        if((frames.size()!=1 || frames[0]->collide) && !collision.solve(substeps)) return false;
         surfaceSync(cmd);
         for(auto* f:frames) copy(cmd,*f,false);
         for(auto* f:frames) if(!f->solver->simulation.energy()) return false;
