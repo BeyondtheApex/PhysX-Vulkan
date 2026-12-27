@@ -38,7 +38,7 @@ bool SurfaceSimulation::build(VkCommandBuffer cmd,PxU32 n,const SurfaceTopology&
        !model.create(ctx,bytes,false) || !upload.create(ctx,bytes,true) ||
        !single.build(ctx,cmd,n,data.membrane) || !combined.build(ctx,cmd,n,data.shared) ||
        !extra.build(ctx,cmd,n,data.bending) || (single.active() && !membrane.init()) ||
-       (combined.active() && !shared.init()) || (extra.active() && !bending.init())) return false;
+       (combined.active() && !shared.init(&combined.plan)) || (extra.active() && !bending.init(&extra.plan))) return false;
     std::memcpy(upload.mapped,data.damping.begin(),size_t(bytes));
     const VkBufferCopy copy={0,0,bytes};
     vkCmdCopyBuffer(cmd,upload.handle,model.handle,1,&copy);
@@ -101,10 +101,8 @@ bool SurfaceSimulation::begin(NpDeformableSurface& actor,VkCommandBuffer cmd,con
 bool SurfaceSimulation::energy()
 {
     for(auto end:single.ends) if(!membrane.partition(end)) return false;
-    for(auto end:combined.ends) if(!shared.partition(end)) return false;
-    if(combined.active() && !shared.average()) return false;
-    for(auto end:extra.ends) if(!bending.partition(end)) return false;
-    if(extra.active() && !bending.average()) return false;
+    if(combined.active() && !shared.solve()) return false;
+    if(extra.active() && !bending.solve()) return false;
     return true;
 }
 bool SurfaceSimulation::iterate(VkCommandBuffer cmd,const SurfaceTime& time,PxU32 iterations,PxU32 updates,

@@ -161,10 +161,10 @@ function(px_compile_compute name)
     if(name MATCHES "^(SurfaceSelf|SurfaceContact)$")
         list(APPEND includes "${_vk_src}/SurfaceDistance.slangh")
     endif()
-    if(name MATCHES "^(SurfaceShell|SurfaceMembrane)$")
+    if(name MATCHES "^(SurfaceShell(Local)?|SurfaceMembrane)$")
         list(APPEND includes "${_vk_src}/SurfaceMembrane.slangh")
     endif()
-    if(name MATCHES "^(SDFBuilder|SurfaceShell|SurfaceMembrane|SurfaceDamping|SurfaceContact|SurfaceSelf|VolumeTetPairs|VolumeAnchors|VolumeSelf|VolumeResponse|VolumeRigid|VolumeSolve|VolumeDynamic|VolumeCore|VolumeSphere|VolumeCapsule|VolumeBox|VolumeHull|VolumeTerrain|VolumeSdf|VolumePair)$")
+    if(name MATCHES "^(SDFBuilder|SurfaceShell(Local)?|SurfaceMembrane|SurfaceDamping|SurfaceContact|SurfaceSelf|VolumeTetPairs|VolumeAnchors|VolumeSelf|VolumeResponse|VolumeRigid|VolumeSolve|VolumeDynamic|VolumeCore|VolumeSphere|VolumeCapsule|VolumeBox|VolumeHull|VolumeTerrain|VolumeSdf|VolumePair)$")
         list(APPEND includes "${_vk_src}/VolumeGeometry.slangh")
     endif()
     if(name MATCHES "^(VolumeRigid|VolumeSolve|VolumeDynamic|VolumeCore|VolumeSphere|VolumeCapsule|VolumeBox|VolumeHull|VolumeTerrain|VolumeSdf)$")
@@ -224,14 +224,18 @@ function(px_compile_compute name)
     if(name STREQUAL "VolumeElastic")
         list(APPEND includes "${_vk_src}/VolumeVoxel.slangh")
     endif()
+    set(source "${_vk_src}/${name}.slang")
+    if(name STREQUAL "SurfaceShellLocal")
+        set(source "${_vk_src}/SurfaceShell.slang")
+    endif()
     set(spv "${_vk_gen}/${name}.spv")
     set(header "${_vk_gen}/${name}.inl")
     add_custom_command(OUTPUT "${header}" BYPRODUCTS "${spv}"
-        COMMAND "${PX_SLANGC}" "${_vk_src}/${name}.slang" -entry main -stage compute
+        COMMAND "${PX_SLANGC}" "${source}" -entry main -stage compute
             -target spirv -profile spirv_1_5 -fp-mode precise ${ARGN} -o "${spv}"
         COMMAND "${PX_SPIRV_VAL}" --target-env vulkan1.2 "${spv}"
         COMMAND "${CMAKE_COMMAND}" "-DINPUT=${spv}" "-DOUTPUT=${header}" -P "${_vk_src}/Embed.cmake"
-        DEPENDS "${_vk_src}/${name}.slang" ${includes} "${_vk_src}/Embed.cmake" "${PX_SLANGC}" "${PX_SPIRV_VAL}"
+        DEPENDS "${source}" ${includes} "${_vk_src}/Embed.cmake" "${PX_SLANGC}" "${PX_SPIRV_VAL}"
         VERBATIM)
     add_custom_target(PhysXVulkan${name} DEPENDS "${header}")
     add_dependencies(PhysX PhysXVulkan${name})
@@ -339,6 +343,7 @@ px_compile_compute(VolumeSdf -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gp
 px_compile_compute(VolumeStress -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(SurfaceMembrane -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(SurfaceShell -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
+px_compile_compute(SurfaceShellLocal -DPX_SHELL_LOCAL -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 target_sources(PhysX PRIVATE "${_vk_src}/SurfaceActor.cpp" "${_vk_src}/SurfaceSimulation.cpp" "${_vk_src}/SurfaceTopology.cpp" "${_vk_src}/SceneSurfaces.cpp" "${_vk_src}/SurfacePlan.cpp" "${_vk_src}/SurfaceMembrane.cpp" "${_vk_src}/SurfaceShell.cpp")
 px_compile_compute(SurfaceMotion -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
 px_compile_compute(VolumeParticleFind -emit-spirv-via-glsl -capability GLSL_400+GL_ARB_gpu_shader5)
