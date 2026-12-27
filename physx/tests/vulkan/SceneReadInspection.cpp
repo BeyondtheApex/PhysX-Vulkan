@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
+#include <exception>
+#include <thread>
 
 namespace {
 using namespace physx;
@@ -184,8 +186,16 @@ bool run() {
     return stable;
 }
 #include "SceneReadBatch.h"
+#include "SceneBufferReuse.h"
 }
 int main(int argc,char** argv) try {
+    if(argc==2 && !std::strcmp(argv[1],"--reuse")) {
+        regressionDevice::config.enableValidation=true;
+        testReuse();
+        check(!errors.failed && !allocations.total.load(),"SDK lifetime or validation");
+        std::puts("PASS scene buffer reuse");
+        return 0;
+    }
     if(argc==2 && !std::strcmp(argv[1],"--batch")) {
         regressionDevice::config.enableValidation=true;
         testBatch();

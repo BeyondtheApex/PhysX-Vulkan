@@ -3,6 +3,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$Build,
     [Parameter(Mandatory=$true)][string]$Output,
+    [switch]$Reuse,
     [switch]$Batch,
     [switch]$Timing
 )
@@ -28,7 +29,7 @@ $priorLayers=$env:VK_ADD_LAYER_PATH
 try {
     $env:PATH="$bin;$priorPath"
     $env:VK_ADD_LAYER_PATH="$env:VULKAN_SDK/Bin"
-    $mode=if($Batch){'--batch'}elseif($Timing){'--timing'}else{'--validate'}
+    $mode=if($Reuse){'--reuse'}elseif($Batch){'--batch'}elseif($Timing){'--timing'}else{'--validate'}
     & "$stem.exe" $mode *> "$stem.log"
     if ($LASTEXITCODE) {
         Get-Content "$stem.log" -Tail 20
