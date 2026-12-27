@@ -142,8 +142,12 @@ bool SceneRead::submit(const NpScene& scene,const SceneBodies& bodies,const PxVu
 {
     if(!validRequest(r,ctx.properties.limits.maxStorageBufferRange,scene.getFlagsFast() & PxSceneFlag::eENABLE_BODY_ACCELERATIONS))
         return false;
-    auto* slot=acquire();
-    return slot && slot->record(scene,bodies,r,reportsReady,nodes);
+    // Reuse the ordinary slot after the next solve drains earlier readers.
+    // Split only blocking requests racing the same step's publication.
+    auto* slot=!r.signal && published ? blocking.acquire() : acquire();
+    if(!slot || !slot->record(scene,bodies,r,reportsReady,nodes)) return false;
+    if(r.signal) published=true;
+    return true;
 }
 
 bool SceneReadSlot::record(const NpScene& scene,const SceneBodies& bodies,const PxVulkanRigidRead& r,

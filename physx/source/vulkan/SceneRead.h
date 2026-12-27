@@ -140,8 +140,19 @@ public:
 // SDK edits. Wait for those readers before replacing the resident storage.
 class SceneRead final : public SceneReadQueue<SceneReadSlot>
 {
+    // A blocking inspection immediately following a signaled publication
+    // must not displace its command buffers. Keep one lazy inspection slot.
+    // Signaled bursts retain the original queue and retirement policy.
+    SceneReadQueue<SceneReadSlot> blocking;
+    bool published=false;
 public:
-    explicit SceneRead(Context& context) : SceneReadQueue(context) {}
+    explicit SceneRead(Context& context) : SceneReadQueue(context),blocking(context) {}
+    bool wait(bool block=true)
+    {
+        if(!SceneReadQueue::wait(block)) return false;
+        published=false;
+        return blocking.wait(block);
+    }
     bool submit(const NpScene&,const SceneBodies&,const PxVulkanRigidRead&,bool reportsReady,PxU32 nodes);
 };
 } }
