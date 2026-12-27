@@ -288,6 +288,11 @@ private:
 				MeshDeletionListener					mDeletionMeshListener;
 				bool									mDeletionListenersExist;
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+				// Serialize scene construction, destruction and profiler setup.
+				// Order: lifecycle, then scene/material registry, never the reverse.
+				PxMutex									mSceneLifecycleMutex;
+#endif
 				PxMutex									mSceneAndMaterialMutex;
 				// guarantees thread safety for API calls related to scene and material containers
 				// For example:
