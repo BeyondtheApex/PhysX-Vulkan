@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneParticles.h"
+#include "SceneSurfaces.h"
 #include "foundation/PxSort.h"
 #include "ConvexHull.h"
 #include "SceneMeshes.h"
@@ -554,9 +555,10 @@ bool SceneParticles::begin(ComputePass& owner,const Buffer& status)
 }
 
 bool SceneParticles::predict(ComputePass& owner,const Buffer& leaves,const Buffer& status,const PxVec3& gravity,
-                             float dt,bool tgs,bool substeps)
+                             float dt,bool tgs,bool substeps,SceneSurfaces* surface)
 {
     if(!configure(status,gravity,dt,tgs,substeps) || !begin(owner,status)) return false;
+    if(surface && !surface->recordSweep(owner.cmd)) return false;
     predicted=true;
     for(const auto& entry:entries)
     {
@@ -575,7 +577,7 @@ bool SceneParticles::predict(ComputePass& owner,const Buffer& leaves,const Buffe
         }
     }
     particleEventBarrier(owner.cmd);
-    if(!owner.finish() || *static_cast<const PxU32*>(status.mapped)) return false;
+    if(!owner.finish() || (surface && !surface->finishSweep()) || *static_cast<const PxU32*>(status.mapped)) return false;
     for(PxU32 i=0;i<saved.size();++i) systems[i]->previous=saved[i];
     const auto* words=static_cast<const PxU32*>(leaves.mapped);
     for(auto* s:systems)

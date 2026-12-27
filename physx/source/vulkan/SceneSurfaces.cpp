@@ -10,6 +10,7 @@
 #include "SurfaceLinks.h"
 #include "DeformableMaterials.h"
 #include "NpDeformableSurface.h"
+#include "NpPBDParticleSystem.h"
 #include "NpScene.h"
 #include "NpShape.h"
 #include "ScGpuActorSim.h"
@@ -279,7 +280,7 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         filterOwner=nullptr;
         return true;
     }
-    bool prepare(NpScene& scene,SceneSurfaces& owner,bool tgs,float dt)
+    bool prepare(NpScene& scene,SceneSurfaces& owner,bool tgs,float dt,bool share=false)
     {
         const auto& core=actor.getCore().getCore();
         PxShape& shape=*actor.getShape();
@@ -321,14 +322,25 @@ struct SceneSurfaces::Frame : public PxUserAllocated
         // defers refitting until the solver requests a contact update.
         // Use the last published root (the cooked bounds on insertion).
         if(tgs) return state.element->update(state.bounds,time.offset);
-        if(!pass.begin() || !gather(pass.cmd) ||
-           !solver->simulation.integrator().sweep(pass.cmd,time,work,control)) return false;
-        const VkBufferCopy copy[]={{0,0,32},{68ull+8ull*time.n,32,24}};
-        vkCmdCopyBuffer(pass.cmd,control.handle,report.handle,2,copy);
-        if(!pass.finish()) return false;
+        // A steady, isolated PGS surface and its particle partner can
+        // predict independently. No callbacks, edits or topology changes
+        // may observe a different order before both bounds are available.
+        if(share && initialized && !resetHistory && !rebuilt && !mask && !state.wakeDirty)
+        {
+            owner.deferredSweep=this;
+            return true;
+        }
+        if(!pass.begin() || !recordSweep(pass.cmd) || !pass.finish()) return false;
         PxU32 error=0;
         gathered=check(error);
         return gathered && (grouped || updateBounds(updates));
+    }
+    bool recordSweep(VkCommandBuffer cmd)
+    {
+        if(!gather(cmd) || !solver->simulation.integrator().sweep(cmd,time,work,control)) return false;
+        const VkBufferCopy copy[]={{0,0,32},{68ull+8ull*time.n,32,24}};
+        vkCmdCopyBuffer(cmd,control.handle,report.handle,2,copy);
+        return true;
     }
     bool updateBounds(PxU32 frequency)
     {
@@ -574,9 +586,20 @@ struct SceneSurfaces::Group : PxUserAllocated
         updates=substeps=iterations=0;
         offset=0;
         bool rebuild=!pool,reset=false,adaptive=false;
+        bool share=false;
+        if(!tgs && pool && members.size()==1 && !scene.getNbDeformableVolumes() &&
+           scene.getFlags().isSet(PxSceneFlag::eENABLE_DIRECT_GPU_API) && scene.getNbPBDParticleSystems()==1)
+        {
+            PxPBDParticleSystem* partner=nullptr;
+            if(scene.getPBDParticleSystems(&partner,1)==1)
+            {
+                const auto& state=static_cast<NpPBDParticleSystem*>(partner)->vulkan();
+                share=!state.callback && state.bindings.size()!=0;
+            }
+        }
         for(auto* f:frames)
         {
-            if(!f->prepare(scene,owner,tgs,dt)) return false;
+            if(!f->prepare(scene,owner,tgs,dt,share)) return false;
             iterations=PxMax(iterations,f->iterations);
             substeps=PxMax(substeps,f->substeps);
             updates=PxMax(updates,f->updates);
@@ -586,7 +609,7 @@ struct SceneSurfaces::Group : PxUserAllocated
             offset=PxMax(offset,f->time.offset);
         }
         if(adaptive) updates=0;
-        if(!tgs) for(auto* f:frames) if(!f->updateBounds(updates)) return false;
+        if(!tgs && !owner.deferredSweep) for(auto* f:frames) if(!f->updateBounds(updates)) return false;
         if(rebuild)
         {
             SurfacePool* next=PX_NEW(SurfacePool)(pass.ctx);
@@ -855,6 +878,7 @@ struct SceneSurfaces::Group : PxUserAllocated
 SceneSurfaces::~SceneSurfaces() { PX_DELETE(bridge); PX_DELETE(group); PX_DELETE(frame); }
 void SceneSurfaces::remove(NpDeformableSurface& actor)
 {
+    deferredSweep=nullptr;
     if(group)
     {
         for(PxU32 i=0;i<group->members.size();++i)
@@ -873,6 +897,7 @@ void SceneSurfaces::remove(NpDeformableSurface& actor)
 }
 bool SceneSurfaces::capture(NpScene& scene,NpDeformableSurface& actor,bool tgs,float dt,bool dynamicBodies)
 {
+    deferredSweep=nullptr;
     dynamic=dynamicBodies;
     auto& state=actor.vulkan();
     if(!state.vertices || state.initialized!=PxU32(Field::eALL))
@@ -912,6 +937,18 @@ bool SceneSurfaces::capture(NpScene& scene,NpDeformableSurface& actor,bool tgs,f
     }
     return &frame->actor==&actor && frame->select(scene,*this) &&
            (!frame->active || frame->prepare(scene,*this,tgs,dt));
+}
+bool SceneSurfaces::recordSweep(VkCommandBuffer cmd)
+{
+    return deferredSweep && deferredSweep->recordSweep(cmd);
+}
+bool SceneSurfaces::finishSweep()
+{
+    auto* f=deferredSweep;
+    deferredSweep=nullptr;
+    PxU32 error=0;
+    f->gathered=f->check(error);
+    return f->gathered && f->updateBounds(group->updates);
 }
 bool SceneSurfaces::active() const
 {

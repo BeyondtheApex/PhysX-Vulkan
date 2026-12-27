@@ -472,10 +472,11 @@ public:
     }
     bool predictParticles(float dt,const PxVec3& gravity)
     {
-        if(!particles.needsPrediction) return true;
+        if(!particles.needsPrediction) return !surfaces.hasSweep();
         if(!ready) ready=np.init() && solver.init() && sceneBodies.init();
         if(!ready || !reserve(ParticleLeaves,64ull*particles.systems.size(),true) || !reserve(ParticleStatus,4,true) ||
-           !particles.predict(solver,buffers[ParticleLeaves],buffers[ParticleStatus],gravity,dt,!pgs,substeps))
+           !particles.predict(solver,buffers[ParticleLeaves],buffers[ParticleStatus],gravity,dt,!pgs,substeps,
+                              surfaces.hasSweep()?&surfaces:nullptr))
         {
             particles.cancel();
             PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"Vulkan particle prediction failed before broad phase.");
