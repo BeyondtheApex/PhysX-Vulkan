@@ -183,8 +183,16 @@ bool run() {
     }
     return stable;
 }
+#include "SceneReadBatch.h"
 }
 int main(int argc,char** argv) try {
+    if(argc==2 && !std::strcmp(argv[1],"--batch")) {
+        regressionDevice::config.enableValidation=true;
+        testBatch();
+        check(!errors.failed && !allocations.total.load(),"SDK lifetime or validation");
+        std::puts("PASS scene batch");
+        return 0;
+    }
     if(argc!=2 || (std::strcmp(argv[1],"--validate") && std::strcmp(argv[1],"--timing"))) return 1;
     regressionDevice::config.enableValidation=!std::strcmp(argv[1],"--validate");
     const bool stable=run();
