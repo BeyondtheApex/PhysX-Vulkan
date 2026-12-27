@@ -281,7 +281,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
             VkDeviceSize minimum=0;
             switch(id)
             {
-                case Cache: minimum=49152; break;
+                case Cache: case OldCache: minimum=49152; break;
                 case Rows: minimum=32768; break;
                 case Velocities: minimum=16384; break;
                 case JointInput: case Source: minimum=8192; break;
@@ -2138,6 +2138,10 @@ bool SceneDynamics::solve()
        !reserve(Velocities,(output+3*PxU64(total))*16) || !reserve(Refs,spans*4) ||
        !reserve(Active,(PxU64(total)+p.articulations)*((p.slabs+31)/32)*4) || !reserve(Bodies,PxU64(total)*sizeof(TgsBodyData)) ||
        (solving && (forceOffset+forceBytes>limit || !reserve(Cache,forceOffset+forceBytes)))) return false;
+    // The first publication swaps the two contact history buffers. Never
+    // replace a live history, including when a scene later changes size.
+    if(solving && sceneBodies.deviceMotion() && !buffers[OldCache].handle &&
+       forceOffset+forceBytes<=32768 && !reserve(OldCache,forceOffset+forceBytes)) return false;
     FrameStream frame={sceneBodies.scene(),buffers[Source],capacity,mDt,substeps,mEnableStabilization,true,
                              reportAccelerations,pgs,frictionEveryIteration,nullptr,true,
                              pgs && !entries && !trees && !mixed && !particles.systems.size() &&
