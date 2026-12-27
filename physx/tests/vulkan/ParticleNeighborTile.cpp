@@ -2,22 +2,10 @@
 // CPU comparison for both Vulkan neighbor shaders. No reference capture or
 // CUDA installation is needed. The SDK test script passes both build paths.
 #include "ParticlePredict.h"
-#include "RegressionDevice.h"
-#include "extensions/PxDefaultAllocator.h"
-#include "foundation/PxErrorCallback.h"
-#include "foundation/PxPhysicsVersion.h"
-#include <algorithm>
-#include <array>
-#include <cmath>
-#include <cstdio>
-#include <cstring>
-#include <fstream>
-#include <random>
-#include <stdexcept>
-#include <string>
-#include <vector>
+#include "ParticleCompare.h"
 
 namespace {
+using namespace particleCompare;
 using Predict=physx::vk::ParticlePredict;
 static_assert(Predict::useTiledNeighbors(1,8));
 static_assert(Predict::useTiledNeighbors(414,96));
@@ -25,186 +13,18 @@ static_assert(Predict::useTiledNeighbors(1024,8));
 static_assert(!Predict::useTiledNeighbors(1025,96));
 static_assert(!Predict::useTiledNeighbors(1024,7));
 static_assert(!Predict::useTiledNeighbors(8192,1));
-struct Errors : physx::PxErrorCallback {
-    bool failed=false;
-    void reportError(physx::PxErrorCode::Enum,const char* text,const char*,int) override {
-        std::fprintf(stderr,"%s\n",text);
-        failed=true;
-    }
-} errors;
-void check(bool ok,const char* message) {
-    if(!ok) throw std::runtime_error(message);
-}
-void vk(VkResult result,const char* message) {
-    check(result==VK_SUCCESS,message);
-}
-struct TestDevice {
-    physx::PxDefaultAllocator alloc;
-    physx::PxFoundation* foundation=nullptr;
-    physx::PxVulkanContext* ctx=nullptr;
-    physx::PxVulkanDevice borrowed{};
-    VkQueue queue{};
-    void init() {
-        foundation=PxCreateFoundation(PX_PHYSICS_VERSION,alloc,errors);
-        check(foundation!=nullptr,"foundation");
-        regressionDevice::config.enableValidation=true;
-        ctx=physx::PxCreateVulkanContext(*foundation,regressionDevice::config);
-        check(ctx!=nullptr,"context");
-        regressionDevice::report(*ctx);
-        borrowed=physx::PxGetVulkanDevice(*ctx);
-        vkGetDeviceQueue(borrowed.device,borrowed.queueFamily,0,&queue);
-    }
-    ~TestDevice(){
-        if(ctx)ctx->release();
-        if(foundation)foundation->release();
-    }
-};
-using U=uint32_t;
-using Words=std::vector<U>;
 struct Push {
     U capacity,width,x,y,z,limit,rest;
     float cell,solid;
     U implicit;
+    static VkDeviceSize bytes(U i){return i==0?1024*1024:i==1?32768:i==2?256:3*1024*1024;}
+    void dispatch(VkCommandBuffer cmd,VkPipelineLayout layout,U k)const {
+        vkCmdPushConstants(cmd,layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Push),this);
+        vkCmdDispatch(cmd,k?capacity:(capacity+127)/128,1,1);
+    }
 };
 static_assert(sizeof(Push)==40);
-constexpr U guard=0x654321AB;
-constexpr U streams=5;
-struct Gpu {
-    TestDevice host;
-    physx::PxVulkanDevice& d=host.borrowed;
-    VkDevice dev{};
-    VkBuffer buf[streams]{};
-    VkDeviceMemory mem[streams]{};
-    U* ptr[streams]{};
-    VkDescriptorSetLayout setLayout{};
-    VkPipelineLayout layout{};
-    VkDescriptorSet sets[2]{};
-    VkDescriptorPool pool{};
-    VkCommandPool cmdPool{};
-    VkCommandBuffer cmd{};
-    VkFence fence{};
-    VkPipeline pipe[2]{};
-    void init(const char* base,const char* test) {
-        host.init();
-        dev=d.device;
-        VkCommandPoolCreateInfo cp{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-        cp.queueFamilyIndex=d.queueFamily;
-        vk(vkCreateCommandPool(dev,&cp,0,&cmdPool),"cmd pool");
-        VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        ca.commandPool=cmdPool;ca.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;ca.commandBufferCount=1;
-        vk(vkAllocateCommandBuffers(dev,&ca,&cmd),"cmd");
-        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        vk(vkCreateFence(dev,&fi,0,&fence),"fence");
-        VkDescriptorSetLayoutBinding bindings[4]{};
-        for(U i=0;i<4;i++)bindings[i]={i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,nullptr};
-        VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        ci.bindingCount=4;ci.pBindings=bindings;
-        vk(vkCreateDescriptorSetLayout(dev,&ci,0,&setLayout),"set layout");
-        VkDescriptorPoolSize sizes{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,8};
-        VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pi.poolSizeCount=1;pi.pPoolSizes=&sizes;pi.maxSets=2;
-        vk(vkCreateDescriptorPool(dev,&pi,0,&pool),"descriptor pool");
-        VkDescriptorSetLayout layouts[2]={setLayout,setLayout};
-        VkDescriptorSetAllocateInfo sa{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        sa.descriptorPool=pool;sa.descriptorSetCount=2;sa.pSetLayouts=layouts;
-        vk(vkAllocateDescriptorSets(dev,&sa,sets),"descriptor sets");
-        VkPushConstantRange pc{VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Push)};
-        VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        li.pSetLayouts=&setLayout;li.setLayoutCount=1;li.pPushConstantRanges=&pc;li.pushConstantRangeCount=1;
-        vk(vkCreatePipelineLayout(dev,&li,0,&layout),"pipeline layout");
-        for(U i=0;i<2;i++){
-            std::ifstream file(i?test:base,std::ios::binary|std::ios::ate);
-            check(file.good(),"missing spir-v");
-            std::streamoff size=file.tellg();
-            check(size>0 && size%4==0,"spir-v alignment");
-            Words code(size/4);
-            file.seekg(0);
-            file.read(reinterpret_cast<char*>(code.data()),size);
-            VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-            si.codeSize=size;si.pCode=code.data();
-            VkShaderModule module{};
-            vk(vkCreateShaderModule(dev,&si,0,&module),"shader");
-            VkComputePipelineCreateInfo pci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-            pci.layout=layout;pci.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-            pci.stage.module=module;pci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;pci.stage.pName="main";
-            auto r=vkCreateComputePipelines(dev,VK_NULL_HANDLE,1,&pci,0,&pipe[i]);
-            vkDestroyShaderModule(dev,module,0);
-            vk(r,"compute pipeline");
-        }
-        VkPhysicalDeviceMemoryProperties heap{};
-        vkGetPhysicalDeviceMemoryProperties(d.physicalDevice,&heap);
-        for(U i=0;i<streams;i++){
-            VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-            bc.size=bytes(i);bc.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-            vk(vkCreateBuffer(dev,&bc,0,&buf[i]),"new buffer");
-            VkMemoryRequirements req{};
-            vkGetBufferMemoryRequirements(dev,buf[i],&req);
-            VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-            ma.allocationSize=req.size;ma.memoryTypeIndex=~0u;
-            const U required=VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
-            for(U t=0;t<heap.memoryTypeCount;t++){
-                if((req.memoryTypeBits&(1u<<t))==0)continue;
-                const auto flags=heap.memoryTypes[t].propertyFlags;
-                if((flags&required)!=required)continue;
-                ma.memoryTypeIndex=t;
-                if((flags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)!=0)break;
-            }
-            check(ma.memoryTypeIndex!=~0u,"map memory");
-            if(!i)std::printf("allocation flags=%#x\n",heap.memoryTypes[ma.memoryTypeIndex].propertyFlags);
-            vk(vkAllocateMemory(dev,&ma,0,&mem[i]),"allocate");
-            vk(vkBindBufferMemory(dev,buf[i],mem[i],0),"bind");
-            void* data=nullptr;
-            vk(vkMapMemory(dev,mem[i],0,VK_WHOLE_SIZE,0,&data),"mapped");
-            ptr[i]=static_cast<U*>(data);
-        }
-    }
-    static VkDeviceSize bytes(U i){return i==0?1024*1024:i==1?32768:i==2?256:3*1024*1024;}
-    void compare(const Push& p,const Words (&w)[4]) {
-        for(U i=0;i<streams;i++){
-            const auto& data=w[std::min(i,3u)];
-            check(data.size()*4<=bytes(i),"test too large");
-            std::memcpy(ptr[i],data.data(),4*data.size());
-        }
-        for(U k=0;k<2;k++)for(U i=0;i<4;i++){
-            VkDescriptorBufferInfo binding{buf[i+(i==3?k:0u)],0,4*w[i].size()};
-            VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            write.dstBinding=i;write.dstSet=sets[k];write.descriptorCount=1;
-            write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;write.pBufferInfo=&binding;
-            vkUpdateDescriptorSets(dev,1,&write,0,0);
-        }
-        vk(vkResetCommandPool(dev,cmdPool,0),"cmd reset");
-        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        vk(vkBeginCommandBuffer(cmd,&begin),"begin");
-        for(U k=0;k<2;k++) {
-            vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipe[k]);
-            vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&sets[k],0,0);
-            vkCmdPushConstants(cmd,layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
-            vkCmdDispatch(cmd,k?p.capacity:(p.capacity+127)/128,1,1);
-        }
-        VkMemoryBarrier bar{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-        bar.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
-        bar.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
-        vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&bar,0,0,0,0);
-        vk(vkEndCommandBuffer(cmd),"end");
-        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        submit.commandBufferCount=1;submit.pCommandBuffers=&cmd;
-        vk(vkQueueSubmit(host.queue,1,&submit,fence),"submit");
-        vk(vkWaitForFences(dev,1,&fence,VK_TRUE,UINT64_MAX),"wait");
-        vk(vkResetFences(dev,1,&fence),"reset");
-    }
-    ~Gpu(){
-        if(!dev)return;
-        vkDeviceWaitIdle(dev);
-        for(U i=0;i<streams;i++){
-            if(ptr[i])vkUnmapMemory(dev,mem[i]);
-            vkDestroyBuffer(dev,buf[i],0);vkFreeMemory(dev,mem[i],0);
-        }
-        for(auto pipeline:pipe)vkDestroyPipeline(dev,pipeline,0);
-        vkDestroyPipelineLayout(dev,layout,0);
-        vkDestroyDescriptorPool(dev,pool,0);vkDestroyDescriptorSetLayout(dev,setLayout,0);
-        vkDestroyFence(dev,fence,0);vkDestroyCommandPool(dev,cmdPool,0);
-    }
-};
+using Gpu=Compare<Push>;
 struct Position {float x,y,z;};
 Position delta(Position a,Position b){return {a.x-b.x,a.y-b.y,a.z-b.z};}
 float d2(Position v){

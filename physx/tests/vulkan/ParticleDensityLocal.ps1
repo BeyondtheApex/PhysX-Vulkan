@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: Apache-2.0
+# Run after the x64 PhysX Vulkan Release build in an MSVC developer shell.
+param(
+    [Parameter(Mandatory=$true)][string]$Build,
+    [Parameter(Mandatory=$true)][string]$Output
+)
+$ErrorActionPreference='Stop'
+$root=(Resolve-Path -LiteralPath $Build).Path
+$src=(Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
+$bin=Join-Path $root 'lib/bin/win.x86_64.vc143.md/release'
+$shaders=Join-Path $root 'vulkan'
+if (!(Test-Path -LiteralPath "$bin/PhysX_64.dll")) { throw 'Build the PhysX Vulkan shared target first.' }
+if (!$env:VULKAN_SDK) { throw 'VULKAN_SDK must point to an installed Vulkan SDK.' }
+if (!(Test-Path -LiteralPath $Output)) { $null=New-Item -ItemType Directory -Path $Output }
+$out=(Resolve-Path -LiteralPath $Output).Path
+$stem=Join-Path $out 'ParticleDensityLocal'
+if (Test-Path -LiteralPath "$stem.csv") {
+    throw 'Choose a new output folder to preserve previous evidence.'
+}
+$flags=@('/nologo','/EHsc','/MD','/O2','/fp:precise','/std:c++17','/W4','/WX','/DNDEBUG',
+         '/DDISABLE_CUDA_PHYSX','/DPX_SUPPORT_VULKAN_PHYSX=1',
+         "/I$src/include","/I$src/source/vulkan","/I$env:VULKAN_SDK/Include",
+         "$PSScriptRoot/ParticleDensityLocal.cpp","/Fo$stem.obj","/Fe$stem.exe")
+$libs=@('/link',"/IMPLIB:$stem.lib","/LIBPATH:$bin",'PhysX_64.lib','PhysXFoundation_64.lib',
+        'PhysXCommon_64.lib',"$env:VULKAN_SDK/Lib/vulkan-1.lib")
+& cl.exe @flags @libs
+if ($LASTEXITCODE) { throw 'Particle density regression build failed.' }
+$priorPath=$env:PATH
+$priorLayers=$env:VK_ADD_LAYER_PATH
+try {
+    $env:PATH="$bin;$priorPath"
+    $env:VK_ADD_LAYER_PATH="$env:VULKAN_SDK/Bin"
+    & "$stem.exe" "$shaders/ParticleDensity.spv" "$shaders/ParticleDensityLocal.spv" "$stem.csv"
+    if ($LASTEXITCODE) { throw "Particle density regression failed ($LASTEXITCODE)." }
+} finally {
+    $env:PATH=$priorPath
+    $env:VK_ADD_LAYER_PATH=$priorLayers
+}
