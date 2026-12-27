@@ -47,7 +47,7 @@ class SurfacePins final : public ComputePass
     PxArray<PxU32> mask;
     PxArray<SurfaceFilterKey> movingMask;
     PxU64 filterRevision=0;
-    bool dirty=true,maskDirty=true,exchangePins=false;
+    bool dirty=true,maskDirty=true,exchangePins=false,directPrimitives=false;
     Buffer data,delta;
     void dispatch(VkCommandBuffer,PxU32 stage,PxU32 count);
 public:
