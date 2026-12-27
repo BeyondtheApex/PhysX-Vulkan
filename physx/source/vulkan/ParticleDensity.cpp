@@ -62,9 +62,19 @@ bool ParticleDensity::prepareDensity(VkCommandBuffer target,const ParticleGrid& 
     const Buffer& ordered,const Buffer& metadata,const Buffer& upstream,
     const ParticlePredict::Neighborhood& neighborhood,const Buffer& result)
 {
-    if(!target || !validate(g,f,ordered,metadata,neighborhood,result,&upstream) || !init()) return false;
+    if(!target || !validate(g,f,ordered,metadata,neighborhood,result,&upstream)) return false;
+    const bool local=useLocalDensity(g.capacity,neighborhood.limit);
+    if(local)
+    {
+        static const PxU32 code[]={
+#include "ParticleDensityLocal.inl"
+        };
+        if(!localDensity.pipeline && !localDensity.create(code,sizeof(code),sizeof(Push),4)) return false;
+    }
+    else if(!init()) return false;
     const Buffer* streams[]={&ordered,&metadata,&neighborhood.result,&result};
-    updateBindings(streams,4);
+    ComputePass& pass=local?localDensity:*this;
+    pass.updateBindings(streams,4);
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
@@ -78,7 +88,9 @@ bool ParticleDensity::prepareDensity(VkCommandBuffer target,const ParticleGrid& 
 
 void ParticleDensity::dispatchDensity(VkCommandBuffer target,const ParticleGrid& g,const ParticleFluid& f,PxU32 limit,bool classify,bool transient)
 {
-    bind(target);
+    const bool local=useLocalDensity(g.capacity,limit);
+    ComputePass& pass=local?localDensity:*this;
+    pass.bind(target);
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
@@ -90,11 +102,14 @@ void ParticleDensity::dispatchDensity(VkCommandBuffer target,const ParticleGrid&
     {
         const PxU32 count=p.stage==0 || (transient && p.stage==2) ? g.groups :
                           p.stage==1 ? g.capacity : PxMax(g.capacity,g.groups);
-        const PxU32 blocks=(count+127)/128,rows=(blocks+65534)/65535,width=(blocks+rows-1)/rows;
-        p.row=width*128;
+        // Stage 1 assigns one whole workgroup to each sorted column.
+        const PxU32 lanes=local?32u:128u;
+        const PxU32 blocks=local && p.stage==1 ? count : (count+lanes-1)/lanes;
+        const PxU32 rows=(blocks+65534)/65535,width=(blocks+rows-1)/rows;
+        p.row=width*lanes;
         vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                              0,1,&b,0,nullptr,0,nullptr);
-        vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
         vkCmdDispatch(target,width,rows,1);
     }
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// One invocation owns a particle. Keep neighbor traversal in sorted order.
+// Keep accumulation in sorted neighbor order.
 // A failed material or density evaluation never publishes a partial bank.
 struct Push
 {
@@ -42,7 +42,13 @@ void derive(uint i,uint scratch)
     if(!all(isfinite(derived))) { fail(0,1024); return; }
     save(scratch+4*i,derived);
 }
+#if defined(PX_DENSITY_TILE)
+groupshared float4 gradients[128];
+groupshared float2 values[128];
+void density(uint i,uint live,uint base,uint scratch,uint outputBase,uint lane)
+#else
 void density(uint i,uint live,uint base,uint scratch,uint outputBase)
+#endif
 {
     uint n=p.n;
     uint phase=grid[16*n+i];
@@ -51,6 +57,9 @@ void density(uint i,uint live,uint base,uint scratch,uint outputBase)
     // (including all phase flags), not just the material group or fluid bit.
     if((p.flags&4)!=0 && i!=0)
     {
+#if defined(PX_DENSITY_TILE)
+        if(lane==0)
+#endif
         if(phase!=grid[16*n+i-1])
         {
             uint prior;
@@ -71,6 +80,65 @@ void density(uint i,uint live,uint base,uint scratch,uint outputBase)
     bool potentials=(p.flags&1)!=0;
     float3 normal=0.0f;
     float weight=0.0f,divergence=0.0f;
+#if defined(PX_DENSITY_TILE)
+    // Each lane handles the immutable inputs for one neighbor. Every
+    // phase, group, density seed and count check above is group-uniform.
+    for(uint index=lane;index<count;index+=PX_DENSITY_TILE)
+    {
+        uint j=contacts[2*span+index*live+i];
+        float4 grad=0.0f;
+        float2 terms=float2(-1.0f,0.0f);
+        if(j>=live || i==j) terms.x=-2.0f;
+        else
+        {
+            float3 delta=xi.xyz-vectorAt(j).xyz;
+            float d2=fma(delta.z,delta.z,fma(delta.x,delta.x,delta.y*delta.y));
+            if(!(d2>=p.radius*p.radius))
+            {
+                float invD=d2==0.0f?0.0f:rsqrt(d2);
+                float dist=d2==0.0f?0.0f:1.0f/invD;
+                float falloff=fma(-dist,p.invRadius,1.0f);
+                terms.x=falloff*falloff;
+                if((scale>0.0f || potentials) && dist>0.0f)
+                {
+                    precise float3 weighted=(-p.spiky2*falloff)*delta;
+                    grad=float4(weighted,invD);
+                    if(potentials)
+                    {
+                        precise float3 gradient=weighted*invD;
+                        grad.xyz=gradient;
+                        float3 dv=vectorAt(n+j).xyz-vi;
+                        terms.y=fma(dv.z,gradient.z,fma(dv.x,gradient.x,dv.y*gradient.y));
+                    }
+                }
+            }
+        }
+        gradients[index]=grad;
+        values[index]=terms;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if(lane!=0) return;
+    // Keep the original sum and first-error order. Negative square values
+    // denote an invalid neighbor (-2) or one outside the kernel (-1).
+    for(uint k=0;k<count;++k)
+    {
+        float2 term=values[k];
+        if(term.x==-2.0f) { fail(2,16384); return; }
+        if(term.x==-1.0f) continue;
+        rho=fma(p.spiky1,term.x,rho);
+        weight+=1.0f;
+        float4 grad=gradients[k];
+        if(grad.w>0.0f)
+        {
+            if(!potentials) normal=fma(grad.xyz,grad.www,normal);
+            else
+            {
+                normal+=grad.xyz;
+                divergence+=term.y;
+            }
+        }
+    }
+#else
     for(uint k=0;k<count;++k)
     {
         uint j=contacts[2*span+k*live+i];
@@ -97,6 +165,7 @@ void density(uint i,uint live,uint base,uint scratch,uint outputBase)
             }
         }
     }
+#endif
     float constraint=max(rho-p.restDensity,-p.restDensity*0.005f)*p.lambdaScale;
     if(potentials && xi.w>0.0f && rho>0.0f) divergence/=xi.w*rho;
     float4 surface=float4(normal*scale,weight);
@@ -111,7 +180,11 @@ void density(uint i,uint live,uint base,uint scratch,uint outputBase)
     fluid[outputBase+6*n+i]=asuint(constraint);
 }
 
+#if defined(PX_DENSITY_TILE)
+[numthreads(PX_DENSITY_TILE,1,1)]
+#else
 [numthreads(128,1,1)]
+#endif
 void main(uint3 id:SV_DispatchThreadID)
 {
     uint i=id.x+p.row*id.y;
@@ -131,7 +204,13 @@ void main(uint3 id:SV_DispatchThreadID)
     }
     if(p.stage==1)
     {
+#if defined(PX_DENSITY_TILE)
+        uint particle=id.x/PX_DENSITY_TILE;
+        if(fluid[0]==0 && particle<live && (p.flags&2)==0)
+            density(particle,live,base,scratch,(p.flags&8)!=0 ? base : tmp,id.x%PX_DENSITY_TILE);
+#else
         if(fluid[0]==0 && i<live && (p.flags&2)==0) density(i,live,base,scratch,(p.flags&8)!=0 ? base : tmp);
+#endif
         return;
     }
     if(fluid[2]!=0)
