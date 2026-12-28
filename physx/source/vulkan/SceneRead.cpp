@@ -2,6 +2,7 @@
 #include "NpScene.h"
 #include "NpRigidDynamic.h"
 #include "SceneRead.h"
+#include "SubmissionWait.h"
 #include "SceneAccess.h"
 #include "SceneBodies.h"
 #include "SceneDynamics.h"
@@ -40,9 +41,9 @@ SceneReadPass::~SceneReadPass()
 bool SceneReadPass::wait()
 {
     if(!pending) return true;
-    if(!check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX),"wait for scene read")) return false;
+    const bool success=waitForSubmission(device,fence,"wait for scene read");
     pending=false;
-    return true;
+    return success;
 }
 
 bool SceneReadPass::reserve(PxU32 required,PxU32 keep)

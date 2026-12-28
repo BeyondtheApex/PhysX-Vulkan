@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ComputePass.h"
+#include "SubmissionWait.h"
 #include <chrono>
 #include <cstring>
 
@@ -234,11 +235,11 @@ bool ComputePass::finish()
     if(!check(vkEndCommandBuffer(cmd), "end recording") ||
        !check(vkResetFences(device,1,&fence), "reset fence") || !ctx.submit(cmd,fence)) return false;
     if(!ctx.profiling)
-        return check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX), "wait for compute");
+        return waitForSubmission(device,fence,"wait for compute");
 
     using namespace std::chrono;
     const auto start=steady_clock::now();
-    if(!check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX), "wait for compute")) return false;
+    if(!waitForSubmission(device,fence,"wait for compute")) return false;
     const auto elapsed=duration_cast<nanoseconds>(steady_clock::now()-start).count();
     PxU64 ticks[2]={};
     const bool measured=timed && vkGetQueryPoolResults(device,timer,0,2,sizeof(ticks),ticks,
