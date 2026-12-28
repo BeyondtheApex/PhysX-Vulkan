@@ -388,10 +388,10 @@ public:
     {
         writer.visit([](SceneWrite& pass){ pass.abandon(); });
         articulations.writer.visit([](SceneArticulationWrite& pass){ pass.abandon(); });
-        reader.wait();
-        writer.wait();
-        d6Reader.wait();
-        contactReader.wait();
+        reader.retireAll();
+        writer.retireAll();
+        d6Reader.retireAll();
+        contactReader.retireAll();
         if(!bp) localShapes.destroy(np.device);
         for(PxU32 i=0;i<Count;++i) buffers[i].destroy(np.device);
     }

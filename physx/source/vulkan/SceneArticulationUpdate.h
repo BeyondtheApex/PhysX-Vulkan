@@ -30,6 +30,7 @@ public:
     explicit SceneArticulationUpdate(Context& ctx) : SceneReadPass(ctx) {}
     ~SceneArticulationUpdate();
     bool waitForState();
+    void retireAll();
     bool submit(NpScene&,SceneArticulationRead&,SceneShapes&,const PxVulkanArticulationCompute*);
     bool enqueue(NpScene&,SceneArticulationRead&,SceneShapes&,const PxVulkanArticulationCompute&);
 };

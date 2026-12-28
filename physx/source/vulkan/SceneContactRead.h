@@ -33,6 +33,7 @@ class SceneContactRead final
     SceneReadQueue<Pass> queue;
 public:
     explicit SceneContactRead(Context& context) : queue(context) {}
+    void retireAll() { queue.retireAll(); }
     bool wait() { return queue.wait(); }
     bool nextFrame(PxU32 count);
     void skip(PxU32 index) { jobs[index]={}; }

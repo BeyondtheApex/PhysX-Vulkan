@@ -41,6 +41,12 @@ SceneArticulationUpdate::~SceneArticulationUpdate()
     localPacket.destroy(device);
 }
 
+void SceneArticulationUpdate::retireAll()
+{
+    for(auto* slot:slots) slot->wait();
+    wait();
+}
+
 bool SceneArticulationUpdate::waitForState()
 {
     for(auto* slot:slots) if(!slot->wait()) return false;

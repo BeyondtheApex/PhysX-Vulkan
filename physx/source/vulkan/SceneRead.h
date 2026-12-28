@@ -73,6 +73,13 @@ public:
     {
         for(Entry* slot=head;slot;slot=slot->next) f(slot->pass);
     }
+    // Teardown can release buffers that every outstanding slot reads.
+    // Each wait retires its own device work even on an API error. Continue
+    // through the tail before allowing the common buffers to be destroyed.
+    void retireAll()
+    {
+        for(Entry* slot=head;slot;slot=slot->next) slot->pass.wait();
+    }
     bool wait(bool block=true)
     {
         while(head)
@@ -173,6 +180,11 @@ class SceneRead final : public SceneReadQueue<SceneReadSlot>
     bool published=false;
 public:
     explicit SceneRead(Context& context) : SceneReadQueue(context),blocking(context) {}
+    void retireAll()
+    {
+        SceneReadQueue::retireAll();
+        blocking.retireAll();
+    }
     bool wait(bool block=true)
     {
         if(!SceneReadQueue::wait(block)) return false;

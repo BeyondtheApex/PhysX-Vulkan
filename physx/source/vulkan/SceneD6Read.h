@@ -44,6 +44,7 @@ public:
         deferred.slot->frame=frameVersion;
     }
     explicit SceneD6Read(Context& context) : queue(context) {}
+    void retireAll() { queue.retireAll(); }
     bool wait() { return queue.wait(); }
     bool setOwner(PxU32 id,bool live);
     const PxArray<PxU64>& owners() const { return tags; }
