@@ -25,7 +25,7 @@ class SceneArticulationWrite final : public SceneReadPass
 public:
     explicit SceneArticulationWrite(Context& ctx) : SceneReadPass(ctx) {}
     ~SceneArticulationWrite();
-    bool busy() const;
+    VkResult pollRetirement() const;
     void invalidate(PxU32 id);
     void abandon();
     bool propagate(NpScene&,SceneArticulationRead&,SceneShapes&,const PxVulkanArticulationCompute&);

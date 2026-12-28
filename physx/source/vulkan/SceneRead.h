@@ -27,12 +27,11 @@ protected:
     bool reserve(PxU32 required,PxU32 keep);
     bool deferRead(VkCommandBuffer& target);
     bool submitRead(VkSemaphore before,VkSemaphore after,SceneReadBatch* batch=nullptr);
-    bool inFlight() const { return pending && vkGetFenceStatus(device,fence)==VK_NOT_READY; }
     bool submitAndWait(VkSemaphore before,VkSemaphore after) { return submitRead(before,after) && wait(); }
     bool finishRead(VkSemaphore before,VkSemaphore after);
 public:
     bool wait();
-    bool busy() const { return inFlight(); }
+    VkResult pollRetirement() const { return pending ? vkGetFenceStatus(device,fence) : VK_SUCCESS; }
 };
 
 // Each outstanding request uses private descriptors, packet memory and
@@ -78,7 +77,12 @@ public:
     {
         while(head)
         {
-            if(!block && head->pass.busy()) return false;
+            if(!block)
+            {
+                const VkResult state=head->pass.pollRetirement();
+                if(state==VK_NOT_READY) return false;
+                if(!check(state,"query scene read fence")) return false;
+            }
             if(!head->pass.wait()) return false;
             if(head==tail) break;
             auto* slot=pop();
@@ -90,9 +94,17 @@ public:
     {
         // Poll the front only. Drop surplus storage after a burst.
         Entry* slot=nullptr;
-        while(head && !head->pass.busy())
+        while(head)
         {
-            if(!head->pass.wait()) { PX_DELETE(slot); return nullptr; }
+            const VkResult state=head->pass.pollRetirement();
+            if(state==VK_NOT_READY) break;
+            // Query failure is neither permission to reuse this slot nor
+            // a reason to block a producer that may own its dependency.
+            if(!check(state,"query scene read fence") || !head->pass.wait())
+            {
+                PX_DELETE(slot);
+                return nullptr;
+            }
             PX_DELETE(slot);
             slot=pop();
         }
@@ -128,7 +140,11 @@ protected:
         return motion && motion->record(resident,r,nodes,writing,deferred);
     }
 public:
-    bool busy() const { return (motion && motion->busy()) || SceneReadPass::busy(); }
+    VkResult pollRetirement() const
+    {
+        const VkResult state=motion ? motion->pollRetirement() : VK_SUCCESS;
+        return state!=VK_SUCCESS ? state : SceneReadPass::pollRetirement();
+    }
     bool wait() { return (!motion || motion->wait()) && SceneReadPass::wait(); }
 };
 

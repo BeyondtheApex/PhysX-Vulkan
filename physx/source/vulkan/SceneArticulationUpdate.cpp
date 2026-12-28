@@ -237,9 +237,10 @@ SceneArticulationWrite::~SceneArticulationWrite()
     PX_DELETE(propagation);
 }
 
-bool SceneArticulationWrite::busy() const
+VkResult SceneArticulationWrite::pollRetirement() const
 {
-    return SceneReadPass::busy() || (propagation && propagation->pass.busy());
+    const VkResult state=SceneReadPass::pollRetirement();
+    return state==VK_SUCCESS && propagation ? propagation->pass.pollRetirement() : state;
 }
 
 void SceneArticulationWrite::abandon()
@@ -313,7 +314,9 @@ bool SceneArticulationUpdate::enqueue(NpScene& scene,SceneArticulationRead& regi
     for(PxU32 i=slots.size();i>0;--i)
     {
         auto* slot=slots[i-1];
-        if(slot->inFlight()) continue;
+        const VkResult state=slot->pollRetirement();
+        if(state==VK_NOT_READY) continue;
+        if(!check(state,"query articulation update fence")) return false;
         if(!pass) pass=slot;
         else
         {
