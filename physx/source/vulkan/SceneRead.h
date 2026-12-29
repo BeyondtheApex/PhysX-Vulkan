@@ -11,10 +11,15 @@ class SceneBodies;
 struct SceneReadBatch
 {
     VkCommandBuffer commands[6]={};
-    PxU32 count=2;
+    PxU32 count=1;
+    const PxVulkanContactRead* contacts=nullptr;
     const VkSemaphore* waits=nullptr;
     PxU32 waitCount=0;
     const PxVulkanD6Read* joints=nullptr;
+    VkCommandBuffer prefix=VK_NULL_HANDLE;
+    VkSemaphore timeline=VK_NULL_HANDLE;
+    uint64_t value=0;
+    bool asynchronous=false;
 };
 
 class SceneReadPass : public ComputePass
@@ -135,16 +140,16 @@ class SceneRigidPass : public SceneReadPass
     struct Motion final : SceneReadPass, PxUserAllocated
     {
         explicit Motion(Context& context) : SceneReadPass(context) {}
-        template<class R> bool record(const Buffer&,const R&,PxU32 nodes,bool writing,VkCommandBuffer* deferred);
+        template<class R> bool record(const Buffer&,const R&,PxU32 nodes,bool writing,SceneReadBatch* batch);
     };
     Motion* motion=nullptr;
 protected:
     explicit SceneRigidPass(Context& context) : SceneReadPass(context) {}
     ~SceneRigidPass() { PX_DELETE(motion); }
-    template<class R> bool submitMotion(const Buffer& resident,const R& r,PxU32 nodes,bool writing,VkCommandBuffer* deferred=nullptr)
+    template<class R> bool submitMotion(const Buffer& resident,const R& r,PxU32 nodes,bool writing,SceneReadBatch* batch=nullptr)
     {
         if(!motion) motion=PX_NEW(Motion)(ctx);
-        return motion && motion->record(resident,r,nodes,writing,deferred);
+        return motion && motion->record(resident,r,nodes,writing,batch);
     }
 public:
     VkResult pollRetirement() const
@@ -166,7 +171,7 @@ class SceneReadSlot final : public SceneRigidPass
     bool init();
 public:
     explicit SceneReadSlot(Context& context) : SceneRigidPass(context) {}
-    bool record(const NpScene&,const SceneBodies&,const PxVulkanRigidRead&,bool reportsReady,PxU32 nodes,VkCommandBuffer* deferred=nullptr);
+    bool record(const NpScene&,const SceneBodies&,const PxVulkanRigidRead&,bool reportsReady,PxU32 nodes,SceneReadBatch* batch=nullptr);
 };
 
 // A read references the shared resident state and a private snapshot of
@@ -191,6 +196,6 @@ public:
         published=false;
         return blocking.wait(block);
     }
-    bool submit(const NpScene&,const SceneBodies&,const PxVulkanRigidRead&,bool reportsReady,PxU32 nodes,VkCommandBuffer* deferred=nullptr);
+    bool submit(const NpScene&,const SceneBodies&,const PxVulkanRigidRead&,bool reportsReady,PxU32 nodes,SceneReadBatch* batch=nullptr);
 };
 } }

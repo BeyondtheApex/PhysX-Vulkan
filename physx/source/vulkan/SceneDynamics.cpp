@@ -418,11 +418,11 @@ public:
     void setSimulationController(PxsSimulationController* c) override { mSimulationController=c; }
     PxSolverType::Enum getSolverType() const override { return pgs ? PxSolverType::ePGS : PxSolverType::eTGS; }
     void mergeResults() override {}
-    bool read(const NpScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& request,VkCommandBuffer* deferred=nullptr)
+    bool read(const NpScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& request,SceneReadBatch* batch=nullptr)
     {
         if(&context!=&np.ctx || failed()) return false;
         sceneBodies.restoreMotion();
-        return reader.submit(scene,sceneBodies,request,reportsReady,mIslandManager.getAccurateIslandSim().getNbNodes(),deferred);
+        return reader.submit(scene,sceneBodies,request,reportsReady,mIslandManager.getAccurateIslandSim().getNbNodes(),batch);
     }
     // PxvSimStats is reset at beginUpdate. The public demand counters
     // instead describe the entire lifetime of this scene.
@@ -3002,10 +3002,11 @@ bool readContacts(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanC
 }
 
 bool readScene(Dy::Context& dynamics,const NpScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& rigid,
-               const PxVulkanContactRead& contacts,SceneReadBatch& batch)
+               SceneReadBatch& batch)
 {
     auto& state=static_cast<SceneDynamics&>(dynamics);
-    return state.read(scene,context,rigid,&batch.commands[0]) && state.readContactBatch(context,contacts,batch);
+    return state.read(scene,context,rigid,&batch) &&
+           (!batch.contacts || state.readContactBatch(context,*batch.contacts,batch));
 }
 
 bool captureParticles(Dy::Context& dynamics,NpScene& scene,PxPBDParticleSystem* const* systems,PxU32 count,bool rigid,float dt)
