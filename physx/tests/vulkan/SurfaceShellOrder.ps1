@@ -3,7 +3,8 @@
 # Run in an MSVC developer shell after building the PhysX target.
 param(
     [Parameter(Mandatory=$true)][string]$Build,
-    [Parameter(Mandatory=$true)][string]$Output
+    [Parameter(Mandatory=$true)][string]$Output,
+    [uint32]$Device
 )
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath $Build).Path
@@ -28,7 +29,9 @@ $priorLayers=$env:VK_ADD_LAYER_PATH
 try {
     $env:PATH="$bin;$priorPath"
     $env:VK_ADD_LAYER_PATH="$env:VULKAN_SDK/Bin"
-    & "$stem.exe" "$stem.csv"
+    $options=@()
+    if ($PSBoundParameters.ContainsKey('Device')) { $options=@('--device',"$Device") }
+    & "$stem.exe" "$stem.csv" @options
     if ($LASTEXITCODE) { throw "Surface shell regression failed ($LASTEXITCODE)." }
 } finally {
     $env:PATH=$priorPath

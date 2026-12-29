@@ -2,7 +2,8 @@
 # Run after building the Windows x64 PhysX shared Release target in an MSVC shell.
 param(
     [Parameter(Mandatory=$true)][string]$Build,
-    [Parameter(Mandatory=$true)][string]$Output
+    [Parameter(Mandatory=$true)][string]$Output,
+    [uint32]$Device
 )
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath $Build).Path
@@ -27,7 +28,9 @@ $priorLayers=$env:VK_ADD_LAYER_PATH
 try {
     $env:PATH="$bin;$priorPath"
     $env:VK_ADD_LAYER_PATH="$env:VULKAN_SDK/Bin"
-    & "$stem.exe" "$stem.csv"
+    $options=@()
+    if ($PSBoundParameters.ContainsKey('Device')) { $options=@('--device',"$Device") }
+    & "$stem.exe" "$stem.csv" @options
     if ($LASTEXITCODE) { throw "Surface group regression failed ($LASTEXITCODE)." }
 } finally {
     $env:PATH=$priorPath

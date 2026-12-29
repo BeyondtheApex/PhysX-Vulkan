@@ -2,7 +2,8 @@
 # Run after the x64 PhysX Vulkan Release build in an MSVC developer shell.
 param(
     [Parameter(Mandatory=$true)][string]$Build,
-    [Parameter(Mandatory=$true)][string]$Output
+    [Parameter(Mandatory=$true)][string]$Output,
+    [uint32]$Device
 )
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath $Build).Path
@@ -30,7 +31,9 @@ $priorLayers=$env:VK_ADD_LAYER_PATH
 try {
     $env:PATH="$bin;$priorPath"
     $env:VK_ADD_LAYER_PATH="$env:VULKAN_SDK/Bin"
-    & "$stem.exe" "$shaders/ParticleDensity.spv" "$shaders/ParticleDensityLocal.spv" "$stem.csv"
+    $options=@()
+    if ($PSBoundParameters.ContainsKey('Device')) { $options=@('--device',"$Device") }
+    & "$stem.exe" "$shaders/ParticleDensity.spv" "$shaders/ParticleDensityLocal.spv" "$stem.csv" @options
     if ($LASTEXITCODE) { throw "Particle density regression failed ($LASTEXITCODE)." }
 } finally {
     $env:PATH=$priorPath

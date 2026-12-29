@@ -142,7 +142,7 @@ bool exercise(vk::Context& ctx,FILE* csv)
 }
 }
 int main(int argc,char** argv){
-    if(argc!=2)return 1;
+    if(!regressionDevice::parse(argc,argv,2))return 1;
     regressionDevice::config.enableValidation=true;
     PxDefaultAllocator alloc;
     struct Errors final:PxErrorCallback {

@@ -172,7 +172,7 @@ bool rollback(PxPhysics& sdk,PxVulkanContext& gpu,PxCpuDispatcher& dispatcher,U 
 }
 }
 int main(int argc,char** argv){
-    if(argc!=2)return 1;
+    if(!regressionDevice::parse(argc,argv,2))return 1;
     PxDefaultAllocator allocator;
     auto* base=PxCreateFoundation(PX_PHYSICS_VERSION,allocator,errors);
     if(!base)return 1;
