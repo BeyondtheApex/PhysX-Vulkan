@@ -187,23 +187,36 @@ bool run() {
 }
 #include "SceneReadBatch.h"
 #include "SceneBufferReuse.h"
+#include "SceneReadTimeline.h"
 }
 int main(int argc,char** argv) try {
-    if(argc==2 && !std::strcmp(argv[1],"--reuse")) {
+    if(!regressionDevice::parse(argc,argv,2)) return 1;
+    if(!std::strcmp(argv[1],"--timeline")) {
+        regressionDevice::config.enableValidation=true;
+        const bool ran=testSceneTimeline();
+        check(!errors.failed && !allocations.total.load(),"SDK lifetime or validation");
+        if(!ran) {
+            std::puts("SKIP timeline semaphores unavailable");
+            return 77;
+        }
+        std::puts("PASS borrowed timeline and scene teardown");
+        return 0;
+    }
+    if(!std::strcmp(argv[1],"--reuse")) {
         regressionDevice::config.enableValidation=true;
         testReuse();
         check(!errors.failed && !allocations.total.load(),"SDK lifetime or validation");
         std::puts("PASS scene buffer reuse");
         return 0;
     }
-    if(argc==2 && !std::strcmp(argv[1],"--batch")) {
+    if(!std::strcmp(argv[1],"--batch")) {
         regressionDevice::config.enableValidation=true;
         testBatch();
         check(!errors.failed && !allocations.total.load(),"SDK lifetime or validation");
         std::puts("PASS scene batch");
         return 0;
     }
-    if(argc!=2 || (std::strcmp(argv[1],"--validate") && std::strcmp(argv[1],"--timing"))) return 1;
+    if(std::strcmp(argv[1],"--validate") && std::strcmp(argv[1],"--timing")) return 1;
     regressionDevice::config.enableValidation=!std::strcmp(argv[1],"--validate");
     const bool stable=run();
     std::printf("remaining allocator bytes=%zu\n",allocations.total.load());

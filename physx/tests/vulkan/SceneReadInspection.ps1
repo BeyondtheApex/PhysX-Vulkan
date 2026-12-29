@@ -5,7 +5,9 @@ param(
     [Parameter(Mandatory=$true)][string]$Output,
     [switch]$Reuse,
     [switch]$Batch,
-    [switch]$Timing
+    [switch]$Timing,
+    [switch]$Timeline,
+    [uint32]$Device
 )
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath $Build).Path
@@ -29,9 +31,11 @@ $priorLayers=$env:VK_ADD_LAYER_PATH
 try {
     $env:PATH="$bin;$priorPath"
     $env:VK_ADD_LAYER_PATH="$env:VULKAN_SDK/Bin"
-    $mode=if($Reuse){'--reuse'}elseif($Batch){'--batch'}elseif($Timing){'--timing'}else{'--validate'}
-    & "$stem.exe" $mode *> "$stem.log"
-    if ($LASTEXITCODE) {
+    $mode=if($Timeline){'--timeline'}elseif($Reuse){'--reuse'}elseif($Batch){'--batch'}elseif($Timing){'--timing'}else{'--validate'}
+    $options=@($mode)
+    if ($PSBoundParameters.ContainsKey('Device')) { $options+=@('--device',$Device) }
+    & "$stem.exe" @options *> "$stem.log"
+    if ($LASTEXITCODE -or (Select-String -Path "$stem.log" -Pattern 'VUID-|SYNC-HAZARD|Validation Error|Validation Warning')) {
         Get-Content "$stem.log" -Tail 20
         throw "Scene inspection regression failed ($LASTEXITCODE)."
     }
