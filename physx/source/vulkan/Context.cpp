@@ -196,10 +196,10 @@ bool Context::loadFunctions(VkDevice logical)
     return true;
 }
 
-bool Context::init(const PxVulkanExternalDeviceDesc& desc)
+bool Context::init(const PxVulkanExternalDeviceDesc& desc,const PxVulkanBufferAllocator& allocator)
 {
     const PxVulkanDevice& h=desc.handles;
-    if(bool(desc.buffers.bind)!=bool(desc.buffers.release)) return false;
+    if(bool(allocator.bind)!=bool(allocator.release)) return false;
     if(!desc.owner || !desc.queue || !h.instance || !h.device || !h.physicalDevice ||
        desc.instanceApiVersion<VK_API_VERSION_1_2 || (desc.instanceApiVersion>>29)!=0) return false;
     vkGetPhysicalDeviceProperties(h.physicalDevice,&properties);
@@ -220,7 +220,7 @@ bool Context::init(const PxVulkanExternalDeviceDesc& desc)
 
     // Publish borrowed handles only after all fallible checks. A failed init
     // can never reach vkDestroyDevice or vkDestroyInstance on caller handles.
-    buffers=desc.buffers;
+    buffers=allocator;
     owner=desc.owner;
     owner->acquireReference();
     instance=h.instance;
@@ -618,10 +618,16 @@ VkResult physx::PxSubmitVulkan2(PxVulkanContext& context,const VkSubmitInfo2& in
 physx::PxVulkanContext* physx::PxCreateVulkanContextFromDevice(PxFoundation& foundation,
     const PxVulkanExternalDeviceDesc& desc)
 {
+    return PxCreateVulkanContextFromDeviceWithAllocator(foundation,desc,PxVulkanBufferAllocator{});
+}
+
+physx::PxVulkanContext* physx::PxCreateVulkanContextFromDeviceWithAllocator(PxFoundation& foundation,
+    const PxVulkanExternalDeviceDesc& desc,const PxVulkanBufferAllocator& allocator)
+{
     if(&foundation!=PxIsFoundationValid()) return nullptr;
     vk::Context* ctx=PX_NEW(vk::Context)();
     if(!ctx) return nullptr;
-    if(ctx->init(desc))
+    if(ctx->init(desc,allocator))
     {
         if(ctx->createPipelineCache()) return ctx;
         ctx->release();
@@ -629,6 +635,6 @@ physx::PxVulkanContext* physx::PxCreateVulkanContextFromDevice(PxFoundation& fou
     }
     ctx->release();
     foundation.error(PxErrorCode::eINVALID_PARAMETER,PX_FL,
-        "Invalid external Vulkan device, compute queue family, owner, API version or enabled features");
+        "Invalid external Vulkan device, compute queue family, owner, buffer allocator, API version or enabled features");
     return nullptr;
 }

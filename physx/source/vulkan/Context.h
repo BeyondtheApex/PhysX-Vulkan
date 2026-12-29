@@ -97,7 +97,7 @@ public:
     static constexpr PxU32 intervalCount=128;
     PxVulkanComputeInterval intervals[intervalCount]; // Protected by statsLock.
     PxVulkanDeviceCapabilities capabilities = {};
-    bool init(const PxVulkanExternalDeviceDesc&);
+    bool init(const PxVulkanExternalDeviceDesc&,const PxVulkanBufferAllocator&);
 #if defined(VK_VERSION_1_3)
     VkResult submit(const VkSubmitInfo2& info,VkFence done);
 #endif

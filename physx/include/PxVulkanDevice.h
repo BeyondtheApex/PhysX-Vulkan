@@ -177,7 +177,6 @@ struct PxVulkanExternalDeviceDesc
     // Declare only core features actually enabled at vkCreateDevice.
     // Omitted bits are unavailable to PhysX even if supported by the GPU.
     PxU32 enabledFeatures = 0;
-    PxVulkanBufferAllocator buffers = {};
 };
 
 // On success, acquires one owner reference for the lifetime of the context.
@@ -185,6 +184,14 @@ struct PxVulkanExternalDeviceDesc
 // Order cross-queue access with semaphores and queue-family transfers as needed.
 PX_C_EXPORT PX_PHYSX_CORE_API PxVulkanContext* PxCreateVulkanContextFromDevice(
     PxFoundation& foundation, const PxVulkanExternalDeviceDesc& desc);
+
+// Keep the layout and entry point above compatible with pre-allocator
+// clients. This entry copies the callbacks, with the lifetime specified by
+// PxVulkanBufferAllocator. An empty allocator uses SDK-owned storage.
+#define PX_VULKAN_BUFFER_ALLOCATOR 1
+PX_C_EXPORT PX_PHYSX_CORE_API PxVulkanContext* PxCreateVulkanContextFromDeviceWithAllocator(
+    PxFoundation& foundation, const PxVulkanExternalDeviceDesc& desc,
+    const PxVulkanBufferAllocator& buffers);
 
 #if defined(VK_VERSION_1_3)
 // Returns VK_ERROR_FEATURE_NOT_PRESENT when core synchronization2 is unavailable.
