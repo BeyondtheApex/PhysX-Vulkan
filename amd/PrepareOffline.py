@@ -11,6 +11,13 @@ import tempfile
 PROJECT = "BeyondtheApex/PhysX-Vulkan"
 RELEASE = "vulkan-89cc79b-preview"
 DATA = Path(__file__).resolve().parents[1] / "data"
+PREVIEW_TREE = "21fb7e982506874b5d74adcb72576ce5c2282136"
+# Keep checking the source separately from the published preview binaries.
+# Update this pin only after testing a change to the physx/ tree.
+REVIEWED_TREE = "2a4a7fd7e34a4ecbd497b79cb2874df524d4cd97"
+INTEGRATION = "5d320257710faff0d0d3ea2a980b6590d0b1afbf"
+DEVELOPMENT = ("dev-residency", "exp-sparse-contacts", "exp-particle-vector",
+               "amd-parity-9070", "integration-vulkan")
 FIXED = {
     "heads/upstream-5.9.1": "4f5f47733d72bc0966af6b1e469eb76acbae7d69",
     "heads/vulkan-frame-m220": "89cc79bd14f1e1fe8383c3ef4e688fe4ce28cb34",
@@ -33,6 +40,15 @@ def digest(path):
 
 def git(repo, *args):
     return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
+
+
+def verify_trees(repo):
+    trees = {"main": REVIEWED_TREE, "vulkan-frame-m220": PREVIEW_TREE}
+    for branch, expected in trees.items():
+        if git(repo, "rev-parse", "refs/heads/" + branch + ":physx") != expected:
+            raise ValueError("unexpected physx tree on " + branch)
+    git(repo, "merge-base", "--is-ancestor", INTEGRATION, "refs/heads/main")
+    return trees
 
 
 def collect(folder, assets, development):
@@ -68,8 +84,7 @@ def collect(folder, assets, development):
     bundle = folder / "PhysX-Vulkan.bundle"
     refs = ["refs/" + key for key in [*FIXED, "heads/main"]]
     if development:
-        refs.extend("refs/heads/" + branch for branch in
-                    ("dev-residency", "exp-sparse-contacts", "exp-particle-vector"))
+        refs.extend("refs/heads/" + branch for branch in DEVELOPMENT)
     with tempfile.TemporaryDirectory() as tmp:
         git(tmp, "init", "--bare", "--quiet")
         git(tmp, "symbolic-ref", "HEAD", "refs/heads/main")
@@ -78,8 +93,7 @@ def collect(folder, assets, development):
         for ref, oid in FIXED.items():
             if git(tmp, "rev-parse", "refs/" + ref + "^{commit}") != oid:
                 raise ValueError("unexpected revision " + ref)
-        if git(tmp, "rev-parse", "main:physx") != git(tmp, "rev-parse", "vulkan-frame-m220:physx"):
-            raise ValueError("preview source changed")
+        trees = verify_trees(tmp)
         for name in ("SHA256SUMS.txt", "HOLDOUTS.sha256"):
             if git(tmp, "show", "main:data/" + name) != (DATA / name).read_text("utf8").strip():
                 raise ValueError("bundled manifest differs " + name)
@@ -89,10 +103,12 @@ def collect(folder, assets, development):
     with tempfile.TemporaryDirectory() as check:
         git(check, "clone", "--quiet", "--bare", bundle, ".")
         git(check, "fsck", "--connectivity-only")
+        verify_trees(check)
         for ref, version in versions.items():
             if git(check, "rev-parse", ref + "^{commit}") != version:
                 raise ValueError(ref)
     info = {"project": PROJECT, "release": RELEASE, "commits": versions,
+            "physx_trees": trees, "binary_source": FIXED["heads/vulkan-frame-m220"],
             "sha256": {path.relative_to(folder).as_posix(): digest(path)
                        for path in [bundle, *sorted(target.iterdir())]}}
     receipt = folder / "transport.json"
@@ -104,6 +120,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True, help="new directory")
     parser.add_argument("--assets", type=Path, help="reuse six downloaded assets instead of gh")
-    parser.add_argument("--development", action="store_true", help="also fetch integration and two experiment branches")
+    parser.add_argument("--development", action="store_true", help="also fetch " + ", ".join(DEVELOPMENT))
     args = parser.parse_args()
     collect(args.out.resolve(), args.assets, args.development)

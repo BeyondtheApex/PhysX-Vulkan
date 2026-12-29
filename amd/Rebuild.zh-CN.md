@@ -1,6 +1,6 @@
 # 在离线 Windows 设备修改源码并重跑 Vulkan 回归
 
-适用于 vulkan-89cc79b-preview。先用 [RunAMD.py 发行包验证](README.zh-CN.md) 建立本机原始记录，之后用 [Rebuild.ps1](Rebuild.ps1) 编译当前工作树中的 PhysX。重建支持未提交修改。请保留改动文件、Git 版本和每次测试的输出目录，避免混用发行版与本地 DLL。
+适用于 main 源码及 vulkan-89cc79b-preview 参考数据。先用 [RunAMD.py 发行包验证](README.zh-CN.md) 建立本机原始记录，之后用 [Rebuild.ps1](Rebuild.ps1) 编译当前工作树中的 PhysX。重建支持未提交修改。请保留改动文件、Git 版本和每次测试的输出目录，避免混用发行版与本地 DLL。
 
 ## 离线准备
 
