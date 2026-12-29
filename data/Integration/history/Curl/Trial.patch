@@ -1,0 +1,63 @@
+diff --git a/physx/source/vulkan/ParticleDensity.cpp b/physx/source/vulkan/ParticleDensity.cpp
+index fece3ec3..29f13660 100644
+--- a/physx/source/vulkan/ParticleDensity.cpp
++++ b/physx/source/vulkan/ParticleDensity.cpp
+@@ -285,3 +285,7 @@ bool ParticleDensity::finishMotion(VkCommandBuffer target,const ParticleGrid& g,
+ {
+-    return velocity(target,g,f,ordered,metadata,neighborhood,result) && frame.integrate();
++    // Motion requires at least one iteration. Only its private, enabled
++    // density pass measured phase equality. onAdvance can edit positions
++    // and velocities but not phases, the live count or neighborhood.
++    return velocity(target,g,f,ordered,metadata,neighborhood,result,
++                    neighborhood.implicitFluidForces && !f.disabled) && frame.integrate();
+ }
+@@ -290,3 +294,3 @@ bool ParticleDensity::velocity(VkCommandBuffer target,const ParticleGrid& g,cons
+     const Buffer& ordered,const Buffer& metadata,const ParticlePredict::Neighborhood& neighborhood,
+-    const Buffer& result)
++    const Buffer& result,bool classified)
+ {
+@@ -296,4 +300,5 @@ bool ParticleDensity::velocity(VkCommandBuffer target,const ParticleGrid& g,cons
+         float radius,invRadius,spiky2,scale;
++        PxU32 classified;
+     };
+-    static_assert(sizeof(VelocityPush)==48,"Particle vorticity push layout");
++    static_assert(sizeof(VelocityPush)==52,"Particle vorticity push layout");
+     const PxU64 tmp=4+4*PxU64(g.groups)+8*PxU64(g.capacity);
+@@ -310,3 +315,3 @@ bool ParticleDensity::velocity(VkCommandBuffer target,const ParticleGrid& g,cons
+     VelocityPush p={g.capacity,g.groups,g.materials,g.materialStride,neighborhood.limit,width*128,0,
+-                    PxU32(tmp),f.radius,1.f/f.radius,f.spiky2,g.dt*(1.f/f.restDensity)};
++                    PxU32(tmp),f.radius,1.f/f.radius,f.spiky2,g.dt*(1.f/f.restDensity),PxU32(classified)};
+     VkMemoryBarrier b={};
+diff --git a/physx/source/vulkan/ParticleDensity.h b/physx/source/vulkan/ParticleDensity.h
+index 0ebd0f58..3b0addcc 100644
+--- a/physx/source/vulkan/ParticleDensity.h
++++ b/physx/source/vulkan/ParticleDensity.h
+@@ -79,3 +79,3 @@ public:
+                   const Buffer& ordered,const Buffer& metadata,const ParticlePredict::Neighborhood&,
+-                  const Buffer& result);
++                  const Buffer& result,bool classified=false);
+     // Includes record. Stage raw deltas, new accumulators and impulses in
+diff --git a/physx/source/vulkan/ParticleVorticity.slang b/physx/source/vulkan/ParticleVorticity.slang
+index 26542129..86ba98a9 100644
+--- a/physx/source/vulkan/ParticleVorticity.slang
++++ b/physx/source/vulkan/ParticleVorticity.slang
+@@ -7,2 +7,3 @@ struct Push
+     float radius,invRadius,spiky2,scale;
++    uint classified;
+ };
+@@ -71,2 +72,5 @@ void main(uint3 id:SV_DispatchThreadID)
+     float weight=0.0f;
++    // Private density classified every active phase word. Never infer
++    // homogeneity from group count, material count or only the fluid bit.
++    bool samePhase=p.classified!=0 && work[3]==0;
+     uint previous=0;
+@@ -80,4 +84,7 @@ void main(uint3 id:SV_DispatchThreadID)
+         previous=j;
+-        uint other=grid[16*n+j];
+-        if(p.stage==0?(other&0x400000u)==0:phase!=other) continue;
++        if(!samePhase)
++        {
++            uint other=grid[16*n+j];
++            if(p.stage==0?(other&0x400000u)==0:phase!=other) continue;
++        }
+         float3 diff=xi-position(j);
