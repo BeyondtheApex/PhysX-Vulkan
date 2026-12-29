@@ -82,11 +82,24 @@ function Invoke-BroadPhaseTest([string]$Backend, [string]$Source) {
             $options += @('-DPX_GENERATE_GPU_PROJECTS=OFF','-DPX_GENERATE_VULKAN_PROJECTS=ON')
             $options += "-DCMAKE_PROJECT_INCLUDE:FILEPATH=$PSScriptRoot/WindowsCompiler.cmake"
         }
-        cmake -S $sdk -B $build @options
-        if ($LASTEXITCODE) { throw "$Backend configure failed" }
-        $jobs = if ($cuda) { 2 } else { 6 }
-        cmake --build $build --target @targets --parallel $jobs *> "$build/last-build.log"
-        if ($LASTEXITCODE) { throw "See $build/last-build.log" }
+        # CMake can emit a GBK rules.ninja while the localized compiler writes
+        # UTF-8 /showIncludes. Use the same console code page for both processes.
+        # Do not assume a console exists (e.g. when running as a service).
+        $page = (& chcp.com 2>$null) -join ''
+        $restorePage = $null
+        try {
+            if ($page -match '\b936\s*$') {
+                & chcp.com 65001 | Out-Null
+                if ($LASTEXITCODE -eq 0) { $restorePage = 936 }
+            }
+            cmake -S $sdk -B $build @options
+            if ($LASTEXITCODE) { throw "$Backend configure failed" }
+            $jobs = if ($cuda) { 2 } else { 6 }
+            cmake --build $build --target @targets --parallel $jobs *> "$build/last-build.log"
+            if ($LASTEXITCODE) { throw "See $build/last-build.log" }
+        } finally {
+            if ($restorePage) { & chcp.com $restorePage | Out-Null }
+        }
         if (!$cuda) {
             $dependencies = ninja -C $build -t deps
             if ($LASTEXITCODE -or !($dependencies -match 'vulkan[/\\]BroadPhase.inl') -or
