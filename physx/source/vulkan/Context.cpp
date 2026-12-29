@@ -199,6 +199,7 @@ bool Context::loadFunctions(VkDevice logical)
 bool Context::init(const PxVulkanExternalDeviceDesc& desc)
 {
     const PxVulkanDevice& h=desc.handles;
+    if(bool(desc.buffers.bind)!=bool(desc.buffers.release)) return false;
     if(!desc.owner || !desc.queue || !h.instance || !h.device || !h.physicalDevice ||
        desc.instanceApiVersion<VK_API_VERSION_1_2 || (desc.instanceApiVersion>>29)!=0) return false;
     vkGetPhysicalDeviceProperties(h.physicalDevice,&properties);
@@ -219,6 +220,7 @@ bool Context::init(const PxVulkanExternalDeviceDesc& desc)
 
     // Publish borrowed handles only after all fallible checks. A failed init
     // can never reach vkDestroyDevice or vkDestroyInstance on caller handles.
+    buffers=desc.buffers;
     owner=desc.owner;
     owner->acquireReference();
     instance=h.instance;
@@ -389,7 +391,7 @@ bool Buffer::create(Context& ctx, VkDeviceSize bytes, bool host, bool indirectDi
     bi.size = bytes;
     bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     if(indirectDispatch) bi.usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
-    if(handle || memory || mapped || size) return false;
+    if(handle || ownsStorage() || mapped || size) return false;
     if(!checkedOutput(vkCreateBuffer(ctx.device, &bi, NULL, &handle),handle, "create storage buffer")) return false;
     VkBufferMemoryRequirementsInfo2 request={};
     request.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2;
@@ -441,34 +443,54 @@ bool Buffer::create(Context& ctx, VkDeviceSize bytes, bool host, bool indirectDi
     // Exclude every allocation extension, including device address flags.
     const bool reusable=!ai.pNext && !bi.pNext && !bi.flags &&
         !(bi.usage&VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
-    if(reusable && ctx.reuse)
-        memory=ctx.reuse->take(req.size,ai.memoryTypeIndex);
-    if(!memory)
+    if(reusable && ctx.buffers.bind)
     {
-        VkResult result=vkAllocateMemory(ctx.device,&ai,nullptr,&memory);
-        if((result==VK_ERROR_OUT_OF_DEVICE_MEMORY || result==VK_ERROR_OUT_OF_HOST_MEMORY ||
-            result==VK_ERROR_TOO_MANY_OBJECTS) && ctx.reuse && ctx.reuse->drain(ctx.device))
+        owner=&ctx;
+        VkMemoryRequirements storage=req;
+        storage.memoryTypeBits=1u<<ai.memoryTypeIndex;
+        // Contact reports and SIMD packet consumers depend on CPU alignment
+        // even when a storage buffer's Vulkan binding needs only four bytes.
+        if(host) storage.alignment=PxMax(storage.alignment,VkDeviceSize(16));
+        const VkResult result=ctx.buffers.bind(ctx.buffers.user,handle,storage,host,token,mapped);
+        if(!check(result,"bind external storage") || !token || bool(mapped)!=host || (size_t(mapped)&15))
         {
-            memory=VK_NULL_HANDLE;
-            result=vkAllocateMemory(ctx.device,&ai,nullptr,&memory);
+            if(result==VK_SUCCESS)
+                PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"Invalid Vulkan buffer allocator output");
+            destroy(ctx.device);
+            return false;
         }
-        if(!checkedOutput(result,memory,"allocate storage"))
+    }
+    else
+    {
+        if(reusable && ctx.reuse)
+            memory=ctx.reuse->take(req.size,ai.memoryTypeIndex);
+        if(!memory)
+        {
+            VkResult result=vkAllocateMemory(ctx.device,&ai,nullptr,&memory);
+            if((result==VK_ERROR_OUT_OF_DEVICE_MEMORY || result==VK_ERROR_OUT_OF_HOST_MEMORY ||
+                result==VK_ERROR_TOO_MANY_OBJECTS) && ctx.reuse && ctx.reuse->drain(ctx.device))
+            {
+                memory=VK_NULL_HANDLE;
+                result=vkAllocateMemory(ctx.device,&ai,nullptr,&memory);
+            }
+            if(!checkedOutput(result,memory,"allocate storage"))
+            {
+                destroy(ctx.device);
+                return false;
+            }
+        }
+        if(!check(vkBindBufferMemory(ctx.device, handle, memory, 0), "bind storage") ||
+           (host && !checkedOutput(vkMapMemory(ctx.device, memory, 0, VK_WHOLE_SIZE, 0, &mapped),mapped,"map staging memory")))
         {
             destroy(ctx.device);
             return false;
         }
     }
-    if(!check(vkBindBufferMemory(ctx.device, handle, memory, 0), "bind storage") ||
-       (host && !checkedOutput(vkMapMemory(ctx.device, memory, 0, VK_WHOLE_SIZE, 0, &mapped),mapped,"map staging memory")))
-    {
-        destroy(ctx.device);
-        return false;
-    }
     // The owning scene or pass pins its context until after destruction.
     // Mark successful bindings only. Rollback always destroys failed buffers.
     owner=&ctx;
     allocation=req.size;
-    if(reusable) memoryType=PxU8(ai.memoryTypeIndex);
+    if(reusable && !token) memoryType=PxU8(ai.memoryTypeIndex);
     if(ctx.profiling)
     {
         profiled=true;
@@ -493,8 +515,9 @@ void Buffer::destroy(VkDevice device)
         if(local) owner->stats.deviceBytes-=allocation;
         if(mapped) owner->stats.mappedBytes-=allocation;
     }
-    if(mapped) vkUnmapMemory(device, memory);
+    if(mapped && memory) vkUnmapMemory(device, memory);
     if(handle) vkDestroyBuffer(device, handle, NULL);
+    if(token) owner->buffers.release(owner->buffers.user,token);
     if(memory && !(memoryType!=0xff && owner && owner->reuse &&
                    owner->reuse->put(memory,allocation,memoryType)))
         vkFreeMemory(device,memory,nullptr);

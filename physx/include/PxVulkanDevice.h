@@ -146,6 +146,26 @@ protected:
     virtual ~PxVulkanDeviceOwner() {}
 };
 
+// Optional backing store for private non-dedicated compute buffers. The SDK
+// creates and destroys the VkBuffer. bind must allocate a disjoint range on
+// this device satisfying all supplied requirements, bind it, and return a unique
+// non-null token. When host is true, mapping must point at the coherent
+// buffer range (at least 16-byte aligned) for its entire lifetime. Otherwise
+// leave mapping null. The type mask selects exactly one compatible heap type.
+// Every returned token (also on failure) is released after destroying its
+// buffer. Do not unmap or free the token elsewhere. Neither callback may
+// throw or reenter PhysX. Provide both callbacks or neither. Their state
+// must be thread-safe and remain valid for the external owner's lifetime.
+// Suballocations bypass the scene reuse cache. Profiling counts the logical
+// Vulkan memory requirements, not whole blocks owned by the allocator.
+struct PxVulkanBufferAllocator
+{
+    void* user = nullptr;
+    VkResult (*bind)(void* user,VkBuffer buffer,const VkMemoryRequirements& requirements,
+                     bool host,void*& token,void*& mapping) = nullptr;
+    void (*release)(void* user,void* token) = nullptr;
+};
+
 struct PxVulkanExternalDeviceDesc
 {
     // Supply matching, live handles and an unprotected compute queue from
@@ -157,6 +177,7 @@ struct PxVulkanExternalDeviceDesc
     // Declare only core features actually enabled at vkCreateDevice.
     // Omitted bits are unavailable to PhysX even if supported by the GPU.
     PxU32 enabledFeatures = 0;
+    PxVulkanBufferAllocator buffers = {};
 };
 
 // On success, acquires one owner reference for the lifetime of the context.

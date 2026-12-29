@@ -87,6 +87,7 @@ public:
     VkQueue queue = VK_NULL_HANDLE;
     PxU32 family = 0;
 
+    PxVulkanBufferAllocator buffers={};
     SceneReuse* reuse=nullptr;
     bool retainCommands(VkCommandPool,VkCommandBuffer,VkFence,VkPipeline);
     bool takeCommands(VkCommandPool&,VkCommandBuffer&,VkFence&,VkPipeline);
@@ -121,6 +122,10 @@ struct Buffer
     bool local=false;
     bool profiled=false;
     PxU8 memoryType=0xff;
+    // A shared VkDeviceMemory handle is not an alias key for disjoint
+    // suballocations. Only whole allocations set memory. Views own neither.
+    void* token=nullptr;
+    bool ownsStorage() const { return memory || token; }
     bool create(Context&, VkDeviceSize bytes, bool host, bool indirectDispatch=false, bool preferCached=false);
     void destroy(VkDevice);
 };

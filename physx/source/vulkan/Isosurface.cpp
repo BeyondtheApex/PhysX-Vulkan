@@ -135,7 +135,7 @@ class Isosurface final : public PxVulkanIsosurfaceExtractor,public PxUserAllocat
         }
         for(PxU32 j=0;j<3;++j)
         {
-            if(outputs[j].memory) outputs[j].destroy(ctx.device);
+            if(outputs[j].ownsStorage()) outputs[j].destroy(ctx.device);
             outputs[j]=next[j];
         }
         externalVerts=externalTris=0;
@@ -296,7 +296,7 @@ public:
     {
         Buffer* buffers[]={&work,&points,&density[0],&density[1],&edges,&temporary,&report};
         for(auto* b:buffers) b->destroy(ctx.device);
-        for(auto& b:outputs) if(b.memory) b.destroy(ctx.device);
+        for(auto& b:outputs) if(b.ownsStorage()) b.destroy(ctx.device);
     }
     void release() override { PX_DELETE_THIS; }
     bool initDense(const PxBounds3& bounds,float dx)
@@ -430,7 +430,7 @@ public:
            vertices==report.handle || indices==report.handle || normals==report.handle ||
            vertices==work.handle || indices==work.handle || normals==work.handle ||
            verts<g.maxVerts || tris<g.maxTris) return false;
-        for(auto& b:outputs) if(b.memory) b.destroy(ctx.device);
+        for(auto& b:outputs) if(b.ownsStorage()) b.destroy(ctx.device);
         outputs[0]=view(vertices,16ull*g.maxVerts);
         outputs[1]=view(indices,12ull*g.maxTris);
         outputs[2]=view(normals,16ull*g.maxVerts);
