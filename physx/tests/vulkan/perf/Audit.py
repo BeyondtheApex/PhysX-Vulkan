@@ -63,9 +63,11 @@ def shaders(w,b):
     base=w/'out/m210/run/vk/vulkan'
     names={p.name for p in vk.glob('*.spv')}
     baseline={p.name for p in base.glob('*.spv')}
-    # Keep all frozen modules and explicitly account for both new programs.
+    # Keep all frozen modules and explicitly list each additional program.
     # Reject missing and unexpected outputs, including stale build products.
-    expected=baseline|{'SceneMotion.spv','SDFTeamTriangles.spv'}
+    expected=baseline|{'SceneMotion.spv','SDFTeamTriangles.spv','ParticleSolveVector.spv',
+                       'ParticleNeighborsTile.spv','ParticleDensityLocal.spv',
+                       'ParticleProjectionLocal.spv','SurfaceShellLocal.spv'}
     if not baseline or names!=expected:
         raise ValueError(f'shader inventory changed: missing={sorted(expected-names)}, '
                          f'unexpected={sorted(names-expected)}')
@@ -90,7 +92,10 @@ def regression(w,b):
     run=b.parent.parent
     log=(run/'run.log').read_text('utf8',errors='replace')
     clients=re.findall(r'CUDA comparison failed for (\w+)\.',log)
-    exitcode=int((run/'exit.txt').read_text())
+    # Rebuild.ps1 names this file run.exit.txt. Never infer success from
+    # a missing status or accept an ambiguous combination of build records.
+    status, = [path for path in (run/'exit.txt',run/'run.exit.txt') if path.is_file()]
+    exitcode=int(status.read_text(encoding='utf-8-sig'))
     changes={}
     issues=[]
     devices=set()

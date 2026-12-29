@@ -154,7 +154,10 @@ template<class Push,bool privateContacts=false> struct Compare {
         }
         for(U k=0;k<2;k++)for(U i=0;i<4;i++){
             U index=i==3?3+k:i;
-            if(privateContacts && i==2 && k==1)index=5;
+            if constexpr(privateContacts)
+            {
+                if(i==2 && k==1) index=5;
+            }
             VkDescriptorBufferInfo binding{buf[index],0,4*w[i].size()};
             VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             write.dstBinding=i;write.dstSet=sets[k];write.descriptorCount=1;

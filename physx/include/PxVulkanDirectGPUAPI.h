@@ -305,7 +305,12 @@ PX_C_EXPORT PX_PHYSX_CORE_API bool PxReadVulkanSceneInputs(
 // eTIMELINE_SEMAPHORE when signaling. The owner serializes reservations.
 // A signal covers the entire batch, including tail commands. As for binary
 // waits it attests completion, not data validity. Host rejection does not
-// advance the timeline. By default the call waits for completion.
+// advance the timeline. Keep outstanding signal values within the device
+// limit maxTimelineSemaphoreValueDifference. By default the call waits
+// for completion. A failed host wait after submission is reported as
+// false even if the submission subsequently retires. In that case input
+// waits may have been consumed and the timeline signal may have executed.
+// Do not replay a binary dependency after an error without proving its state.
 // Asynchronous submission requires a timeline and a rigid-only request.
 // Success then means accepted, not completed. Retain commands, semaphores
 // and buffers through the signal and check the rigid status before use.
