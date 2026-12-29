@@ -251,6 +251,7 @@ bool ComputePass::finish()
     {
         const PxU32 bits=ctx.capabilities.timestampValidBits;
         const PxU64 mask=UINT64_MAX>>(64-bits);
+        ctx.intervals[ctx.stats.timedSubmissions%ctx.intervalCount]={ticks[0]&mask,ticks[1]&mask};
         ++ctx.stats.timedSubmissions;
         ctx.stats.gpuNanoseconds+=PxU64(double((ticks[1]-ticks[0])&mask)*ctx.capabilities.timestampPeriod+.5);
     }

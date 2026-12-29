@@ -91,6 +91,18 @@ struct PxVulkanComputeStatistics
 PX_C_EXPORT PX_PHYSX_CORE_API void PxSetVulkanComputeStatisticsEnabled(PxVulkanContext&,bool enabled);
 PX_C_EXPORT PX_PHYSX_CORE_API PxVulkanComputeStatistics PxGetVulkanComputeStatistics(PxVulkanContext&);
 
+// Raw timestamp pairs in the context device clock. Indices are zero based
+// in timedSubmissions order (completion order). Copy only the requested
+// range. An overwritten or incomplete range fails without partial output.
+// No additional GPU work, waits or callbacks are required for collection.
+struct PxVulkanComputeInterval
+{
+    PxU64 beginTicks;
+    PxU64 endTicks;
+};
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxCopyVulkanComputeIntervals(
+    PxVulkanContext&, PxU64 first, PxU32 count, PxVulkanComputeInterval* output);
+
 // Optional, bounded transfer of storage and reset compute command pools
 // between scenes on ONE context. Begin and End require exclusive context
 // access. Before releasing resources retire all external users, including

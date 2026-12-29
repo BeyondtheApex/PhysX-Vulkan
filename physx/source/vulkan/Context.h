@@ -93,6 +93,8 @@ public:
     bool profiling=false;
     PxMutex statsLock;
     PxVulkanComputeStatistics stats={};
+    static constexpr PxU32 intervalCount=128;
+    PxVulkanComputeInterval intervals[intervalCount]; // Protected by statsLock.
     PxVulkanDeviceCapabilities capabilities = {};
     bool init(const PxVulkanExternalDeviceDesc&);
 #if defined(VK_VERSION_1_3)

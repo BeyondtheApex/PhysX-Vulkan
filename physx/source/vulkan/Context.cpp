@@ -543,6 +543,19 @@ physx::PxVulkanComputeStatistics physx::PxGetVulkanComputeStatistics(PxVulkanCon
     return c.stats;
 }
 
+bool physx::PxCopyVulkanComputeIntervals(PxVulkanContext& context,PxU64 first,
+                                         PxU32 count,PxVulkanComputeInterval* output)
+{
+    auto& c=static_cast<vk::Context&>(context);
+    PxMutex::ScopedLock guard(c.statsLock);
+    const PxU64 end=c.stats.timedSubmissions;
+    if(first>end || end-first>c.intervalCount || count>end-first || (count && !output))
+        return false;
+    for(PxU32 i=0;i<count;++i)
+        output[i]=c.intervals[(first+i)%c.intervalCount];
+    return true;
+}
+
 physx::PxVulkanDevice physx::PxGetVulkanDevice(PxVulkanContext& context)
 {
     auto& c=static_cast<vk::Context&>(context);
