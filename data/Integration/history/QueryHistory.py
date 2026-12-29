@@ -30,6 +30,8 @@ def verify(data):
             require(name not in labels, 'duplicate label '+name)
             labels[name] = group
     indexed = {key: [] for key in labels}
+    seen = Counter()
+    samples = {}
     cases = 0
     for number, block in enumerate(data['comparisons']):
         ref, test = block['base'], block['test']
@@ -40,17 +42,27 @@ def verify(data):
             require(block[key] in batch['backends'], 'backend '+block[key])
             require(re.fullmatch('[0-9a-f]{64}', block[key+'_dll']), 'runtime hash')
             indexed[block[key]].append(number)
-        require(all(records[k]['mode'] == 'check' for k in block['checks']), 'check batch')
+        require(all(records[k]['mode'] == 'check' for k in block['checks']) and
+                len(block['checks']) == len(set(block['checks'])), 'check batch')
         require(len({r['case'] for r in block['results']}) == len(block['results']), 'duplicate case')
         for r in block['results']:
             pairs = r['pairs']
             require(0 <= r['state_deltas'] <= len(pairs) == block['rounds'], r['case'])
             require(all(len(p) == 2 and all(x > 0 and math.isfinite(x) for x in p) for p in pairs), r['case'])
+            for side, name in enumerate((ref, test)):
+                key = (block['group'], r['case'], name)
+                values = [p[side] for p in pairs]
+                if key not in samples:
+                    seen[block['group']] += len(values)
+                require(samples.setdefault(key, values) == values, 'inconsistent shared samples')
             for k, v in interval(pairs).items():
                 require(math.isclose(v, r[k], rel_tol=1e-10, abs_tol=1e-12), r['case']+' '+k)
             cases += 1
     require(len(indexed) == 136 and indexed == data['by_label'], 'label coverage')
-    require(len(data['comparisons']) == 264 and cases == 881, 'incomplete comparisons')
+    require(len(data['comparisons']) == 274 and cases == 919, 'incomplete comparisons')
+    require(len(seen) == 103 and sum(seen.values()) == 6094 and
+            seen == {k: v['runs'] for k, v in records.items() if v['mode'] == 'time' and v['rounds'] > 1},
+            'missing multi-round process')
     require(len(data['cumulative_patches']) == 181, 'incomplete patch index')
     return labels
 
@@ -65,7 +77,8 @@ def main():
     parser.add_argument('--verify', action='store_true', help='validate index and recompute paired intervals')
     args = parser.parse_args()
     if args.verify:
-        print('Verified 215 unique records, 136 labels, 264 comparisons and 881 estimates.')
+        print('Verified 215 unique records, 136 labels, 274 comparisons and 919 estimates.')
+        print('All 6094 process means from the 103 multi-round timing batches are represented.')
         print('Original logs are not part of this offline recalculation.')
     if not (args.label or args.decision or args.base):
         if not args.verify:
