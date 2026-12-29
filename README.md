@@ -1,12 +1,8 @@
 # PhysX Vulkan
 
-> **开发分支 dev-residency**　[组合源码和分项数据](data/Development.zh-CN.md) · 运行本分支需按下文离线重建。下载的二进制归档和以下预览版验收数字仍对应 89cc79b。
+> **集成候选分支 integration-vulkan**　请用本分支源码重新构建。下方预览包及其测量只对应 89cc79b。各项优化的历史证据见[常驻与复用](data/Development.zh-CN.md)、[稀疏接触](data/Sparse.zh-CN.md)、[粒子向量读写](data/Vector.zh-CN.md)和[实验取舍](data/Batch/README.zh-CN.md)。
 >
-> **Development branch**　Rebuild locally to test this code. The release binaries and the preview results below still refer to 89cc79b. See the [per-run measurements](data/Development.json).
->
-> **稀疏接触实验分支** · [独立实测和适用范围](data/Sparse.zh-CN.md) · 运行本分支必须重新编译。发布包仍为 89cc79b。
->
-> **Experimental sparse contacts branch** · [Per-process measurements](data/Sparse.json) · Rebuild to test this code. Release binaries still target 89cc79b.
+> **Integration candidate** · Rebuild from source. The preview binaries and benchmarks below cover 89cc79b. Historical measurements for [residency](data/Development.json), [sparse contacts](data/Sparse.json) and [vector particle access](data/Vector.json) cover their respective component builds only.
 
 [一次打包源码、回退标签和六个数据附件 / Prepare an offline source and data bundle](amd/Transport.zh-CN.md)
 

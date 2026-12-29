@@ -11,7 +11,14 @@ struct Push
     uint skipPosition,implicitFluidForces;
 };
 [[vk::push_constant]] ConstantBuffer<Push> p;
+#if defined(PX_PARTICLE_VECTOR_STATE)
+// Ordered private grids have full 16-byte rows and initialized inverse
+// indices after the scalar phase bank. The flat alternate is exactly 4*N
+// vectors; it is never read as a phase table.
+[[vk::binding(0,0)]] RWStructuredBuffer<uint4> state;
+#else
 [[vk::binding(0,0)]] RWStructuredBuffer<uint> state;
+#endif
 [[vk::binding(1,0)]] StructuredBuffer<uint> metadata;
 [[vk::binding(2,0)]] RWStructuredBuffer<uint> contacts;
 [[vk::binding(3,0)]] RWStructuredBuffer<uint> fluid;
@@ -27,7 +34,19 @@ float dot3(float3 a,float3 b)
 }
 float4 loadState(uint a)
 {
+#if defined(PX_PARTICLE_VECTOR_STATE)
+    return asfloat(state[a>>2]);
+#else
     return asfloat(uint4(state[a],state[a+1],state[a+2],state[a+3]));
+#endif
+}
+uint phaseAt(uint i)
+{
+#if defined(PX_PARTICLE_VECTOR_STATE)
+    return state[4*p.n+(i>>2)][i&3u];
+#else
+    return state[16*p.n+i];
+#endif
 }
 float4 loadFluid(uint a)
 {
@@ -91,7 +110,7 @@ void solve<let singleFluid : int>(uint i,uint live,uint span,uint base,uint tmp,
             lambdaJ=asfloat(fluid[base+6*n+j]);
             if(readNormal) normalJ=loadFluid(base+4*j).xyz;
         }
-        uint other=singleFluid!=0?phase:state[16*n+j];
+        uint other=singleFluid!=0?phase:phaseAt(j);
         float3 diff=xi.xyz-xj.xyz;
         float d2=dot3(diff,diff);
         bool fluidPair=singleFluid!=0 || (phase&other&0x400000u)!=0;
@@ -218,7 +237,11 @@ void solve<let singleFluid : int>(uint i,uint live,uint span,uint base,uint tmp,
 void saveState(uint a,float4 value)
 {
     uint4 u=asuint(value);
+#if defined(PX_PARTICLE_VECTOR_STATE)
+    state[a>>2]=u;
+#else
     state[a]=u.x; state[a+1]=u.y; state[a+2]=u.z; state[a+3]=u.w;
+#endif
 }
 
 // In the update set, binding 0 is the sorted snapshot and binding 2
@@ -307,7 +330,7 @@ void main(uint3 id:SV_DispatchThreadID)
             return;
         }
         if(i>=live) return;
-        uint phase=state[16*n+i];
+        uint phase=phaseAt(i);
         // Density's existing dispatch barriers publish the phase reduction.
         // The external-table path must still read and check explicit impulses.
         if(p.implicitFluidForces!=0 && fluid[3]==0 && (phase&0x400000u)!=0)
@@ -341,8 +364,12 @@ void main(uint3 id:SV_DispatchThreadID)
         xyz=uint3(fluid[src],fluid[src+1],fluid[src+2]);
     }
     uint dst=12*n+4*i;
+#if defined(PX_PARTICLE_VECTOR_STATE)
+    state[dst>>2]=uint4(xyz,0u);
+#else
     state[dst]=xyz.x; state[dst+1]=xyz.y; state[dst+2]=xyz.z;
     state[dst+3]=0;
+#endif
     uint count=contacts[3*span+i];
     uint first=fluid[src+3];
     for(uint k=first;k<count;++k)
