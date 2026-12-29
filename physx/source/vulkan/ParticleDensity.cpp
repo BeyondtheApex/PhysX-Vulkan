@@ -145,10 +145,12 @@ bool ParticleDensity::beginIterations(VkCommandBuffer target,const ParticleGrid&
     static const PxU32 wideCode[]={
 #include "ParticleSolveVector.inl"
     };
-    // A 17*N-word external view may end partway through a vector. Keep
-    // scalar access for all such callers. The private sorted grid contains
-    // phase[N], inverse[N] and further complete banks through word 20*N.
-    const bool wide=it.transient && motion && neighborhood.implicitFluidForces && ordered.size>=80*n;
+    // Vector access requires the private ordered grid, not private
+    // correction ownership. ParticleOrder initializes phase[N] and the
+    // adjacent indices, including inactive tails. The flat alternate has
+    // 16*N words. Short or external neighborhood views stay scalar.
+    // Keep this pass across PGS/TGS, callbacks and capacity changes.
+    const bool wide=motion && neighborhood.implicitFluidForces && ordered.size>=80*n;
     auto& solver=wide ? vectorSolve : scalarSolve;
     auto& alternate=solver.alternate;
     if(!solver.pipeline && !solver.create(wide ? wideCode : code,wide ? sizeof(wideCode) : sizeof(code),
