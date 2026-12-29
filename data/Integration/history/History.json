@@ -1,0 +1,2387 @@
+{
+ "revision": "5d320257710faff0d0d3ea2a980b6590d0b1afbf",
+ "source": "out/m220",
+ "evidence": "Archived data only. No GPU tests executed.",
+ "markers": [
+  {
+   "ancestor": "5d7b84972270ca08018edd33d22b3bb3b0c24da2",
+   "source": "VolumeRigid.slang",
+   "line": 33,
+   "text": "planeVertex(face,t.v[j])"
+  },
+  {
+   "ancestor": "e0a95b4054c12a20f7f3b4ac4607be1478d748a8",
+   "source": "ParticlePredict.cpp",
+   "line": 160,
+   "text": "q.splitScan ? 16u : 1u"
+  },
+  {
+   "ancestor": "45311305e787016f477804ec53489204a336a56a",
+   "source": "SDFQueue.slang",
+   "line": 33,
+   "text": "cooperative=groups"
+  },
+  {
+   "ancestor": "ff7b89a36c58cd522ad6ebc84ee6db5be247bac8",
+   "source": "SDFQueue.slang",
+   "line": 37,
+   "text": "work[base+11]=cooperative ? 0 : 1"
+  },
+  {
+   "ancestor": "60af98d1a76486365203a66f8c0f7721eaeae9a7",
+   "source": "SDFQueue.cpp",
+   "line": 74,
+   "text": "((value+2047u)&~2047u)+2048u"
+  },
+  {
+   "ancestor": "8ed99c4045c0f3ac85e53648dc32249428bf963d",
+   "source": "SceneParticles.cpp",
+   "line": 861,
+   "text": "step.iterations.transient=step.grid.capacity>=65536"
+  },
+  {
+   "ancestor": "01b26fe17a1bf93a2584d27df00856bdaf7e9551",
+   "source": "SurfacePlan.cpp",
+   "line": 49,
+   "text": "One unique writer per output"
+  },
+  {
+   "ancestor": "e1213396dddae07c1b84664bf0d2ec92fda6f384",
+   "source": "SDFQueue.slang",
+   "line": 33,
+   "text": "bool cooperative=groups<=48"
+  },
+  {
+   "ancestor": "89cc79bd14f1e1fe8383c3ef4e688fe4ce28cb34",
+   "source": "DeformableSkinning.cpp",
+   "line": 118,
+   "text": "void batch(const View* views"
+  },
+  {
+   "ancestor": "043d3408e0fe757429e202caf1cc178c2806c313",
+   "source": "ParticleSolve.slang",
+   "line": 411,
+   "text": "if(p.stage==11)"
+  },
+  {
+   "ancestor": "09b017804d1db7df525d12814285b7ddaa94a811",
+   "source": "ParticleSolve.slang",
+   "line": 46,
+   "text": "state[4*p.n+(i>>2)][i&3u]"
+  },
+  {
+   "ancestor": "b2fe1553991afd81647c8c5bc0da96ae2919bed1",
+   "source": "ParticleNeighbors.slang",
+   "line": 114,
+   "text": "uint rank=count+countbits"
+  },
+  {
+   "ancestor": "170c45f6ba97b120aec35af62f844db759fb66ad",
+   "source": "ParticleDensity.slang",
+   "line": 46,
+   "text": "groupshared float4 gradients[128]"
+  },
+  {
+   "ancestor": "f3e6ede60ad923e8bb99341adbafe30dae97b06f",
+   "source": "ParticleSolve.slang",
+   "line": 68,
+   "text": "groupshared uint actions[128]"
+  },
+  {
+   "ancestor": "897bc1df789289256864d9543b9800de0cc01f80",
+   "source": "SurfaceShell.slang",
+   "line": 171,
+   "text": "DeviceMemoryBarrierWithGroupSync()"
+  },
+  {
+   "ancestor": "15edec2c33413351a23d382006bf4a2e235db76c",
+   "source": "SceneSurfaces.cpp",
+   "line": 330,
+   "text": "owner.deferredSweep=this"
+  },
+  {
+   "ancestor": "3598827ef3e70d1a0fd576f34176976d77e67720",
+   "source": "SurfacePins.slang",
+   "line": 20,
+   "text": "void updateDirectPrimitive(uint i)"
+  },
+  {
+   "ancestor": "617591e3af3b6d8c7706b83a2500ef26d3ad7b6e",
+   "source": "SurfaceSelf.cpp",
+   "line": 130,
+   "text": "if(!queryPairs) return"
+  },
+  {
+   "ancestor": "0c2d46a49b8d0e39a64ebbd70d6f92c7f34c492c",
+   "source": "ParticleVorticity.slang",
+   "line": 81,
+   "text": "uint other=grid[16*n+j]"
+  }
+ ],
+ "archivePatchFolders": [
+  "fluid",
+  "fluid-next",
+  "liquid",
+  "fem",
+  "field",
+  "sdf",
+  "sdf-next",
+  "mixed-next",
+  "architecture/fem",
+  "architecture/skin/new",
+  "architecture/sdf",
+  "architecture/fluid",
+  "general/fluid55",
+  "general/fluid61",
+  "general/reduce64",
+  "general/union69"
+ ],
+ "scannedPatches": 304,
+ "modulePatches": 214,
+ "uniqueChangedLineStreams": 160,
+ "perFile": {
+  "ParticleDensity.cpp": 9,
+  "ParticleDensity.h": 6,
+  "ParticleDensity.slang": 4,
+  "ParticleOrder.slang": 2,
+  "ParticlePredict.cpp": 3,
+  "ParticleSolve.slang": 15,
+  "SDFQueue.cpp": 10,
+  "SDFQueue.h": 5,
+  "SDFQueue.slang": 13,
+  "SDFTriangles.slang": 9,
+  "SceneSDFPairs.cpp": 5,
+  "SDFReduction.slangh": 8,
+  "SDFTriangleSearch.slangh": 2,
+  "SDFTriangles.cpp": 4,
+  "SDFTriangles.h": 2,
+  "VolumePairs.cpp": 3,
+  "VolumePairs.h": 1,
+  "VolumeRigid.cpp": 3,
+  "VolumeRigid.slang": 3,
+  "VolumeRigid.slangh": 2,
+  "DeformableSkinning.cpp": 4,
+  "DeformableSkinning.slang": 4,
+  "ParticleSimulation.cpp": 2,
+  "SceneParticles.cpp": 2,
+  "SurfacePlan.cpp": 1,
+  "SurfaceShell.slang": 1,
+  "SurfaceDamping.slang": 2,
+  "SurfaceParticles.slang": 3,
+  "ParticleVorticity.slang": 1,
+  "SceneSurfaces.cpp": 2,
+  "SurfaceDamping.cpp": 1,
+  "SurfaceDamping.h": 1,
+  "SurfaceSimulation.cpp": 1,
+  "SurfaceSimulation.h": 1,
+  "VolumeParticleSolve.slang": 1,
+  "ParticleConstraints.cpp": 2,
+  "ParticleConstraints.h": 1,
+  "ParticleConstraints.slang": 1,
+  "SDF.slangh": 1,
+  "ParticlePredict.h": 1,
+  "ParticlePredict.slang": 1,
+  "ParticleSimulation.h": 1,
+  "SDFPatches.slang": 1,
+  "SDFQueueRegression.h": 2,
+  "SurfaceSelf.slang": 2,
+  "SurfaceParticles.cpp": 1,
+  "SurfaceParticles.h": 1,
+  "SceneVolumes.cpp": 1,
+  "VolumeMotion.h": 1,
+  "VolumeMotion.cpp": 1,
+  "VolumeElastic.slang": 1,
+  "VolumeElastic4.slang": 1,
+  "SDFRegression.h": 1,
+  "SDFTeamTriangles.slang": 1,
+  "SDFWavePatches.slang": 1,
+  "SDFPatches.cpp": 1
+ },
+ "pairRowsRecomputed": 204,
+ "rounded_t_by_n": {
+  "3": 4.303,
+  "4": 3.183,
+  "6": 2.571,
+  "8": 2.365
+ },
+ "classificationChangesUsingUnroundedStudentT": [],
+ "curlPatchSha256": "f2902b43ffa929d8819e326f391dcfc3d7be5225748428fae571867e898b3193",
+ "archivedChecks_columns": [
+  "runs",
+  "reported issues or nonzero exit counts"
+ ],
+ "archivedChecks": {
+  "fluids-time-verified.json": [
+   48,
+   0
+  ],
+  "fluids-check-verified.json": [
+   12,
+   0
+  ],
+  "shell13-time-verified.json": [
+   36,
+   0
+  ],
+  "shell13-check-verified.json": [
+   4,
+   0
+  ],
+  "fields-time-verified.json": [
+   72,
+   0
+  ],
+  "fields-check-verified.json": [
+   8,
+   0
+  ],
+  "fieldgpu-time-verified.json": [
+   48,
+   0
+  ],
+  "fieldgpu-check-verified.json": [
+   12,
+   0
+  ],
+  "ahead-time-verified.json": [
+   48,
+   0
+  ],
+  "ahead-check-verified.json": [
+   4,
+   0
+  ],
+  "cloth12-time-verified.json": [
+   54,
+   0
+  ],
+  "cloth12-check-verified.json": [
+   6,
+   0
+  ],
+  "liquid9-time-verified.json": [
+   54,
+   0
+  ],
+  "liquid9-check-verified.json": [
+   6,
+   0
+  ],
+  "sdf28-time-verified.json": [
+   96,
+   0
+  ],
+  "sdf28-check-verified.json": [
+   12,
+   0
+  ],
+  "sdflevel-time-verified.json": [
+   72,
+   0
+  ],
+  "sdflevel-check-verified.json": [
+   12,
+   0
+  ],
+  "general/fluid55/original/check.json": [
+   8,
+   0
+  ],
+  "general/fluid55/flow/check.json": [
+   6,
+   0
+  ],
+  "general/fluid61/original/check.json": [
+   8,
+   0
+  ],
+  "general/fluid61/flow/check.json": [
+   6,
+   0
+  ],
+  "general/sdf47/check.json": [
+   8,
+   0
+  ],
+  "general/reduce64/standard/check.json": [
+   12,
+   0
+  ],
+  "general/reduce64/holdout/check.json": [
+   12,
+   0
+  ],
+  "general/fluid55/verify-20261227-003936-48036/results.json": [
+   12,
+   0
+  ],
+  "general/fluid55/verify-20261227-015019-43596/results.json": [
+   12,
+   0
+  ],
+  "general/fluid55/verify-20261227-015736-33892/results.json": [
+   12,
+   0
+  ]
+ },
+ "archivedExact_matches_reported_hashes_only": {
+  "raw/raw-curl/summary.json": {
+   "fluid16255": true,
+   "fluid16256": true,
+   "fluid16384": true,
+   "fluid100000": true,
+   "granular100000": true,
+   "fluid500000": true
+  },
+  "raw/raw-hash/summary.json": {
+   "fluid16255": true,
+   "fluid16256": true,
+   "fluid16384": true,
+   "fluid100000": true,
+   "granular100000": true,
+   "fluid500000": true
+  },
+  "raw/raw-packed/summary.json": {
+   "fluid16255": true,
+   "fluid16256": true,
+   "fluid16384": true,
+   "fluid100000": true,
+   "granular100000": true,
+   "fluid500000": true
+  },
+  "raw/raw-ahead/summary.json": {
+   "fluid16255": true,
+   "fluid16256": true,
+   "fluid16384": true,
+   "fluid100000": true,
+   "granular100000": true,
+   "fluid500000": true
+  }
+ },
+ "skin": {
+  "source": "general/skin47/job-20261226-235757-601/measure/result.json",
+  "rounds": 6,
+  "syncValidation": true,
+  "passed": true,
+  "columns": [
+   "ratio vs 01b26fe",
+   "lo",
+   "hi"
+  ],
+  "measurements": {
+   "surface-native": [
+    0.785593,
+    0.675988,
+    0.912968
+   ],
+   "volume-native": [
+    0.715969,
+    0.633366,
+    0.809347
+   ],
+   "balanced-native": [
+    0.574217,
+    0.536756,
+    0.614292
+   ],
+   "paired-native": [
+    0.819912,
+    0.751591,
+    0.894443
+   ],
+   "disjoint-native": [
+    0.951123,
+    0.860035,
+    1.051859
+   ],
+   "mixed-native": [
+    0.780606,
+    0.720523,
+    0.845699
+   ],
+   "alternating-native": [
+    0.790971,
+    0.735293,
+    0.850866
+   ],
+   "skew-native": [
+    0.526348,
+    0.501609,
+    0.552306
+   ],
+   "skew-split-native": [
+    0.983578,
+    0.940489,
+    1.028641
+   ],
+   "crowd-native": [
+    0.314504,
+    0.297503,
+    0.332477
+   ],
+   "surface-copy": [
+    0.786575,
+    0.759696,
+    0.814405
+   ],
+   "volume-copy": [
+    0.775124,
+    0.73005,
+    0.82298
+   ],
+   "balanced-copy": [
+    0.673911,
+    0.659028,
+    0.68913
+   ],
+   "paired-copy": [
+    0.865646,
+    0.804959,
+    0.93091
+   ],
+   "disjoint-copy": [
+    1.008011,
+    0.956556,
+    1.062235
+   ],
+   "mixed-copy": [
+    0.833758,
+    0.791501,
+    0.878271
+   ],
+   "alternating-copy": [
+    0.818154,
+    0.784843,
+    0.85288
+   ],
+   "skew-copy": [
+    0.712535,
+    0.696823,
+    0.728602
+   ],
+   "skew-split-copy": [
+    0.9885,
+    0.946601,
+    1.032253
+   ],
+   "crowd-copy": [
+    0.336002,
+    0.322535,
+    0.35003
+   ]
+  }
+ },
+ "timingColumns": [
+  "scene/count/solver/warmup/frames",
+  "rounds",
+  "mean ratio",
+  "lo",
+  "hi"
+ ],
+ "timing": [
+  {
+   "source": "ahead-ahead.json",
+   "reference": "cuda",
+   "variant": "ahead",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     8,
+     1.308879,
+     1.302753,
+     1.315033
+    ],
+    [
+     "fluid/100000/pgs/12/64",
+     8,
+     1.093394,
+     1.065557,
+     1.121959
+    ]
+   ]
+  },
+  {
+   "source": "ahead-native.json",
+   "reference": "cuda",
+   "variant": "native",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     8,
+     1.302672,
+     1.284499,
+     1.321102
+    ],
+    [
+     "fluid/100000/pgs/12/64",
+     8,
+     1.076597,
+     1.03713,
+     1.117565
+    ]
+   ]
+  },
+  {
+   "source": "ahead-vs-ahead.json",
+   "reference": "native",
+   "variant": "ahead",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     8,
+     1.004765,
+     0.988045,
+     1.021767
+    ],
+    [
+     "fluid/100000/pgs/12/64",
+     8,
+     1.015603,
+     0.994537,
+     1.037114
+    ]
+   ]
+  },
+  {
+   "source": "base2-early.json",
+   "reference": "base2",
+   "variant": "early",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     6,
+     0.920937,
+     0.894977,
+     0.947651
+    ]
+   ]
+  },
+  {
+   "source": "base2-stores.json",
+   "reference": "base2",
+   "variant": "stores",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     6,
+     0.99178,
+     0.966003,
+     1.018245
+    ]
+   ]
+  },
+  {
+   "source": "both-ci.json",
+   "reference": "m219",
+   "variant": "both",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     4,
+     0.936438,
+     0.914282,
+     0.959132
+    ]
+   ]
+  },
+  {
+   "source": "cloth12-posecombo.json",
+   "reference": "cuda",
+   "variant": "posecombo",
+   "data": [
+    [
+     "self/101124/pgs/12/64",
+     6,
+     0.901779,
+     0.862934,
+     0.942372
+    ],
+    [
+     "self/50176/pgs/12/64",
+     6,
+     0.911594,
+     0.842394,
+     0.986477
+    ],
+    [
+     "self/10000/pgs/12/64",
+     6,
+     0.683435,
+     0.619281,
+     0.754235
+    ]
+   ]
+  },
+  {
+   "source": "cloth12-threaded12.json",
+   "reference": "cuda",
+   "variant": "threaded12",
+   "data": [
+    [
+     "self/101124/pgs/12/64",
+     6,
+     0.877174,
+     0.851992,
+     0.903101
+    ],
+    [
+     "self/50176/pgs/12/64",
+     6,
+     0.873999,
+     0.854145,
+     0.894314
+    ],
+    [
+     "self/10000/pgs/12/64",
+     6,
+     0.627942,
+     0.565505,
+     0.697272
+    ]
+   ]
+  },
+  {
+   "source": "cloth12-vs-threaded12.json",
+   "reference": "posecombo",
+   "variant": "threaded12",
+   "data": [
+    [
+     "self/101124/pgs/12/64",
+     6,
+     0.972715,
+     0.922283,
+     1.025906
+    ],
+    [
+     "self/50176/pgs/12/64",
+     6,
+     0.958759,
+     0.883938,
+     1.039914
+    ],
+    [
+     "self/10000/pgs/12/64",
+     6,
+     0.918803,
+     0.815245,
+     1.035514
+    ]
+   ]
+  },
+  {
+   "source": "cuda-base2.json",
+   "reference": "cuda",
+   "variant": "base2",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     6,
+     1.328204,
+     1.227482,
+     1.437192
+    ]
+   ]
+  },
+  {
+   "source": "cuda-early.json",
+   "reference": "cuda",
+   "variant": "early",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     6,
+     1.223193,
+     1.139611,
+     1.312905
+    ]
+   ]
+  },
+  {
+   "source": "cuda-stores.json",
+   "reference": "cuda",
+   "variant": "stores",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     6,
+     1.317287,
+     1.236695,
+     1.403131
+    ]
+   ]
+  },
+  {
+   "source": "fieldgpu-fpeak.json",
+   "reference": "fieldgrow",
+   "variant": "fpeak",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     4,
+     0.940117,
+     0.772667,
+     1.143856
+    ],
+    [
+     "dual/8/pgs/12/64",
+     4,
+     1.011779,
+     0.901482,
+     1.135571
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     4,
+     0.885002,
+     0.775696,
+     1.00971
+    ],
+    [
+     "sdf/128/pgs/12/64",
+     4,
+     1.001929,
+     0.925983,
+     1.084104
+    ]
+   ]
+  },
+  {
+   "source": "fieldgpu-ftaps.json",
+   "reference": "fieldgrow",
+   "variant": "ftaps",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     4,
+     0.955927,
+     0.804694,
+     1.135582
+    ],
+    [
+     "dual/8/pgs/12/64",
+     4,
+     0.932438,
+     0.813761,
+     1.068423
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     4,
+     0.830195,
+     0.636417,
+     1.082974
+    ],
+    [
+     "sdf/128/pgs/12/64",
+     4,
+     0.957222,
+     0.834113,
+     1.098502
+    ]
+   ]
+  },
+  {
+   "source": "fields-fieldgrow.json",
+   "reference": "cuda",
+   "variant": "fieldgrow",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     6,
+     1.690876,
+     1.504729,
+     1.900052
+    ],
+    [
+     "dual/8/pgs/12/64",
+     6,
+     0.788461,
+     0.724619,
+     0.857928
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     6,
+     1.975235,
+     1.797917,
+     2.170041
+    ],
+    [
+     "sdf/128/pgs/12/64",
+     6,
+     2.008639,
+     1.871664,
+     2.15564
+    ]
+   ]
+  },
+  {
+   "source": "fields-integrated.json",
+   "reference": "cuda",
+   "variant": "integrated",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     6,
+     1.92548,
+     1.750996,
+     2.117351
+    ],
+    [
+     "dual/8/pgs/12/64",
+     6,
+     0.839974,
+     0.769134,
+     0.917338
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     6,
+     2.168521,
+     1.995347,
+     2.356723
+    ],
+    [
+     "sdf/128/pgs/12/64",
+     6,
+     2.071736,
+     1.935721,
+     2.217308
+    ]
+   ]
+  },
+  {
+   "source": "fields-vs-fieldgrow.json",
+   "reference": "integrated",
+   "variant": "fieldgrow",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     6,
+     0.878158,
+     0.744252,
+     1.036158
+    ],
+    [
+     "dual/8/pgs/12/64",
+     6,
+     0.938673,
+     0.910321,
+     0.967908
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     6,
+     0.910867,
+     0.821416,
+     1.01006
+    ],
+    [
+     "sdf/128/pgs/12/64",
+     6,
+     0.969544,
+     0.898794,
+     1.045864
+    ]
+   ]
+  },
+  {
+   "source": "fluids-curl.json",
+   "reference": "control",
+   "variant": "curl",
+   "data": [
+    [
+     "fluid/100000/pgs/12/64",
+     4,
+     0.958642,
+     0.907227,
+     1.012971
+    ],
+    [
+     "fluid/500000/pgs/12/64",
+     4,
+     0.948689,
+     0.921716,
+     0.976451
+    ],
+    [
+     "granular/100000/pgs/12/64",
+     4,
+     0.990719,
+     0.906504,
+     1.082759
+    ]
+   ]
+  },
+  {
+   "source": "fluids-hash.json",
+   "reference": "control",
+   "variant": "hash",
+   "data": [
+    [
+     "fluid/100000/pgs/12/64",
+     4,
+     1.005323,
+     0.912583,
+     1.107488
+    ],
+    [
+     "fluid/500000/pgs/12/64",
+     4,
+     0.955955,
+     0.910773,
+     1.003378
+    ],
+    [
+     "granular/100000/pgs/12/64",
+     4,
+     1.011594,
+     0.994897,
+     1.028571
+    ]
+   ]
+  },
+  {
+   "source": "fluids-packed.json",
+   "reference": "control",
+   "variant": "packed",
+   "data": [
+    [
+     "fluid/100000/pgs/12/64",
+     4,
+     1.017661,
+     0.979071,
+     1.057772
+    ],
+    [
+     "fluid/500000/pgs/12/64",
+     4,
+     0.986551,
+     0.93285,
+     1.043344
+    ],
+    [
+     "granular/100000/pgs/12/64",
+     4,
+     1.009307,
+     0.966574,
+     1.05393
+    ]
+   ]
+  },
+  {
+   "source": "fused-ci.json",
+   "reference": "split",
+   "variant": "fused",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     3,
+     1.064361,
+     0.989862,
+     1.144467
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     3,
+     1.137456,
+     0.930329,
+     1.390697
+    ],
+    [
+     "sdf/128/pgs/12/64",
+     3,
+     1.033542,
+     0.89213,
+     1.197369
+    ],
+    [
+     "dual/8/pgs/12/64",
+     3,
+     1.02656,
+     0.806105,
+     1.307306
+    ]
+   ]
+  },
+  {
+   "source": "general/fluid55/flow/cuda-fluid55.json",
+   "reference": "cuda",
+   "variant": "fluid55",
+   "data": [
+    [
+     "fluid/65533/pgs/12/64",
+     6,
+     0.955599,
+     0.904215,
+     1.009903
+    ],
+    [
+     "fluid/91757/pgs/12/64",
+     6,
+     0.967007,
+     0.917028,
+     1.019709
+    ],
+    [
+     "granular/131101/pgs/12/64",
+     6,
+     1.075034,
+     1.023715,
+     1.128925
+    ]
+   ]
+  },
+  {
+   "source": "general/fluid55/flow/frame37-fluid55.json",
+   "reference": "frame37",
+   "variant": "fluid55",
+   "data": [
+    [
+     "fluid/65533/pgs/12/64",
+     6,
+     1.00202,
+     0.924226,
+     1.086362
+    ],
+    [
+     "fluid/91757/pgs/12/64",
+     6,
+     0.995437,
+     0.965186,
+     1.026637
+    ],
+    [
+     "granular/131101/pgs/12/64",
+     6,
+     0.798892,
+     0.738957,
+     0.863688
+    ]
+   ]
+  },
+  {
+   "source": "general/fluid55/original/cuda-fluid55.json",
+   "reference": "cuda",
+   "variant": "fluid55",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     6,
+     1.14793,
+     1.125892,
+     1.170401
+    ],
+    [
+     "fluid/100000/pgs/12/64",
+     6,
+     0.924533,
+     0.898991,
+     0.9508
+    ],
+    [
+     "granular/100000/pgs/12/64",
+     6,
+     0.998703,
+     0.943272,
+     1.057392
+    ],
+    [
+     "fluid/100000/tgs/12/64",
+     6,
+     1.028491,
+     0.99539,
+     1.062693
+    ]
+   ]
+  },
+  {
+   "source": "general/fluid55/original/frame37-fluid55.json",
+   "reference": "frame37",
+   "variant": "fluid55",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     6,
+     0.965708,
+     0.941321,
+     0.990726
+    ],
+    [
+     "fluid/100000/pgs/12/64",
+     6,
+     0.960385,
+     0.920798,
+     1.001674
+    ],
+    [
+     "granular/100000/pgs/12/64",
+     6,
+     0.789248,
+     0.757177,
+     0.822678
+    ],
+    [
+     "fluid/100000/tgs/12/64",
+     6,
+     0.975677,
+     0.93459,
+     1.018571
+    ]
+   ]
+  },
+  {
+   "source": "general/fluid61/flow/cuda-fluid61.json",
+   "reference": "cuda",
+   "variant": "fluid61",
+   "data": [
+    [
+     "fluid/65533/pgs/12/64",
+     6,
+     1.041514,
+     1.008389,
+     1.075727
+    ],
+    [
+     "fluid/91757/pgs/12/64",
+     6,
+     0.947606,
+     0.883802,
+     1.016016
+    ],
+    [
+     "granular/131101/pgs/12/64",
+     6,
+     1.058798,
+     1.015196,
+     1.104272
+    ]
+   ]
+  },
+  {
+   "source": "general/fluid61/flow/fluid55-fluid61.json",
+   "reference": "fluid55",
+   "variant": "fluid61",
+   "data": [
+    [
+     "fluid/65533/pgs/12/64",
+     6,
+     1.034277,
+     0.979125,
+     1.092535
+    ],
+    [
+     "fluid/91757/pgs/12/64",
+     6,
+     0.993667,
+     0.965592,
+     1.022558
+    ],
+    [
+     "granular/131101/pgs/12/64",
+     6,
+     1.002641,
+     0.945295,
+     1.063465
+    ]
+   ]
+  },
+  {
+   "source": "general/fluid61/original/cuda-fluid61.json",
+   "reference": "cuda",
+   "variant": "fluid61",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     6,
+     1.10142,
+     1.084591,
+     1.118509
+    ],
+    [
+     "fluid/100000/pgs/12/64",
+     6,
+     0.925415,
+     0.875871,
+     0.97776
+    ],
+    [
+     "granular/100000/pgs/12/64",
+     6,
+     1.088764,
+     0.994702,
+     1.19172
+    ],
+    [
+     "fluid/100000/tgs/12/64",
+     6,
+     1.064635,
+     1.031928,
+     1.098378
+    ]
+   ]
+  },
+  {
+   "source": "general/fluid61/original/fluid55-fluid61.json",
+   "reference": "fluid55",
+   "variant": "fluid61",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     6,
+     0.953483,
+     0.935409,
+     0.971906
+    ],
+    [
+     "fluid/100000/pgs/12/64",
+     6,
+     0.902418,
+     0.850836,
+     0.957127
+    ],
+    [
+     "granular/100000/pgs/12/64",
+     6,
+     1.018873,
+     0.947146,
+     1.096031
+    ],
+    [
+     "fluid/100000/tgs/12/64",
+     6,
+     0.976467,
+     0.951064,
+     1.002549
+    ]
+   ]
+  },
+  {
+   "source": "general/reduce64/holdout/cuda-reduce64.json",
+   "reference": "cuda",
+   "variant": "reduce64",
+   "data": [
+    [
+     "sdf/13/pgs/12/64",
+     6,
+     1.730645,
+     1.444384,
+     2.07364
+    ],
+    [
+     "sdf/47/tgs/12/64",
+     6,
+     1.703599,
+     1.552005,
+     1.870001
+    ],
+    [
+     "dual/13/pgs/12/64",
+     6,
+     0.92463,
+     0.878861,
+     0.972782
+    ],
+    [
+     "dual/47/tgs/12/64",
+     6,
+     0.631268,
+     0.560862,
+     0.710511
+    ]
+   ]
+  },
+  {
+   "source": "general/reduce64/holdout/frame37-reduce64.json",
+   "reference": "frame37",
+   "variant": "reduce64",
+   "data": [
+    [
+     "sdf/13/pgs/12/64",
+     6,
+     0.962296,
+     0.768432,
+     1.20507
+    ],
+    [
+     "sdf/47/tgs/12/64",
+     6,
+     0.996492,
+     0.862806,
+     1.150892
+    ],
+    [
+     "dual/13/pgs/12/64",
+     6,
+     1.135091,
+     1.077922,
+     1.195292
+    ],
+    [
+     "dual/47/tgs/12/64",
+     6,
+     1.067245,
+     0.908712,
+     1.253436
+    ]
+   ]
+  },
+  {
+   "source": "general/reduce64/standard/cuda-reduce64.json",
+   "reference": "cuda",
+   "variant": "reduce64",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     6,
+     1.483332,
+     1.300727,
+     1.691573
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     6,
+     1.652415,
+     1.49991,
+     1.820425
+    ],
+    [
+     "dual/8/pgs/12/64",
+     6,
+     0.828484,
+     0.786137,
+     0.873112
+    ],
+    [
+     "sdf/128/pgs/12/64",
+     6,
+     1.911586,
+     1.873541,
+     1.950404
+    ]
+   ]
+  },
+  {
+   "source": "general/reduce64/standard/frame37-reduce64.json",
+   "reference": "frame37",
+   "variant": "reduce64",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     6,
+     0.923456,
+     0.831791,
+     1.025222
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     6,
+     0.922553,
+     0.832564,
+     1.022268
+    ],
+    [
+     "dual/8/pgs/12/64",
+     6,
+     1.037182,
+     0.977731,
+     1.100248
+    ],
+    [
+     "sdf/128/pgs/12/64",
+     6,
+     1.005874,
+     0.954377,
+     1.060149
+    ]
+   ]
+  },
+  {
+   "source": "general/sdf47/combined19-frame37.json",
+   "reference": "combined19",
+   "variant": "frame37",
+   "data": [
+    [
+     "sdf/13/pgs/12/48",
+     6,
+     0.817969,
+     0.73486,
+     0.910479
+    ],
+    [
+     "sdf/47/tgs/12/48",
+     6,
+     1.043085,
+     0.988921,
+     1.100215
+    ],
+    [
+     "dual/13/pgs/12/48",
+     6,
+     0.861911,
+     0.775872,
+     0.95749
+    ],
+    [
+     "dual/47/tgs/12/48",
+     6,
+     0.97317,
+     0.895473,
+     1.057608
+    ]
+   ]
+  },
+  {
+   "source": "general/sdf47/cuda-combined19.json",
+   "reference": "cuda",
+   "variant": "combined19",
+   "data": [
+    [
+     "sdf/13/pgs/12/48",
+     6,
+     1.852956,
+     1.64553,
+     2.086529
+    ],
+    [
+     "sdf/47/tgs/12/48",
+     6,
+     1.534164,
+     1.378952,
+     1.706845
+    ],
+    [
+     "dual/13/pgs/12/48",
+     6,
+     0.822362,
+     0.77335,
+     0.87448
+    ],
+    [
+     "dual/47/tgs/12/48",
+     6,
+     0.611648,
+     0.555856,
+     0.673039
+    ]
+   ]
+  },
+  {
+   "source": "general/sdf47/cuda-frame37.json",
+   "reference": "cuda",
+   "variant": "frame37",
+   "data": [
+    [
+     "sdf/13/pgs/12/48",
+     6,
+     1.515661,
+     1.296002,
+     1.77255
+    ],
+    [
+     "sdf/47/tgs/12/48",
+     6,
+     1.600263,
+     1.45233,
+     1.763264
+    ],
+    [
+     "dual/13/pgs/12/48",
+     6,
+     0.708803,
+     0.651406,
+     0.771257
+    ],
+    [
+     "dual/47/tgs/12/48",
+     6,
+     0.595237,
+     0.580382,
+     0.610472
+    ]
+   ]
+  },
+  {
+   "source": "general/sdf47/frame37-combined19.json",
+   "reference": "frame37",
+   "variant": "combined19",
+   "data": [
+    [
+     "sdf/13/pgs/12/48",
+     6,
+     1.22254,
+     1.098323,
+     1.360804
+    ],
+    [
+     "sdf/47/tgs/12/48",
+     6,
+     0.958695,
+     0.908913,
+     1.011203
+    ],
+    [
+     "dual/13/pgs/12/48",
+     6,
+     1.160213,
+     1.044397,
+     1.288873
+    ],
+    [
+     "dual/47/tgs/12/48",
+     6,
+     1.02757,
+     0.94553,
+     1.116729
+    ]
+   ]
+  },
+  {
+   "source": "liquid9-posecombo.json",
+   "reference": "cuda",
+   "variant": "posecombo",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     6,
+     1.271544,
+     1.253596,
+     1.289748
+    ],
+    [
+     "fluid/100000/pgs/12/64",
+     6,
+     1.001108,
+     0.936027,
+     1.070715
+    ],
+    [
+     "granular/100000/pgs/12/64",
+     6,
+     1.309489,
+     1.231301,
+     1.392643
+    ]
+   ]
+  },
+  {
+   "source": "liquid9-transient9.json",
+   "reference": "cuda",
+   "variant": "transient9",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     6,
+     1.202551,
+     1.194795,
+     1.210357
+    ],
+    [
+     "fluid/100000/pgs/12/64",
+     6,
+     0.931496,
+     0.893883,
+     0.970692
+    ],
+    [
+     "granular/100000/pgs/12/64",
+     6,
+     1.260253,
+     1.187997,
+     1.336904
+    ]
+   ]
+  },
+  {
+   "source": "liquid9-vs-transient9.json",
+   "reference": "posecombo",
+   "variant": "transient9",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     6,
+     0.945741,
+     0.933205,
+     0.958444
+    ],
+    [
+     "fluid/100000/pgs/12/64",
+     6,
+     0.930465,
+     0.89195,
+     0.970643
+    ],
+    [
+     "granular/100000/pgs/12/64",
+     6,
+     0.9624,
+     0.869865,
+     1.064779
+    ]
+   ]
+  },
+  {
+   "source": "m219-base2.json",
+   "reference": "m219",
+   "variant": "base2",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     6,
+     0.917545,
+     0.878136,
+     0.958721
+    ]
+   ]
+  },
+  {
+   "source": "m219-early.json",
+   "reference": "m219",
+   "variant": "early",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     6,
+     0.845001,
+     0.791337,
+     0.902305
+    ]
+   ]
+  },
+  {
+   "source": "m219-stores.json",
+   "reference": "m219",
+   "variant": "stores",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     6,
+     0.910003,
+     0.856029,
+     0.967379
+    ]
+   ]
+  },
+  {
+   "source": "overlap-ci.json",
+   "reference": "m219",
+   "variant": "overlap",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     3,
+     0.824311,
+     0.783016,
+     0.867784
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     3,
+     0.971404,
+     0.917694,
+     1.028258
+    ],
+    [
+     "sdf/128/pgs/12/64",
+     3,
+     1.03301,
+     0.999785,
+     1.067338
+    ],
+    [
+     "dual/8/pgs/12/64",
+     3,
+     0.751697,
+     0.59476,
+     0.950046
+    ]
+   ]
+  },
+  {
+   "source": "phase-ci.json",
+   "reference": "m219",
+   "variant": "phase",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     4,
+     0.968346,
+     0.960501,
+     0.976256
+    ]
+   ]
+  },
+  {
+   "source": "plane-ci.json",
+   "reference": "m219",
+   "variant": "plane",
+   "data": [
+    [
+     "solid/8/pgs/12/96",
+     4,
+     0.778442,
+     0.682209,
+     0.88825
+    ],
+    [
+     "solid/8/tgs/12/96",
+     4,
+     0.817179,
+     0.773156,
+     0.863708
+    ]
+   ]
+  },
+  {
+   "source": "radix-ci.json",
+   "reference": "m219",
+   "variant": "radix",
+   "data": [
+    [
+     "fluid/500000/pgs/12/64",
+     4,
+     0.992529,
+     0.959343,
+     1.026863
+    ]
+   ]
+  },
+  {
+   "source": "sdf28-combined19.json",
+   "reference": "cuda",
+   "variant": "combined19",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     6,
+     1.655164,
+     1.505736,
+     1.81942
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     6,
+     1.844808,
+     1.773886,
+     1.918565
+    ],
+    [
+     "sdf/128/pgs/12/64",
+     6,
+     1.858792,
+     1.77231,
+     1.949493
+    ],
+    [
+     "dual/8/pgs/12/64",
+     6,
+     0.747453,
+     0.722982,
+     0.772752
+    ]
+   ]
+  },
+  {
+   "source": "sdf28-sdf28t16.json",
+   "reference": "cuda",
+   "variant": "sdf28t16",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     6,
+     1.548367,
+     1.370316,
+     1.749554
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     6,
+     1.611133,
+     1.535959,
+     1.689986
+    ],
+    [
+     "sdf/128/pgs/12/64",
+     6,
+     1.799399,
+     1.673844,
+     1.934373
+    ],
+    [
+     "dual/8/pgs/12/64",
+     6,
+     0.752151,
+     0.684702,
+     0.826244
+    ]
+   ]
+  },
+  {
+   "source": "sdf28-sdf28t48.json",
+   "reference": "cuda",
+   "variant": "sdf28t48",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     6,
+     1.332157,
+     1.22732,
+     1.44595
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     6,
+     1.531956,
+     1.449865,
+     1.618695
+    ],
+    [
+     "sdf/128/pgs/12/64",
+     6,
+     1.768202,
+     1.638258,
+     1.908453
+    ],
+    [
+     "dual/8/pgs/12/64",
+     6,
+     0.759898,
+     0.710988,
+     0.812173
+    ]
+   ]
+  },
+  {
+   "source": "sdf28-vs-sdf28t16.json",
+   "reference": "combined19",
+   "variant": "sdf28t16",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     6,
+     0.935477,
+     0.842857,
+     1.038274
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     6,
+     0.873334,
+     0.825615,
+     0.92381
+    ],
+    [
+     "sdf/128/pgs/12/64",
+     6,
+     0.968048,
+     0.898716,
+     1.042728
+    ],
+    [
+     "dual/8/pgs/12/64",
+     6,
+     1.006285,
+     0.903707,
+     1.120507
+    ]
+   ]
+  },
+  {
+   "source": "sdf28-vs-sdf28t48.json",
+   "reference": "combined19",
+   "variant": "sdf28t48",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     6,
+     0.804849,
+     0.723275,
+     0.895624
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     6,
+     0.830415,
+     0.765091,
+     0.901316
+    ],
+    [
+     "sdf/128/pgs/12/64",
+     6,
+     0.951264,
+     0.87855,
+     1.029997
+    ],
+    [
+     "dual/8/pgs/12/64",
+     6,
+     1.01665,
+     0.95257,
+     1.08504
+    ]
+   ]
+  },
+  {
+   "source": "sdflevel-sdscan.json",
+   "reference": "native",
+   "variant": "sdscan",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     6,
+     0.933501,
+     0.830729,
+     1.048988
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     6,
+     0.988925,
+     0.929886,
+     1.051712
+    ],
+    [
+     "dual/8/pgs/12/64",
+     6,
+     0.98165,
+     0.919392,
+     1.048125
+    ]
+   ]
+  },
+  {
+   "source": "sdflevel-sdtile.json",
+   "reference": "native",
+   "variant": "sdtile",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     6,
+     1.014687,
+     0.951214,
+     1.082394
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     6,
+     0.988569,
+     0.948644,
+     1.030174
+    ],
+    [
+     "dual/8/pgs/12/64",
+     6,
+     1.001,
+     0.947782,
+     1.057206
+    ]
+   ]
+  },
+  {
+   "source": "sdflevel-smallscan.json",
+   "reference": "native",
+   "variant": "smallscan",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     6,
+     0.975176,
+     0.874193,
+     1.087824
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     6,
+     0.991986,
+     0.898175,
+     1.095595
+    ],
+    [
+     "dual/8/pgs/12/64",
+     6,
+     1.009436,
+     0.950945,
+     1.071525
+    ]
+   ]
+  },
+  {
+   "source": "sdfo-m219.json",
+   "reference": "control",
+   "variant": "m219",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     6,
+     1.096191,
+     0.997778,
+     1.20431
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     6,
+     1.010027,
+     0.968424,
+     1.053418
+    ],
+    [
+     "sdf/128/pgs/12/64",
+     6,
+     0.981848,
+     0.924938,
+     1.042259
+    ],
+    [
+     "dual/8/pgs/12/64",
+     6,
+     1.22965,
+     1.200219,
+     1.259804
+    ]
+   ]
+  },
+  {
+   "source": "sdfo-overlap.json",
+   "reference": "control",
+   "variant": "overlap",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     6,
+     0.988458,
+     0.866454,
+     1.127642
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     6,
+     1.041428,
+     0.991684,
+     1.093667
+    ],
+    [
+     "sdf/128/pgs/12/64",
+     6,
+     0.99083,
+     0.939375,
+     1.045104
+    ],
+    [
+     "dual/8/pgs/12/64",
+     6,
+     1.03073,
+     0.977983,
+     1.086322
+    ]
+   ]
+  },
+  {
+   "source": "sdfo-relative.json",
+   "reference": "m219",
+   "variant": "overlap",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     6,
+     0.901721,
+     0.853363,
+     0.95282
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     6,
+     1.031089,
+     0.986813,
+     1.077352
+    ],
+    [
+     "sdf/128/pgs/12/64",
+     6,
+     1.009149,
+     0.987952,
+     1.0308
+    ],
+    [
+     "dual/8/pgs/12/64",
+     6,
+     0.83823,
+     0.783292,
+     0.897022
+    ]
+   ]
+  },
+  {
+   "source": "shell13-posecombo.json",
+   "reference": "cuda",
+   "variant": "posecombo",
+   "data": [
+    [
+     "cloth/100489/pgs/12/64",
+     6,
+     0.72894,
+     0.683604,
+     0.777281
+    ],
+    [
+     "self/101124/pgs/12/64",
+     6,
+     0.879515,
+     0.84492,
+     0.915526
+    ]
+   ]
+  },
+  {
+   "source": "shell13-shell13.json",
+   "reference": "cuda",
+   "variant": "shell13",
+   "data": [
+    [
+     "cloth/100489/pgs/12/64",
+     6,
+     0.657073,
+     0.597557,
+     0.722517
+    ],
+    [
+     "self/101124/pgs/12/64",
+     6,
+     0.817756,
+     0.799509,
+     0.83642
+    ]
+   ]
+  },
+  {
+   "source": "shell13-vs-shell13.json",
+   "reference": "posecombo",
+   "variant": "shell13",
+   "data": [
+    [
+     "cloth/100489/pgs/12/64",
+     6,
+     0.90141,
+     0.84887,
+     0.957201
+    ],
+    [
+     "self/101124/pgs/12/64",
+     6,
+     0.929782,
+     0.897781,
+     0.962923
+    ]
+   ]
+  },
+  {
+   "source": "split-ci.json",
+   "reference": "m219",
+   "variant": "split",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     3,
+     0.856809,
+     0.687295,
+     1.068133
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     3,
+     0.953859,
+     0.880705,
+     1.03309
+    ],
+    [
+     "sdf/128/pgs/12/64",
+     3,
+     0.9714,
+     0.874143,
+     1.079476
+    ],
+    [
+     "dual/8/pgs/12/64",
+     3,
+     0.839905,
+     0.70488,
+     1.000796
+    ]
+   ]
+  },
+  {
+   "source": "team-ci.json",
+   "reference": "m219",
+   "variant": "team",
+   "data": [
+    [
+     "sdf/8/pgs/12/64",
+     3,
+     0.709694,
+     0.684771,
+     0.735523
+    ],
+    [
+     "sdf/32/tgs/12/64",
+     3,
+     0.994325,
+     0.891312,
+     1.109245
+    ],
+    [
+     "sdf/128/pgs/12/64",
+     3,
+     1.537428,
+     1.284904,
+     1.839581
+    ],
+    [
+     "dual/8/pgs/12/64",
+     3,
+     0.821853,
+     0.781524,
+     0.864263
+    ]
+   ]
+  },
+  {
+   "source": "vol-cuda-gather.json",
+   "reference": "cuda",
+   "variant": "gather",
+   "data": [
+    [
+     "solid/8/pgs/12/96",
+     8,
+     0.995332,
+     0.927379,
+     1.068263
+    ],
+    [
+     "solid/8/tgs/12/96",
+     8,
+     0.909512,
+     0.888246,
+     0.931287
+    ],
+    [
+     "solid/4/pgs/12/96",
+     8,
+     0.690738,
+     0.653865,
+     0.72969
+    ]
+   ]
+  },
+  {
+   "source": "vol-cuda-plane.json",
+   "reference": "cuda",
+   "variant": "plane",
+   "data": [
+    [
+     "solid/8/pgs/12/96",
+     8,
+     0.955493,
+     0.905325,
+     1.00844
+    ],
+    [
+     "solid/8/tgs/12/96",
+     8,
+     0.897225,
+     0.854057,
+     0.942576
+    ],
+    [
+     "solid/4/pgs/12/96",
+     8,
+     0.6963,
+     0.67382,
+     0.719531
+    ]
+   ]
+  },
+  {
+   "source": "vol-m219-gather.json",
+   "reference": "m219",
+   "variant": "gather",
+   "data": [
+    [
+     "solid/8/pgs/12/96",
+     8,
+     0.836789,
+     0.796103,
+     0.879553
+    ],
+    [
+     "solid/8/tgs/12/96",
+     8,
+     0.806163,
+     0.784322,
+     0.828612
+    ],
+    [
+     "solid/4/pgs/12/96",
+     8,
+     0.872078,
+     0.835245,
+     0.910534
+    ]
+   ]
+  },
+  {
+   "source": "vol-m219-plane.json",
+   "reference": "m219",
+   "variant": "plane",
+   "data": [
+    [
+     "solid/8/pgs/12/96",
+     8,
+     0.803296,
+     0.755969,
+     0.853584
+    ],
+    [
+     "solid/8/tgs/12/96",
+     8,
+     0.795272,
+     0.753752,
+     0.83908
+    ],
+    [
+     "solid/4/pgs/12/96",
+     8,
+     0.879101,
+     0.832395,
+     0.928427
+    ]
+   ]
+  },
+  {
+   "source": "vol-plane-gather.json",
+   "reference": "plane",
+   "variant": "gather",
+   "data": [
+    [
+     "solid/8/pgs/12/96",
+     8,
+     1.041695,
+     1.00411,
+     1.080686
+    ],
+    [
+     "solid/8/tgs/12/96",
+     8,
+     1.013694,
+     0.975573,
+     1.053304
+    ],
+    [
+     "solid/4/pgs/12/96",
+     8,
+     0.992011,
+     0.95175,
+     1.033976
+    ]
+   ]
+  }
+ ]
+}

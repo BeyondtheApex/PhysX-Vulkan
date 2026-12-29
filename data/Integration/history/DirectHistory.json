@@ -1,0 +1,670 @@
+{
+  "timing": {
+    "first-animation-batch": {
+      "assessment_sha256": "1a3d816c47846c42d64a77e2d2ced946a895e6b97d4763921aee306c43e6ceed",
+      "base": "control",
+      "candidate": "batch",
+      "rounds": 4,
+      "cases": {
+        "animation/50000/pgs/12/64": {
+          "ratio": 0.839781,
+          "lo": 0.819773,
+          "hi": 0.860277,
+          "candidate": 5259.558594,
+          "reference": 6236.296094
+        },
+        "animstack/50000/pgs/12/64": {
+          "ratio": 0.962992,
+          "lo": 0.9051,
+          "hi": 1.024588,
+          "candidate": 16239.333594,
+          "reference": 17119.921094
+        }
+      }
+    },
+    "first-animation-reuse": {
+      "assessment_sha256": "e42ad23ec0b6397e25a3fdde215c550c4397bd86e37bbd8ed9074c30326f2483",
+      "base": "control",
+      "candidate": "reuse",
+      "rounds": 4,
+      "cases": {
+        "animation/50000/pgs/12/64": {
+          "ratio": 0.964407,
+          "lo": 0.933067,
+          "hi": 0.996799,
+          "candidate": 6024.020313,
+          "reference": 6236.296094
+        },
+        "animstack/50000/pgs/12/64": {
+          "ratio": 0.998127,
+          "lo": 0.960187,
+          "hi": 1.037566,
+          "candidate": 17147.208594,
+          "reference": 17119.921094
+        }
+      }
+    },
+    "quick-swift": {
+      "assessment_sha256": "277ea2f6a1dc45c10294e290d06217e7f51b23ff2760bcb5e30915148aae0603",
+      "base": "control",
+      "candidate": "swift",
+      "rounds": 6,
+      "cases": {
+        "animation/50000/pgs/12/64": {
+          "ratio": 0.655408,
+          "lo": 0.630814,
+          "hi": 0.680962,
+          "candidate": 4158.097656,
+          "reference": 6408.342188
+        }
+      }
+    },
+    "quick-noslab": {
+      "assessment_sha256": "d23a711102979d4bc9dca57606455617c38368a11957a67c90bef1770b61ac3a",
+      "base": "control",
+      "candidate": "noslab",
+      "rounds": 6,
+      "cases": {
+        "animation/50000/pgs/12/64": {
+          "ratio": 0.972357,
+          "lo": 0.936198,
+          "hi": 1.009913,
+          "candidate": 6209.349219,
+          "reference": 6408.342188
+        }
+      }
+    },
+    "modern-submit2": {
+      "assessment_sha256": "48517f8af357d8e39cbbda8a50489045e74f6bc2af90db37e2b4f1e01cb7c2e3",
+      "base": "control",
+      "candidate": "submit2",
+      "rounds": 8,
+      "cases": {
+        "directcached/10000/pgs/64/512": {
+          "ratio": 0.965129,
+          "lo": 0.87419,
+          "hi": 1.065528,
+          "candidate": 125.390918,
+          "reference": 127.312109
+        },
+        "directcached/50000/pgs/64/512": {
+          "ratio": 1.068792,
+          "lo": 0.949733,
+          "hi": 1.202776,
+          "candidate": 197.494824,
+          "reference": 182.31416
+        },
+        "direct/50000/pgs/64/512": {
+          "ratio": 0.998567,
+          "lo": 0.959406,
+          "hi": 1.039327,
+          "candidate": 353.402148,
+          "reference": 354.258496
+        }
+      }
+    },
+    "extra-defer": {
+      "assessment_sha256": "67ddbba117b6b0fb668b9ab2e3ab24acd061aaee81301605994561ca65bb82f1",
+      "base": "control",
+      "candidate": "defer",
+      "rounds": 4,
+      "cases": {
+        "stack/50000/pgs/12/64": {
+          "ratio": 1.000593,
+          "lo": 0.960786,
+          "hi": 1.04205,
+          "candidate": 23059.489063,
+          "reference": 23236.235156
+        },
+        "animstack/50000/pgs/12/64": {
+          "ratio": 0.967972,
+          "lo": 0.907086,
+          "hi": 1.032945,
+          "candidate": 16606.697656,
+          "reference": 17272.567969
+        }
+      }
+    },
+    "directrows-vs-packedbp": {
+      "assessment_sha256": "3601454ec109288be4c4335ce4c4e6209091238f2569b0b3aa55850255e0df6d",
+      "base": "slots",
+      "candidate": "packedbp",
+      "rounds": 6,
+      "cases": {
+        "animation/50000/pgs/12/64": {
+          "ratio": 0.812634,
+          "lo": 0.764651,
+          "hi": 0.863628,
+          "candidate": 2935.184375,
+          "reference": 3670.732031
+        }
+      }
+    },
+    "slotcheck-vs-slots": {
+      "assessment_sha256": "6dde69d305cd405add2a3d9bb9d4694d6ff65505400cd0743acbe25065bb3256",
+      "base": "integrated",
+      "candidate": "slots",
+      "rounds": 6,
+      "cases": {
+        "animation/50000/pgs/12/64": {
+          "ratio": 0.899766,
+          "lo": 0.877201,
+          "hi": 0.922911,
+          "candidate": 3717.298437,
+          "reference": 4132.778125
+        },
+        "animstack/50000/pgs/12/64": {
+          "ratio": 0.955813,
+          "lo": 0.92303,
+          "hi": 0.989761,
+          "candidate": 15799.867969,
+          "reference": 16461.923438
+        }
+      }
+    },
+    "rowpath-gpuindex": {
+      "assessment_sha256": "4f04320e10222435371d660850e54a0b81430d5579d59b255852856936d6f512",
+      "base": "packedbp",
+      "candidate": "gpuindex",
+      "rounds": 4,
+      "cases": {
+        "animation/50000/pgs/12/64": {
+          "ratio": 1.00204,
+          "lo": 0.947746,
+          "hi": 1.059445,
+          "candidate": 2982.086719,
+          "reference": 2987.713281
+        },
+        "animstack/50000/pgs/12/64": {
+          "ratio": 0.992065,
+          "lo": 0.975551,
+          "hi": 1.008858,
+          "candidate": 14051.778906,
+          "reference": 14146.71875
+        }
+      }
+    },
+    "rowpath-hostout": {
+      "assessment_sha256": "d49a48e6a0162e88bf1684f81591646e3c93dbfe33d87d8000e2b64954318156",
+      "base": "packedbp",
+      "candidate": "hostout",
+      "rounds": 4,
+      "cases": {
+        "animation/50000/pgs/12/64": {
+          "ratio": 1.197595,
+          "lo": 1.130651,
+          "hi": 1.268503,
+          "candidate": 3557.407813,
+          "reference": 2987.713281
+        },
+        "animstack/50000/pgs/12/64": {
+          "ratio": 1.016403,
+          "lo": 0.990609,
+          "hi": 1.042868,
+          "candidate": 14360.478125,
+          "reference": 14146.71875
+        }
+      }
+    },
+    "staging-npkeep": {
+      "assessment_sha256": "45f564fc38407b9e36fe6b7047b59f8a1518e5eb5bf8e388717a3f3534eb0153",
+      "base": "control",
+      "candidate": "npkeep",
+      "rounds": 4,
+      "cases": {
+        "stack/50000/pgs/12/64": {
+          "ratio": 0.938094,
+          "lo": 0.894593,
+          "hi": 0.983711,
+          "candidate": 21366.30625,
+          "reference": 22652.532813
+        },
+        "animstack/50000/pgs/12/64": {
+          "ratio": 0.851084,
+          "lo": 0.810247,
+          "hi": 0.893979,
+          "candidate": 16609.284375,
+          "reference": 19589.071094
+        },
+        "stack/50000/tgs/12/64": {
+          "ratio": 0.940654,
+          "lo": 0.924028,
+          "hi": 0.957579,
+          "candidate": 22952.004688,
+          "reference": 24370.910937
+        }
+      }
+    },
+    "staging-outputs": {
+      "assessment_sha256": "3fef4d662ead27bcfe9f6e19c3e0c3996a514d29b20211336ccb2a3eb8f10266",
+      "base": "control",
+      "candidate": "outputs",
+      "rounds": 4,
+      "cases": {
+        "stack/50000/pgs/12/64": {
+          "ratio": 0.992021,
+          "lo": 0.963806,
+          "hi": 1.021062,
+          "candidate": 22582.392969,
+          "reference": 22652.532813
+        },
+        "animstack/50000/pgs/12/64": {
+          "ratio": 0.95299,
+          "lo": 0.857173,
+          "hi": 1.059516,
+          "candidate": 18758.604687,
+          "reference": 19589.071094
+        },
+        "stack/50000/tgs/12/64": {
+          "ratio": 0.982502,
+          "lo": 0.966433,
+          "hi": 0.998839,
+          "candidate": 24032.872656,
+          "reference": 24370.910937
+        }
+      }
+    },
+    "download-lean": {
+      "assessment_sha256": "ff774dbe653adf6add1fece5d56b805e3b6d5940616153acf28c9efad587689e",
+      "base": "combined",
+      "candidate": "lean",
+      "rounds": 4,
+      "cases": {
+        "stack/50000/pgs/12/64": {
+          "ratio": 0.966609,
+          "lo": 0.880815,
+          "hi": 1.060759,
+          "candidate": 16160.527344,
+          "reference": 17262.010156
+        },
+        "animstack/50000/pgs/12/64": {
+          "ratio": 0.925924,
+          "lo": 0.878613,
+          "hi": 0.975783,
+          "candidate": 11717.692188,
+          "reference": 12539.513281
+        },
+        "stack/50000/tgs/12/64": {
+          "ratio": 0.970909,
+          "lo": 0.93621,
+          "hi": 1.006893,
+          "candidate": 17123.442969,
+          "reference": 17619.226562
+        }
+      }
+    },
+    "route3-deviceheader": {
+      "assessment_sha256": "57fd015a9847504ebe182a5e6a9cd04388b64c9e98052b8d9557defac745c800",
+      "base": "native",
+      "candidate": "deviceheader",
+      "rounds": 6,
+      "cases": {
+        "animstack/50000/pgs/12/64": {
+          "ratio": 0.960214,
+          "lo": 0.943691,
+          "hi": 0.977027,
+          "candidate": 11828.329688,
+          "reference": 12419.38125
+        },
+        "animstack/50000/tgs/12/64": {
+          "ratio": 0.95966,
+          "lo": 0.946189,
+          "hi": 0.973324,
+          "candidate": 11292.350781,
+          "reference": 11739.817969
+        },
+        "stack/50000/pgs/12/64": {
+          "ratio": 0.965813,
+          "lo": 0.946635,
+          "hi": 0.98538,
+          "candidate": 15135.357031,
+          "reference": 15611.307031
+        }
+      }
+    },
+    "route3-routeresident": {
+      "assessment_sha256": "e8349a91031f32cb19ec85154a01237c2bd109168a29ec6e1ce954d62eb766ac",
+      "base": "native",
+      "candidate": "routeresident",
+      "rounds": 6,
+      "cases": {
+        "animstack/50000/pgs/12/64": {
+          "ratio": 0.909377,
+          "lo": 0.870108,
+          "hi": 0.950418,
+          "candidate": 11267.165625,
+          "reference": 12419.38125
+        },
+        "animstack/50000/tgs/12/64": {
+          "ratio": 0.894719,
+          "lo": 0.887059,
+          "hi": 0.902445,
+          "candidate": 10552.9875,
+          "reference": 11739.817969
+        },
+        "stack/50000/pgs/12/64": {
+          "ratio": 0.997121,
+          "lo": 0.961987,
+          "hi": 1.033538,
+          "candidate": 15738.820312,
+          "reference": 15611.307031
+        }
+      }
+    },
+    "motioncost-pipeline3": {
+      "assessment_sha256": "ada144b9ee1de9cf7a614947e9215ebbf6731134af3c5065ab63b11c519b52b1",
+      "base": "native",
+      "candidate": "pipeline3",
+      "rounds": 6,
+      "cases": {
+        "stack/50000/pgs/12/64": {
+          "ratio": 0.932847,
+          "lo": 0.909298,
+          "hi": 0.957007,
+          "candidate": 14784.789844,
+          "reference": 15686.81875
+        },
+        "stack/50000/tgs/12/64": {
+          "ratio": 0.931983,
+          "lo": 0.902711,
+          "hi": 0.962203,
+          "candidate": 15427.00625,
+          "reference": 16657.685156
+        },
+        "stack/10000/pgs/12/64": {
+          "ratio": 0.964496,
+          "lo": 0.900409,
+          "hi": 1.033143,
+          "candidate": 3211.451562,
+          "reference": 3253.045313
+        },
+        "stack/10000/tgs/12/64": {
+          "ratio": 0.952412,
+          "lo": 0.86675,
+          "hi": 1.04654,
+          "candidate": 3478.770312,
+          "reference": 3548.973437
+        }
+      }
+    },
+    "mirror30-delta30": {
+      "assessment_sha256": "d72838576d06f1b3fde4c8d4117de98c2ac68a484ba6e8ee739c35ccf5dfbde4",
+      "base": "combined19",
+      "candidate": "delta30",
+      "rounds": 6,
+      "cases": {
+        "animstack/50000/pgs/12/64": {
+          "ratio": 1.4062,
+          "lo": 1.356114,
+          "hi": 1.458136,
+          "candidate": 12396.869531,
+          "reference": 8897.521875
+        },
+        "stack/50000/pgs/12/64": {
+          "ratio": 1.341048,
+          "lo": 1.306657,
+          "hi": 1.376343,
+          "candidate": 15622.122656,
+          "reference": 11647.034375
+        },
+        "animstack/50000/tgs/12/64": {
+          "ratio": 1.446533,
+          "lo": 1.400518,
+          "hi": 1.49406,
+          "candidate": 13209.916406,
+          "reference": 8960.182031
+        }
+      }
+    },
+    "direct31-combined19": {
+      "assessment_sha256": "ed4cc82850f386a068d61909ab3a0667a4e6e91786f58fbe60bc5f3581ea3c77",
+      "base": "combined19",
+      "candidate": "motion31",
+      "rounds": 8,
+      "cases": {
+        "directcached/10000/pgs/64/512": {
+          "ratio": 0.944496,
+          "lo": 0.880291,
+          "hi": 1.013383,
+          "candidate": 112.121973,
+          "reference": 114.846094
+        },
+        "directcached/50000/pgs/64/512": {
+          "ratio": 0.947172,
+          "lo": 0.887066,
+          "hi": 1.011351,
+          "candidate": 177.279688,
+          "reference": 185.380469
+        },
+        "direct/50000/pgs/64/512": {
+          "ratio": 0.943724,
+          "lo": 0.898238,
+          "hi": 0.991512,
+          "candidate": 312.194043,
+          "reference": 328.614355
+        }
+      }
+    },
+    "direct31-cuda": {
+      "assessment_sha256": "13c65fd4bf5016712e9512a4e4c04088fddeb571d745855a1645f24c1497927a",
+      "base": "cuda",
+      "candidate": "motion31",
+      "rounds": 8,
+      "cases": {
+        "directcached/10000/pgs/64/512": {
+          "ratio": 1.301538,
+          "lo": 1.244154,
+          "hi": 1.361569,
+          "candidate": 112.121973,
+          "reference": 85.672559
+        },
+        "directcached/50000/pgs/64/512": {
+          "ratio": 1.005936,
+          "lo": 0.983152,
+          "hi": 1.029249,
+          "candidate": 177.279688,
+          "reference": 176.774902
+        },
+        "direct/50000/pgs/64/512": {
+          "ratio": 1.752616,
+          "lo": 1.671633,
+          "hi": 1.837523,
+          "candidate": 312.194043,
+          "reference": 181.959766
+        }
+      }
+    },
+    "consumergpu-vs-gpuqueue": {
+      "assessment_sha256": "8078ea8654de0f9015102160fbd915426d74313ce8c8f1295eda130505bf2c43",
+      "base": "batchmotion",
+      "candidate": "gpuqueue",
+      "rounds": 6,
+      "cases": {
+        "animation/50000/pgs/12/64": {
+          "ratio": 1.007097,
+          "lo": 0.913275,
+          "hi": 1.110558,
+          "candidate": 2838.596094,
+          "reference": 2856.686719
+        },
+        "animstack/50000/pgs/12/64": {
+          "ratio": 0.994147,
+          "lo": 0.97199,
+          "hi": 1.016808,
+          "candidate": 11709.680469,
+          "reference": 11823.701563
+        }
+      }
+    },
+    "gpuqueue-vs-cuda": {
+      "assessment_sha256": "6043606c0ccda66db4b11ace98938e260f1e44bfa765bcfdffcaf3cedb0014d5",
+      "base": "cuda",
+      "candidate": "gpuqueue",
+      "rounds": 8,
+      "cases": {
+        "directcached/10000/pgs/64/512": {
+          "ratio": 1.224604,
+          "lo": 1.142015,
+          "hi": 1.313166,
+          "candidate": 97.572754,
+          "reference": 81.774512
+        },
+        "directcached/50000/pgs/64/512": {
+          "ratio": 0.951567,
+          "lo": 0.893936,
+          "hi": 1.012914,
+          "candidate": 169.97959,
+          "reference": 175.323828
+        },
+        "direct/50000/pgs/64/512": {
+          "ratio": 1.756929,
+          "lo": 1.677279,
+          "hi": 1.840362,
+          "candidate": 319.930859,
+          "reference": 181.738477
+        }
+      }
+    },
+    "gpuqueue-vs-batchmotion": {
+      "assessment_sha256": "3d104f514b7ff520a366900c45f1a095a61ee936aa07919e9fb5240c8fca9990",
+      "base": "batchmotion",
+      "candidate": "gpuqueue",
+      "rounds": 8,
+      "cases": {
+        "directcached/10000/pgs/64/512": {
+          "ratio": 0.864775,
+          "lo": 0.779862,
+          "hi": 0.958934,
+          "candidate": 97.572754,
+          "reference": 112.816309
+        },
+        "directcached/50000/pgs/64/512": {
+          "ratio": 0.906238,
+          "lo": 0.868643,
+          "hi": 0.94546,
+          "candidate": 169.97959,
+          "reference": 181.712305
+        },
+        "direct/50000/pgs/64/512": {
+          "ratio": 1.028238,
+          "lo": 1.006204,
+          "hi": 1.050754,
+          "candidate": 319.930859,
+          "reference": 311.699805
+        }
+      }
+    },
+    "paired20/cached-assess": {
+      "assessment_sha256": "74f95077603608c3b20c3bb410f722744c42274447f847065bc2e78b79416e1a",
+      "base": "cuda",
+      "candidate": "native",
+      "rounds": 12,
+      "cases": {
+        "direct/50000/pgs/64/512": {
+          "ratio": 1.751621,
+          "lo": 1.697297,
+          "hi": 1.807684,
+          "candidate": 320.334961,
+          "reference": 181.072363
+        },
+        "directcached/10000/pgs/64/512": {
+          "ratio": 1.342482,
+          "lo": 1.297072,
+          "hi": 1.389483,
+          "candidate": 111.705371,
+          "reference": 82.257422
+        },
+        "directcached/50000/pgs/64/512": {
+          "ratio": 1.009627,
+          "lo": 0.99551,
+          "hi": 1.023944,
+          "candidate": 177.484668,
+          "reference": 176.082812
+        }
+      }
+    },
+    "reg3/paired20/cached-assess": {
+      "assessment_sha256": "395aaf39635bd05f1b7dc28b08e35298f611156afcbd3194117751b18fb759c5",
+      "base": "cuda",
+      "candidate": "candidate",
+      "rounds": 12,
+      "cases": {
+        "direct/50000/pgs/64/512": {
+          "ratio": 1.82569,
+          "lo": 1.755566,
+          "hi": 1.898614,
+          "candidate": 322.613477,
+          "reference": 178.772363
+        },
+        "directcached/10000/pgs/64/512": {
+          "ratio": 1.665474,
+          "lo": 1.562046,
+          "hi": 1.77575,
+          "candidate": 139.450391,
+          "reference": 81.407422
+        },
+        "directcached/50000/pgs/64/512": {
+          "ratio": 0.992874,
+          "lo": 0.935483,
+          "hi": 1.053786,
+          "candidate": 184.757715,
+          "reference": 189.01875
+        }
+      }
+    }
+  },
+  "diagnostic": {
+    "read40": {
+      "cuda-direct-0": {
+        "timed": 165.3,
+        "write": 11.9,
+        "read": 6.55,
+        "memcmp": 41.9,
+        "outside_before": 65.3
+      },
+      "vk-directcached-0": {
+        "timed": 158.6,
+        "write": 18.75,
+        "read": 13.2,
+        "memcmp": 40.5,
+        "outside_before": 65.2
+      },
+      "vk-direct-0": {
+        "timed": 377.15,
+        "write": 96.5,
+        "read": 24.0,
+        "memcmp": 6324.65,
+        "outside_before": 6496.65
+      },
+      "vk-directcached-6000": {
+        "timed": 381.05,
+        "write": 96.4,
+        "read": 22.8,
+        "memcmp": 54.7,
+        "outside_before": 6539.6
+      },
+      "cuda-direct-6000": {
+        "timed": 366.2,
+        "write": 56.65,
+        "read": 15.35,
+        "memcmp": 55.8,
+        "outside_before": 6476.3
+      }
+    },
+    "trace31": {
+      "combined19": {
+        "vkQueueSubmit": 288,
+        "vkUpdateDescriptorSets": 192,
+        "vkBeginCommandBuffer": 192,
+        "vkEndCommandBuffer": 192
+      },
+      "motion31": {
+        "vkQueueSubmit": 288,
+        "vkUpdateDescriptorSets": 192,
+        "vkBeginCommandBuffer": 0,
+        "vkEndCommandBuffer": 0
+      }
+    }
+  },
+  "verified_timing_logs": 676
+}
