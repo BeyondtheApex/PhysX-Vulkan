@@ -155,6 +155,15 @@ struct Fixture {
             case 12: grid[0]=nan;expected=32768;break;
             case 13: grid[16*n+2]|=groups;table[3*span+1]=limit+1;table[2*span]=0;expected=2048|8192|16384;break;
             case 14: fluid[0]=2;expected=2;break;
+            case 15:
+                // A finite, positive surface tension whose normalized scale
+                // rounds to zero. The following projection still reads xyz.
+                push.restDensity=2062482.375f;
+                push.invRestDensity=1.f/push.restDensity;
+                push.surfaceScale=1368704128.f;
+                meta[1+n+groups+8]=word(1.e-31f);
+                for(U i=0;i<live;i++)for(U j=0;j<3;j++)fluid[base+4*i+j]=nan;
+                break;
             }
         }
         gpu.compare(push,w);
@@ -165,6 +174,13 @@ struct Fixture {
             Words local(w[i].size());
             std::memcpy(local.data(),gpu.ptr[i],w[i].size()*4);
             check(local==w[i],"input damaged");
+        }
+        if(problem==15){
+            check(real(baseline[4])==0.f && real(candidate[4])==0.f,"scale did not round to zero");
+            for(U i=0;i<live;i++)for(U j=0;j<3;j++){
+                const U at=base+4*i+j;
+                check(real(baseline[at])==0.f && real(candidate[at])==0.f,"stale fluid normal");
+            }
         }
         U changed=0,significant=0;
         double peak=0;
@@ -212,6 +228,7 @@ int main(int argc,char** argv){
         }
         for(U problem=1;problem<=14;problem++)for(U flags:{0u,4u,5u,8u,12u,13u})
             run(packed,129,96,flags,problem);
+        for(U flags:{4u,12u}) run(packed,129,96,flags,15u);
     }catch(const std::exception& e){
         std::fprintf(stderr,"case=%u %s\n",id,e.what());
         std::fclose(csv);

@@ -28,6 +28,15 @@ void save(uint at,float4 v)
     uint4 u=asuint(v);
     fluid[at]=u.x; fluid[at+1]=u.y; fluid[at+2]=u.z; fluid[at+3]=u.w;
 }
+// The projection reads normals for every positive raw surface tension.
+// A positive material can still normalize to zero under FP32 rounding.
+// In this case publish the zero scaled normal instead of stale scratch.
+bool publishesNormals(uint group,float scale)
+{
+    if(scale>0.0f) return true;
+    uint material=metadata[1+p.n+group];
+    return scale==0.0f && asfloat(metadata[1+p.n+p.groups+p.stride*material+8])>0.0f;
+}
 void derive(uint i,uint scratch)
 {
     uint material=metadata[1+p.n+i];
@@ -171,7 +180,7 @@ void density(uint i,uint live,uint base,uint scratch,uint outputBase)
     float4 surface=float4(normal*scale,weight);
     if(!isfinite(rho) || !isfinite(constraint) || !all(isfinite(surface)) || !isfinite(divergence))
     { fail(2,32768); return; }
-    if(scale>0.0f) save(outputBase+4*i,surface);
+    if(publishesNormals(group,scale)) save(outputBase+4*i,surface);
     if(potentials)
     {
         fluid[outputBase+4*n+2*i]=asuint(divergence);
@@ -225,7 +234,8 @@ void main(uint3 id:SV_DispatchThreadID)
     if(i>=live || (p.flags&10)!=0) return;
     uint phase=grid[16*p.n+i];
     if((phase&0x400000u)==0) return;
-    if(asfloat(fluid[scratch+4*(phase&0xfffff)])>0.0f)
+    uint group=phase&0xfffff;
+    if(publishesNormals(group,asfloat(fluid[scratch+4*group])))
         for(uint m=0;m<4;++m) fluid[base+4*i+m]=fluid[tmp+4*i+m];
     if((p.flags&1)!=0)
         for(uint t=0;t<2;++t) fluid[base+4*p.n+2*i+t]=fluid[tmp+4*p.n+2*i+t];
