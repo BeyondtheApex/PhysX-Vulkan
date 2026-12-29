@@ -1,0 +1,24 @@
+diff --git a/physx/tests/vulkan/perf/FluidBench.cpp b/physx/tests/vulkan/perf/FluidBench.cpp
+--- a/physx/tests/vulkan/perf/FluidBench.cpp
++++ b/physx/tests/vulkan/perf/FluidBench.cpp
+@@ -164,8 +164,20 @@ int main(int argc,char** argv)
+     Trial trial=nullptr;
+     switch(o.count)
+     {
++    // The installed client uses count+1 for capacity. Retain the input
++    // generator and the same 96-neighbor limit across both backends.
++    case 30: trial=run<30>; break;
++    case 31: trial=run<31>; break;
++    case 255: trial=run<255>; break;
++    case 413: trial=run<413>; break;
++    case 1022: trial=run<1022>; break;
++    case 1023: trial=run<1023>; break;
+     case 1024: trial=run<1024>; break;
+     case 10000: trial=run<10000>; break;
++    case 65534: trial=run<65534>; break;
++    case 65535: trial=run<65535>; break;
++    case 65536: trial=run<65536>; break;
++    case 65537: trial=run<65537>; break;
+     case 100000: trial=run<100000>; break;
+     case 500000: trial=run<500000>; break;
+     default: return 2;
