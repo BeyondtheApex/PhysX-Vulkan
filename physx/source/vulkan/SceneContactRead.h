@@ -19,6 +19,7 @@ class SceneContactRead final
     // nextFrame() releases this view before any resize or new submission.
     const ContactLocation* dense=nullptr;
     PxU32 frictionBase=0;
+    bool ownersIntact=false;
     void expandDense();
     bool hasModified=false;
     PxU64 revision=1;
@@ -48,8 +49,10 @@ public:
         j.actors[0]=actor0;
         j.actors[1]=actor1;
     }
+    bool canReuseOwners() const { return ownersIntact; }
     void commitDense(const ContactLocation* map,PxU32 base)
     {
+        ownersIntact=true;
         dense=map;
         frictionBase=base;
     }

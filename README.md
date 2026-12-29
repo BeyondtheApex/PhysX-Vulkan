@@ -3,6 +3,10 @@
 > **开发分支 dev-residency**　[组合源码和分项数据](data/Development.zh-CN.md) · 运行本分支需按下文离线重建。下载的二进制归档和以下预览版验收数字仍对应 89cc79b。
 >
 > **Development branch**　Rebuild locally to test this code. The release binaries and the preview results below still refer to 89cc79b. See the [per-run measurements](data/Development.json).
+>
+> **稀疏接触实验分支** · [独立实测和适用范围](data/Sparse.zh-CN.md) · 运行本分支必须重新编译。发布包仍为 89cc79b。
+>
+> **Experimental sparse contacts branch** · [Per-process measurements](data/Sparse.json) · Rebuild to test this code. Release binaries still target 89cc79b.
 
 [一次打包源码、回退标签和六个数据附件 / Prepare an offline source and data bundle](amd/Transport.zh-CN.md)
 
