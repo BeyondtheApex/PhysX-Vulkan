@@ -91,6 +91,46 @@ struct PxVulkanComputeStatistics
 PX_C_EXPORT PX_PHYSX_CORE_API void PxSetVulkanComputeStatisticsEnabled(PxVulkanContext&,bool enabled);
 PX_C_EXPORT PX_PHYSX_CORE_API PxVulkanComputeStatistics PxGetVulkanComputeStatistics(PxVulkanContext&);
 
+// Raw timestamp pairs in the context device clock. Indices are zero based
+// in timedSubmissions order (completion order). Copy only the requested
+// range. An overwritten or incomplete range fails without partial output.
+// No additional GPU work, waits or callbacks are required for collection.
+struct PxVulkanComputeInterval
+{
+    PxU64 beginTicks;
+    PxU64 endTicks;
+};
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxCopyVulkanComputeIntervals(
+    PxVulkanContext&, PxU64 first, PxU32 count, PxVulkanComputeInterval* output);
+
+// Optional, bounded transfer of storage and reset compute command pools
+// between scenes on ONE context. Begin and End require exclusive context
+// access. Before releasing resources retire all external users, including
+// commands that consume borrowed GPU views. Every client sharing the context
+// must be in the same trust domain. Byte contents are undefined on reuse.
+//
+// byteLimit caps parked plain VkDeviceMemory, not driver-owned command pool
+// storage. commandPoolLimit=0 disables pool reuse. At most 192 allocations
+// and 192 pools can be parked. Excess resources are immediately destroyed.
+// Begin returns false for zero byteLimit, a pool limit above 192, a nested
+// window or allocation failure. End releases leftovers. End without Begin
+// does nothing. The last context release also closes an unfinished window.
+#define PX_VULKAN_SCENE_REUSE 1
+struct PxVulkanSceneReuseStatistics
+{
+    PxU64 peakBytes;
+    PxU64 reusedBytes; // Sum of hits, possibly greater than peakBytes.
+    PxU32 retained, reused, missed, discarded;
+    PxU32 peakPools, retainedPools, reusedPools, missedPools, discardedPools;
+};
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxBeginVulkanSceneReuse(PxVulkanContext&,PxU64 byteLimit,
+    PxU32 commandPoolLimit=0);
+PX_C_EXPORT PX_PHYSX_CORE_API PxVulkanSceneReuseStatistics PxEndVulkanSceneReuse(PxVulkanContext&);
+
+// Exclusive context access required. Preserve currently live buffer byte
+// counts. Parked memory is tracked only by the reuse statistics above.
+PX_C_EXPORT PX_PHYSX_CORE_API void PxResetVulkanComputeStatistics(PxVulkanContext&);
+
 // One shared owner per queue. All host access requiring external queue
 // synchronization (including the renderer's own submits) must use the same
 // lock. Never call into PhysX with that lock held. Callbacks must not throw.
@@ -106,6 +146,26 @@ protected:
     virtual ~PxVulkanDeviceOwner() {}
 };
 
+// Optional backing store for private non-dedicated compute buffers. The SDK
+// creates and destroys the VkBuffer. bind must allocate a disjoint range on
+// this device satisfying all supplied requirements, bind it, and return a unique
+// non-null token. When host is true, mapping must point at the coherent
+// buffer range (at least 16-byte aligned) for its entire lifetime. Otherwise
+// leave mapping null. The type mask selects exactly one compatible heap type.
+// Every returned token (also on failure) is released after destroying its
+// buffer. Do not unmap or free the token elsewhere. Neither callback may
+// throw or reenter PhysX. Provide both callbacks or neither. Their state
+// must be thread-safe and remain valid for the external owner's lifetime.
+// Suballocations bypass the scene reuse cache. Profiling counts the logical
+// Vulkan memory requirements, not whole blocks owned by the allocator.
+struct PxVulkanBufferAllocator
+{
+    void* user = nullptr;
+    VkResult (*bind)(void* user,VkBuffer buffer,const VkMemoryRequirements& requirements,
+                     bool host,void*& token,void*& mapping) = nullptr;
+    void (*release)(void* user,void* token) = nullptr;
+};
+
 struct PxVulkanExternalDeviceDesc
 {
     // Supply matching, live handles and an unprotected compute queue from
@@ -117,6 +177,7 @@ struct PxVulkanExternalDeviceDesc
     // Declare only core features actually enabled at vkCreateDevice.
     // Omitted bits are unavailable to PhysX even if supported by the GPU.
     PxU32 enabledFeatures = 0;
+    PxVulkanBufferAllocator buffers = {};
 };
 
 // On success, acquires one owner reference for the lifetime of the context.

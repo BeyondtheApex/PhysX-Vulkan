@@ -62,9 +62,19 @@ bool ParticleDensity::prepareDensity(VkCommandBuffer target,const ParticleGrid& 
     const Buffer& ordered,const Buffer& metadata,const Buffer& upstream,
     const ParticlePredict::Neighborhood& neighborhood,const Buffer& result)
 {
-    if(!target || !validate(g,f,ordered,metadata,neighborhood,result,&upstream) || !init()) return false;
+    if(!target || !validate(g,f,ordered,metadata,neighborhood,result,&upstream)) return false;
+    const bool local=useLocalDensity(g.capacity,neighborhood.limit);
+    if(local)
+    {
+        static const PxU32 code[]={
+#include "ParticleDensityLocal.inl"
+        };
+        if(!localDensity.pipeline && !localDensity.create(code,sizeof(code),sizeof(Push),4)) return false;
+    }
+    else if(!init()) return false;
     const Buffer* streams[]={&ordered,&metadata,&neighborhood.result,&result};
-    updateBindings(streams,4);
+    ComputePass& pass=local?localDensity:*this;
+    pass.updateBindings(streams,4);
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
@@ -78,7 +88,9 @@ bool ParticleDensity::prepareDensity(VkCommandBuffer target,const ParticleGrid& 
 
 void ParticleDensity::dispatchDensity(VkCommandBuffer target,const ParticleGrid& g,const ParticleFluid& f,PxU32 limit,bool classify,bool transient)
 {
-    bind(target);
+    const bool local=useLocalDensity(g.capacity,limit);
+    ComputePass& pass=local?localDensity:*this;
+    pass.bind(target);
     VkMemoryBarrier b={};
     b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;
@@ -90,11 +102,14 @@ void ParticleDensity::dispatchDensity(VkCommandBuffer target,const ParticleGrid&
     {
         const PxU32 count=p.stage==0 || (transient && p.stage==2) ? g.groups :
                           p.stage==1 ? g.capacity : PxMax(g.capacity,g.groups);
-        const PxU32 blocks=(count+127)/128,rows=(blocks+65534)/65535,width=(blocks+rows-1)/rows;
-        p.row=width*128;
+        // Stage 1 assigns one whole workgroup to each sorted column.
+        const PxU32 lanes=local?32u:128u;
+        const PxU32 blocks=local && p.stage==1 ? count : (count+lanes-1)/lanes;
+        const PxU32 rows=(blocks+65534)/65535,width=(blocks+rows-1)/rows;
+        p.row=width*lanes;
         vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                              0,1,&b,0,nullptr,0,nullptr);
-        vkCmdPushConstants(target,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
+        vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
         vkCmdDispatch(target,width,rows,1);
     }
 }
@@ -139,6 +154,14 @@ bool ParticleDensity::beginIterations(VkCommandBuffer target,const ParticleGrid&
     if(!solver.pipeline && !solver.create(wide ? wideCode : code,wide ? sizeof(wideCode) : sizeof(code),
                                          sizeof(SolvePush),4,alternate,2)) return false;
     wideState=wide;
+    const bool local=!f.disabled && useLocalProjection(g.capacity,neighborhood.limit,neighborhood.implicitFluidForces);
+    if(local && !localProjection.pipeline)
+    {
+        static const PxU32 localCode[]={
+#include "ParticleProjectionLocal.inl"
+        };
+        if(!localProjection.create(localCode,sizeof(localCode),sizeof(SolvePush),4)) return false;
+    }
     const PxU32 corrections=4+4*g.groups+12*g.capacity;
     if(motion && (!it.updates || motion->dt!=it.dt || it.positions>it.updates || motion->positionIterations>it.updates ||
        ((g.flags&ParticleGrid::eTGS)!=0)!=(motion->positionIterations!=0) ||
@@ -194,13 +217,22 @@ bool ParticleDensity::iterate(VkCommandBuffer target,const ParticleGrid& g,const
     // the flat accumulator. Each iteration owns a fresh, sorted scratch row.
     const bool direct=transient && !defer && !f.disabled && !f.potentials &&
                       it.updates && p.implicitFluidForces && !(g.flags&ParticleGrid::eTGS);
+    const bool local=useLocalProjection(g.capacity,p.limit,p.implicitFluidForces!=0);
     for(p.stage=f.disabled?3u:0u;p.stage<(it.updates?5u:3u);++p.stage)
     {
         // Private accumulator publication is folded into stage 6. The
         // following constraint or update still starts with a full barrier.
         if(transient && p.stage==2) continue;
-        if(p.stage==0) solver.bind(target);
-        if(p.stage==1 && !direct) solver.bind(target,alternate[0]);
+        const bool tiled=local && p.stage==0;
+        ComputePass& pass=tiled?localProjection:solver;
+        // The tiled projection shares the solver set. Switch back for
+        // stage 11 even when private PGS skips the flat accumulator.
+        if(p.stage==0) pass.bind(target,solver.set);
+        if(p.stage==1)
+        {
+            if(!direct) solver.bind(target,alternate[0]);
+            else if(local) solver.bind(target);
+        }
         if(p.stage==3)
         {
             if(constraints)
@@ -219,8 +251,9 @@ bool ParticleDensity::iterate(VkCommandBuffer target,const ParticleGrid& g,const
             if(p.stage==1) launch.stage=11; // latch errors only
             if(p.stage==3) launch.stage=10; // consume private correction rows
         }
-        vkCmdPushConstants(target,solver.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(launch),&launch);
-        if(launch.stage==8 || launch.stage==11) vkCmdDispatch(target,1,1,1);
+        vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(launch),&launch);
+        if(tiled) vkCmdDispatch(target,g.capacity,1,1);
+        else if(launch.stage==8 || launch.stage==11) vkCmdDispatch(target,1,1,1);
         else vkCmdDispatch(target,width,rows,1);
     }
     return true;

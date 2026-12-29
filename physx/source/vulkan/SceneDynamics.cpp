@@ -276,6 +276,26 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
         VkDeviceSize capacity=PxMax<VkDeviceSize>(bytes,256);
         if(capacity<np.ctx.properties.limits.maxStorageBufferRange/2)
             capacity+=capacity/2;
+        // Device-owned scenes can grow several small solver buffers on the
+        // same first contact. Give the affected buffers a small floor on
+        // demand. Two alternating histories plus all other floors total
+        // 196 KiB. Keep the existing growth policy above those capacities.
+        if(sceneBodies.deviceMotion())
+        {
+            VkDeviceSize minimum=0;
+            switch(id)
+            {
+                case Cache: case OldCache: minimum=49152; break;
+                case Rows: minimum=32768; break;
+                case Velocities: minimum=16384; break;
+                case JointInput: case Source: minimum=8192; break;
+                case Changes: case DeviceChanges: case Reports: case DeviceReports:
+                case Contacts: case Impulses:
+                case SourceUpload: case Status: case StatusReadback: minimum=4096; break;
+                default: break;
+            }
+            capacity=PxMax(capacity,minimum);
+        }
         // Host consumption of contact reports, partition inputs and writeback
         // is field-by-field. Avoid repeated uncached loads on discrete GPUs.
         const bool readback=id==Input || id==SourceUpload || id==Changes || id==Reports ||
@@ -373,10 +393,10 @@ public:
     {
         writer.visit([](SceneWrite& pass){ pass.abandon(); });
         articulations.writer.visit([](SceneArticulationWrite& pass){ pass.abandon(); });
-        reader.wait();
-        writer.wait();
-        d6Reader.wait();
-        contactReader.wait();
+        reader.retireAll();
+        writer.retireAll();
+        d6Reader.retireAll();
+        contactReader.retireAll();
         if(!bp) localShapes.destroy(np.device);
         for(PxU32 i=0;i<Count;++i) buffers[i].destroy(np.device);
     }
@@ -403,11 +423,11 @@ public:
     void setSimulationController(PxsSimulationController* c) override { mSimulationController=c; }
     PxSolverType::Enum getSolverType() const override { return pgs ? PxSolverType::ePGS : PxSolverType::eTGS; }
     void mergeResults() override {}
-    bool read(const NpScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& request)
+    bool read(const NpScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& request,SceneReadBatch* batch=nullptr)
     {
         if(&context!=&np.ctx || failed()) return false;
         sceneBodies.restoreMotion();
-        return reader.submit(scene,sceneBodies,request,reportsReady,mIslandManager.getAccurateIslandSim().getNbNodes());
+        return reader.submit(scene,sceneBodies,request,reportsReady,mIslandManager.getAccurateIslandSim().getNbNodes(),batch);
     }
     // PxvSimStats is reset at beginUpdate. The public demand counters
     // instead describe the entire lifetime of this scene.
@@ -457,10 +477,11 @@ public:
     }
     bool predictParticles(float dt,const PxVec3& gravity)
     {
-        if(!particles.needsPrediction) return true;
+        if(!particles.needsPrediction) return !surfaces.hasSweep();
         if(!ready) ready=np.init() && solver.init() && sceneBodies.init();
         if(!ready || !reserve(ParticleLeaves,64ull*particles.systems.size(),true) || !reserve(ParticleStatus,4,true) ||
-           !particles.predict(solver,buffers[ParticleLeaves],buffers[ParticleStatus],gravity,dt,!pgs,substeps))
+           !particles.predict(solver,buffers[ParticleLeaves],buffers[ParticleStatus],gravity,dt,!pgs,substeps,
+                              surfaces.hasSweep()?&surfaces:nullptr))
         {
             particles.cancel();
             PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"Vulkan particle prediction failed before broad phase.");
@@ -518,23 +539,40 @@ public:
     {
         if(!d6Reader.setOwner(id,live)) fail("D6 identity table",id);
     }
-    bool getContacts(PxVulkanContext& context,const PxVulkanContactRead& request)
+    bool getContacts(PxVulkanContext& context,const PxVulkanContactRead& request,SceneReadBatch* batch=nullptr)
     {
         // A frame without a solve still has contacts but zero impulses.
         // The buffers are pinned until nextFrame() retires every read.
         const bool resident=deviceForceWord!=PX_MAX_U32 && !femOverflow;
         return &context==&np.ctx && !failed() &&
                contactReader.submit(request,buffers[deviceContacts?DeviceReports:Reports],
-                                    buffers[resident?OldCache:Impulses],modify.reports(),resident?deviceForceWord:0);
+                                    buffers[resident?OldCache:Impulses],modify.reports(),resident?deviceForceWord:0,batch);
     }
     bool getD6(PxVulkanContext& context,const PxVulkanD6Read& request)
     {
         return &context==&np.ctx && !failed() &&
                d6Reader.submit(request,buffers[JointInput],buffers[Status],buffers[LinkJointInput],buffers[LinkInput]);
     }
+    bool readContactBatch(PxVulkanContext& context,const PxVulkanContactRead& contacts,SceneReadBatch& batch)
+    {
+        if(!batch.joints) return getContacts(context,contacts,&batch);
+        SceneD6Read::Deferred deferred;
+        if(!d6Reader.submit(*batch.joints,buffers[JointInput],buffers[Status],buffers[LinkJointInput],buffers[LinkInput],
+                            &deferred)) return false;
+        batch.commands[2]=deferred.command;
+        if(!getContacts(context,contacts,&batch)) return false;
+        d6Reader.commit(deferred);
+        return true;
+    }
     bool write(NpScene& scene,PxVulkanContext& context,const PxVulkanRigidWrite& request,bool asynchronous)
     {
         if(&context!=&np.ctx || failed() || (!asynchronous && (!reader.wait() || !writer.wait()))) return false;
+        // Even queued writes may replace velocity without touching CPU poses.
+        // External forces and torques affect the next solve, not this CCD input.
+        if(request.offsets[PxRigidDynamicGPUAPIWriteType::eGLOBAL_POSE]!=VK_WHOLE_SIZE ||
+           request.offsets[PxRigidDynamicGPUAPIWriteType::eLINEAR_VELOCITY]!=VK_WHOLE_SIZE ||
+           request.offsets[PxRigidDynamicGPUAPIWriteType::eANGULAR_VELOCITY]!=VK_WHOLE_SIZE)
+            sceneShapes.discardDistances();
         sceneBodies.restoreMotion();
         // Even a force-only write can mutate a shared row independently
         // of the SDK's ordinary property setters. Wait before resampling.
@@ -545,13 +583,15 @@ public:
     }
     void registerBody(PxU32 node)
     {
+        sceneShapes.discardDistances();
         invalidateBodySamples();
         if(!sceneBodies.registerBody(node)) fail("Direct insertion");
     }
     void invalidateBodySamples() { bodySamplesValid.store(false,std::memory_order_relaxed); }
-    void queueDirectTarget(PxU32 node) { sceneBodies.queueTarget(node); }
+    void queueDirectTarget(PxU32 node) { sceneShapes.discardDistances(); sceneBodies.queueTarget(node); }
     void retire(PxU32 node)
     {
+        sceneShapes.discardDistances();
         invalidateBodySamples();
         sceneBodies.discardMass(node);
         sceneBodies.forgetTransition(node);
@@ -570,6 +610,7 @@ public:
     }
     void preserveDirectMassFrame(const Sc::BodySim& body,PxQuat& actor)
     {
+        sceneShapes.discardDistances();
         if(body.isArticulationLink())
         {
             if(auto* tree=body.getArticulation()) articulations.reader.rememberFrame(*tree,body.getBodyCore().getCore());
@@ -589,6 +630,7 @@ public:
     }
     void invalidateDirectVelocity(Sc::BodySim& body,PxU32 mask,bool reset)
     {
+        sceneShapes.discardDistances();
         const PxU32 node=body.getNodeIndex().index();
         const auto* v=sceneBodies.readKinematic(node);
         // On dynamic -> kinematic the body is explicitly put to sleep.
@@ -2210,6 +2252,10 @@ bool SceneDynamics::solve()
        !reserve(Velocities,(output+3*PxU64(total))*16) || !reserve(Refs,spans*4) ||
        !reserve(Active,(PxU64(total)+p.articulations)*((p.slabs+31)/32)*4) || !reserve(Bodies,PxU64(total)*sizeof(TgsBodyData)) ||
        (solving && (forceOffset+forceBytes>limit || !reserve(Cache,forceOffset+forceBytes)))) return false;
+    // The first publication swaps the two contact history buffers. Never
+    // replace a live history, including when a scene later changes size.
+    if(solving && sceneBodies.deviceMotion() && !buffers[OldCache].handle &&
+       forceOffset+forceBytes<=32768 && !reserve(OldCache,forceOffset+forceBytes)) return false;
     FrameStream frame={sceneBodies.scene(),buffers[Source],capacity,mDt,substeps,mEnableStabilization,true,
                              reportAccelerations,pgs,frictionEveryIteration,nullptr,true,
                              pgs && !entries && !trees && !mixed && !particles.systems.size() &&
@@ -3099,6 +3145,14 @@ bool evaluateSDF(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanSD
 bool readContacts(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanContactRead& request)
 {
     return static_cast<SceneDynamics&>(dynamics).getContacts(context,request);
+}
+
+bool readScene(Dy::Context& dynamics,const NpScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& rigid,
+               SceneReadBatch& batch)
+{
+    auto& state=static_cast<SceneDynamics&>(dynamics);
+    return state.read(scene,context,rigid,&batch) &&
+           (!batch.contacts || state.readContactBatch(context,*batch.contacts,batch));
 }
 
 bool captureParticles(Dy::Context& dynamics,NpScene& scene,PxPBDParticleSystem* const* systems,PxU32 count,bool rigid,float dt)

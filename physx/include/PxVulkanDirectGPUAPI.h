@@ -266,6 +266,68 @@ struct PxVulkanContactRead
 PX_C_EXPORT PX_PHYSX_CORE_API bool PxCopyVulkanContactData(
     PxScene& scene, PxVulkanContext& context, const PxVulkanContactRead& request);
 
+// One blocking queue submission under exclusive scene access. The rigid
+// indices, rigid output and contact output must use nonoverlapping buffers.
+// Both requests omit wait and signal. Provide a separate rigid status word.
+// Up to three subsequent primary command buffers may consume these results
+// on the same queue. They must be executable on this device/family, distinct,
+// and remain live through return. Preserve status and contact header fields.
+// Commands after the reads must handle BOTH status words, even on failure.
+// True means the submission completed. Device errors such as a stale rigid
+// ID or a contact capacity rejection are reported independently in the data.
+// Invalid host arguments fail without submitting or running the tail.
+#define PX_VULKAN_SCENE_READ_BATCH 1
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxReadVulkanScene(
+    PxScene& scene, PxVulkanContext& context,
+    const PxVulkanRigidRead& rigid, const PxVulkanContactRead& contacts,
+    const VkCommandBuffer* after=nullptr, PxU32 count=0);
+
+// As above, with up to two distinct binary waits on the whole submission.
+// Each semaphore needs a prior signal submission on this device and must
+// have no other consumer. All requests still omit their own wait and signal.
+// Invalid host arguments leave every wait unconsumed. Once submitted, waits
+// are consumed even if a device-side status reports invalid data.
+// Optional D6 data is gathered before the tail. It requires its own status,
+// distinct input/output buffers and no request-level semaphores. Its status
+// is independent of rigid validity and the size of the contact stream.
+#define PX_VULKAN_SCENE_READ_BATCH_INPUTS 1
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxReadVulkanSceneInputs(
+    PxScene& scene, PxVulkanContext& context,
+    const PxVulkanRigidRead& rigid, const PxVulkanContactRead& contacts,
+    const VkSemaphore* waits, PxU32 waitCount, const PxVulkanD6Read* joints,
+    const VkCommandBuffer* after=nullptr, PxU32 count=0);
+
+// A read with the same wait, tail and status rules as the calls above.
+// Contacts may be omitted for a standalone rigid read. D6 requires contacts.
+// A distinct optional primary prefix (e.g. timestamps) executes before the
+// producers. It must not modify their inputs. Supply a borrowed timeline
+// and a positive, strictly increasing value, or leave both zero. Requires
+// eTIMELINE_SEMAPHORE when signaling. The owner serializes reservations.
+// A signal covers the entire batch, including tail commands. As for binary
+// waits it attests completion, not data validity. Host rejection does not
+// advance the timeline. By default the call waits for completion.
+// Asynchronous submission requires a timeline and a rigid-only request.
+// Success then means accepted, not completed. Retain commands, semaphores
+// and buffers through the signal and check the rigid status before use.
+#define PX_VULKAN_SCENE_READ_SUBMISSION 1
+struct PxVulkanSceneReadSubmission
+{
+    const VkSemaphore* waits=nullptr;
+    PxU32 waitCount=0;
+    const PxVulkanContactRead* contacts=nullptr;
+    const PxVulkanD6Read* joints=nullptr;
+    VkCommandBuffer prefix=VK_NULL_HANDLE;
+    const VkCommandBuffer* after=nullptr;
+    PxU32 count=0;
+    VkSemaphore timeline=VK_NULL_HANDLE;
+    PxU64 value=0;
+    bool asynchronous=false;
+};
+PX_C_EXPORT PX_PHYSX_CORE_API bool PxReadVulkanSceneBatch(
+    PxScene& scene, PxVulkanContext& context,
+    const PxVulkanRigidRead& rigid,
+    const PxVulkanSceneReadSubmission& submission);
+
 // Same scene, buffer lifetime and binary semaphore rules as rigid reads.
 // The input contains two count-element PxU32 arrays (PxShape::getGPUIndex()
 // and number of active points per row) and count * maxPointCount PxVec4

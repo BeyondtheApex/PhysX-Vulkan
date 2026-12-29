@@ -17,6 +17,29 @@ bool lookupRigid(uint driver,out uint body,out uint sums,out uint link)
     sums=p.nodes+8*p.bodies+2*slot;
     return true;
 }
+void updateDirectPrimitive(uint i)
+{
+    uint rounds=p.faceShapes-p.boxes-p.hulls-p.terrain-p.cores;
+    if(i>=rounds+p.boxes) return;
+    uint at=i<rounds?shapeBase()+4*(p.planes+i):boxBase(i-rounds);
+    uint key=pins[at+2].y>>2;
+    if(key==0) return;
+    if(key>p.drivers) { fail(8192); return; }
+    uint base=motionBase()+5*(key-1);
+    uint node=pins[base].w;
+    if((node&0x80000000u)==0 || pins[base+2].x!=0) return;
+    uint body,sums,link;
+    if(!lookupRigid(base,body,sums,link)) return;
+    // ParticleIsland keeps the mass-frame orientation in four padding lanes.
+    float4 q=asfloat(uint4(rigidTable[body+1].w,rigidTable[body+2].w,
+                           rigidTable[body+3].w,rigidTable[node&0x7fffffffu].w));
+    float4 local=asfloat(pins[at+1]);
+    float3 center=asfloat(rigidTable[body].xyz)+boxRotate(q,asfloat(pins[at].xyz));
+    float4 world=float4(local.xyz*q.w+q.xyz*local.w+wedge(q.xyz,local.xyz),q.w*local.w-inner(q.xyz,local.xyz));
+    if(!all(isfinite(center)) || !all(isfinite(world))) { fail(8192); return; }
+    pins[at].xyz=asuint(center);
+    pins[at+1]=asuint(world);
+}
 #endif
 void accumulate(uint i,uint j,float v)
 {
@@ -699,6 +722,7 @@ void main(uint3 id:SV_DispatchThreadID)
 {
     uint i=id.x+p.row*id.y;
 #ifdef PX_SURFACE_DYNAMIC
+    if(p.stage==11) { updateDirectPrimitive(i); return; }
     if(p.stage<3)
     {
         if(i<p.count) pin(i);

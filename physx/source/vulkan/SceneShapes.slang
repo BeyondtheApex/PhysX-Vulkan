@@ -4,6 +4,7 @@ struct Params {
     uint capacity,count,vertices,rowSize;
     uint firstDynamic,total,shapeCapacity,status;
     uint first,end,trees,links;
+    float ccdStep,ccdOffset;
 };
 [[vk::push_constant]] ConstantBuffer<Params> p;
 [[vk::binding(0,0)]] StructuredBuffer<uint4> scene;
@@ -13,6 +14,14 @@ struct Params {
 [[vk::binding(3,0)]] RWStructuredBuffer<uint4> results;
 float3 shapeVertex(uint i) { return points[i].xyz; }
 #include "RigidBounds.slangh"
+
+float expansion(float3 linear,float3 angular,float3 extents,float offset,float dt,bool hybrid)
+{
+    precise float translation=hybrid?0.f:length(linear)*dt;
+    precise float rotation=(length(angular)*dt)*length(extents);
+    precise float value=(translation+offset)+rotation;
+    return value;
+}
 
 // One compact batch for speculative CCD. A link stores angular, linear
 // velocities in that order, while rigid nodes store linear, angular.
@@ -42,10 +51,7 @@ void contactDistance(uint i)
             if((written&2)!=0) angular=asfloat(scene[14*node+1].xyz);
         }
     }
-    precise float translation=(route.y&4)!=0?0.f:length(linear)*step.y;
-    precise float rotation=(length(angular)*step.y)*length(extents);
-    precise float value=(translation+step.x)+rotation;
-    results[p.status+(i>>2)][i&3]=asuint(value);
+    results[p.status+(i>>2)][i&3]=asuint(expansion(linear,angular,extents,step.x,step.y,(route.y&4)!=0));
 }
 
 [numthreads(128,1,1)]
@@ -102,4 +108,12 @@ void main(uint3 tid:SV_DispatchThreadID)
     results[dst+1]=uint4(asuint(pos),0);
     results[dst+2]=asuint(float4(lo,hi.x));
     results[dst+3]=uint4(asuint(hi.yz),1,1);
+    if(p.ccdStep>0.f)
+    {
+        precise float3 extents=(hi-lo)*0.5f;
+        const uint b=node*14;
+        const float value=expansion(asfloat(scene[b].xyz),asfloat(scene[b+1].xyz),extents,
+                                    p.ccdOffset,p.ccdStep,false);
+        results[p.status+1+(i>>2)][i&3]=asuint(value);
+    }
 }

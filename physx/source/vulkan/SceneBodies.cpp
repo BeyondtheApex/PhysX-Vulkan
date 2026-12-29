@@ -130,6 +130,9 @@ bool SceneBodies::prepare(PxU32 nodes,PxU32 firstDynamic,PxU32 total,bool accele
         // allocation, then migrate from the last successful bank.
         previous.destroy(exchange.device);
         PxSwap(previous,spare);
+        // Prime the empty alternate bank before the first mixed solve.
+        // It must never become a migration source or a rollback target.
+        if(!previous.handle && sceneBytes<=65536 && !grow(spare,sceneBytes,false)) return false;
     }
     if(previous.handle) previousSlots=0;
     const Buffer* bindings[]={&resident,&scratch};
@@ -363,7 +366,7 @@ void SceneBodies::finishPublish()
     for(const auto& copy:seeds) known[PxU32(copy.dstOffset/sizeof(TgsBodySim))]=Resident;
     if(inserted.size()) inserted.clear();
     retired.clear();
-    if(transactional) PxSwap(previous,spare);
+    if(transactional && previous.handle) PxSwap(previous,spare);
     transactional=false;
     previous.destroy(exchange.device);
 }

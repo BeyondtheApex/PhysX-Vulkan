@@ -15,6 +15,7 @@ void detachVolume(PxPBDParticleSystem&);
 class SceneMeshes;
 class SceneSDF;
 class SceneArticulations;
+class SceneSurfaces;
 struct SceneParticles
 {
     PxArray<ParticleActor*> systems;
@@ -48,7 +49,7 @@ struct SceneParticles
     bool collect(const PxsContactManager&,PxsContext&,bool newPair);
     bool configure(const Buffer& status,const PxVec3&,float,bool,bool);
     bool begin(ComputePass&,const Buffer&);
-    bool predict(ComputePass&,const Buffer&,const Buffer&,const PxVec3&,float,bool,bool);
+    bool predict(ComputePass&,const Buffer&,const Buffer&,const PxVec3&,float,bool,bool,SceneSurfaces*);
     void uploadPrescribed(VkCommandBuffer cmd,PxU32 nodes,PxU32 slots,PxU32 links);
     bool bind(PxU32 nodes,PxU32 slots,const IG::IslandSim* sim=nullptr,PxU32 links=0);
     bool couple(TgsBodies&,const Buffer&,const Buffer&,const PxVec3&,float,bool,bool,PxU32,PxU32,SceneArticulations&,const IG::IslandSim*,bool);

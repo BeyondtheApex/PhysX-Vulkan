@@ -52,7 +52,7 @@ class ParticleDensity : public ComputePass
         explicit SolvePass(Context& c) : ComputePass(c) {}
     } scalarSolve,vectorSolve;
     bool wideState=false;
-    ComputePass spin;
+    ComputePass spin,localDensity,localProjection;
     ParticleFrame frame;
     void dispatchDensity(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,PxU32,bool classify=false,bool transient=false);
     bool prepareDensity(VkCommandBuffer,const ParticleGrid&,const ParticleFluid&,const Buffer&,const Buffer&,
@@ -60,7 +60,15 @@ class ParticleDensity : public ComputePass
     bool validate(const ParticleGrid&,const ParticleFluid&,const Buffer&,const Buffer&,
                   const ParticlePredict::Neighborhood&,const Buffer&,const Buffer*) const;
 public:
-    explicit ParticleDensity(Context& ctx_) : ComputePass(ctx_),scalarSolve(ctx_),vectorSolve(ctx_),spin(ctx_),frame(ctx_) {}
+    explicit ParticleDensity(Context& ctx_) : ComputePass(ctx_),scalarSolve(ctx_),vectorSolve(ctx_),spin(ctx_),localDensity(ctx_),localProjection(ctx_),frame(ctx_) {}
+    static constexpr bool useLocalDensity(PxU32 capacity,PxU32 limit)
+    {
+        return capacity>=32 && capacity<=1024 && limit>=8 && limit<=128;
+    }
+    static constexpr bool useLocalProjection(PxU32 capacity,PxU32 limit,bool implicit)
+    {
+        return implicit && capacity>=32 && capacity<=1024 && limit>=8 && limit<=128;
+    }
     bool init();
     bool record(VkCommandBuffer target,const ParticleGrid&,const ParticleFluid&,
                 const Buffer& ordered,const Buffer& metadata,const Buffer& upstream,

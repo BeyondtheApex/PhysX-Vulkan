@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneParticles.h"
+#include "SceneSurfaces.h"
 #include "foundation/PxSort.h"
 #include "ConvexHull.h"
 #include "SceneMeshes.h"
@@ -44,7 +45,15 @@ class ParticleVolume final : public Sc::GPUActorSim
     ParticlePrimitiveBatch primary={},diffuse={};
     ParticleConstraintBatch constraints={};
 public:
-    bool hasCores=false;
+    bool hasCores=false,direct=false;
+    // The first successful mixed step makes sorted arrays and neighbor
+    // indices observable. Reserve the next rollback copy without reading
+    // or publishing any state. Large or mutable systems still grow on use.
+    bool primeHistory(const PxVulkanParticleSystemViews& v,bool disabled)
+    {
+        const PxU64 bytes=4ull*v.nbParticles*(12ull+(disabled?0:v.maxNeighborhood));
+        return !bytes || bytes>1024*1024 || reserve(actor.vulkan().bindings.context(),history,bytes);
+    }
     PxArray<ParticlePrimitive> candidates;
     PxArray<ParticleHull> instances;
     ConvexHulls hulls;
@@ -166,9 +175,14 @@ public:
         const PxU64 bytes=ParticlePrimitiveBatch::shapeBytes(count,nh,records,nm+nf)+
                           ParticlePrimitiveBatch::sceneBytes(count);
         const PxU64 inputBytes=bytes-128ull*nh*sizeof(PxVec4);
-        if(!reserve(ctx,shapes,inputBytes,true) || (nh && !reserve(ctx,deviceShapes,bytes)) ||
-           !reserve(ctx,contacts,4*ParticlePrimitives::words(live,limit,nf)) ||
-           !reserve(ctx,rows,4*ParticleConstraintBatch::words(limit,slots))) return false;
+        // Allow one additional overlapping primitive on small systems.
+        // Only backing allocations grow. Both logical limits stay exact.
+        const bool headroom=direct && !shapes.handle && !nh && !nm && !nf && count<=32 && live<=512;
+        const PxU32 storage=headroom ? PxMin(capacity,limit+live) : limit;
+        const PxU64 shapeStorage=headroom ? inputBytes+sizeof(ParticlePrimitive)+2*sizeof(PxVec4) : inputBytes;
+        if(!reserve(ctx,shapes,shapeStorage,true) || (nh && !reserve(ctx,deviceShapes,bytes)) ||
+           !reserve(ctx,contacts,4*ParticlePrimitives::words(live,storage,nf)) ||
+           !reserve(ctx,rows,4*ParticleConstraintBatch::words(storage,slots))) return false;
         auto* dst=static_cast<ParticlePrimitive*>(shapes.mapped);
         PxMemCopy(dst,candidates.begin(),sizeof(*dst)*count);
         if(nh || nm || nf)
@@ -393,6 +407,7 @@ bool SceneParticles::capture(NpScene& scene,PxPBDParticleSystem* const* list,PxU
         const auto& data=core.getShapeCore().getLLCore();
         if(data.mCallback) return reject("CUDA particle callbacks require Vulkan interop");
         if(!state.volume) return reject("missing scene volume");
+        state.volume->direct=scene.getFlags().isSet(PxSceneFlag::eENABLE_DIRECT_GPU_API);
         if(state.bindings.size() && (mixed || (rigid && !(data.mFlags&PxParticleFlag::eDISABLE_RIGID_COLLISION))))
             needsPrediction=true;
         else if(!state.volume->update(nullptr)) return false;
@@ -517,6 +532,19 @@ bool SceneParticles::begin(ComputePass& owner,const Buffer& status)
     {
         auto& sim=s->bindings.simulation;
         sim.beginInput=false;
+        if(!sim.valid && s->volume->direct && s->current.nbParticles && s->current.maxParticles<=4096 &&
+           !s->callback && !s->current.maxDiffuseParticles)
+        {
+            // Flat state, metadata and predicted bounds use alternating
+            // banks. No previous generation exists at this point.
+            const auto& v=s->current;
+            const PxU64 n=v.maxParticles;
+            const PxU32 other=sim.next^1;
+            if(!sim.ensure(sim.state[other],16*n) ||
+               !sim.ensure(sim.metadata[other],1+n+v.nbGroups+PxU64(v.nbMaterials)*v.materialStride) ||
+               !sim.ensure(sim.volumes[other],ParticleBounds::words(v.maxParticles,0)) ||
+               (keepHistory && !s->volume->primeHistory(v,s->params.disableSelfCollision))) return false;
+        }
         // Preserve the last published order and neighborhood through
         // a rejected preflight, even if a callback registers only later.
         sim.deferOrder=needsPrediction;
@@ -554,9 +582,10 @@ bool SceneParticles::begin(ComputePass& owner,const Buffer& status)
 }
 
 bool SceneParticles::predict(ComputePass& owner,const Buffer& leaves,const Buffer& status,const PxVec3& gravity,
-                             float dt,bool tgs,bool substeps)
+                             float dt,bool tgs,bool substeps,SceneSurfaces* surface)
 {
     if(!configure(status,gravity,dt,tgs,substeps) || !begin(owner,status)) return false;
+    if(surface && !surface->recordSweep(owner.cmd)) return false;
     predicted=true;
     for(const auto& entry:entries)
     {
@@ -575,7 +604,7 @@ bool SceneParticles::predict(ComputePass& owner,const Buffer& leaves,const Buffe
         }
     }
     particleEventBarrier(owner.cmd);
-    if(!owner.finish() || *static_cast<const PxU32*>(status.mapped)) return false;
+    if(!owner.finish() || (surface && !surface->finishSweep()) || *static_cast<const PxU32*>(status.mapped)) return false;
     for(PxU32 i=0;i<saved.size();++i) systems[i]->previous=saved[i];
     const auto* words=static_cast<const PxU32*>(leaves.mapped);
     for(auto* s:systems)

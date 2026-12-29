@@ -49,6 +49,7 @@ SceneShapes::~SceneShapes()
 
 void SceneShapes::beginWrite()
 {
+    discardDistances();
     PX_ASSERT(!writing);
     writing=true;
     cache.swap(saved);
@@ -81,6 +82,7 @@ void SceneShapes::finishWrite(bool submitted,bool success)
 
 void SceneShapes::invalidate(PxU32 id)
 {
+    discardDistances();
     cache.invalidate(id);
     if(id>=owners.size()) return;
     // The SDK keeps the immutable mesh alive through the attached shape.
@@ -238,6 +240,7 @@ PxU32 SceneShapes::deviceNode(const Sc::BodySim& body,const SceneBodies& bodies,
 bool SceneShapes::editedShape(const Sc::BodySim& body,const SceneBodies& bodies,const SceneArticulationRead& registry)
 {
     if(deviceNode(body,bodies,registry)==PX_MAX_U32) return false;
+    discardDistances();
     pendingEdits=true;
     return true;
 }
@@ -327,7 +330,7 @@ bool SceneShapes::contactDistances(Sc::Scene& scene,const SceneBodies& bodies,co
         PxVec3 linear;
         PxU32 simulationShape;
         PxVec3 angular;
-        PxU32 pad1;
+        float integrated;
     };
     static_assert(sizeof(Distance)==64,"CCD shader input rows");
     PxArray<Distance> work;
@@ -377,7 +380,49 @@ bool SceneShapes::contactDistances(Sc::Scene& scene,const SceneBodies& bodies,co
             if(!collectBody(*tree->getBodies()[i])) return false;
     }
     const PxU32 count=work.size();
+    const Distances prior=available;
+    discardDistances();
     if(!count) return true;
+    // The final shape dispatch can supply this same distance directly.
+    // Accept a whole batch only with unchanged owners, bounds and timestep.
+    // Edited motion, links, hybrid CCD and uncertain history take the normal
+    // velocity gather. A single missing row invalidates the entire shortcut.
+    const PxU32 stamp=scene.getTimeStamp();
+    const float offset=work[0].offset;
+    bool eligible=bodies.deviceMotion() && !pendingEdits && !writing && dt>0.f;
+    bool hit=eligible && prior.count==count && prior.stamp+1==stamp &&
+             prior.step==dt && prior.offset==offset && cache.published && cache.active.size()==count;
+    if(eligible)
+    {
+        for(auto& d:work)
+        {
+            eligible=d.offset==offset && !(d.mask&4) && (d.node==PX_MAX_U32 || !(d.node&linkTag));
+            if(!eligible) { hit=false; break; }
+            if(!hit) continue;
+            const PxU32 slot=cache.match(d.id,scene.getBoundsArray().getBounds(d.id));
+            hit=d.mask==3 && d.node!=PX_MAX_U32 && d.id<owners.size() && owners[d.id].node==d.node &&
+                slot!=PX_MAX_U32 && cache.result(slot).updated;
+            if(hit)
+                PxMemCopy(&d.integrated,static_cast<const PxU32*>(cache.host.mapped)+count*16+1+slot,4);
+        }
+        if(eligible) requested={stamp,count,dt,offset};
+    }
+    auto commit=[&](const float* result) {
+        for(PxU32 i=0;i<count;++i)
+        {
+            const float value=result?result[i]:work[i].integrated;
+            if(!PxIsFinite(value) || value<0.f) return false;
+        }
+        auto& changed=scene.getAABBManager()->getChangedAABBMgActorHandleMap();
+        for(PxU32 i=0;i<count;++i)
+        {
+            const auto& d=work[i];
+            scene.updateContactDistance(d.id,result?result[i]:d.integrated);
+            if(d.simulationShape) changed.growAndSet(d.id);
+        }
+        return true;
+    };
+    if(hit) return commit(nullptr);
     // Reuse the spare write bank without evicting any integrated shapes.
     const VkDeviceSize bytes=VkDeviceSize(count)*sizeof(Distance);
     const VkDeviceSize resultBytes=VkDeviceSize(count)*4;
@@ -396,7 +441,7 @@ bool SceneShapes::contactDistances(Sc::Scene& scene,const SceneBodies& bodies,co
     pass.bind();
     const PxU32 groups=(count+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
     const Params p={bodies.nodeCapacity(),count,0,width*128,0,0,0,PxU32(bytes/16),0,count,
-                    0,live?PxU32(live->size/16):0u};
+                    0,live?PxU32(live->size/16):0u,0.f,0.f};
     vkCmdPushConstants(pass.cmd,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
     vkCmdDispatch(pass.cmd,width,height,1);
     order(pass.cmd);
@@ -404,16 +449,7 @@ bool SceneShapes::contactDistances(Sc::Scene& scene,const SceneBodies& bodies,co
     order(pass.cmd,true);
     if(!pass.finish()) return false;
     const auto* result=static_cast<const float*>(saved.host.mapped);
-    for(PxU32 i=0;i<count;++i)
-        if(!PxIsFinite(result[i]) || result[i]<0.f) return false;
-    auto& changed=scene.getAABBManager()->getChangedAABBMgActorHandleMap();
-    for(PxU32 i=0;i<count;++i)
-    {
-        const auto& d=work[i];
-        scene.updateContactDistance(d.id,result[i]);
-        if(d.simulationShape) changed.growAndSet(d.id);
-    }
-    return true;
+    return commit(result);
 }
 
 bool SceneShapes::init()
@@ -515,6 +551,13 @@ bool SceneShapes::record(VkCommandBuffer target,const Buffer& scene,PxU32 capaci
             vkCmdCopyBuffer(target,saved.gpu.handle,cache.gpu.handle,regions.size(),regions.begin());
         }
     }
+    // Only use spare capacity. Keep all published shape and status offsets
+    // unchanged. The next step consumes the distances once or ignores them.
+    available={};
+    const bool exportDistances=!writing && !linkShapes && requested.count==count &&
+        cache.gpu.size>=outputBytes+2*idBytes+16 && cache.host.size>=outputBytes+4+VkDeviceSize(count)*4;
+    if(exportDistances) available=requested;
+    requested={};
     const VkBufferCopy ids={0,outputBytes,VkDeviceSize(count)*4};
     if(!retainedIds) vkCmdCopyBuffer(target,cache.host.handle,cache.gpu.handle,1,&ids);
     vkCmdFillBuffer(target,cache.gpu.handle,outputBytes+idBytes,16,0);
@@ -527,15 +570,16 @@ bool SceneShapes::record(VkCommandBuffer target,const Buffer& scene,PxU32 capaci
         const PxU32 groups=(end-first+127)/128,height=(groups+65534)/65535,width=(groups+height-1)/height;
         const Params p={capacity,count,blocks*verticesPerBlock,width*128,firstDynamic,total,
                         PxU32(shapes.size/sizeof(RigidShape)),PxU32((outputBytes+idBytes)/16),
-                        first,end,set==linkSet?trees:0u,set==linkSet?links:0u};
+                        first,end,set==linkSet?trees:0u,set==linkSet?links:0u,available.step,available.offset};
         vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);
         vkCmdDispatch(target,width,height,1);
         order(target);
     };
     if(linkShapes) dispatch(*linkState,0,linkShapes,linkSet);
     if(count>linkShapes) dispatch(scene,linkShapes,count,pass.set);
-    const VkBufferCopy reads[]={{0,0,outputBytes},{outputBytes+idBytes,outputBytes,4}};
-    vkCmdCopyBuffer(target,cache.gpu.handle,cache.host.handle,2,reads);
+    const VkBufferCopy reads[]={{0,0,outputBytes},{outputBytes+idBytes,outputBytes,4},
+                                {outputBytes+idBytes+16,outputBytes+4,VkDeviceSize(count)*4}};
+    vkCmdCopyBuffer(target,cache.gpu.handle,cache.host.handle,exportDistances?3:2,reads);
     if(writeStatus)
     {
         const VkBufferCopy status={outputBytes+idBytes,4,4};

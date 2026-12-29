@@ -27,17 +27,30 @@ class SceneD6Read final
         VkDescriptorSet extra[3]={};
         explicit Pass(Context& context) : SceneReadPass(context) {}
         bool init();
-        bool record(const SceneD6Read&,const PxVulkanD6Read&,const Buffer* const*,const Buffer* const*,PxU32,PxU32);
+        bool record(const SceneD6Read&,const PxVulkanD6Read&,const Buffer* const*,const Buffer* const*,PxU32,PxU32,VkCommandBuffer*);
     };
     SceneReadQueue<Pass> queue;
 public:
+    // Only commit after the entire batch completed. The independent
+    // contact request may reject the batch after D6 recording.
+    struct Deferred
+    {
+        VkCommandBuffer command=VK_NULL_HANDLE;
+        Pass* slot=nullptr;
+    };
+    void commit(const Deferred& deferred)
+    {
+        deferred.slot->owners=ownerVersion;
+        deferred.slot->frame=frameVersion;
+    }
     explicit SceneD6Read(Context& context) : queue(context) {}
+    void retireAll() { queue.retireAll(); }
     bool wait() { return queue.wait(); }
     bool setOwner(PxU32 id,bool live);
     const PxArray<PxU64>& owners() const { return tags; }
     bool nextFrame();
     void publish(const JointStream& stream,PxU64 reportBase,float invDt,PxU32 linkLanes=0);
     bool submit(const PxVulkanD6Read&,const Buffer& jobs,const Buffer& reports,
-                const Buffer& linkJobs,const Buffer& linkReports);
+                const Buffer& linkJobs,const Buffer& linkReports,Deferred* deferred=nullptr);
 };
 } }
