@@ -73,6 +73,49 @@ def run(folder):
     return counts, len(repeats), result
 
 
+def release(folder):
+    """Check reverse-first repeats of the published pair separately from the initial series."""
+    idx = json.loads((folder/'index.json').read_bytes())
+    original, repeated = {}, {}
+    for group, sha in idx['sha256'].items():
+        family, _, suite = group.partition('-')
+        if family not in ('final20', 'finaljets', 'releaseconfirm'):
+            continue
+        path = folder/(group+'.json')
+        require(hashlib.sha256(path.read_bytes()).hexdigest() == sha, group)
+        doc = json.loads(path.read_bytes())
+        require(doc['passed'] and doc['devices'] == {'vulkan': idx['devices']['vulkan']}, group)
+        jobs = STUDY['verify'](doc)
+        retest = family == 'releaseconfirm'
+        base, test = doc['backends'][::-1] if retest else doc['backends']
+        require(base == 'preview-89cc79b' and
+                (test == 'rebuilt' if suite == 'flow52' else test.startswith('local-')), group)
+        mean, tail = [compare(jobs, base, test, k) for k in ('mean_us', 'p95_us')]
+        store = repeated if retest else original
+        for case in jobs:
+            key = (suite, case)
+            require(key not in store, 'duplicate input '+str(key))
+            store[key] = group, doc, mean[case], tail[case]
+    require(Counter(t[0].split('-', 1)[0] for t in original.values()) == {'final20':20, 'finaljets':3},
+            'missing release comparisons')
+    flagged = {k for k, (_, _, a, b) in original.items() if trigger(a, b)}
+    require(set(repeated) == flagged, 'incomplete release repeats')
+    rows = []
+    for key in sorted(flagged):
+        group, first, mean, tail = original[key]
+        name, other, x, y = repeated[key]
+        require(other['rounds'] == (16 if group.startswith('final20-') else 12), name)
+        require(all(first[k] == other[k] for k in ('warmup', 'frames', 'files', 'devices'))
+                and first['backends'] == other['backends'][::-1], 'changed repeat inputs '+name)
+        if key[1].startswith('directcached/'):
+            def flags(data):
+                return {r['readback_flags'] for r in data['runs'] if r['case'] == key[1]}
+            require(flags(first) == flags(other), 'different readback memory')
+        rows.append(dict(original=group, repeat=name, case=key[1], mean=mean, tail=tail,
+                         recheck_mean=x, recheck_tail=y))
+    return rows
+
+
 def main():
     counts, n, rows = run(DATA)
     print(json.dumps(counts, sort_keys=True))
@@ -81,6 +124,12 @@ def main():
         print('screen' if trigger(row['mean'], row['tail']) else 'supplement', row['original'],
               row['case'], row['pair'], ci(row['mean']), '->', row['repeat'],
               ci(row['recheck_mean']), 'p95', ci(row['tail']), '->', ci(row['recheck_tail']))
+    if any(k.startswith('final20-') for k in json.loads((DATA/'index.json').read_bytes())['sha256']):
+        extra = release(DATA)
+        print('Separate release repeats:', len(extra))
+        for row in extra:
+            print(row['original'], row['case'], ci(row['mean']), '->', ci(row['recheck_mean']),
+                  'p95', ci(row['tail']), '->', ci(row['recheck_tail']))
 
 
 if __name__ == '__main__':
