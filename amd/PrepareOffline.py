@@ -14,7 +14,7 @@ DATA = Path(__file__).resolve().parents[1] / "data"
 PREVIEW_TREE = "21fb7e982506874b5d74adcb72576ce5c2282136"
 # Keep checking the source separately from the published preview binaries.
 # Update this pin only after testing a change to the physx/ tree.
-REVIEWED_TREE = "2a4a7fd7e34a4ecbd497b79cb2874df524d4cd97"
+REVIEWED_TREE = "5ef3160935a1c3b18f812c79055299e5d91ebad2"
 INTEGRATION = "5d320257710faff0d0d3ea2a980b6590d0b1afbf"
 DEVELOPMENT = ("dev-residency", "exp-sparse-contacts", "exp-particle-vector",
                "amd-parity-9070", "integration-vulkan")

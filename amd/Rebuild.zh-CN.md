@@ -23,6 +23,8 @@
 
 脚本在输出下创建 workspace/engine 目录联接，目标为当前仓库，从该路径直接运行原始 physx/tests/vulkan/Run-Windows.ps1，传入 -Workspace、-OutputRoot、-VulkanOnly 和 -OfflineReference。这样 TGS 内部头与回归客户端始终使用同一路径，避免同一头文件通过实际路径和联接路径重复进入 MSVC 而出现 C2011。无需修改仓库目录布局。正常返回时仅移除本次新建的联接。若断电留下目录联接，应先核实目标，不要递归清理联接下的文件。
 
+Windows 下，部分 `slangc` 版本会修改调用方共享的控制台代码页。即使输出重定向到文件也可能如此。`Rebuild.ps1` 会分别还原输入和输出代码页。直接调用底层 `Run-Windows.ps1` 时，建议使用独立终端。分析 `run.log` 时请注意编译器和 PowerShell 的输出可能采用不同编码。请保留原始字节和退出码，使用 `rebuild.json` 和逐项日志复核判定。
+
 ## 选择物理设备
 
 原始 Run-Windows.ps1 不提供设备索引参数，构建过程中各测试在 SDK 默认选择的 GPU 上运行。查看 rebuild.json 中的 native_devices，核对名称、UUID、驱动和厂商。指定 -Device **额外执行** 第二轮完整验证，不能改变第一轮设备。
