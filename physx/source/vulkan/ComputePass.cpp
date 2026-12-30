@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ComputePass.h"
+#include "SubmissionWait.h"
 #include <chrono>
 #include <cstring>
 
 namespace physx { namespace vk {
 ComputePass::~ComputePass()
 {
+    // The owning pass has already retired all commands. Only immutable
+    // shared programs are used as keys. A null key identifies plain command
+    // buffers such as the submission used by a composite pass.
+    if(ctx.reuse && ctx.retainCommands(pool,cmd,fence,sharedProgram ? pipeline : VK_NULL_HANDLE))
+    {
+        pool=VK_NULL_HANDLE;
+        cmd=VK_NULL_HANDLE;
+        fence=VK_NULL_HANDLE;
+    }
     if(!sharedProgram && pipeline) vkDestroyPipeline(device, pipeline, NULL);
     if(!sharedProgram && pipelineLayout) vkDestroyPipelineLayout(device, pipelineLayout, NULL);
     if(descriptors) vkDestroyDescriptorPool(device, descriptors, NULL);
@@ -42,6 +52,8 @@ bool ComputePass::createCommands()
 
 bool ComputePass::allocateCommands()
 {
+    if(ctx.reuse && ctx.takeCommands(pool,cmd,fence,sharedProgram ? pipeline : VK_NULL_HANDLE))
+        return true;
     VkCommandPoolCreateInfo cp = {};
     cp.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
     cp.queueFamilyIndex = ctx.family;
@@ -61,7 +73,6 @@ bool ComputePass::allocateCommands()
 bool ComputePass::build(const PxU32* shaderCode,size_t bytes,PxU32 paramsSize,PxU32 numBuffers,
                         VkDescriptorSet* alternate,PxU32 alternateCount)
 {
-    if(!allocateCommands()) return false;
     // All passes use one set of consecutive storage bindings and "main".
     // These fields and the full SPIR-V identify a compatible pipeline,
     // even when a client supplies transient code or reloads a module.
@@ -84,6 +95,7 @@ bool ComputePass::build(const PxU32* shaderCode,size_t bytes,PxU32 paramsSize,Px
             sharedLayout=true;
         }
     }
+    if(!allocateCommands()) return false;
     if(!sharedLayout)
     {
         VkDescriptorSetLayoutBinding bindings[4] = {};
@@ -223,11 +235,11 @@ bool ComputePass::finish()
     if(!check(vkEndCommandBuffer(cmd), "end recording") ||
        !check(vkResetFences(device,1,&fence), "reset fence") || !ctx.submit(cmd,fence)) return false;
     if(!ctx.profiling)
-        return check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX), "wait for compute");
+        return waitForSubmission(device,fence,"wait for compute");
 
     using namespace std::chrono;
     const auto start=steady_clock::now();
-    if(!check(vkWaitForFences(device,1,&fence,VK_TRUE,UINT64_MAX), "wait for compute")) return false;
+    if(!waitForSubmission(device,fence,"wait for compute")) return false;
     const auto elapsed=duration_cast<nanoseconds>(steady_clock::now()-start).count();
     PxU64 ticks[2]={};
     const bool measured=timed && vkGetQueryPoolResults(device,timer,0,2,sizeof(ticks),ticks,
@@ -239,6 +251,7 @@ bool ComputePass::finish()
     {
         const PxU32 bits=ctx.capabilities.timestampValidBits;
         const PxU64 mask=UINT64_MAX>>(64-bits);
+        ctx.intervals[ctx.stats.timedSubmissions%ctx.intervalCount]={ticks[0]&mask,ticks[1]&mask};
         ++ctx.stats.timedSubmissions;
         ctx.stats.gpuNanoseconds+=PxU64(double((ticks[1]-ticks[0])&mask)*ctx.capabilities.timestampPeriod+.5);
     }

@@ -34,9 +34,20 @@ void main(uint3 tid:SV_DispatchThreadID)
         table[a]=asuint(float4(values[j].xyz,i<p.start?0.0f:values[j+2].w));
         if(i>=p.start)
         {
+#ifdef PX_VOLUME_ISLAND
+            // The surface pass reconstructs Direct shape poses from the same
+            // mass-frame snapshot as the solver. Keep the quaternion in unused
+            // lanes of the sparse entry and the three inverse inertia columns.
+            float4 q=values[j+1];
+            table[node].w=asuint(q.w);
+            table[a+1]=asuint(float4(values[j+4].xyz,q.x));
+            table[a+2]=asuint(float4(values[j+5].xyz,q.y));
+            table[a+3]=asuint(float4(values[j+6].xyz,q.z));
+#else
             table[a+1]=asuint(values[j+4]);
             table[a+2]=asuint(values[j+5]);
             table[a+3]=asuint(values[j+6]);
+#endif
             if(p.pgs!=0)
             {
                 // CUDA preIntegration stores sqrt(I) * omega for particle

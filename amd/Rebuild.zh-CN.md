@@ -1,6 +1,6 @@
 # 在离线 Windows 设备修改源码并重跑 Vulkan 回归
 
-适用于 vulkan-89cc79b-preview。先用 [RunAMD.py 发行包验证](README.zh-CN.md) 建立本机原始记录，之后用 [Rebuild.ps1](Rebuild.ps1) 编译当前工作树中的 PhysX。重建支持未提交修改。请保留改动文件、Git 版本和每次测试的输出目录，避免混用发行版与本地 DLL。
+适用于 main 源码及 vulkan-89cc79b-preview 参考数据。先用 [RunAMD.py 发行包验证](README.zh-CN.md) 建立本机原始记录，之后用 [Rebuild.ps1](Rebuild.ps1) 编译当前工作树中的 PhysX。重建支持未提交修改。请保留改动文件、Git 版本和每次测试的输出目录，避免混用发行版与本地 DLL。
 
 ## 离线准备
 
@@ -22,6 +22,8 @@
 编译前先核对仓库 data/references.json 的规范化摘要、版本及原版 Validate.py 声明的文件集合，再逐项比较 264 个输入文件的 SHA-256。增删文件或内容变化都会终止。不要以新机器生成的输出更新这些参考文件。新版本变更验证协议时须另行复核工具和摘要。
 
 脚本在输出下创建 workspace/engine 目录联接，目标为当前仓库，从该路径直接运行原始 physx/tests/vulkan/Run-Windows.ps1，传入 -Workspace、-OutputRoot、-VulkanOnly 和 -OfflineReference。这样 TGS 内部头与回归客户端始终使用同一路径，避免同一头文件通过实际路径和联接路径重复进入 MSVC 而出现 C2011。无需修改仓库目录布局。正常返回时仅移除本次新建的联接。若断电留下目录联接，应先核实目标，不要递归清理联接下的文件。
+
+Windows 下，部分 `slangc` 版本会修改调用方共享的控制台代码页。即使输出重定向到文件也可能如此。`Rebuild.ps1` 会分别还原输入和输出代码页。直接调用底层 `Run-Windows.ps1` 时，建议使用独立终端。分析 `run.log` 时请注意编译器和 PowerShell 的输出可能采用不同编码。请保留原始字节和退出码，使用 `rebuild.json` 和逐项日志复核判定。
 
 ## 选择物理设备
 

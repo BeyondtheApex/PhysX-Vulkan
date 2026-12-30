@@ -78,8 +78,16 @@ bool ParticlePredict::project(VkCommandBuffer target,const ParticleGrid& g,const
         static const PxU32 code[]={
 #include "ParticleNeighbors.inl"
         };
-        if(!skipNeighbors && !neighbors.pipeline &&
-           !neighbors.create(code,sizeof(code),sizeof(NeighborPush),4)) return false;
+        static const PxU32 tileCode[]={
+#include "ParticleNeighborsTile.inl"
+        };
+        if(!skipNeighbors)
+        {
+            const bool tile=useTiledNeighbors(g.capacity,job.limit);
+            ComputePass& search=tile?tiledNeighbors:neighbors;
+            if(!search.pipeline && !search.create(tile?tileCode:code,tile?sizeof(tileCode):sizeof(code),
+                                                   sizeof(NeighborPush),4)) return false;
+        }
     }
     if(!init()) return false;
     const PxU32 blocks=(g.capacity+127)/128,rows=(blocks+65534)/65535,width=(blocks+rows-1)/rows;
@@ -158,8 +166,10 @@ void ParticlePredict::recordOrder(VkCommandBuffer target,const ParticleGrid& g,c
     {
         const auto& job=*neighborhood;
         const Buffer* inputs[]={&ordered,&metadata,&work,&job.result};
-        neighbors.updateBindings(inputs,4);
-        neighbors.bind(target);
+        const bool tile=useTiledNeighbors(g.capacity,job.limit);
+        ComputePass& search=tile?tiledNeighbors:neighbors;
+        search.updateBindings(inputs,4);
+        search.bind(target);
         const NeighborPush args={g.capacity,width*128,g.x,g.y,g.z,job.limit,rest,g.cell,job.solidRestOffset,PxU32(job.implicitFluidForces)};
         VkMemoryBarrier b={};
         b.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -167,8 +177,8 @@ void ParticlePredict::recordOrder(VkCommandBuffer target,const ParticleGrid& g,c
         b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
         vkCmdPipelineBarrier(target,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                              0,1,&b,0,nullptr,0,nullptr);
-        vkCmdPushConstants(target,neighbors.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(args),&args);
-        vkCmdDispatch(target,width,rows,1);
+        vkCmdPushConstants(target,search.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(args),&args);
+        vkCmdDispatch(target,tile?g.capacity:width,rows,1);
     }
 }
 } }

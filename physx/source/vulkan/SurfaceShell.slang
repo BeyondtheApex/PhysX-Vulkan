@@ -3,11 +3,20 @@
 #include "VolumeGeometry.slangh"
 #define PX_SHELL_PAIR
 #include "SurfaceMembrane.slangh"
+#ifdef PX_SHELL_LOCAL
+struct Push { uint n,pairs,copies,flags,start,count,row,stage; float dt; uint w0,w1,w2; };
+#else
 struct Push { uint n,pairs,copies,flags,start,count,row,stage; float dt; };
+#endif
 [[vk::push_constant]] ConstantBuffer<Push> p;
 [[vk::binding(0,0)]] RWStructuredBuffer<float4> state;
 [[vk::binding(1,0)]] StructuredBuffer<uint> model;
+#ifdef PX_SHELL_LOCAL
+// Positions travel between invocations within the same dispatch.
+[[vk::binding(2,0)]] globallycoherent RWStructuredBuffer<float4> work;
+#else
 [[vk::binding(2,0)]] RWStructuredBuffer<float4> work;
+#endif
 [[vk::binding(3,0)]] RWStructuredBuffer<uint> status;
 void fail() { InterlockedOr(status[0],256); }
 uint4 vectorAt(uint i)
@@ -150,8 +159,23 @@ void reduceVertex(uint i)
 [numthreads(128,1,1)]
 void main(uint3 id:SV_DispatchThreadID)
 {
+#ifdef PX_SHELL_LOCAL
+    uint i=id.x,first=0;
+    for(uint part=0;part<p.count;++part)
+    {
+        uint packed=part<4?p.w0:(part<8?p.w1:p.w2);
+        uint width=(packed>>(8*(part&3)))&255;
+        if(i<width) pairSolve(first+i);
+        // All 128 lanes, even those without a pair, must synchronize
+        // before a later partition or the vertex reduction reads work.
+        DeviceMemoryBarrierWithGroupSync();
+        first+=width;
+    }
+    for(uint v=i;v<p.n;v+=128) reduceVertex(v);
+#else
     uint i=id.x+p.row*id.y;
     if(i>=p.count) return;
     if(p.stage==0) pairSolve(i+p.start);
     else reduceVertex(i);
+#endif
 }

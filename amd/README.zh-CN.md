@@ -1,5 +1,7 @@
 # RX 9070 XT 离线验证与性能复测
 
+**要测合并后的 main，请按[本地重建与集成专项](Integration.zh-CN.md)执行。** 包括新场景接口、粒子和布料测试，以及同机运行新 DLL 的 20 个常规场景与 19 个留出场景。下方发布附件的程序仍是预览版。
+
 适用于 Windows x64 的 vulkan-89cc79b-preview 预发布版本。工具也可在其他 Vulkan GPU 上运行。当前参考机为 NVIDIA GeForce RTX 3070 Laptop GPU，尚无 AMD 或 Intel 实测结论。
 
 ## 离线准备
@@ -13,7 +15,7 @@
 * PhysX-Vulkan-89cc79b-candidate-performance.zip
 * SHA256SUMS.txt
 
-从可信的预发布仓库提交带上 amd/RunAMD.py、amd/RTX3070.json 和 data/SHA256SUMS.txt，保留相对路径。下载附件另放在独立目录，不要用附件中的清单替换仓库清单。脚本以仓库 data/SHA256SUMS.txt 为校验依据，逐项核对两份清单及三个实际文件，兼容 CRLF 和 LF。全部匹配后才解压和运行包内程序。
+从核实过的当前 `main` 取得 amd/RunAMD.py、amd/RTX3070.json 和 data/SHA256SUMS.txt，保留相对路径。预览版提交 `89cc79bd` 没有这些工具。若要复核返回包或重建集成版，请带上完整主分支源码。下载附件另放在独立目录，不要用附件中的清单替换仓库清单。脚本以仓库 data/SHA256SUMS.txt 为校验依据，逐项核对两份清单及三个实际文件，兼容 CRLF 和 LF。全部匹配后才解压和运行包内程序。
 
 需要 Python 3.10 或更新版本、Microsoft Visual C++ x64 运行库、支持 Vulkan 1.2 及后端所需功能的驱动。validation 和 full 还需要安装 Khronos 验证层，建议断网前装好 Vulkan SDK。verify 不使用 GPU。无需 CUDA、编译器、Python 第三方包或网络。脚本只在本机读写。
 

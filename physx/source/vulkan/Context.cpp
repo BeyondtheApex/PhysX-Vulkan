@@ -3,6 +3,151 @@
 
 namespace physx { namespace vk {
 
+// The lifetime of this window is changed only under exclusive context
+// access. Multiple scene workers may still create or destroy buffers inside
+// the window. Keep their critical sections short and out of the driver.
+class SceneReuse : public PxUserAllocated
+{
+    struct Entry
+    {
+        VkDeviceMemory memory;
+        VkDeviceSize bytes;
+        PxU32 type;
+    };
+    struct Commands
+    {
+        VkCommandPool pool;
+        VkCommandBuffer buffer;
+        VkFence fence;
+        VkPipeline program;
+    };
+    static constexpr PxU32 capacity=192;
+    Entry entries[capacity];
+    Commands commands[capacity];
+    PxU32 size=0;
+    PxU32 pools=0;
+    PxU64 bytes=0;
+    const PxU64 limit;
+    const PxU32 maxPools;
+    PxMutex lock;
+
+public:
+    PxVulkanSceneReuseStatistics stats={};
+    SceneReuse(PxU64 byteLimit,PxU32 commandLimit) : limit(byteLimit),maxPools(commandLimit) {}
+
+    bool retain(VkDevice device,VkCommandPool pool,VkCommandBuffer buffer,VkFence fence,VkPipeline program)
+    {
+        if(!maxPools || !pool || !buffer || !fence) return false;
+        // Discard all recording and old descriptor references before
+        // parking a pool. A reset failure takes the usual destruction path.
+        if(vkResetCommandPool(device,pool,0)!=VK_SUCCESS ||
+           vkResetFences(device,1,&fence)!=VK_SUCCESS)
+        {
+            PxMutex::ScopedLock guard(lock);
+            ++stats.discardedPools;
+            return false;
+        }
+        PxMutex::ScopedLock guard(lock);
+        if(pools>=maxPools)
+        {
+            ++stats.discardedPools;
+            return false;
+        }
+        commands[pools++]={pool,buffer,fence,program};
+        stats.peakPools=PxMax(stats.peakPools,pools);
+        ++stats.retainedPools;
+        return true;
+    }
+
+    bool take(VkCommandPool& pool,VkCommandBuffer& buffer,VkFence& fence,VkPipeline program)
+    {
+        if(!maxPools) return false;
+        // A pool from a pass using this program is likely to have the
+        // right internal storage. Never transfer the recorded workload.
+        PxMutex::ScopedLock guard(lock);
+        for(PxU32 i=pools;i;--i)
+        {
+            const auto& item=commands[i-1];
+            if(item.program!=program) continue;
+            pool=item.pool;
+            buffer=item.buffer;
+            fence=item.fence;
+            commands[i-1]=commands[--pools];
+            ++stats.reusedPools;
+            return true;
+        }
+        ++stats.missedPools;
+        return false;
+    }
+
+    bool put(VkDeviceMemory memory,VkDeviceSize count,PxU32 type)
+    {
+        PxMutex::ScopedLock guard(lock);
+        if(size==capacity || count>limit-bytes)
+        {
+            ++stats.discarded;
+            return false;
+        }
+        entries[size++]={memory,count,type};
+        bytes+=count;
+        stats.peakBytes=PxMax(stats.peakBytes,bytes);
+        ++stats.retained;
+        return true;
+    }
+
+    VkDeviceMemory take(VkDeviceSize count,PxU32 type)
+    {
+        PxMutex::ScopedLock guard(lock);
+        for(PxU32 i=size;i;--i)
+        {
+            const Entry& item=entries[i-1];
+            if(item.bytes!=count || item.type!=type) continue;
+            const VkDeviceMemory memory=item.memory;
+            entries[i-1]=entries[--size];
+            bytes-=count;
+            ++stats.reused;
+            stats.reusedBytes+=count;
+            return memory;
+        }
+        ++stats.missed;
+        return VK_NULL_HANDLE;
+    }
+
+    bool drain(VkDevice device)
+    {
+        Commands expired[capacity];
+        VkDeviceMemory released[capacity];
+        PxU32 count=0,commandCount=0;
+        {
+            PxMutex::ScopedLock guard(lock);
+            commandCount=pools;
+            for(PxU32 i=0;i<pools;++i) expired[i]=commands[i];
+            pools=0;
+            count=size;
+            for(PxU32 i=0;i<count;++i) released[i]=entries[i].memory;
+            bytes=0;
+            size=0;
+        }
+        for(PxU32 i=0;i<commandCount;++i)
+        {
+            vkDestroyCommandPool(device,expired[i].pool,nullptr);
+            vkDestroyFence(device,expired[i].fence,nullptr);
+        }
+        for(PxU32 i=0;i<count;++i) vkFreeMemory(device,released[i],nullptr);
+        return count!=0 || commandCount!=0;
+    }
+};
+
+bool Context::retainCommands(VkCommandPool pool,VkCommandBuffer buffer,VkFence fence,VkPipeline program)
+{
+    return reuse->retain(device,pool,buffer,fence,program);
+}
+
+bool Context::takeCommands(VkCommandPool& pool,VkCommandBuffer& buffer,VkFence& fence,VkPipeline program)
+{
+    return reuse->take(pool,buffer,fence,program);
+}
+
 using Feature = PxVulkanDeviceFeature;
 
 void Context::queryCapabilities(PxU32 version)
@@ -51,9 +196,10 @@ bool Context::loadFunctions(VkDevice logical)
     return true;
 }
 
-bool Context::init(const PxVulkanExternalDeviceDesc& desc)
+bool Context::init(const PxVulkanExternalDeviceDesc& desc,const PxVulkanBufferAllocator& allocator)
 {
     const PxVulkanDevice& h=desc.handles;
+    if(bool(allocator.bind)!=bool(allocator.release)) return false;
     if(!desc.owner || !desc.queue || !h.instance || !h.device || !h.physicalDevice ||
        desc.instanceApiVersion<VK_API_VERSION_1_2 || (desc.instanceApiVersion>>29)!=0) return false;
     vkGetPhysicalDeviceProperties(h.physicalDevice,&properties);
@@ -74,6 +220,7 @@ bool Context::init(const PxVulkanExternalDeviceDesc& desc)
 
     // Publish borrowed handles only after all fallible checks. A failed init
     // can never reach vkDestroyDevice or vkDestroyInstance on caller handles.
+    buffers=allocator;
     owner=desc.owner;
     owner->acquireReference();
     instance=h.instance;
@@ -92,6 +239,7 @@ bool Context::createPipelineCache()
 
 Context::~Context()
 {
+    PxEndVulkanSceneReuse(*this);
     while(programs)
     {
         Program* item=programs;
@@ -243,10 +391,18 @@ bool Buffer::create(Context& ctx, VkDeviceSize bytes, bool host, bool indirectDi
     bi.size = bytes;
     bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     if(indirectDispatch) bi.usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
-    if(handle || memory || mapped || size) return false;
+    if(handle || ownsStorage() || mapped || size) return false;
     if(!checkedOutput(vkCreateBuffer(ctx.device, &bi, NULL, &handle),handle, "create storage buffer")) return false;
-    VkMemoryRequirements req;
-    vkGetBufferMemoryRequirements(ctx.device, handle, &req);
+    VkBufferMemoryRequirementsInfo2 request={};
+    request.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2;
+    request.buffer=handle;
+    VkMemoryDedicatedRequirements dedicated={};
+    dedicated.sType=VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS;
+    VkMemoryRequirements2 requirements={};
+    requirements.sType=VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2;
+    requirements.pNext=&dedicated;
+    vkGetBufferMemoryRequirements2(ctx.device,&request,&requirements);
+    const VkMemoryRequirements& req=requirements.memoryRequirements;
     const VkMemoryPropertyFlags required = host
         ? VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
         : VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
@@ -275,17 +431,69 @@ bool Buffer::create(Context& ctx, VkDeviceSize bytes, bool host, bool indirectDi
         PxGetFoundation().error(PxErrorCode::eINTERNAL_ERROR, PX_FL, "No compatible Vulkan memory type");
         return false;
     }
-    if(!checkedOutput(vkAllocateMemory(ctx.device, &ai, NULL, &memory),memory, "allocate storage") ||
-       !check(vkBindBufferMemory(ctx.device, handle, memory, 0), "bind storage") ||
-       (host && !checkedOutput(vkMapMemory(ctx.device, memory, 0, VK_WHOLE_SIZE, 0, &mapped),mapped,"map staging memory")))
+    VkMemoryDedicatedAllocateInfo dedicatedInfo={};
+    if(dedicated.requiresDedicatedAllocation)
     {
-        destroy(ctx.device);
-        return false;
+        dedicatedInfo.sType=VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+        dedicatedInfo.buffer=handle;
+        ai.pNext=&dedicatedInfo;
     }
+    // Only plain, non-dedicated allocations with the same memory type and
+    // exact size qualify. Binding at zero preserves all alignment constraints.
+    // Exclude every allocation extension, including device address flags.
+    const bool reusable=!ai.pNext && !bi.pNext && !bi.flags &&
+        !(bi.usage&VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+    if(reusable && ctx.buffers.bind)
+    {
+        owner=&ctx;
+        VkMemoryRequirements storage=req;
+        storage.memoryTypeBits=1u<<ai.memoryTypeIndex;
+        // Contact reports and SIMD packet consumers depend on CPU alignment
+        // even when a storage buffer's Vulkan binding needs only four bytes.
+        if(host) storage.alignment=PxMax(storage.alignment,VkDeviceSize(16));
+        const VkResult result=ctx.buffers.bind(ctx.buffers.user,handle,storage,host,token,mapped);
+        if(!check(result,"bind external storage") || !token || bool(mapped)!=host || (size_t(mapped)&15))
+        {
+            if(result==VK_SUCCESS)
+                PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"Invalid Vulkan buffer allocator output");
+            destroy(ctx.device);
+            return false;
+        }
+    }
+    else
+    {
+        if(reusable && ctx.reuse)
+            memory=ctx.reuse->take(req.size,ai.memoryTypeIndex);
+        if(!memory)
+        {
+            VkResult result=vkAllocateMemory(ctx.device,&ai,nullptr,&memory);
+            if((result==VK_ERROR_OUT_OF_DEVICE_MEMORY || result==VK_ERROR_OUT_OF_HOST_MEMORY ||
+                result==VK_ERROR_TOO_MANY_OBJECTS) && ctx.reuse && ctx.reuse->drain(ctx.device))
+            {
+                memory=VK_NULL_HANDLE;
+                result=vkAllocateMemory(ctx.device,&ai,nullptr,&memory);
+            }
+            if(!checkedOutput(result,memory,"allocate storage"))
+            {
+                destroy(ctx.device);
+                return false;
+            }
+        }
+        if(!check(vkBindBufferMemory(ctx.device, handle, memory, 0), "bind storage") ||
+           (host && !checkedOutput(vkMapMemory(ctx.device, memory, 0, VK_WHOLE_SIZE, 0, &mapped),mapped,"map staging memory")))
+        {
+            destroy(ctx.device);
+            return false;
+        }
+    }
+    // The owning scene or pass pins its context until after destruction.
+    // Mark successful bindings only. Rollback always destroys failed buffers.
+    owner=&ctx;
+    allocation=req.size;
+    if(reusable && !token) memoryType=PxU8(ai.memoryTypeIndex);
     if(ctx.profiling)
     {
-        profiled=&ctx;
-        allocation=req.size;
+        profiled=true;
         local=(ctx.memory.memoryTypes[ai.memoryTypeIndex].propertyFlags&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)!=0;
         PxMutex::ScopedLock guard(ctx.statsLock);
         auto& stats=ctx.stats;
@@ -303,16 +511,48 @@ void Buffer::destroy(VkDevice device)
 {
     if(profiled)
     {
-        PxMutex::ScopedLock guard(profiled->statsLock);
-        if(local) profiled->stats.deviceBytes-=allocation;
-        if(mapped) profiled->stats.mappedBytes-=allocation;
+        PxMutex::ScopedLock guard(owner->statsLock);
+        if(local) owner->stats.deviceBytes-=allocation;
+        if(mapped) owner->stats.mappedBytes-=allocation;
     }
-    if(mapped) vkUnmapMemory(device, memory);
+    if(mapped && memory) vkUnmapMemory(device, memory);
     if(handle) vkDestroyBuffer(device, handle, NULL);
-    if(memory) vkFreeMemory(device, memory, NULL);
+    if(token) owner->buffers.release(owner->buffers.user,token);
+    if(memory && !(memoryType!=0xff && owner && owner->reuse &&
+                   owner->reuse->put(memory,allocation,memoryType)))
+        vkFreeMemory(device,memory,nullptr);
     *this = Buffer();
 }
 } }
+
+void physx::PxResetVulkanComputeStatistics(PxVulkanContext& context)
+{
+    auto& ctx=static_cast<vk::Context&>(context);
+    PxMutex::ScopedLock guard(ctx.statsLock);
+    const PxU64 device=ctx.stats.deviceBytes,mapped=ctx.stats.mappedBytes;
+    ctx.stats={};
+    ctx.stats.deviceBytes=ctx.stats.peakDeviceBytes=device;
+    ctx.stats.mappedBytes=ctx.stats.peakMappedBytes=mapped;
+}
+
+bool physx::PxBeginVulkanSceneReuse(PxVulkanContext& context,PxU64 byteLimit,PxU32 commandPoolLimit)
+{
+    auto& ctx=static_cast<vk::Context&>(context);
+    if(!byteLimit || commandPoolLimit>192 || ctx.reuse) return false;
+    ctx.reuse=PX_NEW(vk::SceneReuse)(byteLimit,commandPoolLimit);
+    return ctx.reuse!=nullptr;
+}
+
+physx::PxVulkanSceneReuseStatistics physx::PxEndVulkanSceneReuse(PxVulkanContext& context)
+{
+    auto& ctx=static_cast<vk::Context&>(context);
+    if(!ctx.reuse) return {};
+    ctx.reuse->drain(ctx.device);
+    const PxVulkanSceneReuseStatistics result=ctx.reuse->stats;
+    PX_DELETE(ctx.reuse);
+    ctx.reuse=nullptr;
+    return result;
+}
 
 void physx::PxSetVulkanComputeStatisticsEnabled(PxVulkanContext& context,bool enabled)
 {
@@ -324,6 +564,19 @@ physx::PxVulkanComputeStatistics physx::PxGetVulkanComputeStatistics(PxVulkanCon
     auto& c=static_cast<vk::Context&>(context);
     PxMutex::ScopedLock guard(c.statsLock);
     return c.stats;
+}
+
+bool physx::PxCopyVulkanComputeIntervals(PxVulkanContext& context,PxU64 first,
+                                         PxU32 count,PxVulkanComputeInterval* output)
+{
+    auto& c=static_cast<vk::Context&>(context);
+    PxMutex::ScopedLock guard(c.statsLock);
+    const PxU64 end=c.stats.timedSubmissions;
+    if(first>end || end-first>c.intervalCount || count>end-first || (count && !output))
+        return false;
+    for(PxU32 i=0;i<count;++i)
+        output[i]=c.intervals[(first+i)%c.intervalCount];
+    return true;
 }
 
 physx::PxVulkanDevice physx::PxGetVulkanDevice(PxVulkanContext& context)
@@ -365,10 +618,16 @@ VkResult physx::PxSubmitVulkan2(PxVulkanContext& context,const VkSubmitInfo2& in
 physx::PxVulkanContext* physx::PxCreateVulkanContextFromDevice(PxFoundation& foundation,
     const PxVulkanExternalDeviceDesc& desc)
 {
+    return PxCreateVulkanContextFromDeviceWithAllocator(foundation,desc,PxVulkanBufferAllocator{});
+}
+
+physx::PxVulkanContext* physx::PxCreateVulkanContextFromDeviceWithAllocator(PxFoundation& foundation,
+    const PxVulkanExternalDeviceDesc& desc,const PxVulkanBufferAllocator& allocator)
+{
     if(&foundation!=PxIsFoundationValid()) return nullptr;
     vk::Context* ctx=PX_NEW(vk::Context)();
     if(!ctx) return nullptr;
-    if(ctx->init(desc))
+    if(ctx->init(desc,allocator))
     {
         if(ctx->createPipelineCache()) return ctx;
         ctx->release();
@@ -376,6 +635,6 @@ physx::PxVulkanContext* physx::PxCreateVulkanContextFromDevice(PxFoundation& fou
     }
     ctx->release();
     foundation.error(PxErrorCode::eINVALID_PARAMETER,PX_FL,
-        "Invalid external Vulkan device, compute queue family, owner, API version or enabled features");
+        "Invalid external Vulkan device, compute queue family, owner, buffer allocator, API version or enabled features");
     return nullptr;
 }

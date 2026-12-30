@@ -39,7 +39,7 @@ bool SceneContactRead::nextFrame(PxU32 count)
     return jobs.resize(count);
 }
 
-// All slots contain one patch. bindReports checked the compact prefix,
+// Slots carry either zero or one patch. bindReports checked the compact prefix,
 // payload and force extents before publishing the corresponding pointers.
 // Only a Direct read or a rejected solve needs explicit per-job offsets.
 void SceneContactRead::expandDense()
@@ -50,6 +50,14 @@ void SceneContactRead::expandDense()
     {
         auto& j=jobs[i];
         const auto& m=dense[i];
+        if(!m.count)
+        {
+            // capture() would clear the whole job. Force a fresh owner
+            // lookup next frame, including if this slot starts touching.
+            j={};
+            ownersIntact=false;
+            continue;
+        }
         j.patches=16*m.patch;
         j.points=16*pairs+4*m.firstPoint;
         j.forces=m.firstPoint;
@@ -140,7 +148,7 @@ void SceneContactRead::discardImpulses(const Buffer& reports,const Buffer& impul
 }
 
 bool SceneContactRead::submit(const PxVulkanContactRead& r,const Buffer& reports,const Buffer& impulses,
-                              const Buffer& modified,PxU32 impulseWord)
+                              const Buffer& modified,PxU32 impulseWord,SceneReadBatch* batch)
 {
     static_assert(sizeof(Job)==64 && offsetof(Job,nodes)==32 && sizeof(Params)==40 &&
                   sizeof(PxContactPatch)==64 && sizeof(PxContact)==16 && sizeof(PxExtendedContact)==32 &&
@@ -154,11 +162,11 @@ bool SceneContactRead::submit(const PxVulkanContactRead& r,const Buffer& reports
     if(4+16*PxU64(count)+2*groups>limit/4) return false;
     expandDense();
     auto* pass=queue.acquire();
-    return pass && pass->record(*this,r,reports,impulses,modified,impulseWord);
+    return pass && pass->record(*this,r,reports,impulses,modified,impulseWord,batch);
 }
 
 bool SceneContactRead::Pass::record(const SceneContactRead& state,const PxVulkanContactRead& r,
-                                    const Buffer& reports,const Buffer& impulses,const Buffer& modified,PxU32 impulseWord)
+                                    const Buffer& reports,const Buffer& impulses,const Buffer& modified,PxU32 impulseWord,SceneReadBatch* batch)
 {
     const bool edited=cached!=state.revision;
     const PxU32 count=state.jobs.size(),groups=PxMax(1u,(count+127)/128);
@@ -208,7 +216,12 @@ bool SceneContactRead::Pass::record(const SceneContactRead& state,const PxVulkan
     // The submit can complete with a capacity error. Never reuse the
     // previous selection's prefixes if this request changed the mask.
     if(rebuild) cached=0;
-    if(!finishRead(r.wait,r.signal)) return false;
+    if(batch)
+    {
+        // A capacity rejection still publishes a header for the consumer.
+        if(!submitRead(VK_NULL_HANDLE,VK_NULL_HANDLE,batch) || !wait()) return false;
+    }
+    else if(!finishRead(r.wait,r.signal)) return false;
     lastIncludeModified=r.includeModified;
     cached=state.revision;
     return true;

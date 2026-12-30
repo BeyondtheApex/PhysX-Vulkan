@@ -25,6 +25,7 @@ class SceneSurfaces final : public IslandIterations
     bool finishIterations() override;
     struct Frame;
     struct Group;
+    Frame* deferredSweep=nullptr;
     bool recorded=false;
     Group* group=nullptr;
     Frame* frame=nullptr;
@@ -39,6 +40,9 @@ public:
     ~SceneSurfaces();
     void remove(NpDeformableSurface&);
     bool capture(NpScene&,NpDeformableSurface&,bool tgs,float dt,bool dynamicBodies);
+    bool hasSweep() const { return deferredSweep!=nullptr; }
+    bool recordSweep(VkCommandBuffer cmd);
+    bool finishSweep();
     bool hasDynamics() const { return active() && dynamic; }
     bool pending() const { return target!=VK_NULL_HANDLE; }
     PxU32 positionIterations() const;

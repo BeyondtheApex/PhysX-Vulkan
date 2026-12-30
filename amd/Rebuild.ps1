@@ -31,7 +31,7 @@ New-Item -ItemType Junction -Path $link -Target $repo | Out-Null
 # workspace/engine. Resolving the link for the script alone can cause C2011.
 $driver=@'
 from pathlib import Path
-import hashlib,json,os,re,runpy,shutil,subprocess,sys
+import ctypes,hashlib,json,os,re,runpy,shutil,subprocess,sys
 
 repo,refs,out,pwsh=map(Path,sys.argv[1:5])
 toolset,device=sys.argv[5],int(sys.argv[6])
@@ -57,12 +57,26 @@ env={k:v for k,v in os.environ.items() if not k.upper().startswith(
     ('CUDA','PM_CUDA','VK_LAYER_','VK_LOADER_LAYERS_','VK_INSTANCE_LAYERS','PYTHONPATH'))}
 env['PATH']=os.pathsep.join(p for p in env['PATH'].split(os.pathsep) if 'cuda' not in p.lower())
 env['PYTHONDONTWRITEBYTECODE']='1'
+def run_child(command,stream):
+    # Windows slangc can switch the shared console to UTF-8 even for
+    # redirected output. Input and output may have different original CPs.
+    win=ctypes.WinDLL('kernel32',use_last_error=True)
+    pages=[(get,set_cp,get()) for get,set_cp in (
+        (win.GetConsoleCP,win.SetConsoleCP),
+        (win.GetConsoleOutputCP,win.SetConsoleOutputCP))]
+    try:
+        return subprocess.run(command,cwd=work,env=env,stdout=stream,stderr=subprocess.STDOUT).returncode
+    finally:
+        for get,set_cp,original_page in pages:
+            # A process without a console reports zero.
+            if original_page and get() not in (0,original_page) and not set_cp(original_page):
+                info['errors'].append(str(ctypes.WinError(ctypes.get_last_error())))
 def launch(name,args):
     command=list(map(str,args))
     log=out/(name+'.log')
     print(name,'->',log,flush=True)
     with log.open('xb') as stream:
-        rc=subprocess.run(command,cwd=work,env=env,stdout=stream,stderr=subprocess.STDOUT).returncode
+        rc=run_child(command,stream)
     (out/(name+'.exit.txt')).write_text(str(rc)+'\n','ascii')
     info['steps'][name]=dict(command=command,exit=rc,sha256=digest(log))
     save()
@@ -167,6 +181,8 @@ except Exception as exc:
     code=13
     info['errors'].append(repr(exc))
 finally:
+    if info['errors'] and not code:
+        code=13
     info['exit']=code
     save()
     print('Rebuild',out/'rebuild.json','exit',code,info['errors'],flush=True)

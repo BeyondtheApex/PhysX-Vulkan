@@ -1,0 +1,443 @@
+diff --git a/physx/source/vulkan/ContactReports.slangh b/physx/source/vulkan/ContactReports.slangh
+index a30205ea..682c17a0 100644
+--- a/physx/source/vulkan/ContactReports.slangh
++++ b/physx/source/vulkan/ContactReports.slangh
+@@ -6,10 +6,19 @@ void storeWord(uint offset,uint value)
+     uint old;
+     InterlockedExchange(cache[p.reportBase+offset/4][offset%4],value,old);
+ }
++uint reportField(uint h,uint field)
++{
++#ifdef TGS_FIELD_ROWS
++    return contactField(h,field);
++#else
++    // LinkFriction has a separate nine-vector layout.
++    return h+field;
++#endif
++}
+ void writeBack(uint h,uint c,uint rowBase,uint stride)
+ {
+-    if(stream[h].x==0xffffffffu) return;
+-    uint4 routing=stream[h+1],meta=cache[c+9];
++    if(stream[reportField(h,0)].x==0xffffffffu) return;
++    uint4 routing=stream[reportField(h,1)],meta=cache[c+9];
+ #ifdef TGS_FIELD_ROWS
+     uint row=firstNormal(h,routing.z);
+     uint impulseField=2*p.fieldPitch;
+@@ -17,12 +26,12 @@ void writeBack(uint h,uint c,uint rowBase,uint stride)
+     uint row=rowBase+routing.z*stride;
+     uint impulseField=2;
+ #endif
+-    cache[c+8].y=stream[h+2].y;
++    cache[c+8].y=stream[reportField(h,2)].y;
+     if(meta.y!=0xffffffffu)
+         for(uint j=0;j<routing.w;++j) storeWord(meta.y+j,stream[row+stride*j+impulseField].z);
+     if(meta.x==0xffffffffu) return;
+     uint report=p.forceCount+13*meta.x;
+-    uint anchors=stream[h+2].x/2;
++    uint anchors=stream[reportField(h,2)].x/2;
+     storeWord(report+12,anchors);
+ #ifdef TGS_FIELD_ROWS
+     row=firstTangent(h,routing);
+@@ -32,7 +41,7 @@ void writeBack(uint h,uint c,uint rowBase,uint stride)
+     for(uint j=0;j<anchors;++j,row+=2*stride) {
+         float3 point=asfloat(cache[c+6+j].xyz);
+         float ix=asfloat(stream[row+impulseField].z),iy=asfloat(stream[row+stride+impulseField].z);
+-        float3 force=mad(asfloat(stream[h+5].xyz),float3(ix),asfloat(stream[h+6].xyz)*iy);
++        float3 force=mad(asfloat(stream[reportField(h,5)].xyz),float3(ix),asfloat(stream[reportField(h,6)].xyz)*iy);
+         for(uint k=0;k<3;++k) {
+             storeWord(report+3*j+k,asuint(point[k]));
+             storeWord(report+6+3*j+k,asuint(force[k]));
+diff --git a/physx/source/vulkan/PgsContacts.slangh b/physx/source/vulkan/PgsContacts.slangh
+index f4033195..65302544 100644
+--- a/physx/source/vulkan/PgsContacts.slangh
++++ b/physx/source/vulkan/PgsContacts.slangh
+@@ -11,10 +11,10 @@ float pgsSpeed(State a,State b,Row r,float3 axis)
+ 
+ void solvePgsPatch(uint h,inout State a,inout State b,float2 refs,bool marking)
+ {
+-    uint4 ids=stream[h],routing=stream[h+1];
++    uint4 ids=stream[contactField(h,0)],routing=stream[contactField(h,1)];
+     uint row=firstNormal(h,routing.z);
+-    float4 mass=asfloat(stream[h+3])*refs.xyxy;
+-    float4 normal=asfloat(stream[h+4]),params=asfloat(stream[h+7]);
++    float4 mass=asfloat(stream[contactField(h,3)])*refs.xyxy;
++    float4 normal=asfloat(stream[contactField(h,4)]),params=asfloat(stream[contactField(h,7)]);
+     bool velocity=p.minPen==0.0;
+     float sum=0;
+     for(uint i=0;i<routing.w;i++,row+=4*p.fieldPitch) {
+@@ -51,12 +51,12 @@ void solvePgsPatch(uint h,inout State a,inout State b,float2 refs,bool marking)
+     }
+     if(marking || p.skipFriction!=0) return;
+     row=firstTangent(h,routing);
+-    uint count=stream[h+2].x,broken=0;
+-    float staticLimit=normal.w*sum,dynamicLimit=asfloat(stream[h+5].w)*sum;
++    uint count=stream[contactField(h,2)].x,broken=0;
++    float staticLimit=normal.w*sum,dynamicLimit=asfloat(stream[contactField(h,5)].w)*sum;
+     // Each tangent consumes the velocities updated by the previous axis.
+     for(uint j=0;j<count;j++,row+=4*p.fieldPitch) {
+         Row r=loadRow(row);
+-        float3 t=asfloat(stream[h+5+(j&1)].xyz);
++        float3 t=asfloat(stream[contactField(h,5+(j&1))].xyz);
+         float unit=response(r,refs);
+         float vm=unit>0 ? params.z/unit : 0.0;
+         float bias=velocity ? 0 : r.ra.w;
+@@ -71,5 +71,5 @@ void solvePgsPatch(uint h,inout State a,inout State b,float2 refs,bool marking)
+         applyAngular(a,b,r,delta,mass);
+         stream[row+2*p.fieldPitch].z=asuint(force);
+     }
+-    stream[h+2].y=broken;
++    stream[contactField(h,2)].y=broken;
+ }
+diff --git a/physx/source/vulkan/TgsBodies.cpp b/physx/source/vulkan/TgsBodies.cpp
+index 5a934ecc..d5ca4238 100644
+--- a/physx/source/vulkan/TgsBodies.cpp
++++ b/physx/source/vulkan/TgsBodies.cpp
+@@ -173,6 +173,8 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
+         PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Invalid TGS partition plan");
+         return false;
+     }
++    // Keep the routing scan on the exact header layout used by prep and solve.
++    if(plan && contacts.params.fieldPitch!=1) routing.params.headerPitch=contacts.params.patches;
+     if(input && input->directState)
+     {
+         // DirectRigid makes its status visible to transfer reads. Keep it
+diff --git a/physx/source/vulkan/TgsContacts.slang b/physx/source/vulkan/TgsContacts.slang
+index 5297fd5b..3ca0ad7c 100644
+--- a/physx/source/vulkan/TgsContacts.slang
++++ b/physx/source/vulkan/TgsContacts.slang
+@@ -190,7 +190,7 @@ float frictionLength(float squared)
+ 
+ void solvePatch(uint h,inout State a,inout State b,float2 refs,bool marking)
+ {
+-    uint4 ids=stream[h],routing=stream[h+1];
++    uint4 ids=stream[contactField(h,0)],routing=stream[contactField(h,1)];
+ #ifdef TGS_JOINTS
+     if((ids.w&0x80000000u)!=0) {
+         if(marking) {
+@@ -205,12 +205,12 @@ void solvePatch(uint h,inout State a,inout State b,float2 refs,bool marking)
+         solvePgsPatch(h,a,b,refs,marking);
+         return;
+     }
+-    uint frictionCount=stream[h+2].x;
+-    float4 axis = asfloat(stream[h+4]);
+-    float4 bias = asfloat(stream[h+7]);
++    uint frictionCount=stream[contactField(h,2)].x;
++    float4 axis = asfloat(stream[contactField(h,4)]);
++    float4 bias = asfloat(stream[contactField(h,7)]);
+     float relative = inner(a.linear-b.linear,axis.xyz);
+     float motion = inner(axis.xyz,a.dp-b.dp);
+-    float4 mass = asfloat(stream[h+3])*refs.xyxy;
++    float4 mass = asfloat(stream[contactField(h,3)])*refs.xyxy;
+     uint row = firstNormal(h,routing.z);
+     float sum = 0, deltaSum = 0;
+     for (uint n=0;n<routing.w;++n,row+=4*p.fieldPitch) {
+@@ -239,8 +239,8 @@ void solvePatch(uint h,inout State a,inout State b,float2 refs,bool marking)
+     row=firstTangent(h,routing);
+     uint paired = frictionCount & ~1u;
+     if (routing.w != 0 && paired != 0) {
+-        float4 t0 = asfloat(stream[h+5]);
+-        float4 t1 = asfloat(stream[h+6]);
++        float4 t0 = asfloat(stream[contactField(h,5)]);
++        float4 t1 = asfloat(stream[contactField(h,6)]);
+         float staticLimit = axis.w*sum, dynamicLimit = t0.w*sum;
+         uint broken = 0;
+         for (uint j=0;j<paired;j+=2,row+=8*p.fieldPitch) {
+@@ -284,7 +284,7 @@ void solvePatch(uint h,inout State a,inout State b,float2 refs,bool marking)
+             applyAngular(a,b,twist,f-twist.response.z,mass);
+             stream[row+2*p.fieldPitch].z = asuint(f);
+         }
+-        stream[h+2].y = broken;
++        stream[contactField(h,2)].y = broken;
+     }
+ }
+ 
+@@ -315,7 +315,7 @@ void solveStatic(uint job,uint outputBase)
+         i=entry-1;
+     }
+     uint lane=p.batchCount*32+i;
+-    uint body=stream[lane*8].x-p.start;
++    uint body=stream[contactField(lane*8,0)].x-p.start;
+     uint first=firstStatic(body);
+     uint joints=staticJoints(body);
+     uint contacts=status[p.staticBase+body]-first-joints;
+@@ -378,7 +378,7 @@ void main(uint3 tid : SV_DispatchThreadID)
+         if(i>=p.end) return;
+ #ifdef TGS_JOINTS
+         if(p.stage>=7) {
+-            uint4 tag=stream[8*i];
++            uint4 tag=stream[contactField(8*i,0)];
+             if(status[0]==0 && tag.x!=0xffffffffu && (tag.w&0x80000000u)!=0)
+                 finishJoint(8*i,p.stage==7);
+             return;
+@@ -386,7 +386,7 @@ void main(uint3 tid : SV_DispatchThreadID)
+ #endif
+         if(p.stage==4) {
+             uint base=(p.batchCount*32+i)*8;
+-            validate(stream[base],stream[base+1],stream[base+2]);
++            validate(stream[contactField(base,0)],stream[contactField(base,1)],stream[contactField(base,2)]);
+         } else if(status[0]==0) {
+             if(p.stage==5) solveStatic(i,outputBase);
+             else mergeStatic(i,outputBase);
+@@ -396,22 +396,22 @@ void main(uint3 tid : SV_DispatchThreadID)
+     i+=p.first*32;
+     if (i >= p.end*32) return;
+     uint h = i*8;
+-    uint4 ids = stream[h];
++    uint4 ids = stream[contactField(h,0)];
+     uint src = (i/32)*192+i%32;
+     if (p.stage == 1) {
+         uint expectedA = ids.x==0xffffffffu || ids.x<p.start ? 0u : slot(ids.x,ids.z)+1;
+         uint expectedB = ids.x==0xffffffffu || ids.y<p.start ? 0u : slot(ids.y,ids.z)+1;
+-        if(ids.x!=0xffffffffu && ((ids.x<p.start && stream[h+1].x!=src) ||
+-                                  (ids.y<p.start && stream[h+1].y!=src+96)))
++        if(ids.x!=0xffffffffu && ((ids.x<p.start && stream[contactField(h,1)].x!=src) ||
++                                  (ids.y<p.start && stream[contactField(h,1)].y!=src+96)))
+             InterlockedOr(status[0],32u);
+         if (status[owner(src)]!=expectedA || status[owner(src+96)]!=expectedB)
+             InterlockedOr(status[0],32u);
+         return;
+     }
+     if (ids.x == 0xffffffffu) return;
+-    uint4 routing = stream[h+1];
++    uint4 routing = stream[contactField(h,1)];
+     if (p.stage == 0) {
+-        validate(ids,routing,stream[h+2]);
++        validate(ids,routing,stream[contactField(h,2)]);
+         return;
+     }
+     if (status[0]!=0) return;
+diff --git a/physx/source/vulkan/TgsLaneRows.slangh b/physx/source/vulkan/TgsLaneRows.slangh
+index 4f6798cf..5221e039 100644
+--- a/physx/source/vulkan/TgsLaneRows.slangh
++++ b/physx/source/vulkan/TgsLaneRows.slangh
+@@ -2,6 +2,17 @@
+ // Units are uint4. The optional arena has ten rows per patch and four
+ // fields per row. Each field spans a tile of 32 adjacent logical lanes,
+ // irrespective of the subgroup width. The last tile is fully reserved.
++// h is always a logical patch offset in the original eight-vector layout.
++// Tiled internal streams store eight contiguous fields over all padded
++// patches. Only the header is permuted. Row and status offsets stay logical.
++uint contactField(uint h,uint field)
++{
++#ifdef TGS_JOINTS
++    return h+field;
++#else
++    return p.fieldPitch==1 ? h+field : h/8+field*p.patches;
++#endif
++}
+ uint firstNormal(uint h,uint logical)
+ {
+     uint lane=h/8;
+diff --git a/physx/source/vulkan/TgsPrep.slang b/physx/source/vulkan/TgsPrep.slang
+index 046bd3b7..fd073666 100644
+--- a/physx/source/vulkan/TgsPrep.slang
++++ b/physx/source/vulkan/TgsPrep.slang
+@@ -58,8 +58,8 @@ void claim(uint key)
+ }
+ void prepareHeader(uint m,uint h,uint c,uint route,bool invalidFrame)
+ {
+-    for(uint j=0;j<8;++j) stream[h+j]=0;
+-    stream[h].x=0xffffffffu;
++    for(uint j=0;j<8;++j) stream[contactField(h,j)]=0;
++    stream[contactField(h,0)].x=0xffffffffu;
+     if(!invalidFrame) for(uint j=0;j<10;++j) cache[c+j]=0;
+     if(m==0) return;
+     uint4 ids=source[m],routing=source[m+1],span=source[m+2];
+@@ -75,9 +75,9 @@ void prepareHeader(uint m,uint h,uint c,uint route,bool invalidFrame)
+             InterlockedOr(status[0],131072u);
+             return;
+         }
+-        stream[h]=ids;
+-        stream[h+1]=uint4(routing.xyz,2+(3*count+1)/2);
+-        stream[h+2]=uint4(0,count,span.w,0);
++        stream[contactField(h,0)]=ids;
++        stream[contactField(h,1)]=uint4(routing.xyz,2+(3*count+1)/2);
++        stream[contactField(h,2)]=uint4(0,count,span.w,0);
+         return;
+     }
+     if(ids.x>=p.bodies || ids.y>=p.bodies || count>255 || span.x>p.points || count>p.points-span.x ||
+@@ -105,8 +105,8 @@ void prepareHeader(uint m,uint h,uint c,uint route,bool invalidFrame)
+         if(old.x>2 || old.y>1) { InterlockedOr(status[0],128u); return; }
+     }
+     if(invalidFrame) {
+-        stream[h]=ids;
+-        stream[h+1]=uint4(routing.xy,0,0);
++        stream[contactField(h,0)]=ids;
++        stream[contactField(h,1)]=uint4(routing.xy,0,0);
+         return;
+     }
+     Body a=body(ids.x),b=body(ids.y);
+@@ -123,14 +123,14 @@ void prepareHeader(uint m,uint h,uint c,uint route,bool invalidFrame)
+     if(f.count>1) cache[c+7]=asuint(float4(rotate(a.q,f.a1)+a.pos,0));
+     cache[c+8]=uint4(f.count,0,f.id0,f.id1);
+     cache[c+9]=uint4(span.w,count!=0 ? source[m+6].z : 0xffffffffu,0,0);
+-    stream[h]=ids;
+-    stream[h+1]=routing;
++    stream[contactField(h,0)]=ids;
++    stream[contactField(h,1)]=routing;
+     if(count==0) return;
+     bool twist=p.pgs==0 && f.count==1 && any(torsion>0.0);
+-    stream[h+2].x=f.count*2+(twist ? 1u : 0u);
+-    stream[h+3]=asuint(float4(a.lin.w*scale.x,b.lin.w*scale.z,scale.y,scale.w));
++    stream[contactField(h,2)].x=f.count*2+(twist ? 1u : 0u);
++    stream[contactField(h,3)]=asuint(float4(a.lin.w*scale.x,b.lin.w*scale.z,scale.y,scale.w));
+     float factor=f.count==2 ? 0.5 : 1.0;
+-    stream[h+4]=asuint(float4(normal.xyz,material.y*factor));
++    stream[contactField(h,4)]=asuint(float4(normal.xyz,material.y*factor));
+     float3 t0=0,t1=0;
+     if(f.count>0) {
+         float3 rel=a.lin.xyz-b.lin.xyz;
+@@ -153,10 +153,10 @@ void prepareHeader(uint m,uint h,uint c,uint route,bool invalidFrame)
+         }
+         t1=cross(normal.xyz,t0);
+     }
+-    stream[h+5]=asuint(float4(t0,material.z*factor));
+-    stream[h+6]=asuint(float4(t1,0));
++    stream[contactField(h,5)]=asuint(float4(t0,material.z*factor));
++    stream[contactField(h,6)]=asuint(float4(t1,0));
+     float frictionBias=f.count!=0 && (ids.w&4u)==0 ? p.invStep : 0.0;
+-    stream[h+7]=asuint(float4(max(a.ang.w,b.ang.w),p.pgs!=0 ? normal.w : normal.w*p.step,p.bias,frictionBias));
++    stream[contactField(h,7)]=asuint(float4(max(a.ang.w,b.ang.w),p.pgs!=0 ? normal.w : normal.w*p.step,p.bias,frictionBias));
+ }
+ 
+ void putRow(uint r,float4 ra,float4 rb,float2 response,float separation,float limit,float bias)
+@@ -181,10 +181,10 @@ float pgsLinearSpeed(uint axis,float3 tangent,float3 velocity)
+ 
+ void prepareRows(uint m,uint h,uint c)
+ {
+-    uint4 ids=stream[h],routing=stream[h+1],span=source[m+2];
++    uint4 ids=stream[contactField(h,0)],routing=stream[contactField(h,1)],span=source[m+2];
+     if(ids.x==0xffffffffu || routing.w==0) return;
+     Body a=body(ids.x),b=body(ids.y);
+-    float4 normal=asfloat(source[m+3]),material=asfloat(source[m+4]),mass=asfloat(stream[h+3]);
++    float4 normal=asfloat(source[m+3]),material=asfloat(source[m+4]),mass=asfloat(stream[contactField(h,3)]);
+     float3 n=normal.xyz;
+     float slop=max(a.slop,b.slop);
+     float vnA=inner(n,a.lin.xyz),vnB=inner(n,b.lin.xyz),linearSpeed=vnA-vnB;
+@@ -252,7 +252,7 @@ void prepareRows(uint m,uint h,uint c)
+         if(p.pgs==0 && a.kinematic) target-=a.lin.xyz+cross(a.ang.xyz,armA);
+         if(p.pgs==0 && b.kinematic) target+=b.lin.xyz+cross(b.ang.xyz,armB);
+         for(uint axis=0;axis<2;++axis,r+=4*p.fieldPitch) {
+-            float3 t=asfloat(stream[h+5+axis].xyz);
++            float3 t=asfloat(stream[contactField(h,5+axis)].xyz);
+             float3 ra=filterSlop(cross(armA,t),slop),rb=filterSlop(cross(armB,t),slop);
+             float3 ia=inertia(a,ra),ib=inertia(b,rb);
+             if(p.pgs!=0) {
+@@ -265,9 +265,9 @@ void prepareRows(uint m,uint h,uint c)
+             putRow(r,float4(ia,inner(t,error)),float4(ib,inner(target,t)),response(ia,ib,mass,1.0),0,0,0);
+         }
+     }
+-    if(stream[h+2].x==3) {
++    if(stream[contactField(h,2)].x==3) {
+         float2 torsion=asfloat(source[m+6].xy);
+-        stream[h+6].w=asuint(max(torsion.y,sqrt(max(0.0,-deepest)*torsion.x)));
++        stream[contactField(h,6)].w=asuint(max(torsion.y,sqrt(max(0.0,-deepest)*torsion.x)));
+         float3 ia=inertia(a,n),ib=inertia(b,n);
+         float tv=(a.kinematic ? inner(n,a.ang.xyz) : 0.0)-(b.kinematic ? inner(n,b.ang.xyz) : 0.0);
+         putRow(r,float4(ia,0),float4(ib,tv),response(ia,ib,mass,0.0),0,0,0);
+@@ -293,7 +293,7 @@ void main(uint3 tid : SV_DispatchThreadID)
+         prepareHeader(m,h,c,route,status[p.claimBase-1]!=0);
+         return;
+     }
+-    if(status[0]!=0 || m==0 || (stream[h].w&0x80000000u)!=0) return;
++    if(status[0]!=0 || m==0 || (stream[contactField(h,0)].w&0x80000000u)!=0) return;
+     if(p.stage==1) prepareRows(m,h,c);
+     else writeBack(h,c,p.patches*8,4*p.fieldPitch);
+ }
+diff --git a/physx/source/vulkan/TgsRouting.cpp b/physx/source/vulkan/TgsRouting.cpp
+index a8496095..6a65f629 100644
+--- a/physx/source/vulkan/TgsRouting.cpp
++++ b/physx/source/vulkan/TgsRouting.cpp
+@@ -31,7 +31,7 @@ bool TgsPartitionPlan::build(const PxU32* counts, PxU32 n, PxU32 limit)
+ 
+ bool TgsRouting::init()
+ {
+-    static_assert(sizeof(Params)==76, "TGS routing constants");
++    static_assert(sizeof(Params)==80, "TGS routing constants");
+     static const PxU32 code[] = {
+ #include "TgsRouting.inl"
+     };
+@@ -49,7 +49,7 @@ bool TgsRouting::prepare(VkCommandBuffer target, const TgsPartitionPlan& plan, c
+     const PxU32 tableBase = routeBase+PxU32(stream.patches(p))*3;
+     params = {p.bodies+p.start,p.start,p.slabs,p.averageBase,plan.width,plan.spans.size(),
+               Scatter,tableBase,routeBase,0,0,0,1,stream.rows,stream.staticCount,PxU32(stream.staticBase(p)),
+-              stream.staticWidth,stream.staticJobs(p),PxU32(stream.joints)};
++              stream.staticWidth,stream.staticJobs(p),PxU32(stream.joints),0};
+     const Buffer* buffers[] = {&source,&refs,&status,&stream.data};
+     updateBindings(buffers,4);
+     vkCmdFillBuffer(target,refs.handle,0,VkDeviceSize(p.bodies)*p.slabs*4,0xffffffffu);
+diff --git a/physx/source/vulkan/TgsRouting.h b/physx/source/vulkan/TgsRouting.h
+index 281933c3..88996de7 100644
+--- a/physx/source/vulkan/TgsRouting.h
++++ b/physx/source/vulkan/TgsRouting.h
+@@ -34,7 +34,7 @@ class TgsRouting final : public ComputePass
+         PxU32 width, partitions, stage, tableBase;
+         PxU32 routeBase, first, end, rowSize;
+         PxU32 stride, capacity, staticCount, staticBase;
+-        PxU32 staticWidth, jobs, joints;
++        PxU32 staticWidth, jobs, joints, headerPitch;
+     } params = {};
+     enum Stage { Scatter, Link, CloseRing, Scan, Propagate, Finalize, CountScan, CountPropagate, ScatterStatic };
+     explicit TgsRouting(Context& context) : ComputePass(context) {}
+diff --git a/physx/source/vulkan/TgsRouting.slang b/physx/source/vulkan/TgsRouting.slang
+index 2ca67193..e44d6441 100644
+--- a/physx/source/vulkan/TgsRouting.slang
++++ b/physx/source/vulkan/TgsRouting.slang
+@@ -7,7 +7,7 @@ struct Params {
+     uint width, partitions, stage, tableBase;
+     uint routeBase, first, end, rowSize;
+     uint stride, capacity, staticCount, staticBase;
+-    uint staticWidth, jobs, joints;
++    uint staticWidth, jobs, joints, headerPitch;
+ };
+ [[vk::push_constant]] ConstantBuffer<Params> p;
+ [[vk::binding(0,0)]] StructuredBuffer<uint4> source;
+@@ -130,24 +130,28 @@ void closeRing(uint address)
+ // any legal row capacity (VkPhysicalDeviceLimits::maxStorageBufferRange/64).
+ uint addRows(uint a,uint b) { return a>0xffffffffu-b ? 0xffffffffu : a+b; }
+ uint scanItem(uint i) { return (i+1)*p.stride-1; }
++uint headerField(uint i,uint field)
++{
++    return p.headerPitch==0 ? i*8+field : i+field*p.headerPitch;
++}
+ uint readSum(uint i)
+ {
+     uint index=scanItem(i);
+     if(p.stage>=6) return status[p.staticBase+index];
+-    return stream[index*8+1].z;
++    return stream[headerField(index,1)].z;
+ }
+ void writeSum(uint i,uint value)
+ {
+     uint index=scanItem(i);
+     if(p.stage>=6) status[p.staticBase+index]=value;
+-    else stream[index*8+1].z=value;
++    else stream[headerField(index,1)].z=value;
+ }
+ groupshared uint sums[128];
+ void scanRows(uint i,uint local)
+ {
+     uint count=0;
+     if(i<p.end) {
+-        if(p.stage==3 && p.stride==1) count=stream[i*8+1].w+stream[i*8+2].x;
++        if(p.stage==3 && p.stride==1) count=stream[headerField(i,1)].w+stream[headerField(i,2)].x;
+         else count=readSum(i);
+     }
+     sums[local]=count;
+@@ -180,13 +184,12 @@ void main(uint3 tid : SV_DispatchThreadID,uint local : SV_GroupIndex)
+         return;
+     }
+     if(p.stage==5) {
+-        uint h=i*8;
+-        uint end=stream[h+1].z;
++        uint end=stream[headerField(i,1)].z;
+         if(i==p.end-1) {
+             status[p.routeBase-1]=end;
+             if(end>p.capacity) InterlockedOr(status[0],4096u);
+         }
+-        stream[h+1].z=stream[h].x==0xffffffffu ? 0 : end-stream[h+1].w-stream[h+2].x;
++        stream[headerField(i,1)].z=stream[headerField(i,0)].x==0xffffffffu ? 0 : end-stream[headerField(i,1)].w-stream[headerField(i,2)].x;
+         return;
+     }
+     uint route=p.routeBase+i*3;

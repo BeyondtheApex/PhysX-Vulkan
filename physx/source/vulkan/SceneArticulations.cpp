@@ -31,9 +31,9 @@ void SceneArticulations::thresholdSlots(TgsBodySlot* slots) const
 
 SceneArticulations::~SceneArticulations()
 {
-    reader.wait();
-    writer.wait();
-    if(reader.state) update.waitForState();
+    reader.retireAll();
+    writer.retireAll();
+    if(reader.state) update.retireAll();
     for(Buffer& buffer:buffers) buffer.destroy(pass.device);
 }
 

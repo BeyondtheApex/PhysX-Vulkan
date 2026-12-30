@@ -21,9 +21,15 @@ struct ParticleGrid
 // then count, grid hash and source index arrays at capacity stride.
 class ParticlePredict : public ComputePass
 {
-    ComputePass order,neighbors;
+    ComputePass order,neighbors,tiledNeighbors;
 public:
-    explicit ParticlePredict(Context& context) : ComputePass(context),order(context),neighbors(context) {}
+    explicit ParticlePredict(Context& context) : ComputePass(context),order(context),neighbors(context),tiledNeighbors(context) {}
+    // A workgroup can handle each sorted column on small grids. Retain the
+    // original traversal for large capacities and very early count cutoffs.
+    static constexpr bool useTiledNeighbors(PxU32 capacity,PxU32 limit)
+    {
+        return capacity<=1024 && limit>=8;
+    }
     bool init();
     // Optional sorted output: 4 arrays of float4, phases, reverse map,
     // sorted key and index, then dense cell start and exclusive end.

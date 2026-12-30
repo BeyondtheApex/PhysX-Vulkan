@@ -1,0 +1,228 @@
+diff --git a/physx/source/vulkan/SceneDynamics.cpp b/physx/source/vulkan/SceneDynamics.cpp
+index db26a6d3..7edc3835 100644
+--- a/physx/source/vulkan/SceneDynamics.cpp
++++ b/physx/source/vulkan/SceneDynamics.cpp
+@@ -2601,6 +2601,10 @@ bool SceneDynamics::solve()
+     if(!articulations.recordBegin(solver.cmd)) return false;
+     if(n)
+     {
++        // No later island consumer needs TgsBodyData or generated poses.
++        frame.packedPgs=pgs && packed && used && start==1 && !jointCount && !trees && !mixed &&
++                        !particles.systems.size() && !particles.contacts && !particles.mixed &&
++                        !surfaces.active() && !volumes.hasFrame() && !articulations.iterations() && !fields.count;
+         if(!solver.initialize(p,buffers[Velocities],buffers[Refs],buffers[Active],buffers[Bodies],buffers[Status],
+                               pack(mGravity,step),mInvDt,cs,raw,&frame,mixed?articulations.iterations()->pass:nullptr,mixed)) return false;
+         SceneParticles* shared=particles.mixed?&particles:nullptr;
+diff --git a/physx/source/vulkan/TgsBodies.cpp b/physx/source/vulkan/TgsBodies.cpp
+index 5a934ecc..54b52945 100644
+--- a/physx/source/vulkan/TgsBodies.cpp
++++ b/physx/source/vulkan/TgsBodies.cpp
+@@ -58,6 +58,9 @@ bool TgsBodies::initialize(const AverageParams& p, const Buffer& velocities, con
+     {
+         if(input->freePgs && (!input->pgs || !input->compactNodes || stream || shared ||
+                              input->directState || p.averageBase || p.start!=1 || p.articulations)) return false;
++        if(input->packedPgs && (!input->pgs || input->freePgs || !input->compactNodes || !input->islandCounts ||
++           input->directState || p.start!=1 || p.articulations || shared || !stream || stream->joints ||
++           !raw || raw->sdf || !raw->primitives || !raw->primitives->packedRoutes)) return false;
+         if(input->pgs && (input->substepForces || input->dt!=gravityStepDt.w || (stream && !raw))) return false;
+         if(raw && (input->frames.handle!=raw->source.handle || input->dt!=raw->dt)) return false;
+         if(!stream && p.averageBase!=0) return false;
+@@ -302,6 +305,11 @@ void TgsBodies::dispatch(Stage stage)
+ {
+     if(hasFrame && frame.freePgs && (stage==Initialize || stage==Scatter || stage==WriteBack))
+         return;
++    if(hasFrame && frame.packedPgs && stage==WriteBack)
++    {
++        frame.snapshot(cmd);
++        return;
++    }
+     // Separate scatter from integration so inertia and rotation are evaluated
+     // once per body, even when there are many more slabs than subgroup lanes.
+     const PxU32 slots = (params.total-params.start)*params.slabs;
+@@ -344,7 +352,7 @@ bool TgsBodies::solveContactIsland(PxU32 positionIterations, PxU32 velocityItera
+         PxGetFoundation().error(PxErrorCode::eINVALID_PARAMETER,PX_FL,"Missing TGS input, zero iterations or inconsistent force mode");
+         return false;
+     }
+-    if(hasFrame && frame.freePgs && (articulations || particles)) return false;
++    if(hasFrame && (frame.freePgs || frame.packedPgs) && (articulations || particles)) return false;
+     if(articulations && (!articulations->pass || articulations->tgs==bool(params.pgs) ||
+                          articulations->substeps!=substepForces)) return false;
+     if(coupled && (!articulations || articulations->pass!=coupled || !coupled->sharedPool ||
+diff --git a/physx/source/vulkan/TgsFrame.cpp b/physx/source/vulkan/TgsFrame.cpp
+index 5968c11b..860c5ac2 100644
+--- a/physx/source/vulkan/TgsFrame.cpp
++++ b/physx/source/vulkan/TgsFrame.cpp
+@@ -26,13 +26,14 @@ bool TgsFrame::prepare(const FrameStream& frame,const AverageParams& p,const Buf
+     compactNodes=frame.compactNodes;
+     freePgs=frame.freePgs;
+     retainedMap=frame.retainedMap;
++    packedPgs=frame.packedPgs;
+     if(retainedMap && (!compactNodes || !frame.islandCounts || directState || p.start!=1)) return false;
+     solverStatus=status.handle;
+     gravity.w=frame.dt;
+     params={total,p.start,frame.capacity,p.outputBase,0,0,PxU32(frame.substepForces),PxU32(frame.stabilization),
+             gravity,frameStatus,PxU32(frame.islandCounts),frame.reportAccelerations ? 1.f/frame.dt : 0.f,PxU32(frame.pgs)};
+     const Buffer* input[]={&frame.scene,&bodies,&frame.frames,&status};
+-    const Buffer* output[]={&frame.scene,&bodies,&velocities,&status};
++    const Buffer* output[]={&frame.scene,packedPgs ? &frame.frames : &bodies,&velocities,&status};
+     pre.updateBindings(input,4);
+     post.updateBindings(output,4);
+     return true;
+@@ -61,14 +62,21 @@ void TgsFrame::gather(VkCommandBuffer cmd)
+     if(!compactNodes) dispatch(cmd,pre,0,params.capacity);
+     dispatch(cmd,pre,retainedMap ? 6u : 1u,params.total);
+     if(freePgs) return; // Integrate consumes the validated scene directly.
+-    if(compactNodes) dispatch(cmd,pre,4,params.total);
++    if(compactNodes) dispatch(cmd,pre,packedPgs ? 7u : 4u,params.total);
+     else dispatch(cmd,pre,2,params.accelerationInvDt!=0 ? PxMax(params.total,params.capacity) : params.total);
+ }
+ 
++void TgsFrame::snapshot(VkCommandBuffer cmd)
++{
++    // Same point and dependency as TgsBodies::WriteBack, before velocity iterations.
++    post.bind(cmd);
++    dispatch(cmd,post,8,params.total-params.start);
++}
++
+ void TgsFrame::integrate(VkCommandBuffer cmd)
+ {
+     post.bind(cmd);
+-    dispatch(cmd,post,freePgs ? 5u : 3u,params.total-params.start);
++    dispatch(cmd,post,packedPgs ? 7u : (freePgs ? 5u : 3u),params.total-params.start);
+     if(directState)
+     {
+         VkMemoryBarrier barrier={};
+diff --git a/physx/source/vulkan/TgsFrame.h b/physx/source/vulkan/TgsFrame.h
+index 04805142..365694bb 100644
+--- a/physx/source/vulkan/TgsFrame.h
++++ b/physx/source/vulkan/TgsFrame.h
+@@ -33,6 +33,9 @@ struct FrameStream
+     // SceneDynamics has verified the complete live mapping and input
+     // headers, and SceneBodies kept this exact device allocation.
+     bool retainedMap=false;
++    // Scene-owned, isolated PGS. After the final preparation read, reuse
++    // the dynamic frame pose for the pre-velocity motion snapshot.
++    bool packedPgs=false;
+ 
+     static VkDeviceSize bytes(PxU32 capacity,PxU32 total)
+     {
+@@ -45,7 +48,7 @@ class TgsFrame
+     friend class TgsBodies;
+     ComputePass pre,post;
+     VkBuffer directState=VK_NULL_HANDLE,solverStatus=VK_NULL_HANDLE;
+-    bool compactNodes=false,freePgs=false,retainedMap=false;
++    bool compactNodes=false,freePgs=false,retainedMap=false,packedPgs=false;
+     struct Params
+     {
+         PxU32 total,start,capacity,outputBase;
+@@ -60,6 +63,7 @@ class TgsFrame
+     bool prepare(const FrameStream& frame,const AverageParams& p,const Buffer& velocities,
+                  const Buffer& bodies,const Buffer& status,TgsVector gravity,PxU32 frameStatus);
+     void gather(VkCommandBuffer cmd);
++    void snapshot(VkCommandBuffer cmd);
+     void integrate(VkCommandBuffer cmd);
+     void dispatch(VkCommandBuffer cmd,ComputePass& pass,PxU32 stage,PxU32 count);
+ };
+diff --git a/physx/source/vulkan/TgsPost.slang b/physx/source/vulkan/TgsPost.slang
+index a582c69d..86eed3af 100644
+--- a/physx/source/vulkan/TgsPost.slang
++++ b/physx/source/vulkan/TgsPost.slang
+@@ -91,8 +91,17 @@ void main(uint3 tid:SV_DispatchThreadID)
+ {
+     uint id=p.start+tid.x+tid.y*p.rowSize;
+     if(id>=p.total || status[0]!=0) return;
++    if(p.stage==8) {
++        // Binding 1 is TgsPrepBody here. Preparation consumed the dynamic
++        // pose in vectors 0..1. Reports use only the manifold/stream/cache.
++        uint f=id*8,src=p.outputBase+id;
++        float4 first=velocities[src],second=velocities[src+p.total];
++        bodies[f]=asuint(float4(first.xyz,0));
++        bodies[f+1]=asuint(float4(first.w,second.xy,0));
++        return;
++    }
+     uint slot=slotBase(id),index=scene[slot].x;
+-    uint k=index*14,node=nodeBase(index),b=id*12;
++    uint k=index*14,node=nodeBase(index),b=id*(p.stage==7 ? 8u : 12u);
+     uint locks=scene[k+11].z&65535;
+     float3 x,y,z,initialLin,initialAng,deltaLin,deltaAng;
+     float4 a,v;
+@@ -113,10 +122,11 @@ void main(uint3 tid:SV_DispatchThreadID)
+     } else {
+         x=asfloat(bodies[b+4].xyz); y=asfloat(bodies[b+5].xyz); z=asfloat(bodies[b+6].xyz);
+         a=velocities[p.outputBase+id]; v=velocities[p.outputBase+id+p.total];
+-        initialLin=p.pgs!=0 ? asfloat(bodies[b].xyz) : float3(0);
+-        initialAng=p.pgs!=0 ? asfloat(bodies[b+1].xyz) : float3(0);
+-        deltaLin=asfloat(bodies[b+10].xyz);
+-        deltaAng=asfloat(bodies[b+11].xyz);
++        uint initial=b+(p.stage==7 ? 2u : 0u),motionBase=b+(p.stage==7 ? 0u : 10u);
++        initialLin=p.pgs!=0 ? asfloat(bodies[initial].xyz) : float3(0);
++        initialAng=p.pgs!=0 ? asfloat(bodies[initial+1].xyz) : float3(0);
++        deltaLin=asfloat(bodies[motionBase].xyz);
++        deltaAng=asfloat(bodies[motionBase+1].xyz);
+     }
+     float3 linear=locked(initialLin+a.xyz,locks);
+     float3 angular=locked(initialAng+transform(x,y,z,float3(a.w,v.xy)),locks>>3);
+diff --git a/physx/source/vulkan/TgsPre.slang b/physx/source/vulkan/TgsPre.slang
+index ded127a1..dd568445 100644
+--- a/physx/source/vulkan/TgsPre.slang
++++ b/physx/source/vulkan/TgsPre.slang
+@@ -54,7 +54,7 @@ void main(uint3 tid:SV_DispatchThreadID)
+     }
+     // Stage 4 uses the same validation and frame construction, with
+     // deactivation reports handled separately by SceneBodies.
+-    if(p.stage==2 || p.stage==4)
++    if(p.stage==2 || p.stage==4 || p.stage==7)
+     {
+         // Save validation before header generation starts reporting other errors.
+         if(id==0 && p.frameStatus!=0) status[p.frameStatus]=status[0];
+@@ -78,9 +78,12 @@ void main(uint3 tid:SV_DispatchThreadID)
+         return;
+     }
+     uint f=id*8,b=id*12;
+-    for(uint j=0;j<12;++j) bodies[b+j]=0;
+-    bodies[b+2]=asuint(float4(0,0,0,1));
++    if(p.stage!=7) {
++        for(uint j=0;j<12;++j) bodies[b+j]=0;
++        bodies[b+2]=asuint(float4(0,0,0,1));
++    }
+     if(id<p.start) {
++        if(p.stage==7) return;
+         // initStaticKinematics copies world velocities; inertia stays zero.
+         bodies[b]=frames[f+2];
+         bodies[b+1]=frames[f+3];
+@@ -94,11 +97,6 @@ void main(uint3 tid:SV_DispatchThreadID)
+     initialMotion(k,lin,ang,tx,root);
+     float4 inv=asfloat(scene[k+3]),q=asfloat(scene[k+7]);
+     uint4 meta=scene[k+11];
+-    uint locks=meta.z&65535,disabled=meta.z>>16;
+-    float scale=asfloat(scene[k+5].w);
+-    // Preserve the separate rounded square root before the reciprocal.
+-    float3 nonzero=max(root,1.17549435e-38);
+-    Tensor mass=inertia(q,select(root==0,float3(0),1.0/nonzero));
+     frames[f]=uint4(scene[k+8].xyz,asuint(float(p.pgs!=0 && (meta.y&64)!=0)));
+     frames[f+1]=scene[k+7];
+     frames[f+2]=asuint(lin);
+@@ -107,6 +105,16 @@ void main(uint3 tid:SV_DispatchThreadID)
+     frames[f+5]=asuint(float4(tx.y,0));
+     frames[f+6]=asuint(float4(tx.z,0));
+     frames[f+7]=uint4(scene[k+10].w,meta.w,0,0);
++    scene[slot].y=((meta.y&64)!=0 ? 16u : 0u) | ((meta.y&128)!=0 ? 1024u : 0u);
++    scene[slot].z=asuint(inv.w);
++    // Isolated PGS reads the initial motion and tensor from the frame.
++    // No acceleration, per-iteration integration or coupled body readers.
++    if(p.stage==7) return;
++    uint locks=meta.z&65535,disabled=meta.z>>16;
++    float scale=asfloat(scene[k+5].w);
++    // Preserve the separate rounded square root before the reciprocal.
++    float3 nonzero=max(root,1.17549435e-38);
++    Tensor mass=inertia(q,select(root==0,float3(0),1.0/nonzero));
+     bodies[b]=asuint(lin);
+     // The pre-integration momentum product rounds the X column first.
+     precise float3 xTerm=mass.x*ang.x;
+@@ -119,6 +127,4 @@ void main(uint3 tid:SV_DispatchThreadID)
+     bodies[b+7]=scene[k+12];
+     bodies[b+8]=scene[k+13];
+     bodies[b+9]=uint4(locks,disabled,0,0);
+-    scene[slot].y=((meta.y&64)!=0 ? 16u : 0u) | ((meta.y&128)!=0 ? 1024u : 0u);
+-    scene[slot].z=asuint(inv.w);
+ }

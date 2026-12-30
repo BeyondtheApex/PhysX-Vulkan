@@ -411,7 +411,13 @@ PxScene* NpPhysics::createSceneInternal(const PxSceneDesc& desc, PxVulkanContext
 	PX_UNUSED(descScale);
 	PX_CHECK_AND_RETURN_NULL((descScale.length == scale.length) && (descScale.speed == scale.speed), "Physics::createScene: PxTolerancesScale must be the same as used for creation of PxPhysics!");
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	// An unpublished scene is private. Do not hold the material registry
+	// while allocating the Vulkan solver of a different scene.
+	PxMutex::ScopedLock lifecycle(mSceneLifecycleMutex);
+#else
 	PxMutex::ScopedLock lock(mSceneAndMaterialMutex);  // done here because scene constructor accesses profiling manager of the SDK
+#endif
 
 #if defined(PX_SUPPORT_VULKAN_PHYSX)
 	if(!cudaScene && desc.broadPhaseType == PxBroadPhaseType::eGPU)
@@ -468,6 +474,11 @@ PxScene* NpPhysics::createSceneInternal(const PxSceneDesc& desc, PxVulkanContext
 	bool gpuValid = true;
 #endif
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	// Publish the complete material snapshot and register in one critical
+	// section. Subsequent mutations can only enqueue events after insertion.
+	PxMutex::ScopedLock registry(mSceneAndMaterialMutex);
+#endif
 	if (!sendMaterialTable(*npScene) || !npScene->getScScene().isValid() || !gpuValid)
 	{
 		PX_DELETE(npScene);
@@ -485,6 +496,25 @@ void NpPhysics::releaseSceneInternal(PxScene& scene)
 
 	OMNI_PVD_REMOVE(OMNI_PVD_CONTEXT_HANDLE, PxPhysics, scenes, static_cast<PxPhysics&>(*this), scene)
 
+#if defined(PX_SUPPORT_VULKAN_PHYSX)
+	PxMutex::ScopedLock lifecycle(mSceneLifecycleMutex);
+	bool removed = false;
+	{
+		PxMutex::ScopedLock registry(mSceneAndMaterialMutex);
+		for(PxU32 i=0;i<mSceneArray.size();i++)
+		{
+			if(mSceneArray[i]==pScene)
+			{
+				mSceneArray.replaceWithLast(i);
+				removed = true;
+				break;
+			}
+		}
+	}
+	// No material change can enqueue into this scene after removal.
+	if(removed)
+		PX_DELETE(pScene);
+#else
 	PxMutex::ScopedLock lock(mSceneAndMaterialMutex);
 	for(PxU32 i=0;i<mSceneArray.size();i++)
 	{
@@ -495,6 +525,7 @@ void NpPhysics::releaseSceneInternal(PxScene& scene)
 			return;
 		}
 	}
+#endif
 }
 
 PxU32 NpPhysics::getNbScenes() const

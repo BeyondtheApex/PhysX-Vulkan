@@ -71,7 +71,7 @@ void SceneD6Read::publish(const JointStream& stream,PxU64 reportBase,float invDt
 }
 
 bool SceneD6Read::submit(const PxVulkanD6Read& r,const Buffer& jobs,const Buffer& reports,
-                         const Buffer& linkJobs,const Buffer& linkReports)
+                         const Buffer& linkJobs,const Buffer& linkReports,Deferred* deferred)
 {
     const VkDeviceSize limit=queue.ctx.properties.limits.maxStorageBufferRange;
     const VkDeviceSize words=2+VkDeviceSize(tags.size())*3;
@@ -87,11 +87,14 @@ bool SceneD6Read::submit(const PxVulkanD6Read& r,const Buffer& jobs,const Buffer
             4*VkDeviceSize(f.reports)+VkDeviceSize(f.lanes)*(i?sizeof(TgsFrictionCache):32)>results[i]->size)) return false;
     }
     auto* pass=queue.acquire();
-    return pass && pass->record(*this,r,sources,results,streams,PxU32(words));
+    if(!pass || !pass->record(*this,r,sources,results,streams,PxU32(words),deferred?&deferred->command:nullptr)) return false;
+    if(deferred) deferred->slot=pass;
+    return true;
 }
 
 bool SceneD6Read::Pass::record(const SceneD6Read& state,const PxVulkanD6Read& r,
-                               const Buffer* const* sources,const Buffer* const* results,PxU32 streams,PxU32 words)
+                               const Buffer* const* sources,const Buffer* const* results,PxU32 streams,PxU32 words,
+                               VkCommandBuffer* deferred)
 {
     if((!pipeline && !init()) || !reserve(words,0) || !begin()) return false;
     const bool edited=owners!=state.ownerVersion;
@@ -152,6 +155,7 @@ bool SceneD6Read::Pass::record(const SceneD6Read& state,const PxVulkanD6Read& r,
             bind(cmd,readSets[i]);
             dispatch(stage,p.count);
         }
+    if(deferred) return deferRead(*deferred);
     if(!finishRead(r.wait,r.signal)) return false;
     owners=state.ownerVersion;
     frame=state.frameVersion;

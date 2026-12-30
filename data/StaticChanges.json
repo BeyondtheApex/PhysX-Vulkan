@@ -1,0 +1,42 @@
+[
+  {
+    "solver": "pgs",
+    "frame": 13,
+    "witness": "STATIC65 node=3 oldStatic=1 newStatic=0 oldInteractions=0 newInteractions=0 sameGraph=0 samePartition=1"
+  },
+  {
+    "solver": "pgs",
+    "frame": 36,
+    "witness": "STATIC65 node=1 oldStatic=1 newStatic=0 oldInteractions=0 newInteractions=0 sameGraph=0 samePartition=1"
+  },
+  {
+    "solver": "pgs",
+    "frame": 59,
+    "witness": "STATIC65 node=3 oldStatic=1 newStatic=0 oldInteractions=0 newInteractions=0 sameGraph=0 samePartition=1"
+  },
+  {
+    "solver": "pgs",
+    "frame": 82,
+    "witness": "STATIC65 node=1 oldStatic=1 newStatic=0 oldInteractions=0 newInteractions=0 sameGraph=0 samePartition=1"
+  },
+  {
+    "solver": "tgs",
+    "frame": 13,
+    "witness": "STATIC65 node=3 oldStatic=1 newStatic=0 oldInteractions=0 newInteractions=0 sameGraph=0 samePartition=1"
+  },
+  {
+    "solver": "tgs",
+    "frame": 36,
+    "witness": "STATIC65 node=1 oldStatic=1 newStatic=0 oldInteractions=0 newInteractions=0 sameGraph=0 samePartition=1"
+  },
+  {
+    "solver": "tgs",
+    "frame": 59,
+    "witness": "STATIC65 node=3 oldStatic=1 newStatic=0 oldInteractions=0 newInteractions=0 sameGraph=0 samePartition=1"
+  },
+  {
+    "solver": "tgs",
+    "frame": 82,
+    "witness": "STATIC65 node=1 oldStatic=1 newStatic=0 oldInteractions=0 newInteractions=0 sameGraph=0 samePartition=1"
+  }
+]

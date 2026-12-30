@@ -1,0 +1,1361 @@
+{
+ "tip": "5d320257710faff0d0d3ea2a980b6590d0b1afbf",
+ "workflow": "excludes all new m221 work and external patch files under m220",
+ "machine": "NVIDIA GeForce RTX 3070 Laptop GPU",
+ "refs": {
+  "shared_stores": 25,
+  "prior_roots": 97,
+  "prior_head": 80,
+  "prior_modified": 62,
+  "prior_index_without_head": 15,
+  "prior_refs": {
+   "ancestors": 73,
+   "patch_equivalent": 1
+  },
+  "prior_revisions": 23,
+  "prior_reflog_revisions": 464,
+  "patch_equivalence": {
+   "source": "bd1018d88a32f58d7807bbc78a975068df956654",
+   "target": "c1e5616eae7c587ad0a5a01d5e9da5f5720fda08",
+   "patch_id": "102eb0b42ade358878e1348ff676df0ef3482222",
+   "paths": [
+    "physx/tests/vulkan/perf/TestTrace.py",
+    "physx/tests/vulkan/perf/Trace.py"
+   ]
+  }
+ },
+ "patches": {
+  "paths": 213,
+  "groups": {
+   "other_earlier": {
+    "rows": 285,
+    "source_rows": 170,
+    "unmatched_rows": 38
+   },
+   "index_extra": {
+    "rows": 7,
+    "source_rows": 7,
+    "unmatched_rows": 1
+   },
+   "m211_to_m219": {
+    "rows": 44,
+    "source_rows": 43,
+    "unmatched_rows": 36
+   },
+   "worktree": {
+    "rows": 54,
+    "source_rows": 54,
+    "unmatched_rows": 14
+   }
+  },
+  "unmatched_rows": 89,
+  "note": "Normalized per-file line heuristic only. A hit cannot establish semantic equivalence."
+ },
+ "trials": {
+  "m212/postab": {
+   "verified_runs": 32,
+   "manifest_sha256": "98800ac15293e38aa35bf13780368ab5441fb8f0afe83e79d7dadf0a3f58880e",
+   "comparisons": {
+    "post/pcache": {
+     "fine/1024/pgs/6/32": {
+      "rounds": 4,
+      "reference_us": 387.878125,
+      "candidate_us": 194.521875,
+      "ratio": 0.5196287438636467,
+      "lo": 0.4294883529433634,
+      "hi": 0.6286876689410901,
+      "state_changes": 0
+     },
+     "fine/10000/pgs/6/32": {
+      "rounds": 4,
+      "reference_us": 2276.15,
+      "candidate_us": 261.953125,
+      "ratio": 0.11529486681384603,
+      "lo": 0.10237577382856777,
+      "hi": 0.12984425725447493,
+      "state_changes": 0
+     },
+     "fine/30000/pgs/6/32": {
+      "rounds": 4,
+      "reference_us": 5689.792187499999,
+      "candidate_us": 296.18125,
+      "ratio": 0.04886852232660957,
+      "lo": 0.04328207771244974,
+      "hi": 0.05517601281186672,
+      "state_changes": 0
+     },
+     "smooth/10000/pgs/6/32": {
+      "rounds": 4,
+      "reference_us": 219.071875,
+      "candidate_us": 212.503125,
+      "ratio": 0.9810337808832664,
+      "lo": 0.7200683153419395,
+      "hi": 1.3365777367625018,
+      "state_changes": 0
+     }
+    }
+   }
+  },
+  "m217/a1": {
+   "verified_runs": 18,
+   "manifest_sha256": "2e181e962bf0769ce1a2f14ddf951eaa499bc2fc8734f2f695e835b88cc5e05e",
+   "comparisons": {
+    "exchange/m216": {
+     "animation/1000/pgs/6/32": {
+      "rounds": 2,
+      "reference_us": 1319.14375,
+      "candidate_us": 1250.0421875,
+      "ratio": 0.8999832846571914,
+      "lo": 0.2511359391283502,
+      "hi": 3.225225013487174,
+      "state_changes": 0
+     },
+     "animation/10000/pgs/6/32": {
+      "rounds": 2,
+      "reference_us": 7158.265625,
+      "candidate_us": 3941.2765625,
+      "ratio": 0.5064873762047857,
+      "lo": 0.01306007233656194,
+      "hi": 19.642269632507983,
+      "state_changes": 0
+     },
+     "animation/50000/pgs/6/32": {
+      "rounds": 2,
+      "reference_us": 18511.6328125,
+      "candidate_us": 18240.8203125,
+      "ratio": 0.9854164620718019,
+      "lo": 0.946182200490284,
+      "hi": 1.0262776061724046,
+      "state_changes": 0
+     }
+    }
+   }
+  },
+  "m217/a2": {
+   "verified_runs": 8,
+   "manifest_sha256": "2ec1dceb35ebf0820b24d5192489bcf6d75d75ee74b4c84ea93067d720170523",
+   "comparisons": {
+    "trim/exchange": {
+     "animation/50000/pgs/48/128": {
+      "rounds": 2,
+      "reference_us": 12310.19453125,
+      "candidate_us": 11350.341406250001,
+      "ratio": 0.9221334952619705,
+      "lo": 0.6226349180616717,
+      "hi": 1.3656962666520955,
+      "state_changes": 0
+     },
+     "animation/10000/pgs/48/128": {
+      "rounds": 2,
+      "reference_us": 3009.6292968750004,
+      "candidate_us": 3485.5890625,
+      "ratio": 1.1581520514067773,
+      "lo": 0.06441309361306082,
+      "hi": 20.823657100452525,
+      "state_changes": 0
+     }
+    }
+   }
+  },
+  "m217/ab": {
+   "verified_runs": 30,
+   "manifest_sha256": "740c8dd6ca5d27546350960f2fdf3db4ff8ce64a51c8de6ce1756e97e30c6a2e",
+   "comparisons": {
+    "fast/m216": {
+     "stack/50000/pgs/5/18": {
+      "rounds": 2,
+      "reference_us": 76771.29999999999,
+      "candidate_us": 77944.8138888889,
+      "ratio": 1.0153155427643668,
+      "lo": 0.6954407660392643,
+      "hi": 1.482319849108038,
+      "state_changes": 0
+     },
+     "broad/50000/pgs/5/18": {
+      "rounds": 2,
+      "reference_us": 30434.047222222223,
+      "candidate_us": 16818.830555555556,
+      "ratio": 0.6055559363166395,
+      "lo": 0.0053652768767838525,
+      "hi": 68.34651788336679,
+      "state_changes": 0
+     },
+     "stack/10000/pgs/5/18": {
+      "rounds": 2,
+      "reference_us": 13680.68888888889,
+      "candidate_us": 13382.638888888889,
+      "ratio": 0.9782843106480588,
+      "lo": 0.8654917741167824,
+      "hi": 1.1057761853794492,
+      "state_changes": 0
+     }
+    },
+    "cache/m216": {
+     "stack/50000/pgs/5/18": {
+      "rounds": 2,
+      "reference_us": 76771.29999999999,
+      "candidate_us": 60535.08888888889,
+      "ratio": 0.788320034563669,
+      "lo": 0.6827872482381453,
+      "hi": 0.910164152154337,
+      "state_changes": 0
+     },
+     "broad/50000/pgs/5/18": {
+      "rounds": 2,
+      "reference_us": 30434.047222222223,
+      "candidate_us": 17782.76388888889,
+      "ratio": 0.6416640239602034,
+      "lo": 0.0029102537187605908,
+      "hi": 141.47657195337163,
+      "state_changes": 0
+     },
+     "stack/10000/pgs/5/18": {
+      "rounds": 2,
+      "reference_us": 13680.68888888889,
+      "candidate_us": 10204.272222222222,
+      "ratio": 0.7459375686004034,
+      "lo": 0.6025128184200287,
+      "hi": 0.9235037649631936,
+      "state_changes": 0
+     }
+    },
+    "split/m216": {
+     "stack/50000/pgs/5/18": {
+      "rounds": 2,
+      "reference_us": 76771.29999999999,
+      "candidate_us": 48675.01111111111,
+      "ratio": 0.6305564532296851,
+      "lo": 0.20046380445783063,
+      "hi": 1.9834076370292526,
+      "state_changes": 0
+     },
+     "broad/50000/pgs/5/18": {
+      "rounds": 2,
+      "reference_us": 30434.047222222223,
+      "candidate_us": 15229.508333333333,
+      "ratio": 0.5495925682767915,
+      "lo": 0.0019517169652924406,
+      "hi": 154.76218963942893,
+      "state_changes": 0
+     },
+     "stack/10000/pgs/5/18": {
+      "rounds": 2,
+      "reference_us": 13680.68888888889,
+      "candidate_us": 7986.627777777778,
+      "ratio": 0.5838314191540209,
+      "lo": 0.48705148076600135,
+      "hi": 0.6998420894959976,
+      "state_changes": 0
+     }
+    },
+    "status/m216": {
+     "stack/50000/pgs/5/18": {
+      "rounds": 2,
+      "reference_us": 76771.29999999999,
+      "candidate_us": 38461.76944444445,
+      "ratio": 0.5000495211968689,
+      "lo": 0.273380266978215,
+      "hi": 0.9146582758628427,
+      "state_changes": 0
+     },
+     "broad/50000/pgs/5/18": {
+      "rounds": 2,
+      "reference_us": 30434.047222222223,
+      "candidate_us": 15010.202777777777,
+      "ratio": 0.5416703609479153,
+      "lo": 0.0022081616065758795,
+      "hi": 132.87378018695853,
+      "state_changes": 0
+     },
+     "stack/10000/pgs/5/18": {
+      "rounds": 2,
+      "reference_us": 13680.68888888889,
+      "candidate_us": 5985.1,
+      "ratio": 0.43746524167723244,
+      "lo": 0.41957331686141874,
+      "hi": 0.45612013439579396,
+      "state_changes": 0
+     }
+    }
+   }
+  },
+  "m217/ab3": {
+   "verified_runs": 36,
+   "manifest_sha256": "5de69551eb6d09b41a78f6c6de1d19de881a7e1c5709d6e596597599fcccc6e5",
+   "comparisons": {
+    "motion/input": {
+     "stack/50000/pgs/6/24": {
+      "rounds": 3,
+      "reference_us": 27582.308333333334,
+      "candidate_us": 27457.045833333334,
+      "ratio": 0.9844483512108324,
+      "lo": 0.8828274909447128,
+      "hi": 1.0977666261441996,
+      "state_changes": 0
+     },
+     "broad/50000/pgs/6/24": {
+      "rounds": 3,
+      "reference_us": 13764.262499999999,
+      "candidate_us": 13088.741666666667,
+      "ratio": 0.9159637689514085,
+      "lo": 0.7123593375106423,
+      "hi": 1.1777618146531774,
+      "state_changes": 0
+     },
+     "stack/10000/pgs/6/24": {
+      "rounds": 3,
+      "reference_us": 5311.900000000001,
+      "candidate_us": 5168.25,
+      "ratio": 0.9792658665184357,
+      "lo": 0.8551042189929675,
+      "hi": 1.1214558600324125,
+      "state_changes": 0
+     }
+    },
+    "dedup/input": {
+     "stack/50000/pgs/6/24": {
+      "rounds": 3,
+      "reference_us": 27582.308333333334,
+      "candidate_us": 25796.845833333336,
+      "ratio": 0.9333352110028162,
+      "lo": 0.8597079029177118,
+      "hi": 1.013268126466265,
+      "state_changes": 0
+     },
+     "broad/50000/pgs/6/24": {
+      "rounds": 3,
+      "reference_us": 13764.262499999999,
+      "candidate_us": 12056.404166666667,
+      "ratio": 0.8669107247683955,
+      "lo": 0.6428652607080267,
+      "hi": 1.169038444993519,
+      "state_changes": 0
+     },
+     "stack/10000/pgs/6/24": {
+      "rounds": 3,
+      "reference_us": 5311.900000000001,
+      "candidate_us": 4982.3625,
+      "ratio": 0.9253620031446409,
+      "lo": 0.8497806923705865,
+      "hi": 1.0076656772173815,
+      "state_changes": 0
+     }
+    },
+    "exchange/input": {
+     "stack/50000/pgs/6/24": {
+      "rounds": 3,
+      "reference_us": 27582.308333333334,
+      "candidate_us": 24596.583333333332,
+      "ratio": 0.8992116807350962,
+      "lo": 0.8442827795081629,
+      "hi": 0.9577142474011799,
+      "state_changes": 0
+     },
+     "broad/50000/pgs/6/24": {
+      "rounds": 3,
+      "reference_us": 13764.262499999999,
+      "candidate_us": 11898.4125,
+      "ratio": 0.8286960792187259,
+      "lo": 0.6859760899002411,
+      "hi": 1.0011095165319224,
+      "state_changes": 0
+     },
+     "stack/10000/pgs/6/24": {
+      "rounds": 3,
+      "reference_us": 5311.900000000001,
+      "candidate_us": 4632.054166666667,
+      "ratio": 0.8799487602219889,
+      "lo": 0.8035909018193774,
+      "hi": 0.9635622041801767,
+      "state_changes": 0
+     }
+    }
+   }
+  },
+  "m217/abnp": {
+   "verified_runs": 30,
+   "manifest_sha256": "bde1bc1f37a40ff9607519a379614b9ef1f7cc7586b0a4e41ddad72fbdd374f3",
+   "comparisons": {
+    "np/safe": {
+     "stack/10000/pgs/5/24": {
+      "rounds": 2,
+      "reference_us": 5672.141666666666,
+      "candidate_us": 5961.385416666667,
+      "ratio": 1.0477589207151,
+      "lo": 0.4651004778843211,
+      "hi": 2.360347512287686,
+      "state_changes": 0
+     },
+     "stack/50000/pgs/5/24": {
+      "rounds": 2,
+      "reference_us": 36260.41875,
+      "candidate_us": 33683.075,
+      "ratio": 0.9278029077914662,
+      "lo": 0.6249036114054285,
+      "hi": 1.377521620926933,
+      "state_changes": 0
+     },
+     "stack/1000/tgs/5/24": {
+      "rounds": 2,
+      "reference_us": 1227.88125,
+      "candidate_us": 1255.1958333333332,
+      "ratio": 1.0206924899195038,
+      "lo": 0.8282759630453131,
+      "hi": 1.2578092392632683,
+      "state_changes": 0
+     }
+    },
+    "reports/safe": {
+     "stack/10000/pgs/5/24": {
+      "rounds": 2,
+      "reference_us": 5672.141666666666,
+      "candidate_us": 5419.35625,
+      "ratio": 0.9552401803199997,
+      "lo": 0.8455611637766531,
+      "hi": 1.0791458278691823,
+      "state_changes": 0
+     },
+     "stack/50000/pgs/5/24": {
+      "rounds": 2,
+      "reference_us": 36260.41875,
+      "candidate_us": 28568.53958333333,
+      "ratio": 0.788076899638671,
+      "lo": 0.6176896286207048,
+      "hi": 1.0054648337400982,
+      "state_changes": 0
+     },
+     "stack/1000/tgs/5/24": {
+      "rounds": 2,
+      "reference_us": 1227.88125,
+      "candidate_us": 1238.4604166666668,
+      "ratio": 1.0118343552737832,
+      "lo": 0.491081436705725,
+      "hi": 2.0848044458373987,
+      "state_changes": 0
+     }
+    },
+    "input/safe": {
+     "stack/10000/pgs/5/24": {
+      "rounds": 2,
+      "reference_us": 5672.141666666666,
+      "candidate_us": 5192.708333333334,
+      "ratio": 0.9155912917835711,
+      "lo": 0.7091962665714351,
+      "hi": 1.182052773123938,
+      "state_changes": 0
+     },
+     "stack/50000/pgs/5/24": {
+      "rounds": 2,
+      "reference_us": 36260.41875,
+      "candidate_us": 27631.1,
+      "ratio": 0.7619120926132277,
+      "lo": 0.7115611805348668,
+      "hi": 0.8158258948779492,
+      "state_changes": 0
+     },
+     "stack/1000/tgs/5/24": {
+      "rounds": 2,
+      "reference_us": 1227.88125,
+      "candidate_us": 1204.9458333333332,
+      "ratio": 0.9842081584802855,
+      "lo": 0.5279144072045906,
+      "hi": 1.8348915771183971,
+      "state_changes": 0
+     }
+    },
+    "solver/safe": {
+     "stack/10000/pgs/5/24": {
+      "rounds": 2,
+      "reference_us": 5672.141666666666,
+      "candidate_us": 5683.266666666666,
+      "ratio": 1.0001121411817124,
+      "lo": 0.36517623019556134,
+      "hi": 2.7390180746524044,
+      "state_changes": 0
+     },
+     "stack/50000/pgs/5/24": {
+      "rounds": 2,
+      "reference_us": 36260.41875,
+      "candidate_us": 27877.639583333337,
+      "ratio": 0.7690027132944729,
+      "lo": 0.5205781762753441,
+      "hi": 1.1359776494769471,
+      "state_changes": 0
+     },
+     "stack/1000/tgs/5/24": {
+      "rounds": 2,
+      "reference_us": 1227.88125,
+      "candidate_us": 1220.7708333333335,
+      "ratio": 0.9977178444673244,
+      "lo": 0.3844186038478764,
+      "hi": 2.5894711837683166,
+      "state_changes": 0
+     }
+    }
+   }
+  },
+  "m217/d1": {
+   "verified_runs": 24,
+   "manifest_sha256": "58eed474d585f1bfe70ac26bc3a9aa09d02c5a096c1ccd409c7c809ae138119c",
+   "comparisons": {
+    "fast/m216": {
+     "direct/64/pgs/8/72": {
+      "rounds": 2,
+      "reference_us": 106.7486111111111,
+      "candidate_us": 98.66388888888889,
+      "ratio": 0.9236757014165947,
+      "lo": 0.6456821572821879,
+      "hi": 1.3213572525817328,
+      "state_changes": 0
+     },
+     "direct/1000/pgs/8/72": {
+      "rounds": 2,
+      "reference_us": 279.01874999999995,
+      "candidate_us": 109.07013888888889,
+      "ratio": 0.390921272023766,
+      "lo": 0.3792804814709259,
+      "hi": 0.4029193390812381,
+      "state_changes": 0
+     },
+     "direct/10000/pgs/8/72": {
+      "rounds": 2,
+      "reference_us": 1911.5555555555557,
+      "candidate_us": 194.55833333333334,
+      "ratio": 0.10172085812430405,
+      "lo": 0.06387357403543462,
+      "hi": 0.1619939565586951,
+      "state_changes": 0
+     },
+     "direct/50000/pgs/8/72": {
+      "rounds": 2,
+      "reference_us": 9412.104861111111,
+      "candidate_us": 381.0916666666667,
+      "ratio": 0.04045337982446122,
+      "lo": 0.024176029418535475,
+      "hi": 0.06769002100764566,
+      "state_changes": 0
+     }
+    }
+   }
+  },
+  "m217/d2": {
+   "verified_runs": 24,
+   "manifest_sha256": "12e571c21677921c58f595e8c246855d1bfe5dc9627bd102d2a9f047aacf3c43",
+   "comparisons": {
+    "double/fast": {
+     "direct/64/pgs/12/120": {
+      "rounds": 3,
+      "reference_us": 100.91166666666666,
+      "candidate_us": 112.10166666666667,
+      "ratio": 1.1520762378665974,
+      "lo": 0.922563007429768,
+      "hi": 1.4386872735712792,
+      "state_changes": 0
+     },
+     "direct/1000/pgs/12/120": {
+      "rounds": 3,
+      "reference_us": 111.125,
+      "candidate_us": 113.395,
+      "ratio": 0.9485839847045735,
+      "lo": 0.7276968165281287,
+      "hi": 1.2365198742122365,
+      "state_changes": 0
+     },
+     "direct/10000/pgs/12/120": {
+      "rounds": 3,
+      "reference_us": 190.69666666666666,
+      "candidate_us": 183.79333333333335,
+      "ratio": 0.9663824805461068,
+      "lo": 0.9101209752525493,
+      "hi": 1.026121937742727,
+      "state_changes": 0
+     },
+     "direct/50000/pgs/12/120": {
+      "rounds": 3,
+      "reference_us": 366.27916666666664,
+      "candidate_us": 317.20250000000004,
+      "ratio": 0.87185060604243,
+      "lo": 0.809355993352705,
+      "hi": 0.9391707548958649,
+      "state_changes": 0
+     }
+    }
+   }
+  },
+  "m217/d3": {
+   "verified_runs": 36,
+   "manifest_sha256": "71f73066e6069d4fe076c795eff287d34588939e7a0501761195426f00da49a7",
+   "comparisons": {
+    "double/fast": {
+     "direct/64/pgs/10/128": {
+      "rounds": 3,
+      "reference_us": 102.3859375,
+      "candidate_us": 100.1171875,
+      "ratio": 1.1236897585397594,
+      "lo": 0.585855755393028,
+      "hi": 2.1552722864351836,
+      "state_changes": 0
+     },
+     "direct/1000/pgs/10/128": {
+      "rounds": 3,
+      "reference_us": 108.08515625,
+      "candidate_us": 116.246875,
+      "ratio": 1.1974169060598814,
+      "lo": 0.8156145743713019,
+      "hi": 1.7579470646698987,
+      "state_changes": 0
+     },
+     "direct/10000/pgs/10/128": {
+      "rounds": 3,
+      "reference_us": 205.33359375,
+      "candidate_us": 187.0390625,
+      "ratio": 0.9761232490386884,
+      "lo": 0.7893663224503752,
+      "hi": 1.2070651739436804,
+      "state_changes": 0
+     },
+     "direct/50000/pgs/10/128": {
+      "rounds": 3,
+      "reference_us": 365.74921875,
+      "candidate_us": 353.134375,
+      "ratio": 0.9385648471265475,
+      "lo": 0.6194396693545089,
+      "hi": 1.4220980925868554,
+      "state_changes": 0
+     }
+    },
+    "motion/fast": {
+     "direct/64/pgs/10/128": {
+      "rounds": 3,
+      "reference_us": 102.3859375,
+      "candidate_us": 97.0484375,
+      "ratio": 0.9408992488972436,
+      "lo": 0.8032998329885237,
+      "hi": 1.1020684434625607,
+      "state_changes": 0
+     },
+     "direct/1000/pgs/10/128": {
+      "rounds": 3,
+      "reference_us": 108.08515625,
+      "candidate_us": 104.98671875,
+      "ratio": 1.0061290658991997,
+      "lo": 0.9265907251499511,
+      "hi": 1.0924949600411502,
+      "state_changes": 0
+     },
+     "direct/10000/pgs/10/128": {
+      "rounds": 3,
+      "reference_us": 205.33359375,
+      "candidate_us": 187.990625,
+      "ratio": 0.9485224487844521,
+      "lo": 0.7305856620552938,
+      "hi": 1.231470698886999,
+      "state_changes": 0
+     },
+     "direct/50000/pgs/10/128": {
+      "rounds": 3,
+      "reference_us": 365.74921875,
+      "candidate_us": 359.675,
+      "ratio": 0.9221892043549947,
+      "lo": 0.613251937323231,
+      "hi": 1.3867594651896786,
+      "state_changes": 0
+     }
+    }
+   }
+  },
+  "m217/f1": {
+   "verified_runs": 12,
+   "manifest_sha256": "e67712ae54f4e546632b858cd26ae576282e2bd16f3c531c820fb8df31b1e0ca",
+   "comparisons": {
+    "trim/m216": {
+     "cloth/10000/pgs/6/24": {
+      "rounds": 2,
+      "reference_us": 982.4020833333334,
+      "candidate_us": 1092.0791666666667,
+      "ratio": 1.104999220191718,
+      "lo": 0.32811583849422526,
+      "hi": 3.7213176975173505,
+      "state_changes": 0
+     },
+     "cloth/100489/pgs/6/24": {
+      "rounds": 2,
+      "reference_us": 2674.020833333333,
+      "candidate_us": 2599.5520833333335,
+      "ratio": 0.9719912287826064,
+      "lo": 0.7660679284282234,
+      "hi": 1.2332678523283733,
+      "state_changes": 0
+     },
+     "self/10000/pgs/6/24": {
+      "rounds": 2,
+      "reference_us": 2011.86875,
+      "candidate_us": 2228.4958333333334,
+      "ratio": 1.107559015473123,
+      "lo": 0.28170213084945966,
+      "hi": 4.354553403826857,
+      "state_changes": 0
+     }
+    }
+   }
+  },
+  "m217/fl1": {
+   "verified_runs": 24,
+   "manifest_sha256": "b16087561a76fc0f16fc37859054e7a624eeb63440efa3954eca6747ad7303a4",
+   "comparisons": {
+    "fluids/trim": {
+     "fluid/500000/pgs/12/64": {
+      "rounds": 3,
+      "reference_us": 18957.4796875,
+      "candidate_us": 16171.9203125,
+      "ratio": 0.8529591129577822,
+      "lo": 0.8499197852848158,
+      "hi": 0.8560093093184334,
+      "state_changes": 0
+     },
+     "fluid/100000/pgs/12/64": {
+      "rounds": 3,
+      "reference_us": 7019.825,
+      "candidate_us": 6023.4265625,
+      "ratio": 0.89665364842556,
+      "lo": 0.6552885307796905,
+      "hi": 1.226921771815918,
+      "state_changes": 0
+     },
+     "fluid/100000/tgs/12/64": {
+      "rounds": 3,
+      "reference_us": 5268.296875,
+      "candidate_us": 4637.36875,
+      "ratio": 0.8963818686224078,
+      "lo": 0.8027240641177801,
+      "hi": 1.0009671944718297,
+      "state_changes": 0
+     },
+     "granular/100000/pgs/12/64": {
+      "rounds": 3,
+      "reference_us": 4884.3296875,
+      "candidate_us": 5084.1546875,
+      "ratio": 1.0096176509184636,
+      "lo": 0.8799027426036641,
+      "hi": 1.158455078830518,
+      "state_changes": 0
+     }
+    }
+   }
+  },
+  "m218/cache": {
+   "verified_runs": 24,
+   "manifest_sha256": "160541b91133bad0341e27ffbe0ec51a53357f2c9d829c5d6e313bf864eb2e05",
+   "comparisons": {
+    "cached/m217": {
+     "direct/10000/pgs/24/128": {
+      "rounds": 3,
+      "reference_us": 183.7875,
+      "candidate_us": 108.3078125,
+      "ratio": 0.5987613575013193,
+      "lo": 0.5311163809589671,
+      "hi": 0.6750218522529827,
+      "state_changes": 0
+     },
+     "direct/50000/pgs/24/128": {
+      "rounds": 3,
+      "reference_us": 321.3296875,
+      "candidate_us": 170.98046875,
+      "ratio": 0.5357568348893713,
+      "lo": 0.4064691251563102,
+      "hi": 0.7061677464931583,
+      "state_changes": 0
+     }
+    },
+    "alternate/m217": {
+     "direct/10000/pgs/24/128": {
+      "rounds": 3,
+      "reference_us": 183.7875,
+      "candidate_us": 102.44765625,
+      "ratio": 0.5694322548449713,
+      "lo": 0.5210407896272333,
+      "hi": 0.6223180589945899,
+      "state_changes": 0
+     },
+     "direct/50000/pgs/24/128": {
+      "rounds": 3,
+      "reference_us": 321.3296875,
+      "candidate_us": 188.12734375,
+      "ratio": 0.5716208765064104,
+      "lo": 0.5325884183923963,
+      "hi": 0.6135139540665268,
+      "state_changes": 0
+     }
+    }
+   }
+  },
+  "m218/cacheanim": {
+   "verified_runs": 18,
+   "manifest_sha256": "8ada2800362feef269ce6fd0265cf4d33b94a885f6cf4b2f1a7e364fd65b1b65",
+   "comparisons": {
+    "cached/m217": {
+     "animation/10000/pgs/24/96": {
+      "rounds": 3,
+      "reference_us": 1856.4677083333333,
+      "candidate_us": 1824.0375000000001,
+      "ratio": 0.9841127721045007,
+      "lo": 0.9477638848231826,
+      "hi": 1.0218557213750412,
+      "state_changes": 0
+     },
+     "animation/50000/pgs/24/96": {
+      "rounds": 3,
+      "reference_us": 10576.602083333333,
+      "candidate_us": 9102.680208333333,
+      "ratio": 0.8565539110963093,
+      "lo": 0.8190042645249679,
+      "hi": 0.8958251310692867,
+      "state_changes": 0
+     }
+    }
+   }
+  },
+  "m218/certdirect": {
+   "verified_runs": 40,
+   "manifest_sha256": "5acbe22910c77d8cf9d437283b6ac94870a243d1b8205acd877ec3531d062312",
+   "comparisons": {
+    "cached/cuda": {
+     "direct/10000/pgs/48/512": {
+      "rounds": 10,
+      "reference_us": 80.65927734375,
+      "candidate_us": 108.06259765625,
+      "ratio": 1.34290113700696,
+      "lo": 1.2959574022009148,
+      "hi": 1.3915453244928522,
+      "state_changes": 10
+     },
+     "direct/50000/pgs/48/512": {
+      "rounds": 10,
+      "reference_us": 170.74033203125,
+      "candidate_us": 176.64248046875,
+      "ratio": 1.0488128067574547,
+      "lo": 0.9711313520136967,
+      "hi": 1.1327080536917273,
+      "state_changes": 10
+     }
+    }
+   }
+  },
+  "m218/certsolid": {
+   "verified_runs": 32,
+   "manifest_sha256": "f9e67ecb945b95cbb343c4456d7ef4e8356e812286b8a5fc4e7e47faaf5eab0e",
+   "comparisons": {
+    "volume/cuda": {
+     "solid/4/pgs/12/96": {
+      "rounds": 8,
+      "reference_us": 3242.528125,
+      "candidate_us": 3130.7557291666662,
+      "ratio": 0.9595781206238727,
+      "lo": 0.9119836889102484,
+      "hi": 1.0096564015090206,
+      "state_changes": 8
+     },
+     "solid/8/pgs/12/96": {
+      "rounds": 8,
+      "reference_us": 3250.343229166667,
+      "candidate_us": 4757.888541666667,
+      "ratio": 1.4567737807256644,
+      "lo": 1.3930702130303154,
+      "hi": 1.5233904424626183,
+      "state_changes": 8
+     }
+    }
+   }
+  },
+  "m218/edge": {
+   "verified_runs": 18,
+   "manifest_sha256": "589a7beb0e212a59d5996feb8f84f7b95036b94062a93e784feb872cca5d9f22",
+   "comparisons": {
+    "edges/chunks": {
+     "stack/50000/pgs/12/48": {
+      "rounds": 3,
+      "reference_us": 25461.7625,
+      "candidate_us": 23748.704166666666,
+      "ratio": 0.9401245152523293,
+      "lo": 0.811132068304632,
+      "hi": 1.0896303311318358,
+      "state_changes": 0
+     },
+     "stack/10000/pgs/12/48": {
+      "rounds": 3,
+      "reference_us": 4692.029166666666,
+      "candidate_us": 4461.889583333334,
+      "ratio": 0.954413066984295,
+      "lo": 0.8945615813885575,
+      "hi": 1.018268972625052,
+      "state_changes": 0
+     },
+     "animstack/10000/pgs/12/48": {
+      "rounds": 3,
+      "reference_us": 4092.558333333333,
+      "candidate_us": 4032.5499999999997,
+      "ratio": 1.0255423889469968,
+      "lo": 0.8562668234658636,
+      "hi": 1.2282820759889483,
+      "state_changes": 0
+     }
+    }
+   }
+  },
+  "m218/fem": {
+   "verified_runs": 48,
+   "manifest_sha256": "b7102364913161ebee89db0df2616f3760ac51e178a74887e306facb9560eaf2",
+   "comparisons": {
+    "volume/m217": {
+     "solid/1/pgs/10/48": {
+      "rounds": 3,
+      "reference_us": 1679.6833333333334,
+      "candidate_us": 1714.7875000000001,
+      "ratio": 1.0515923756313774,
+      "lo": 0.9859255747900519,
+      "hi": 1.1216328623197835,
+      "state_changes": 3
+     },
+     "solid/4/pgs/10/48": {
+      "rounds": 3,
+      "reference_us": 6017.264583333334,
+      "candidate_us": 3110.2979166666664,
+      "ratio": 0.5119941802309219,
+      "lo": 0.3816018319494115,
+      "hi": 0.6869412530102451,
+      "state_changes": 3
+     },
+     "solid/8/pgs/10/48": {
+      "rounds": 3,
+      "reference_us": 10680.602083333333,
+      "candidate_us": 5390.095833333334,
+      "ratio": 0.4878201578883661,
+      "lo": 0.4481943916703431,
+      "hi": 0.5309493176729919,
+      "state_changes": 3
+     },
+     "solid/8/tgs/10/48": {
+      "rounds": 3,
+      "reference_us": 10932.525,
+      "candidate_us": 5420.677083333333,
+      "ratio": 0.49610018892672497,
+      "lo": 0.4480808290645402,
+      "hi": 0.5492656268444872,
+      "state_changes": 3
+     }
+    },
+    "sparse/m217": {
+     "solid/1/pgs/10/48": {
+      "rounds": 3,
+      "reference_us": 1679.6833333333334,
+      "candidate_us": 1817.8729166666665,
+      "ratio": 0.9941300909722223,
+      "lo": 0.7931764050693885,
+      "hi": 1.2459960123120166,
+      "state_changes": 3
+     },
+     "solid/4/pgs/10/48": {
+      "rounds": 3,
+      "reference_us": 6017.264583333334,
+      "candidate_us": 3352.1,
+      "ratio": 0.5804657413055752,
+      "lo": 0.48417644749712435,
+      "hi": 0.695904310445485,
+      "state_changes": 3
+     },
+     "solid/8/pgs/10/48": {
+      "rounds": 3,
+      "reference_us": 10680.602083333333,
+      "candidate_us": 4458.127083333334,
+      "ratio": 0.42345859861934004,
+      "lo": 0.31949974340460174,
+      "hi": 0.561243595484129,
+      "state_changes": 3
+     },
+     "solid/8/tgs/10/48": {
+      "rounds": 3,
+      "reference_us": 10932.525,
+      "candidate_us": 5350.287499999999,
+      "ratio": 0.4948325961915027,
+      "lo": 0.47916029145258837,
+      "hi": 0.51101750838185,
+      "state_changes": 3
+     }
+    }
+   }
+  },
+  "m218/pack-time": {
+   "verified_runs": 48,
+   "manifest_sha256": "554eb825874998bf0bd141a910fdf3726c1aeaee3e7405d09af648588927688e",
+   "comparisons": {
+    "compact/candidate": {
+     "stack/10000/pgs/8/48": {
+      "rounds": 6,
+      "reference_us": 4556.732291666666,
+      "candidate_us": 4437.115625,
+      "ratio": 0.9745415850962424,
+      "lo": 0.9170543260623176,
+      "hi": 1.0356325400697783,
+      "state_changes": 0
+     },
+     "stack/50000/pgs/8/48": {
+      "rounds": 6,
+      "reference_us": 23699.972916666666,
+      "candidate_us": 22975.57083333333,
+      "ratio": 0.9682329438143555,
+      "lo": 0.9533812432398101,
+      "hi": 0.983316003052101,
+      "state_changes": 0
+     },
+     "animstack/50000/pgs/8/48": {
+      "rounds": 6,
+      "reference_us": 20165.33645833333,
+      "candidate_us": 19274.330208333333,
+      "ratio": 0.9603066219275522,
+      "lo": 0.9449349747115199,
+      "hi": 0.9759283260728525,
+      "state_changes": 0
+     },
+     "stack/50000/tgs/8/48": {
+      "rounds": 6,
+      "reference_us": 24479.779166666667,
+      "candidate_us": 23672.55416666667,
+      "ratio": 0.9676525760223676,
+      "lo": 0.9552392952113729,
+      "hi": 0.9802271667179798,
+      "state_changes": 0
+     }
+    }
+   }
+  },
+  "m218/taps-time": {
+   "verified_runs": 72,
+   "manifest_sha256": "e51bd7bf067bc06f8f819fe6f4c434a13d51b1038682a0eda687780203285454",
+   "comparisons": {
+    "pairedtap/candidate": {
+     "sdf/8/pgs/12/96": {
+      "rounds": 6,
+      "reference_us": 3037.3999999999996,
+      "candidate_us": 2956.938020833333,
+      "ratio": 0.9581491045406048,
+      "lo": 0.9163448661859676,
+      "hi": 1.001860478962567,
+      "state_changes": 0
+     },
+     "sdf/32/tgs/12/96": {
+      "rounds": 6,
+      "reference_us": 3098.690625,
+      "candidate_us": 3259.825520833333,
+      "ratio": 1.0540573465243286,
+      "lo": 1.0122993044928528,
+      "hi": 1.097537936488578,
+      "state_changes": 0
+     },
+     "dual/8/pgs/12/96": {
+      "rounds": 6,
+      "reference_us": 1314.3942708333334,
+      "candidate_us": 1313.0369791666667,
+      "ratio": 0.9838232366066686,
+      "lo": 0.9216016639194788,
+      "hi": 1.05024567422199,
+      "state_changes": 0
+     },
+     "dual/32/tgs/12/96": {
+      "rounds": 6,
+      "reference_us": 1482.5932291666668,
+      "candidate_us": 1522.2942708333335,
+      "ratio": 1.0258917714506353,
+      "lo": 0.9859650440294949,
+      "hi": 1.0674353346533436,
+      "state_changes": 0
+     }
+    },
+    "fulltap/candidate": {
+     "sdf/8/pgs/12/96": {
+      "rounds": 6,
+      "reference_us": 3037.3999999999996,
+      "candidate_us": 3000.836458333333,
+      "ratio": 0.9819450876957408,
+      "lo": 0.9258360667597262,
+      "hi": 1.0414545186432347,
+      "state_changes": 0
+     },
+     "sdf/32/tgs/12/96": {
+      "rounds": 6,
+      "reference_us": 3098.690625,
+      "candidate_us": 3316.835416666667,
+      "ratio": 1.0948817139366345,
+      "lo": 1.0507277849970706,
+      "hi": 1.1408910896138187,
+      "state_changes": 0
+     },
+     "dual/8/pgs/12/96": {
+      "rounds": 6,
+      "reference_us": 1314.3942708333334,
+      "candidate_us": 1332.2744791666667,
+      "ratio": 1.0090198548362084,
+      "lo": 0.9381907852617659,
+      "hi": 1.0851961919127309,
+      "state_changes": 0
+     },
+     "dual/32/tgs/12/96": {
+      "rounds": 6,
+      "reference_us": 1482.5932291666668,
+      "candidate_us": 1393.2828125,
+      "ratio": 0.9779507118061471,
+      "lo": 0.9085224211551493,
+      "hi": 1.0526846365620146,
+      "state_changes": 0
+     }
+    }
+   }
+  },
+  "m218/trial-direct": {
+   "verified_runs": 24,
+   "manifest_sha256": "b7af1528cee462fc602be4695e8db19e4727b2fbb4df7aed982c58ecc8a1da1d",
+   "comparisons": {
+    "fused/m217": {
+     "direct/10000/pgs/24/512": {
+      "rounds": 4,
+      "reference_us": 182.687109375,
+      "candidate_us": 176.7880859375,
+      "ratio": 0.9787193830577752,
+      "lo": 0.9301901875417686,
+      "hi": 1.029780407923277,
+      "state_changes": 0
+     },
+     "direct/50000/pgs/24/512": {
+      "rounds": 4,
+      "reference_us": 1100.78251953125,
+      "candidate_us": 896.94091796875,
+      "ratio": 0.8800495750325538,
+      "lo": 0.4404272375139086,
+      "hi": 1.7584908210644448,
+      "state_changes": 0
+     }
+    }
+   }
+  },
+  "m218/trial-motion": {
+   "verified_runs": 27,
+   "manifest_sha256": "ede671ec2807ab97d5ad3814defb8cc66dc82dfb11b16beee71372710fea481d",
+   "comparisons": {
+    "chunks/m217": {
+     "animation/50000/pgs/16/64": {
+      "rounds": 3,
+      "reference_us": 9323.1453125,
+      "candidate_us": 8613.1234375,
+      "ratio": 0.9361208461786866,
+      "lo": 0.886539220785106,
+      "hi": 0.9884754313229844,
+      "state_changes": 0
+     },
+     "animstack/50000/pgs/16/64": {
+      "rounds": 3,
+      "reference_us": 23066.746875,
+      "candidate_us": 22012.5078125,
+      "ratio": 0.9461075889306451,
+      "lo": 0.915586431209169,
+      "hi": 0.9776461722461515,
+      "state_changes": 0
+     },
+     "broad/50000/pgs/16/64": {
+      "rounds": 3,
+      "reference_us": 11877.73125,
+      "candidate_us": 10770.7984375,
+      "ratio": 0.9092514560674401,
+      "lo": 0.8637848543540771,
+      "hi": 0.9571112600474802,
+      "state_changes": 0
+     }
+    },
+    "tasks/m217": {
+     "animation/50000/pgs/16/64": {
+      "rounds": 3,
+      "reference_us": 9323.1453125,
+      "candidate_us": 8924.053125,
+      "ratio": 1.0193443915416744,
+      "lo": 0.7736133016057144,
+      "hi": 1.3431296830222332,
+      "state_changes": 0
+     },
+     "animstack/50000/pgs/16/64": {
+      "rounds": 3,
+      "reference_us": 23066.746875,
+      "candidate_us": 22132.684375,
+      "ratio": 0.9456817988198698,
+      "lo": 0.9158557422906326,
+      "hi": 0.97647918042467,
+      "state_changes": 0
+     },
+     "broad/50000/pgs/16/64": {
+      "rounds": 3,
+      "reference_us": 11877.73125,
+      "candidate_us": 10987.2265625,
+      "ratio": 0.9262745969101529,
+      "lo": 0.8820449831566171,
+      "hi": 0.9727220779722084,
+      "state_changes": 0
+     }
+    }
+   }
+  },
+  "m218/trial-primary": {
+   "verified_runs": 45,
+   "manifest_sha256": "e17075dbd314958fc839c1f269cf2c45f15d4242375841bf80384fe488692cb9",
+   "comparisons": {
+    "fused/m217": {
+     "stack/50000/pgs/8/40": {
+      "rounds": 3,
+      "reference_us": 25628.3125,
+      "candidate_us": 25230.535,
+      "ratio": 0.9897070521235106,
+      "lo": 0.9386754860452722,
+      "hi": 1.043512975021665,
+      "state_changes": 0
+     },
+     "stack/10000/pgs/8/40": {
+      "rounds": 3,
+      "reference_us": 4724.405000000001,
+      "candidate_us": 4656.282499999999,
+      "ratio": 0.984843064542144,
+      "lo": 0.9275297128270766,
+      "hi": 1.0456978880175098,
+      "state_changes": 0
+     },
+     "stack/50000/tgs/8/40": {
+      "rounds": 3,
+      "reference_us": 25641.215,
+      "candidate_us": 25950.9575,
+      "ratio": 1.0120657778675244,
+      "lo": 0.9715748833135195,
+      "hi": 1.054244151760427,
+      "state_changes": 0
+     }
+    },
+    "tiled/m217": {
+     "stack/50000/pgs/8/40": {
+      "rounds": 3,
+      "reference_us": 25628.3125,
+      "candidate_us": 24908.517499999998,
+      "ratio": 0.9747308849692485,
+      "lo": 0.8703771373557525,
+      "hi": 1.0915961108530319,
+      "state_changes": 0
+     },
+     "stack/10000/pgs/8/40": {
+      "rounds": 3,
+      "reference_us": 4724.405000000001,
+      "candidate_us": 4569.5824999999995,
+      "ratio": 0.9636812618312464,
+      "lo": 0.9044966587710738,
+      "hi": 1.0267385350725884,
+      "state_changes": 0
+     },
+     "stack/50000/tgs/8/40": {
+      "rounds": 3,
+      "reference_us": 25641.215,
+      "candidate_us": 24959.8125,
+      "ratio": 0.9725758527962232,
+      "lo": 0.8934825946368301,
+      "hi": 1.0586706390478462,
+      "state_changes": 0
+     }
+    },
+    "tasks/m217": {
+     "stack/50000/pgs/8/40": {
+      "rounds": 3,
+      "reference_us": 25628.3125,
+      "candidate_us": 24317.907499999998,
+      "ratio": 0.9605728251410997,
+      "lo": 0.923913296485493,
+      "hi": 0.9986869502900823,
+      "state_changes": 0
+     },
+     "stack/10000/pgs/8/40": {
+      "rounds": 3,
+      "reference_us": 4724.405000000001,
+      "candidate_us": 4379.54,
+      "ratio": 0.9448744652336445,
+      "lo": 0.8322331358980917,
+      "hi": 1.0727616055411293,
+      "state_changes": 0
+     },
+     "stack/50000/tgs/8/40": {
+      "rounds": 3,
+      "reference_us": 25641.215,
+      "candidate_us": 24850.66,
+      "ratio": 0.9702228114893791,
+      "lo": 0.9177424939699899,
+      "hi": 1.0257041709622925,
+      "state_changes": 0
+     }
+    },
+    "chunks/m217": {
+     "stack/50000/pgs/8/40": {
+      "rounds": 3,
+      "reference_us": 25628.3125,
+      "candidate_us": 24228.2475,
+      "ratio": 0.9629131853364643,
+      "lo": 0.8749216124856826,
+      "hi": 1.0597541417003102,
+      "state_changes": 0
+     },
+     "stack/10000/pgs/8/40": {
+      "rounds": 3,
+      "reference_us": 4724.405000000001,
+      "candidate_us": 4442.045,
+      "ratio": 0.9363087055030631,
+      "lo": 0.9243318717148706,
+      "hi": 0.9484407265697424,
+      "state_changes": 0
+     },
+     "stack/50000/tgs/8/40": {
+      "rounds": 3,
+      "reference_us": 25641.215,
+      "candidate_us": 25160.677499999998,
+      "ratio": 0.9865480748863827,
+      "lo": 0.9078583723654755,
+      "hi": 1.0720583008185518,
+      "state_changes": 0
+     }
+    }
+   }
+  },
+  "m218/wave": {
+   "verified_runs": 18,
+   "manifest_sha256": "4f0c770203dd65c2625ef0e7403c821aa577e2eccb09335ec93c3aecaa0683f9",
+   "comparisons": {
+    "wave/volume": {
+     "solid/4/pgs/12/64": {
+      "rounds": 3,
+      "reference_us": 3424.790625,
+      "candidate_us": 3001.3546875,
+      "ratio": 0.8667433033903195,
+      "lo": 0.6987126821198196,
+      "hi": 1.0751829374168071,
+      "state_changes": 3
+     },
+     "solid/8/pgs/12/64": {
+      "rounds": 3,
+      "reference_us": 5095.4515625,
+      "candidate_us": 4086.29375,
+      "ratio": 0.8161460260071817,
+      "lo": 0.7748773365594245,
+      "hi": 0.859612617817521,
+      "state_changes": 3
+     },
+     "solid/8/tgs/12/64": {
+      "rounds": 3,
+      "reference_us": 5162.8703125,
+      "candidate_us": 3984.871875,
+      "ratio": 0.773237214598645,
+      "lo": 0.691875241994502,
+      "hi": 0.864167054621998,
+      "state_changes": 3
+     }
+    }
+   }
+  }
+ }
+}

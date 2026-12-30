@@ -218,6 +218,7 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
 {
     drivers.clear();
     movingMask.clear();
+    directPrimitives=false;
     const auto type=PxActorTypeFlag::eRIGID_STATIC|PxActorTypeFlag::eRIGID_DYNAMIC;
     const PxU32 n=scene.getNbActors(type),trees=scene.getNbArticulations();
     planes.clear();
@@ -290,7 +291,16 @@ bool SurfacePins::capture(NpScene& scene,SceneSurfaces& manager,NpDeformableSurf
             // Match Sc::ShapeSimBase::getAbsPoseAligned. Converting to actor
             // space first changes the contact point for offset mass frames.
             PX_ALIGN(16, PxTransform) t;
-            if(body && !driverCore(body).getCore().hasIdtBody2Actor())
+            if((ball || capsule || box) && rigid.getType()==PxActorType::eRIGID_DYNAMIC &&
+               (scene.getFlagsFast()&PxSceneFlag::eENABLE_DIRECT_GPU_API) &&
+               !(driverCore(body).getCore().mFlags&PxRigidBodyFlag::eKINEMATIC) && !driverCore(body).isSleeping())
+            {
+                // Device-owned motion does not publish body2World to SceneWrite.
+                // Upload shape2Body and compose it on the island before contact generation.
+                t=driverCore(body).getBody2Actor().transformInv(shape->getLocalPose());
+                directPrimitives=true;
+            }
+            else if(body && !driverCore(body).getCore().hasIdtBody2Actor())
             {
                 const auto& local=static_cast<const NpShape*>(shape)->getCore().getShape2Actor();
                 Cm::getDynamicGlobalPoseAligned(driverCore(body).getBody2World(),local,driverCore(body).getBody2Actor(),t);
@@ -513,7 +523,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
                 PxMemCopy(&motion.angular.x,&tag,sizeof(tag));
                 dynamic=true;
                 const auto& previous=driverCore(body).getSim()->getLowLevelBody().getLastCCDTransform();
-                if(!(previous==c.body2World))
+                if(!(previous==c.body2World) && (!directPrimitives || id.isArticulation()))
                 {
                     // Initial shape transforms come from ShapeSimBase. Once
                     // integrated, round shape centers follow getAbsPose in
@@ -530,6 +540,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
         }
         if(!motions.pushBack(motion)) return false;
     }
+    if(directPrimitives && !dynamic) return invalid("Direct surface contact has no active solver island.");
     const PxU64 motionBegin=16ull*p.first+total*sizeof(Pin)+sizeof(Primitive)*(PxU64(p.planes)+p.faceShapes)+
                       16ull*(PxU64(p.hulls)+p.hullWords+p.terrain);
     const PxU64 bytes=motionBegin+sizeof(Motion)*motions.size()+
@@ -712,6 +723,7 @@ bool SurfacePins::prepare(VkCommandBuffer target,NpDeformableSurface& actor,cons
     vkCmdFillBuffer(target,delta.handle,0,clearBytes,0);
     if(p.count) dispatch(target,0,p.count);
     if(updateCenters && !roundShapes.empty()) dispatch(target,9,roundShapes.size());
+    if(directPrimitives) dispatch(target,11,roundShapes.size()+p.boxes);
     if(p.planes || p.faceShapes)
     {
         if(p.boxes)
@@ -761,7 +773,7 @@ void SurfacePins::dispatch(VkCommandBuffer target,PxU32 stage,PxU32 count)
     const bool indirect=stage==6 || stage==7 || stage==10;
     p.row=indirect?65535u*128:width*128;
     barrier(target);
-    const bool dynamic=(indirect && p.nodes) || (exchangePins && (stage==1 || stage==2));
+    const bool dynamic=stage==11 || (indirect && p.nodes) || (exchangePins && (stage==1 || stage==2));
     ComputePass& pass=dynamic?dynamicPass:*this;
     pass.bind(target);
     vkCmdPushConstants(target,pass.pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(p),&p);

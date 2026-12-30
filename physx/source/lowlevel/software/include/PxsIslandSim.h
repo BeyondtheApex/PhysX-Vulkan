@@ -471,7 +471,17 @@ class IslandSim
 	// Only an exhaustive scan may prove that no node can sleep.
 	// Any later set of eREADY_FOR_SLEEPING invalidates this proof.
 	std::atomic<bool> mMaySleep{true};
+	// Single consumer, the Vulkan rigid solver on the accurate graph.
+	// Writers may coalesce. Only consume after island tasks have joined.
+	mutable std::atomic<bool> mSlotLayoutDirty{true};
 #endif
+
+	PX_FORCE_INLINE void invalidateSlotLayout()
+	{
+#if defined(DISABLE_CUDA_PHYSX)
+		mSlotLayoutDirty.store(true, std::memory_order_relaxed);
+#endif
+	}
 
 	HandleManager<IslandId>							mIslandHandles;								//! Handle manager for islands
 
@@ -537,6 +547,15 @@ public:
 
 	IslandSim(const CPUExternalData& cpuData, GPUExternalData* gpuData, PxU64 contextID);
 	~IslandSim() {}
+
+	bool consumeSlotLayout() const
+	{
+#if defined(DISABLE_CUDA_PHYSX)
+		return !mSlotLayoutDirty.exchange(false, std::memory_order_relaxed);
+#else
+		return false;
+#endif
+	}
 
 	void addNode(bool isActive, bool isKinematic, Node::NodeType type, PxNodeIndex nodeIndex, void* object);
 
@@ -778,6 +797,7 @@ private:
 
 	PX_FORCE_INLINE void markActive(PxNodeIndex nodeIndex)
 	{
+		invalidateSlotLayout();
 		const PxU32 index = nodeIndex.index();
 		const Node& node = mNodes[index];
 		PX_ASSERT(!node.isKinematic());
@@ -788,6 +808,7 @@ private:
 
 	PX_FORCE_INLINE void markInactive(PxNodeIndex nodeIndex)
 	{
+		invalidateSlotLayout();
 		const PxU32 index = nodeIndex.index();
 		const Node& node = mNodes[index];
 

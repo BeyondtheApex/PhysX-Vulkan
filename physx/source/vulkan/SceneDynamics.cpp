@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "SceneDynamics.h"
 #include <atomic>
+#if defined(PX_VK_POSE_PROOF)
+#include <cstdio>
+#endif
 #include "PxVulkanDevice.h"
 #include "ConvexCoreShape.h"
 #include "PxsVulkanContactCount.h"
@@ -182,7 +185,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
     SceneReadQueue<SceneWrite> writer;
     ScenePoses scenePoses;
     // A retained simple-primitive input is immutable until the next upload.
-    // Never retain manager pointers; SDK pool addresses can be reused.
+    // Pool addresses alone never establish registration identity.
     struct PrimitiveOrder
     {
         struct Key
@@ -196,7 +199,8 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
         PxArray<Key> keys;
         PxArray<PxU8> used;
         PxU32 pairs=0,host=0,shapes=0,points=0,pcm=0;
-        bool denseOwners=false;
+        PxU32 flags=0,edges=0,endpoints=0;
+        bool compactOwners=false;
         std::atomic<bool> dirty{true};
         static Key key(const PxcNpWorkUnit& u,const ScenePoses& poses)
         {
@@ -272,6 +276,26 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
         VkDeviceSize capacity=PxMax<VkDeviceSize>(bytes,256);
         if(capacity<np.ctx.properties.limits.maxStorageBufferRange/2)
             capacity+=capacity/2;
+        // Device-owned scenes can grow several small solver buffers on the
+        // same first contact. Give the affected buffers a small floor on
+        // demand. Two alternating histories plus all other floors total
+        // 196 KiB. Keep the existing growth policy above those capacities.
+        if(sceneBodies.deviceMotion())
+        {
+            VkDeviceSize minimum=0;
+            switch(id)
+            {
+                case Cache: case OldCache: minimum=49152; break;
+                case Rows: minimum=32768; break;
+                case Velocities: minimum=16384; break;
+                case JointInput: case Source: minimum=8192; break;
+                case Changes: case DeviceChanges: case Reports: case DeviceReports:
+                case Contacts: case Impulses:
+                case SourceUpload: case Status: case StatusReadback: minimum=4096; break;
+                default: break;
+            }
+            capacity=PxMax(capacity,minimum);
+        }
         // Host consumption of contact reports, partition inputs and writeback
         // is field-by-field. Avoid repeated uncached loads on discrete GPUs.
         const bool readback=id==Input || id==SourceUpload || id==Changes || id==Reports ||
@@ -325,6 +349,7 @@ class SceneDynamics final : public Dy::Context,public PxsBatchNphase
         float reportThreshold;
     };
     PxArray<BodySample> bodySamples;
+    PxU32 boundPosition=0,boundVelocity=0;
     // Samples cache shape/iteration metadata, never lagged ordinary motion.
     // Ordinary reuse requires the committed SDK state to match mirror and
     // device after transient flags have been consumed by ScAfterIntegration.
@@ -368,10 +393,10 @@ public:
     {
         writer.visit([](SceneWrite& pass){ pass.abandon(); });
         articulations.writer.visit([](SceneArticulationWrite& pass){ pass.abandon(); });
-        reader.wait();
-        writer.wait();
-        d6Reader.wait();
-        contactReader.wait();
+        reader.retireAll();
+        writer.retireAll();
+        d6Reader.retireAll();
+        contactReader.retireAll();
         if(!bp) localShapes.destroy(np.device);
         for(PxU32 i=0;i<Count;++i) buffers[i].destroy(np.device);
     }
@@ -398,11 +423,11 @@ public:
     void setSimulationController(PxsSimulationController* c) override { mSimulationController=c; }
     PxSolverType::Enum getSolverType() const override { return pgs ? PxSolverType::ePGS : PxSolverType::eTGS; }
     void mergeResults() override {}
-    bool read(const NpScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& request)
+    bool read(const NpScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& request,SceneReadBatch* batch=nullptr)
     {
         if(&context!=&np.ctx || failed()) return false;
         sceneBodies.restoreMotion();
-        return reader.submit(scene,sceneBodies,request,reportsReady,mIslandManager.getAccurateIslandSim().getNbNodes());
+        return reader.submit(scene,sceneBodies,request,reportsReady,mIslandManager.getAccurateIslandSim().getNbNodes(),batch);
     }
     // PxvSimStats is reset at beginUpdate. The public demand counters
     // instead describe the entire lifetime of this scene.
@@ -452,10 +477,11 @@ public:
     }
     bool predictParticles(float dt,const PxVec3& gravity)
     {
-        if(!particles.needsPrediction) return true;
+        if(!particles.needsPrediction) return !surfaces.hasSweep();
         if(!ready) ready=np.init() && solver.init() && sceneBodies.init();
         if(!ready || !reserve(ParticleLeaves,64ull*particles.systems.size(),true) || !reserve(ParticleStatus,4,true) ||
-           !particles.predict(solver,buffers[ParticleLeaves],buffers[ParticleStatus],gravity,dt,!pgs,substeps))
+           !particles.predict(solver,buffers[ParticleLeaves],buffers[ParticleStatus],gravity,dt,!pgs,substeps,
+                              surfaces.hasSweep()?&surfaces:nullptr))
         {
             particles.cancel();
             PxGetFoundation().error(PxErrorCode::eINVALID_OPERATION,PX_FL,"Vulkan particle prediction failed before broad phase.");
@@ -513,23 +539,40 @@ public:
     {
         if(!d6Reader.setOwner(id,live)) fail("D6 identity table",id);
     }
-    bool getContacts(PxVulkanContext& context,const PxVulkanContactRead& request)
+    bool getContacts(PxVulkanContext& context,const PxVulkanContactRead& request,SceneReadBatch* batch=nullptr)
     {
         // A frame without a solve still has contacts but zero impulses.
         // The buffers are pinned until nextFrame() retires every read.
         const bool resident=deviceForceWord!=PX_MAX_U32 && !femOverflow;
         return &context==&np.ctx && !failed() &&
                contactReader.submit(request,buffers[deviceContacts?DeviceReports:Reports],
-                                    buffers[resident?OldCache:Impulses],modify.reports(),resident?deviceForceWord:0);
+                                    buffers[resident?OldCache:Impulses],modify.reports(),resident?deviceForceWord:0,batch);
     }
     bool getD6(PxVulkanContext& context,const PxVulkanD6Read& request)
     {
         return &context==&np.ctx && !failed() &&
                d6Reader.submit(request,buffers[JointInput],buffers[Status],buffers[LinkJointInput],buffers[LinkInput]);
     }
+    bool readContactBatch(PxVulkanContext& context,const PxVulkanContactRead& contacts,SceneReadBatch& batch)
+    {
+        if(!batch.joints) return getContacts(context,contacts,&batch);
+        SceneD6Read::Deferred deferred;
+        if(!d6Reader.submit(*batch.joints,buffers[JointInput],buffers[Status],buffers[LinkJointInput],buffers[LinkInput],
+                            &deferred)) return false;
+        batch.commands[2]=deferred.command;
+        if(!getContacts(context,contacts,&batch)) return false;
+        d6Reader.commit(deferred);
+        return true;
+    }
     bool write(NpScene& scene,PxVulkanContext& context,const PxVulkanRigidWrite& request,bool asynchronous)
     {
         if(&context!=&np.ctx || failed() || (!asynchronous && (!reader.wait() || !writer.wait()))) return false;
+        // Even queued writes may replace velocity without touching CPU poses.
+        // External forces and torques affect the next solve, not this CCD input.
+        if(request.offsets[PxRigidDynamicGPUAPIWriteType::eGLOBAL_POSE]!=VK_WHOLE_SIZE ||
+           request.offsets[PxRigidDynamicGPUAPIWriteType::eLINEAR_VELOCITY]!=VK_WHOLE_SIZE ||
+           request.offsets[PxRigidDynamicGPUAPIWriteType::eANGULAR_VELOCITY]!=VK_WHOLE_SIZE)
+            sceneShapes.discardDistances();
         sceneBodies.restoreMotion();
         // Even a force-only write can mutate a shared row independently
         // of the SDK's ordinary property setters. Wait before resampling.
@@ -540,13 +583,15 @@ public:
     }
     void registerBody(PxU32 node)
     {
+        sceneShapes.discardDistances();
         invalidateBodySamples();
         if(!sceneBodies.registerBody(node)) fail("Direct insertion");
     }
     void invalidateBodySamples() { bodySamplesValid.store(false,std::memory_order_relaxed); }
-    void queueDirectTarget(PxU32 node) { sceneBodies.queueTarget(node); }
+    void queueDirectTarget(PxU32 node) { sceneShapes.discardDistances(); sceneBodies.queueTarget(node); }
     void retire(PxU32 node)
     {
+        sceneShapes.discardDistances();
         invalidateBodySamples();
         sceneBodies.discardMass(node);
         sceneBodies.forgetTransition(node);
@@ -565,6 +610,7 @@ public:
     }
     void preserveDirectMassFrame(const Sc::BodySim& body,PxQuat& actor)
     {
+        sceneShapes.discardDistances();
         if(body.isArticulationLink())
         {
             if(auto* tree=body.getArticulation()) articulations.reader.rememberFrame(*tree,body.getBodyCore().getCore());
@@ -584,6 +630,7 @@ public:
     }
     void invalidateDirectVelocity(Sc::BodySim& body,PxU32 mask,bool reset)
     {
+        sceneShapes.discardDistances();
         const PxU32 node=body.getNodeIndex().index();
         const auto* v=sceneBodies.readKinematic(node);
         // On dynamic -> kinematic the body is explicitly put to sleep.
@@ -1083,16 +1130,17 @@ bool SceneDynamics::collide(PxU32 existingSize)
     routeProof=RouteProof::Empty;
     // Only appendContactManagers extends the live list. Refresh and
     // removal shrink it. An empty append with unchanged length proves
-    // the previous dense owner list survived. Owners are immutable for
+    // the previous compact owner list survived. Owners are immutable for
     // that registration. Invalidated body and shape samples also prevent
     // reuse. Never reuse counts, flags, locations or solver writeback.
-    const bool keepOwners=owners && order.denseOwners && bodySamplesValid.load(std::memory_order_relaxed);
-    order.denseOwners=false;
+    const bool keepOwners=owners && order.compactOwners && contactReader.canReuseOwners() &&
+                          bodySamplesValid.load(std::memory_order_relaxed);
+    order.compactOwners=false;
     if(!contactReader.nextFrame(bucket.count)) return false;
     deviceForceWord=PX_MAX_U32;
     deviceContacts=false;
     coreMeshSlots.clear();
-    if(!primitives.reset(bucket.count) || !meshes.reset(bucket.count) || !sdfPairs.reset(bucket.count) ||
+    if(!meshes.reset(bucket.count) || !sdfPairs.reset(bucket.count) ||
        !firstSolver.resize(bucket.count) || !sdfIndices.resize(bucket.count)) return false;
     geometryCache.begin();
     // Collect poses in manager order during classification. Convex hull
@@ -1101,8 +1149,71 @@ bool SceneDynamics::collide(PxU32 existingSize)
     PxU64 instances=0;
     bool hasHulls=false;
     const PxU32 poseLimit=PxMin(bounds.size(),ll.getTransformCache().getTotalSize());
-    PxU32 candidates=0,combinedFlags=0;
-    if(retained)
+    // Seed refers to one manager per primitive and at most one lane
+    // per manager. The previous compact classification also proved identity remap, ownership, both
+    // endpoints and history. While this registration survives, a change
+    // to a seeded edge binding requires unregister/refresh of that pair.
+    // Partition membership is still validated independently in solve().
+    const auto& islands=mIslandManager.getAccurateIslandSim();
+    const bool registered=routed && keepOwners && islands.mGpuData &&
+        !islands.mGpuData->getNbDestroyedPartitionEdges() &&
+        order.edges==mIslandManager.getNbEdgeHandles() &&
+        order.endpoints==islands.mCpuData.mEdgeNodeIndices.size() &&
+        primitives.size()==bucket.count && primitives.managers.size()==bucket.count &&
+        order.keys.size()>=bucket.count && order.shapes==scenePoses.count() &&
+        !std::memcmp(primitives.managers.begin(),bucket.managers,size_t(bucket.count)*sizeof(PxsContactManager*)) &&
+        scenePoses.refreshRegistered(sceneShapes.output(),ll.getTransformCache(),ll.getContactDistances(),poseLimit);
+    PxU32 candidates=0,combinedFlags=registered ? order.flags : 0;
+#if PX_CHECKED || PX_DEBUG || defined(PX_VK_POSE_PROOF)
+    if(registered)
+    {
+        // Independent legacy walk before recording NP, including the
+        // case where the current solve will not be able to replay.
+        ScenePoses::Cursor proof;
+        PxU32 flags=0;
+        const auto& ends=islands.mCpuData.mEdgeNodeIndices;
+        for(PxU32 i=0;i<bucket.count;++i)
+        {
+            using F=PxcNpWorkUnitFlag;
+            const auto* cm=bucket.managers[i];
+            if(!cm) { fail("registered manager",i); return false; }
+            const auto& u=cm->getWorkUnit();
+            const auto& k=order.keys[i];
+            const auto& key=routeKeys[i];
+            const auto current=RouteKey::make(u,key.uid);
+            const auto old=History::read(bucket.outputs[i]);
+            const PxU32 a=u.mTransformCache0,b=u.mTransformCache1,e=u.mEdgeIndex;
+            if(!(u.mFlags&F::eDETECT_DISCRETE_CONTACT) ||
+               (u.mFlags&(F::eMODIFIABLE_CONTACT|F::eARTICULATION_BODY0|F::eARTICULATION_BODY1)) ||
+               a>=poseLimit || b>=poseLimit || a!=(k.first>>2) || b!=(k.second>>2) ||
+               PxU32(u.getGeomType0())!=(k.first&3u) || PxU32(u.getGeomType1())!=(k.second&3u) ||
+               firstSolver[i]!=i || primitives.slots[i]!=i || old.contact!=i+1 ||
+               old.friction!=(key.uid==PX_MAX_U32 ? 0u : i+1) ||
+               std::memcmp(&key,&current,sizeof(key)) || PxsContactManagerBase::computeIndexFromId(u.mNpIndex)!=i ||
+               e>=mIslandManager.getNbEdgeHandles() || PxU64(e)*2+1>=ends.size() ||
+               mIslandManager.getContactManager(e)!=cm ||
+               ((u.mFlags&F::eDYNAMIC_BODY0) && !ends[2*e].isValid()) ||
+               ((u.mFlags&F::eDYNAMIC_BODY1) && !ends[2*e+1].isValid()) ||
+               !scenePoses.refreshOne(proof,sceneShapes.output(),ll.getTransformCache(),ll.getContactDistances(),a,k.range0) ||
+               !scenePoses.refreshOne(proof,sceneShapes.output(),ll.getTransformCache(),ll.getContactDistances(),b,k.range1))
+            {
+                fail("registered primitive order",i);
+                return false;
+            }
+            flags|=u.mFlags;
+        }
+        if(!scenePoses.finishRefresh(proof) || flags!=combinedFlags)
+        {
+            fail("registered pose table");
+            return false;
+        }
+#if defined(PX_VK_POSE_PROOF)
+        std::fprintf(stderr,"pose verified %u shapes %u\n",bucket.count,scenePoses.count());
+#endif
+    }
+#endif
+    if(!registered && !primitives.reset(bucket.count)) return false;
+    if(retained && !registered)
     {
         ScenePoses::Cursor cursor;
         auto& transforms=ll.getTransformCache();
@@ -1139,8 +1250,10 @@ bool SceneDynamics::collide(PxU32 existingSize)
                 // partition update certifies no graph writes. NP identity
                 // also excludes a new/pending manager. The graph owner is
                 // checked immediately below for every dense manager.
-                routed &= old.friction==i+1 && PxsContactManagerBase::computeIndexFromId(u.mNpIndex)==i &&
-                          edge<mIslandManager.getNbEdgeHandles();
+                if(routed)
+                    routed=old.friction==(routeKeys[i].uid==PX_MAX_U32 ? 0u : i+1) &&
+                           PxsContactManagerBase::computeIndexFromId(u.mNpIndex)==i &&
+                           edge<mIslandManager.getNbEdgeHandles();
                 owners=!(u.mFlags&(Flags::eARTICULATION_BODY0|Flags::eARTICULATION_BODY1)) &&
                        PxU64(edge)*2+1<ends.size() && mIslandManager.getContactManager(edge)==cm;
                 if(owners)
@@ -1524,9 +1637,14 @@ bool SceneDynamics::collide(PxU32 existingSize)
     // mapping between classification and capture. Do not grow the impulse
     // allocation until the normal point in the transaction.
     const auto& impulse=buffers[Impulses];
-    const bool dense=owners && retained && deviceContacts && header.active==n &&
+    const bool compact=owners && retained && deviceContacts &&
         impulse.mapped && impulse.handle && impulse.size>=impulseBytes(0,0) &&
         solverSlots()==n && PxU64(n)*pointLimit==forceSlots();
+    const bool dense=compact && header.active==n;
+    // A seed owns one lane for each previously touching manager. A
+    // change in count invalidates replay, but equal counts alone do
+    // not establish that the same managers are still touching.
+    routed=routed && compact && laneIds[historyIndex].size()==header.active;
     if(!ContactEvents::bindReports(header,packets[0].bytes,static_cast<PxU8*>(buffers[Reports].mapped),
            buffers[Reports].size,dense ? static_cast<PxReal*>(impulse.mapped) : nullptr,dense ? forceSlots() : 0,
            bucket.outputs,n,pointLimit,dense ? nullptr : primitives.slots.begin(),deviceContacts,
@@ -1577,7 +1695,29 @@ bool SceneDynamics::collide(PxU32 existingSize)
         }
     }
     thread->mMaxPatches=0;
-    if(dense)
+    if(compact && !dense)
+    {
+        // The retained inputs have identity slots; bindReports verified
+        // all active offsets and empty sentinels. Materializing an empty
+        // entry on later Direct access breaks ownership for the next pass.
+        thread->mMaxPatches=header.active ? 1 : 0;
+        for(PxU32 i=0;i<n;++i)
+        {
+            auto& out=bucket.outputs[i];
+            const bool touching=locations[i].count!=0;
+            if(routed && touching!=(routeKeys[i].uid!=PX_MAX_U32)) routed=false;
+            out.contactForces=touching ? forces+locations[i].firstPoint : NULL;
+            out.frictionPatches=touching ? reinterpret_cast<PxU8*>(forces+forceCount+13*i) : NULL;
+            if(!touching) History{i+1,0}.write(out);
+#if PX_ENABLE_SIM_STATS
+            const PxU32 a=order.keys[i].first&3u,b=order.keys[i].second&3u;
+            ++thread->mDiscreteContactPairs[PxMin(a,b)][PxMax(a,b)];
+            thread->mNbDiscreteContactPairsWithContacts+=PxU32(touching);
+#endif
+        }
+        contactReader.commitDense(locations,forceCount);
+    }
+    else if(dense)
     {
         // bindReports proved one patch for every manager. History.contact
         // was checked against i+1 during classification; no empty patch
@@ -1638,15 +1778,17 @@ bool SceneDynamics::collide(PxU32 existingSize)
         order.shapes=stream.shapes;
         order.points=pointLimit;
         order.pcm=stream.pcmPairs;
-        order.denseOwners=dense;
+        order.flags=combinedFlags;
+        order.edges=mIslandManager.getNbEdgeHandles();
+        order.endpoints=islands.mCpuData.mEdgeNodeIndices.size();
+        order.compactOwners=compact;
         order.pairs=n;
     }
     previousPairs=n;
     previousPcmPairs=stream.pcmPairs;
-    // dense requires all owners, no modification, firstSolver[i] and
-    // primitives.slots[i] equal to i, and a validated single patch per
-    // output. bindReports and commitDense do not rewrite history.
-    if(ok && dense && routed) routeProof=RouteProof::Dense;
+    // The identity proof now covers the exact active set, including
+    // every empty slot. Owner continuity alone is never a route proof.
+    if(ok && routed) routeProof=RouteProof::Dense;
     return ok;
 }
 
@@ -1872,6 +2014,7 @@ bool SceneDynamics::schedule(PxLightCpuTask& postPartitioning,PxBaseTask& postSo
         next->removeReference();
     else
     {
+        sceneShapes.bindSlots(false);
         sceneBodies.restoreMotion(); // sampleRange compares the full expanded record
         bodySamplesValid.store(reusable,std::memory_order_relaxed);
         launchRanges(next,false);
@@ -1918,6 +2061,8 @@ bool SceneDynamics::solve()
     const IG::IslandSim& sim=mIslandManager.getAccurateIslandSim();
     // schedule() waits for pending Direct writes and excludes active links.
     // Here the old list can be retained until the first nonmatching slot.
+    const bool sameGraph=sim.consumeSlotLayout();
+    const bool priorSlots=sceneShapes.slotsBound();
     bool retainedIds=sceneShapes.begin(bodyBlock && (sceneBodies.deviceMotion() || (stableMirror && !reportAccelerations)) &&
         !sim.getNbActiveNodes(IG::Node::eARTICULATION_TYPE) ? bodySamples.size() : 0);
     for(PxU32 t=IG::Node::eARTICULATION_TYPE+1;t<IG::Node::eTYPE_COUNT;++t)
@@ -2107,6 +2252,10 @@ bool SceneDynamics::solve()
        !reserve(Velocities,(output+3*PxU64(total))*16) || !reserve(Refs,spans*4) ||
        !reserve(Active,(PxU64(total)+p.articulations)*((p.slabs+31)/32)*4) || !reserve(Bodies,PxU64(total)*sizeof(TgsBodyData)) ||
        (solving && (forceOffset+forceBytes>limit || !reserve(Cache,forceOffset+forceBytes)))) return false;
+    // The first publication swaps the two contact history buffers. Never
+    // replace a live history, including when a scene later changes size.
+    if(solving && sceneBodies.deviceMotion() && !buffers[OldCache].handle &&
+       forceOffset+forceBytes<=32768 && !reserve(OldCache,forceOffset+forceBytes)) return false;
     FrameStream frame={sceneBodies.scene(),buffers[Source],capacity,mDt,substeps,mEnableStabilization,true,
                              reportAccelerations,pgs,frictionEveryIteration,nullptr,true,
                              pgs && !entries && !trees && !mixed && !particles.systems.size() &&
@@ -2119,10 +2268,23 @@ bool SceneDynamics::solve()
         // exact mapped count proves that no previous entry is left over.
         const auto* active=sim.getActiveNodes(IG::Node::eRIGID_BODY_TYPE);
         const auto* inverse=partition.solverIndices();
-        PxU32 positionMax=pos,velocityMax=vel;
+        PxU32 positionMax=0,velocityMax=0;
         retainedSlots=partition.nodeCount()==capacity && partition.mappedCount()==n &&
                       bodySamplesValid.load(std::memory_order_relaxed);
-        for(PxU32 i=1;retainedSlots && i<total;++i)
+        // Only a prior full check can seed this proof. Shape writes,
+        // resampling and every begin() consume it. The island tracker
+        // covers activation order, reuse, kinematics, merges and splits.
+        // The unchanged partition preserves the inverse and interactions.
+        // Always check residency afresh (including queued Direct edits).
+        const bool reuse=retainedSlots && sameGraph && samePartition && priorSlots;
+        if(reuse)
+        {
+            positionMax=boundPosition;
+            velocityMax=boundVelocity;
+            for(PxU32 i=1;i<total;++i)
+                if(!sceneBodies.canStageUnchanged(slots[i].node)) { retainedSlots=false; break; }
+        }
+        for(PxU32 i=1;!reuse && retainedSlots && i<total;++i)
         {
             const PxNodeIndex id=active[i-1];
             const PxU32 node=id.index();
@@ -2141,7 +2303,13 @@ bool SceneDynamics::solve()
             positionMax=PxMax(positionMax,sample.iterations&255u);
             velocityMax=PxMax(velocityMax,sample.iterations>>8);
         }
-        if(retainedSlots) { pos=positionMax; vel=velocityMax; }
+        if(retainedSlots)
+        {
+            boundPosition=positionMax;
+            boundVelocity=velocityMax;
+            pos=PxMax(pos,positionMax);
+            vel=PxMax(vel,velocityMax);
+        }
         else PxMemZero(slots,size_t(total)*sizeof(TgsBodySlot));
     }
     if(!retainedSlots && !partition.gather(slots,total,start,n)) return false;
@@ -2277,9 +2445,45 @@ bool SceneDynamics::solve()
     // writeback and the CPU owner commit independent of route replay.
     bool saveRoutes=packed && retainedSlots && deviceContacts &&
                     (sceneBodies.deviceMotion() || (stableMirror && !reportAccelerations)) &&
-                    entries==bucket.count && entries==primitives.size() && previous.size()==entries &&
+                    entries<=bucket.count && bucket.count==primitives.size() && previous.size()==bucket.count &&
                     indexCount==entries && inputManifoldBytes<=buffers[Source].size-sourceBytes;
-    bool replay=saveRoutes && samePartition && priorRouteOffset==sourceBytes && routeKeys.size()==entries;
+    bool replay=saveRoutes && samePartition && priorRouteOffset==sourceBytes && routeKeys.size()==bucket.count;
+    // Keys and Lanes follow the registered manager order. Packets and
+    // lane IDs follow the order of live patches, with no hole padding.
+    // A missing partition on a touching row is never an empty row.
+    const PxU32 routeEdgeLimit=PxMin(mIslandManager.getNbEdgeHandles(),graph.mFirstPartitionEdges.size());
+    const auto routeIdentity=[&](PxU32 i,PxU32 ordinal,bool compare)
+    {
+        using F=PxcNpWorkUnitFlag;
+        using Id=PxsContactManagerBase;
+        const auto& out=bucket.outputs[i];
+        const auto& u=bucket.managers[i]->getWorkUnit();
+        const auto h=History::read(out);
+        const auto& old=previous[i];
+        if(firstSolver[i]!=i || primitives.slots[i]!=i || h.contact!=i+1 || old.threshold!=NoEvent ||
+           (u.mNpIndex&Id::NEW_CONTACT_MANAGER_MASK) || Id::computeBucketIndexFromId(u.mNpIndex) ||
+           Id::computeIndexFromId(u.mNpIndex)!=i ||
+           (u.mFlags&(F::eDISABLE_RESPONSE|F::eFORCE_THRESHOLD|F::eMODIFIABLE_CONTACT|
+                      F::eARTICULATION_BODY0|F::eARTICULATION_BODY1)) ||
+           u.mEdgeIndex>=routeEdgeLimit || mIslandManager.getContactManager(u.mEdgeIndex)!=bucket.managers[i])
+            return false;
+        const auto* edge=graph.getFirstPartitionEdge(u.mEdgeIndex);
+        PxU32 uid=PX_MAX_U32;
+        if(out.nbPatches)
+        {
+            if(out.nbPatches!=1 || !out.nbContacts || ordinal>=entries || h.friction!=i+1 ||
+               old.first!=ordinal || old.count!=1 || !edge || edge->mNextPatch ||
+               edge->isArticulation0() || edge->isArticulation1() || edge->getEdgeIndex()!=u.mEdgeIndex ||
+               edge->mUniqueIndex==PX_MAX_U32 || !partition.retains(edge,edge->mUniqueIndex,u.mNpIndex))
+                return false;
+            uid=edge->mUniqueIndex;
+        }
+        else if(out.nbContacts || h.friction || old.first || old.count || edge) return false;
+        const auto current=RouteKey::make(u,uid);
+        if(compare) return !std::memcmp(&routeKeys[i],&current,sizeof(current));
+        routeKeys[i]=current;
+        return true;
+    };
     // The partition proof rejects all topology changes, including
     // deactivation, edge destruction, patch refresh and link transitions.
     // Keep an independent oracle in debug/checked builds.
@@ -2290,22 +2494,17 @@ bool SceneDynamics::solve()
     if(replay && !denseRoutes)
 #endif
     {
-        const PxU32 edgeLimit=PxMin(mIslandManager.getNbEdgeHandles(),graph.mFirstPartitionEdges.size());
-        for(PxU32 i=0;i<entries;++i)
+        PxU32 ordinal=0;
+        for(PxU32 i=0;i<bucket.count;++i)
         {
-            const auto& out=bucket.outputs[i];
-            const auto& u=bucket.managers[i]->getWorkUnit();
-            const auto& key=routeKeys[i];
-            const auto current=RouteKey::make(u,key.uid);
-            if(out.nbPatches!=1 || History::read(out).friction!=i+1 || firstSolver[i]!=i ||
-               primitives.slots[i]!=i || std::memcmp(&key,&current,sizeof(key)) ||
-               key.edge>=edgeLimit || !partition.retains(graph.getFirstPartitionEdge(key.edge),key.uid,key.np) ||
-               mIslandManager.getContactManager(key.edge)!=bucket.managers[i])
+            if(!routeIdentity(i,ordinal,true))
             {
                 replay=false;
                 break;
             }
+            ordinal+=PxU32(bucket.outputs[i].nbPatches!=0);
         }
+        replay=replay && ordinal==entries;
     }
 #if PX_CHECKED || PX_DEBUG
     if(expectedReplay && !replay)
@@ -2316,20 +2515,21 @@ bool SceneDynamics::solve()
 #endif
     if(replay)
     {
-        // The seed required identity histories and no thresholds. Keep
+        // The seed required unchanged occupancy and no thresholds. Keep
         // this mapping but gather a new, validated GPU permutation below.
         used=laneCount=entries;
-        PxMemCopy(next.begin(),previous.begin(),size_t(entries)*sizeof(Lanes));
+        PxMemCopy(next.begin(),previous.begin(),size_t(bucket.count)*sizeof(Lanes));
     }
     else
     {
-        if(saveRoutes && !routeKeys.resize(entries)) saveRoutes=false;
+        if(saveRoutes && !routeKeys.resize(bucket.count)) saveRoutes=false;
         if(bucket.count) PxMemZero(next.begin(),size_t(bucket.count)*sizeof(Lanes));
     }
     if(!replay) for(PxU32 i=0;i<bucket.count;++i)
     {
         const PxcNpWorkUnit& u=bucket.managers[i]->getWorkUnit();
         const auto& out=bucket.outputs[i];
+        if(saveRoutes) saveRoutes=used==laneCount && routeIdentity(i,used,false);
         if(!out.nbPatches || (u.mFlags&PxcNpWorkUnitFlag::eDISABLE_RESPONSE)) continue;
         if(u.mEdgeIndex>=graph.mFirstPartitionEdges.size()) return false;
         const PartitionEdge* edge=graph.getFirstPartitionEdge(u.mEdgeIndex);
@@ -2356,16 +2556,7 @@ bool SceneDynamics::solve()
             if(!modified && !field) used+=patchCount;
         }
         else if(!modified) (field?linkFields:linkPrimitives)+=patchCount;
-        if(saveRoutes)
-        {
-            saveRoutes=at==i && patchCount==1 && !link && !modified && !isMesh &&
-                       first==i && primitives.slots[i]==i && h.friction==i+1 &&
-                       previous[i].first==i && previous[i].count==1 &&
-                       !(u.mFlags&PxcNpWorkUnitFlag::eFORCE_THRESHOLD) &&
-                       u.mEdgeIndex<mIslandManager.getNbEdgeHandles() &&
-                       edge->getEdgeIndex()==u.mEdgeIndex && mIslandManager.getContactManager(u.mEdgeIndex)==bucket.managers[i];
-            if(saveRoutes) routeKeys[i]=RouteKey::make(u,edge->mUniqueIndex);
-        }
+        if(saveRoutes) saveRoutes=at==laneCount && patchCount==1 && !link && !modified && !isMesh;
         next[i].first=laneCount;
         next[i].count=patchCount;
         laneCount+=patchCount;
@@ -2874,6 +3065,7 @@ bool SceneDynamics::solve()
         publishedRouteOffset=sourceBytes;
         routeProof=RouteProof::Seed;
     }
+    if(retainedSlots) sceneShapes.bindSlots();
     singleShapeRows=allSingle;
     reportsReady=n && reportAccelerations;
     return true;
@@ -2953,6 +3145,14 @@ bool evaluateSDF(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanSD
 bool readContacts(Dy::Context& dynamics,PxVulkanContext& context,const PxVulkanContactRead& request)
 {
     return static_cast<SceneDynamics&>(dynamics).getContacts(context,request);
+}
+
+bool readScene(Dy::Context& dynamics,const NpScene& scene,PxVulkanContext& context,const PxVulkanRigidRead& rigid,
+               SceneReadBatch& batch)
+{
+    auto& state=static_cast<SceneDynamics&>(dynamics);
+    return state.read(scene,context,rigid,&batch) &&
+           (!batch.contacts || state.readContactBatch(context,*batch.contacts,batch));
 }
 
 bool captureParticles(Dy::Context& dynamics,NpScene& scene,PxPBDParticleSystem* const* systems,PxU32 count,bool rigid,float dt)
