@@ -1,10 +1,16 @@
 # PhysX Vulkan
 
-> **集成候选分支 integration-vulkan**　请用本分支源码重新构建。下方预览包及其测量只对应 89cc79b。各项优化的历史证据见[常驻与复用](data/Development.zh-CN.md)、[稀疏接触](data/Sparse.zh-CN.md)、[粒子向量读写](data/Vector.zh-CN.md)和[实验取舍](data/Batch/README.zh-CN.md)。
+> **主分支已集成 Vulkan 改动**　新代码需要从源码重建。先看[合并审计与本机复测](data/Integration/README.zh-CN.md)、[分支来源](data/Integration/history/Audit.zh-CN.md)和[实验取舍与检索](data/Integration/history/Decisions.zh-CN.md)。下方 GitHub 预览包仍对应 `89cc79b`。
 >
-> **Integration candidate** · Rebuild from source. The preview binaries and benchmarks below cover 89cc79b. Historical measurements for [residency](data/Development.json), [sparse contacts](data/Sparse.json) and [vector particle access](data/Vector.json) cover their respective component builds only.
+> **Integrated main** · [Build and test the current source](#build-without-cuda). The release downloads and historical numbers below cover `89cc79b`. See the [integration audit](data/Integration/README.zh-CN.md) and [experiment index](data/Integration/history/Decisions.zh-CN.md) before retrying older changes.
+
+**本轮 RTX 复测**　与预览 DLL 相比，[20 项持续帧时](data/Integration/Timing.zh-CN.md)有 10 项下降，10 项未能确认变化。混合场景首帧慢约 25%，Direct 初始化慢约 5%～10%，普通 Direct 持续读回仍有退化风险。[严格 CUDA 对照](data/Integration/Validation.zh-CN.md)保留原有 42 项失败，未新增失败项目。使用过实验版 `desc.buffers` 的程序需[迁移分配器入口](data/Integration/Compatibility.zh-CN.md)。
+
+**RTX retest** · Sustained frame times fell in 10 of 20 comparisons. The other 10 were inconclusive. Mixed scenes took about 25% longer on the first frame. Direct setup took 5–10% longer and uncached readback remains a risk. The [strict comparison](data/Integration/Validation.zh-CN.md) retains the same 42 failures. Applications using the experimental `desc.buffers` field need the [new allocator entry point](data/Integration/Compatibility.zh-CN.md).
 
 [一次打包源码、回退标签和六个数据附件 / Prepare an offline source and data bundle](amd/Transport.zh-CN.md)
+
+[在目标机器复测新构建 / Test a fresh build against the preview on the same GPU](amd/Integration.zh-CN.md)
 
 [原机离线复核 / Offline verification](data/OfflineCheck.zh-CN.md) · [布料高度场逐帧数据 / Surface heightfield traces](amd/SurfaceHeight/README.zh-CN.md)
 
@@ -14,7 +20,7 @@
 
 基于 NVIDIA PhysX SDK 5.9.1 的社区移植。Vulkan Compute 后端覆盖刚体碰撞与求解、关节与多关节体、粒子、FEM、Direct GPU 数据访问和渲染器共享。可在没有 CUDA 的 Windows x64 机器上构建和运行。原 CUDA 实现保留为对照。
 
-**当前是 89cc79b 预览版。** 在 RTX 3070 Laptop 上，[严格 CUDA 对照](amd/RTX3070.json)仍有失败，包括等值面和多系统耦合。性能目标为 Vulkan/CUDA 帧时比的配对 95% 置信区间上限不超过 1.10。20 组计时中 12 组达标，7 组明显慢于目标，1 组未能确认。AMD RX 9070 XT 和 Intel 实机验证尚未完成。
+**89cc79b 预览包的历史结果。** 在 RTX 3070 Laptop 上，[严格 CUDA 对照](amd/RTX3070.json)仍有失败，包括等值面和多系统耦合。性能目标为 Vulkan/CUDA 帧时比的配对 95% 置信区间上限不超过 1.10。旧版 20 组计时中 12 组达标，7 组明显慢于目标，1 组未能确认。本轮未在 AMD RX 9070 XT 或 Intel 显卡上复测。
 
 **先做离线验证。** 从本仓库[预发布页](https://github.com/BeyondtheApex/PhysX-Vulkan/releases/tag/vulkan-89cc79b-preview)下载下表中的四个文件，连同本仓库 main 源码一起带到目标机器。验证包已含 CUDA 参考数据，AMD 用户无需 CUDA、NVIDIA 显卡或重新生成参考。按下方[离线命令](#offline)先验包、确认显卡，再分别运行验证和计时。保留所有非零退出码、失败日志和结果包。详情见 [AMD 操作指南](amd/README.zh-CN.md)。
 
@@ -122,13 +128,19 @@ python -IB amd/MeasureBuild.py --verified results/verify --build ../physx-rebuil
 
 |Branch|用途 / Purpose|
 |---|---|
-|[dev-residency](https://github.com/BeyondtheApex/PhysX-Vulkan/tree/dev-residency)|刚体和粒子集成版，需本地重建 / Integrated rigid and particle development build|
-|[exp-sparse-contacts](https://github.com/BeyondtheApex/PhysX-Vulkan/tree/exp-sparse-contacts)|稀疏接触独立实验 / Isolated contact reuse experiment|
-|[exp-particle-vector](https://github.com/BeyondtheApex/PhysX-Vulkan/tree/exp-particle-vector)|粒子向量读写独立实验 / Isolated particle memory access experiment|
-|`main`|89cc79b 的 PhysX 源码、发布资料与测量数据 / PhysX sources from 89cc79b with release documentation and measurements|
+|`main`|集成结果及审查修正，需本地重建 / Reviewed integration. Rebuild from source.|
+|[integration-vulkan](https://github.com/BeyondtheApex/PhysX-Vulkan/tree/integration-vulkan)|本轮审查输入 `5d320257` / Integration before review fixes|
+|[amd-parity-9070](https://github.com/BeyondtheApex/PhysX-Vulkan/tree/amd-parity-9070)|CCD 修复 `7f5d5379`。第二父提交 `601a0469` 在此之后还有 30 个提交 / CCD fix. The second parent continues 30 commits beyond this tip.|
+|[dev-residency](https://github.com/BeyondtheApex/PhysX-Vulkan/tree/dev-residency)|刚体和粒子驻留，已进入集成历史 / Integrated residency changes|
+|[exp-sparse-contacts](https://github.com/BeyondtheApex/PhysX-Vulkan/tree/exp-sparse-contacts)|稀疏接触，已在 `497273ca` 合入 / Contact reuse merged at `497273ca`|
+|[exp-particle-vector](https://github.com/BeyondtheApex/PhysX-Vulkan/tree/exp-particle-vector)|粒子向量读写，已在 `438ee28f` 合入 / Vector particle access merged at `438ee28f`|
 |`vulkan-frame-m220`|预览版测量提交 / Measured revision `89cc79bd14f1e1fe8383c3ef4e688fe4ce28cb34`|
 |`vulkan-resident-m220`|此前的设备驻留阶段 / Earlier residency work at `01b26fe`|
 |`upstream-5.9.1`|官方 CUDA 对照 / Upstream comparison at `4f5f47733d72bc0966af6b1e469eb76acbae7d69`|
+
+**重开旧实验前先查[136 个历史标签的取舍记录](data/Integration/history/Decisions.zh-CN.md)。** RTX 测量在特定场景反驳了 `delta30`、`overlap2`、`frame66`、`reduce64` 和 `sdf28t16` 这五种实现的通用加速假设。`fpeak` 遗漏了编辑回调分数，不能用其帧时证明收益。旧 `curl` 补丁已在本次集成上复测，未确认稳定收益。查[本地遗漏排查](data/Integration/history/Omissions.zh-CN.md)和[涡量复测](data/Integration/history/Curl/README.zh-CN.md)可定位证据与重新测试的条件。
+
+Before repeating an experiment, check the [decision index](data/Integration/history/Decisions.zh-CN.md). The five RTX counterexamples above apply to the tested implementations. The `fpeak` trial omitted callback data. The isolated `curl` trial showed no reproducible gain on this device.
 
 五个 Vulkan 历史标签 / Five historical Vulkan tags
 

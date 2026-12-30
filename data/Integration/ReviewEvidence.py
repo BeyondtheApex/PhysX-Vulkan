@@ -6,8 +6,12 @@ Use Study.py for paired timings and FieldStudy.py for per-frame FEM checks.
 """
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
+import runpy
+import struct
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 DATA = HERE / 'evidence'
@@ -34,6 +38,29 @@ def inventory():
     return len(files)
 
 
+def tiles():
+    """Audit the historical tiles record, separately from both current native runs."""
+    reference = 'ref/surface-tiles-v1.ref'
+    history = 'history/tiles209.fp32'
+    expected = json.loads((HERE.parent/'references.json').read_bytes())['sha256'][reference]
+    with zipfile.ZipFile(DATA/'tiles.zip') as archive:
+        require(sorted(archive.namelist()) == [history, reference], 'unexpected tiles inputs')
+        a, b = (archive.read(k) for k in (reference, history))
+    require(hashlib.sha256(a).hexdigest() == expected and hashlib.sha256(b).hexdigest() ==
+            'ff5b2779af0d5e1b4baaf0e1f2802c9714ef6b55c0eebc0bbdb99cf51520465d', 'tiles inputs changed')
+    source = struct.Struct('<90112f')
+    cuda, history = source.unpack(a), source.unpack(b)
+    require(all(map(math.isfinite, cuda)) and all(map(math.isfinite, history)), 'nonfinite tiles input')
+    index = max(range(len(cuda)), key=lambda i: abs(cuda[i]))
+    flagged = sorted({i//704 for i, value in enumerate(cuda) if abs(value)>1e4})
+    diff = [abs(x-y) for x, y in zip(cuda, history)]
+    over = sum(x>1e-5 for x in diff)
+    require(over == 4394 and len(flagged) == 22, 'unexpected historical tiles differences')
+    return dict(cuda_peak=cuda[index], cuda_peak_mode_frame_field=[index//704, index%704//44, index%44],
+                cuda_modes_above_1e4=flagged, historical_vulkan_abs_max=max(map(abs, history)),
+                historical_peak_delta=max(diff), historical_above_1e_minus_5=over)
+
+
 def native():
     frozen = json.loads((HERE.parents[1]/'amd/RTX3070.json').read_bytes())
     expected = set(frozen['mismatches']) | set(frozen['stock'])
@@ -54,6 +81,121 @@ def native():
                              steps=raw['steps'], content_changes=sorted(doc['other']),
                              transcript_compare_exit=raw['log_status'], volume_field=doc['fem']['field'])
     return records
+
+
+def endpoints():
+    """Compare same-round changes with the full observed span of each DLL's repeats."""
+    study = runpy.run_path(str(HERE/'Study.py'))
+    folder = HERE/'timings'
+    index = json.loads((folder/'index.json').read_bytes())
+    result = {}
+    count = 0
+    for name, expected in index['sha256'].items():
+        if not name.startswith('final20-'):
+            continue
+        raw = (folder/(name+'.json')).read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == expected, name)
+        doc = json.loads(raw)
+        left, right = doc['backends']
+        jobs = study['verify'](doc)
+        table = study['compare'](jobs, left, right, 'mean_us')
+        for case, group in jobs.items():
+            count += 1
+            changed = table[case]['state_changes']
+            if not changed:
+                continue
+            record = result[case+'/'+str(doc['warmup'])+'/'+str(doc['frames'])] = {}
+            for key, rounds in sorted(changed.items()):
+                a, b = [[float(group[i, label]['state'][key]) for i in range(doc['rounds'])]
+                        for label in (left, right)]
+                require(all(map(math.isfinite, a+b)), 'invalid endpoint '+case)
+                diff = [abs(x-y) for x, y in zip(a, b, strict=True)]
+                record[key] = dict(changes=len(rounds), rounds=len(a), preview=[min(a), max(a)],
+                                   rebuilt=[min(b), max(b)], paired_peak=max(diff),
+                                   span_preview=max(a)-min(a), span_rebuilt=max(b)-min(b))
+    prior = read('post')['final20']['state_differences']
+    require(count == 20 and sorted(result) == sorted(prior), 'state difference report changed')
+    return result
+
+
+def release_checks(outputs):
+    groups = read('release-checks')
+    require(groups.keys() == {'steady54', 'rigid47', 'mixed48', 'flow52', 'sdf47', 'sparse56'},
+            'unexpected check groups')
+    counts = {}
+    for name, group in groups.items():
+        a, b = group['backends']
+        cases = group['cases']
+        require(group['mode'] == 'check' and group['rounds'] == 1 and group['passed'] and
+                len(group['runs']) == 2*len(cases) and
+                all(group['files'][b+'/'+file] == h for file, h in outputs.items()),
+                'invalid release checks '+name)
+        signatures = 0
+        changes = []
+        for i, case in enumerate(cases):
+            left, right = group['runs'][2*i:2*i+2]
+            require((left['backend'], right['backend']) == (a, b), 'incorrect order '+case)
+            for sample in (left, right):
+                spec = f"{sample['scene']}:{sample['count']}:{sample['solver']}"
+                require(spec == (case if case.count(':') == 2 else case+':pgs') and
+                        sample['passed'] and not sample['validation'] and not sample['exit'],
+                        'failed check '+case)
+            if name in ('steady54', 'rigid47', 'mixed48', 'sparse56'):
+                require(left['trajectory'] == right['trajectory'], 'different FRAME47 signatures '+case)
+                signatures += group['warmup']+group['frames']
+            if left['state'] != right['state'] or left.get('extra') != right.get('extra'):
+                changes.append(case)
+        counts[name] = dict(pairs=len(cases), signature_frames=signatures, endpoint_or_extra_changes=changes)
+    return counts
+
+
+def release():
+    """Bind the published paired samples and the verification receipts to the strict DLLs."""
+    builds = read('builds')
+    inputs = builds['inputs']
+    meta = read('post')
+    outputs = read('final-strict')['binaries']
+    require(len(outputs) == 4 and outputs == inputs['final']['dlls'] == meta['final20']['hashes'],
+            'different final binaries')
+    shaders = inputs['final']['shaders']
+    require(len(shaders) == 155 and builds['spirv_audit']['code'] == 0 and
+            all(inputs[k]['shaders'] == shaders for k in ('health', 'wide')), 'different shader set')
+    for name, runtime in read('widetraces')['runtimes'].items():
+        require(inputs[name]['dlls']['PhysX_64.dll'] == runtime, 'different probe library '+name)
+    special = meta['special']
+    require(len(special) == 14 and all(t['exit'] == 0 and t['passed'] for t in special.values())
+            and meta['comparison'] == 'different-core', 'unexpected integration outcome')
+    require(meta['special_files']['Ccd/DirectCcdReuse-baseline.raw'] ==
+            meta['special_files']['Ccd/DirectCcdReuse-current.raw'], 'different CCD trace')
+    tables = read('gpu')['tables']
+    for key in ('Neighbor', 'Density', 'Projection', 'Shell', 'GroupContact'):
+        client = special[key]['client']
+        sample = tables['density' if key == 'Density' else client]
+        require(sample['sha256'] == meta['special_files'][key+'/'+client+'.csv'],
+                'different dedicated check '+key)
+    for name, entry in meta['archives'].items():
+        record = entry['result']
+        require(record['manifest_verified'] and not record['missing_evidence'] and
+                record['original_exit'] == (0 if name == 'finalspecial' else 10), 'return archive '+name)
+    require(meta['archives'].keys() == {'final20', 'final19', 'finaljets', 'finalspecial'}
+            and sum(row['cases'] for row in meta['final19'].values()) == 19, 'return package set')
+    index = json.loads((HERE/'timings/index.json').read_bytes())
+    counts = {}
+    for key, expected in index['sha256'].items():
+        family = key.split('-', 1)[0]
+        if family not in ('final20', 'finaljets', 'releaseconfirm'):
+            continue
+        data = (HERE/'timings'/(key+'.json')).read_bytes()
+        require(hashlib.sha256(data).hexdigest() == expected, 'changed timing '+key)
+        block = json.loads(data)
+        label, = set(block['backends']) - {'preview-89cc79b'}
+        require(label in (meta['final20']['label'], 'rebuilt') and block['passed'] and
+                all(block['files'][label][k] == v for k, v in outputs.items()), 'timed DLLs '+key)
+        counts[family] = counts.get(family, 0) + len(block['runs'])
+    require(counts['final20'] == 344 and counts['finaljets'] == 36, 'missing final samples')
+    return dict(special=len(special), modules=len(shaders), processes=counts, checks=release_checks(outputs),
+                endpoint_differences=endpoints(),
+                source=builds['source'], original_exit=meta['exits']['full20'])
 
 
 def particles():
@@ -125,6 +267,6 @@ def coupling():
 
 
 if __name__ == '__main__':
-    print(json.dumps(dict(files=inventory(), native=native(), particles=particles(),
+    print(json.dumps(dict(files=inventory(), native=native(), release=release(), tiles=tiles(), particles=particles(),
                           dam=tanks(), coupling=coupling()), indent=2, allow_nan=False))
     print('Evidence consistency only. See Validation.zh-CN.md for retained failures.')
