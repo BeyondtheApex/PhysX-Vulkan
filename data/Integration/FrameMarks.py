@@ -87,11 +87,30 @@ def build(args):
 
 
 def union_ns(intervals):
-    total, last = 0, -1
+    total, last = 0, None
     for a, b in sorted(intervals):
+        if last is None:
+            last = a
         total += max(0, b-max(last, a))
         last = max(last, b)
     return total
+
+
+def setup_pipelines(db):
+    """Retain API durations before frame zero without guessing shader names."""
+    starts = db.execute("""select start from NVTX_EVENTS n left join StringIds s on n.textId=s.id
+                           where coalesce(text,s.value)='physx.frame.0'""").fetchall()
+    if len(starts) != 1:
+        raise ValueError('expected one first frame')
+    origin = starts[0][0]
+    calls = db.execute("""select start,end from VULKAN_API a join StringIds s on s.id=a.nameId
+                          where value='vkCreateComputePipelines' order by start,a.rowid""").fetchall()
+    if not calls or any(b < a for a, b in calls):
+        raise ValueError('missing or invalid creation records')
+    before = [[a-origin, b-origin] for a, b in calls if b <= origin]
+    return dict(total_calls=len(calls), total_duration_ns=sum(b-a for a, b in calls),
+                crossing=sum(a < origin < b for a, b in calls),
+                setup_ns=before, setup_union_ns=union_ns(before))
 
 
 def read_frames(db):
@@ -155,12 +174,14 @@ def main():
     b.add_argument('--cuda', action='store_true')
     read = cmds.add_parser('read')
     read.add_argument('sqlite', type=Path)
+    read.add_argument('--setup-pipelines', action='store_true', help='only pre-frame pipeline creation calls')
     args = p.parse_args()
     if args.mode == 'build':
         build(args)
     else:
         with closing(sqlite3.connect(args.sqlite.resolve().as_uri()+'?mode=ro', uri=True)) as db:
-            print(json.dumps(read_frames(db), separators=(',', ':')))
+            data = setup_pipelines(db) if args.setup_pipelines else read_frames(db)
+            print(json.dumps(data, separators=(',', ':')))
 
 
 if __name__ == '__main__':

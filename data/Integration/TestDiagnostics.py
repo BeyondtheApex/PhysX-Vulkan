@@ -9,9 +9,38 @@ import unittest
 HERE = Path(__file__).resolve().parent
 queue = runpy.run_path(str(HERE/'QueueTrace.py'))
 marks = runpy.run_path(str(HERE/'FrameMarks.py'))
+mixed = runpy.run_path(str(HERE/'MixedStudy.py'))
 
 
 class Diagnostics(unittest.TestCase):
+    def test_ball_height(self):
+        compare = mixed['height_difference']
+        a = [[1, 0], [0, 0.5], [0, 0.2], [0, 0.2]]
+        b = [[2, 0], [0, 0.499], [0, 0.3], [0, 0.2]]
+        result = compare(a, b)
+        self.assertEqual((result['first'], result['first_001'], result['peak_frame']), (1, 2, 2))
+        self.assertAlmostEqual(result['peak'], 0.1)
+        self.assertEqual(result['end'], 0)
+        self.assertIsNone(compare(a, a)['first'])
+        self.assertRaises(ValueError, compare, a, b[1:])
+
+    def test_pre_frame_creation(self):
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.executescript("""
+                CREATE TABLE NVTX_EVENTS(start,end,text,textId);
+                INSERT INTO NVTX_EVENTS VALUES (100,200,'physx.frame.0',NULL);
+                CREATE TABLE StringIds(id,value);
+                INSERT INTO StringIds VALUES (1,'vkCreateComputePipelines');
+                CREATE TABLE VULKAN_API(start,end,nameId);
+                INSERT INTO VULKAN_API VALUES (70,85,1),(78,100,1),(95,105,1),(115,150,1);
+            """)
+            result = marks['setup_pipelines'](db)
+            self.assertEqual(result, dict(total_calls=4, total_duration_ns=82, crossing=1,
+                                          setup_ns=[[-30,-15],[-22,0]], setup_union_ns=30))
+            db.execute("DELETE FROM NVTX_EVENTS")
+            with self.assertRaises(ValueError):
+                marks['setup_pipelines'](db)
+
     def setup_queue(self, db):
         db.executescript("""
             CREATE TABLE StringIds(id, value);

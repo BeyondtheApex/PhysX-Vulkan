@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Isolate pipeline creation for pre-built PhysX particle shaders. No dispatch,
+// Isolate pipeline creation for pre-built PhysX shaders. No dispatch,
 // no simulation. Times never enter the uninstrumented frame comparison.
 #include "ComputeAuditScene.h"
 #include <chrono>
@@ -127,7 +127,8 @@ void probe(VkDevice device,const fs::path& dir,const char* name,uint32_t size,bo
 
 int main(int argc,char** argv) try
 {
-    if(!regressionDevice::parse(argc,argv,3)) return 1;
+    const bool shapes=argc>3 && std::strcmp(argv[3],"--device")!=0;
+    if(!regressionDevice::parse(argc,argv,shapes?4:3)) return 1;
     regressionDevice::config.enableValidation=!std::strcmp(argv[2],"check");
     if(!regressionDevice::config.enableValidation && std::strcmp(argv[2],"diag")) return 1;
     Errors errors;
@@ -135,16 +136,25 @@ int main(int argc,char** argv) try
         Host host(errors);
         host.open();
         const auto device=physx::PxGetVulkanDevice(*host.ctx).device;
-        probe(device,argv[1],"ParticleNeighbors",40,false);
-        probe(device,argv[1],"ParticleNeighborsTile",40,true);
-        probe(device,argv[1],"ParticleDensity",72,false);
-        probe(device,argv[1],"ParticleDensityLocal",72,true);
-        probe(device,argv[1],"ParticleSolve",76,false);
-        probe(device,argv[1],"ParticleSolveVector",76,true);
-        probe(device,argv[1],"ParticleProjectionLocal",76,true);
+        if(shapes)
+        {
+            // The contact distance variant adds ccdStep and ccdOffset.
+            require(!std::strcmp(argv[3],"48") || !std::strcmp(argv[3],"56"),"SceneShapes push bytes");
+            probe(device,argv[1],"SceneShapes",!std::strcmp(argv[3],"48")?48u:56u,false);
+        }
+        else
+        {
+            probe(device,argv[1],"ParticleNeighbors",40,false);
+            probe(device,argv[1],"ParticleNeighborsTile",40,true);
+            probe(device,argv[1],"ParticleDensity",72,false);
+            probe(device,argv[1],"ParticleDensityLocal",72,true);
+            probe(device,argv[1],"ParticleSolve",76,false);
+            probe(device,argv[1],"ParticleSolveVector",76,true);
+            probe(device,argv[1],"ParticleProjectionLocal",76,true);
+        }
     }
     require(!errors.failed,"SDK diagnostics");
-    std::puts("PASS particle pipeline creation");
+    std::puts(shapes?"PASS shape pipeline creation":"PASS particle pipeline creation");
     return 0;
 }
 catch(const std::exception& e)

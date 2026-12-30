@@ -7,6 +7,7 @@ This tool does not modify the acceptance criteria in the original executable.
 import argparse
 from collections import defaultdict
 import hashlib
+from itertools import combinations, combinations_with_replacement
 import json
 import math
 from pathlib import Path
@@ -106,9 +107,34 @@ def verify(doc):
     return {k: measures(v) for k, v in results.items()}
 
 
+def height_difference(a, b):
+    """Describe onset and size of a height difference. No acceptance threshold."""
+    delta = [abs(x[1]-y[1]) for x, y in zip(a, b, strict=True)]
+    first = next((i for i, x in enumerate(delta) if x), None)
+    # The client sphere has radius 0.2. Record where 1/20 of this is reached.
+    onset = next((i for i, x in enumerate(delta) if x >= 0.01), None)
+    peak = max(delta)
+    return dict(first=first, first_001=onset, peak=peak, peak_frame=delta.index(peak), end=delta[-1])
+
+
+def pairs(doc):
+    """Every within-build pair and every aligned cross-build pair in the long run."""
+    verify(doc)
+    runs = {(r['backend'], r['round']): r['observations']['rows'] for r in doc['runs']}
+    out = {}
+    names = ('cuda', 'main', 'raw', 'health', 'wide')
+    for a, b in combinations_with_replacement(names, 2):
+        indices = combinations(range(4), 2) if a == b else ((i, i) for i in range(4))
+        out[a+'-'+b] = [dict(rounds=[i, j], **height_difference(runs[a, i], runs[b, j]))
+                        for i, j in indices]
+    return out
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--trace', type=Path, help='frame-trace.bin from Trajectories.py')
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--trace', type=Path, help='frame-trace.bin from Trajectories.py')
+    mode.add_argument('--pairs', action='store_true', help='compare sphere heights within and across builds')
     p.add_argument('--count', type=int, default=256)
     p.add_argument('--frames', type=int, default=1008)
     p.add_argument('--archive', type=Path, default=HERE / 'evidence/mixed-long.json')
@@ -116,7 +142,7 @@ def main():
     if args.trace:
         result = extract(args.trace, args.count, args.frames)
     else:
-        result = verify(json.loads(args.archive.read_bytes()))
+        result = (pairs if args.pairs else verify)(json.loads(args.archive.read_bytes()))
     print(json.dumps(result, allow_nan=False, indent=2))
 
 

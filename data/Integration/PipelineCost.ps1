@@ -5,13 +5,16 @@ param([Parameter(Mandatory)][string]$Build,
       [Parameter(Mandatory)][string]$Output,
       [string[]]$ShaderDirs,
       [uint32]$Device=0,
-      [ValidateRange(1,32)][int]$Rounds=4)
+      [ValidateRange(1,32)][int]$Rounds=4,
+      [ValidateSet('48','56')][int[]]$ShapePushBytes)
 $ErrorActionPreference='Stop'
 if($Device -eq [uint32]::MaxValue){throw 'Choose a device'}
 $src=(Resolve-Path -LiteralPath "$PSScriptRoot/../../physx").Path
 $lib=(Resolve-Path -LiteralPath "$Build/lib/bin/win.x86_64.vc143.md/release").Path
 if(!$ShaderDirs){$ShaderDirs=@("$Build/vulkan")}
 $dirs=@($ShaderDirs | ForEach-Object {(Resolve-Path -LiteralPath $_).Path})
+if($ShapePushBytes -and $ShapePushBytes.Count -ne $dirs.Count){throw 'Supply one SceneShapes push size per directory'}
+$expected=if($ShapePushBytes){'PASS shape pipeline creation'}else{'PASS particle pipeline creation'}
 $out=(New-Item -ItemType Directory -Path $Output).FullName
 $stem="$out/PipelineCost"
 $flags=@('/nologo','/O2','/fp:precise','/std:c++17','/EHsc','/utf-8','/W4','/WX','/MD','/DNDEBUG',
@@ -38,13 +41,15 @@ try {
         if($i -and !($i % 2)){[array]::Reverse($order)}
         foreach($j in $order){
             $log="$out/$mode-$i-$j.log"
-            & "$stem.exe" $dirs[$j] $mode --device $Device *> $log
+            $options=@($dirs[$j],$mode)
+            if($ShapePushBytes){$options+=$ShapePushBytes[$j]}
+            & "$stem.exe" @options --device $Device *> $log
             $rc=$LASTEXITCODE
             $lines=Get-Content -LiteralPath $log
             $id=@($lines -clike 'Regression GPU vendor=*')
             if(!$gpu -and $id.Count -eq 1){$gpu=$id[0]}
             if($rc -or $id.Count -ne 1 -or $id[0] -cne $gpu -or
-               @($lines -ceq 'PASS particle pipeline creation').Count -ne 1 -or
+               @($lines -ceq $expected).Count -ne 1 -or
                ($lines -match 'Validation Error|Validation Warning|SYNC-HAZARD|VUID-|UNASSIGNED-')){
                 throw "Check $log"
             }
