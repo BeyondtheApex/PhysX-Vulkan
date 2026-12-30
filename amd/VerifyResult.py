@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Read-only return-archive integrity check. Never launches a client or changes a test verdict."""
-import argparse,hashlib,json,re,runpy,sys,zipfile
+import argparse,hashlib,io,json,math,re,runpy,sys,zipfile
 from pathlib import Path, PureWindowsPath
 
 def require(ok,msg):
@@ -13,7 +13,7 @@ def unique(pairs):
         result[k]=v
     return result
 
-def check_preflight_build(summary,manifest,read,raw,ref,tools):
+def check_preflight_build(summary,manifest,read,raw,ref,tools,*,differences=False):
     build=read('rebuild.json')
     local,strict=summary['local_build'],summary['strict']
     amd,fingerprint=tools['amd'],tools['fingerprint']
@@ -34,7 +34,7 @@ def check_preflight_build(summary,manifest,read,raw,ref,tools):
         require(manifest['strict/'+key+'.log']==row['sha256'] and
                 int(raw('strict/'+key+'.exit.txt'))==row['exit']==exits[key],'build command '+key)
     require(build['exit']==strict['exit']==(exits['run'] or exits.get('device',0)) and
-            summary['exit_code']==(10 if build['exit'] else 0),'strict exit changed')
+            summary['exit_code']==(10 if build['exit'] else 11 if differences else 0),'strict exit changed')
     require(len(build['native_devices'])==1 and strict['native_devices']==build['native_devices'],
             'native build device')
     def identities(section,rows,device):
@@ -110,6 +110,10 @@ def check_preflight(summary,manifest,read,raw,ref,info):
                     'holdout runtime '+name)
         info['staged_groups']=plan
         return
+    check_release(summary,manifest,read,ref,tools,dlls if local else None)
+
+def check_release(summary,manifest,read,ref,tools,dlls):
+    amd=tools['amd']
     frozen=read('archive-performance.json')
     files=frozen['sha256']
     require(manifest['archive-performance.json']==tools['MANIFEST'] and
@@ -117,7 +121,7 @@ def check_preflight(summary,manifest,read,raw,ref,info):
             all(manifest['archive-'+f]==files[f] for f in ('history.json','suites.json')),
             'preview manifest or timing reference changed')
     release=amd.checksums(amd.TRUSTED)
-    if not local:
+    if dlls is None:
         # The two source text files can legitimately use different line endings.
         require(summary['exit_code']==0 and summary['reference_hash']==manifest['RTX3070.json'] and
                 all(summary[k]==ref[k] for k in ('candidate','m210')) and
@@ -224,9 +228,9 @@ def check_compute(summary,manifest,raw,info):
                                     bytes=51744,raw_sha256=manifest[trace]),'CCD trace '+label)
     info['ccd_libraries']=len(labels)
 
-def check_holdout_command(group,step,settings,runs,raw):
+def check_runner_command(group,step,settings,runs,raw):
     command=step['command']
-    require(len(command)>5 and PureWindowsPath(command[4]).name=='Run.py','holdout runner '+group)
+    require(len(command)>5 and PureWindowsPath(command[4]).name=='Run.py','unexpected runner '+group)
     options={}
     key=None
     for token in command[5:]:
@@ -244,17 +248,25 @@ def check_holdout_command(group,step,settings,runs,raw):
     require(lines==[r['log'][:-4]+' '+str(round(r['metrics']['mean_us'],2)) for r in runs],
             'incomplete or inconsistent runner log '+group)
 
-def check_holdout_pairs(group,raw,labels,reported):
-    import math
+class Entry:
+    """Read-only view for local tools. Paths are always resolved inside the ZIP."""
+    def __init__(self,raw,name=''):
+        self.raw,self.name=raw,name
+    def __truediv__(self,child):
+        return Entry(self.raw,self.name+'/'+child if self.name else child)
+    def read_bytes(self):
+        return self.raw(self.name)
+    def read_text(self,encoding):
+        return self.read_bytes().decode(encoding)
+    def open(self,mode):
+        require(mode=='rb','archive access must be read-only')
+        return io.BytesIO(self.read_bytes())
+
+def check_pairs(group,raw,labels,reported):
     # Give the trusted, local Assess.py a read-only view of ZIP entries. Its
     # original pairing, confidence intervals and decision thresholds apply.
-    class Entry:
-        def __init__(self,name):self.name=name
-        def __truediv__(self,child):return Entry(self.name+'/'+child)
-        def read_bytes(self):return raw(self.name)
-        def read_text(self,encoding):return self.read_bytes().decode(encoding)
     assess=Path(__file__).resolve().parents[1]/'physx/tests/vulkan/perf/Assess.py'
-    calculated=runpy.run_path(str(assess))['analyze'](Entry(group),*labels)
+    calculated=runpy.run_path(str(assess))['analyze'](Entry(raw,group),*labels)
     require(isinstance(reported,dict) and set(reported)==set(calculated),'missing paired cases '+group)
     for case,values in calculated.items():
         actual=reported[case]
@@ -353,14 +365,131 @@ def check_holdouts(summary,manifest,read,raw,identities,gpu,info):
             if not probe:
                 info['timing_runs' if mode=='time' else 'check_runs']+=1
             observed.setdefault((case,i),{})[b]=tools['evidence'](name,raw(file),row,cfg)
-        check_holdout_command(group,commands[group],cfg,doc['runs'],raw)
+        check_runner_command(group,commands[group],cfg,doc['runs'],raw)
         if not probe:
             require(tools['compare'](observed)==summary['groups'][group]['differences'],
                     'holdout differences disagree with raw logs '+group)
             if mode=='time':
-                info['paired_cases']+=check_holdout_pairs(group,raw,labels,counts.get('paired'))
+                info['paired_cases']+=check_pairs(group,raw,labels,counts.get('paired'))
             else:
                 require('paired' not in counts,'check-only group has timing claims '+group)
+
+def measurement_metrics(saved,parsed):
+    if saved==parsed:return True
+    # Python 3.10 takes sqrt of a rounded variance. Newer pstdev can differ
+    # by one representable value. This exception applies only to positive SD.
+    a,b=saved.get('sd_us'),parsed['sd_us']
+    return (isinstance(a,(int,float)) and 0<a<math.inf and b>0 and math.nextafter(b,a)==a
+            and {**saved,'sd_us':b}==parsed)
+
+def check_measurement_batch(group,cases,warm,frames,rounds,labels,summary,manifest,read,raw,runner):
+    """Validate the actual Run.py invocation and each uninstrumented process."""
+    doc=read(group+'/result.json')
+    cfg=doc['settings']
+    device=summary['requested_device']
+    require(doc['passed'] and cfg['mode']=='time' and not cfg['verify_only'] and not cfg['monitor'] and
+            (cfg['warmup'],cfg['frames'],cfg['rounds'],cfg['cases'],cfg['backends'],cfg['device'])==
+            (warm,frames,rounds,cases,labels,device),'incorrect measurement schedule '+group)
+    folder=PureWindowsPath(cfg['out'])
+    root=PureWindowsPath(cfg['root'])
+    require(folder.name==group and root==folder.parent/'runtime'/'pair','different staging root '+group)
+    hashes={k:h for k,h in summary['pair_sha256'].items() if k.split('/')[0] in labels}
+    require(len(doc['sha256'])==len(hashes) and
+            {PureWindowsPath(k).as_posix():v for k,v in doc['sha256'].items()}==hashes,
+            'measured different runtime '+group)
+    order=[(case,i,b) for case in cases for i in range(rounds) for b in (labels[::-1] if i%2 else labels)]
+    require(len(doc['runs'])==len(order),'incomplete measurement '+group)
+    logs=set()
+    for row,(case,i,b) in zip(doc['runs'],order):
+        scene,n,*tail=case.split(':')
+        solver=(tail or ['pgs'])[0]
+        name=f'{scene}-{n}-{solver}-{i}-{b}.log'
+        file=group+'/'+name
+        require((row['scene'],row['count'],row['solver'],row['round'],row['backend'],row['log'])==
+                (scene,int(n),solver,i,b,name),'measurement order '+file)
+        cmd=row['cmd']
+        require(len(cmd)==9 and PureWindowsPath(cmd[0])==root/b/runner['CLIENTS'][scene] and
+                cmd[1:]==[scene,n,str(warm),str(frames),solver,'time','--device',str(device)],
+                'measurement input '+file)
+        require(row['passed'] and row['exit']==0 and row['sha256']==manifest[file] and
+                row['device']==summary['actual_gpu'],'measurement identity '+file)
+        parsed=runner['parse'](raw(file),frames,False,'time')
+        require(row['device']==parsed['device'] and row['state']==parsed['state'] and
+                measurement_metrics(row['metrics'],parsed['metrics']),'measurement log disagrees '+file)
+        logs.add(file)
+    require(logs=={p for p in manifest if p.startswith(group+'/') and p.endswith('.log')},
+            'unexpected measurement logs '+group)
+    check_runner_command(group,summary['commands'][group],cfg,doc['runs'],raw)
+    require(read(group+'/summary.json')==runner['summarize'](doc,{}),'measurement summary '+group)
+    return cfg
+
+def check_measurements(summary,manifest,read,raw,gpu,info):
+    """Check the local MeasureBuild quick/full protocol without running any client."""
+    tools=runpy.run_path(str(Path(__file__).with_name('MeasureBuild.py')))
+    runner=runpy.run_path(str(Path(__file__).resolve().parents[1]/'physx/tests/vulkan/perf/Run.py'))
+    ref=read_reference('amd/RTX3070.json')
+    require(read('RTX3070.json')==ref and summary['reference_gpu']==ref['device'] and
+            not summary['release_build'] and not summary['errors'] and summary['timing_complete'],
+            'incomplete local measurements or different reference')
+    quick=summary['mode']=='quick'
+    plan=tools['amd'].groups(ref,Entry(lambda name:raw('archive-'+name)),quick)
+    commands=summary['commands']
+    expected_commands={'verify-performance','probe'}
+    for group,_,_,rounds in plan:
+        expected_commands.add(group)
+        if rounds>1:expected_commands.add(group+'-paired')
+    require(set(commands)==expected_commands and all(row['exit']==0 for row in commands.values()),
+            'missing or failed measurement commands')
+    verify=commands['verify-performance']['command']
+    require(len(verify)>=2 and PureWindowsPath(verify[-2]).name=='Run.py' and verify[-1]=='--verify-only'
+            and raw('verify-performance.log').decode('utf-8-sig').splitlines()==['Performance kit verified'],
+            'measurement preflight command')
+    build=read('rebuild.json')
+    dlls=build['native_dll_sha256']
+    check_release(summary,manifest,read,ref,tools,dlls)
+    require(summary['local_build']['identical_to_control']==(dlls==summary['control']['dll_sha256']),
+            'control identity')
+    labels=[summary['control']['label'],summary['local_build']['label']]
+    args=summary,manifest,read,raw,runner
+    probe=check_measurement_batch('probe',['stack:1000'],0,1,1,labels[:1],*args)
+    info['paired_cases']=0
+    results={}
+    for (group,warm,frames,rounds),cases in plan.items():
+        cfg=check_measurement_batch(group,cases,warm,frames,rounds,labels,*args)
+        require(cfg['root']==probe['root'],'measurement root changed '+group)
+        rows=tools['inspect'](Entry(raw,group),cases,rounds,warm,frames,summary['requested_device'],
+                              *labels,summary,ref)
+        if rounds>1:
+            key=group+'-paired'
+            cmd=commands[key]['command']
+            require(len(cmd)==10 and PureWindowsPath(cmd[4]).name=='Assess.py' and
+                    cmd[5:]==[cfg['out'],'--base',labels[0],'--test',labels[1]],'pairing command '+group)
+            report=read(key+'.log')
+            require(set(report)=={cfg['out']},'pairing output '+group)
+            paired=report[cfg['out']]
+            info['paired_cases']+=check_pairs(group,raw,labels,paired)
+            for case,row in rows.items():
+                row['paired']=paired[case]
+        results.update(rows)
+        info['timing_runs']+=len(cases)*rounds*len(labels)
+    require(results==summary['timing'],'local timing, paired estimates or STATE changes disagree')
+    changes=[k for k,v in results.items() if v['requires_review']]
+    replay=build.get('requested_replay_device') is not None
+    devices=build['device_gpus' if replay else 'native_devices']
+    same=devices==['Regression GPU '+gpu]
+    strict=summary['strict']
+    require(summary['state_differences']==changes and summary['same_device_as_strict']==same and
+            summary['requires_review']==(summary['exit_code']!=0) and
+            strict['native_mismatch_warnings']==build['native_mismatch_warnings'] and
+            all(not r['missing_output'] and not r['validation_markers'] for r in build['native_logs'].values()),
+            'local strict or STATE summary disagrees')
+    if replay:
+        result=read('strict-device-result.json')
+        require(strict['failed']==sorted(k for k,row in result['steps'].items() if not row['passed']) and
+                strict['regression_passed']==result['regression_passed'],'local replay verdict')
+    check_preflight_build(summary,manifest,read,raw,ref,tools,differences=bool(changes) or not same)
+    info.update(measured_cases=len(results),state_differences=changes,same_device_as_strict=same,
+                strict_exit=build['exit'],strict_device_source='replay' if replay else 'native')
 
 def check(archive):
     with zipfile.ZipFile(archive) as z:
@@ -430,6 +559,9 @@ def check(archive):
                   (summary['mode']=='quick' and k.split('/')[:3] in (['solid','8','pgs'],['directcached','50000','pgs']))}
             if local and summary.get('suite')=='holdouts19':
                 check_holdouts(summary,manifest,read,z.read,identities,gpu,info)
+                suites=set()
+            elif local and summary['mode'] in ('quick','full'):
+                check_measurements(summary,manifest,read,z.read,gpu,info)
                 suites=set()
             else:
                 require(set(plan)==set(summary['timing']),'missing or extra timing cases')

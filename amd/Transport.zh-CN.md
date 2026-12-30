@@ -31,6 +31,7 @@ Set-Location source
 python -IB amd/RunAMD.py --assets ..\assets --mode verify --out D:\verify01
 if ($LASTEXITCODE) { throw 'archive verification' }
 python -IB amd/RunAMD.py --assets ..\assets --mode inventory --device 0 --require-amd --out D:\inventory01
+if ($LASTEXITCODE) { throw 'GPU inventory failed' }
 ```
 
 按[验证与性能指南](README.zh-CN.md)确认设备名及 UUID，随后执行严格回归和计时。包内 CUDA 对照和 NVIDIA 计时来自原机，在 AMD 机器上只执行 Vulkan。保留原始返回值及首次异常。若需回退，在 source 内使用 `git worktree add --detach ../m210 physx-5.9.1-vulkan-baseline-m210`。bundle 克隆的 origin 指向本地文件，离线阶段无需改为网络地址。若要提交改动，请另开开发分支并记录基础提交。
