@@ -1,5 +1,7 @@
 # RX 9070 XT 离线验证与性能复测
 
+**要测合并后的 main，请按[本地重建与集成专项](Integration.zh-CN.md)执行。** 包括新场景接口、粒子和布料测试，以及同机运行新 DLL 的 20 个常规场景与 19 个留出场景。下方发布附件的程序仍是预览版。
+
 适用于 Windows x64 的 vulkan-89cc79b-preview 预发布版本。工具也可在其他 Vulkan GPU 上运行。当前参考机为 NVIDIA GeForce RTX 3070 Laptop GPU，尚无 AMD 或 Intel 实测结论。
 
 ## 离线准备
